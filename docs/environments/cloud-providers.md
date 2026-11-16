@@ -1,14 +1,14 @@
 ---
 title: Cloud Provider setup and limits
 sidebarTitle: Cloud Providers
-description: Configure E2B, Daytona, Modal, Vercel, Sprites, and boxd cloud sandboxes with native or Envd execution paths and custom desktop images.
+description: Configure E2B, Daytona, Modal, Vercel, Sprites, boxd, and kosa8 cloud sandboxes with native or Envd execution paths and custom desktop images.
 ---
 
 Choose a cloud backend in the [Environment overview](index.md#choose-a-backend), manage input ownership via [Configuration](configuration.md), and persist returned targets via [Lifecycle](lifecycle.md).
 
 ## Cloud Providers
 
-Daytona and Modal run through Envd; E2B, Vercel, and Sprites support both Native Files & Shell and Envd; boxd provides Native Files & Shell only. Store API keys in your credential store and keep recipes and saved `EnvironmentState` free of secrets:
+Daytona and Modal run through Envd; E2B, Vercel, and Sprites support both Native Files & Shell and Envd; boxd and kosa8 provide Native Files & Shell only. Store API keys in your credential store and keep recipes and saved `EnvironmentState` free of secrets:
 
 | Provider       | Backend settings                                                                 | Credential fields          | Common recipe settings                                                                                              |
 | -------------- | -------------------------------------------------------------------------------- | -------------------------- | ------------------------------------------------------------------------------------------------------------------- |
@@ -18,6 +18,7 @@ Daytona and Modal run through Envd; E2B, Vercel, and Sprites support both Native
 | Vercel Sandbox | `team_id`, `project_id`                                                          | `api_key` (access token)   | `execution`, `snapshot` (`"auto"` or ID), `desktop`, `runtime`, `vcpus`, `timeout_seconds`                          |
 | Fly.io Sprites | `organization`                                                                   | `api_key` (Sprites token)  | `region`, `execution`, `desktop`                                                                                    |
 | boxd           | `region` (`fra` or `nyc`), optional `organization`                               | `api_key`                  | `size` (`1x4`–`8x32`), `volumes`, `from_snapshot`, `auto_suspend_timeout_seconds`, `auto_hibernate_timeout_seconds` |
+| kosa8          | optional `region` (`us`, `eu`, `us-ash1`, or `eu-hel1`)                          | `api_key`                  | `size` (`2x4`–`16x32`), `image`, `disk_gb`, `docker`, `ttl_seconds`                                                 |
 
 ### Reconnection and lifecycle
 
@@ -31,6 +32,7 @@ Create or start a target through management, persist the returned `EnvironmentSt
 | Vercel Sandbox | Named native stop/resume preserves disk                    | No               | Bounded session timeout renewed up to total limit; stop snapshots do not expire          |
 | Fly.io Sprites | No explicit `stop()`; idle Sprites auto-sleep and wake     | Not promised     | Durable disk survives sleep; destroy explicitly when done                                |
 | boxd           | Native hibernate/wake preserves disk and RAM               | Yes              | No hard expiry; optional `auto_hibernate_timeout_seconds` stops until explicit `start()` |
+| kosa8          | Native sleep/wake preserves disk and memory                | Yes              | No expiry unless `ttl_seconds` is set; idle sleep is off, so it stops only on `stop()`   |
 
 ### E2B runtime
 
@@ -102,6 +104,10 @@ Sprites defaults to `/home/sprite` for Native execution, or installs headless En
 
 Each Environment provisions an isolated [boxd](https://boxd.sh?ref=agent-foundation) VM at `/home/boxd` (`pip install a13n-harness[boxd]`, API key via `boxd auth keys create <name>`). `stop()` hibernates disk, memory, and processes; `start()` wakes the machine.
 
+### kosa8
+
+Each Environment gets one [kosa8](https://kosa8.com) sandbox, a microVM with its own kernel, at `/workspace` with guest-PATH `python3`; the kosa8 files API reaches any path in the sandbox, so `root` can point elsewhere. It boots at `size` (`2x4`, `4x8`, `8x16`, or `16x32`, vCPU x GiB). With no `image`, it boots kosa8's `universal-<size>` template (Ubuntu with `python3`) from a snapshot. `disk_gb` and `docker: true` need a sized create, so they require an explicit `image` that has `python3` (and dockerd for `docker`); readiness runs `python3` before the Environment is published. `stop()` puts the sandbox to sleep with its memory and processes; `start()` wakes it. Idle sleep is off, so a sandbox never stops on its own. `ttl_seconds` has kosa8 delete the sandbox that long after creation; omitted, it has no expiry. Create sends an `Idempotency-Key` per Environment operation, so a retry after a lost response returns the same sandbox. The Provider calls the kosa8 Cloud REST API through the Harness HTTP client and needs no extra. Create an API key in the kosa8 dashboard; a key acts in one organization.
+
 ### Embedded configuration
 
 Attach directly from an embedded Python Host using `select_builtin_environment_providers` and a persisted `EnvironmentState`:
@@ -131,4 +137,4 @@ A13N_TEST_CLOUD_PROVIDERS=daytona make test \
   PYTHON_TEST_DIRS=packages/a13n-service/tests/environment_providers/test_cloud_live.py
 ```
 
-Vendor SDK docs: [E2B](https://e2b.dev/docs), [Daytona](https://www.daytona.io/docs/en/python-sdk/async/async-sandbox/), [Modal](https://modal.com/docs/guide/sandbox-snapshots), [Vercel Sandbox](https://github.com/vercel/sandbox), [Sprites](https://docs.sprites.dev/api/dev-latest/exec/), and [boxd](https://docs.boxd.sh/reference/python-sdk?ref=agent-foundation).
+Vendor SDK docs: [E2B](https://e2b.dev/docs), [Daytona](https://www.daytona.io/docs/en/python-sdk/async/async-sandbox/), [Modal](https://modal.com/docs/guide/sandbox-snapshots), [Vercel Sandbox](https://github.com/vercel/sandbox), [Sprites](https://docs.sprites.dev/api/dev-latest/exec/), [boxd](https://docs.boxd.sh/reference/python-sdk?ref=agent-foundation), and [kosa8](https://docs.kosa8.com/guides/cloud/).

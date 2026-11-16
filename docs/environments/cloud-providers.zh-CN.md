@@ -1,14 +1,14 @@
 ---
 title: 云端环境提供方配置与限制
 sidebarTitle: 云端提供方
-description: 配置 E2B、Daytona、Modal、Vercel、Sprites 与 boxd 云沙箱，选择原生或 Envd 执行路径并构建自定义桌面镜像。
+description: 配置 E2B、Daytona、Modal、Vercel、Sprites、boxd 与 kosa8 云沙箱，选择原生或 Envd 执行路径并构建自定义桌面镜像。
 ---
 
 请先在[环境总览](index.md#choose-a-backend)中选择云端后端，结合[环境配置](configuration.md)管理输入归属，并按[环境生命周期](lifecycle.md)持久化运行状态。
 
 ## 云端提供方概览
 
-Daytona 与 Modal 统一通过 Envd 执行；E2B、Vercel 与 Sprites 同时支持原生文件/Shell 路径与显式 Envd 路径；boxd 仅提供原生文件与 Shell。请将 API 密钥保存在凭据存储中，确保配方（Recipe）与 `EnvironmentState` 不含敏感密钥：
+Daytona 与 Modal 统一通过 Envd 执行；E2B、Vercel 与 Sprites 同时支持原生文件/Shell 路径与显式 Envd 路径；boxd 与 kosa8 仅提供原生文件与 Shell。请将 API 密钥保存在凭据存储中，确保配方（Recipe）与 `EnvironmentState` 不含敏感密钥：
 
 | 提供方         | 后端连接配置                                                                   | 凭据字段                   | 常用配方参数                                                                                                         |
 | -------------- | ------------------------------------------------------------------------------ | -------------------------- | -------------------------------------------------------------------------------------------------------------------- |
@@ -18,6 +18,7 @@ Daytona 与 Modal 统一通过 Envd 执行；E2B、Vercel 与 Sprites 同时支�
 | Vercel Sandbox | `team_id`、`project_id`                                                        | `api_key`（访问令牌）      | `execution`、`snapshot`（`"auto"` 或 ID）、`desktop`、`runtime`、`vcpus`、`timeout_seconds`                          |
 | Fly.io Sprites | `organization`                                                                 | `api_key`（Sprites 令牌）  | `region`、`execution`、`desktop`                                                                                     |
 | boxd           | `region`（`fra` 或 `nyc`）、可选 `organization`                                | `api_key`                  | `size`（`1x4`–`8x32`）、`volumes`、`from_snapshot`、`auto_suspend_timeout_seconds`、`auto_hibernate_timeout_seconds` |
+| kosa8          | 可选 `region`（`us`、`eu`、`us-ash1` 或 `eu-hel1`）                            | `api_key`                  | `size`（`2x4`–`16x32`）、`image`、`disk_gb`、`docker`、`ttl_seconds`                                                 |
 
 ### 重连与生命周期
 
@@ -31,6 +32,7 @@ Daytona 与 Modal 统一通过 Envd 执行；E2B、Vercel 与 Sprites 同时支�
 | Vercel Sandbox | 具名原生停止/恢复并保留文件系统                    | 否       | 会话超时可在上限内续期；原生停止快照不过期                                     |
 | Fly.io Sprites | 无显式 `stop()`；空闲自动休眠并在执行时唤醒        | 不保证   | 持久化磁盘跨休眠保留；不再使用时显式销毁                                       |
 | boxd           | 原生休眠（Hibernate）/唤醒，保留磁盘与内存         | 是       | 无硬性过期；配置 `auto_hibernate_timeout_seconds` 后休眠直至显式调用 `start()` |
+| kosa8          | 原生休眠/唤醒，保留磁盘与内存                      | 是       | 未设置 `ttl_seconds` 时不过期；空闲休眠关闭，仅在 `stop()` 时停止              |
 
 ### E2B 运行时
 
@@ -102,6 +104,10 @@ Sprites 原生执行默认根目录为 `/home/sprite`；配置 `execution="envd_
 
 每个环境分配一台网络隔离的 [boxd](https://boxd.sh?ref=agent-foundation) 虚拟机，默认目录为 `/home/boxd`（安装 `a13n-harness[boxd]`，通过 `boxd auth keys create <name>` 创建密钥）。`stop()` 会连同内存与进程一起休眠，`start()` 唤醒恢复。
 
+### kosa8
+
+每个环境分配一个 [kosa8](https://kosa8.com) 沙箱（拥有独立内核的 microVM），默认目录为 `/workspace`，使用客体 PATH 中的 `python3`；kosa8 文件 API 可访问沙箱内任意路径，因此 `root` 可指向其他位置。沙箱按 `size`（`2x4`、`4x8`、`8x16` 或 `16x32`，vCPU x GiB）启动。未设置 `image` 时，从快照启动 kosa8 的 `universal-<size>` 模板（带 `python3` 的 Ubuntu）。`disk_gb` 与 `docker: true` 需要按规格创建，因此必须显式设置带 `python3` 的 `image`（`docker` 还需 dockerd）；就绪检查会先运行 `python3`，再发布环境。`stop()` 连同内存与进程一起休眠，`start()` 唤醒恢复。空闲休眠关闭，沙箱不会自行停止。`ttl_seconds` 让 kosa8 在创建后经过该时长删除沙箱；省略时不过期。每次创建按环境操作发送 `Idempotency-Key`，响应丢失后的重试会返回同一个沙箱。Provider 通过 Harness HTTP 客户端调用 kosa8 Cloud REST API，无需额外依赖。在 kosa8 控制台创建 API 密钥；一个密钥作用于一个组织。
+
 ### 嵌入式宿主配置
 
 在自建 Python 宿主中，结合已保存的 `EnvironmentState` 直接使用 `select_builtin_environment_providers` 附着云端实例：
@@ -131,4 +137,4 @@ A13N_TEST_CLOUD_PROVIDERS=daytona make test \
   PYTHON_TEST_DIRS=packages/a13n-service/tests/environment_providers/test_cloud_live.py
 ```
 
-上游 SDK 参考：[E2B](https://e2b.dev/docs)、[Daytona](https://www.daytona.io/docs/en/python-sdk/async/async-sandbox/)、[Modal](https://modal.com/docs/guide/sandbox-snapshots)、[Vercel Sandbox](https://github.com/vercel/sandbox)、[Sprites](https://docs.sprites.dev/api/dev-latest/exec/) 与 [boxd](https://docs.boxd.sh/reference/python-sdk?ref=agent-foundation)。
+上游 SDK 参考：[E2B](https://e2b.dev/docs)、[Daytona](https://www.daytona.io/docs/en/python-sdk/async/async-sandbox/)、[Modal](https://modal.com/docs/guide/sandbox-snapshots)、[Vercel Sandbox](https://github.com/vercel/sandbox)、[Sprites](https://docs.sprites.dev/api/dev-latest/exec/)、[boxd](https://docs.boxd.sh/reference/python-sdk?ref=agent-foundation) 与 [kosa8](https://docs.kosa8.com/guides/cloud/)。

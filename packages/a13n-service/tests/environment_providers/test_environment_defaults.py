@@ -16,6 +16,7 @@ INPUTS = {
     "modal": {"image": "im-custom", "startup_command": ["/usr/local/bin/start-envd"]},
     "boxd": {},
     "cloudflare": {},
+    "kosa8": {},
     "sprites": {},
     "vercel": {},
 }

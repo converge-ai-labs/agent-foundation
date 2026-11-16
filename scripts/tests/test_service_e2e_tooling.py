@@ -291,6 +291,28 @@ def test_boxd_journey_uses_its_explicit_account(monkeypatch, pytestconfig, envir
     asyncio.run(check())
 
 
+@pytest.mark.parametrize("region", [None, "eu"])
+def test_kosa8_journey_uses_its_explicit_account(monkeypatch, pytestconfig, environment_journeys, region):
+    from a13n_harness.providers.environment.kosa8.shared import (
+        Kosa8ConnectionConfiguration,
+        Kosa8EnvironmentConfiguration,
+    )
+
+    monkeypatch.setenv("KOSA8_API_KEY", "fixture-key")
+    if region is None:
+        monkeypatch.delenv("KOSA8_REGION", raising=False)
+    else:
+        monkeypatch.setenv("KOSA8_REGION", region)
+
+    async def check():
+        async with environment_journeys.hosted_account("kosa8", pytestconfig) as (config, credential, recipe):
+            assert Kosa8ConnectionConfiguration.model_validate(config).region == region
+            assert credential == {"api_key": "fixture-key"}
+            assert Kosa8EnvironmentConfiguration.model_validate(recipe).size == "2x4"
+
+    asyncio.run(check())
+
+
 @pytest.mark.parametrize("structured", [False, True])
 def test_user_texts_excludes_runtime_context_without_losing_conversation_order(structured):
     contents = [
@@ -589,6 +611,11 @@ def test_journey_inventory_covers_each_module_and_excludes_hosted_and_kubernetes
         for entry in journey_inventory
         if entry.enabled(lane=None, hosted=False, named={"boxd"}, markers=set()) and entry.hosted
     ] == [entry for entry in journey_inventory if entry.hosted == "boxd"]
+    assert [
+        entry
+        for entry in journey_inventory
+        if entry.enabled(lane=None, hosted=False, named={"kosa8"}, markers=set()) and entry.hosted
+    ] == [entry for entry in journey_inventory if entry.hosted == "kosa8"]
     kubernetes = [entry for entry in journey_inventory if entry.kubernetes]
     assert len(kubernetes) == 6
     assert all(entry.enabled(lane=None, hosted=False, named=set(), markers={"kubernetes"}) for entry in kubernetes)

@@ -8,6 +8,7 @@ from a13n_harness.providers.environment.boxd.execution import BoxdExecution
 from a13n_harness.providers.environment.direct_local.execution import DirectLocalExecution
 from a13n_harness.providers.environment.docker.execution import DockerExecution
 from a13n_harness.providers.environment.e2b.execution import E2BExecution
+from a13n_harness.providers.environment.kosa8.execution import Kosa8Execution
 from a13n_harness.providers.environment.local_envd.provider import LocalEnvdExecution
 from a13n_harness.providers.environment.remote_envd.environment import RemoteEnvdExecution
 from a13n_harness.providers.environment.sprites.execution import SpritesExecution
@@ -17,6 +18,7 @@ from a13n_service.providers.environments.boxd.management import BoxdManagement
 from a13n_service.providers.environments.daytona.management import DaytonaManagement
 from a13n_service.providers.environments.docker.management import DockerManagement
 from a13n_service.providers.environments.e2b.management import E2BManagement
+from a13n_service.providers.environments.kosa8.management import Kosa8Management
 from a13n_service.providers.environments.modal.management import ModalManagement
 from a13n_service.providers.environments.sprites.management import SpritesManagement
 from a13n_service.providers.environments.vercel.management import VercelManagement
@@ -31,6 +33,7 @@ from a13n_service.providers.environments.vercel.management import VercelManageme
         LocalEnvdExecution,
         RemoteEnvdExecution,
         BoxdExecution,
+        Kosa8Execution,
         SpritesExecution,
         VercelExecution,
     ],
@@ -52,6 +55,7 @@ def test_execution_implementation_has_no_management_authority(implementation):
         E2BManagement,
         ModalManagement,
         BoxdManagement,
+        Kosa8Management,
         SpritesManagement,
         VercelManagement,
     ],

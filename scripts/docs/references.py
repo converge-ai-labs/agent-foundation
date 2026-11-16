@@ -24,6 +24,10 @@ from a13n_harness.providers.environment.e2b.configuration import (
     E2BCredential,
     E2BEnvironmentConfiguration,
 )
+from a13n_harness.providers.environment.kosa8.provider import (
+    Kosa8ConnectionConfiguration,
+    Kosa8EnvironmentConfiguration,
+)
 from a13n_harness.providers.environment.local_envd.configuration import (
     LocalEnvdEnvironmentConfiguration,
     LocalEnvdLaunchConfiguration,
@@ -178,6 +182,7 @@ ENVIRONMENT_CONFIGURATION_MODELS = (
     VercelEnvironmentConfiguration,
     SpritesEnvironmentConfiguration,
     BoxdEnvironmentConfiguration,
+    Kosa8EnvironmentConfiguration,
     RemoteEnvdEnvironmentConfiguration,
     HostLocalProviderConfiguration,
     DockerConnectionConfiguration,
@@ -189,6 +194,7 @@ ENVIRONMENT_CONFIGURATION_MODELS = (
     VercelConnectionConfiguration,
     SpritesConnectionConfiguration,
     BoxdConnectionConfiguration,
+    Kosa8ConnectionConfiguration,
     TokenCredential,
     HttpEnvdConnectionConfiguration,
     HttpEnvdCredential,
@@ -221,8 +227,9 @@ Choose the execution column for a fixed-target Harness connector, or the managem
 | Vercel Sandbox | [VercelEnvironmentConfiguration](#vercelenvironmentconfiguration) | [VercelRecipe](#vercelrecipe) | [VercelConnectionConfiguration](#vercelconnectionconfiguration) | [TokenCredential](#tokencredential) |
 | Fly.io Sprites | [SpritesEnvironmentConfiguration](#spritesenvironmentconfiguration) | [SpritesRecipe](#spritesrecipe) | [SpritesConnectionConfiguration](#spritesconnectionconfiguration) | [TokenCredential](#tokencredential) |
 | boxd | [BoxdEnvironmentConfiguration](#boxdenvironmentconfiguration) | [BoxdEnvironmentConfiguration](#boxdenvironmentconfiguration) | [BoxdConnectionConfiguration](#boxdconnectionconfiguration) | [TokenCredential](#tokencredential) |
+| kosa8 | [Kosa8EnvironmentConfiguration](#kosa8environmentconfiguration) | [Kosa8EnvironmentConfiguration](#kosa8environmentconfiguration) | [Kosa8ConnectionConfiguration](#kosa8connectionconfiguration) | [TokenCredential](#tokencredential) |
 
-boxd uses the same configuration model for execution and management and has no separate Service desktop recipe.
+boxd and kosa8 use the same configuration model for execution and management and have no separate Service desktop recipe.
 
 """
     emitted: set[str] = set()
