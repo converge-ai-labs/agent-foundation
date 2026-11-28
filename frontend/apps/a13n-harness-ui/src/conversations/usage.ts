@@ -81,9 +81,12 @@ export function usageSummary(
         : undefined,
     cost: modelCost(usage?.first_observed_at ? usage.combined : undefined),
     cache:
-      usage?.first_observed_at && total > 0 && cache != null
+      usage?.first_observed_at &&
+      total > 0 &&
+      cache != null &&
+      !usage.combined.unknown_cache_reads
         ? `${((100 * cache) / total).toFixed(1)}%`
-        : "—",
+        : undefined,
   };
 }
 export function elapsedTime(

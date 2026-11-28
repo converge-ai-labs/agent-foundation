@@ -735,6 +735,10 @@ class AcpTurn(AbstractHarnessPlugin):
         if usage.input_tokens + output_tokens + thought <= usage.total_tokens:
             output_tokens += thought
         input_tokens = max(usage.input_tokens, usage.total_tokens - output_tokens)
+        # Preserve the optional ACP counter alongside the normalized usage counters.
+        details = {"thoughts_tokens": thought} if thought else {}
+        if usage.cached_read_tokens is not None:
+            details["cached_read_tokens"] = usage.cached_read_tokens
         record_id = f"model-{uuid4().hex}"
         record = ModelUsageRecord(
             record_id=record_id,
@@ -753,7 +757,7 @@ class AcpTurn(AbstractHarnessPlugin):
             request_usage=BoundedRequestUsage(
                 input_tokens=input_tokens,
                 output_tokens=output_tokens,
-                details={"thoughts_tokens": thought} if thought else {},
+                details=details,
                 cache_read_tokens=usage.cached_read_tokens or 0,
                 cache_write_tokens=usage.cached_write_tokens or 0,
             ),

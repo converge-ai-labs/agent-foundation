@@ -148,6 +148,21 @@ it("renders legacy summaries without new attribution fields and does not invent 
   expect(number("Model cost - USD")).toBe("$0.1250");
 });
 
+it("shows an unknown cache-read count for incomplete ACP usage in the selected scope", () => {
+  render(
+    <TokenDetails
+      usage={{
+        ...usage,
+        combined: { ...usage.combined, unknown_cache_reads: 1 },
+      }}
+    />,
+  );
+  fireEvent.click(screen.getByText("Token breakdown"));
+  expect(number("Cache read")).toBe("Unknown");
+  fireEvent.click(screen.getByRole("button", { name: "This chat" }));
+  expect(number("Cache read")).toBe("8,000");
+});
+
 it("shows an empty scoped view without unknown-cost placeholders and restores totals on return", () => {
   render(<TokenDetails usage={{ ...usage, descendants: zero }} />);
   fireEvent.click(screen.getByRole("button", { name: "Subagents" }));

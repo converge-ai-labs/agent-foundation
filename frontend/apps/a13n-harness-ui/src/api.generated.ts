@@ -10490,6 +10490,11 @@ export interface components {
             unknown_provider_costs: number;
             /** Omitted Currency Receipts */
             omitted_currency_receipts: number;
+            /**
+             * Unknown Cache Reads
+             * @default 0
+             */
+            unknown_cache_reads?: number;
         };
         /** UsageWindow */
         UsageWindow: {

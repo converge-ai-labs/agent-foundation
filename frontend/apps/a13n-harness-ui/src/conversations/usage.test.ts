@@ -61,7 +61,7 @@ it("distinguishes missing usage from zero, partial costs and tiny nonzero costs"
     tokens: "—",
     contextPercent: undefined,
     cost: "—",
-    cache: "—",
+    cache: undefined,
   });
   expect(usageSummary({ ...usage, first_observed_at: null }).cost).toBe("—");
   expect(
@@ -84,7 +84,7 @@ it("distinguishes missing usage from zero, partial costs and tiny nonzero costs"
   ).toBe("<$0.0001");
   expect(
     usageSummary({ ...usage, combined: { ...totals, tokens: [] } }).cache,
-  ).toBe("—");
+  ).toBeUndefined();
   expect(
     usageSummary(usage, {
       thread_id: "thread-one",
@@ -92,6 +92,21 @@ it("distinguishes missing usage from zero, partial costs and tiny nonzero costs"
       latest_request_tokens: 1,
     }).contextPercent,
   ).toBeUndefined();
+});
+it("distinguishes a reported zero cache rate from missing ACP cache counts", () => {
+  const noHits: typeof totals = {
+    ...totals,
+    tokens: [
+      ["input_tokens", 800],
+      ["output_tokens", 200],
+      ["cache_read_tokens", 0],
+    ],
+  };
+  expect(usageSummary({ ...usage, combined: noHits }).cache).toBe("0.0%");
+  for (const recorded of [noHits, totals]) {
+    const combined = { ...recorded, unknown_cache_reads: 1 };
+    expect(usageSummary({ ...usage, combined }).cache).toBeUndefined();
+  }
 });
 it.each([
   [0, "0"],

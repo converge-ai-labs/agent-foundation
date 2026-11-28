@@ -97,6 +97,7 @@ class UsageTotals:
     provider_costs: tuple[tuple[str, Decimal], ...]
     unknown_provider_costs: int
     omitted_currency_receipts: int
+    unknown_cache_reads: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -151,6 +152,7 @@ class _Totals:
     tokens: dict[str, int] = field(default_factory=lambda: dict.fromkeys(_COUNTERS, 0))
     cost: Decimal = Decimal(0)
     unknown: int = 0
+    unknown_cache_reads: int = 0
     currencies: dict[str, Decimal] = field(default_factory=dict)
     unknown_provider: int = 0
     omitted_currency: int = 0
@@ -162,6 +164,9 @@ class _Totals:
             self.tokens["input_tokens"] += usage.input_tokens
             self.tokens["output_tokens"] += usage.output_tokens
             self.tokens["cache_read_tokens"] += usage.cache_read_tokens
+            if record.source == "acp" and usage.cache_read_tokens == 0 and "cached_read_tokens" not in usage.details:
+                # Legacy ACP zeros may have come from an omitted counter.
+                self.unknown_cache_reads += 1
             self.tokens["cache_write_tokens"] += usage.cache_write_tokens
             self.tokens["input_audio_tokens"] += usage.input_audio_tokens
             self.tokens["output_audio_tokens"] += usage.output_audio_tokens
@@ -190,6 +195,7 @@ class _Totals:
             provider_costs=tuple(sorted(self.currencies.items())),
             unknown_provider_costs=self.unknown_provider,
             omitted_currency_receipts=self.omitted_currency,
+            unknown_cache_reads=self.unknown_cache_reads,
         )
 
 

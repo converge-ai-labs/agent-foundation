@@ -153,7 +153,12 @@ function TokenRows({ totals }: { totals: Totals }) {
   const rows = [
     [t("Input tokens"), tokens.get("input_tokens") ?? 0],
     [t("Output tokens"), tokens.get("output_tokens") ?? 0],
-    [t("Cache read"), tokens.get("cache_read_tokens") ?? 0],
+    [
+      t("Cache read"),
+      totals.unknown_cache_reads
+        ? undefined
+        : (tokens.get("cache_read_tokens") ?? 0),
+    ],
     [t("Cache write"), tokens.get("cache_write_tokens") ?? 0],
     [t("Model requests"), totals.model_requests],
     ...(
@@ -171,7 +176,7 @@ function TokenRows({ totals }: { totals: Totals }) {
       {rows.map(([label, value]) => (
         <Fragment key={label}>
           <dt>{label}</dt>
-          <dd>{count(value)}</dd>
+          <dd>{value == null ? t("Unknown") : count(value)}</dd>
         </Fragment>
       ))}
     </dl>

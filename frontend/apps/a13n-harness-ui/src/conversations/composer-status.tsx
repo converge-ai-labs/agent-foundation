@@ -124,12 +124,16 @@ export function ComposerStatus({
             context_window: acpContext.size,
           }
         : context.data;
-  const hideExternalContext =
-    external && !debug && tokens == null && contextData?.context_window == null;
   const summary = usageSummary(
     usage.data,
     contextData ? { ...contextData, latest_request_tokens: tokens } : undefined,
   );
+  const hideExternalContext =
+    external &&
+    !debug &&
+    tokens == null &&
+    contextData?.context_window == null &&
+    summary.cache == null;
   const percent = summary.contextPercent;
   const contextLabel = percent == null ? "—" : `${Math.round(percent)}%`;
   const stale = !!(
@@ -254,6 +258,7 @@ export function ComposerStatus({
                                 "This model has not provided a context limit, so its used percentage is unavailable.",
                               )
                         }`}
+                      {` ${t("Cache rate is cache-read tokens divided by total input and output tokens. Missing cache counts leave the rate unavailable.")}`}
                     </HelpTip>
                   )}
                   <Button
@@ -303,7 +308,7 @@ export function ComposerStatus({
                             }
                           }}
                           compact
-                          cacheRate={summary.cache}
+                          cacheRate={summary.cache ?? "—"}
                         />
                       </div>
                     ) : (
