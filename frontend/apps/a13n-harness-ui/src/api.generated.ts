@@ -5064,7 +5064,7 @@ export interface components {
              * Comparison
              * @default null
              */
-            comparison?: ("staged" | "unstaged" | "untracked") | null;
+            comparison?: ("staged" | "unstaged" | "untracked" | "branch") | null;
         };
         /** ChatGPTSubscriptionAuthentication */
         ChatGPTSubscriptionAuthentication: {
@@ -5266,6 +5266,29 @@ export interface components {
             arguments?: components["schemas"]["JsonValue"] | null;
             result?: components["schemas"]["JsonValue"] | null;
         };
+        /** Citation */
+        Citation: {
+            /** Sources */
+            sources: components["schemas"]["CitationSource"][];
+            /** @default null */
+            anchor?: components["schemas"]["CitationAnchor"] | null;
+        };
+        /**
+         * CitationAnchor
+         * @description Half-open Unicode code-point range in the item's text.
+         */
+        CitationAnchor: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "content" | "marker";
+            /** Start */
+            start: number;
+            /** End */
+            end: number;
+        };
+        CitationSource: components["schemas"]["WebCitationSource"] | components["schemas"]["DocumentCitationSource"];
         /** CodexDictationConfiguration */
         CodexDictationConfiguration: {
             group?: components["schemas"]["ResourceId"] | null;
@@ -5953,6 +5976,29 @@ export interface components {
             /** Truncated */
             truncated: boolean;
         };
+        /** DocumentCitationSource */
+        DocumentCitationSource: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "document";
+            /**
+             * Document Id
+             * @default null
+             */
+            document_id?: string | null;
+            /**
+             * Title
+             * @default null
+             */
+            title?: string | null;
+            /**
+             * Excerpts
+             * @default []
+             */
+            excerpts?: string[];
+        };
         /** DraftSummary */
         DraftSummary: {
             /** Thread Id */
@@ -6465,6 +6511,15 @@ export interface components {
             /** Peak */
             peak: number;
         };
+        /** GitBranchChange */
+        GitBranchChange: {
+            /** Path */
+            path: string;
+            /** Original Path */
+            original_path?: string | null;
+            /** Status */
+            status: string;
+        };
         /** GitChange */
         GitChange: {
             /** Path */
@@ -6512,9 +6567,13 @@ export interface components {
              * Comparison
              * @enum {string}
              */
-            comparison: "staged" | "unstaged" | "untracked";
+            comparison: "staged" | "unstaged" | "untracked" | "branch";
             /** Head Oid */
             head_oid: string | null;
+            /** Base Ref */
+            base_ref?: string | null;
+            /** Base Oid */
+            base_oid?: string | null;
             /** Index Revision */
             index_revision: string;
             /** Revision */
@@ -6535,7 +6594,7 @@ export interface components {
              * Comparison
              * @enum {string}
              */
-            comparison: "staged" | "unstaged" | "untracked";
+            comparison: "staged" | "unstaged" | "untracked" | "branch";
             /** Index Revision */
             index_revision: string;
             /** Revision */
@@ -6547,6 +6606,10 @@ export interface components {
             presentation: "text" | "binary" | "unchanged";
             /** Text */
             text?: string | null;
+            /** Base Ref */
+            base_ref?: string | null;
+            /** Base Oid */
+            base_oid?: string | null;
         };
         /** GitDiscovery */
         GitDiscovery: {
@@ -6595,6 +6658,17 @@ export interface components {
             entries: components["schemas"]["GitChange"][];
             /** Next Offset */
             next_offset: number | null;
+            /** Base Ref */
+            base_ref?: string | null;
+            /** Base Oid */
+            base_oid?: string | null;
+            /**
+             * Branch Entries
+             * @default []
+             */
+            branch_entries?: components["schemas"]["GitBranchChange"][];
+            /** Branch Error */
+            branch_error?: string | null;
         };
         /**
          * GoalView
@@ -10123,6 +10197,11 @@ export interface components {
              * @default false
              */
             text_truncated?: boolean;
+            /**
+             * Citations
+             * @default []
+             */
+            citations?: components["schemas"]["Citation"][];
             metadata?: components["schemas"]["ContentMetadata"];
             /**
              * Kind
@@ -10371,6 +10450,8 @@ export interface components {
             usage?: components["schemas"]["CodexUsage"] | components["schemas"]["GrokUsage"] | components["schemas"]["PluginUsageSnapshot"] | null;
             /** Error */
             error?: string | null;
+            /** Required Action */
+            required_action?: ("reauthenticate" | "refresh") | null;
             /** Rejected */
             rejected?: {
                 [key: string]: number;
@@ -10618,6 +10699,26 @@ export interface components {
              * Format: date-time
              */
             expires_at: string;
+        };
+        /** WebCitationSource */
+        WebCitationSource: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "web";
+            /** Url */
+            url: string;
+            /**
+             * Title
+             * @default null
+             */
+            title?: string | null;
+            /**
+             * Excerpts
+             * @default []
+             */
+            excerpts?: string[];
         };
         /** WebProviderCatalogView */
         WebProviderCatalogView: {
@@ -10925,6 +11026,11 @@ export interface components {
              * @default null
              */
             memory_sources?: components["schemas"]["MemorySource"][] | null;
+            /**
+             * Citations
+             * @default null
+             */
+            citations?: components["schemas"]["Citation"][] | null;
         };
         /** @enum {string} */
         ItemState: "in_progress" | "completed" | "interrupted" | "failed";
@@ -11817,7 +11923,7 @@ export interface components {
              * @default unstaged
              * @enum {string}
              */
-            comparison?: "staged" | "unstaged" | "untracked";
+            comparison?: "staged" | "unstaged" | "untracked" | "branch";
             /** Expected Revision */
             expected_revision: string;
             /** Start Line */
@@ -15361,7 +15467,7 @@ export interface operations {
             query: {
                 repository_path: string;
                 path: string;
-                comparison?: "staged" | "unstaged" | "untracked";
+                comparison?: "staged" | "unstaged" | "untracked" | "branch";
                 expected_revision?: string | null;
             };
             header?: never;
