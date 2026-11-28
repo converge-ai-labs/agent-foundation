@@ -4140,7 +4140,8 @@
               "enum": [
                 "staged",
                 "unstaged",
-                "untracked"
+                "untracked",
+                "branch"
               ],
               "type": "string",
               "default": "unstaged",
@@ -14767,7 +14768,8 @@
                 "enum": [
                   "staged",
                   "unstaged",
-                  "untracked"
+                  "untracked",
+                  "branch"
                 ],
                 "type": "string"
               },
@@ -15305,6 +15307,84 @@
           "status"
         ],
         "title": "ChildToolCallView"
+      },
+      "Citation": {
+        "additionalProperties": false,
+        "properties": {
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/CitationSource"
+            },
+            "maxItems": 4,
+            "minItems": 1,
+            "title": "Sources",
+            "type": "array"
+          },
+          "anchor": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CitationAnchor"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "sources"
+        ],
+        "title": "Citation",
+        "type": "object"
+      },
+      "CitationAnchor": {
+        "additionalProperties": false,
+        "description": "Half-open Unicode code-point range in the item's text.",
+        "properties": {
+          "kind": {
+            "enum": [
+              "content",
+              "marker"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "start": {
+            "minimum": 0,
+            "title": "Start",
+            "type": "integer"
+          },
+          "end": {
+            "exclusiveMinimum": 0,
+            "title": "End",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kind",
+          "start",
+          "end"
+        ],
+        "title": "CitationAnchor",
+        "type": "object"
+      },
+      "CitationSource": {
+        "discriminator": {
+          "mapping": {
+            "document": "#/components/schemas/DocumentCitationSource",
+            "web": "#/components/schemas/WebCitationSource"
+          },
+          "propertyName": "kind"
+        },
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/WebCitationSource"
+          },
+          {
+            "$ref": "#/components/schemas/DocumentCitationSource"
+          }
+        ]
       },
       "CodexDictationConfiguration": {
         "properties": {
@@ -17408,6 +17488,55 @@
         ],
         "title": "DiskMetrics"
       },
+      "DocumentCitationSource": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "document",
+            "default": "document",
+            "title": "Kind",
+            "type": "string"
+          },
+          "document_id": {
+            "anyOf": [
+              {
+                "maxLength": 2048,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Document Id"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Title"
+          },
+          "excerpts": {
+            "default": [],
+            "items": {
+              "maxLength": 512,
+              "type": "string"
+            },
+            "maxItems": 2,
+            "title": "Excerpts",
+            "type": "array"
+          }
+        },
+        "title": "DocumentCitationSource",
+        "type": "object"
+      },
       "DraftSummary": {
         "properties": {
           "thread_id": {
@@ -18975,6 +19104,40 @@
         ],
         "title": "Gauge"
       },
+      "GitBranchChange": {
+        "properties": {
+          "path": {
+            "type": "string",
+            "maxLength": 4096,
+            "minLength": 1,
+            "title": "Path"
+          },
+          "original_path": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 4096,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Original Path"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "path",
+          "status"
+        ],
+        "title": "GitBranchChange"
+      },
       "GitChange": {
         "properties": {
           "path": {
@@ -19084,7 +19247,8 @@
             "enum": [
               "staged",
               "unstaged",
-              "untracked"
+              "untracked",
+              "branch"
             ],
             "title": "Comparison"
           },
@@ -19098,6 +19262,28 @@
               }
             ],
             "title": "Head Oid"
+          },
+          "base_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Ref"
+          },
+          "base_oid": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Oid"
           },
           "index_revision": {
             "type": "string",
@@ -19179,7 +19365,8 @@
             "enum": [
               "staged",
               "unstaged",
-              "untracked"
+              "untracked",
+              "branch"
             ],
             "title": "Comparison"
           },
@@ -19214,6 +19401,28 @@
               }
             ],
             "title": "Text"
+          },
+          "base_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Ref"
+          },
+          "base_oid": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Oid"
           }
         },
         "additionalProperties": false,
@@ -19398,6 +19607,47 @@
               }
             ],
             "title": "Next Offset"
+          },
+          "base_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Ref"
+          },
+          "base_oid": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Oid"
+          },
+          "branch_entries": {
+            "items": {
+              "$ref": "#/components/schemas/GitBranchChange"
+            },
+            "type": "array",
+            "title": "Branch Entries",
+            "default": []
+          },
+          "branch_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Branch Error"
           }
         },
         "additionalProperties": false,
@@ -28941,6 +29191,14 @@
             "title": "Text Truncated",
             "default": false
           },
+          "citations": {
+            "items": {
+              "$ref": "#/components/schemas/Citation"
+            },
+            "type": "array",
+            "title": "Citations",
+            "default": []
+          },
           "metadata": {
             "$ref": "#/components/schemas/ContentMetadata"
           },
@@ -29638,6 +29896,21 @@
             ],
             "title": "Error"
           },
+          "required_action": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "reauthenticate",
+                  "refresh"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Required Action"
+          },
           "rejected": {
             "additionalProperties": {
               "type": "number"
@@ -30273,6 +30546,51 @@
           "expires_at"
         ],
         "title": "Wait"
+      },
+      "WebCitationSource": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "web",
+            "default": "web",
+            "title": "Kind",
+            "type": "string"
+          },
+          "url": {
+            "maxLength": 2048,
+            "minLength": 1,
+            "title": "Url",
+            "type": "string"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Title"
+          },
+          "excerpts": {
+            "default": [],
+            "items": {
+              "maxLength": 512,
+              "type": "string"
+            },
+            "maxItems": 2,
+            "title": "Excerpts",
+            "type": "array"
+          }
+        },
+        "required": [
+          "url"
+        ],
+        "title": "WebCitationSource",
+        "type": "object"
       },
       "WebProviderCatalogView": {
         "properties": {
@@ -30956,6 +31274,21 @@
             ],
             "default": null,
             "title": "Memory Sources"
+          },
+          "citations": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/Citation"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Citations"
           }
         },
         "required": [
@@ -33210,7 +33543,8 @@
             "enum": [
               "staged",
               "unstaged",
-              "untracked"
+              "untracked",
+              "branch"
             ],
             "title": "Comparison",
             "type": "string"
