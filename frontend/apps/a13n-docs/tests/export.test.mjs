@@ -108,6 +108,36 @@ test("the sitemap lists every page in both languages at its canonical URL", asyn
   }
 });
 
+test("every page describes itself to search results under a title of its own", async () => {
+  const sitemap = await readFile(new URL("sitemap.xml", output), "utf8");
+  const titles = new Map();
+  for (const [, url] of sitemap.matchAll(/<loc>(.+?)<\/loc>/g)) {
+    const path = url.slice("https://a13n.dev/docs/".length);
+    const html = await readFile(new URL(`${path}index.html`, output), "utf8");
+    assert.match(html, /<meta name="description" content="[^"]+"\/>/, url);
+    // A translation may keep its English title; the pair is one page in two languages.
+    const title = `${path.startsWith("zh-CN/") ? "zh-CN" : "en"} ${html.match(/<title>([^<]+)<\/title>/)[1]}`;
+    assert.ok(!titles.has(title), `${url} repeats ${titles.get(title)}`);
+    titles.set(title, url);
+  }
+  const title = async (path) =>
+    (await readFile(new URL(`${path}index.html`, output), "utf8")).match(
+      /<title>([^<]+)<\/title>/,
+    )[1];
+  assert.equal(
+    await title("a13n-harness/"),
+    "Harness: Embeddable Python agent SDK | a13n",
+  );
+  assert.equal(
+    await title("a13n-harness/environments/"),
+    "Environments | Harness | a13n",
+  );
+  assert.equal(
+    await title("a13n-service/api-reference/agents/create-agent/"),
+    "Create Agent | Service API reference | a13n",
+  );
+});
+
 test("machine-readable resources keep canonical English paths and untouched schemas", async () => {
   assert.equal(
     (await files(new URL("md/", output))).filter((path) => path.endsWith(".md"))

@@ -1,7 +1,7 @@
 ---
 title: Service
 sidebarTitle: Overview
-description: Self-hosted, multi-tenant agent execution platform providing distributed worker orchestration, enterprise RBAC, and durable persistence.
+description: Self-hosted AI agent platform. A multi-tenant managed agent runtime with distributed worker orchestration, enterprise RBAC, and durable persistence.
 ---
 
 **Service** is a resilient, self-hosted agent platform designed for platform engineers, infrastructure teams, and enterprise organizations. It manages identity, workspace isolation, durable execution, long-term memory, and background scheduling across distributed infrastructure.

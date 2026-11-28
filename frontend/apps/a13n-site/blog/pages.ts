@@ -183,7 +183,10 @@ function contents(headings: Heading[]) {
 }
 
 export function postPage(post: Post, posts: Post[]) {
-  const others = posts.filter((other) => other !== post).slice(0, 3);
+  // The posts that follow this one, continuing from the newest after the oldest,
+  // so every post is linked from other posts and not only from the index.
+  const at = posts.indexOf(post);
+  const others = [...posts.slice(at + 1), ...posts.slice(0, at)].slice(0, 3);
   const body = `    <span class="progress" aria-hidden="true"></span>
     <main>
       <article>

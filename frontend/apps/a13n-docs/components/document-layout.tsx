@@ -11,7 +11,18 @@ export const baseMetadata: Metadata = {
   title: { default: site.name, template: `%s | ${site.name}` },
   description: site.description,
   icons: { icon: { url: logo.src, type: "image/svg+xml" } },
-  openGraph: { siteName: site.name, type: "website" },
+  openGraph: {
+    siteName: site.name,
+    type: "website",
+    images: [
+      {
+        url: `${site.website}social-preview.png`,
+        width: 1200,
+        height: 630,
+        alt: `${site.name} logo`,
+      },
+    ],
+  },
 };
 
 export const viewport: Viewport = {

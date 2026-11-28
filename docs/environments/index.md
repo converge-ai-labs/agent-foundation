@@ -1,7 +1,7 @@
 ---
 title: Environments
 sidebarTitle: Overview
-description: Unified execution runtime for reading files, executing shell commands, and driving computer automation across local paths, containers, and cloud sandboxes.
+description: Unified execution environments and sandboxes for AI agents. Read files, run shell commands, and drive computer automation across local paths, containers, and cloud sandboxes.
 ---
 
 **Environments** provides a portable execution interface for filesystems, OS processes, and desktop GUI operations. Your application or Agent uses the exact same API whether working in a local directory, a Docker container, or a cloud microVM.
