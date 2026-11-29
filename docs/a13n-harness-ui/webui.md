@@ -155,6 +155,8 @@ By default, viewing the latest saved output in a focused chat, sending a message
 
 A Coordinator focuses on planning, delegation, and review while delegating substantive work to independent worker conversations.
 
+For example, if you authorize opening a PR, the Coordinator can do that without asking again. Before merging or deploying, it asks what else you authorize. Look for a question card, or an explicit question at the end of its reply when cards are unavailable.
+
 1. Select a Project, enable **Coordinate agents** in **Chat options**, and send your objective (or convert an idle Project chat via **Make Coordinator**).
 2. Expand the Coordinator in the sidebar to inspect its workers, or click **New worker** to assign a task directly.
 3. Toggle **Pause/Enable automatic follow-up** in the Coordinator menu to control whether worker completion events automatically wake the Coordinator.

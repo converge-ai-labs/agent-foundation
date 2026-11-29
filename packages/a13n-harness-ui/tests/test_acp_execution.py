@@ -1601,6 +1601,8 @@ async def test_acp_promote_coordinator_retires_ordinary_session_and_refreshes_to
         coord_instructions = json.loads(await _latest_reply_text(app, thread.thread_id) or "{}")
         coord_joined = "\n".join(block["text"] for block in coord_instructions["content"])
         assert "create_worker" in coord_joined
+        assert "Before performing or delegating a consequential action" in coord_joined
+        assert "ask_user_question" in coordinator_payload["tools"]
         assert (
             str((BUILTIN_COORDINATOR_SKILLS_ROOT.resolve() / "coordinate-worktree-pr" / "SKILL.md").as_posix())
             in coord_joined

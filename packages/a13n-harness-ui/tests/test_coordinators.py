@@ -190,6 +190,9 @@ async def test_coordinator_instructions_follow_role_not_optional_settings(tmp_pa
                 "Handle simple questions, lightweight checks, and review directly",
                 "Keep tightly coupled implementation on one continuing worker mainline",
                 "not as a substitute for worker Threads that own substantive execution",
+                "Before performing or delegating a consequential action",
+                "ask_user_question` if available",
+                "a standalone question naming the blocked action",
             ):
                 assert (clause in instructions) == coordinator
             if coordinator:
