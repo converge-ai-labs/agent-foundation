@@ -96,6 +96,8 @@ Click the current Model in the composer footer to change the **Agent**, **Model*
 
 ## Pending questions, approvals, and external results
 
+For an ACP or MCP input request, choose **Response needed** above the composer to jump to the form, even while reading earlier messages.
+
 When an Agent pauses for input, respond in the decision card:
 
 | Request           | What to do                                                            |

@@ -186,6 +186,10 @@ function ConversationContent({
   const guest = useGuestAccess();
   const status = useStatus();
   const mcpInputs = useMcpInputRequests(threadId, !guest && !!detail.data);
+  const hasPendingMcpInput = !guest && !!mcpInputs.data?.length;
+  const responseNeeded =
+    hasPendingMcpInput || !!detail.data?.deferred_requests?.length;
+  const mcpInputTarget = useRef<HTMLDivElement>(null);
   const readOnly = !!detail.data?.thread.memory_scope;
   const connectorOffers = useConnectorOffers(
     threadId,
@@ -1424,7 +1428,7 @@ function ConversationContent({
                         !showGoal &&
                         !hasLater &&
                         !thread?.archived &&
-                        !detail.data?.deferred_requests?.length ? (
+                        !responseNeeded ? (
                           <RunActivity
                             recovery={display.recovery}
                             activity={operation}
@@ -1449,12 +1453,19 @@ function ConversationContent({
                       }
                     />
                     {decisions.portal}
-                    {!guest && (
-                      <McpInputs
-                        threadId={threadId}
-                        requests={mcpInputs.data}
-                        reconcile={() => void mcpInputs.refetch()}
-                      />
+                    {hasPendingMcpInput && (
+                      <div
+                        ref={mcpInputTarget}
+                        tabIndex={-1}
+                        role="group"
+                        aria-label={t("Response needed")}
+                      >
+                        <McpInputs
+                          threadId={threadId}
+                          requests={mcpInputs.data}
+                          reconcile={() => void mcpInputs.refetch()}
+                        />
+                      </div>
                     )}
                   </MessageBranchProvider>
                 </PauseConversationFollowing>
@@ -1518,17 +1529,23 @@ function ConversationContent({
             </div>
           </div>
         </div>
-        {(newOutput ||
-          (hasLater && !!detail.data?.deferred_requests?.length)) && (
+        {(hasPendingMcpInput || newOutput || (hasLater && responseNeeded)) && (
           <Button
             className={styles.newOutput}
             variant="outline"
-            onClick={backToLatest}
+            onClick={() => {
+              const target = mcpInputTarget.current;
+              if (!target) return backToLatest();
+              // The live form is mounted even when reading an earlier window.
+              interruptScroll();
+              target.focus({ preventScroll: true });
+              target.scrollIntoView({ block: "start" });
+              if (reader.current)
+                readingAnchor.current = captureReadingAnchor(reader.current);
+            }}
           >
             <ArrowDown />
-            {detail.data?.deferred_requests?.length
-              ? t("Response needed")
-              : t("New output")}
+            {responseNeeded ? t("Response needed") : t("New output")}
           </Button>
         )}
         {!hasComposer && renderWorkInspector?.()}

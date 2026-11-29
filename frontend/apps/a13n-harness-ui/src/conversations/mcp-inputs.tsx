@@ -43,9 +43,11 @@ type PermissionOption = Schema<"PermissionOptionView">;
 
 export function useMcpInputRequests(threadId: string, enabled = true) {
   const { client } = useTransport();
-  return useQuery({
+  return useQuery<Request[]>({
     queryKey: ["thread", threadId, "mcp-inputs"],
     enabled,
+    select: (requests) =>
+      requests.filter((request) => request.state === "pending"),
     queryFn: ({ signal }) =>
       result(
         client.GET("/api/threads/{thread_id}/mcp/inputs", {
@@ -67,16 +69,14 @@ export function McpInputs({
 }) {
   return (
     <>
-      {requests
-        ?.filter((request) => request.state === "pending")
-        .map((request) => (
-          <McpInput
-            key={request.request_id}
-            threadId={threadId}
-            request={request}
-            reconcile={reconcile}
-          />
-        ))}
+      {requests?.map((request) => (
+        <McpInput
+          key={request.request_id}
+          threadId={threadId}
+          request={request}
+          reconcile={reconcile}
+        />
+      ))}
     </>
   );
 }

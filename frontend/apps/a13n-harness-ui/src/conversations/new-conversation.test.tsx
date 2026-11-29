@@ -1877,7 +1877,7 @@ it("automatically loads the whole visible turn when away from the top", async ()
   ).toBeNull();
 });
 
-it("returns to the latest window when New output is clicked from a historical input", async () => {
+function mockTwoHistoryWindows() {
   const original = vi.mocked(fetch).getMockImplementation()!;
   vi.mocked(fetch).mockImplementation(async (request) => {
     const url = new URL((request as Request).url);
@@ -1890,7 +1890,7 @@ it("returns to the latest window when New output is clicked from a historical in
       tool_count: 0,
       steering_count: 0,
     });
-    if (url.pathname.endsWith("/inputs"))
+    if (url.pathname === `/api/threads/${id}/inputs`)
       return json({
         continuation_id: "initial:one",
         turns: [turn(true), turn(false)],
@@ -1920,6 +1920,77 @@ it("returns to the latest window when New output is clicked from a historical in
       newer_cursor: old ? "later" : null,
     });
   });
+}
+
+it("keeps an ACP question reachable from the latest and historical windows until it expires", async () => {
+  mockTwoHistoryWindows();
+  mount(`/threads/${id}`);
+  await screen.findByText("Latest answer");
+  const key = ["thread", id, "mcp-inputs"];
+  const request = {
+    request_id: "release-scope",
+    source: "acp",
+    mode: "question",
+    state: "pending",
+    thread_id: id,
+    server_id: "acp-antigravity",
+    server_name: "Antigravity",
+    questions: [
+      {
+        header: "Release",
+        question: "What should happen next?",
+        options: [
+          {
+            label: "Prepare only",
+            description: "Leave the release unpublished",
+          },
+          { label: "Publish", description: "Publish the reviewed release" },
+        ],
+      },
+    ],
+  };
+  await act(async () => {
+    queries.setQueryData(["thread", id, "detail"], {
+      ...threadDetail,
+      thread: { ...threadDetail.thread, root_activity: { state: "running" } },
+    });
+  });
+  await screen.findByText("Working…");
+  await act(async () => {
+    queries.setQueryData(key, [request]);
+  });
+  const question = await screen.findByRole("region", {
+    name: "Agent input request",
+  });
+  await screen.findByRole("button", { name: "Response needed" });
+  expect(screen.queryByText("Working…")).toBeNull();
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Input 1: Earlier task" }),
+  );
+  await screen.findByText("Earlier answer");
+  const target = screen.getByRole("group", { name: "Response needed" });
+  target.scrollIntoView = vi.fn(); // jsdom has no scrolling layout.
+  fireEvent.click(screen.getByRole("button", { name: "Response needed" }));
+  expect(document.activeElement).toBe(target);
+  expect(target.contains(question)).toBe(true);
+  expect(target.scrollIntoView).toHaveBeenCalledWith({ block: "start" });
+  expect(screen.getByText("Earlier answer")).toBeTruthy();
+  await act(async () => {
+    queries.setQueryData(key, [{ ...request, state: "expired" }]);
+  });
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("button", { name: "Response needed" }),
+    ).toBeNull(),
+  );
+  expect(
+    screen.queryByRole("region", { name: "Agent input request" }),
+  ).toBeNull();
+  expect(writes).toHaveLength(0);
+});
+
+it("returns to the latest window when New output is clicked from a historical input", async () => {
+  mockTwoHistoryWindows();
   mount(`/threads/${id}`);
   await screen.findByText("Latest answer");
   fireEvent.click(
