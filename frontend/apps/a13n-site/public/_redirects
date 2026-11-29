@@ -36,6 +36,10 @@
 /docs/zh-CN/a13n-harness/tool-proxy /docs/zh-CN/a13n-harness/tool-search/ 301
 /docs/zh-CN/a13n-harness/tool-proxy/ /docs/zh-CN/a13n-harness/tool-search/ 301
 
+# Paths are case-sensitive, so the lowercase spelling of the Chinese locale goes to the same page.
+/docs/zh-cn /docs/zh-CN/ 301
+/docs/zh-cn/* /docs/zh-CN/:splat 301
+
 # Service API operations renamed since publication keep their old reference URLs.
 # Each pair is the same HTTP method and path in the OpenAPI document.
 /docs/a13n-service/api-reference/agents/compare-revisions /docs/a13n-service/api-reference/agents/compare-agent-revisions/ 301

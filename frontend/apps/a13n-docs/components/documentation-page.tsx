@@ -17,7 +17,7 @@ import { withPageDocument } from "@/lib/openapi-page";
 import { markdownUrl, site, sourceUrl } from "@/lib/site";
 import { relativeLink } from "@/lib/relative-link";
 import { type Locale, localeUrl } from "@/lib/i18n";
-import { type DocsPage as SourcePage, source } from "@/lib/source";
+import { type DocsPage as SourcePage, indexable, source } from "@/lib/source";
 
 const slots = { footer: PageFooter };
 
@@ -119,17 +119,24 @@ export function pageMetadata(slug: string[], locale: Locale): Metadata {
   if (!page) notFound();
   const title = metadataTitle(page, locale);
   const description = metadataDescription(page, locale);
+  const reference = page.type === "openapi";
   return {
     title,
     description,
     alternates: {
       canonical: page.url,
-      languages: {
-        en: localeUrl(page.url, "en"),
-        "zh-CN": localeUrl(page.url, "zh-CN"),
-        "x-default": localeUrl(page.url, "en"),
-      },
+      languages: reference
+        ? undefined
+        : {
+            en: localeUrl(page.url, "en"),
+            // Simplified Chinese for readers in every region, not only mainland China.
+            "zh-Hans": localeUrl(page.url, "zh-CN"),
+            "x-default": localeUrl(page.url, "en"),
+          },
     },
+    robots: indexable(page, locale)
+      ? undefined
+      : { index: false, follow: true },
     // Next replaces the layout's Open Graph object, so keep its site fields.
     openGraph: {
       ...baseMetadata.openGraph,

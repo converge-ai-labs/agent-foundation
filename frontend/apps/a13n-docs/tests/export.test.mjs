@@ -48,7 +48,12 @@ test("every human document has a Chinese static page with matching section ancho
       );
     assert.deepEqual(headings(chinese), headings(english), path);
     assert.match(chinese, /rel="alternate" hrefLang="en"/);
-    assert.match(chinese, /rel="alternate" hrefLang="zh-CN"/);
+    assert.ok(
+      chinese.includes(
+        `rel="alternate" hrefLang="zh-Hans" href="https://a13n.dev/docs/zh-CN/${pageDirectory(path)}"`,
+      ),
+      path,
+    );
   }
 });
 
@@ -106,6 +111,23 @@ test("the sitemap lists every page in both languages at its canonical URL", asyn
     );
     assert.ok(html.includes(`<link rel="canonical" href="${url}"/>`), url);
   }
+});
+
+test("a translated API reference page stays out of search results in favor of the English one", async () => {
+  const sitemap = await readFile(new URL("sitemap.xml", output), "utf8");
+  const operation = "a13n-service/api-reference/agents/create-agent/";
+  const page = (path) => readFile(new URL(`${path}index.html`, output), "utf8");
+  assert.match(
+    await page(`zh-CN/${operation}`),
+    /<meta name="robots" content="noindex, follow"\/>/,
+  );
+  assert.doesNotMatch(await page(operation), /<meta name="robots"/);
+  assert.doesNotMatch(await page("zh-CN/a13n-service/"), /<meta name="robots"/);
+  assert.ok(sitemap.includes(`<loc>https://a13n.dev/docs/${operation}</loc>`));
+  assert.ok(!sitemap.includes(`/docs/zh-CN/${operation}`));
+  assert.ok(
+    sitemap.includes("<loc>https://a13n.dev/docs/zh-CN/a13n-service/</loc>"),
+  );
 });
 
 test("every page describes itself to search results under a title of its own", async () => {
