@@ -1045,6 +1045,8 @@ async def test_analysis_filters_root_metadata_before_sampling_and_freezes_select
     assert result.status_code == 201, result.text
     accepted = result.json()
     assert accepted["selection"]["attribute"] == selectors
+    prompt = json.loads(await analysis_input(service, accepted["run_id"]))
+    assert prompt["attribute"] == selectors
     expected = {"trace_id": TRACE, "run_id": run["id"]}
     if scope == "session":
         expected["session_id"] = run["session_id"]
@@ -1068,6 +1070,7 @@ async def test_analysis_filters_root_metadata_before_sampling_and_freezes_select
     assert replay.status_code == 200, replay.text
     assert replay.json()["id"] == accepted["id"]
     assert replay.json()["selected_traces"] == accepted["selected_traces"]
+    assert json.loads(await analysis_input(service, accepted["run_id"])) == prompt
     changed = await service.client.post(
         "/api/v1/finding-analyses", json={**body, "attribute": ["order.id:another"]}, headers=headers
     )
@@ -1134,3 +1137,44 @@ async def test_analysis_metadata_empty_pages_are_bounded_and_do_not_start_an_ana
     assert result.json()["error"]["details"]["field"] == "selection"
     assert len(backend.requests) == 5
     assert (await service.client.get("/api/v1/finding-analyses")).json()["items"] == []
+
+
+@pytest.mark.timeout(180)
+async def test_agent_metadata_selection_retains_the_documented_unfiltered_run_cap(service, scripted_model, runs_kit):
+    agent, oldest = await target(service, scripted_model, runs_kit)
+    for index in range(100):
+        scripted_model.say("Done")
+        await runs_kit.start_thread(service, agent, f"Newer Run {index}")
+        await (await runs_kit.attempt(service))
+
+    class OldMatchBackend(Backend):
+        async def query(self, query):
+            self.requests.append(query)
+            assert query.attributes["deployment"] == "production"
+            run_id = query.attributes.get("a13n.observation.metadata.service_run_id")
+            return SpanPage(items=[self.root] if run_id in (None, oldest["id"]) else [], next_cursor=None)
+
+    backend = OldMatchBackend(service, oldest["id"])
+    backend.root = backend.root.model_copy(
+        update={"attributes": {**backend.root.attributes, "deployment": "production"}}
+    )
+    service.app.state.runtime = replace(service.runtime, traces=backend)
+    body = {"attribute": ["deployment:production"]}
+    scoped = await service.client.post(
+        "/api/v1/finding-analyses",
+        json={**body, "agent_id": agent["id"]},
+        headers={"Idempotency-Key": "agent-old-match"},
+    )
+    assert scoped.status_code == 400, scoped.text
+    assert len(backend.requests) == 100
+    assert all(query.limit == 1 for query in backend.requests)
+    assert oldest["id"] not in {
+        query.attributes["a13n.observation.metadata.service_run_id"] for query in backend.requests
+    }
+    backend.requests.clear()
+    workspace = await service.client.post(
+        "/api/v1/finding-analyses", json=body, headers={"Idempotency-Key": "workspace-old-match"}
+    )
+    assert workspace.status_code == 201, workspace.text
+    assert workspace.json()["selected_traces"] == [{"trace_id": TRACE, "run_id": oldest["id"]}]
+    assert len(backend.requests) == 1

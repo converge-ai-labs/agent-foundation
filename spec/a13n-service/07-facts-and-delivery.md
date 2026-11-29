@@ -443,11 +443,13 @@ Severity describes potential impact: `critical` for material harm or broad task 
 
 ### Metadata selection
 
-Time-range analysis accepts optional `attribute` selectors with the [trace listing](#trace-query) syntax, bounds and redaction rules. All selectors match root-span attributes with AND and combine with workspace, Agent or Session scope. A single `trace_id` cannot be combined with nonempty selectors. Unsupported or invalid selectors are rejected even when the selected Agent has no candidate Runs.
+Multi-trace analysis (workspace, Agent or Session scope) accepts optional `attribute` selectors with the [trace listing](#trace-query) syntax, bounds and redaction rules. All selectors match non-`a13n.` root-span attributes with AND. These attributes are externally recorded, for example by a deployment's OpenTelemetry processor; Service does not export Session/Run labels as custom root attributes. A single `trace_id` cannot be combined with nonempty selectors. Unsupported or invalid selectors are rejected even when the selected Agent has no candidate Runs.
 
-Providers apply selectors before candidate sampling; Service independently checks returned roots and continues through empty pages within the existing scan budget. Selection remains manually initiated; no matches return `invalid_argument` without accepting an analysis Run.
+Workspace and Session queries apply selectors at the provider before root sampling. Agent scope first selects the newest 100 ended Runs in the window without metadata filtering, then queries each selected Run with the selectors. This can require up to 100 provider calls, with at most four concurrent, and can omit an older matching Run that workspace scope would find. The same scan budget bounds empty-page traversal. Service independently checks returned roots. Accepted analyses mark `selection_truncated` when their candidate or final selection is capped; no matches return `invalid_argument` without accepting an analysis Run, including when the Agent pre-cap excluded all matching Runs. Narrow the Agent time window or use workspace scope to investigate an older match.
 
-The accepted `selection` freezes the selectors and resolved time window alongside `selected_traces` and `selection_truncated`; identical idempotent retries return that selection without querying telemetry again. Omitting selectors or supplying an empty list retains existing selection and retry behavior. These selectors describe the initial analysis targets; additional evidence reads retain ordinary workspace authority.
+The accepted `selection` freezes the selectors and resolved time window alongside `selected_traces` and `selection_truncated`; identical idempotent retries return that selection without querying telemetry again. The Finding Agent receives the selectors in its frozen `AnalysisInput.attribute`. Omitting selectors or supplying an empty list retains existing selection and retry behavior. These selectors describe the initial analysis targets; additional evidence reads retain ordinary workspace authority.
+
+Skill availability and access summaries already occur on root spans as `a13n.skills.available` and `a13n.skills.accessed`. Their reserved namespace and array values require separate selection support. This scalar root-attribute interface also excludes child-span matching.
 
 ## Invariants
 

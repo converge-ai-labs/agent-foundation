@@ -111,6 +111,7 @@ async def _candidate_roots(
     if body.agent_id or body.session_ids:
         async with short_session(runtime.storage) as session:
             if body.agent_id:
+                # Agent scope caps unfiltered Runs before querying each Run's trace metadata.
                 run_ids = list(
                     await session.scalars(
                         select(RunRow.id)
@@ -286,6 +287,7 @@ async def start(
     analysis_id = new_object_id("fan")
     task = AnalysisInput(
         analysis_id=analysis_id,
+        attribute=body.attribute,
         targets=[Target.model_validate({**item.model_dump(), **targets[item.trace_id]}) for item in selected],
         presets={key: preset.RULES[key] for key in body.presets},
         requirements=body.instructions,

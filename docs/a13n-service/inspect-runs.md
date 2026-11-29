@@ -39,7 +39,7 @@ Use **Insights → Findings** to turn trace evidence into a reviewed improvement
 
 Analysis requires a trace query backend. Starting it automatically maintains the built-in Finding Agent's required tools while preserving your model, supported model settings and supplemental instructions. No separate preparation is needed. Selection scans at most 100 roots and chooses at most 20 traces. Execution/recovery rules prioritize failed runs and error/fatal roots within that scan. Counts report how many traces were selected, read, and cited; review findings against their linked span evidence before changing configuration.
 
-To analyze traces for a business operation through the API, add `attribute` selectors to `POST /api/v1/finding-analyses`:
+If your OpenTelemetry processor or another external integration records non-`a13n.` root-span attributes, you can select them through `POST /api/v1/finding-analyses`. For example, if it records `order.id` and `deployment`:
 
 ```sh
 curl -fsS "$A13N_URL/api/v1/finding-analyses" \
@@ -49,7 +49,11 @@ curl -fsS "$A13N_URL/api/v1/finding-analyses" \
   -d '{"attribute":["order.id:123","deployment:production"],"max_traces":10}'
 ```
 
-The example selects traces whose root span records both attributes, using the default one-day window. You can add `started_after` / `started_before` and an Agent or Session scope. Up to eight selectors use the same `key:value` rules as the trace listing; values may contain colons. Filtering happens before candidate sampling. The analysis history retains the conditions, resolved window and selected Trace/Run pairs; retrying the same request with the same idempotency key returns the accepted selection. No matches produce an error without starting an analysis. Check `selection_truncated` for a bounded selection. Skill access and other child-span attributes require separate selection support.
+The example selects traces whose root span records both attributes, using the default one-day window. Service does not export Session/Run labels as custom root attributes. Up to eight selectors use the same `key:value` rules as the trace listing; values may contain colons. You can add `started_after` / `started_before` and an Agent or Session scope.
+
+Workspace and Session scopes filter at the provider before sampling roots. Agent scope first limits the search to its newest 100 ended Runs in the window, then queries their metadata, with up to 100 provider calls and four concurrent calls. An older matching Run can therefore be absent from Agent-scoped results even when workspace scope finds it. Narrow the Agent's time window or use workspace scope to investigate older matches. No matches produce an error without starting an analysis. Accepted analyses report bounded selection through `selection_truncated`.
+
+The analysis history retains the conditions, resolved window and selected Trace/Run pairs; its details panel shows the attribute conditions. Finding Agent receives them with its initial targets. Retrying the same request with the same idempotency key returns the accepted selection. Skill availability/access summaries already exist on root spans, but their reserved `a13n.` names and array values need separate selector support. Child-span matching also remains separate.
 
 Categories group observed symptoms across unclear requests, instruction issues, tool design, tool usage, tool execution, answer quality, context gaps, workflow issues and boundary violations; inspect the cited spans to confirm the underlying root cause. Policy-expected permission denials reflect normal enforcement, while unsupported success claims belong under answer quality.
 
