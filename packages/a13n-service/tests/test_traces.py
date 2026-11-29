@@ -230,6 +230,16 @@ async def test_every_span_an_attempt_exports_carries_its_correlation(service, sc
     agent = await runs_kit.create_agent(service, scripted_model)
     scripted_model.say("done")
     run_id = (await runs_kit.start_thread(service, agent, "hello"))["run"]["id"]
+    revision = (
+        await service.client.get(f"{service.api}/agents/{agent['id']}/revisions/{agent['default_revision_id']}")
+    ).json()
+    newer = await service.client.post(
+        f"{service.api}/agents/{agent['id']}/revisions",
+        json={"config": {**revision["config"], "instructions": "New default"}, "make_default": True},
+        headers=runs_kit.if_match(agent),
+    )
+    assert newer.status_code == 201, newer.text
+    assert newer.json()["id"] != agent["default_revision_id"]
     await (await runs_kit.attempt(service, runtime=traced))
     run = await runs_kit.sealed(service, run_id)
     [attempt] = (await service.client.get(f"{service.api}/runs/{run_id}/attempts")).json()["items"]
@@ -241,10 +251,80 @@ async def test_every_span_an_attempt_exports_carries_its_correlation(service, sc
         run_id=run_id,
         run_attempt_id=attempt["id"],
     )
+    expected.update(
+        {
+            "a13n.observation.metadata.agent_id": agent["id"],
+            "a13n.observation.metadata.agent_revision_id": agent["default_revision_id"],
+        }
+    )
     spans = exporter.get_finished_spans()
     assert len(spans) > 1
     for span in spans:
         assert expected.items() <= dict(span.attributes or {}).items(), span.name
+
+
+@pytest.mark.parametrize("mode", ["inline", "async"])
+async def test_delegated_spans_identify_the_agent_of_their_owning_service_run(service, scripted_model, runs_kit, mode):
+    await runs_kit.pause_sweeps(service)
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    traced = replace(service.runtime, instrumentation=HarnessInstrumentation(tracer_provider=provider))
+    coordinator = await runs_kit.delegating(service, scripted_model, mode)
+    scripted_model.call(
+        "delegate", {"subagent_name": "helper", "prompt": "compute"}, call_id="call_delegate", to="Role: coordinator"
+    )
+    if mode == "inline":
+        scripted_model.say("Worker done", to="Role: worker")
+    scripted_model.say("Parent done", to="Role: coordinator")
+    parent = await runs_kit.start_thread(service, coordinator, "delegate")
+    await (await runs_kit.attempt(service, runtime=traced))
+    if mode == "async":
+        scripted_model.say("Worker done", to="Role: worker")
+        await (await runs_kit.attempt(service, runtime=traced))
+    spans = exporter.get_finished_spans()
+    run_ids = {span.attributes["a13n.observation.metadata.service_run_id"] for span in spans}
+    assert len(run_ids) == (1 if mode == "inline" else 2)
+    assert parent["run"]["id"] in run_ids
+    owners = {run_id: await runs_kit.get_run(service, run_id) for run_id in run_ids}
+    for span in spans:
+        attributes = dict(span.attributes or {})
+        run = owners[attributes["a13n.observation.metadata.service_run_id"]]
+        assert attributes["a13n.observation.metadata.agent_id"] == run["agent_id"]
+        assert attributes["a13n.observation.metadata.agent_revision_id"] == run["agent_revision_id"]
+    assert len({run["agent_id"] for run in owners.values()}) == (1 if mode == "inline" else 2)
+
+
+async def test_snapshot_spans_keep_source_agent_without_fabricating_a_published_revision(
+    service, scripted_model, runs_kit
+):
+    from a13n_service.runs.attempts import AttemptControl
+    from a13n_service.runs.dynamic_subagents import Spawn
+    from a13n_service.runs.subagents import ChildRuns
+
+    await runs_kit.pause_sweeps(service)
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    traced = replace(service.runtime, instrumentation=HarnessInstrumentation(tracer_provider=provider))
+    parent = await runs_kit.create_agent(service, scripted_model, subagents={"dynamic": {"enabled": True}})
+    await runs_kit.start_thread(service, parent, "Parent")
+    (lease,) = await claim(service.runtime, worker_id="parent", worker_build="test", limit=1)
+    child = await ChildRuns(service.runtime, lease, AttemptControl(), {}).spawn(
+        Spawn(name="research", instructions="Research", prompt="Child", selection={"toolsets": []}), "spawn-1"
+    )
+    scripted_model.say("Child done")
+    await (await runs_kit.attempt(service, runtime=traced))
+    run = await runs_kit.get_run(service, child.execution_id)
+    assert run["status"] == "completed"
+    assert run["agent_revision_id"] is None
+    spans = exporter.get_finished_spans()
+    assert spans
+    for span in spans:
+        attributes = dict(span.attributes or {})
+        assert attributes["a13n.observation.metadata.service_run_id"] == child.execution_id
+        assert attributes["a13n.observation.metadata.agent_id"] == parent["id"]
+        assert "a13n.observation.metadata.agent_revision_id" not in attributes
 
 
 @pytest.mark.parametrize(

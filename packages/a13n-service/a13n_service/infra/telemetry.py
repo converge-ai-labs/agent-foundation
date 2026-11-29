@@ -105,6 +105,8 @@ def correlation_attributes(
     thread_id: str | None = None,
     run_id: str | None = None,
     run_attempt_id: str | None = None,
+    agent_id: str | None = None,
+    agent_revision_id: str | None = None,
 ) -> dict[str, str]:
     """The span attributes naming a tenant scope and, when given, a session, thread, run and attempt within it.
 
@@ -118,17 +120,33 @@ def correlation_attributes(
         f"{_METADATA}session_id": session_id,
         f"{_METADATA}service_run_id": run_id,
         f"{_METADATA}run_attempt_id": run_attempt_id,
+        f"{_METADATA}agent_id": agent_id,
+        f"{_METADATA}agent_revision_id": agent_revision_id,
         _SESSION: thread_id,
     }
     return {key: value for key, value in attributes.items() if value is not None}
 
 
 def attempt_observation(
-    *, organization_id: str, workspace_id: str, session_id: str, thread_id: str, run_id: str, run_attempt_id: str
+    *,
+    organization_id: str,
+    workspace_id: str,
+    session_id: str,
+    thread_id: str,
+    run_id: str,
+    run_attempt_id: str,
+    agent_id: str,
+    agent_revision_id: str | None,
 ) -> HarnessObservationContext:
     """The Harness observation context of one attempt; pass it as `RunBindings.observation`."""
     metadata = correlation_attributes(
-        organization_id, workspace_id, session_id=session_id, run_id=run_id, run_attempt_id=run_attempt_id
+        organization_id,
+        workspace_id,
+        session_id=session_id,
+        run_id=run_id,
+        run_attempt_id=run_attempt_id,
+        agent_id=agent_id,
+        agent_revision_id=agent_revision_id,
     )
     return HarnessObservationContext(
         session_id=thread_id, metadata={key.removeprefix(_METADATA): value for key, value in metadata.items()}

@@ -20,6 +20,8 @@ description: 从 Service 导出 Prometheus 指标与 OpenTelemetry 链路追踪�
 
 默认向标准输出打印 JSON 日志；也可在 `service.toml` 中配置滚动日志文件（`telemetry.log_file`、`log_file_max_mb`、`log_file_backups`）。
 
+在 Trace 后端中，`a13n.observation.metadata.agent_id` 标识 Service Run 所属的 Agent，`a13n.observation.metadata.agent_revision_id` 标识该 Run 接受时固定的发布修订。内联子代理的 span 保留所属 Run 的 Agent 关联；独立接受的子 Run 使用自己的来源 Agent。动态快照 Run 保留来源 Agent ID，并省略发布修订字段。历史 Trace 可能没有这些新增属性，仍可通过现有路径查询。
+
 ## 指标（Metrics）
 
 在 `service.toml` 中配置独立于 `server.port` 的私网指标端口，并将**每一个 `control` 与 `worker` 副本**加入 Prometheus / VictoriaMetrics 抓取目标（预置 Grafana 看板与告警规则位于 [`deploy/monitoring`](https://github.com/converge-ai-labs/agent-foundation/tree/main/deploy/monitoring)）：
