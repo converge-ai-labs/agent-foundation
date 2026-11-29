@@ -225,6 +225,14 @@ export const source = loader({
 
 export type DocsPage = InferPageType<typeof source>;
 
+/**
+ * Whether search engines should index the page. A translated API reference page repeats
+ * the English one except for a few sentences: names, types, and examples are not translated.
+ */
+export function indexable(page: DocsPage, locale: string) {
+  return page.type !== "openapi" || locale === i18n.defaultLanguage;
+}
+
 export const docsLlms = llms(source, {
   async renderPage(page) {
     if (page.type !== "docs") return "";

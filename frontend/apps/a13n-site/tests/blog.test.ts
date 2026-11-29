@@ -293,6 +293,24 @@ describe("pages", () => {
     });
   });
 
+  test("every post is linked from another post", async () => {
+    const dir = await blogDir(
+      Object.fromEntries(["a", "b", "c", "d", "e"].map((slug) => [slug, {}])),
+    );
+    const posts = await loadPosts(dir);
+    const linked = (page: string) =>
+      [...page.split("Keep reading")[1].matchAll(/href="\/blog\/(\w+)\/"/g)]
+        .map((match) => match[1])
+        .join("");
+    expect(posts.map((post) => linked(postPage(post, posts)))).toEqual([
+      "bcd",
+      "cde",
+      "dea",
+      "eab",
+      "abc",
+    ]);
+  });
+
   test("each page has its canonical URL and escaped structured data", async () => {
     const dir = await blogDir({
       post: { front: { title: '"A </script> <b>title</b>"' } },
