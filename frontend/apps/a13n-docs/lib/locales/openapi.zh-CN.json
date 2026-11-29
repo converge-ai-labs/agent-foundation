@@ -1,4 +1,5 @@
 {
+  "Root-span key:value selectors, combined with AND before candidate sampling. Uses the trace listing's selector rules.": "根 span 的 key:value 筛选条件，在候选采样前按 AND 组合，沿用 Trace 列表的筛选规则。",
   "App Id": "App ID",
   "Trigger App Id": "触发 App ID",
   "List pending human input for this run's retained MCP tool executions.": "列出此运行保留的 MCP 工具执行中等待人工处理的输入请求。",

@@ -6399,6 +6399,11 @@ export interface components {
       /** Agent Id */
       agent_id?: string | null;
       /**
+       * Attribute
+       * @description Root-span key:value selectors, combined with AND before candidate sampling. Uses the trace listing's selector rules.
+       */
+      attribute?: string[];
+      /**
        * Instructions
        * @default
        */

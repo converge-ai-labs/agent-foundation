@@ -39,6 +39,18 @@ description: 在 Console 中深入分析 Token 消耗、首字延迟（TTFT）�
 
 分析需要 trace 查询后端。启动时会自动维护内置 Finding Agent 所需的工具，保留你的模型、受支持的模型设置及补充指令，无需单独准备。选择过程最多扫描 100 个根节点，选择最多 20 条 trace。执行/恢复规则在扫描内优先选择失败运行及 error/fatal 根节点。计数分别统计纳入选择、实际读取与引用的 trace 数量；调整配置前请对照关联的 span 证据复核诊断结论。
 
+通过 API 分析某项业务操作的 trace 时，可在 `POST /api/v1/finding-analyses` 中添加 `attribute` 筛选条件：
+
+```sh
+curl -fsS "$A13N_URL/api/v1/finding-analyses" \
+  -H "Authorization: Bearer $A13N_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -H 'Idempotency-Key: analyze-order-123' \
+  -d '{"attribute":["order.id:123","deployment:production"],"max_traces":10}'
+```
+
+此例使用默认的一天时间窗，选择根 span 同时记录了这两个属性的 trace。还可添加 `started_after` / `started_before`，并限定 Agent 或 Session 范围。最多支持八个条件，沿用 Trace 列表的 `key:value` 规则，值中可包含冒号。筛选在候选采样前执行。分析历史保留筛选条件、实际时间窗和选定的 Trace/Run 配对；使用同一幂等键重试相同请求时，返回已接受的选择结果。没有匹配项时返回错误，不启动分析。通过 `selection_truncated` 查看选择是否受上限截断。Skill 访问等子 span 属性需要单独的筛选支持。
+
 类别将可观测现象归为请求不清、指令问题、工具设计、工具使用、工具执行、回答质量、上下文缺失、流程问题和边界违规；具体根因请结合引用的 span 确认。符合权限策略的正常拒绝属于预期拦截；无依据的成功声明归入回答质量问题。
 
 分析启动时会附上同一 agent 修订版本的一部分历史发现项和人工反馈。修改评审结论会清空旧理由，关闭或重开发现项会保留反馈。如果附带的记录不全，Finding Agent 可以补查历史发现项，读取当前的评审结论和备注。已接受的分析保留启动时的原始输入。

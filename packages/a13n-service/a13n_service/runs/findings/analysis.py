@@ -155,7 +155,7 @@ async def _candidate_roots(
                     session_id=session_id,
                     run_id=run_id,
                     thread_id=None,
-                    attributes=(),
+                    attributes=body.attribute,
                     started_after=after,
                     started_before=before,
                     cursor=cursor,
@@ -194,6 +194,8 @@ async def start(
             target = await agents.resolve_agent(session, scope.workspace_id, body.agent_id)
             if target.preset_kind == "finding":
                 raise invalid("agent_id", "Finding Agent cannot analyze itself")
+    # Validate even when an Agent has no candidate Runs, before any provider I/O.
+    traces.parse_attribute_selectors(body.attribute)
     before = body.started_before or datetime.now(UTC)
     after = body.started_after or before - timedelta(days=1)
     if body.session_ids and body.started_after is None:

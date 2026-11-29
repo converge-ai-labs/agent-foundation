@@ -59,7 +59,7 @@ class TraceSearch(BaseModel):
 async def search(runtime: Runtime, actor: Principal, workspace_id: str, query: TraceSearch) -> TraceSearchPage:
     scope = await traces._read_scope(runtime.storage, actor, workspace_id)
     provider = traces._available(runtime.traces)
-    selected = traces._selected_attributes(query.attribute)
+    selected = traces.parse_attribute_selectors(query.attribute)
     correlation = correlation_attributes(
         scope.organization_id,
         scope.workspace_id,

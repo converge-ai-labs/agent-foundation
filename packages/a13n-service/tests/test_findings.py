@@ -972,6 +972,12 @@ async def test_manual_scope_filters_before_sampling_and_represents_each_session(
     scoped = await analyze({"agent_id": other["id"]}, "one-agent")
     assert scoped.status_code == 201, scoped.text
     assert [item["run_id"] for item in scoped.json()["selected_traces"]] == [second["id"]]
+    assert "attribute" not in scoped.json()["selection"]
+    requests = len(backend.requests)
+    replay = await analyze({"agent_id": other["id"], "attribute": []}, "one-agent")
+    assert replay.status_code == 200, replay.text
+    assert replay.json()["id"] == scoped.json()["id"]
+    assert len(backend.requests) == requests
     assert all(q.attributes["a13n.observation.metadata.service_run_id"] == second["id"] for q in backend.requests)
     sessions = [first["session_id"], second["session_id"]]
     body = {"session_ids": sessions, "max_traces": 2}
@@ -981,3 +987,150 @@ async def test_manual_scope_filters_before_sampling_and_represents_each_session(
     assert result.json()["selection_truncated"]
     assert (await analyze({**body, "max_traces": 1}, "too-many-sessions")).is_error
     assert (await analyze({**body, "agent_id": agent["id"]}, "mixed-scope")).is_error
+
+
+@pytest.mark.parametrize("scope", ["workspace", "agent", "session"])
+async def test_analysis_filters_root_metadata_before_sampling_and_freezes_selection(
+    service, scripted_model, runs_kit, scope
+):
+    agent, run = await target(service, scripted_model, runs_kit)
+    selectors = ["order.id:order:123", "retry.enabled:true"]
+    correlation = correlation_attributes(
+        service.tenant.organization_id, service.tenant.workspace_id, run_id=run["id"], session_id=run["session_id"]
+    )
+
+    class MetadataBackend(Backend):
+        async def query(self, query):
+            self.requests.append(query)
+            assert query.roots
+            assert (
+                query.attributes.items()
+                >= {
+                    "order.id": "order:123",
+                    "retry.enabled": "true",
+                    **correlation_attributes(service.tenant.organization_id, service.tenant.workspace_id),
+                }.items()
+            )
+            # A backend may return an empty filtered page while its cursor continues.
+            # Service must also reject a provider's nonmatching, child or foreign roots.
+            root = self.root.model_copy(
+                update={"attributes": {**correlation, "order.id": "order:123", "retry.enabled": True}}
+            )
+            if query.cursor is None:
+                return SpanPage(
+                    items=[
+                        root.model_copy(update={"attributes": {**root.attributes, "order.id": "another"}}),
+                        root.model_copy(update={"attributes": {**root.attributes, "retry.enabled": False}}),
+                        root.model_copy(update={"parent_id": "c" * 16}),
+                        root.model_copy(
+                            update={
+                                "attributes": {**root.attributes, "a13n.observation.metadata.workspace_id": "other"}
+                            }
+                        ),
+                    ],
+                    next_cursor="matching-page",
+                )
+            assert query.cursor == "matching-page"
+            return SpanPage(items=[root, root.model_copy(update={"trace_id": "d" * 32})], next_cursor=None)
+
+    backend = MetadataBackend(service, run["id"])
+    service.app.state.runtime = replace(service.runtime, traces=backend)
+    body = {"attribute": selectors, "max_traces": 1}
+    if scope == "agent":
+        body["agent_id"] = agent["id"]
+    elif scope == "session":
+        body["session_ids"] = [run["session_id"]]
+    headers = {"Idempotency-Key": "metadata"}
+    result = await service.client.post("/api/v1/finding-analyses", json=body, headers=headers)
+    assert result.status_code == 201, result.text
+    accepted = result.json()
+    assert accepted["selection"]["attribute"] == selectors
+    expected = {"trace_id": TRACE, "run_id": run["id"]}
+    if scope == "session":
+        expected["session_id"] = run["session_id"]
+    assert accepted["selected_traces"] == [expected]
+    assert accepted["selection_truncated"]
+    assert len(backend.requests) == 2
+    if scope == "agent":
+        assert all(
+            query.attributes["a13n.observation.metadata.service_run_id"] == run["id"] for query in backend.requests
+        )
+    elif scope == "session":
+        assert all(
+            query.attributes["a13n.observation.metadata.session_id"] == run["session_id"] for query in backend.requests
+        )
+    history = (await service.client.get("/api/v1/finding-analyses")).json()["items"]
+    assert history[0]["selection"] == accepted["selection"]
+    assert history[0]["selected_traces"] == accepted["selected_traces"]
+    # An identical retry returns the frozen choice without querying mutable telemetry again.
+    backend.requests.clear()
+    replay = await service.client.post("/api/v1/finding-analyses", json=body, headers=headers)
+    assert replay.status_code == 200, replay.text
+    assert replay.json()["id"] == accepted["id"]
+    assert replay.json()["selected_traces"] == accepted["selected_traces"]
+    changed = await service.client.post(
+        "/api/v1/finding-analyses", json={**body, "attribute": ["order.id:another"]}, headers=headers
+    )
+    assert changed.status_code == 409, changed.text
+    assert backend.requests == []
+
+
+async def test_analysis_metadata_rejects_invalid_selectors_even_without_candidate_runs(
+    service, scripted_model, runs_kit
+):
+    agent = await runs_kit.create_agent(service, scripted_model)
+    backend = Backend(service, "unused")
+    service.app.state.runtime = replace(service.runtime, traces=backend)
+    refused = [
+        ["no-separator"],
+        [":value"],
+        ["k" * 129 + ":value"],
+        ["key:" + "v" * 257],
+        ["key:one", "key:two"],
+        ["a13n.skill.name:example"],
+        ["a13n.observation.metadata.workspace_id:other"],
+        ["http.request.header.authorization:secret"],
+        ["note:Bearer abc123"],
+    ]
+    for selectors in refused:
+        result = await service.client.post(
+            "/api/v1/finding-analyses",
+            json={"agent_id": agent["id"], "attribute": selectors},
+            headers={"Idempotency-Key": "invalid-metadata"},
+        )
+        assert result.status_code == 400, result.text
+        assert result.json()["error"]["details"]["field"] == "attribute"
+    too_many = await service.client.post(
+        "/api/v1/finding-analyses",
+        json={"attribute": [f"key{index}:value" for index in range(9)]},
+        headers={"Idempotency-Key": "too-many-metadata"},
+    )
+    assert too_many.status_code == 400, too_many.text
+    mixed = await service.client.post(
+        "/api/v1/finding-analyses",
+        json={"trace_id": TRACE, "attribute": ["order.id:123"]},
+        headers={"Idempotency-Key": "mixed-metadata"},
+    )
+    assert mixed.status_code == 400, mixed.text
+    assert backend.requests == []
+    assert (await service.client.get("/api/v1/finding-analyses")).json()["items"] == []
+
+
+async def test_analysis_metadata_empty_pages_are_bounded_and_do_not_start_an_analysis(service):
+    class EmptyBackend(Backend):
+        async def query(self, query):
+            self.requests.append(query)
+            assert query.attributes["order.id"] == "absent"
+            return SpanPage(items=[], next_cursor=str(len(self.requests)))
+
+    backend = EmptyBackend(service, "unused")
+    service.app.state.runtime = replace(service.runtime, traces=backend)
+    result = await service.client.post(
+        "/api/v1/finding-analyses",
+        json={"attribute": ["order.id:absent"]},
+        headers={"Idempotency-Key": "empty-metadata"},
+    )
+    assert result.status_code == 400, result.text
+    assert result.json()["error"]["details"]["field"] == "selection"
+    assert len(backend.requests) == 5
+    assert (await service.client.get("/api/v1/finding-analyses")).json()["items"] == []

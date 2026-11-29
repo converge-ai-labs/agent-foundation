@@ -1813,6 +1813,15 @@
             ],
             "title": "Agent Id"
           },
+          "attribute": {
+            "description": "Root-span key:value selectors, combined with AND before candidate sampling. Uses the trace listing's selector rules.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 8,
+            "title": "Attribute",
+            "type": "array"
+          },
           "instructions": {
             "default": "",
             "maxLength": 8192,

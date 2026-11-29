@@ -93,6 +93,12 @@ class AnalysisCreate(_Input):
     instructions: str = Field(default="", max_length=8192, exclude_if=lambda value: not value)
     agent_id: ObjectId | None = None
     session_ids: list[ObjectId] = Field(default_factory=list, max_length=20, exclude_if=lambda value: not value)
+    attribute: list[str] = Field(
+        default_factory=list,
+        max_length=8,
+        exclude_if=lambda value: not value,
+        description="Root-span key:value selectors, combined with AND before candidate sampling. Uses the trace listing's selector rules.",
+    )
     trace_id: TraceId | None = None
     started_after: AwareDatetime | None = None
     started_before: AwareDatetime | None = None
@@ -105,6 +111,8 @@ class AnalysisCreate(_Input):
     def selection(self) -> Self:
         if self.trace_id is not None and (self.started_after is not None or self.started_before is not None):
             raise ValueError("Choose one trace or a time range")
+        if self.trace_id is not None and self.attribute:
+            raise ValueError("Choose one trace or attribute filters")
         if self.session_ids:
             if self.trace_id or self.agent_id:
                 raise ValueError("Choose sessions, one Agent or one trace")
