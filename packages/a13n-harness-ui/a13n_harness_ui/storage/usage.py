@@ -98,6 +98,7 @@ class UsageTotals:
     unknown_provider_costs: int
     omitted_currency_receipts: int
     unknown_cache_reads: int = 0
+    unknown_cache_writes: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -145,6 +146,17 @@ class ThreadUsageView:
     other_groups: UsageTotals | None = None
 
 
+def unknown_acp_cache_counts(record: ModelUsageRecord) -> tuple[bool, bool]:
+    """Identify missing ACP cache reads and writes, including ambiguous legacy zeros."""
+    if record.source != "acp":
+        return False, False
+    usage = record.request_usage
+    return (
+        usage.cache_read_tokens == 0 and "cached_read_tokens" not in usage.details,
+        usage.cache_write_tokens == 0 and "cached_write_tokens" not in usage.details,
+    )
+
+
 @dataclass
 class _Totals:
     requests: int = 0
@@ -153,6 +165,7 @@ class _Totals:
     cost: Decimal = Decimal(0)
     unknown: int = 0
     unknown_cache_reads: int = 0
+    unknown_cache_writes: int = 0
     currencies: dict[str, Decimal] = field(default_factory=dict)
     unknown_provider: int = 0
     omitted_currency: int = 0
@@ -164,10 +177,10 @@ class _Totals:
             self.tokens["input_tokens"] += usage.input_tokens
             self.tokens["output_tokens"] += usage.output_tokens
             self.tokens["cache_read_tokens"] += usage.cache_read_tokens
-            if record.source == "acp" and usage.cache_read_tokens == 0 and "cached_read_tokens" not in usage.details:
-                # Legacy ACP zeros may have come from an omitted counter.
-                self.unknown_cache_reads += 1
             self.tokens["cache_write_tokens"] += usage.cache_write_tokens
+            unknown_read, unknown_write = unknown_acp_cache_counts(record)
+            self.unknown_cache_reads += unknown_read
+            self.unknown_cache_writes += unknown_write
             self.tokens["input_audio_tokens"] += usage.input_audio_tokens
             self.tokens["output_audio_tokens"] += usage.output_audio_tokens
             self.tokens["cache_audio_read_tokens"] += usage.cache_audio_read_tokens
@@ -196,6 +209,7 @@ class _Totals:
             unknown_provider_costs=self.unknown_provider,
             omitted_currency_receipts=self.omitted_currency,
             unknown_cache_reads=self.unknown_cache_reads,
+            unknown_cache_writes=self.unknown_cache_writes,
         )
 
 

@@ -258,7 +258,7 @@ export function ComposerStatus({
                                 "This model has not provided a context limit, so its used percentage is unavailable.",
                               )
                         }`}
-                      {` ${t("Cache rate is cache-read tokens divided by total input and output tokens. Missing cache counts leave the rate unavailable.")}`}
+                      {` ${t("Cache rate is cache-read tokens divided by total input and output tokens. Missing cache-read counts leave the rate unavailable.")}`}
                     </HelpTip>
                   )}
                   <Button

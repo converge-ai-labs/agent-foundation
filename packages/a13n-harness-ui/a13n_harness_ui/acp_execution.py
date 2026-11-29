@@ -739,6 +739,8 @@ class AcpTurn(AbstractHarnessPlugin):
         details = {"thoughts_tokens": thought} if thought else {}
         if usage.cached_read_tokens is not None:
             details["cached_read_tokens"] = usage.cached_read_tokens
+        if usage.cached_write_tokens is not None:
+            details["cached_write_tokens"] = usage.cached_write_tokens
         record_id = f"model-{uuid4().hex}"
         record = ModelUsageRecord(
             record_id=record_id,

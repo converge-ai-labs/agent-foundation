@@ -10495,6 +10495,11 @@ export interface components {
              * @default 0
              */
             unknown_cache_reads?: number;
+            /**
+             * Unknown Cache Writes
+             * @default 0
+             */
+            unknown_cache_writes?: number;
         };
         /** UsageWindow */
         UsageWindow: {

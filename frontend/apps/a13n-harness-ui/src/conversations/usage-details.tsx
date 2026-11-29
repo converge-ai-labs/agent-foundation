@@ -6,7 +6,7 @@ import { Fragment, useState } from "react";
 import { Button } from "a13n-ui";
 import { ArrowRight } from "@phosphor-icons/react";
 import { useTranslation } from "../i18n";
-import { modelCost, tokenCounts, type ThreadUsage } from "./usage";
+import { cacheRate, modelCost, tokenCounts, type ThreadUsage } from "./usage";
 import styles from "./composer-status.module.css";
 import { DebugOnly } from "../shell/debug";
 
@@ -159,7 +159,13 @@ function TokenRows({ totals }: { totals: Totals }) {
         ? undefined
         : (tokens.get("cache_read_tokens") ?? 0),
     ],
-    [t("Cache write"), tokens.get("cache_write_tokens") ?? 0],
+    [t("Cache rate"), cacheRate(totals) ?? "—"],
+    [
+      t("Cache write"),
+      totals.unknown_cache_writes
+        ? undefined
+        : (tokens.get("cache_write_tokens") ?? 0),
+    ],
     [t("Model requests"), totals.model_requests],
     ...(
       [
@@ -176,7 +182,9 @@ function TokenRows({ totals }: { totals: Totals }) {
       {rows.map(([label, value]) => (
         <Fragment key={label}>
           <dt>{label}</dt>
-          <dd>{value == null ? t("Unknown") : count(value)}</dd>
+          <dd>
+            {typeof value === "number" ? count(value) : (value ?? t("Unknown"))}
+          </dd>
         </Fragment>
       ))}
     </dl>
@@ -359,12 +367,14 @@ export function UsageDetails({ usage }: { usage?: ThreadUsage }) {
                                   source:
                                     group.source === "agent"
                                       ? t("Agent requests")
-                                      : group.source ===
-                                          "files.media_understanding"
-                                        ? t("Media understanding - view")
-                                        : group.source === "input_prediction"
-                                          ? t("Input prediction")
-                                          : group.source || t("Unattributed"),
+                                      : group.source === "acp"
+                                        ? t("External ACP agent")
+                                        : group.source ===
+                                            "files.media_understanding"
+                                          ? t("Media understanding - view")
+                                          : group.source === "input_prediction"
+                                            ? t("Input prediction")
+                                            : group.source || t("Unattributed"),
                                 })}
                               </div>
                               <DebugOnly>

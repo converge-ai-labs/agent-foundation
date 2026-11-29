@@ -440,11 +440,13 @@ for line in sys.stdin.buffer:
             if "cache-usage-without-context" not in FLAGS:
                 update("usage_update", used=10, size=1000)
                 update("usage_update", used=24, size=1000)
-            cached = (
-                {}
-                if message == "observe-cache-missing"
-                else {"cachedReadTokens": 0 if message == "observe-cache-zero" else 5}
-            )
+            cached = {"cachedReadTokens": 5, "cachedWriteTokens": 3}
+            if message == "observe-cache-zero":
+                cached = dict.fromkeys(cached, 0)
+            elif message == "observe-cache-missing":
+                cached = {}
+            elif message == "observe-cache-write-missing":
+                del cached["cachedWriteTokens"]
             text("peer observed")
             send(
                 id=ident,

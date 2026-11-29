@@ -49,6 +49,15 @@ export function modelCost(totals?: ThreadUsage["root"]) {
     ? `${cost > 0 && cost < 0.0001 ? "<$0.0001" : `$${cost.toFixed(cost < 1 ? 4 : 2)}`}${totals?.unknown_model_costs ? "+" : ""}`
     : "—";
 }
+export function cacheRate(totals?: ThreadUsage["root"]) {
+  const tokens = tokenCounts(totals);
+  const total =
+    (tokens.get("input_tokens") ?? 0) + (tokens.get("output_tokens") ?? 0);
+  const cache = tokens.get("cache_read_tokens");
+  return total > 0 && cache != null && !totals?.unknown_cache_reads
+    ? `${((100 * cache) / total).toFixed(1)}%`
+    : undefined;
+}
 export function usageSummary(
   usage?: ThreadUsage,
   context?: Schema<"ContextUsageView">,
@@ -60,7 +69,6 @@ export function usageSummary(
     usage?.first_observed_at && usage.combined.model_requests > 0
       ? total
       : undefined;
-  const cache = tokens.get("cache_read_tokens");
   const used = context?.latest_request_tokens;
   const window = context?.context_window;
   return {
@@ -80,13 +88,7 @@ export function usageSummary(
         ? (100 * used) / window
         : undefined,
     cost: modelCost(usage?.first_observed_at ? usage.combined : undefined),
-    cache:
-      usage?.first_observed_at &&
-      total > 0 &&
-      cache != null &&
-      !usage.combined.unknown_cache_reads
-        ? `${((100 * cache) / total).toFixed(1)}%`
-        : undefined,
+    cache: cacheRate(usage?.first_observed_at ? usage.combined : undefined),
   };
 }
 export function elapsedTime(

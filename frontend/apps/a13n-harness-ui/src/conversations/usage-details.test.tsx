@@ -148,19 +148,75 @@ it("renders legacy summaries without new attribution fields and does not invent 
   expect(number("Model cost - USD")).toBe("$0.1250");
 });
 
-it("shows an unknown cache-read count for incomplete ACP usage in the selected scope", () => {
+it("shows scoped cache coverage without letting missing writes hide a known rate", () => {
   render(
     <TokenDetails
       usage={{
         ...usage,
-        combined: { ...usage.combined, unknown_cache_reads: 1 },
+        combined: {
+          ...usage.combined,
+          unknown_cache_reads: 1,
+          unknown_cache_writes: 1,
+        },
+        root: { ...root, unknown_cache_writes: 1 },
       }}
     />,
   );
   fireEvent.click(screen.getByText("Token breakdown"));
   expect(number("Cache read")).toBe("Unknown");
+  expect(number("Cache rate")).toBe("—");
+  expect(number("Cache write")).toBe("Unknown");
   fireEvent.click(screen.getByRole("button", { name: "This chat" }));
   expect(number("Cache read")).toBe("8,000");
+  expect(number("Cache rate")).toBe("51.8%");
+  expect(number("Cache write")).toBe("Unknown");
+});
+
+it("shows reported zero cache rates for models and attributes ACP usage to the external agent", () => {
+  const reportedZero: typeof root = {
+    ...root,
+    tokens: [
+      ["input_tokens", 10],
+      ["output_tokens", 5],
+      ["cache_read_tokens", 0],
+      ["cache_write_tokens", 0],
+    ],
+  };
+  render(
+    <TokenDetails
+      usage={{
+        ...usage,
+        model_scopes: [
+          {
+            name: "peer-model",
+            root: reportedZero,
+            descendants: zero,
+            combined: reportedZero,
+          },
+        ],
+        groups: [
+          {
+            model: "peer-model",
+            agent_instance_id: "agent-peer",
+            descendant: false,
+            source: "acp",
+            totals: reportedZero,
+          },
+        ],
+      }}
+    />,
+  );
+  fireEvent.click(screen.getByText("By model"));
+  fireEvent.click(screen.getByText("peer-model"));
+  expect(screen.getAllByText("0.0%")).toHaveLength(2);
+  fireEvent.click(screen.getByText("Agents and sources"));
+  expect(screen.getByText(/External ACP agent/)).toBeTruthy();
+  expect(screen.getAllByText("0.0%")).toHaveLength(2);
+  expect(
+    screen
+      .getAllByText("Cache write")
+      .filter((label) => label.nextElementSibling?.textContent === "0"),
+  ).toHaveLength(2);
 });
 
 it("shows an empty scoped view without unknown-cost placeholders and restores totals on return", () => {
