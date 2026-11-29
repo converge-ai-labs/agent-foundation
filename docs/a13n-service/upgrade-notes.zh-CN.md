@@ -7,7 +7,7 @@ description: 汇总各版本的破坏性变更切换要求、配置项迁移与�
 
 ## 实时会话升级
 
-分离部署时，先用目标版本执行迁移，再滚动更新**所有** `worker` 副本，最后更新 `control` 副本。启动新版 Control 前，确认旧版 Worker 已全部停止领取运行。本次实时会话更新未新增数据库迁移。就绪检查和通话验证见[升级步骤](operations.md#roll-out-realtime-in-split-deployments)。
+分离部署时，先用目标版本执行迁移，再滚动更新**所有** `worker` 副本，最后更新 `control` 副本。启动新版 Control 前，确认旧版 Worker 已全部停止领取运行。从不支持实时会话的版本升级时，迁移任务会创建实时票据和通话表。后续的实时传输和通话控制更新沿用同一数据库结构。就绪检查和通话验证见[升级步骤](operations.md#roll-out-realtime-in-split-deployments)。
 
 ## 可组合记忆指引升级
 

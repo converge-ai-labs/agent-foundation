@@ -9,6 +9,8 @@ Connect your backend to a tested Service agent using the **Service URL**, **Agen
 
 Open the agent's menu in Console and click **Connect to app**, copy the **Service URL** and **Agent ID**, create or select a workspace API key, and store it as `A13N_API_KEY` on your server.
 
+For live voice, use the [Realtime API (Alpha)](realtime.md). Your backend exchanges its workspace API key for a single-use ticket and passes the ticket to the client.
+
 ## Start with an SDK
 
 Run with Python 3.13 (`uv run --python 3.13 --with 'a13n==0.0.98' call_agent.py`; see [SDK guides](sdks.md#choose-a-client) for TypeScript, Go, and Rust):

@@ -97,6 +97,7 @@ http_origins = ["http://host.docker.internal:11434"]
 - **重试与租约：** `worker.max_attempts`、`lease_seconds`、`authority_seconds`。
 - **子任务与收件箱：** `worker.child_depth`、`child_count`、`control.inbox_count`、`inbox_bytes`。
 - **保留工具与优雅停机：** `tool_executions.max_active`（默认 `64`）、`shutdown_grace_seconds`（`300`）与 `finalization_seconds`（`10`）。
+- **实时通话：** 在 `[worker]` 下配置独立的实时槽位和工作区接入上限（见[实时会话容量](monitoring.md#realtime-capacity-and-health)）。通过 `control.realtime_ice_servers` 为 WebRTC 客户端提供 STUN 或 TURN 服务器（默认留空；见[配置参考](configuration-reference.md#control)）。
 - **插件白名单：** 通过 `plugins.keys` 放行已安装的 Harness 插件工厂。
 
 ## 日志、指标与追踪

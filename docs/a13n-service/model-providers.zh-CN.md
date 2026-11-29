@@ -17,17 +17,22 @@ Provider 类型决定模型可用的调用 API。每行第一项是默认值：
 
 | Provider 类型                                                      | 模型 API                                                                          |
 | ------------------------------------------------------------------ | --------------------------------------------------------------------------------- |
-| `openai`, `azure_openai`                                           | `openai.responses`, `openai.chat_completions`                                     |
+| `openai`                                                           | `openai.responses`, `openai.chat_completions`, `openai.realtime`, `openai.live`   |
+| `azure_openai`                                                     | `openai.responses`, `openai.chat_completions`, `azure.realtime`                   |
 | `anthropic`                                                        | `anthropic.messages`                                                              |
-| `google_gemini`, `google_vertex`                                   | `google.generate_content`                                                         |
+| `google_gemini`                                                    | `google.generate_content`, `google.realtime`                                      |
+| `google_vertex`                                                    | `google.generate_content`                                                         |
 | `aws_bedrock`                                                      | `bedrock.converse`, `bedrock_mantle.responses`, `bedrock_mantle.chat_completions` |
 | `openrouter`                                                       | `openrouter.chat_completions`                                                     |
-| `fireworks`, `together`, `cerebras`, `sambanova`, `vercel`, `xai`  | `openai.chat_completions`                                                         |
+| `fireworks`, `together`, `cerebras`, `sambanova`, `vercel`         | `openai.chat_completions`                                                         |
+| `xai`                                                              | `openai.chat_completions`, `xai.realtime`                                         |
 | `ollama`                                                           | `ollama.chat_completions`                                                         |
 | `alibaba_model_studio`, `deepseek`, `moonshot`, `minimax`, `zhipu` | `openai.chat_completions`                                                         |
 | `cloudflare_ai_gateway`                                            | `openai.chat_completions`                                                         |
 | `typesafe`                                                         | `typesafe.system_one`                                                             |
 | `openai_chatgpt`                                                   | `openai.responses`；按下文完成授权                                                |
+
+实时模型使用官方端点，Azure OpenAI 的 `resource_endpoint` 须位于 `*.openai.azure.com`。请求头和端点限制详见[实时会话 API（Alpha）](realtime.md#choose-a-provider-and-transport)。
 
 API 客户端在 `/api/v1/model-providers` 创建账号。读取 `GET /api/v1/provider-types/model`，获取当前部署的配置、凭据和请求设置 schema。多数 API key 类型接受 `credential: {"api_key": "..."}` 和可选的 `config.base_url`。[Provider 操作](resources.md#providers)介绍保存、测试和轮换凭据的流程。
 
@@ -42,7 +47,7 @@ API 客户端在 `/api/v1/model-providers` 创建账号。读取 `GET /api/v1/pr
 | `vercel`      | `https://ai-gateway.vercel.sh/v1`       | `vercel`       |
 | `xai`         | `https://api.x.ai/v1`                   | `xai`, `x-ai`  |
 
-例如，Fireworks 使用 `accounts/fireworks/models/llama-v3p3-70b-instruct` 这样的 ID，Together 使用 `meta-llama/Llama-3.3-70B-Instruct-Turbo`，Vercel 使用 `anthropic/claude-sonnet-4.6` 这样的网关 ID。请选择账号可用的 ID。这些集成使用 HTTP Chat Completions，不提供 Responses API 或 xAI 原生服务端搜索工具。除 Vercel 外均支持独立连接测试；Vercel 的公开模型列表不能验证凭据，应通过模型请求验证访问权限。
+例如，Fireworks 使用 `accounts/fireworks/models/llama-v3p3-70b-instruct` 这样的 ID，Together 使用 `meta-llama/Llama-3.3-70B-Instruct-Turbo`，Vercel 使用 `anthropic/claude-sonnet-4.6` 这样的网关 ID。请选择账号可用的 ID。表中是 HTTP Chat Completions 的端点；该 API 不提供 Responses API 或 xAI 原生服务端搜索工具。xAI 的 `xai.realtime` 用于 Grok Voice。除 Vercel 外均支持独立连接测试；Vercel 的公开模型列表不能验证凭据，应通过模型请求验证访问权限。
 
 使用 **Google Vertex AI** 时，让凭据类型与接入方式一致：
 

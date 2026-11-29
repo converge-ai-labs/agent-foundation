@@ -29,15 +29,17 @@ Via API (`POST /api/v1/models`, requires `write` on the workspace and provider):
 - Update a model with `PATCH /api/v1/models/{key}` and `If-Match` (`config` replaces the whole object; disable with `{"enabled": false}`).
 - Declare native binary input support (`image_understanding`, `video_understanding`, `audio_understanding`, `document_understanding`) and optional `image_input` limits ([shared image policy](../a13n-harness/models.md#image-input-policy)) under `config.characteristics`.
 
+For voice, choose a [realtime model API](model-providers.md#model-providers) when registering the model, then select it as the agent’s primary model in a [realtime call](realtime.md). Use a non-realtime model for ordinary text runs. Check realtime image support in the availability response; it comes from the realtime model profile.
+
 ### Advanced request settings
 
 Set model-wide defaults in `config.settings` and agent-level overrides in `agent.config.model_settings` (for example, `openai_reasoning_effort`, `max_tokens`, `temperature`, `cache: "12h"`, `openai_store: false`, `extra_headers`, `extra_body`).
 
-Precedence: Service baseline → Model `config.settings` → Agent `model_settings` (a per-run `model_settings` override replaces the agent's `model_settings` object on top of model defaults). For gateway prompt-cache routing, set `config.session_affinity_header` on the model provider.
+Precedence: Service baseline → Model `config.settings` → Agent `model_settings` (a per-run `model_settings` override replaces the agent's `model_settings` object on top of model defaults). For prompt-cache routing through a compatible non-realtime gateway, set `config.session_affinity_header` on the model provider.
 
 ## Media understanding
 
-Configure fallback workspace models for images, audio, or video when the active agent's primary model cannot read that modality natively (**Workspace settings → Media understanding**, or `GET` + `PUT /api/v1/media-understanding-defaults` with `If-Match` and `{"image": "model-key", "video": null, "audio": null}`). An agent's explicit `media_understanding` field overrides workspace defaults.
+Configure non-realtime workspace fallback models for images, audio, or video when the active agent's primary model cannot read that modality natively (**Workspace settings → Media understanding**, or `GET` + `PUT /api/v1/media-understanding-defaults` with `If-Match` and `{"image": "model-key", "video": null, "audio": null}`). An agent's explicit `media_understanding` field overrides workspace defaults.
 
 ## Usage and prices
 
