@@ -7,7 +7,7 @@ Use this page when upgrading an existing Service deployment (fresh installations
 
 ## Realtime rollout
 
-In split deployments, run the target build's migration job, roll **all** `worker` replicas, then roll the `control` replicas. Confirm that no old Worker can still claim Runs before bringing up new Control replicas. This release adds no realtime schema migration. See [the rollout procedure](operations.md#roll-out-realtime-in-split-deployments) for readiness and smoke checks.
+In split deployments, run the target build's migration job, roll **all** `worker` replicas, then roll the `control` replicas. Confirm that no old Worker can still claim Runs before bringing up new Control replicas. When upgrading from a build without realtime support, the migration job creates the realtime ticket and call tables. Later realtime transport and call-control updates use the same schema. See [the rollout procedure](operations.md#roll-out-realtime-in-split-deployments) for readiness and smoke checks.
 
 ## Composable memory guidance rollout
 

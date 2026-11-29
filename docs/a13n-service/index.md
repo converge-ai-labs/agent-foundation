@@ -52,7 +52,7 @@ flowchart TB
 - **Sessions:** Group related collaborative threads under a shared project context.
 - **Threads:** Retain full conversation history, attachments, and tool audit logs.
 - **Runs:** Represent discrete requests to process user inputs or resume paused tasks.
-- **Attempts:** Individual worker node execution leases. If a worker fails or restarts, the scheduler automatically recovers execution from the last durable checkpoint.
+- **Attempts:** Individual worker node execution leases. For recoverable runs, the scheduler can resume execution from the last durable checkpoint. If a realtime call disconnects, start a new call after the thread becomes idle.
 
 When an agent pauses for user confirmation, pending items are presented as interactive cards in Console or returned as suspended payloads via the API. Completing and submitting the batch resumes execution cleanly.
 
@@ -62,6 +62,7 @@ External systems integrate easily using the Service HTTP API and official client
 
 - **SDKs:** Integrate using official libraries for Python, TypeScript/Node.js, Go, or Rust. See [SDKs and CLI](sdks.md).
 - **Streaming endpoints:** Subscribe to `/api/v1/sessions/{id}/stream` to receive typed AG-UI and SSE events in real time.
+- **Realtime voice:** Use the [Realtime API (Alpha)](realtime.md) for bidirectional audio and text with native voice models.
 - **Webhooks:** Register HTTPS endpoints to receive push notifications for run completions, failures, or schedule triggers via [Webhooks](webhooks.md).
 - **Platform MCP:** Connect IDEs and client tools directly to the Service MCP endpoint to discover and manage workspace resources.
 

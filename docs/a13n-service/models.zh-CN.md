@@ -29,15 +29,17 @@ description: 在 Service 中接入模型提供方、注册工作区模型、配�
 - 携带 `If-Match` 调用 `PATCH /api/v1/models/{key}` 更新模型（`config` 为整体替换；传入 `{"enabled": false}` 停用模型）。
 - 在 `config.characteristics` 中声明原生多模态输入能力（`image_understanding`、`video_understanding`、`audio_understanding`、`document_understanding`）及可选 `image_input` 策略（见[共享图片策略](../a13n-harness/models.md#image-input-policy)）。
 
+接入语音时，在注册模型时选择[实时模型 API](model-providers.md#model-providers)，并将该模型设为[实时会话](realtime.md)的主模型。普通文本运行使用非实时模型。实时会话的图片支持由实时模型本身决定，通过可用性查询查看。
+
 ### 高级请求参数
 
 在 `config.settings` 中配置模型全局默认值，在 `agent.config.model_settings` 中配置智能体级覆盖项（如 `openai_reasoning_effort`、`max_tokens`、`temperature`、`cache: "12h"`、`openai_store: false`、`extra_headers`、`extra_body`）。
 
-优先级顺序：Service 基线默认值 → 模型 `config.settings` → 智能体 `model_settings`（单次运行传入的 `model_settings` 会先整体替换智能体的 `model_settings`，再叠加在模型默认值之上）。如需开启网关会话亲和缓存路由，请在模型提供方的 `config.session_affinity_header` 中指定请求头名。
+优先级顺序：Service 基线默认值 → 模型 `config.settings` → 智能体 `model_settings`（单次运行传入的 `model_settings` 会先整体替换智能体的 `model_settings`，再叠加在模型默认值之上）。使用兼容的非实时网关进行会话亲和缓存路由时，请在模型提供方的 `config.session_affinity_header` 中指定请求头名。
 
 ## 媒体理解
 
-当主模型不支持原生读取图片、音频或视频时，可在 **Workspace settings → Media understanding**（或通过 `GET` + 带 `If-Match` 的 `PUT /api/v1/media-understanding-defaults` 传入 `{"image": "model-key", "video": null, "audio": null}`）配置工作区级回退模型。智能体显式配置的 `media_understanding` 优先于工作区默认值。
+当主模型不支持原生读取图片、音频或视频时，可在 **Workspace settings → Media understanding**（或通过 `GET` + 带 `If-Match` 的 `PUT /api/v1/media-understanding-defaults` 传入 `{"image": "model-key", "video": null, "audio": null}`）配置非实时模型作为工作区级回退。智能体显式配置的 `media_understanding` 优先于工作区默认值。
 
 ## 用量与计费
 
