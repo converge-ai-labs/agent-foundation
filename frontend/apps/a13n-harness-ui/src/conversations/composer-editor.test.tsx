@@ -301,6 +301,43 @@ it("keeps native Pinyin edits in the draft through candidate selection, deletion
   fireEvent.compositionEnd(textbox, { data: "好" });
 });
 
+it("holds outside editor refreshes until CodeMirror has read the IME composition", async () => {
+  // iOS reads composition edits a frame late; another transaction dispatched
+  // before then discards them and leaves the Pinyin beside the characters.
+  const frames: FrameRequestCallback[] = [];
+  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) =>
+    frames.push(callback),
+  );
+  vi.stubGlobal("cancelAnimationFrame", () => {});
+  const { draft, editor, context, rendered, textbox } = inlineEditor();
+  const rerender = () =>
+    rendered.rerender(
+      <ComposerEditor
+        draft={draft}
+        profile={{ display_name: "Alice", color: "#2563eb" }}
+        presence={() => {}}
+        submit={() => {}}
+        editor={editor}
+        attachments={{ ...context }}
+      />,
+    );
+  await act(async () => {});
+  const dispatch = vi.spyOn(editor.current!, "dispatch");
+  fireEvent.compositionStart(textbox);
+  rerender();
+  act(() => draft.notify());
+  await act(async () => {});
+  expect(dispatch).not.toHaveBeenCalled();
+  fireEvent.compositionEnd(textbox, { data: "你" });
+  rerender();
+  await act(async () => {});
+  expect(dispatch).not.toHaveBeenCalled();
+  act(() => frames.splice(0).forEach((frame) => frame(0)));
+  expect(dispatch).toHaveBeenCalledTimes(1);
+  rerender();
+  expect(dispatch).toHaveBeenCalledTimes(2);
+});
+
 it("moves by Chinese words in the composer without entering attachment tokens or changing the draft", async () => {
   const { draft, editor, textbox } = inlineEditor();
   act(() => {
