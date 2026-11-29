@@ -1459,6 +1459,7 @@
   "Remaining tokens": "剩余 tokens",
   "Over capacity": "超出容量",
   "Cache rate": "缓存命中率",
+  "Cache rate is cache-read tokens divided by total input and output tokens. Missing cache-read counts leave the rate unavailable.": "缓存命中率等于从缓存读取的 token 数除以输入和输出的 token 总数。缺少缓存读取计数时，无法计算命中率。",
   "Context limit unavailable.": "暂无上下文上限。",
   "About estimated cost": "关于估算费用",
   "{{count, number}} responses have no recorded price and are excluded from this estimate._other": "{{count, number}} 次响应没有记录价格，未计入此估算。",

@@ -1467,6 +1467,7 @@
   "Remaining tokens": "Remaining tokens",
   "Over capacity": "Over capacity",
   "Cache rate": "Cache rate",
+  "Cache rate is cache-read tokens divided by total input and output tokens. Missing cache-read counts leave the rate unavailable.": "Cache rate is cache-read tokens divided by total input and output tokens. Missing cache-read counts leave the rate unavailable.",
   "Context limit unavailable.": "Context limit unavailable.",
   "About estimated cost": "About estimated cost",
   "{{count, number}} responses have no recorded price and are excluded from this estimate._one": "{{count, number}} response has no recorded price and is excluded from this estimate.",

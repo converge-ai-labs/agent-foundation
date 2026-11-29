@@ -437,8 +437,16 @@ for line in sys.stdin.buffer:
             continue
         if MODE == "ui" and message.startswith("observe"):
             update("session_info_update", title=message.partition(":")[2] or "Peer title")
-            update("usage_update", used=10, size=1000)
-            update("usage_update", used=24, size=1000)
+            if "cache-usage-without-context" not in FLAGS:
+                update("usage_update", used=10, size=1000)
+                update("usage_update", used=24, size=1000)
+            cached = {"cachedReadTokens": 5, "cachedWriteTokens": 3}
+            if message == "observe-cache-zero":
+                cached = dict.fromkeys(cached, 0)
+            elif message == "observe-cache-missing":
+                cached = {}
+            elif message == "observe-cache-write-missing":
+                del cached["cachedWriteTokens"]
             text("peer observed")
             send(
                 id=ident,
@@ -447,7 +455,7 @@ for line in sys.stdin.buffer:
                     "usage": {
                         "inputTokens": 8,
                         "outputTokens": 2,
-                        "cachedReadTokens": 5,
+                        **cached,
                         "thoughtTokens": 3,
                         "totalTokens": 18,
                     },

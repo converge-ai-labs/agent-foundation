@@ -348,6 +348,7 @@ async def test_acp_usage_includes_cache_and_thinking_without_double_counting(
                 input_tokens=input_tokens,
                 output_tokens=output_tokens,
                 cached_read_tokens=5,
+                cached_write_tokens=3,
                 thought_tokens=3,
             ),
         ),
@@ -356,8 +357,43 @@ async def test_acp_usage_includes_cache_and_thinking_without_double_counting(
     assert record.model_name == model_name
     usage = record.request_usage
     assert (usage.input_tokens, usage.output_tokens, usage.cache_read_tokens) == (13, 5, 5)
-    assert usage.details == {"thoughts_tokens": 3}
+    assert usage.cache_write_tokens == 3
+    assert usage.details == {"thoughts_tokens": 3, "cached_read_tokens": 5, "cached_write_tokens": 3}
     ledger._flush.assert_awaited_once()
+
+
+async def test_acp_cache_accounting_without_context_occupancy(tmp_path: Path) -> None:
+    import httpx
+    from a13n_harness_ui.surfaces import RootOperationStatus
+
+    from .test_interactive_protocol import listener_with_app
+
+    config = _ui_peer_config(tmp_path, "cache-usage-without-context")
+    async with (
+        listener_with_app(tmp_path, sharing=False, configuration_path=config) as (http, _, app),
+        httpx.AsyncClient(base_url=http, headers={"Authorization": "Bearer test-only-key"}, trust_env=False) as client,
+    ):
+        for prompts, reads, writes, unknown_reads, unknown_writes in (
+            (("observe",), 5, 3, 0, 0),
+            (("observe-cache-zero",), 0, 0, 0, 0),
+            (("observe-cache-missing",), 0, 0, 1, 1),
+            (("observe-cache-write-missing",), 5, 0, 0, 1),
+            (("observe", "observe-cache-missing"), 5, 3, 1, 1),
+        ):
+            thread = await app.create_thread()
+            for prompt in prompts:
+                receipt = await app.submit_thread(thread_id=thread.thread_id, prompt=prompt)
+                outcome = await app.wait_root_operation(receipt.receipt_id)
+                assert outcome.status is RootOperationStatus.completed, outcome.failure
+            route = f"/api/threads/{thread.thread_id}"
+            context = (await client.get(f"{route}/context-usage")).raise_for_status().json()
+            assert context["latest_request_tokens"] is None
+            assert context["context_window"] is None
+            usage = (await client.get(f"{route}/usage")).raise_for_status().json()["combined"]
+            tokens = dict(usage["tokens"])
+            assert tokens["input_tokens"] + tokens["output_tokens"] == 18 * len(prompts)
+            assert (tokens["cache_read_tokens"], tokens["cache_write_tokens"]) == (reads, writes)
+            assert (usage["unknown_cache_reads"], usage["unknown_cache_writes"]) == (unknown_reads, unknown_writes)
 
 
 @pytest.mark.parametrize("flow", ["files", "inbox"])

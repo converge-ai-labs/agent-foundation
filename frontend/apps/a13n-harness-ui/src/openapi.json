@@ -30014,6 +30014,16 @@
           "omitted_currency_receipts": {
             "type": "integer",
             "title": "Omitted Currency Receipts"
+          },
+          "unknown_cache_reads": {
+            "type": "integer",
+            "title": "Unknown Cache Reads",
+            "default": 0
+          },
+          "unknown_cache_writes": {
+            "type": "integer",
+            "title": "Unknown Cache Writes",
+            "default": 0
           }
         },
         "type": "object",

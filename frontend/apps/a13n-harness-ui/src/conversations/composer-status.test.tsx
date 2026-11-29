@@ -6,6 +6,7 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { GuestAccessContext, TransportContext } from "../transport/context";
@@ -189,7 +190,7 @@ it("ticks the exact current receipt and paints live context and speed without wa
   queries.clear();
 });
 
-it("handles external ACP tri-state context occupancy, honest hiding, and accurate HelpTip copy", () => {
+it("keeps ACP cache rate reachable without showing an unreported context window", async () => {
   const queries = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity } },
   });
@@ -198,19 +199,29 @@ it("handles external ACP tri-state context occupancy, honest hiding, and accurat
     context_window: 1000,
     latest_request_tokens: 500,
   });
-  queries.setQueryData(["thread", "acp-one", "usage"], {
+  const usageKey = ["thread", "acp-one", "usage"];
+  const totals = {
+    provider_receipts: 0,
+    model_requests: 1,
+    unknown_model_costs: 0,
+    model_cost_usd: "0.01",
+    tokens: [
+      ["input_tokens", 500],
+      ["cache_read_tokens", 125],
+    ],
+  };
+  const usage = {
     first_observed_at: "2026-01-01T00:00:00Z",
-    root: { model_requests: 1, tokens: [] },
+    root: totals,
     models: [],
     other_models: { model_requests: 0 },
-    combined: {
-      provider_receipts: 0,
-      model_requests: 1,
-      unknown_model_costs: 0,
-      model_cost_usd: "0.01",
-      tokens: [["input_tokens", 500]],
-    },
-  });
+    combined: totals,
+  };
+  const incomplete = {
+    ...usage,
+    combined: { ...totals, unknown_cache_reads: 1 },
+  };
+  queries.setQueryData(usageKey, incomplete);
   queries.setQueryData(["thread", "acp-one", "configuration"], {
     capture_source: "selected_continuation",
   });
@@ -239,11 +250,32 @@ it("handles external ACP tri-state context occupancy, honest hiding, and accurat
   view.rerender(renderStatus(null));
   expect(screen.queryByRole("button", { name: "Context details" })).toBeNull();
 
-  // In debug mode, Context metric stays visible for diagnostics with ACP unavailable HelpTip.
+  // A conversation-wide cache rate remains accessible without an occupancy meter.
+  act(() => queries.setQueryData(usageKey, usage));
+  const cacheTrigger = await screen.findByRole("button", {
+    name: "Context details",
+  });
+  expect(cacheTrigger.textContent).toContain("—");
+  fireEvent.click(cacheTrigger);
+  expect(screen.getByText("Cache rate")).toBeTruthy();
+  expect(screen.getByText("25.0%")).toBeTruthy();
+  expect(screen.queryByRole("meter")).toBeNull();
+  fireEvent.click(cacheTrigger);
+
+  // Incomplete ACP cache reporting leaves the rate unknown even in Debug.
+  act(() => queries.setQueryData(usageKey, incomplete));
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("button", { name: "Context details" }),
+    ).toBeNull(),
+  );
   fireEvent.keyDown(window, { code: "KeyD", ctrlKey: true, altKey: true });
   const debugTrigger = screen.getByRole("button", { name: "Context details" });
   expect(debugTrigger.textContent).toContain("—");
   fireEvent.click(debugTrigger);
+  expect(screen.getByText("Cache rate").nextElementSibling?.textContent).toBe(
+    "—",
+  );
   fireEvent.click(screen.getByRole("button", { name: "About context" }));
   expect(
     screen.getByText(

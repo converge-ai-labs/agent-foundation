@@ -165,6 +165,25 @@ def test_usage_aggregation_reuses_existing_group_totals(monkeypatch) -> None:
     assert view.descendants.model_requests == 0
 
 
+def test_legacy_acp_cache_coverage_is_independent_for_reads_and_writes() -> None:
+    from a13n_harness_ui.storage.usage import _Aggregation
+
+    aggregate = _Aggregation()
+    record = _model(1).model_copy(update={"source": "acp"})
+    aggregate.add(1, False, record.model_dump_json(), _NOW, _NOW, 1)
+    root = aggregate.view("thread-root", {}).root
+    assert dict(root.tokens)["cache_read_tokens"] == 60
+    assert (root.unknown_cache_reads, root.unknown_cache_writes) == (0, 1)
+
+    usage = BoundedRequestUsage(input_tokens=100, output_tokens=20, cache_write_tokens=8)
+    child = _model(2, child=True).model_copy(update={"source": "acp", "request_usage": usage})
+    aggregate.add(2, True, child.model_dump_json(), _NOW, _NOW, 2)
+    view = aggregate.view("thread-root", {})
+    assert dict(view.combined.tokens)["cache_write_tokens"] == 8
+    assert (view.descendants.unknown_cache_reads, view.descendants.unknown_cache_writes) == (1, 0)
+    assert (view.combined.unknown_cache_reads, view.combined.unknown_cache_writes) == (1, 1)
+
+
 async def test_reports_terminal_and_receipts_deduplicate_across_root_inline_and_async_runs(tmp_path: Path) -> None:
     settings = StorageSettings(data_root=tmp_path)
     path = tmp_path / "metadata.sqlite3"

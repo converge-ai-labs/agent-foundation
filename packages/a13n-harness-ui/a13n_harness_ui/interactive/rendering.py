@@ -96,6 +96,8 @@ class Status:
     usage: BoundedRequestUsage | None = None
     requests: int = 0
     unknown_costs: int = 0
+    unknown_cache_reads: int = 0
+    unknown_cache_writes: int = 0
     notices: list[str] = field(default_factory=list)
     _usage_ids: set[str] = field(default_factory=set)
 
@@ -103,6 +105,8 @@ class Status:
         self.usage = None
         self.requests = 0
         self.unknown_costs = 0
+        self.unknown_cache_reads = 0
+        self.unknown_cache_writes = 0
         self._usage_ids.clear()
 
     def restore_usage(self, totals: UsageTotals) -> None:
@@ -112,11 +116,15 @@ class Status:
         self.reset_usage()
         self.requests = totals.model_requests
         self.unknown_costs = totals.unknown_model_costs
+        self.unknown_cache_reads = totals.unknown_cache_reads
+        self.unknown_cache_writes = totals.unknown_cache_writes
         if self.requests:
             self.usage = BoundedRequestUsage.model_validate({**dict(totals.tokens), "cost": totals.model_cost_usd})
 
     def record_usage(self, record: ModelUsageRecord) -> None:
         from a13n_harness.usage import BoundedRequestUsage
+
+        from a13n_harness_ui.storage.usage import unknown_acp_cache_counts
 
         if record.record_id in self._usage_ids:
             return
@@ -130,15 +138,26 @@ class Status:
             old = previous.model_dump(include=set(counters))
             values = {key: values[key] + old[key] for key in counters}
         self.unknown_costs += current.cost is None
+        unknown_read, unknown_write = unknown_acp_cache_counts(record)
+        self.unknown_cache_reads += unknown_read
+        self.unknown_cache_writes += unknown_write
         cost = (current.cost or Decimal(0)) + (previous.cost or Decimal(0) if previous is not None else Decimal(0))
         self.usage = BoundedRequestUsage(**values, cost=cost)
 
     @property
     def cache_rate(self) -> float | None:
-        if self.usage is None:
+        if self.usage is None or self.unknown_cache_reads:
             return None
         total = self.usage.input_tokens + self.usage.output_tokens
         return 100 * self.usage.cache_read_tokens / total if total else None
+
+    @property
+    def cache_read_text(self) -> str:
+        return "unknown" if self.usage is None or self.unknown_cache_reads else f"{self.usage.cache_read_tokens:,}"
+
+    @property
+    def cache_write_text(self) -> str:
+        return "unknown" if self.usage is None or self.unknown_cache_writes else f"{self.usage.cache_write_tokens:,}"
 
     def usage_details(self) -> str:
         if self.usage is None:
@@ -151,7 +170,7 @@ class Status:
         )
         return (
             f"Observed conversation: {self.requests} requests · {self.total_tokens:,} total tokens · input {usage.input_tokens:,} · output {usage.output_tokens:,}\n"
-            f"Cache read {usage.cache_read_tokens:,} · cache write {usage.cache_write_tokens:,} (provider-reported counters)\n"
+            f"Cache read {self.cache_read_text} · cache write {self.cache_write_text} (provider-reported counters)\n"
             f"Cache rate: {self.cache_rate_text} of input + output. "
             f"Cost: {cost}. {self.unknown_costs} unknown-cost responses. Root, subagents and auxiliary models included; non-model usage separate."
         )

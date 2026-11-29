@@ -1467,6 +1467,7 @@
   "Remaining tokens": "शेष टोकन",
   "Over capacity": "क्षमता से अधिक",
   "Cache rate": "कैश हिट दर",
+  "Cache rate is cache-read tokens divided by total input and output tokens. Missing cache-read counts leave the rate unavailable.": "कैश हिट दर, कैश से पढ़े गए टोकन को कुल इनपुट और आउटपुट टोकन से भाग देकर निकाली जाती है। कैश से पढ़े गए टोकन की गिनती न मिलने पर दर उपलब्ध नहीं होती।",
   "Context limit unavailable.": "संदर्भ सीमा उपलब्ध नहीं।",
   "About estimated cost": "अनुमानित लागत के बारे में",
   "{{count, number}} responses have no recorded price and are excluded from this estimate._one": "{{count, number}} रिस्पॉन्स की कीमत दर्ज नहीं है, इसलिए इसे इस अनुमान में शामिल नहीं किया गया है।",

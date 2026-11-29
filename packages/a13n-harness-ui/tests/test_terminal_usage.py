@@ -10,13 +10,14 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from a13n_harness.usage import BoundedRequestUsage, ModelUsageRecord
 from a13n_harness_ui.cli import CliRequest
 from a13n_harness_ui.interactive.rendering import Status
 from a13n_harness_ui.interactive.shell import CliShell, SlashCompleter
 from a13n_harness_ui.interactive.theme import resolve_theme
 from a13n_harness_ui.interactive.transcript import Transcript
 from a13n_harness_ui.interactive.usage import thread_usage_text
-from a13n_harness_ui.storage.usage import ModelUsageView, ThreadUsageView, UsageTotals
+from a13n_harness_ui.storage.usage import ModelUsageGroup, ModelUsageView, ThreadUsageView, UsageTotals
 from prompt_toolkit.application import create_app_session
 from prompt_toolkit.completion import CompleteEvent
 from prompt_toolkit.document import Document
@@ -64,6 +65,85 @@ def _view() -> ThreadUsageView:
             ModelUsageView("provider/worker", _totals(), child, child),
         ),
     )
+
+
+def test_acp_cache_coverage_survives_live_recording_restore_and_reset():
+    record = ModelUsageRecord(
+        record_id="model-legacy",
+        run_id="run-acp",
+        response_ordinal=1,
+        agent_instance_id="agent-acp",
+        response_state="complete",
+        response_timestamp=datetime.now(UTC),
+        request_usage=BoundedRequestUsage(input_tokens=100, output_tokens=20, cache_read_tokens=60),
+        source="acp",
+    )
+    status = Status()
+    status.record_usage(record)
+    status.record_usage(record)
+    assert status.requests == 1
+    assert status.cache_rate_text == "50.0%"
+    assert "Cache read 60 · cache write unknown" in status.usage_details()
+
+    status.restore_usage(replace(_totals(1, 100, 20), unknown_cache_reads=1, unknown_cache_writes=1))
+    assert "cache --" in status.line(100)
+    assert "Cache read unknown · cache write unknown" in status.usage_details()
+
+    status.reset_usage()
+    explicit_zero = record.request_usage.model_copy(
+        update={"cache_read_tokens": 0, "details": {"cached_read_tokens": 0, "cached_write_tokens": 0}}
+    )
+    status.record_usage(record.model_copy(update={"request_usage": explicit_zero}))
+    assert status.cache_rate_text == "0.0%"
+    assert "Cache read 0 · cache write 0" in status.usage_details()
+    omitted = explicit_zero.model_copy(update={"details": {"cached_write_tokens": 0}})
+    status.record_usage(record.model_copy(update={"record_id": "model-omitted", "request_usage": omitted}))
+    assert status.cache_rate_text == "--"
+    assert "Cache read unknown · cache write 0" in status.usage_details()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("reported", [False, True])
+async def test_status_command_shows_reported_or_unknown_acp_cache_counts(reported):
+    with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()):
+        shell = CliShell(CliRequest())
+        omitted = int(not reported)
+        shell.status.restore_usage(
+            replace(_totals(1, 100, 20), unknown_cache_reads=omitted, unknown_cache_writes=omitted)
+        )
+        try:
+            await shell.command(shell.registry.parse("/status"))
+            text = _render(shell.renderer.transcript, 80)
+        finally:
+            shell.renderer.transcript.close()
+    if reported:
+        assert "Cache rate   0.0%" in text
+        assert "Cache read   0" in text
+        assert "Cache write  0" in text
+    else:
+        assert "Cache rate   --" in text
+        assert "Cache read   unknown" in text
+        assert "Cache write  unknown" in text
+
+
+def test_usage_reports_scoped_acp_cache_coverage_and_attribution():
+    view = _view()
+    omitted_cache = replace(_totals(1, 100, 20), unknown_cache_reads=1, unknown_cache_writes=1)
+    reported_cache = _totals(1, 100, 20)
+    text = thread_usage_text(
+        replace(
+            view,
+            combined=omitted_cache,
+            groups=(
+                ModelUsageGroup("peer-omitted", "agent-omitted", False, "acp", omitted_cache),
+                ModelUsageGroup("peer-reported", "agent-reported", False, "acp", reported_cache),
+            ),
+        ),
+        details=True,
+    )
+    assert "Cache read unknown · Cache write unknown" in text
+    assert "Cache read 0 (0.0%) · Cache write 0" in text
+    assert text.count("External ACP agent") == 2
 
 
 def _render(transcript: Transcript, width: int) -> str:
