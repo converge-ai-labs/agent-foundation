@@ -99,9 +99,13 @@ async def test_post_tool_belongs_to_roots_that_report_to_the_human(tmp_path: Pat
 
         for reporter in (ordinary, lead):
             tools = await capability(reporter.thread_id)
-            assert "post_to_inbox" in tools.get_toolset().tools
+            description = tools.get_toolset().tools["post_to_inbox"].function_schema.description
+            assert description is not None
+            assert "Write both `title` and `message` in the user's language." in description
+            assert "standalone Markdown summary" in description
             instructions = tools.get_instructions()
             assert "Use post_to_inbox as a cross-chat alert once per requested deliverable (result)" in instructions
+            assert "Write both title and message in the user's language." in instructions
             assert "skip routine chat and quick back-and-forth" in instructions
             assert "Inbox alerts do not collect answers" in instructions
         managed = await capability(worker.thread_id)
