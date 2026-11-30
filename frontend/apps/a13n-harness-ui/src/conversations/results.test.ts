@@ -208,6 +208,23 @@ it("returns failed explicit reads to the caller for deliberate retry", async () 
   expect(item.isUnread("one")).toBe(false);
 });
 
+it("retries a failed visibility receipt after a shared lookup without another lookup", async () => {
+  const item = tracker();
+  const row = thread("one");
+  threads.set("one", row);
+  item.observe(row);
+  failRead = true;
+  await item.acknowledge("one", 1, 1);
+  expect(reads).toHaveLength(1);
+  expect(item.isUnread("one")).toBe(true);
+
+  failRead = false;
+  item.observeLookup(["one"], [row], Date.now());
+  await vi.waitFor(() => expect(item.isUnread("one")).toBe(false));
+  expect(reads).toEqual([reads[0], reads[0]]);
+  expect(lookups).toEqual([]);
+});
+
 it("coalesces dirty identities including never-opened roots and reconciles deletes", async () => {
   const item = tracker();
   threads.set("unopened", thread("unopened"));

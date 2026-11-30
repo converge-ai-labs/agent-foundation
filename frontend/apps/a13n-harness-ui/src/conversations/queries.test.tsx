@@ -113,7 +113,12 @@ it("bootstraps initial detail and operation from a snapshot and fences a slower 
     .catch(() => undefined);
   const snapshot = {
     thread: {
-      thread: { thread_id: "one", root_activity: { state: "running" } },
+      thread: {
+        thread_id: "one",
+        metadata_version: 1,
+        configuration: { version: 1 },
+        root_activity: { state: "running" },
+      },
     },
     root_operation: {
       receipt: { receipt_id: "receipt-one" },
@@ -131,12 +136,62 @@ it("bootstraps initial detail and operation from a snapshot and fences a slower 
   });
   await read;
   expect(client.getQueryData(key)).toEqual(snapshot.thread);
-  const current = { thread: { thread_id: "one", title: "Newer observation" } };
+  const current = {
+    thread: {
+      ...snapshot.thread.thread,
+      metadata_version: 2,
+      title: "Newer observation",
+    },
+  };
   client.setQueryData(key, current);
   seedThreadSnapshot(client, "one", snapshot);
   expect(client.getQueryData(key)).toEqual(current);
   seedThreadSnapshot(client, "other", snapshot);
   expect(client.getQueryData(["thread", "other", "detail"])).toBeUndefined();
+  client.clear();
+});
+
+it("keeps an MCP input read in flight while a matching focus snapshot is applied", async () => {
+  const client = new QueryClient();
+  const key = ["thread", "one", "mcp-inputs"];
+  let finish!: (items: object[]) => void;
+  let signal!: AbortSignal;
+  const read = client.fetchQuery({
+    queryKey: key,
+    queryFn: (ctx) => {
+      signal = ctx.signal;
+      return new Promise<object[]>((done) => {
+        finish = done;
+      });
+    },
+  });
+  const snapshot: Schema<"ThreadFocusSnapshot"> = {
+    epoch: "focus",
+    cutover_sequence: 0,
+    thread: {
+      thread: {
+        thread_id: "one",
+        metadata_version: 1,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+        archived: false,
+        continuation_state: "initial",
+        root_activity: { state: "inactive" },
+        configuration: {
+          version: 1,
+          agent_source: { kind: "agent", id: "agent-one" },
+          environment_profile_id: "local",
+        },
+      },
+    },
+    mcp_inputs: [],
+  };
+  seedThreadSnapshot(client, "one", snapshot);
+  expect(signal.aborted).toBe(false);
+  const pending = [{ request_id: "input-one" }];
+  finish(pending);
+  await read;
+  expect(client.getQueryData(key)).toEqual(pending);
   client.clear();
 });
 

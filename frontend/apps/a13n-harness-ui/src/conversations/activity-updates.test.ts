@@ -270,3 +270,26 @@ it.each([false, true])(
     client.clear();
   },
 );
+
+it("does not reconcile activity for an unrelated Coordinator or unchanged search membership", async () => {
+  vi.useFakeTimers();
+  const client = new QueryClient();
+  const original = row("worker");
+  original.thread.role = "worker";
+  original.thread.coordinator_thread_id = "coordinator-one";
+  const coordinator = [...key("one"), "coordinator-two", false];
+  const independent = [...key("one"), undefined, true];
+  const search = key("one", "worker");
+  client.setQueryData(coordinator, page([]));
+  client.setQueryData(independent, page([]));
+  client.setQueryData(search, page([original]));
+  applyActivityUpdates(
+    client,
+    [{ ...original, latest_activity: { kind: "tool", text: "Running" } }],
+    ["worker"],
+  );
+  await vi.advanceTimersByTimeAsync(200);
+  for (const scope of [coordinator, independent, search])
+    expect(client.getQueryState(scope)?.isInvalidated).toBe(false);
+  client.clear();
+});

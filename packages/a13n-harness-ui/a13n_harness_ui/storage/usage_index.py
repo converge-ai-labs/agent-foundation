@@ -23,6 +23,7 @@ class _SnapshotRecords(BaseModel):
     # Writes validate the complete UsageSnapshot, including its serialized size.
     # Reads need only the typed records, without reserializing the whole snapshot.
     records: tuple[UsageRecord, ...]
+    sequence: int = Field(default=0, ge=0)
 
 
 class _SnapshotEnvelope(BaseModel):
@@ -84,11 +85,16 @@ async def index_facts(session: AsyncSession, sequence: int, root: str, facts: Se
     await session.execute(stmt, [dict(f, root_thread_id=root, sequence=sequence) for f in facts])
 
 
-def _unpack(payload: str, observed: datetime) -> tuple[datetime, list[dict[str, object]]]:
+def unpack_usage_row(payload: str) -> tuple[int, datetime | None, tuple[UsageRecord, ...]]:
     envelope = _ENVELOPE.validate_json(payload)
     if isinstance(envelope, _SnapshotEnvelope):
-        return envelope.observed_through, [fact(r) for r in envelope.snapshot.records]
-    return observed, [fact(envelope)]
+        return envelope.snapshot.sequence, envelope.observed_through, envelope.snapshot.records
+    return 0, None, (envelope,)
+
+
+def _unpack(payload: str, observed: datetime) -> tuple[datetime, list[dict[str, object]]]:
+    _, through, records = unpack_usage_row(payload)
+    return through or observed, [fact(r) for r in records]
 
 
 async def backfill_usage_index(sessions: DatabaseSessions) -> None:

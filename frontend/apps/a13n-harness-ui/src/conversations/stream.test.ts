@@ -2979,3 +2979,38 @@ it("marks completed empty-string, truncated, and terminal tool display items as 
     running: false,
   });
 });
+
+it("keeps a matching warm focus snapshot without HTTP reconciliation", () => {
+  const display = new FocusDisplay();
+  display.accept(snapshot());
+  display.cursor = undefined;
+  const { socket, transport } = connectedTransport();
+  const invalidate = vi.fn();
+  const merged = vi.fn();
+  const close = watchThread(
+    transport,
+    "thread-one",
+    display,
+    vi.fn(),
+    vi.fn(),
+    invalidate,
+    merged,
+  );
+  try {
+    socket().open();
+    socket().frame(snapshot());
+    expect(merged).toHaveBeenCalledTimes(1);
+    expect(invalidate).not.toHaveBeenCalled();
+    const next = snapshot();
+    if (next.kind !== "snapshot") throw new Error("Expected fixture snapshot");
+    next.snapshot.thread = {
+      ...next.snapshot.thread,
+      continuation_id: "b".repeat(64),
+    };
+    socket().frame(next);
+    expect(invalidate).toHaveBeenCalledExactlyOnceWith("reconcile");
+  } finally {
+    close();
+    transport.close();
+  }
+});

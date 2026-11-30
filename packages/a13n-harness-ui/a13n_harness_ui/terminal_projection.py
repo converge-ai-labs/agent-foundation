@@ -7,6 +7,7 @@ import json
 import os
 from dataclasses import replace
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import Literal
 
@@ -32,7 +33,7 @@ from a13n_harness_ui.media_understanding import environment_media_kinds
 from a13n_harness_ui.model_controls import describe_model_controls
 from a13n_harness_ui.root_run import RootRunCoordinator
 from a13n_harness_ui.storage import LocalStore
-from a13n_harness_ui.storage.contracts import ThreadConfigurationMutation
+from a13n_harness_ui.storage.contracts import Thread, ThreadConfigurationMutation
 from a13n_harness_ui.subagent_operator import HarnessUiSubagentOperator
 from a13n_harness_ui.surfaces import (
     ActivitySummary,
@@ -179,58 +180,8 @@ class TerminalProjectionService:
             recency = await self._store.threads.project_recency(include_archived=include_archived or archived_only)
             unavailable = tuple(sorted(set(recency) - source.projects.keys()))
         active_ids = await self._root_runs.active_thread_ids() if include_active else ()
-        active_threads = []
-        if include_active and active_ids and cursor is None:
-            active_cursor = None
-            while True:
-                active_page = await self._threads.list_threads(
-                    query=query,
-                    project_id=project_id,
-                    projectless=project_scope == "projectless",
-                    project_ids=unavailable,
-                    coordinator_thread_id=coordinator_thread_id,
-                    independent_only=independent_only,
-                    include_archived=include_archived,
-                    archived_only=archived_only,
-                    sort="touched",
-                    active_only=True,
-                    active_thread_ids=active_ids,
-                    cursor=active_cursor,
-                    limit=100,
-                )
-                active_threads.extend(active_page.threads)
-                active_cursor = active_page.next_cursor
-                if active_cursor is None:
-                    break
-        starred_threads: list[ThreadSummary] = []
-        starred_total = 0
-        if include_starred:
-            starred_cursor = None
-            while True:
-                starred_page = await self._threads.list_threads(
-                    query=query,
-                    project_id=project_id,
-                    projectless=project_scope == "projectless",
-                    project_ids=unavailable,
-                    coordinator_thread_id=coordinator_thread_id,
-                    independent_only=independent_only,
-                    include_archived=include_archived,
-                    archived_only=archived_only,
-                    starred=True,
-                    sort="touched",
-                    active_only=False if include_active else None,
-                    active_thread_ids=active_ids,
-                    cursor=starred_cursor,
-                    limit=100 if cursor is None else 1,
-                )
-                starred_total = starred_page.total
-                if cursor is not None:
-                    break
-                starred_threads.extend(starred_page.threads)
-                starred_cursor = starred_page.next_cursor
-                if starred_cursor is None:
-                    break
-        page = await self._threads.list_threads(
+        list_records = partial(
+            self._threads.list_thread_records,
             query=query,
             project_id=project_id,
             projectless=project_scope == "projectless",
@@ -239,29 +190,32 @@ class TerminalProjectionService:
             independent_only=independent_only,
             include_archived=include_archived,
             archived_only=archived_only,
-            starred=False if include_starred else None,
             sort="touched",
-            active_only=False if include_active else None,
             active_thread_ids=active_ids,
+        )
+
+        async def partition(*, active: bool | None, starred: bool | None = None) -> list[Thread]:
+            threads: list[Thread] = []
+            partition_cursor = None
+            while True:
+                page = await list_records(
+                    active_only=active, starred=starred, cursor=partition_cursor, limit=100, count="none"
+                )
+                threads.extend(page.threads)
+                partition_cursor = page.next_cursor
+                if partition_cursor is None:
+                    return threads
+
+        inactive = False if include_active else None
+        active_threads = await partition(active=True) if cursor is None and active_ids else []
+        starred_threads = await partition(active=inactive, starred=True) if cursor is None and include_starred else []
+        page = await list_records(
+            starred=False if include_starred else None,
+            active_only=inactive,
             cursor=cursor,
             limit=limit,
+            count="unpartitioned",
         )
-        active_total = len(active_threads)
-        if include_active and active_ids and cursor is not None:
-            # Preserve the scoped total on later pages without projecting active rows.
-            # The repository returns only bounded metadata alongside its filtered count.
-            _, active_total = await self._store.threads.list(
-                query=query,
-                project_id=project_id,
-                projectless=project_scope == "projectless",
-                project_ids=unavailable,
-                coordinator_thread_id=coordinator_thread_id,
-                independent_only=independent_only,
-                include_archived=include_archived,
-                archived_only=archived_only,
-                thread_ids=active_ids,
-                limit=1,
-            )
         rows = await self._activity_rows((*active_threads, *starred_threads, *page.threads), source)
         recent_offset = len(active_threads) + len(starred_threads)
         return ThreadActivityPage(
@@ -269,37 +223,35 @@ class TerminalProjectionService:
             active_rows=rows[: len(active_threads)],
             starred_rows=rows[len(active_threads) : recent_offset],
             rows=rows[recent_offset:],
-            total=page.total + active_total + starred_total,
+            total=page.total,
             next_cursor=page.next_cursor,
         )
 
     async def lookup_thread_activity(self, thread_ids: tuple[str, ...]) -> tuple[ThreadActivityView, ...]:
         source = await self._required_configuration()
-        page = await self._threads.lookup_threads(thread_ids)
-        return await self._activity_rows(page.threads, source)
+        records = await self._threads.lookup_thread_records(thread_ids)
+        return await self._activity_rows(records, source)
 
     async def _activity_rows(
-        self, threads: tuple[ThreadSummary, ...], source: LoadedHarnessUiConfiguration
+        self, records: tuple[Thread, ...], source: LoadedHarnessUiConfiguration
     ) -> tuple[ThreadActivityView, ...]:
-        thread_ids = tuple(item.thread_id for item in threads)
+        if not records:
+            return ()
+        thread_ids = tuple(item.thread_id for item in records)
+        threads = await self._threads.summarize_records(records)
         latest = await self._root_runs.latest_many(thread_ids)
         counts, running = await self._store.child_executions.status_counts_for_roots(thread_ids)
         active_child_ids = await self._children.active_execution_ids()
-        read_models = await self._store.threads.read_models(thread_ids)
-        pending: dict[str, PendingDecisionSummary] = {}
-        retained_activity: dict[str, ActivitySummary] = {}
-        for thread_id, read_model in read_models.items():
-            summary = _pending_summary(read_model.deferred_requests)
-            if summary is not None:
-                pending[thread_id] = summary
-            activity = read_model.latest_activity
-            if activity is not None:
-                retained_activity[thread_id] = ActivitySummary(
-                    kind=activity.kind, text=activity.text, occurred_at=activity.occurred_at
-                )
 
         rows: list[ThreadActivityView] = []
-        for thread in threads:
+        for thread, record in zip(threads, records, strict=True):
+            read_model = record.read_model
+            activity = read_model.latest_activity if read_model is not None else None
+            retained_activity = (
+                ActivitySummary(kind=activity.kind, text=activity.text, occurred_at=activity.occurred_at)
+                if activity is not None
+                else None
+            )
             project = (
                 source.projects.get(thread.configuration.project_id)
                 if thread.configuration.project_id is not None
@@ -328,7 +280,7 @@ class TerminalProjectionService:
                 unavailable=len(running_ids) - active,
             )
             operation = latest.get(thread.thread_id)
-            decision = pending.get(thread.thread_id)
+            decision = _pending_summary(read_model.deferred_requests) if read_model is not None else None
             actions: list[Literal["open", "archive", "respond", "wait", "steer", "cancel"]] = ["open"]
             if thread.root_activity.state is RootActivityState.inactive:
                 if decision is not None:
@@ -353,7 +305,7 @@ class TerminalProjectionService:
                         decision,
                         operation,
                         child_counts,
-                        retained_activity.get(thread.thread_id),
+                        retained_activity,
                     ),
                     available_actions=tuple(dict.fromkeys(actions)),
                 )

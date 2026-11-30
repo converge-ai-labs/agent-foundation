@@ -6,6 +6,7 @@ import json
 from collections import OrderedDict, deque
 from collections.abc import AsyncGenerator, AsyncIterator, Iterator, Sequence
 from contextlib import asynccontextmanager
+from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from typing import Literal
 from uuid import uuid4
@@ -33,18 +34,21 @@ from anyio import (
 )
 from anyio.lowlevel import checkpoint
 from anyio.streams.memory import MemoryObjectReceiveStream, MemoryObjectSendStream
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, PrivateAttr, TypeAdapter, ValidationError
 
 from a13n_harness_ui.display_history import DisplayPublication
 from a13n_harness_ui.errors import LivePresentationError
 from a13n_harness_ui.mcp_apps.models import AppReference
 from a13n_harness_ui.notification_origin import BrowserId
+from a13n_harness_ui.retained_size import retained_size
 
 _LIVE_PAYLOAD_ADAPTER = TypeAdapter(dict[str, JsonValue])
 _AGUI_ADAPTER = TypeAdapter(AguiEvent)
 _DEFAULT_RING_SIZE = 1024
 _DEFAULT_SUBSCRIBER_BUFFER_SIZE = 512
 _MAX_EVENT_BYTES = 64 * 1024
+_IDLE_ROOT_BYTES = 2 * 1024 * 1024
+_TERMINAL_STREAM_BYTES = 24 * 1024 * 1024
 
 
 class _StreamModel(BaseModel):
@@ -72,6 +76,32 @@ class LiveEvent(_StreamModel):
     payload_omitted: bool
     display_position: StreamPosition | None = None
     item: ItemRef | None = None
+    _retained_bytes: int = PrivateAttr(default=0)
+
+    def detached(self) -> LiveEvent:
+        if self.payload is None and self.item is None:
+            return self.model_copy()
+        return self.model_copy(
+            update={"payload": deepcopy(self.payload), "item": self.item.model_copy(deep=True) if self.item else None}
+        )
+
+
+_LIVE_EVENT = TypeAdapter(LiveEvent)
+
+
+def _snapshot_events(
+    ring: tuple[LiveEvent, ...], through_sequence: int | None, max_bytes: int | None
+) -> tuple[LiveEvent, ...]:
+    selected: list[LiveEvent] = []
+    for event in reversed(ring):
+        if through_sequence is not None and event.sequence > through_sequence:
+            continue
+        if max_bytes is not None:
+            max_bytes -= len(_LIVE_EVENT.dump_json(event))
+            if max_bytes < 0:
+                break
+        selected.append(event.detached())
+    return tuple(reversed(selected))
 
 
 class RootStreamSummary(_StreamModel):
@@ -291,7 +321,7 @@ class LiveSubscription:
 
     @property
     def cursor(self) -> LiveCursor:
-        return self._cursor.model_copy(deep=True)
+        return self._cursor
 
     def take_root_stream(self) -> RootStreamReplay | None:
         """Transfer the one-time bootstrap; later captures use shared compact state."""
@@ -347,7 +377,7 @@ class LiveSubscription:
                 "The detailed live subscriber fell behind its bounded buffer.",
                 code="live_cursor_expired",
             )
-        return event.model_copy(deep=True)
+        return event.detached()
 
     def drain_pending(self) -> tuple[LiveEvent, ...]:
         """Drain already delivered events after the producer has completed."""
@@ -355,11 +385,11 @@ class LiveSubscription:
             raise LivePresentationError("Detailed events were dropped.", code="live_cursor_expired")
         events: list[LiveEvent] = []
         if self._interrupted_event is not None:
-            events.append(self._interrupted_event.model_copy(deep=True))
+            events.append(self._interrupted_event.detached())
             self._interrupted_event = None
         while True:
             try:
-                events.append(self._subscriber.receive.receive_nowait().model_copy(deep=True))
+                events.append(self._subscriber.receive.receive_nowait().detached())
             except (WouldBlock, EndOfStream, ClosedResourceError):
                 return tuple(events)
 
@@ -373,8 +403,10 @@ class HarnessUiLiveHub:
         epoch: str | None = None,
         ring_size: int = _DEFAULT_RING_SIZE,
         subscriber_buffer_size: int = _DEFAULT_SUBSCRIBER_BUFFER_SIZE,
+        idle_root_bytes: int = _IDLE_ROOT_BYTES,
+        terminal_stream_bytes: int = _TERMINAL_STREAM_BYTES,
     ) -> None:
-        if ring_size < 1 or subscriber_buffer_size < 1:
+        if min(ring_size, subscriber_buffer_size, idle_root_bytes, terminal_stream_bytes) < 1:
             raise ValueError("live hub bounds must be positive")
         self._epoch = epoch or f"live-{uuid4().hex}"
         self._ring: deque[LiveEvent] = deque(maxlen=ring_size)
@@ -384,8 +416,10 @@ class HarnessUiLiveHub:
         # most sixteen additional idle roots retained for short reconnects.
         self._root_rings: OrderedDict[str, deque[LiveEvent]] = OrderedDict()
         self._root_floors: dict[str, int] = {}
+        self._root_ring_bytes: dict[str, int] = {}
         self._evicted_root_floor = 0
-        self._event_sizes: OrderedDict[int, int] = OrderedDict()
+        self._idle_root_bytes = idle_root_bytes
+        self._terminal_stream_bytes = terminal_stream_bytes
         self._ring_size = ring_size
         self._subscriber_buffer_size = subscriber_buffer_size
         self._subscribers: set[_LiveSubscriber] = set()
@@ -393,7 +427,7 @@ class HarnessUiLiveHub:
         self._closed = False
         self._lock = Lock()
         self._root_streams: dict[str, _RootStream] = {}
-        self._terminal_streams: OrderedDict[str, None] = OrderedDict()
+        self._terminal_streams: OrderedDict[str, int] = OrderedDict()
 
     @property
     def epoch(self) -> str:
@@ -486,17 +520,20 @@ class HarnessUiLiveHub:
                     )
                     is_progress = isinstance(source, CustomEvent) and source.name == TOOL_PROGRESS_EVENT
                     if not is_progress:
+                        event._retained_bytes = retained_size(event)
                         self._ring.append(event)
                         ring = self._root_rings.get(root_thread_id)
                         if ring is None:
                             ring = deque(maxlen=self._ring_size)
                             self._root_rings[root_thread_id] = ring
                             self._root_floors[root_thread_id] = self._evicted_root_floor
+                            self._root_ring_bytes[root_thread_id] = 0
                         if len(ring) == self._ring_size:
                             self._root_floors[root_thread_id] = ring[0].sequence
+                            self._root_ring_bytes[root_thread_id] -= ring[0]._retained_bytes
                         ring.append(event)
+                        self._root_ring_bytes[root_thread_id] += event._retained_bytes
                         self._root_rings.move_to_end(root_thread_id)
-                        self._trim_root_rings()
                     for subscriber in self._subscribers:
                         if not subscriber.accepts(event):
                             continue
@@ -520,6 +557,9 @@ class HarnessUiLiveHub:
                         subscriber.uncovered_gap |= display is None
                     for subscriber in stale:
                         self._discard_subscriber(subscriber)
+                if display is not None and thread_id in self._terminal_streams:
+                    self._retain_terminal(thread_id, self._root_streams[thread_id])
+                self._trim_root_rings()
             await checkpoint()
 
     async def retains_mcp_app(self, reference: AppReference) -> bool:
@@ -538,22 +578,38 @@ class HarnessUiLiveHub:
                 self._terminal_streams.pop(thread_id, None)
                 self._trim_root_rings()
                 return
-            self._terminal_streams[thread_id] = None
-            self._terminal_streams.move_to_end(thread_id)
-            while len(self._terminal_streams) > 256:
-                expired, _ = self._terminal_streams.popitem(last=False)
-                self._root_streams.pop(expired, None)
+            self._retain_terminal(thread_id, current)
             self._trim_root_rings()
+
+    def _retain_terminal(self, thread_id: str, stream: _RootStream) -> None:
+        self._terminal_streams[thread_id] = retained_size((stream.items, stream.apps, stream.continuation))
+        self._terminal_streams.move_to_end(thread_id)
+        size = sum(self._terminal_streams.values())
+        while len(self._terminal_streams) > 256 or size > self._terminal_stream_bytes:
+            expired, released = self._terminal_streams.popitem(last=False)
+            size -= released
+            self._root_streams.pop(expired, None)
+            if not any(sub.root_thread_id == expired for sub in self._subscribers):
+                self._evict_root_ring(expired)
+
+    def _evict_root_ring(self, root: str) -> None:
+        ring = self._root_rings.pop(root, None)
+        if ring is not None:
+            floor = ring[-1].sequence if ring else self._root_floors[root]
+            self._evicted_root_floor = max(self._evicted_root_floor, floor)
+            self._root_floors.pop(root)
+            self._root_ring_bytes.pop(root)
 
     def _trim_root_rings(self) -> None:
         pinned = self._root_streams.keys() - self._terminal_streams.keys()
         pinned.update(sub.root_thread_id for sub in self._subscribers if sub.root_thread_id is not None)
         idle = [root for root in self._root_rings if root not in pinned]
-        for root in idle[:-16]:
-            ring = self._root_rings.pop(root)
-            floor = ring[-1].sequence if ring else self._root_floors[root]
-            self._evicted_root_floor = max(self._evicted_root_floor, floor)
-            self._root_floors.pop(root, None)
+        size = sum(self._root_ring_bytes[root] for root in idle)
+        for removed, root in enumerate(idle):
+            if len(idle) - removed <= 16 and size <= self._idle_root_bytes:
+                break
+            size -= self._root_ring_bytes[root]
+            self._evict_root_ring(root)
 
     async def snapshot(
         self,
@@ -564,25 +620,8 @@ class HarnessUiLiveHub:
     ) -> tuple[LiveEvent, ...]:
         """Detach only the requested suffix, filtering before copying payloads."""
         async with self._lock:
-            ring = self._ring if root_thread_id is None else self._root_rings.get(root_thread_id, ())
-            selected: list[LiveEvent] = []
-            remaining = max_bytes
-            for event in reversed(ring):
-                if through_sequence is not None and event.sequence > through_sequence:
-                    continue
-                if remaining is not None:
-                    size = self._event_sizes.get(event.sequence)
-                    if size is None:
-                        size = len(event.model_dump_json().encode())
-                        self._event_sizes[event.sequence] = size
-                        while len(self._event_sizes) > max(self._ring_size * 24, 4096):
-                            self._event_sizes.popitem(last=False)
-                    remaining -= size
-                    if remaining < 0:
-                        break
-                selected.append(event)
-        detached = [event.model_copy(deep=True) for event in selected]
-        return tuple(reversed(detached))
+            ring = tuple(self._ring if root_thread_id is None else self._root_rings.get(root_thread_id, ()))
+        return await to_thread.run_sync(_snapshot_events, ring, through_sequence, max_bytes) if ring else ()
 
     @asynccontextmanager
     async def subscribe(
@@ -614,6 +653,7 @@ class HarnessUiLiveHub:
             if root_thread_id is not None and root_thread_id not in self._root_rings:
                 self._root_rings[root_thread_id] = deque(maxlen=self._ring_size)
                 self._root_floors[root_thread_id] = start_sequence
+                self._root_ring_bytes[root_thread_id] = 0
             root_stream = self._root_streams.get(root_thread_id or "")
             subscriber.root_stream = root_stream
             subscription = LiveSubscription(
@@ -675,7 +715,7 @@ class HarnessUiLiveHub:
             self._root_streams.clear()
             self._root_rings.clear()
             self._root_floors.clear()
-            self._event_sizes.clear()
+            self._root_ring_bytes.clear()
             self._terminal_streams.clear()
             for subscriber in subscribers:
                 subscriber.root_stream = None
@@ -692,6 +732,8 @@ SummaryKind = Literal[
     "child_execution",
     "thread_work",
     "thread_links",
+    "acp_commands",
+    "connector_offers",
     "draft",
     "inbox",
 ]
@@ -750,7 +792,7 @@ class SummarySubscription:
 
     @property
     def cursor(self) -> SummaryCursor:
-        return self._cursor.model_copy(deep=True)
+        return self._cursor
 
     def __aiter__(self) -> AsyncIterator[SummaryInvalidation]:
         return self

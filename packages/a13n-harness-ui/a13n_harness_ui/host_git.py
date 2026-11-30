@@ -7,8 +7,10 @@ import os
 import shutil
 import stat
 import subprocess
+from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
+from time import monotonic
 from typing import Annotated, Literal
 
 from anyio import CancelScope, create_task_group, fail_after, open_process, to_thread
@@ -24,6 +26,8 @@ from a13n_harness_ui.surfaces import SurfaceModel
 MAX_GIT_BYTES = 2 * 1024 * 1024
 MAX_GIT_ENTRIES = 10_000
 GIT_TIMEOUT_SECONDS = 15
+_DISCOVERY_TTL = 5.0
+_DISCOVERY_LIMIT = 256
 GitPath = Annotated[str, Field(min_length=1, max_length=4096)]
 _DIFF_OPTIONS = (
     "--no-ext-diff",
@@ -288,6 +292,12 @@ class HostGit:
 
     def __init__(self, *, enabled: bool = False) -> None:
         self.enabled = enabled
+        self._discoveries: OrderedDict[str, tuple[float, GitDiscovery | None]] = OrderedDict()
+        self._discovery_revision = 0
+
+    def invalidate_discovery(self) -> None:
+        self._discoveries.clear()
+        self._discovery_revision += 1
 
     @property
     def available(self) -> bool:
@@ -297,7 +307,40 @@ class HostGit:
         if not self.enabled:
             raise _error("disabled", "Native Git requires computer sharing on this instance.")
 
-    async def discover(self, path: str) -> GitDiscovery:
+    def cached_discovery(self, path: str, *, fresh_only: bool = False) -> GitDiscovery | None:
+        self.require_enabled()
+        cached = self._discoveries.get(path)
+        if cached is None or (fresh_only and cached[0] <= monotonic()):
+            return None
+        self._discoveries.move_to_end(path)
+        if cached[1] is None:
+            raise _error("not_found", "The selected native path does not exist.")
+        return cached[1].model_copy(deep=True)
+
+    def _remember_discovery(self, path: str, discovered: GitDiscovery | None) -> None:
+        self._discoveries[path] = (monotonic() + _DISCOVERY_TTL, discovered)
+        self._discoveries.move_to_end(path)
+        if len(self._discoveries) > _DISCOVERY_LIMIT:
+            self._discoveries.popitem(last=False)
+
+    async def discover(self, path: str, *, fresh: bool = False) -> GitDiscovery:
+        if not fresh and self.available and (cached := self.cached_discovery(path, fresh_only=True)) is not None:
+            return cached
+        revision = self._discovery_revision
+        try:
+            discovered = await self._discover(path)
+        except HarnessUiError as exc:
+            if revision == self._discovery_revision:
+                if exc.code == "host_git_not_found":
+                    self._remember_discovery(path, None)
+                else:
+                    self._discoveries.pop(path, None)
+            raise
+        if revision == self._discovery_revision:
+            self._remember_discovery(path, discovered.model_copy(deep=True))
+        return discovered
+
+    async def _discover(self, path: str) -> GitDiscovery:
         self.require_enabled()
         if not path or len(path) > 4096 or "\x00" in path or not Path(path).is_absolute():
             raise _error("path_invalid", "Use an absolute native path of at most 4096 characters.")
@@ -317,23 +360,35 @@ class HostGit:
             raise _error("not_found", "The selected native path does not exist.") from None
         except OSError:
             raise _error("permission_denied", "The selected native location cannot be inspected.") from None
-        code, inside, errors = await _git(directory, "rev-parse", "--is-inside-work-tree", accepted=(0, 128))
-        if code:
-            if b"not a git repository" in errors:
-                return GitDiscovery(path=str(directory), state="not_repository")
+        path_flags = ("--show-toplevel", "--absolute-git-dir", "--git-common-dir")
+        code, raw, errors = await _git(
+            directory,
+            "rev-parse",
+            "--is-inside-work-tree",
+            "--is-bare-repository",
+            "--path-format=absolute",
+            *path_flags,
+            "--verify",
+            "--quiet",
+            "HEAD",
+            accepted=(0, 1, 128),
+        )
+        inside, _, fields = raw.partition(b"\n")
+        bare, _, fields = fields.partition(b"\n")
+        if inside == b"false" or (code == 128 and b"not a git repository" in errors):
+            return GitDiscovery(path=str(directory), state="bare" if bare == b"true" else "not_repository")
+        if code == 128 or inside != b"true":
             raise _error("failed", errors.decode("utf-8", errors="replace")[:4096].strip())
-        if inside.strip() != b"true":
-            _, bare, _ = await _git(directory, "rev-parse", "--is-bare-repository")
-            return GitDiscovery(path=str(directory), state="bare" if bare.strip() == b"true" else "not_repository")
-
-        async def value(*args: str) -> str:
-            _, data, _ = await _git(directory, *args)
-            return _text(data).removesuffix("\n")
-
-        root = await value("rev-parse", "--show-toplevel")
-        git_dir = await value("rev-parse", "--absolute-git-dir")
-        common_dir = await value("rev-parse", "--path-format=absolute", "--git-common-dir")
-        _, head, _ = await _git(directory, "rev-parse", "--verify", "--quiet", "HEAD", accepted=(0, 1))
+        lines = _text(fields).removesuffix("\n").split("\n")
+        head = lines.pop() if code == 0 else None
+        if len(lines) != len(path_flags):
+            # Git writes unquoted paths. Query them separately when a path contains a newline.
+            lines = [
+                _text(data).removesuffix("\n")
+                for flag in path_flags
+                for _, data, _ in [await _git(directory, "rev-parse", "--path-format=absolute", flag)]
+            ]
+        root, git_dir, common_dir = lines
         _, branch, _ = await _git(directory, "symbolic-ref", "--quiet", "--short", "HEAD", accepted=(0, 1))
         return GitDiscovery(
             path=str(directory),
@@ -342,13 +397,13 @@ class HostGit:
                 root=root,
                 git_dir=git_dir,
                 common_dir=common_dir,
-                head_oid=_text(head).strip() or None,
+                head_oid=head,
                 branch=_text(branch).removesuffix("\n") or None,
             ),
         )
 
     async def _repository(self, path: str) -> GitRepository:
-        found = await self.discover(path)
+        found = await self.discover(path, fresh=True)
         if found.repository is None:
             raise _error("not_repository", "Select a non-bare Git worktree; ordinary Files remains available.")
         return found.repository

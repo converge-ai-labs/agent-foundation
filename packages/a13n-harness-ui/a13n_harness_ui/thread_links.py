@@ -7,10 +7,13 @@ import os
 from collections.abc import Callable
 from html import escape
 from pathlib import Path
+from typing import Literal
 
 import httpx2
 from a13n_harness.model_context import ModelContextBlock, ModelContextPlacement
-from anyio import CapacityLimiter
+from a13n_logging import get_logger
+from anyio import CancelScope, CapacityLimiter
+from anyio.abc import TaskGroup
 from pydantic import AnyHttpUrl, TypeAdapter, ValidationError
 
 from a13n_harness_ui.errors import HarnessUiError, ThreadError
@@ -27,6 +30,10 @@ from a13n_harness_ui.thread_link_models import (
     WorktreeLink,
     WorktreeLinkView,
 )
+
+logger = get_logger(__name__)
+LinkRefresh = Literal["sync", "background"]
+_MAX_REFRESHES = 16
 
 WORKTREE_PRESET = (
     "Work in an isolated linked Git worktree for this task. Follow the repository's conventions for placement, "
@@ -102,6 +109,19 @@ class ThreadLinks:
         self._changed = changed
         self._git_slots = CapacityLimiter(4)
         self._github = GitHubLinkStatus(share_computer=host_git.enabled)
+        self._tasks: TaskGroup | None = None
+        self._refreshes: dict[str, CancelScope] = {}
+        self._refresh_count = 0
+
+    def start(self, tasks: TaskGroup) -> None:
+        self._tasks = tasks
+
+    def _invalidate(self, thread_id: str, kind: ThreadLinkKind) -> None:
+        if kind == "worktree":
+            self._git.invalidate_discovery()
+        if (refresh := self._refreshes.pop(thread_id, None)) is not None:
+            refresh.cancel()
+        self._changed(thread_id)
 
     async def _thread(self, thread_id: str) -> Thread:
         thread = await self._threads.get(thread_id)
@@ -112,10 +132,17 @@ class ThreadLinks:
     def _native_git(self, thread: Thread) -> bool:
         return thread.configuration.environment_profile_id == "environment-native" and self._git.available
 
-    async def _discover(self, path: str) -> tuple[GitRepository | None, bool]:
+    async def _discover(self, path: str, *, fresh: bool) -> tuple[GitRepository | None, bool]:
         try:
             async with self._git_slots:
-                return (await self._git.discover(path)).repository, False
+                return (await self._git.discover(path, fresh=fresh)).repository, False
+        except HarnessUiError as exc:
+            return None, exc.code == "host_git_not_found"
+
+    def _cached_discover(self, path: str) -> tuple[GitRepository | None, bool]:
+        try:
+            cached = self._git.cached_discovery(path)
+            return cached.repository if cached is not None else None, False
         except HarnessUiError as exc:
             return None, exc.code == "host_git_not_found"
 
@@ -133,14 +160,14 @@ class ThreadLinks:
             and self._git.available
             and root
         ):
-            repository, _ = await self._discover(root)
+            repository, _ = await self._discover(root, fresh=True)
             if repository is not None:
                 return
         raise ThreadError("Worktree mode requires a Git project in Full Control.", code="worktree_mode_unavailable")
 
     async def _canonical_path(self, path: str, *, allow_host_git: bool) -> str:
         if allow_host_git and self._git.available:
-            repository, _ = await self._discover(path)
+            repository, _ = await self._discover(path, fresh=True)
             if repository is not None:
                 return _path(repository.root)
         return path
@@ -161,7 +188,7 @@ class ThreadLinks:
         if kind == "worktree":
             normalized = await self._canonical_path(normalized, allow_host_git=allow_host_git)
         link = await self._threads.link(thread_id, kind, normalized, label)
-        self._changed(thread_id)
+        self._invalidate(thread_id, kind)
         return link
 
     async def unlink(self, thread_id: str, kind: ThreadLinkKind, target: str, *, allow_host_git: bool = False) -> bool:
@@ -173,7 +200,7 @@ class ThreadLinks:
             if canonical != normalized:
                 removed = await self._threads.unlink(thread_id, kind, canonical)
         if removed:
-            self._changed(thread_id)
+            self._invalidate(thread_id, kind)
         return removed
 
     async def context(self, thread_id: str) -> ModelContextBlock:
@@ -192,17 +219,52 @@ class ThreadLinks:
             content=f'<thread-links thread_id="{escape(thread_id, quote=True)}">\n{content}\n</thread-links>',
         )
 
-    async def view(self, thread_id: str) -> ThreadLinksView:
+    async def view(self, thread_id: str, *, refresh: LinkRefresh = "sync") -> ThreadLinksView:
         thread = await self._thread(thread_id)
         links = await self._threads.links(thread_id)
+        if refresh == "sync":
+            return await self._view(thread, links, mode="sync")
+        initial = await self._view(thread, links, mode="cached")
+        if (
+            self._tasks is not None
+            and thread_id not in self._refreshes
+            and (links or (self._native_git(thread) and thread.configuration.local_roots))
+        ):
+            if self._refresh_count >= _MAX_REFRESHES:
+                return initial.model_copy(update={"refresh_deferred": True})
+            scope = self._refreshes[thread_id] = CancelScope()
+            self._refresh_count += 1
+            self._tasks.start_soon(self._refresh, thread, links, initial, scope)
+        return initial
+
+    async def _refresh(
+        self, thread: Thread, links: tuple[ThreadLink, ...], initial: ThreadLinksView, scope: CancelScope
+    ) -> None:
+        thread_id = thread.thread_id
+        try:
+            with scope:
+                result = await self._view(thread, links, mode="background")
+                if result != initial and self._refreshes.get(thread_id) is scope:
+                    self._changed(thread_id)
+        except Exception:
+            logger.warning("Could not refresh thread link status: %s", thread_id, exc_info=True)
+        finally:
+            self._refresh_count -= 1
+            if self._refreshes.get(thread_id) is scope:
+                del self._refreshes[thread_id]
+
+    async def _view(
+        self, thread: Thread, links: tuple[ThreadLink, ...], *, mode: Literal["sync", "background", "cached"]
+    ) -> ThreadLinksView:
         worktrees, mode_available = await self._worktrees(
-            thread, [link for link in links if isinstance(link, WorktreeLink)]
+            thread, [link for link in links if isinstance(link, WorktreeLink)], mode=mode
         )
         urls = [link for link in links if isinstance(link, UrlLink)]
-        if not urls:
-            return ThreadLinksView(worktrees=worktrees, urls=(), worktree_mode_available=mode_available)
-        async with httpx2.AsyncClient(timeout=5, follow_redirects=False) as client:
-            statuses = await asyncio.gather(*(self._github.status(client, link.url) for link in urls))
+        if mode == "cached" or not urls:
+            statuses = [self._github.cached_status(link.url) for link in urls]
+        else:
+            async with httpx2.AsyncClient(timeout=5, follow_redirects=False) as client:
+                statuses = await asyncio.gather(*(self._github.status(client, link.url) for link in urls))
         return ThreadLinksView(
             worktrees=worktrees,
             worktree_mode_available=mode_available,
@@ -211,7 +273,9 @@ class ThreadLinks:
             ),
         )
 
-    async def _worktrees(self, thread: Thread, links: list[WorktreeLink]) -> tuple[tuple[WorktreeLinkView, ...], bool]:
+    async def _worktrees(
+        self, thread: Thread, links: list[WorktreeLink], *, mode: Literal["sync", "background", "cached"]
+    ) -> tuple[tuple[WorktreeLinkView, ...], bool]:
         native = self._native_git(thread)
         root = (
             _default_local_root(thread.configuration.local_roots, thread.configuration.default_environment)
@@ -221,7 +285,11 @@ class ThreadLinks:
         paths = dict.fromkeys(link.path for link in links) if native else {}
         if root is not None:
             paths[_path(root)] = None
-        observations = dict(zip(paths, await asyncio.gather(*(self._discover(path) for path in paths)), strict=True))
+        if mode == "cached":
+            observations = {path: self._cached_discover(path) for path in paths}
+        else:
+            observed = await asyncio.gather(*(self._discover(path, fresh=mode == "sync") for path in paths))
+            observations = dict(zip(paths, observed, strict=True))
         primary, _ = observations.get(_path(root), (None, False)) if root is not None else (None, False)
         worktrees: dict[str, WorktreeLinkView] = {}
         for link in links:

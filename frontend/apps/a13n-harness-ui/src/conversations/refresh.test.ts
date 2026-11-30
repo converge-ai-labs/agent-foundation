@@ -158,3 +158,18 @@ it("dispatches lifecycle refreshes within 25ms and upgrades slower pending timer
     client.clear();
   }
 });
+
+it("routes saved child output hints to the named execution in its root lineage", async () => {
+  vi.useFakeTimers();
+  const client = new QueryClient();
+  const nested = ["child-saved-output", "parent-child", "nested", "one"];
+  const sibling = ["child-saved-output", "parent-child", "sibling", "one"];
+  const outside = ["child-saved-output", "parent-other", "nested", "two"];
+  for (const key of [nested, sibling, outside]) client.setQueryData(key, []);
+  refreshThread(client, "one", "children", "nested");
+  await vi.advanceTimersByTimeAsync(200);
+  expect(client.getQueryState(nested)?.isInvalidated).toBe(true);
+  expect(client.getQueryState(sibling)?.isInvalidated).toBe(false);
+  expect(client.getQueryState(outside)?.isInvalidated).toBe(false);
+  client.clear();
+});

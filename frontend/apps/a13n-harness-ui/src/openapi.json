@@ -3905,6 +3905,20 @@
               "type": "string",
               "title": "Thread Id"
             }
+          },
+          {
+            "name": "refresh",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "sync",
+                "background"
+              ],
+              "type": "string",
+              "default": "sync",
+              "title": "Refresh"
+            }
           }
         ],
         "responses": {
@@ -28075,6 +28089,11 @@
           "worktree_mode_available": {
             "type": "boolean",
             "title": "Worktree Mode Available"
+          },
+          "refresh_deferred": {
+            "type": "boolean",
+            "title": "Refresh Deferred",
+            "default": false
           }
         },
         "type": "object",
@@ -31854,6 +31873,8 @@
               "child_execution",
               "thread_work",
               "thread_links",
+              "acp_commands",
+              "connector_offers",
               "draft",
               "inbox"
             ],

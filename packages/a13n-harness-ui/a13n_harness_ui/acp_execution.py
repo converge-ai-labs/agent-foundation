@@ -837,6 +837,8 @@ class AcpTurn(AbstractHarnessPlugin):
             interactive=self.inputs is not None and not context.unattended,
         ) as resident:
             runtime, bridge = resident.runtime, resident.host_tools
+            if not self.prewarm:
+                resident.settled = False
             peer = runtime.capabilities
             session = peer.session_capabilities
             if (
@@ -1003,6 +1005,8 @@ class AcpTurn(AbstractHarnessPlugin):
                     await self.persist(active)
                 persisted_context_window = active.context_window
                 if self.prewarm:
+                    if self.persist is not None and not active.prompted:
+                        resident.settled = True
                     return HarnessRunResult(
                         thread_id=context.thread_id,
                         run_id=context.run_id,
@@ -1331,6 +1335,7 @@ class AcpTurn(AbstractHarnessPlugin):
                                 persisted_context_window = active.context_window
                         except Exception:
                             pass
+                resident.settled = self.persist is not None and not cancelled and not restart_paused
                 return HarnessRunResult(
                     thread_id=context.thread_id,
                     run_id=context.run_id,

@@ -2147,3 +2147,32 @@ async def test_acp_permission_projection_redacts_env_validates_options_and_suppo
         assert cancelled.result() is None
     finally:
         await inputs.close()
+
+
+async def test_idle_acp_retains_selected_prewarm_and_reopens_recoverable_session(tmp_path, monkeypatch):
+    from a13n_harness_ui import acp_sessions, root_run
+
+    from .test_sharing_webui import shared_server
+
+    monkeypatch.setattr(root_run, "IDLE_SESSION_LIMIT", 1)
+    config = _ui_peer_config(tmp_path, "unique-session")
+    async with shared_server(tmp_path, configuration=config) as (_, app, _):
+        pinned, first, newest = [(await app.create_thread()).thread_id for _ in range(3)]
+        assert await app.acp_options(pinned)
+        await app.acp_options(pinned, AcpOptionChange(id="mode", value="plan"))
+        assert await app.acp_options(first)
+        original = AcpSessionState.model_validate_json(await app._store.threads.acp_state(first))
+        assert await app.acp_options(newest)
+        assert not app._acp_sessions.matches(first, original.digest, original.session_id)
+        assert app._acp_sessions.options(pinned)[0].value == "plan"
+        assert await app.acp_options(first)
+        reopened = AcpSessionState.model_validate_json(await app._store.threads.acp_state(first))
+        assert reopened.session_id != original.session_id
+        assert not reopened.prompted
+        monkeypatch.setattr(acp_sessions, "_IDLE_SESSION_SECONDS", 0)
+        async with app._root_runs.require_inactive(first, clear_interaction=False):
+            await app._root_runs._prune_idle_acp()
+            assert app._acp_sessions.options(first)
+        await app._root_runs._prune_idle_acp()
+        assert not app._acp_sessions.options(first)
+        assert app._acp_sessions.options(pinned)[0].value == "plan"

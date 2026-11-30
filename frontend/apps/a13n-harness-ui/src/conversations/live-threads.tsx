@@ -155,18 +155,8 @@ function ObserveThread({
       entry.changed,
       entry.connection,
       (reason) => refreshThread(queries, id, reason),
-      (snapshot) => {
-        const cached = queries.getQueryData<{
-          continuation_id?: string | null;
-        }>(["thread", id, "detail"]);
-        seedThreadSnapshot(queries, id, snapshot);
-        if (
-          cached &&
-          cached.continuation_id !== snapshot.thread.continuation_id
-        ) {
-          refreshThread(queries, id, "reconcile");
-        }
-      },
+      (snapshot, requestedAt) =>
+        seedThreadSnapshot(queries, id, snapshot, requestedAt),
     );
     entry.restartFocus = stop.reset;
     return () => {

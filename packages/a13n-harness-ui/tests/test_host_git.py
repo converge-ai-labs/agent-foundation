@@ -601,3 +601,33 @@ async def test_staged_rename_can_leave_directory_at_original_path(tmp_path: Path
     assert preview.original_path == "old"
     assert "rename from old" in preview.text and f"rename to {destination}" in preview.text
     assert "unselected" not in preview.text
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "directory",
+    [
+        pytest.param("repo with spaces", id="spaces"),
+        pytest.param(
+            "space\nand-newline",
+            id="newline",
+            marks=pytest.mark.skipif(sys.platform == "win32", reason="Windows paths cannot contain newlines"),
+        ),
+    ],
+)
+async def test_discovery_cache_and_fresh_bypass(tmp_path: Path, directory: str) -> None:
+    root = repository(tmp_path / directory)
+    (root / "file").write_text("base\n")
+    commit(root)
+    service = HostGit(enabled=True)
+    before = await service.discover(str(root))
+    assert before.repository is not None and Path(before.repository.root).samefile(root)
+    assert before.repository.branch == "main"
+    git(root, "checkout", "-b", "updated")
+    assert (await service.discover(str(root))).repository == before.repository
+    current = await service.discover(str(root), fresh=True)
+    assert current.repository is not None and current.repository.branch == "updated"
+    git(root, "checkout", "--detach")
+    service.invalidate_discovery()
+    detached = await service.discover(str(root))
+    assert detached.repository is not None and detached.repository.branch is None

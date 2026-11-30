@@ -16,6 +16,7 @@ import {
   type Transport,
 } from "../transport/client";
 import { retainThreadSelections } from "./thread-updates";
+import { matchingThreadSnapshot } from "./stream";
 
 const pendingRefreshes = new WeakSet<Query>();
 
@@ -211,38 +212,54 @@ export function useOperation(threadId: string, receipt?: string | null) {
       ),
   });
 }
-// The focused prefix already carries the first detail and exact operation.
-// Bootstrap only an empty cache: later HTTP observations remain authoritative,
-// and a replay must not roll an existing page back to its snapshot cutover.
+// Merge the focused cutover without displacing observations made after the
+// subscription started. Read-state and configuration versions also guard
+// optimistic or already-committed edits from a lagging snapshot.
 export function seedThreadSnapshot(
   client: QueryClient,
   threadId: string,
   snapshot: Schema<"ThreadFocusSnapshot">,
+  requestedAt = Date.now(),
 ) {
-  if (snapshot.thread.thread.thread_id !== threadId) return;
-  const inputKey = ["thread", threadId, "mcp-inputs"];
-  if (!client.getQueryData(inputKey)) {
-    void client.cancelQueries({ queryKey: inputKey, exact: true });
-    client.setQueryData(inputKey, snapshot.mcp_inputs ?? []);
-  }
+  const detail = snapshot.thread;
+  if (detail.thread.thread_id !== threadId) return;
   const key = ["thread", threadId, "detail"];
-  if (client.getQueryData(key)) return;
-  // Cancel before publishing so a slower initial GET cannot overwrite the prefix.
-  void client.cancelQueries({ queryKey: key, exact: true });
-  client.setQueryData(key, snapshot.thread);
-  const operation = snapshot.root_operation;
-  if (operation) {
-    const operationKey = [
-      "thread",
-      threadId,
-      "operation",
-      operation.receipt.receipt_id,
-    ];
-    if (!client.getQueryData(operationKey)) {
-      void client.cancelQueries({ queryKey: operationKey, exact: true });
-      client.setQueryData(operationKey, operation);
-    }
+  const cached = client.getQueryData<Schema<"ThreadDetail">>(key);
+  const current = cached?.thread;
+  const next = detail.thread;
+  const older =
+    current &&
+    (current.metadata_version > next.metadata_version ||
+      current.configuration.version > next.configuration.version ||
+      (current.read_state_version ?? 0) > (next.read_state_version ?? 0) ||
+      (current.completion?.version ?? 0) > (next.completion?.version ?? 0));
+  const write = <T>(
+    queryKey: readonly unknown[],
+    value: T,
+    bootstrapDetail = false,
+  ) => {
+    const state = client.getQueryState(queryKey);
+    if (
+      (state?.dataUpdatedAt ?? 0) > requestedAt ||
+      (state?.fetchStatus === "fetching" && state.data !== undefined)
+    )
+      return;
+    // Fence the slower initial detail read, but leave live auxiliary reads in
+    // flight: a permission request can arrive while the snapshot is replaying.
+    if (bootstrapDetail) void client.cancelQueries({ queryKey, exact: true });
+    client.setQueryData(queryKey, value);
+  };
+  if (!older) {
+    write(key, detail, cached === undefined);
+    write(["thread", threadId, "mcp-inputs"], snapshot.mcp_inputs ?? []);
+    const operation = snapshot.root_operation;
+    if (operation)
+      write(
+        ["thread", threadId, "operation", operation.receipt.receipt_id],
+        operation,
+      );
   }
+  return !!cached && !matchingThreadSnapshot(cached, detail);
 }
 
 export function historySignal(signal: AbortSignal) {

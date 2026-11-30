@@ -9,9 +9,11 @@ from collections.abc import AsyncIterator, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
+from time import monotonic
 
 from a13n_harness.acp import AcpChannel, AcpError, AcpHostToolBridge, AcpSessionRuntime, LocalStdioTransport
 from acp import RequestError, schema
+from anyio import CancelScope
 from pydantic import BaseModel, Field
 
 from a13n_harness_ui.configuration import canonical_digest
@@ -21,6 +23,8 @@ from a13n_harness_ui.surfaces import SurfaceModel
 
 # A short grace period for peers that publish their model selector after session setup.
 MODEL_OPTION_GRACE_SECONDS = 0.5
+IDLE_SESSION_LIMIT = 16
+_IDLE_SESSION_SECONDS = 300.0
 
 
 class AcpCommand(SurfaceModel):
@@ -226,12 +230,22 @@ class _Resident:
     host_tools: AcpHostToolBridge
     resources: AsyncExitStack
     unrestored_options: frozenset[str] = frozenset()
+    settled: bool = False
+
+    @property
+    def recoverable(self) -> bool:
+        if not self.settled or not self.runtime.connected or self.runtime.session_id is None or self.unrestored_options:
+            return False
+        peer = self.runtime.capabilities
+        session = peer.session_capabilities
+        return bool(peer.load_session or (session and session.resume is not None))
 
 
 @dataclass(slots=True)
 class _ThreadSession:
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     resident: _Resident | None = None
+    last_used: float = field(default_factory=monotonic)
 
     async def retire(self) -> None:
         if self.resident is not None:
@@ -302,6 +316,47 @@ class AcpSessions:
                 if not (isinstance(exc, AcpError) and exc.code == "acp_input_unsupported"):
                     await entry.retire()
                 raise
+            finally:
+                entry.last_used = monotonic()
+
+    def idle_candidates(self) -> list[str]:
+        idle = sorted(
+            (entry.last_used, thread_id)
+            for thread_id, entry in self._threads.items()
+            if not entry.lock.locked() and entry.resident is not None and entry.resident.recoverable
+        )
+        return [thread_id for _, thread_id in idle]
+
+    def idle_expired(self, thread_id: str) -> bool:
+        entry = self._threads.get(thread_id)
+        return entry is not None and monotonic() - entry.last_used >= _IDLE_SESSION_SECONDS
+
+    async def retire_idle(self, thread_id: str, saved: AcpSessionState) -> bool:
+        entry = self._threads.get(thread_id)
+        if entry is None or entry.lock.locked():
+            return False
+        async with entry.lock:
+            resident = entry.resident
+            if (
+                resident is None
+                or not resident.recoverable
+                or resident.digest != saved.digest
+                or resident.runtime.session_id != saved.session_id
+                # Session/new is used before the first prompt. A user-selected option
+                # may not be available on the new peer, so keep that resident pinned.
+                or (not saved.prompted and saved.explicit_options)
+                or {option.id: option.current_value for option in resident.runtime.config_options} != saved.options
+            ):
+                return False
+            with CancelScope(shield=True):
+                await entry.retire()
+                if self._threads.get(thread_id) is entry:
+                    del self._threads[thread_id]
+            return True
+
+    def touch(self, thread_id: str) -> None:
+        if (entry := self._threads.get(thread_id)) is not None:
+            entry.last_used = monotonic()
 
     def matches(self, thread_id: str, digest: str, session_id: str | None) -> bool:
         entry = self._threads.get(thread_id)
@@ -351,6 +406,7 @@ class AcpSessions:
             ):
                 raise ThreadError("The ACP Agent did not offer that option value.", code="acp_option_invalid")
             model_changed = option.is_model and change.value != option.value
+            settled, resident.settled = resident.settled, False
             usage_version = resident.runtime.client.context_window_version
             try:
                 async with asyncio.timeout(15):
@@ -365,6 +421,8 @@ class AcpSessions:
             if model_changed and resident.runtime.client.context_window_version == usage_version:
                 resident.runtime.client.clear_context_window()
             resident.unrestored_options = frozenset() if option.is_model else resident.unrestored_options - {change.id}
+            resident.settled = settled
+            entry.last_used = monotonic()
             return options, resident.unrestored_options
 
     async def retire(self, thread_id: str) -> None:

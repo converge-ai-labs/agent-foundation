@@ -13,11 +13,12 @@ from a13n_harness import HarnessEvent, HarnessStreamEvent
 from a13n_harness.state import AgentContextStateSnapshot, CapabilityState, HarnessState, decode_messages
 from a13n_stream_protocol.display import DisplayContinuation, DisplayFold, Item, Observed, StreamPosition
 from a13n_stream_protocol.observer import TOOL_PROGRESS_EVENT
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
 
 _STATE_KEY = "a13n.harness-ui.display-history"
 _COMPLETED_KEY = "a13n.harness-ui.completed"
+_OBSERVATION_JSON = TypeAdapter(dict[str, Any])
 
 
 class DisplayHistory(BaseModel):
@@ -223,7 +224,7 @@ class DisplayHistoryCollector:
                         del self._progress[next(iter(self._progress))]
                     self._progress[key] = observation
                 continue
-            size = len(json.dumps(observation.event, ensure_ascii=False).encode())
+            size = len(_OBSERVATION_JSON.dump_json(observation.event))
             # Smaller than the default live subscriber buffer. Loss replaces the
             # entire suffix with an explicit reset, never a partial raw journal.
             if len(self._observations) >= 32 or self._observation_bytes + size > 256 * 1024:

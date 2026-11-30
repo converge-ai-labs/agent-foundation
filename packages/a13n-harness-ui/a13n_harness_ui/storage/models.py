@@ -15,6 +15,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    func,
     text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
@@ -395,6 +396,13 @@ class ThreadRecord(Base):
     completion_digest: Mapped[str | None] = mapped_column(String(_DIGEST), nullable=True)
     completed_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)
 
+
+Index(
+    "ix_thread_root_touched",
+    func.coalesce(ThreadRecord.touched_at, ThreadRecord.created_at).desc(),
+    ThreadRecord.thread_id.desc(),
+    sqlite_where=text("+memory_scope IS NULL AND +parent_thread_id IS NULL"),
+)
 
 Index(
     "ix_thread_unread",

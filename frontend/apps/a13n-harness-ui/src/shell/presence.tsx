@@ -126,10 +126,7 @@ export function useLiveWorkbench(
             queries,
             (query) => query.queryKey[0] === "connectors",
           );
-        } else if (["thread", "root_operation"].includes(event.kind))
-          results?.invalidate(
-            event.root_thread_id ?? event.thread_id ?? undefined,
-          );
+        }
         if (!event || event.kind === "inbox")
           scheduleRefresh(queries, (query) => query.queryKey[0] === "inbox");
         if (event?.kind === "inbox") return;
@@ -138,6 +135,22 @@ export function useLiveWorkbench(
             queries,
             (query) => query.queryKey[0] === "unsent-drafts",
           );
+          return;
+        }
+        if (
+          event?.kind === "acp_commands" ||
+          event?.kind === "connector_offers"
+        ) {
+          scheduleRefresh(queries, (query) => {
+            const [kind, id, section] = query.queryKey;
+            return event.kind === "acp_commands"
+              ? kind === "thread" &&
+                  id === event.thread_id &&
+                  section === "acp-commands"
+              : kind === "connectors" &&
+                  id === "offers" &&
+                  section === event.thread_id;
+          });
           return;
         }
         if (event?.kind === "thread_links") {
@@ -161,7 +174,12 @@ export function useLiveWorkbench(
         ) {
           const id = event.root_thread_id ?? event.thread_id;
           if (id) {
-            refreshActivity(queries, transport, id);
+            refreshActivity(
+              queries,
+              transport,
+              id,
+              event.kind === "child_execution" ? null : results,
+            );
             refreshThread(
               queries,
               id,
@@ -170,13 +188,16 @@ export function useLiveWorkbench(
                 : event.kind === "thread"
                   ? "checkpoint"
                   : "lifecycle",
+              event.execution_id,
             );
-          } else
+          } else {
+            if (event.kind !== "child_execution") results?.invalidate();
             scheduleRefresh(queries, (query) =>
               ["bot", "thread", "threads", "unsent-drafts"].includes(
                 String(query.queryKey[0]),
               ),
             );
+          }
         } else {
           // Open/reset reconcile all observations. Configuration changes do not
           // invalidate native files, and routine execution never reaches here.

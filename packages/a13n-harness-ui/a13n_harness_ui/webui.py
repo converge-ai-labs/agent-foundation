@@ -1741,8 +1741,8 @@ def create_webui(
         return await app().capture_host_file(thread_id=thread_id, request=await _document(request, FileCaptureRequest))
 
     @server.get("/api/threads/{thread_id}/links", response_model=ThreadLinksView)
-    async def thread_links(thread_id: str) -> ThreadLinksView:
-        return await app().thread_links(thread_id)
+    async def thread_links(thread_id: str, refresh: Literal["sync", "background"] = "sync") -> ThreadLinksView:
+        return await app().thread_links(thread_id, refresh=refresh)
 
     @server.delete("/api/threads/{thread_id}/links", status_code=204, openapi_extra=_body(UnlinkThreadResource))
     async def unlink_thread_resource(thread_id: str, request: Request) -> Response:

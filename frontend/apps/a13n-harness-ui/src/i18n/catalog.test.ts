@@ -119,13 +119,7 @@ const displayAttributes = new Set([
   "text",
 ]);
 function untranslatedJSX(path: string, source: string): string[] {
-  const ast = ts.createSourceFile(
-    path,
-    source,
-    ts.ScriptTarget.Latest,
-    true,
-    ts.ScriptKind.TSX,
-  );
+  const ast = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true);
   const errors: string[] = [];
   function check(value: string, node: ts.Node) {
     const text = value.trim().replace(/\s+/g, " ");
@@ -293,6 +287,16 @@ it("detects untranslated display values without flagging translated or technical
   ).toEqual([]);
 });
 
+it("parses TypeScript generics without missing untranslated toast copy", () => {
+  expect(
+    untranslatedJSX(
+      "fixture.ts",
+      `const identity = <T>(value: T) => value;
+       toast.add({ title: t("Task done"), description: "Open chat" });`,
+    ),
+  ).toEqual(["fixture.ts:2: Open chat"]);
+});
+
 it("resolves local display constants, choice labels, maps and templates", () => {
   const bad = `const label = "Save changes"; const options = [{value: "x", label: "Choose option"}]; const labels = {x: "Waiting now"}; <><Button>{label}</Button><ChoiceField options={options}/><span>{labels[state]}</span><span>{\`Hello \${name}\`}</span><Notice text="Try again"/></>`;
   expect(untranslatedJSX("fixture.tsx", bad)).toHaveLength(5);
@@ -304,13 +308,7 @@ it("keeps literal translation calls in the catalogs", () => {
   const missing: string[] = [];
   for (const path of surfaces) {
     const source = readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
-    const ast = ts.createSourceFile(
-      path,
-      source,
-      ts.ScriptTarget.Latest,
-      true,
-      ts.ScriptKind.TSX,
-    );
+    const ast = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true);
     function checkKey(node: ts.Expression) {
       if (ts.isStringLiteral(node)) {
         const key = node.text;
@@ -352,13 +350,7 @@ it("keeps literal translation calls in the catalogs", () => {
 // Expand template keys whose substitutions come from a local literal array's find().
 // Other dynamic expressions need their own source-specific checks or runtime tests.
 function missingFiniteTemplateKeys(path: string, source: string): string[] {
-  const ast = ts.createSourceFile(
-    path,
-    source,
-    ts.ScriptTarget.Latest,
-    true,
-    ts.ScriptKind.TSX,
-  );
+  const ast = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true);
   const arrays = new Map<string, string[]>();
   const missing: string[] = [];
   function collect(node: ts.Node) {
@@ -438,13 +430,7 @@ it("checks finite template translation keys from literal lookup arrays", () => {
 // Local error sources are translated at render time, rather than where created.
 // Inspect only the named application-owned sources; external Error values stay raw.
 function missingLocalErrorKeys(path: string, source: string): string[] {
-  const ast = ts.createSourceFile(
-    path,
-    source,
-    ts.ScriptTarget.Latest,
-    true,
-    ts.ScriptKind.TSX,
-  );
+  const ast = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true);
   const missing: string[] = [];
   function check(node: ts.Expression) {
     if (ts.isStringLiteral(node)) {
@@ -529,13 +515,7 @@ it("covers locally sourced retained errors and push guidance", () => {
 // Check literal values retained in React state that is translated when rendered.
 // Nonliteral values may be external and require source-specific coverage.
 function missingTranslatedStateKeys(path: string, source: string): string[] {
-  const ast = ts.createSourceFile(
-    path,
-    source,
-    ts.ScriptTarget.Latest,
-    true,
-    ts.ScriptKind.TSX,
-  );
+  const ast = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true);
   const setters = new Map<string, string>();
   const translated = new Set<string>();
   const missing: string[] = [];
@@ -618,13 +598,7 @@ it("checks literal state feedback translated at render time", () => {
 // Check locally defined finite lookup tables passed to translation. Dynamic server
 // values and generated labels have separate ownership and runtime coverage.
 function missingLookupKeys(path: string, source: string): string[] {
-  const ast = ts.createSourceFile(
-    path,
-    source,
-    ts.ScriptTarget.Latest,
-    true,
-    ts.ScriptKind.TSX,
-  );
+  const ast = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true);
   const tables = new Map<string, ts.ObjectLiteralExpression>();
   const used = new Set<string>();
   function visit(node: ts.Node) {
@@ -730,13 +704,7 @@ it("covers literal feedback at its draft and composer sources, not only existing
       new URL(`../conversations/${file}`, import.meta.url),
       "utf8",
     );
-    const ast = ts.createSourceFile(
-      file,
-      source,
-      ts.ScriptTarget.Latest,
-      true,
-      ts.ScriptKind.TSX,
-    );
+    const ast = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
     // Inspect value branches only: condition literals and raw error expressions
     // are not application messages. Runtime recovery tests cover their wiring.
     function check(value: ts.Node) {
