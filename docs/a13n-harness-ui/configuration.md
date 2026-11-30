@@ -90,6 +90,12 @@ Configure instance display preferences and notification sounds in `a13n-harness-
 
 Set instance-wide Inbox options (`inbox.enabled` and `inbox.auto_mark_read`, both defaulting to `true`) in `a13n-harness-ui.yaml` or **Settings → Chats → Inbox**. See [Read your Inbox](webui.md#read-your-inbox) for what each switch controls.
 
+## Chat titles
+
+Open **Settings → Chats → Chat titles** to choose the title model or give it instructions such as “Use English and keep titles under five words.” The same instructions (`chat_title_instructions` in `a13n-harness-ui.yaml`) apply to new chats and **Rename chat → Generate title**. Turning off automatic titles leaves **Generate title** available.
+
+Title requests send up to 4,000 characters of your global `AGENTS.md` to the title model for reference. Without custom instructions, the title follows the language of your messages and uses the global communication preference only when there is no clear language, such as for an image alone.
+
 ## File memory
 
 Enable persistent Global and Project Markdown memory under `memory/`:

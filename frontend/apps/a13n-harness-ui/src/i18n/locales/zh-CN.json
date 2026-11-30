@@ -3755,6 +3755,8 @@
   "Generate title": "生成标题",
   "Chat titles": "聊天标题",
   "Title generation model": "标题生成模型",
+  "Title instructions": "标题生成指令",
+  "Set the language, style, or format for automatic and manual titles.": "指定自动和手动生成标题时使用的语言、风格或格式。",
   "Current chat model": "当前聊天模型",
   "About": "关于",
   "Diagnostics": "诊断",

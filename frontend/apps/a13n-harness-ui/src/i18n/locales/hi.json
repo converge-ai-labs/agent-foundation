@@ -3801,6 +3801,8 @@
   "Generate title": "शीर्षक बनाएँ",
   "Chat titles": "चैट शीर्षक",
   "Title generation model": "शीर्षक बनाने वाला मॉडल",
+  "Title instructions": "शीर्षक के निर्देश",
+  "Set the language, style, or format for automatic and manual titles.": "अपने-आप या मैन्युअल रूप से बनाए जाने वाले शीर्षकों की भाषा, शैली या फ़ॉर्मैट तय करें।",
   "Current chat model": "मौजूदा चैट मॉडल",
   "About": "परिचय",
   "Diagnostics": "डायग्नॉस्टिक्स",

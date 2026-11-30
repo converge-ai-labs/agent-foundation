@@ -614,13 +614,14 @@ class HarnessUiDocument(ConfigurationModel):
         exclude_if=lambda value: value == AutoPromptCacheConfiguration(),
     )
     auto_chat_title: bool = Field(default=True, exclude_if=lambda value: value)
+    chat_title_model: ResourceId | None = Field(default=None, exclude_if=lambda value: value is None)
+    chat_title_instructions: str = Field(default="", max_length=16 * 1024, exclude_if=lambda value: not value.strip())
     input_prediction: InputPredictionConfiguration = Field(
         default_factory=InputPredictionConfiguration, exclude_if=lambda value: not value.enabled
     )
     inbox: InboxConfiguration = Field(
         default_factory=InboxConfiguration, exclude_if=lambda value: value == InboxConfiguration()
     )
-    chat_title_model: ResourceId | None = Field(default=None, exclude_if=lambda value: value is None)
     dictation: DictationConfiguration = Field(
         default_factory=DictationConfiguration, exclude_if=lambda v: v == DictationConfiguration()
     )

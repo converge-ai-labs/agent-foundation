@@ -161,6 +161,35 @@ it("configures server instructions and omits the default in an MCP resource", as
   );
 });
 
+it("edits and clears title instructions in the Chat titles section", async () => {
+  renderFields(
+    'schema_version: "1"\nchat_title_model: model-alternate\n',
+    "chats",
+  );
+  const user = userEvent.setup();
+  const heading = screen.getByRole("heading", { name: "Chat titles" });
+  const group = within(heading.closest("section")!);
+  const instructions = group.getByRole("textbox", {
+    name: "Title instructions",
+  });
+  expect(
+    group.getByRole("switch", { name: "Automatically generate chat titles" }),
+  ).toBeTruthy();
+  expect(
+    group.getByRole("combobox", { name: "Title generation model" }).textContent,
+  ).toContain("Alternate");
+  fireEvent.change(instructions, {
+    target: { value: "Use English.\nPrefix with [Area]." },
+  });
+  const yaml = () => parse(screen.getByTestId("source").textContent!);
+  expect(yaml().chat_title_instructions).toBe(
+    "Use English.\nPrefix with [Area].",
+  );
+  await user.clear(instructions);
+  expect(yaml()).not.toHaveProperty("chat_title_instructions");
+  expect(yaml().chat_title_model).toBe("model-alternate");
+});
+
 it("edits the instance send shortcut without changing other WebUI settings", async () => {
   renderFields('schema_version: "1"\nwebui: {bot: {enabled: true}}\n');
   const user = userEvent.setup();
