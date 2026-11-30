@@ -249,7 +249,7 @@ async def test_invalid_browser_refuses_dispatch_without_leaving_work(
         item = await session.get_one(OccurrenceRow, occurrence["id"])
         row = await session.get_one(ScheduleRow, schedule["id"])
         assert item.status == "failed" and item.reason == row.pause_reason == "target_invalid"
-        assert item.last_error == ("not_found" if failure == "missing" else "conflict")
+        assert item.last_error == ("not_found" if failure == "missing" else "conflict:browser_deleted")
         assert item.thread_id is None and item.entry_id is None
         for table in (ThreadRow, ThreadBrowserRow, InboxEntryRow, RunRow):
             assert await session.scalar(select(func.count()).select_from(table)) == 0

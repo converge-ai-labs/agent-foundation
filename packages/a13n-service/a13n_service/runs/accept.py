@@ -30,7 +30,7 @@ from a13n_service.resources.agents.service import (
 )
 from a13n_service.resources.agents.tables import AgentRow
 from a13n_service.resources.agents.validation import require_subagent_tool_names
-from a13n_service.runs import definitions, inbox
+from a13n_service.runs import definitions, inbox, submission_errors
 from a13n_service.runs.admission import AcceptedIntent
 from a13n_service.runs.attachments import require_readable
 from a13n_service.runs.environments.lifecycle import reserve
@@ -643,7 +643,7 @@ async def accept(
     """Start the thread's next run from its eligible queued source, if any. Rejected entries fail in place.
 
     `explicit` is the source of the entry the caller just appended, already loaded and checked. A transient
-    refusal (`unavailable`) aborts the transaction so the caller or sweep can retry. A first Entry submitted with
+    refusal aborts the transaction so the caller or sweep can retry. A first Entry submitted with
     atomic initial resources also aborts on acceptance refusal so the caller can roll back the new Thread.
     """
     last = await _run(session, thread.last_run_id)
@@ -660,8 +660,10 @@ async def accept(
             async with session.begin_nested():
                 return await start_run(session, runtime, thread, source)
         except ServiceError as error:
-            if error.code == "unavailable" or (
-                explicit is not None and entry is explicit.entry and explicit.atomic_initial_acceptance
+            if (
+                submission_errors.is_transient(error)
+                or submission_errors.is_internal(error)
+                or (explicit is not None and entry is explicit.entry and explicit.atomic_initial_acceptance)
             ):
                 raise
             inbox.fail(entry, Failure.of(error), at=await now(session))

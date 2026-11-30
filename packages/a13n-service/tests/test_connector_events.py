@@ -246,7 +246,7 @@ async def test_inbox_failure_rolls_back_thread_and_event_receipt(source, runs_ki
 
     async def fail(*args, **kwargs):
         await original(*args, **kwargs)
-        raise RuntimeError("commit interrupted")
+        raise TimeoutError("commit interrupted")
 
     monkeypatch.setattr(submit, "create_thread_in_transaction", fail)
     await dispatch.deliver(source.service.runtime, event_id)
@@ -983,7 +983,7 @@ async def test_existing_thread_delivery_rollback_and_manual_retry(source, runs_k
 
     async def fail(*args, **kwargs):
         await original(*args, **kwargs)
-        raise RuntimeError("commit interrupted")
+        raise TimeoutError("commit interrupted")
 
     monkeypatch.setattr(submit, "submit_message_in_transaction", fail)
     await dispatch.deliver(source.service.runtime, event_id)
@@ -1131,3 +1131,56 @@ async def test_target_cannot_cross_workspace(source, runs_kit, scripted_model, m
         },
     )
     assert response.status_code == 404, response.text
+
+
+@pytest.mark.parametrize("mode", ["new_thread", "thread"])
+@pytest.mark.parametrize("code", ["rate_limited", "request_timeout", "internal"])
+async def test_acceptance_errors_use_shared_submission_policy(source, runs_kit, scripted_model, mode, code):
+    service = source.service
+    target = await new_thread_target(source, runs_kit, scripted_model)
+    if mode == "thread":
+        # Create an idle Thread; the event will go through actual acceptance rather than merely queue.
+        agent = {"id": target["agent_id"]}
+        thread = await runs_kit.start_thread(service, agent, "first")
+        scripted_model.say("Done")
+        await (await runs_kit.attempt(service))
+        target = {**target, "mode": "thread", "thread_id": thread["thread"]["id"]}
+        del target["session_id"]
+    trigger = await create(source, target=target)
+    await perform(service.runtime, trigger["id"])
+    event_id = await receive(source)
+    admission = AsyncMock()
+    admission.accept.side_effect = ServiceError(code, "private input", {"retry_after_seconds": 600})
+    runtime = replace(service.runtime, admission=admission)
+    await dispatch.deliver(runtime, event_id)
+    async with transaction(service.runtime.storage) as db:
+        row = await db.get_one(EventRow, event_id)
+        assert row.state == ("failed" if code == "internal" else "pending")
+        assert row.failure == code and row.attempts == 1 and row.inbox_id is None
+        assert (await db.get_one(TriggerRow, trigger["id"])).state == "enabled"
+        assert await db.scalar(select(func.count()).select_from(InboxEntryRow)) == int(mode == "thread")
+        if code != "internal":
+            assert row.due_at > await now(db) + timedelta(seconds=590)
+            row.due_at = await now(db)
+    await dispatch.deliver(service.runtime, event_id)
+    async with short_session(service.runtime.storage) as db:
+        row = await db.get_one(EventRow, event_id)
+        assert row.state == ("failed" if code == "internal" else "submitted")
+
+
+async def test_unexpected_event_failure_stops_automatic_retry(source, runs_kit, scripted_model, monkeypatch):
+    from a13n_service.runs import submit
+
+    target = await new_thread_target(source, runs_kit, scripted_model)
+    trigger = await create(source, target=target)
+    await perform(source.service.runtime, trigger["id"])
+    event_id = await receive(source)
+    prepare = AsyncMock(side_effect=RuntimeError("private input"))
+    monkeypatch.setattr(submit, "create_thread_in_transaction", prepare)
+    await dispatch.deliver(source.service.runtime, event_id)
+    await dispatch.deliver(source.service.runtime, event_id)
+    assert prepare.await_count == 1
+    async with short_session(source.service.runtime.storage) as db:
+        row = await db.get_one(EventRow, event_id)
+        assert row.state == "failed" and row.failure == "internal" and row.attempts == 1
+        assert row.inbox_id is None

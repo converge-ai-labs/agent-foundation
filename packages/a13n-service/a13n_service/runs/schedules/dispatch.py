@@ -1,28 +1,26 @@
 """Durable manual intent and atomic submission through the ordinary Thread/inbox path."""
 
-from datetime import timedelta
 from functools import partial
 
-from a13n_logging import get_logger
+from a13n_logging import exception_details, get_logger
 from sqlalchemy import select
-from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from a13n_service.app_provenance import AppProvenance
 from a13n_service.infra.audit import record
 from a13n_service.infra.db import advisory_lock, after_commit, now, transaction
-from a13n_service.infra.errors import IDEMPOTENCY_KEY_REUSED, RETRY_AFTER, ServiceError, conflict
+from a13n_service.infra.errors import IDEMPOTENCY_KEY_REUSED, ServiceError, conflict
 from a13n_service.infra.http import require_match
 from a13n_service.infra.telemetry import meter
 from a13n_service.resources.agents import stored
+from a13n_service.runs import submission_errors
 from a13n_service.runs.accept import accept
 from a13n_service.runs.runtime import Runtime
 from a13n_service.runs.schedules import lifecycle, queries, service, webhooks
 from a13n_service.runs.schedules.schemas import Occurrence, OccurrenceSnapshot
 from a13n_service.runs.schedules.tables import OccurrenceRow, ScheduleRow
 from a13n_service.runs.schemas import Message, NewThread
-from a13n_service.runs.submit import prepare_message, prepare_thread
-from a13n_service.runs.threads import get_thread, require_open
+from a13n_service.runs.submit import prepare_existing_thread, prepare_thread
 from a13n_service.tenancy.access import principal_for, require_active_workspace, workspace_scope
 from a13n_service.tenancy.authorize import ExecutionAuthority, Principal, WorkspaceScope, authorize, execution_authority
 
@@ -127,6 +125,7 @@ async def process(runtime: Runtime, schedule_id: str) -> None:
             item = await session.get_one(OccurrenceRow, row.pending_occurrence_id, with_for_update=True)
             if item.status != "pending":
                 return
+            occurrence_id = item.id
             current = await now(session)
             if current >= item.deadline_at:
                 await lifecycle.finish(session, runtime, row, item, current, status="skipped", reason="missed_deadline")
@@ -138,7 +137,6 @@ async def process(runtime: Runtime, schedule_id: str) -> None:
                 await lifecycle.finish(session, runtime, row, item, current, status="skipped", reason="overlap")
                 log_after_commit(session, row, item)
                 return
-            occurrence_id = item.id
             scope = WorkspaceScope(row.organization_id, row.workspace_id)
             authority = ExecutionAuthority.model_validate(item.authority)
             actor = await principal_for(session, runtime.access, item.principal_id, confinement=scope)
@@ -160,15 +158,12 @@ async def process(runtime: Runtime, schedule_id: str) -> None:
                     provenance=AppProvenance(item.app_id, item.app_context) if item.app_id else None,
                 )
             else:
-                thread = await get_thread(session, row.workspace_id, row.thread_id, lock="acceptance")
-                require_open(thread)
-                item.session_id = thread.session_id
-                source = await prepare_message(
+                thread, source = await prepare_existing_thread(
                     session,
                     runtime,
                     actor,
                     scope,
-                    thread,
+                    row.thread_id,
                     Message(
                         delivery="next_run",
                         **invocation.model_dump(exclude={"memories", "environments", "browser_binding"}),
@@ -178,6 +173,7 @@ async def process(runtime: Runtime, schedule_id: str) -> None:
                     schedule_occurrence_id=item.id,
                     trigger_app_id=item.app_id,
                 )
+                item.session_id = thread.session_id
             await accept(session, runtime, thread, explicit=source)
             assert source.entry is not None
             item.dispatch_attempts += 1
@@ -185,7 +181,7 @@ async def process(runtime: Runtime, schedule_id: str) -> None:
             await lifecycle.finish(session, runtime, row, item, await now(session), status="submitted", reason=None)
             await session.flush()
             log_after_commit(session, row, item, run_id=source.entry.assigned_run_id)
-    except (ServiceError, DBAPIError) as error:
+    except Exception as error:
         if occurrence_id is None:
             raise
         # Roll back candidates and their after-commit callbacks together. Re-read first: a lost commit response
@@ -193,9 +189,7 @@ async def process(runtime: Runtime, schedule_id: str) -> None:
         await _failed_attempt(runtime, schedule_id, occurrence_id, error)
 
 
-async def _failed_attempt(
-    runtime: Runtime, schedule_id: str, occurrence_id: str, error: ServiceError | DBAPIError
-) -> None:
+async def _failed_attempt(runtime: Runtime, schedule_id: str, occurrence_id: str, error: Exception) -> None:
     async with transaction(runtime.storage) as session:
         row = await session.get_one(ScheduleRow, schedule_id, with_for_update=True)
         item = await session.get_one(OccurrenceRow, occurrence_id, with_for_update=True)
@@ -203,18 +197,14 @@ async def _failed_attempt(
             return
         current = await now(session)
         item.dispatch_attempts += 1
-        # Error codes are safe to retain; exception messages and provider details may contain inputs or secrets.
-        code = error.code if isinstance(error, ServiceError) else "database_conflict"
-        item.last_error = code
-        retryable = isinstance(error, DBAPIError) or code in {"unavailable", "rate_limited", "request_timeout"}
+        item.last_error = submission_errors.label(error)
+        retryable = submission_errors.is_transient(error)
         if current >= item.deadline_at:
             await lifecycle.finish(session, runtime, row, item, current, status="skipped", reason="missed_deadline")
         elif retryable and item.dispatch_attempts < runtime.settings.schedules.dispatch_max_attempts:
-            retry_after = error.details.get(RETRY_AFTER, 0) if isinstance(error, ServiceError) else 0
-            delay = max(
-                5 * 2 ** (item.dispatch_attempts - 1), retry_after if isinstance(retry_after, (int, float)) else 0
+            item.next_attempt_at = min(
+                item.deadline_at, submission_errors.retry_at(error, item.dispatch_attempts, current)
             )
-            item.next_attempt_at = current + timedelta(seconds=delay)
 
             async def retried() -> None:
                 RETRIES.add(1)
@@ -225,9 +215,12 @@ async def _failed_attempt(
                 session, runtime, row, item, current, status="failed", reason="dispatch_attempts_exhausted"
             )
         else:
-            reason = "authority_invalid" if code in {"forbidden", "unauthenticated"} else "target_invalid"
+            pause_reason = _pause_reason(error, row)
+            reason = pause_reason or (
+                "internal_error" if submission_errors.is_internal(error) else "submission_rejected"
+            )
             await lifecycle.finish(session, runtime, row, item, current, status="failed", reason=reason)
-            if row.state != "completed":
+            if pause_reason is not None and row.state != "completed":
                 await lifecycle.close_due(session, runtime, row, current, reason)
                 previous_state = (row.state, row.pause_reason)
                 row.state, row.pause_reason, row.next_fire_at = "paused", reason, None
@@ -249,3 +242,60 @@ async def _failed_attempt(
                 )
         await session.flush()
         log_after_commit(session, row, item)
+    logger.warning(
+        "Schedule submission failed",
+        extra={
+            "schedule_id": schedule_id,
+            "occurrence_id": occurrence_id,
+            "reason": submission_errors.label(error),
+            "exception_details": exception_details(error),
+        },
+    )
+
+
+def _pause_reason(error: Exception, row: ScheduleRow) -> str | None:
+    """Only a known persistent authority/target refusal stops future occurrences."""
+    if not isinstance(error, ServiceError):
+        return None
+    if error.code in {"forbidden", "unauthenticated"}:
+        return "authority_invalid"
+    kind, resource_id = error.details.get("kind"), error.details.get("id")
+    if not isinstance(kind, str):
+        return None
+    # A target-only edit can leave an older occurrence pending in its original Session.
+    if kind == "session" and resource_id != row.session_id:
+        return None
+    if kind == "thread" and resource_id != row.thread_id:
+        return None
+    if error.code in {"not_found", "disabled"} and kind in {
+        "workspace",
+        "session",
+        "thread",
+        "agent",
+        "agent_revision",
+        "model",
+        "environment",
+        "environment_template",
+        "browser",
+    }:
+        return "target_invalid"
+    reason = error.details.get("reason")
+    if (
+        error.code == "conflict"
+        and isinstance(reason, str)
+        and (kind, reason)
+        in {
+            ("thread", "archived"),
+            ("thread", "app_owner_mismatch"),
+            ("session", "app_managed_session"),
+            ("session", "app_owner_mismatch"),
+            ("agent", "archived"),
+            ("environment", "environment_disabled"),
+            ("environment", "environment_deleted"),
+            ("environment", "environment_deleting"),
+            ("browser", "browser_expired"),
+            ("browser", "browser_deleted"),
+        }
+    ):
+        return "target_invalid"
+    return None
