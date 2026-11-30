@@ -491,8 +491,31 @@ async def test_acp_host_inputs_and_inbox_links(tmp_path: Path, flow: str, monkey
             assert (await app.get_thread(thread.thread_id)).continuation_id is None
             changed = await app.acp_options(thread.thread_id, AcpOptionChange(id="mode", value="plan"))
             assert changed[0].value == "plan"
+            post = app.inbox().post
+            posted = asyncio.Queue()
+            resume = asyncio.Event()
+
+            async def pause_after_post(**kwargs):
+                item = await post(**kwargs)
+                posted.put_nowait(item)
+                await resume.wait()
+                return item
+
+            monkeypatch.setattr(app.inbox(), "post", pause_after_post)
             for prompt in ("inbox exact", "inbox fallback"):
+                resume.clear()
                 receipt = await app.submit_thread(thread_id=thread.thread_id, prompt=prompt)
+                try:
+                    async with asyncio.timeout(10):
+                        item = await posted.get()
+                    operation = await app.get_root_operation(receipt.receipt_id)
+                    assert operation.status is RootOperationStatus.running and operation.run_id is not None
+                    assert item.tool_call_id == ("inbox-exact" if prompt == "inbox exact" else operation.run_id)
+                    location = await app.inbox().location(item.item_id)
+                    assert location.active_run_id == operation.run_id
+                    assert location.continuation_id is location.turn_id is None
+                finally:
+                    resume.set()
                 outcome = await app.wait_root_operation(receipt.receipt_id)
                 assert outcome.status is RootOperationStatus.completed, outcome.failure
             options = await app.acp_options(thread.thread_id)
@@ -508,6 +531,7 @@ async def test_acp_host_inputs_and_inbox_links(tmp_path: Path, flow: str, monkey
             for item, turn in zip(reversed(items), history.turns, strict=True):
                 location = await app.inbox().location(item.item_id)
                 assert (location.continuation_id, location.turn_id) == (history.continuation_id, turn.turn_id)
+                assert location.active_run_id is None
 
 
 @pytest.mark.parametrize("peer_flag", ["resident", "never-persisted"])

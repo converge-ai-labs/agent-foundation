@@ -60,6 +60,8 @@ Each Open Inbox section has two icon actions with accessible names and tooltips.
 
 ### Inbox in chats
 
+Opening a post from an active Run returns to the latest output and highlights its Inbox card once rendered. When the post has no separate card, the chat stays at the latest output. Opening a post absent from selected history shows an inline notice. A stateless MCP post opens the chat without a transcript jump.
+
 In owner chats, **Sent to Inbox** cards show an unread dot or a quiet **Done** label. Once a card has a saved Inbox item, its header offers **Mark as read** / **Mark as unread** and **Mark as done** / **Move back to Open**. Done cards omit the read toggle. Reading leaves items Open; card errors stay inline. Inbox updates refresh the card state and sidebar count across tabs. Shared views do not fetch Inbox state or show its indicators or actions.
 
 **Automatically mark Inbox items as read in chats** is on by default. A visible, focused chat at the bottom of its latest saved output reads observed items. A transcript post becomes eligible when its saved result or later saved output is in view; MCP posts are eligible without a transcript result. Historical and unfocused views retain unread items. Marking a card unread manually excludes it from this automatic visibility rule for the rest of the chat view.

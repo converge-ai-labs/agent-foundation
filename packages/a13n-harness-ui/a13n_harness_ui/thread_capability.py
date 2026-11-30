@@ -952,6 +952,7 @@ class ThreadCollaborationCapability(AbstractModelContextCapability):
             item = await self.controller.inbox.post(
                 thread_id=self.source_thread_id,
                 tool_call_id=ctx.tool_call_id,
+                run_id=ctx.deps.run_id,
                 kind=kind,
                 title=title,
                 message=message,
