@@ -8,6 +8,7 @@ import pytest
 from a13n_harness_ui.app import open_harness_ui_app
 from a13n_harness_ui.composition.models import ResolvedModelRecipe
 from a13n_harness_ui.configuration import ApiKeyAuthentication
+from a13n_harness_ui.configuration.models import AutoPromptCacheConfiguration
 from a13n_harness_ui.errors import CompositionError
 from a13n_harness_ui.interactive.onboarding import SetupCancelled, run_setup
 from a13n_harness_ui.interactive.setup import SetupWizard
@@ -394,7 +395,9 @@ async def test_presets_reach_native_http_and_preserve_returned_thinking(provider
             settings["openai_prompt_cache_key"] = "fixture-cache"
         route = f"{provider}:{model_id}"
         normalized = PydanticAiModelAdapter().validate(
-            route=route, settings=apply_prompt_cache_defaults(route, settings, "all"), model_cfg={}
+            route=route,
+            settings=apply_prompt_cache_defaults(route, settings, AutoPromptCacheConfiguration()),
+            model_cfg={},
         )
         recipe = ResolvedModelRecipe(
             model_id="model-test",

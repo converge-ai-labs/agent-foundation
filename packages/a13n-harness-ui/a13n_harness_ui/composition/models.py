@@ -27,7 +27,7 @@ from a13n_harness_ui.connectors.models import Capture as ConnectorCapture
 from a13n_harness_ui.environment_bindings import EnvironmentBindingSelection, validate_environment_selection
 from a13n_harness_ui.errors import CompositionError
 from a13n_harness_ui.mcp_oauth.models import OAuthBinding
-from a13n_harness_ui.model_prompt_cache import ANTHROPIC_BLOCK_CACHE_KEYS, ANTHROPIC_CACHE_KEYS
+from a13n_harness_ui.model_prompt_cache import ANTHROPIC_BLOCK_CACHE_KEYS
 from a13n_harness_ui.model_thinking import ThinkingSelection
 from a13n_harness_ui.notification_origin import BrowserId
 from a13n_harness_ui.surfaces import RunModelOverrides
@@ -79,12 +79,23 @@ class ResolvedModelRecipe(CompositionModel):
     model_configuration: dict[str, JsonValue] = Field(default_factory=dict)
     model_characteristics: ModelCharacteristics | None = None
     thinking_override: ThinkingSelection | None = Field(default=None, exclude_if=lambda value: value is None)
-    automatic_anthropic_cache: bool = Field(default=False, exclude_if=lambda value: not value)
+    automatic_cache_keys: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _read_legacy_cache_provenance(cls, value: object) -> object:
+        # The earlier boolean marked only the three synthesized Anthropic block settings.
+        if not isinstance(value, dict) or "automatic_anthropic_cache" not in value:
+            return value
+        keys = ANTHROPIC_BLOCK_CACHE_KEYS if value["automatic_anthropic_cache"] is True else ()
+        updated = {key: item for key, item in value.items() if key != "automatic_anthropic_cache"}
+        updated.setdefault("automatic_cache_keys", keys)
+        return updated
 
     def settings_with_overrides(self, overrides: dict[str, JsonValue]) -> dict[str, JsonValue]:
         settings = dict(self.settings)
-        if self.automatic_anthropic_cache and ("cache" in overrides or ANTHROPIC_CACHE_KEYS.intersection(overrides)):
-            for key in ANTHROPIC_BLOCK_CACHE_KEYS:
+        if "cache" in overrides or "anthropic_cache" in overrides:
+            for key in self.automatic_cache_keys:
                 settings.pop(key, None)
         return {**settings, **overrides}
 

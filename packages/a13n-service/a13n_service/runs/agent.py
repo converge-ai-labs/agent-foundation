@@ -74,7 +74,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from a13n_service.app_plugins import AppActivation, AppCatalog
 from a13n_service.infra.errors import ServiceError
-from a13n_service.providers.model_settings import AutoPromptCacheMode, effective_settings
+from a13n_service.providers.model_settings import DEFAULT_AUTO_PROMPT_CACHE, AutoPromptCachePolicy, effective_settings
 from a13n_service.providers.realtime import PROTOCOLS
 from a13n_service.providers.registry import Registry
 from a13n_service.resources.agents import definition, stored, toolsets
@@ -113,7 +113,7 @@ class ResolvedAgent:
     # Connection types determine permission identities; names describe their discovery groups.
     connections: Mapping[str, toolsets.ConnectionInfo]
     subagents: Mapping[str, "ResolvedSubagent"]
-    auto_prompt_cache: AutoPromptCacheMode = "all"
+    auto_prompt_cache: AutoPromptCachePolicy = DEFAULT_AUTO_PROMPT_CACHE
 
     def agents(self) -> Iterator["ResolvedAgent"]:
         """This agent and every agent of its inline graph, possibly repeated."""
@@ -518,7 +518,9 @@ class _Host:
 
 
 def _settings(
-    model: ResolvedModel, settings: Mapping[str, JsonValue], auto_prompt_cache: AutoPromptCacheMode = "all"
+    model: ResolvedModel,
+    settings: Mapping[str, JsonValue],
+    auto_prompt_cache: AutoPromptCachePolicy = DEFAULT_AUTO_PROMPT_CACHE,
 ) -> ModelSettings:
     """The agent's native settings layered over the model's own defaults."""
     effective = effective_settings(

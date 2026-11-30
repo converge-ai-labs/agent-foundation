@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
-import { parse, parseDocument } from "yaml";
+import { parse } from "yaml";
 import { ModelsPage } from "./models";
 import { readAutoPromptCache } from "./prompt-cache";
 import { DraftContext, type SourceDraft } from "./drafts";
@@ -64,52 +64,119 @@ function mount(content: string, drafts = new Map<string, SourceDraft>()) {
 }
 
 it.each([
-  [undefined, "all"],
-  [true, "all"],
-  [false, "off"],
-  ["all", "all"],
-  ["anthropic", "anthropic"],
-  ["off", "off"],
-])("renders authored caching mode %s as %s", (value, expected) => {
-  expect(readAutoPromptCache(value)).toBe(expected);
+  [undefined, true],
+  [true, true],
+  [false, false],
+  ["all", true],
+  ["off", false],
+  ["1h", "1h"],
+])("normalizes root caching shorthand %s as %s", (value, expected) => {
+  expect(readAutoPromptCache(value)).toEqual({
+    default: expected,
+    anthropic: null,
+    openai: null,
+  });
 });
 
-it("reads boolean YAML and saves canonical cache modes without rewriting other fields", async () => {
+it("normalizes aliases inside an authored policy", () => {
+  expect(
+    readAutoPromptCache({ default: "off", anthropic: "all", openai: "12h" }),
+  ).toEqual({ default: false, anthropic: true, openai: "12h" });
+});
+
+async function setCaching(
+  user: ReturnType<typeof userEvent.setup>,
+  choice: HTMLElement,
+  label: string,
+) {
+  await waitFor(() => expect(choice.hasAttribute("disabled")).toBe(false));
+  await user.click(choice);
+  await user.click(await screen.findByRole("option", { name: label }));
+  await waitFor(() => expect(choice.textContent).toBe(label));
+}
+
+it("saves independent retention and compacts off and default policies without touching other settings", async () => {
   const user = userEvent.setup();
   mount(
-    "# Keep root comment\nauto_prompt_cache: false\nauto_chat_title: false\n",
+    "# Keep root comment\nauto_prompt_cache: false # Keep cache comment\nauto_chat_title: false\n",
   );
-  const select = await screen.findByRole("combobox", {
-    name: "Automatic prompt caching",
+  const defaults = await screen.findByRole("combobox", {
+    name: "Default for supported models",
   });
-  await waitFor(() => expect(select.textContent).toBe("Off"));
-  await user.click(select);
-  await user.click(
-    await screen.findByRole("option", { name: "Anthropic routes only" }),
-  );
-  await waitFor(() => expect(select.textContent).toBe("Anthropic routes only"));
+  const anthropic = screen.getByRole("combobox", { name: "Anthropic" });
+  const openai = screen.getByRole("combobox", { name: "OpenAI" });
+  await waitFor(() => expect(defaults.textContent).toBe("Off"));
+  expect(anthropic.textContent).toBe("Follow default (Off)");
+  expect(openai.textContent).toBe("Follow default (Off)");
+
+  await setCaching(user, anthropic, "5 min");
+  await setCaching(user, openai, "12 hours");
   expect(parse(mocks.content)).toEqual({
-    auto_prompt_cache: "anthropic",
+    auto_prompt_cache: { default: false, anthropic: "5m", openai: "12h" },
     auto_chat_title: false,
   });
-  expect(mocks.content).toContain("# Keep root comment");
-  await user.click(select);
-  await user.click(await screen.findByRole("option", { name: "Off" }));
-  await waitFor(() => expect(select.textContent).toBe("Off"));
-  expect(
-    parseDocument(mocks.content, { version: "1.1" }).get("auto_prompt_cache"),
-  ).toBe("off");
-  await user.click(select);
-  await user.click(
-    await screen.findByRole("option", {
-      name: "All supported models (default)",
-    }),
-  );
-  await waitFor(() =>
-    expect(select.textContent).toBe("All supported models (default)"),
-  );
+  await setCaching(user, defaults, "Provider default");
+  expect(parse(mocks.content)).toEqual({
+    auto_prompt_cache: { anthropic: "5m", openai: "12h" },
+    auto_chat_title: false,
+  });
+  await setCaching(user, anthropic, "Follow default (5 min)");
+  expect(parse(mocks.content).auto_prompt_cache).toEqual({ openai: "12h" });
+  await setCaching(user, defaults, "Off");
+  await setCaching(user, openai, "Follow default (Off)");
+  expect(parse(mocks.content)).toEqual({
+    auto_prompt_cache: false,
+    auto_chat_title: false,
+  });
+  await setCaching(user, defaults, "Provider default");
   expect(parse(mocks.content)).toEqual({ auto_chat_title: false });
+  expect(mocks.content).toContain("# Keep root comment");
+  expect(mocks.content).toContain("# Keep cache comment");
 });
+
+it("preserves an authored global retention and comments while editing another slot", async () => {
+  const user = userEvent.setup();
+  mount(
+    "auto_prompt_cache:\n  default: 1h # Keep retention\n  anthropic: 5m # Keep short Anthropic cache\nauto_chat_title: false # Keep title setting\n",
+  );
+  const defaults = await screen.findByRole("combobox", {
+    name: "Default for supported models",
+  });
+  const openai = screen.getByRole("combobox", { name: "OpenAI" });
+  await waitFor(() => expect(defaults.textContent).toBe("1 hour"));
+  expect(openai.textContent).toBe("Follow default (30 min)");
+  await setCaching(user, openai, "30 min");
+  expect(parse(mocks.content).auto_prompt_cache).toEqual({
+    default: "1h",
+    anthropic: "5m",
+    openai: "30m",
+  });
+  expect(mocks.content).toContain("default: 1h # Keep retention");
+  expect(mocks.content).toContain("anthropic: 5m # Keep short Anthropic cache");
+  expect(mocks.content).toContain(
+    "auto_chat_title: false # Keep title setting",
+  );
+});
+
+it.each(["no", "OFF"])(
+  "preserves the YAML-authored off default %s while editing a provider",
+  async (off) => {
+    const user = userEvent.setup();
+    mount(`auto_prompt_cache:\n  default: ${off}\n  anthropic: 5m\n`);
+    const defaults = await screen.findByRole("combobox", {
+      name: "Default for supported models",
+    });
+    const openai = screen.getByRole("combobox", { name: "OpenAI" });
+    await waitFor(() => expect(defaults.textContent).toBe("Off"));
+    expect(openai.textContent).toBe("Follow default (Off)");
+    await setCaching(user, openai, "12 hours");
+    expect(parse(mocks.content).auto_prompt_cache).toEqual({
+      default: false,
+      anthropic: "5m",
+      openai: "12h",
+    });
+  },
+);
 
 it("does not overwrite a dirty global settings draft", async () => {
   const user = userEvent.setup();
@@ -127,11 +194,9 @@ it("does not overwrite a dirty global settings draft", async () => {
   ]);
   mount(saved, drafts);
   const select = await screen.findByRole("combobox", {
-    name: "Automatic prompt caching",
+    name: "Default for supported models",
   });
-  await waitFor(() =>
-    expect(select.textContent).toBe("All supported models (default)"),
-  );
+  await waitFor(() => expect(select.textContent).toBe("Provider default"));
   await user.click(select);
   await user.click(await screen.findByRole("option", { name: "Off" }));
   expect(

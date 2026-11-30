@@ -559,13 +559,31 @@ class InboxConfiguration(ConfigurationModel):
     auto_mark_read: bool = True
 
 
-def _prompt_cache_mode(value: object) -> object:
-    if isinstance(value, bool):
-        return "all" if value else "off"
+def _cache_switch(value: object) -> object:
+    if value == "all":
+        return True
+    if value == "off":
+        return False
     return value
 
 
-type AutoPromptCache = Literal["all", "anthropic", "off"]
+class AutoPromptCacheConfiguration(ConfigurationModel):
+    model_config = ConfigDict(extra="forbid")
+
+    default: Annotated[bool | Literal["5m", "30m", "1h", "12h"], BeforeValidator(_cache_switch)] = Field(
+        default=True, exclude_if=lambda value: value is True
+    )
+    anthropic: Annotated[bool | Literal["5m", "1h"] | None, BeforeValidator(_cache_switch)] = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    openai: Annotated[bool | Literal["30m", "12h"] | None, BeforeValidator(_cache_switch)] = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _accept_shorthand(cls, value: object) -> object:
+        return {"default": value} if isinstance(value, (bool, str)) else value
 
 
 class HarnessUiDocument(ConfigurationModel):
@@ -591,8 +609,9 @@ class HarnessUiDocument(ConfigurationModel):
         default_factory=McpConfiguration,
         exclude_if=lambda value: not value.host_owned_servers and not value.protocol_overrides,
     )
-    auto_prompt_cache: Annotated[AutoPromptCache, BeforeValidator(_prompt_cache_mode)] = Field(
-        default="all", exclude_if=lambda value: value == "all"
+    auto_prompt_cache: AutoPromptCacheConfiguration = Field(
+        default_factory=AutoPromptCacheConfiguration,
+        exclude_if=lambda value: value == AutoPromptCacheConfiguration(),
     )
     auto_chat_title: bool = Field(default=True, exclude_if=lambda value: value)
     input_prediction: InputPredictionConfiguration = Field(

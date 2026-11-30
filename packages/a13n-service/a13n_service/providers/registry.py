@@ -22,7 +22,12 @@ from a13n_service.providers.browser.definition import BrowserProviderDefinition
 from a13n_service.providers.endpoints import check_endpoint, dialed_endpoint
 from a13n_service.providers.environment.definition import EnvironmentManagementDefinition
 from a13n_service.providers.environment.recipes import TemplateRecipe as TemplateRecipe
-from a13n_service.providers.model_settings import AutoPromptCacheMode, check_settings, settings_schema
+from a13n_service.providers.model_settings import (
+    DEFAULT_AUTO_PROMPT_CACHE,
+    AutoPromptCachePolicy,
+    check_settings,
+    settings_schema,
+)
 from a13n_service.providers.realtime import PROTOCOLS
 
 type RegisteredProvider = ProviderDefinition
@@ -50,11 +55,14 @@ class Registry:
     browsers: ProviderCatalog[BrowserProviderDefinition]
     # The settings schema of each calling API a model type offers, derived once, at assembly.
     model_settings: Mapping[str, Mapping[str, JsonValue]]
-    auto_prompt_cache: AutoPromptCacheMode = "all"
+    auto_prompt_cache: AutoPromptCachePolicy = DEFAULT_AUTO_PROMPT_CACHE
 
     @classmethod
     def of(
-        cls, definitions: Iterable[RegisteredProvider], *, auto_prompt_cache: AutoPromptCacheMode = "all"
+        cls,
+        definitions: Iterable[RegisteredProvider],
+        *,
+        auto_prompt_cache: AutoPromptCachePolicy = DEFAULT_AUTO_PROMPT_CACHE,
     ) -> "Registry":
         """Group definitions by domain; a duplicate type within a domain or an unknown domain fails assembly.
 

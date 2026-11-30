@@ -935,8 +935,7 @@ class AgentCompositionResolver:
             base_model=item.base_model,
             authentication=item.authentication,
             settings=settings,
-            automatic_anthropic_cache="anthropic_cache_messages" in settings
-            and "anthropic_cache_messages" not in normalized.settings,
+            automatic_cache_keys=tuple(key for key in settings if key not in normalized.settings),
             model_configuration=normalized.model_cfg,
             model_characteristics=item.model_characteristics,
         )

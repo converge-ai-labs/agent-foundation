@@ -92,15 +92,17 @@ authentication:
 
 ## 原生请求参数与连接配置
 
-在 **设置 → 模型 → 自动提示词缓存** 中设置实例默认策略，也可在 `a13n-harness-ui.yaml` 中配置 `auto_prompt_cache`：
+打开 **设置 → 模型 → 提示词缓存**，可设置实例默认值，也可分别为 Anthropic 和 OpenAI 设置保留时长。选择 **跟随默认值** 可继承实例设置；选择 **关闭** 则不再为该提供方添加默认缓存设置。对应的 `a13n-harness-ui.yaml` 配置如下：
 
-| 值          | 行为                                                    |
-| ----------- | ------------------------------------------------------- |
-| `all`       | 为所有支持缓存的原生模型启用自动缓存（默认）。          |
-| `anthropic` | 仅为 `anthropic:` 和 OpenRouter `anthropic/` 路由启用。 |
-| `off`       | 不添加默认缓存设置；模型的显式配置仍然生效。            |
+```yaml
+auto_prompt_cache:
+  anthropic: 5m
+  openai: 12h
+```
 
-要为单个模型覆盖默认值，请打开 **模型默认设置 → 提示词缓存**。选择 **自动选择** 继承实例策略，或选择 **禁用** 写入 `cache: false`。Anthropic Messages 路由还支持保留 5 分钟或 1 小时的分块缓存。已有自定义缓存设置时，编辑器会显示 **自定义**；切换模式只会替换缓存相关设置。
+实例默认使用 **提供商默认**（`true`）。设置 `auto_prompt_cache: false` 可停止为所有模型添加默认缓存设置。Anthropic 选项适用于 Anthropic Messages 和 OpenRouter 的 Claude 路由；OpenAI 选项适用于 OpenAI Responses 和 Chat Completions API。可用的保留时长因模型和 API 而异。
+
+打开单个模型的 **模型默认设置 → 提示词缓存** 可以覆盖实例策略。**自动选择** 继承实例设置，**禁用** 写入 `cache: false`。可选的保留时长由路由决定。已有 YAML 策略不在选项范围内时，编辑器会显示 **自定义**；切换模式只会替换该模型的缓存设置。Anthropic 分块缓存优先采用显式配置的分块值；提供方适配器可能延长前面断点的保留时长，以匹配后面的断点。
 
 使用 `settings` 传递提供方原生参数（`max_tokens`、`temperature`、`thinking`、`openai_reasoning_effort`、`anthropic_thinking`、`google_thinking_config`、`service_tier`、`openai_transport: websocket|http`、`extra_headers`、`extra_body`）。
 

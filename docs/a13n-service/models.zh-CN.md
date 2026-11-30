@@ -37,7 +37,17 @@ description: 在 Service 中接入模型提供方、注册工作区模型、配�
 
 优先级顺序：Service 基线默认值 → 模型 `config.settings` → 智能体 `model_settings`（单次运行传入的 `model_settings` 会先整体替换智能体的 `model_settings`，再叠加在模型默认值之上）。
 
-Service 默认对支持的请求式模型启用自动提示词缓存。在 Service 的 TOML 配置中，为 `[providers]` 设置 `auto_prompt_cache = "anthropic"`（也可用环境变量 `A13N_PROVIDERS__AUTO_PROMPT_CACHE=anthropic`），将自动缓存限定在 Anthropic Messages 和 OpenRouter、Bedrock 上的 Anthropic 上游。设为 `"off"` 则不添加默认缓存设置；模型和智能体中的显式配置仍然生效。通过兼容的非实时网关使用缓存亲和路由时，请在模型提供方的 `config.session_affinity_header` 中指定请求头名。
+Service 默认对支持的请求式模型启用自动提示词缓存。如需分别设置 Anthropic 和 OpenAI 的缓存保留时长，在 Service 的 TOML 配置中添加：
+
+```toml
+[providers.auto_prompt_cache]
+anthropic = "5m"
+openai = "12h"
+```
+
+也可使用环境变量 `A13N_PROVIDERS__AUTO_PROMPT_CACHE='{"anthropic":"5m","openai":"12h"}'`。Anthropic 设置适用于 Anthropic Messages 和 OpenRouter、Bedrock 上的 Anthropic 上游；OpenAI 设置适用于 Responses 和 Chat Completions，包括通过这两种 API 接入的 Azure 模型。未设置的提供方继承 `default`，省略 `default` 时视为 `true`。若要停止添加默认缓存设置，请在 `[providers]` 下设置 `auto_prompt_cache = false`；模型和智能体的显式设置仍然生效。可用值见[配置参考](configuration-reference.md#providers)。
+
+通过兼容的非实时网关使用缓存亲和路由时，请在模型提供方的 `config.session_affinity_header` 中指定请求头名。
 
 ## 媒体理解
 

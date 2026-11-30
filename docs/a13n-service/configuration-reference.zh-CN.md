@@ -298,24 +298,27 @@ description: Service 设置的每个字段，及其环境变量、类型、范�
 
 ## `providers`
 
-| 设置                                      | 环境变量                                        | 类型 / 选项               | 约束与默认值                                                  |
-| ----------------------------------------- | ----------------------------------------------- | ------------------------- | ------------------------------------------------------------- |
-| `providers.auto_prompt_cache`             | `A13N_PROVIDERS__AUTO_PROMPT_CACHE`             | "all", "anthropic", "off" | default="all"                                                 |
-| `providers.forward_model_context_headers` | `A13N_PROVIDERS__FORWARD_MODEL_CONTEXT_HEADERS` | 布尔值                    | default=true                                                  |
-| `providers.forward_mcp_context_headers`   | `A13N_PROVIDERS__FORWARD_MCP_CONTEXT_HEADERS`   | 布尔值                    | default=true                                                  |
-| `providers.http_origins`                  | `A13N_PROVIDERS__HTTP_ORIGINS`                  | 字符串数组                | default=[]                                                    |
-| `providers.require_https`                 | `A13N_PROVIDERS__REQUIRE_HTTPS`                 | 布尔值                    | default=true                                                  |
-| `providers.return_urls`                   | `A13N_PROVIDERS__RETURN_URLS`                   | 字符串数组                | default=[]                                                    |
-| `providers.mcp_servers`                   | `A13N_PROVIDERS__MCP_SERVERS`                   | 对象数组                  | default=[]                                                    |
-| `providers.flow_seconds`                  | `A13N_PROVIDERS__FLOW_SECONDS`                  | 整数                      | minimum=30; maximum=1800; default=600                         |
-| `providers.operation_seconds`             | `A13N_PROVIDERS__OPERATION_SECONDS`             | 数值                      | minimum=2; maximum=30; default=10                             |
-| `providers.operation_scan_seconds`        | `A13N_PROVIDERS__OPERATION_SCAN_SECONDS`        | 数值                      | maximum=3600; exclusiveMinimum=0; default=30                  |
-| `providers.discovery_ttl`                 | `A13N_PROVIDERS__DISCOVERY_TTL`                 | 整数                      | minimum=1; maximum=86400; default=300                         |
-| `providers.tool_call_seconds`             | `A13N_PROVIDERS__TOOL_CALL_SECONDS`             | 数值                      | maximum=600; exclusiveMinimum=0; default=60                   |
-| `providers.model_timeout`                 | `A13N_PROVIDERS__MODEL_TIMEOUT`                 | 数值                      | maximum=3600; exclusiveMinimum=0; default=300                 |
-| `providers.response_bytes`                | `A13N_PROVIDERS__RESPONSE_BYTES`                | 整数                      | minimum=65536; maximum=268435456; default=16777216            |
-| `providers.chatgpt_client_id`             | `A13N_PROVIDERS__CHATGPT_CLIENT_ID`             | 字符串或 null             | minLength=1; maxLength=256; default=null                      |
-| `providers.chatgpt_redirect_uri`          | `A13N_PROVIDERS__CHATGPT_REDIRECT_URI`          | 字符串                    | maxLength=2048; default="http://127.0.0.1:1456/auth/callback" |
+| 设置                                      | 环境变量                                                     | 类型 / 选项                                            | 约束与默认值                                                  |
+| ----------------------------------------- | ------------------------------------------------------------ | ------------------------------------------------------ | ------------------------------------------------------------- |
+| `providers.auto_prompt_cache`             | `A13N_PROVIDERS__AUTO_PROMPT_CACHE`                          | 对象、布尔值、"5m"、"30m"、"1h"、"12h"、"all" 或 "off" | —                                                             |
+| `providers.auto_prompt_cache.default`     | `A13N_PROVIDERS__AUTO_PROMPT_CACHE`（JSON 字段 `default`）   | 布尔值、"5m"、"30m"、"1h"、"12h"、"all" 或 "off"       | default=true                                                  |
+| `providers.auto_prompt_cache.anthropic`   | `A13N_PROVIDERS__AUTO_PROMPT_CACHE`（JSON 字段 `anthropic`） | 布尔值、"5m"、"1h"、"all"、"off" 或 null               | default=null                                                  |
+| `providers.auto_prompt_cache.openai`      | `A13N_PROVIDERS__AUTO_PROMPT_CACHE`（JSON 字段 `openai`）    | 布尔值、"30m"、"12h"、"all"、"off" 或 null             | default=null                                                  |
+| `providers.forward_model_context_headers` | `A13N_PROVIDERS__FORWARD_MODEL_CONTEXT_HEADERS`              | 布尔值                                                 | default=true                                                  |
+| `providers.forward_mcp_context_headers`   | `A13N_PROVIDERS__FORWARD_MCP_CONTEXT_HEADERS`                | 布尔值                                                 | default=true                                                  |
+| `providers.http_origins`                  | `A13N_PROVIDERS__HTTP_ORIGINS`                               | 字符串数组                                             | default=[]                                                    |
+| `providers.require_https`                 | `A13N_PROVIDERS__REQUIRE_HTTPS`                              | 布尔值                                                 | default=true                                                  |
+| `providers.return_urls`                   | `A13N_PROVIDERS__RETURN_URLS`                                | 字符串数组                                             | default=[]                                                    |
+| `providers.mcp_servers`                   | `A13N_PROVIDERS__MCP_SERVERS`                                | 对象数组                                               | default=[]                                                    |
+| `providers.flow_seconds`                  | `A13N_PROVIDERS__FLOW_SECONDS`                               | 整数                                                   | minimum=30; maximum=1800; default=600                         |
+| `providers.operation_seconds`             | `A13N_PROVIDERS__OPERATION_SECONDS`                          | 数值                                                   | minimum=2; maximum=30; default=10                             |
+| `providers.operation_scan_seconds`        | `A13N_PROVIDERS__OPERATION_SCAN_SECONDS`                     | 数值                                                   | maximum=3600; exclusiveMinimum=0; default=30                  |
+| `providers.discovery_ttl`                 | `A13N_PROVIDERS__DISCOVERY_TTL`                              | 整数                                                   | minimum=1; maximum=86400; default=300                         |
+| `providers.tool_call_seconds`             | `A13N_PROVIDERS__TOOL_CALL_SECONDS`                          | 数值                                                   | maximum=600; exclusiveMinimum=0; default=60                   |
+| `providers.model_timeout`                 | `A13N_PROVIDERS__MODEL_TIMEOUT`                              | 数值                                                   | maximum=3600; exclusiveMinimum=0; default=300                 |
+| `providers.response_bytes`                | `A13N_PROVIDERS__RESPONSE_BYTES`                             | 整数                                                   | minimum=65536; maximum=268435456; default=16777216            |
+| `providers.chatgpt_client_id`             | `A13N_PROVIDERS__CHATGPT_CLIENT_ID`                          | 字符串或 null                                          | minLength=1; maxLength=256; default=null                      |
+| `providers.chatgpt_redirect_uri`          | `A13N_PROVIDERS__CHATGPT_REDIRECT_URI`                       | 字符串                                                 | maxLength=2048; default="http://127.0.0.1:1456/auth/callback" |
 
 ## `connector_events`
 

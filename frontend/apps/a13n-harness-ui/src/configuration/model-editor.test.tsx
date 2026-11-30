@@ -122,6 +122,15 @@ const mocks = vi.hoisted(() => ({
                 supports_base_url: true,
               },
               {
+                id: "openai-chat",
+                label: "Chat API",
+                provider: "openai-chat",
+                authentication: "api_key",
+                models: [],
+                default_model: "reviewed",
+                supports_base_url: true,
+              },
+              {
                 id: "example-cloud",
                 label: "Example Cloud",
                 provider: "example-cloud",
@@ -941,3 +950,79 @@ it.each([
     });
   },
 );
+
+it.each([
+  [
+    "openrouter:anthropic/claude-sonnet-4.6",
+    "1h",
+    "1 hour",
+    ["Automatic", "5 min", "1 hour", "Disabled"],
+  ],
+  [
+    "openai-responses:old-custom",
+    "12h",
+    "12 hours",
+    ["Automatic", "30 min", "12 hours", "Disabled"],
+  ],
+  [
+    "openai:old-custom",
+    "30m",
+    "30 min",
+    ["Automatic", "30 min", "12 hours", "Disabled"],
+  ],
+  [
+    "openai-chat:old-custom",
+    "30m",
+    "30 min",
+    ["Automatic", "30 min", "Disabled"],
+  ],
+  [
+    "openrouter:google/gemini-2.5-pro",
+    "1h",
+    "Custom",
+    ["Automatic", "Disabled", "Custom"],
+  ],
+])(
+  "offers retention for the exact API route %s",
+  async (route, ttl, label, options) => {
+    const user = userEvent.setup();
+    mount(
+      original
+        .replace("openai-responses:old-custom", route)
+        .replace("  thinking: high", `  cache: ${ttl}\n  thinking: high`),
+    );
+    await openDefaults(user);
+    const cache = screen.getByRole("combobox", { name: "Prompt caching" });
+    expect(cache.textContent).toBe(label);
+    expect(parse(source()).settings.cache).toBe(ttl);
+    await user.click(cache);
+    expect(
+      (await screen.findAllByRole("option")).map(
+        (option) => option.textContent,
+      ),
+    ).toEqual(options);
+  },
+);
+
+it("hides the cache control on unsupported routes until cache settings are authored", async () => {
+  const user = userEvent.setup();
+  const initial = original.replace(
+    "openai-responses:old-custom",
+    "google-cloud:gemini-2.5-pro",
+  );
+  mount(initial);
+  await screen.findByRole("tab", { name: "Model defaults" });
+  expect(screen.queryByRole("combobox", { name: "Prompt caching" })).toBeNull();
+  fireEvent.change(screen.getByLabelText("Advanced source"), {
+    target: {
+      value: initial.replace(
+        "  thinking: high",
+        "  cache: 5m\n  thinking: high",
+      ),
+    },
+  });
+  await openDefaults(user);
+  expect(
+    screen.getByRole("combobox", { name: "Prompt caching" }).textContent,
+  ).toBe("Custom");
+});

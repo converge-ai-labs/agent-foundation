@@ -16,8 +16,10 @@ from a13n_harness_ui.model_runtime import model_recipe_id
 from pydantic import JsonValue
 from pydantic_ai import Agent
 from pydantic_ai.models.anthropic import AnthropicModel
+from pydantic_ai.models.openai import OpenAIResponsesModel
 from pydantic_ai.models.openrouter import OpenRouterModel
 from pydantic_ai.providers.anthropic import AnthropicProvider
+from pydantic_ai.providers.openai import OpenAIProvider
 from pydantic_ai.providers.openrouter import OpenRouterProvider
 from pydantic_ai.settings import ModelSettings
 
@@ -59,44 +61,69 @@ async def _recipe(path: Path, mode: str, route: str, settings: dict[str, JsonVal
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
-    ("mode", "canonical"),
+    ("mode", "expected"),
     [
-        (None, "all"),
-        ('"all"', "all"),
-        ('"anthropic"', "anthropic"),
-        ('"off"', "off"),
-        ("off", "off"),
-        ("false", "off"),
-        ("true", "all"),
+        (None, None),
+        ("all", None),
+        ("true", None),
+        ('"off"', {"default": False}),
+        ("off", {"default": False}),
+        ("false", {"default": False}),
+        ("1h", {"default": "1h"}),
+        ("{anthropic: 5m, openai: 12h}", {"anthropic": "5m", "openai": "12h"}),
+        ('{default: "off", anthropic: "all", openai: null}', {"default": False, "anthropic": True}),
     ],
 )
-async def test_root_yaml_cache_mode(tmp_path, mode, canonical):
+async def test_root_yaml_cache_mode(tmp_path, mode, expected):
     doc = (await load_harness_ui_configuration(_write_root(tmp_path, mode))).document
-    assert doc.auto_prompt_cache == canonical
-    assert doc.model_dump().get("auto_prompt_cache") == (None if canonical == "all" else canonical)
+    assert doc.model_dump().get("auto_prompt_cache") == expected
+    assert type(doc).model_validate(doc.model_dump()).auto_prompt_cache == doc.auto_prompt_cache
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("mode", ["sometimes", "1", "null", "[]", "{}"])
+@pytest.mark.parametrize(
+    "mode",
+    [
+        "sometimes",
+        "anthropic",
+        "0",
+        "1",
+        "null",
+        "[]",
+        "{default: 1}",
+        "{anthropic: 12h}",
+        "{openai: 5m}",
+        "{unknown: false}",
+        "24h",
+    ],
+)
 async def test_invalid_root_yaml_cache_mode(tmp_path, mode):
     with pytest.raises(ConfigurationError) as exc:
         await load_harness_ui_configuration(_write_root(tmp_path, mode))
     assert exc.value.code == "settings_invalid"
-    assert exc.value.details["validation_error_count"] == 1
 
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
     ("route", "mode", "expected"),
     [
-        ("openai-responses:gpt-5", "all", {"cache": True}),
-        ("openai-responses:gpt-5", "anthropic", {}),
-        ("openai-chat:claude", "anthropic", {}),
-        ("google:gemini", "anthropic", {}),
-        ("openrouter:openai/gpt-5", "anthropic", {}),
-        ("openrouter:google/gemini", "anthropic", {}),
-        (_OPENROUTER, "anthropic", {"cache": True}),
-        (_OPENROUTER, "off", {}),
+        ("openai-responses:gpt-6.2-sol", "{anthropic: 5m, openai: 12h}", {"cache": "12h"}),
+        ("openai-chat:custom", "{default: false, openai: 30m}", {"cache": "30m"}),
+        ("openai-chat:claude", "{default: false, anthropic: 5m}", {}),
+        ("google:gemini", "{anthropic: 5m, openai: false}", {"cache": True}),
+        ("openrouter:openai/gpt-5", "{default: false, openai: 12h}", {}),
+        ("openrouter:google/gemini", "30m", {"cache": "30m"}),
+        (
+            _OPENROUTER,
+            "30m",
+            {
+                "cache": "5m",
+                "openrouter_cache_instructions": "5m",
+                "openrouter_cache_tool_definitions": "5m",
+                "openrouter_cache_messages": "5m",
+            },
+        ),
+        (_OPENROUTER, "false", {}),
     ],
 )
 async def test_model_cache_mode_by_route(tmp_path, route, mode, expected):
@@ -104,23 +131,46 @@ async def test_model_cache_mode_by_route(tmp_path, route, mode, expected):
 
 
 @pytest.mark.anyio
+async def test_capture_tracks_only_inserted_keys_and_reads_legacy(tmp_path):
+    recipe = await _recipe(tmp_path, "true", _ANTHROPIC, {"anthropic_cache_instructions": "1h"})
+    assert recipe.automatic_cache_keys == ("cache", "anthropic_cache_tool_definitions", "anthropic_cache_messages")
+    assert recipe.settings_with_overrides({"cache": False}) == {"cache": False, "anthropic_cache_instructions": "1h"}
+    legacy = recipe.model_dump(mode="json")
+    legacy.pop("automatic_cache_keys")
+    assert ResolvedModelRecipe.model_validate(legacy).model_dump(mode="json") == legacy
+    legacy["automatic_anthropic_cache"] = True
+    restored = ResolvedModelRecipe.model_validate(legacy)
+    assert restored.settings_with_overrides({"cache": False}) == {"cache": False}
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize(
     ("mode", "settings", "overrides", "expected_ttls"),
     [
         ("all", {}, None, {"system": "5m", "tools": "5m", "messages": "5m"}),
-        ("anthropic", {}, None, {"system": "5m", "tools": "5m", "messages": "5m"}),
+        ("{anthropic: 5m, openai: 12h}", {}, None, {"system": "5m", "tools": "5m", "messages": "5m"}),
         ("all", {"cache": False}, None, {}),
         ("all", {"anthropic_cache": False}, None, {}),
         ("all", {"anthropic_cache": "1h"}, None, {"root": "1h"}),
-        ("anthropic", {"anthropic_cache_instructions": "1h"}, None, {"system": "1h"}),
-        ("all", {"anthropic_cache_messages": False}, None, {}),
+        (
+            "{anthropic: 5m}",
+            {"anthropic_cache_instructions": "1h"},
+            None,
+            {"system": "1h", "tools": "1h", "messages": "5m"},
+        ),
+        ("{anthropic: 1h}", {"anthropic_cache_messages": False}, None, {"system": "1h", "tools": "1h"}),
         ("off", {}, None, {}),
         ("off", {"anthropic_cache_instructions": "1h"}, None, {"system": "1h"}),
         ("all", {}, {"cache": False}, {}),
         ("all", {}, {"anthropic_cache": "1h"}, {"root": "1h"}),
-        ("all", {}, {"anthropic_cache_messages": False}, {}),
+        ("all", {}, {"anthropic_cache_messages": False}, {"system": "5m", "tools": "5m"}),
         ("all", {}, {"temperature": 0.5}, {"system": "5m", "tools": "5m", "messages": "5m"}),
-        ("all", {"anthropic_cache_instructions": "1h"}, {"anthropic_cache_messages": False}, {"system": "1h"}),
+        (
+            "all",
+            {"anthropic_cache_instructions": "1h"},
+            {"anthropic_cache_messages": False},
+            {"system": "1h", "tools": "1h"},
+        ),
     ],
 )
 async def test_composed_anthropic_settings_reach_wire(tmp_path, mode, settings, overrides, expected_ttls):
@@ -140,6 +190,9 @@ async def test_composed_anthropic_settings_reach_wire(tmp_path, mode, settings, 
         assert native_settings | overrides == native_settings
     else:
         native_settings = restored.settings
+    if settings.get("anthropic_cache_instructions") == "1h" and mode != "off":
+        assert native_settings["anthropic_cache_tool_definitions"] in ("5m", True)
+        assert native_settings["anthropic_cache_messages"] == (False if overrides else "5m")
     bodies = []
 
     def handler(request):
@@ -183,12 +236,17 @@ async def test_composed_anthropic_settings_reach_wire(tmp_path, mode, settings, 
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize(
-    ("settings", "has_system_marker"), [({}, True), ({"openrouter_cache_instructions": False}, False)]
-)
-async def test_openrouter_anthropic_cache_baseline_reaches_wire(tmp_path, settings, has_system_marker):
-    recipe = await _recipe(tmp_path, "anthropic", _OPENROUTER, settings)
-    assert recipe.settings == {**settings, "cache": True}
+@pytest.mark.parametrize(("explicit", "system_ttls"), [("1h", ["1h"]), (False, [])])
+async def test_openrouter_anthropic_cache_baseline_reaches_wire(tmp_path, explicit, system_ttls):
+    recipe = await _recipe(
+        tmp_path, "{anthropic: 5m, openai: 12h}", _OPENROUTER, {"openrouter_cache_instructions": explicit}
+    )
+    assert recipe.settings == {
+        "cache": "5m",
+        "openrouter_cache_instructions": explicit,
+        "openrouter_cache_tool_definitions": "5m",
+        "openrouter_cache_messages": "5m",
+    }
     bodies = []
 
     def handler(request):
@@ -205,11 +263,17 @@ async def test_openrouter_anthropic_cache_baseline_reaches_wire(tmp_path, settin
             },
         )
 
+    def lookup() -> str:
+        """Look up a reference."""
+        return "reference"
+
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as client:
         model = OpenRouterModel(
             "anthropic/claude-sonnet-4.6", provider=OpenRouterProvider(api_key="fixture", http_client=client)
         )
-        agent = Agent(model, instructions="Answer briefly.", model_settings=cast(ModelSettings, recipe.settings))
+        agent = Agent(
+            model, instructions="Answer briefly.", tools=[lookup], model_settings=cast(ModelSettings, recipe.settings)
+        )
         assert (await agent.run("Hello")).output == "Done"
     (body,) = bodies
     markers = [
@@ -219,4 +283,50 @@ async def test_openrouter_anthropic_cache_baseline_reaches_wire(tmp_path, settin
         for part in message["content"]
         if "cache_control" in part
     ]
-    assert markers == ([{"type": "ephemeral", "ttl": "5m"}] if has_system_marker else [])
+    assert [marker["ttl"] for marker in markers] == system_ttls
+    # The adapter promotes earlier breakpoints to keep TTLs in descending order.
+    assert body["tools"][-1]["cache_control"]["ttl"] == ("1h" if system_ttls else "5m")
+    assert [
+        part["cache_control"]["ttl"]
+        for message in body["messages"]
+        if message["role"] == "user" and isinstance(message["content"], list)
+        for part in message["content"]
+        if "cache_control" in part
+    ] == ["5m"]
+
+
+@pytest.mark.anyio
+async def test_openai_responses_receives_12h_with_anthropic_5m(tmp_path):
+    policy = "{anthropic: 5m, openai: 12h}"
+    settings = cast(ModelSettings, (await _recipe(tmp_path, policy, "openai-responses:gpt-6.2-sol", {})).settings)
+    bodies = []
+
+    def handler(request):
+        bodies.append(json.loads(request.content))
+        return httpx2.Response(
+            200,
+            json={
+                "id": "resp_fixture",
+                "object": "response",
+                "status": "completed",
+                "created_at": 0,
+                "model": "gpt-6.2-sol",
+                "output": [
+                    {
+                        "id": "msg_fixture",
+                        "type": "message",
+                        "role": "assistant",
+                        "status": "completed",
+                        "content": [{"type": "output_text", "text": "Done", "annotations": []}],
+                    }
+                ],
+                "usage": {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2},
+            },
+        )
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as client:
+        model = OpenAIResponsesModel("gpt-6.2-sol", provider=OpenAIProvider(api_key="fixture", http_client=client))
+        agent = Agent(model, instructions="Answer briefly.", model_settings=settings)
+        assert (await agent.run("Hello")).output == "Done"
+    (body,) = bodies
+    assert body["prompt_cache_options"]["ttl"] == "12h"

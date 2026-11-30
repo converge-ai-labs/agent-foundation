@@ -31,6 +31,7 @@ import { useSubscriptions } from "../setup/subscriptions";
 import { readDocument, updateDocument } from "./documents";
 import { ResourceChoice } from "./resource-choice";
 import {
+  modelCacheOptions,
   modelPromptCacheMode,
   promptCacheKeys,
   withModelPromptCache,
@@ -275,8 +276,13 @@ function LoadedModelEditor({
     enabled: !!selected && !!effectiveId,
   });
   const presets = options.data?.presets ?? [];
-  const supportsCacheControl =
-    selected?.authentication !== "plugin_subscription";
+  const cacheProvider = selected?.provider ?? value?.route.split(":")[0];
+  const cacheOptions = modelCacheOptions(
+    cacheProvider,
+    effectiveId,
+    value?.settings,
+  );
+  const supportsCacheControl = cacheOptions.length > 0;
   const presetOwns = (key: string) =>
     !supportsCacheControl || !promptCacheKeys.has(key);
   const presetKeys = [
@@ -593,8 +599,47 @@ function LoadedModelEditor({
     selected?.provider !== "openai-codex" &&
     (options.data?.reasoning_mode?.supported ||
       value?.settings?.openai_reasoning_mode != null);
-  const anthropic = selected?.provider === "anthropic";
-  const cacheMode = modelPromptCacheMode(value?.settings, anthropic);
+  const anthropic = cacheProvider === "anthropic";
+  const cacheMode = modelPromptCacheMode(
+    value?.settings,
+    cacheOptions,
+    anthropic,
+  );
+  const cacheLabels = {
+    automatic: t("Automatic"),
+    disabled: t("Disabled"),
+    "5m": anthropic ? t("Block caching (5 min)") : t("5 min"),
+    "1h": anthropic ? t("Block caching (1 hour)") : t("1 hour"),
+    "30m": t("30 min"),
+    "12h": t("12 hours"),
+  };
+  const cacheControl = matches && value && supportsCacheControl && (
+    <ChoiceField
+      label={t("Prompt caching")}
+      description={
+        cacheMode === "custom"
+          ? t("Choosing a mode replaces the custom cache settings.")
+          : t("Automatic follows Settings → Models.")
+      }
+      value={cacheMode}
+      options={[
+        ...cacheOptions.map((mode) => ({
+          value: mode,
+          label: cacheLabels[mode],
+        })),
+        ...(cacheMode === "custom"
+          ? [{ value: "custom", label: t("Custom") }]
+          : []),
+      ]}
+      onValueChange={(mode) => {
+        const chosen = cacheOptions.find((option) => option === mode);
+        if (chosen)
+          update({
+            settings: withModelPromptCache(value.settings, chosen, anthropic),
+          });
+      }}
+    />
+  );
   const modelDefaults = selected && matches && value && (
     <>
       <SettingsSection>
@@ -649,42 +694,7 @@ function LoadedModelEditor({
             }
           }}
         />
-        {supportsCacheControl && (
-          <ChoiceField
-            label={t("Prompt caching")}
-            description={
-              cacheMode === "custom"
-                ? t("Choosing a mode replaces the custom cache settings.")
-                : t("Automatic follows Settings → Models.")
-            }
-            value={cacheMode}
-            options={[
-              { value: "automatic", label: t("Automatic") },
-              ...(anthropic
-                ? [
-                    { value: "5m", label: t("Block caching (5 min)") },
-                    { value: "1h", label: t("Block caching (1 hour)") },
-                  ]
-                : []),
-              { value: "disabled", label: t("Disabled") },
-              ...(cacheMode === "custom"
-                ? [{ value: "custom", label: t("Custom") }]
-                : []),
-            ]}
-            onValueChange={(mode) => {
-              if (
-                mode === "automatic" ||
-                mode === "disabled" ||
-                mode === "5m" ||
-                mode === "1h"
-              ) {
-                update({
-                  settings: withModelPromptCache(value.settings, mode),
-                });
-              }
-            }}
-          />
-        )}
+        {cacheControl}
         {showReasoningMode && (
           <ChoiceField
             label={t("Reasoning mode")}
@@ -980,7 +990,7 @@ function LoadedModelEditor({
       <Tabs defaultValue="connection" className={management.modelTabs}>
         <TabsList variant="underline" aria-label={t("Model settings")}>
           <TabsTab value="connection">{t("Connection")}</TabsTab>
-          <TabsTab value="defaults" disabled={!selected || !matches || !value}>
+          <TabsTab value="defaults" disabled={!modelDefaults && !cacheControl}>
             {t("Model defaults")}
           </TabsTab>
         </TabsList>
@@ -1191,7 +1201,8 @@ function LoadedModelEditor({
           keepMounted
           className={management.modelPanel}
         >
-          {modelDefaults}
+          {modelDefaults ||
+            (cacheControl && <SettingsSection>{cacheControl}</SettingsSection>)}
         </TabsPanel>
       </Tabs>
     </div>

@@ -3,7 +3,6 @@ import { ModelIdentity } from "../shell/model-identity";
 import { useContext, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "react-router";
-import { Scalar } from "yaml";
 import {
   Button,
   Skeleton,
@@ -19,7 +18,11 @@ import { EmptyList, ErrorNotice, PageHeader, SearchField } from "../shell/ui";
 import { TextField } from "../shell/ui";
 import { SettingsChoice, SettingsSection } from "../shell/settings";
 import { useRootConfiguration } from "./root-configuration";
-import { autoPromptCacheModes, readAutoPromptCache } from "./prompt-cache";
+import {
+  editAutoPromptCache,
+  readAutoPromptCacheSource,
+  type AutoPromptCacheEdit,
+} from "./prompt-cache";
 import { DraftLinks, SourceDocument } from "./sources";
 import { DraftContext } from "./drafts";
 import { mediaKinds, mediaLabels } from "./media-understanding";
@@ -46,13 +49,11 @@ export function ModelsPage() {
     (source) => source.resource_kind === "root",
   );
   const updateRootSetting = useMutation({
-    mutationFn: async ({
-      field,
-      value,
-    }: {
-      field: string[];
-      value: string | Scalar<string> | null | undefined;
-    }) => {
+    mutationFn: async (
+      change:
+        | { cache: AutoPromptCacheEdit }
+        | { field: string[]; value: string | null },
+    ) => {
       if (!root?.writable)
         throw new ModelLocalError("Global settings are read-only.");
       const path = root.relative_path;
@@ -73,7 +74,10 @@ export function ModelsPage() {
         throw new ModelLocalError(
           "Save or discard your global settings changes first.",
         );
-      const content = updateDocument(saved.content, field, value);
+      const content =
+        "cache" in change
+          ? editAutoPromptCache(saved.content, change.cache)
+          : updateDocument(saved.content, change.field, change.value);
       const publication = await result(
         client.PUT("/api/configuration/sources/{relative_path}", {
           params: { path: { relative_path: path } },
@@ -131,11 +135,51 @@ export function ModelsPage() {
     clone.error ||
     rootConfiguration.error ||
     updateRootSetting.error;
-  const cacheLabels = {
-    all: t("All supported models (default)"),
-    anthropic: t("Anthropic routes only"),
-    off: t("Off"),
+  const cache = readAutoPromptCacheSource(
+    rootConfiguration.data?.content ?? "",
+  );
+  const cacheDisabled =
+    !root?.writable ||
+    !rootConfiguration.configuration ||
+    updateRootSetting.isPending;
+  const retentionLabels = {
+    "5m": t("5 min"),
+    "30m": t("30 min"),
+    "1h": t("1 hour"),
+    "12h": t("12 hours"),
   };
+  const defaultOptions = [
+    { value: "provider", label: t("Provider default") },
+    { value: "off", label: t("Off") },
+  ];
+  const cacheValue = (value: boolean | string | null) =>
+    value === null
+      ? "inherit"
+      : value === true
+        ? "provider"
+        : value === false
+          ? "off"
+          : value;
+  const longDefault = cache.default === "1h" || cache.default === "12h";
+  const inheritedAnthropic =
+    cache.default === false
+      ? t("Off")
+      : retentionLabels[longDefault ? "1h" : "5m"];
+  const inheritedOpenAI =
+    cache.default === false
+      ? t("Off")
+      : retentionLabels[cache.default === "12h" ? "12h" : "30m"];
+  const placeholder = t(
+    sources.isPending || rootConfiguration.isFetching
+      ? "Loading…"
+      : "Unavailable",
+  );
+  const selectedCache = (value: boolean | string | null) =>
+    rootConfiguration.configuration ? cacheValue(value) : undefined;
+  const savingCache =
+    updateRootSetting.isPending &&
+    updateRootSetting.variables &&
+    "cache" in updateRootSetting.variables;
   return (
     <div className={layout.collectionPage}>
       <PageHeader
@@ -148,48 +192,101 @@ export function ModelsPage() {
           />
         }
       />
-      <SettingsSection>
+      <SettingsSection title={t("Prompt caching")}>
         <SettingsChoice
-          label={t("Automatic prompt caching")}
-          description={t(
-            "Applies to models without explicit prompt cache settings.",
-          )}
-          placeholder={t(
-            sources.isPending || rootConfiguration.isFetching
-              ? "Loading…"
-              : "Unavailable",
-          )}
-          value={
-            rootConfiguration.configuration &&
-            readAutoPromptCache(
-              rootConfiguration.configuration.auto_prompt_cache,
-            )
+          label={t("Default for supported models")}
+          placeholder={placeholder}
+          value={selectedCache(cache.default)}
+          options={
+            typeof cache.default === "string"
+              ? [
+                  ...defaultOptions,
+                  {
+                    value: cache.default,
+                    label: retentionLabels[cache.default],
+                  },
+                ]
+              : defaultOptions
           }
-          options={autoPromptCacheModes.map((mode) => ({
-            value: mode,
-            label: cacheLabels[mode],
-          }))}
-          disabled={
-            !root?.writable ||
-            !rootConfiguration.configuration ||
-            updateRootSetting.isPending
-          }
+          disabled={cacheDisabled}
           onValueChange={(mode) => {
-            // YAML 1.1 readers treat an unquoted 'off' as a boolean.
-            const value =
-              mode === "off"
-                ? new Scalar(mode)
-                : mode === "all"
-                  ? undefined
-                  : mode;
-            if (value instanceof Scalar) value.type = Scalar.QUOTE_DOUBLE;
-            updateRootSetting.mutate({ field: ["auto_prompt_cache"], value });
+            if (mode === "provider" || mode === "off")
+              updateRootSetting.mutate({
+                cache: { slot: "default", value: mode === "provider" },
+              });
           }}
         />
-        {updateRootSetting.isPending &&
-          updateRootSetting.variables?.field[0] === "auto_prompt_cache" && (
-            <small role="status">{t("Saving…")}</small>
-          )}
+        <SettingsChoice
+          label={t("Anthropic")}
+          description={t("Anthropic API and OpenRouter Claude routes.")}
+          placeholder={placeholder}
+          value={selectedCache(cache.anthropic)}
+          options={[
+            {
+              value: "inherit",
+              label: t("Follow default ({{retention}})", {
+                retention: inheritedAnthropic,
+              }),
+            },
+            { value: "5m", label: retentionLabels["5m"] },
+            { value: "1h", label: retentionLabels["1h"] },
+            { value: "off", label: t("Off") },
+            ...(cache.anthropic === true ? defaultOptions.slice(0, 1) : []),
+          ]}
+          disabled={cacheDisabled}
+          onValueChange={(mode) => {
+            if (
+              mode === "inherit" ||
+              mode === "off" ||
+              mode === "5m" ||
+              mode === "1h"
+            ) {
+              updateRootSetting.mutate({
+                cache: {
+                  slot: "anthropic",
+                  value:
+                    mode === "inherit" ? null : mode === "off" ? false : mode,
+                },
+              });
+            }
+          }}
+        />
+        <SettingsChoice
+          label={t("OpenAI")}
+          description={t("OpenAI API models with explicit caching.")}
+          placeholder={placeholder}
+          value={selectedCache(cache.openai)}
+          options={[
+            {
+              value: "inherit",
+              label: t("Follow default ({{retention}})", {
+                retention: inheritedOpenAI,
+              }),
+            },
+            { value: "30m", label: retentionLabels["30m"] },
+            { value: "12h", label: retentionLabels["12h"] },
+            { value: "off", label: t("Off") },
+            ...(cache.openai === true ? defaultOptions.slice(0, 1) : []),
+          ]}
+          disabled={cacheDisabled}
+          onValueChange={(mode) => {
+            if (
+              mode === "inherit" ||
+              mode === "off" ||
+              mode === "30m" ||
+              mode === "12h"
+            ) {
+              updateRootSetting.mutate({
+                cache: {
+                  slot: "openai",
+                  value:
+                    mode === "inherit" ? null : mode === "off" ? false : mode,
+                },
+              });
+            }
+          }}
+        />
+        {savingCache && <small role="status">{t("Saving…")}</small>}
       </SettingsSection>
       <ErrorNotice
         error={error}

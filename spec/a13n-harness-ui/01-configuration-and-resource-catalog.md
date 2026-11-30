@@ -273,7 +273,7 @@ Collection defaults are ordered exact resource IDs. The first explicitly supplie
 
 ## Automatic prompt caching
 
-The root `auto_prompt_cache` setting accepts `all` (default), `anthropic`, and `off`. YAML `true` and `false` normalize to `all` and `off`; serialization omits the default and writes other modes as strings. This setting controls request defaults during [Model composition](02-agent-composition-and-snapshots.md#models). Model files retain their authored settings.
+The root `auto_prompt_cache` policy has three fields. `default` accepts a Boolean or `5m`, `30m`, `1h`, or `12h` and defaults to `true`. The optional `anthropic` slot accepts a Boolean, `5m`, or `1h`; the optional `openai` slot accepts a Boolean, `30m`, or `12h`. An omitted or null slot inherits `default`. A scalar sets `default` alone; `all` and `off` are aliases for `true` and `false`, including inside the mapping. Values are strict and unknown fields are invalid. Canonical serialization omits the default policy and writes only the active fields for other policies. [Model composition](02-agent-composition-and-snapshots.md#models) resolves the policy; model files retain their authored settings.
 
 ## Chat titles
 

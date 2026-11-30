@@ -923,14 +923,14 @@ def test_service_cache_defaults_preserve_model_and_agent_policy(default, overrid
     assert model.config.settings == {"cache": default}
 
 
-@pytest.mark.parametrize("mode", ["all", "anthropic", "off"])
-def test_assembled_cache_policy_drives_both_validation_and_execution(mode):
+@pytest.mark.parametrize("policy, cache", [(True, True), (False, None), ({"anthropic": "5m", "openai": "12h"}, "12h")])
+def test_assembled_cache_policy_drives_both_validation_and_execution(policy, cache):
     from a13n_service.app import _registry
     from a13n_service.distribution import OSS
     from a13n_service.settings import Providers, Settings
 
-    registry = _registry(OSS, Settings(providers=Providers(auto_prompt_cache=mode)))
+    registry = _registry(OSS, Settings(providers=Providers(auto_prompt_cache=policy)))
     model = selected()
     validated = model_settings(model.config, model.provider, {}, registry=registry, field="settings")
     assert validated == _settings(model, {}, registry.auto_prompt_cache)
-    assert validated == ({"openai_store": False, "cache": True} if mode == "all" else {"openai_store": False})
+    assert validated == ({"openai_store": False, "cache": cache} if cache else {"openai_store": False})
