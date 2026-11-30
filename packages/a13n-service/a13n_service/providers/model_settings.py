@@ -140,15 +140,39 @@ def check_request_headers(
         raise invalid(field, "contains a header managed by the Provider or HTTP transport") from None
 
 
+type AutoPromptCacheMode = Literal["all", "anthropic", "off"]
+
+
+def _anthropic_route(model_api: str, model_name: str) -> bool:
+    if model_api == "anthropic.messages":
+        return True
+    if model_api == "openrouter.chat_completions":
+        return model_name.startswith("anthropic/")
+    if model_api == "bedrock.converse":
+        # An ARN can carry the same upstream model ID as a plain Converse route.
+        if model_name.startswith("arn:"):
+            model_name = model_name.partition("/")[2]
+        return model_name.startswith("anthropic.") or ".anthropic." in model_name
+    return False
+
+
 def effective_settings(
-    model_api: str, defaults: Mapping[str, JsonValue], overrides: Mapping[str, JsonValue]
+    model_api: str,
+    defaults: Mapping[str, JsonValue],
+    overrides: Mapping[str, JsonValue],
+    *,
+    auto_prompt_cache: AutoPromptCacheMode = "all",
+    model_name: str | None = None,
 ) -> dict[str, JsonValue]:
     """One shallow composition for validation and every primary or auxiliary model call."""
     baseline: dict[str, JsonValue] = {}
     if model_api == "openai.responses":
         baseline["openai_store"] = False
     settings = {**baseline, **defaults, **overrides}
-    if "cache" not in settings:
+    if "cache" not in settings and (
+        auto_prompt_cache == "all"
+        or (auto_prompt_cache == "anthropic" and _anthropic_route(model_api, model_name or ""))
+    ):
         settings["cache"] = True
         block_keys = ("anthropic_cache_instructions", "anthropic_cache_tool_definitions", "anthropic_cache_messages")
         if model_api == "anthropic.messages" and not any(key in settings for key in ("anthropic_cache", *block_keys)):

@@ -271,6 +271,10 @@ The Agent selection is resolved before axes that can use that Agent's defaults. 
 
 Collection defaults are ordered exact resource IDs. The first explicitly supplied collection wins as a whole; collections are not concatenated or unioned across layers. Omission continues fallback and an explicitly empty collection selects none. A missing referenced resource, wrong-kind reference, or duplicate default rejects the candidate generation.
 
+## Automatic prompt caching
+
+The root `auto_prompt_cache` setting accepts `all` (default), `anthropic`, and `off`. YAML `true` and `false` normalize to `all` and `off`; serialization omits the default and writes other modes as strings. This setting controls request defaults during [Model composition](02-agent-composition-and-snapshots.md#models). Model files retain their authored settings.
+
 ## Chat titles
 
 The optional root field `chat_title_model` references a configured Model for automatic and manual WebUI chat titles. When omitted, title generation uses the current chat Model.

@@ -12,17 +12,20 @@ from pydantic_ai.providers.anthropic import AnthropicProvider
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
-    "defaults,overrides,expected_blocks",
+    "mode,defaults,overrides,expected_blocks",
     [
-        ({}, {}, {"system", "tools", "messages"}),
-        ({"cache": False}, {}, set()),
-        ({}, {"cache": False}, set()),
-        ({"anthropic_cache_messages": False}, {}, set()),
-        ({"anthropic_cache_instructions": True}, {}, {"system"}),
-        ({"anthropic_cache_messages": True}, {"anthropic_cache_messages": False}, set()),
+        ("all", {}, {}, {"system", "tools", "messages"}),
+        ("anthropic", {}, {}, {"system", "tools", "messages"}),
+        ("off", {}, {}, set()),
+        ("off", {"anthropic_cache_instructions": True}, {}, {"system"}),
+        ("all", {"cache": False}, {}, set()),
+        ("all", {}, {"cache": False}, set()),
+        ("all", {"anthropic_cache_messages": False}, {}, set()),
+        ("all", {"anthropic_cache_instructions": True}, {}, {"system"}),
+        ("all", {"anthropic_cache_messages": True}, {"anthropic_cache_messages": False}, set()),
     ],
 )
-async def test_anthropic_cache_defaults_reach_wire(defaults, overrides, expected_blocks):
+async def test_anthropic_cache_defaults_reach_wire(mode, defaults, overrides, expected_blocks):
     bodies = []
 
     def handler(request):
@@ -65,7 +68,7 @@ async def test_anthropic_cache_defaults_reach_wire(defaults, overrides, expected
             model,
             instructions="Answer briefly.",
             tools=[lookup],
-            model_settings=effective_settings("anthropic.messages", defaults, overrides),
+            model_settings=effective_settings("anthropic.messages", defaults, overrides, auto_prompt_cache=mode),
         )
         assert (await agent.run("hello")).output == "Hello"
     assert len(bodies) == 1
@@ -79,3 +82,38 @@ async def test_anthropic_cache_defaults_reach_wire(defaults, overrides, expected
     assert {name for name, block in blocks.items() if "cache_control" in block} == expected_blocks
     for name in expected_blocks:
         assert blocks[name]["cache_control"]["type"] == "ephemeral"
+
+
+@pytest.mark.parametrize(
+    ("api", "name", "enabled"),
+    [
+        ("openai.responses", "claude", False),
+        ("openrouter.chat_completions", "anthropic/claude-sonnet-4.6", True),
+        ("openrouter.chat_completions", "openai/gpt-5", False),
+        ("openrouter.chat_completions", "google/gemini", False),
+        ("openrouter.chat_completions", None, False),
+        ("bedrock.converse", "anthropic.claude-sonnet", True),
+        ("bedrock.converse", "global.anthropic.claude-sonnet", True),
+        ("bedrock.converse", "us.amazon.nova", False),
+        ("bedrock.converse", "arn:aws:bedrock:us-east-1::foundation-model/anthropic.claude-sonnet-4-6", True),
+        ("bedrock.converse", "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/opaque", False),
+    ],
+)
+def test_anthropic_mode_only_adds_defaults_for_matching_apis_and_upstreams(api, name, enabled):
+    settings = effective_settings(api, {}, {}, auto_prompt_cache="anthropic", model_name=name)
+    assert settings.get("cache") is (True if enabled else None)
+    assert not any(key.startswith("anthropic_cache") for key in settings)
+    assert (
+        effective_settings(api, {}, {"cache": False}, auto_prompt_cache="anthropic", model_name=name)["cache"] is False
+    )
+
+
+def test_off_preserves_non_cache_baselines_and_user_cache_settings():
+    assert effective_settings("openai.responses", {}, {}, auto_prompt_cache="off") == {"openai_store": False}
+    assert effective_settings("openai.responses", {}, {}, model_name="fixture") == {
+        "openai_store": False,
+        "cache": True,
+    }
+    assert effective_settings("anthropic.messages", {"anthropic_cache": "1h"}, {}, auto_prompt_cache="off") == {
+        "anthropic_cache": "1h",
+    }

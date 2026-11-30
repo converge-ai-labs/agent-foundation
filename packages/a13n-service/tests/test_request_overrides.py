@@ -921,3 +921,16 @@ def test_service_cache_defaults_preserve_model_and_agent_policy(default, overrid
     model = selected(ModelConfig(model_name="custom", model_api="anthropic.messages", settings={"cache": default}))
     assert _settings(model, override)["cache"] == expected
     assert model.config.settings == {"cache": default}
+
+
+@pytest.mark.parametrize("mode", ["all", "anthropic", "off"])
+def test_assembled_cache_policy_drives_both_validation_and_execution(mode):
+    from a13n_service.app import _registry
+    from a13n_service.distribution import OSS
+    from a13n_service.settings import Providers, Settings
+
+    registry = _registry(OSS, Settings(providers=Providers(auto_prompt_cache=mode)))
+    model = selected()
+    validated = model_settings(model.config, model.provider, {}, registry=registry, field="settings")
+    assert validated == _settings(model, {}, registry.auto_prompt_cache)
+    assert validated == ({"openai_store": False, "cache": True} if mode == "all" else {"openai_store": False})

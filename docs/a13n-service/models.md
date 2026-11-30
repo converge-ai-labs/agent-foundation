@@ -35,7 +35,9 @@ For voice, choose a [realtime model API](model-providers.md#model-providers) whe
 
 Set model-wide defaults in `config.settings` and agent-level overrides in `agent.config.model_settings` (for example, `openai_reasoning_effort`, `max_tokens`, `temperature`, `cache: "12h"`, `openai_store: false`, `extra_headers`, `extra_body`).
 
-Precedence: Service baseline → Model `config.settings` → Agent `model_settings` (a per-run `model_settings` override replaces the agent's `model_settings` object on top of model defaults). For prompt-cache routing through a compatible non-realtime gateway, set `config.session_affinity_header` on the model provider.
+Precedence: Service baseline → Model `config.settings` → Agent `model_settings` (a per-run `model_settings` override replaces the agent's `model_settings` object on top of model defaults).
+
+Service enables automatic prompt caching for supported request models by default. Set `[providers]` → `auto_prompt_cache = "anthropic"` in Service TOML (or `A13N_PROVIDERS__AUTO_PROMPT_CACHE=anthropic`) to limit it to Anthropic Messages and Anthropic upstreams on OpenRouter and Bedrock. Use `"off"` to stop adding defaults; explicit model and agent cache settings still apply. For prompt-cache routing through a compatible non-realtime gateway, set `config.session_affinity_header` on the model provider.
 
 ## Media understanding
 

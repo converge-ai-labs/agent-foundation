@@ -13,6 +13,7 @@ from a13n_harness_ui.interactive.onboarding import SetupCancelled, run_setup
 from a13n_harness_ui.interactive.setup import SetupWizard
 from a13n_harness_ui.model_adapters import PydanticAiModelAdapter
 from a13n_harness_ui.model_presets import API_PROVIDERS, settings_presets
+from a13n_harness_ui.model_prompt_cache import apply_prompt_cache_defaults
 from a13n_harness_ui.model_runtime import HarnessUiModelResolver
 from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
 
@@ -391,10 +392,13 @@ async def test_presets_reach_native_http_and_preserve_returned_thinking(provider
         if provider == "openai-responses":
             settings["openai_service_tier"] = "priority"
             settings["openai_prompt_cache_key"] = "fixture-cache"
-        normalized = PydanticAiModelAdapter().validate(route=f"{provider}:{model_id}", settings=settings, model_cfg={})
+        route = f"{provider}:{model_id}"
+        normalized = PydanticAiModelAdapter().validate(
+            route=route, settings=apply_prompt_cache_defaults(route, settings, "all"), model_cfg={}
+        )
         recipe = ResolvedModelRecipe(
             model_id="model-test",
-            route=f"{provider}:{model_id}",
+            route=route,
             authentication=ApiKeyAuthentication(kind="api_key", env="TEST_PROVIDER_KEY"),
             settings=normalized.settings,
             model_configuration={"base_url": "https://provider.invalid/api"},

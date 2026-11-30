@@ -60,6 +60,14 @@
       "title": "Authentication",
       "type": "object"
     },
+    "AutoPromptCacheMode": {
+      "enum": [
+        "all",
+        "anthropic",
+        "off"
+      ],
+      "type": "string"
+    },
     "Browsers": {
       "additionalProperties": false,
       "properties": {
@@ -2173,6 +2181,11 @@
       "additionalProperties": false,
       "description": "Outbound network policy, call bounds and browser authorization flows for every provider and connection.",
       "properties": {
+        "auto_prompt_cache": {
+          "$ref": "#/$defs/AutoPromptCacheMode",
+          "default": "all",
+          "description": "Automatic prompt caching for all supported models, Anthropic routes only, or none."
+        },
         "forward_model_context_headers": {
           "default": true,
           "title": "Forward Model Context Headers",

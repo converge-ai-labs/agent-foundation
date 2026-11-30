@@ -26,7 +26,7 @@ def capability_configuration(
     overrides = review.get("model_settings", {})
     if not isinstance(overrides, dict):
         raise CompositionError("Auxiliary Model settings must be an object.", code="capability_model_settings_invalid")
-    review["model_settings"] = {**item.model.settings, **overrides}
+    review["model_settings"] = item.model.settings_with_overrides(overrides)
     if item.capability == "ToolPermissionsCapability":
         configuration["review"] = review
         return configuration

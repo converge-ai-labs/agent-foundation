@@ -336,7 +336,8 @@ def _registry(distribution: Distribution, config: Settings) -> Registry:
             docker_host=environments.docker_host,
             docker_mount_roots=environments.docker_mount_roots,
             kubernetes_clusters=environments.kubernetes_clusters,
-        )
+        ),
+        auto_prompt_cache=config.providers.auto_prompt_cache,
     )
 
 

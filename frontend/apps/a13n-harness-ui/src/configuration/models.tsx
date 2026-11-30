@@ -3,6 +3,7 @@ import { ModelIdentity } from "../shell/model-identity";
 import { useContext, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "react-router";
+import { Scalar } from "yaml";
 import {
   Button,
   Skeleton,
@@ -16,6 +17,9 @@ import { useSelectors, useSources, useTransport } from "../transport/context";
 import { result, type Schema } from "../transport/client";
 import { EmptyList, ErrorNotice, PageHeader, SearchField } from "../shell/ui";
 import { TextField } from "../shell/ui";
+import { SettingsChoice, SettingsSection } from "../shell/settings";
+import { useRootConfiguration } from "./root-configuration";
+import { autoPromptCacheModes, readAutoPromptCache } from "./prompt-cache";
 import { DraftLinks, SourceDocument } from "./sources";
 import { DraftContext } from "./drafts";
 import { mediaKinds, mediaLabels } from "./media-understanding";
@@ -32,6 +36,7 @@ export function ModelsPage() {
   const { t } = useTranslation();
   const selectors = useSelectors();
   const sources = useSources();
+  const rootConfiguration = useRootConfiguration();
   const { client } = useTransport();
   const drafts = useContext(DraftContext);
   const navigate = useNavigate();
@@ -40,13 +45,13 @@ export function ModelsPage() {
   const root = sources.data?.sources.find(
     (source) => source.resource_kind === "root",
   );
-  const setDefault = useMutation({
+  const updateRootSetting = useMutation({
     mutationFn: async ({
-      kind,
-      modelId,
+      field,
+      value,
     }: {
-      kind: (typeof mediaKinds)[number];
-      modelId: string;
+      field: string[];
+      value: string | Scalar<string> | null | undefined;
     }) => {
       if (!root?.writable)
         throw new ModelLocalError("Global settings are read-only.");
@@ -68,15 +73,7 @@ export function ModelsPage() {
         throw new ModelLocalError(
           "Save or discard your global settings changes first.",
         );
-      const value =
-        selectors.data?.media_understanding?.[kind] === modelId
-          ? null
-          : modelId;
-      const content = updateDocument(
-        saved.content,
-        ["media_understanding", kind],
-        value,
-      );
+      const content = updateDocument(saved.content, field, value);
       const publication = await result(
         client.PUT("/api/configuration/sources/{relative_path}", {
           params: { path: { relative_path: path } },
@@ -92,9 +89,7 @@ export function ModelsPage() {
         replacement: false,
       });
     },
-    onSuccess: () => {
-      void queries.invalidateQueries();
-    },
+    onSuccess: () => queries.invalidateQueries(),
   });
   const clone = useMutation({
     mutationFn: async ({ path, name }: { path: string; name: string }) => {
@@ -130,6 +125,17 @@ export function ModelsPage() {
       .toLowerCase()
       .includes(search.toLowerCase()),
   );
+  const error =
+    selectors.error ||
+    sources.error ||
+    clone.error ||
+    rootConfiguration.error ||
+    updateRootSetting.error;
+  const cacheLabels = {
+    all: t("All supported models (default)"),
+    anthropic: t("Anthropic routes only"),
+    off: t("Off"),
+  };
   return (
     <div className={layout.collectionPage}>
       <PageHeader
@@ -142,6 +148,55 @@ export function ModelsPage() {
           />
         }
       />
+      <SettingsSection>
+        <SettingsChoice
+          label={t("Automatic prompt caching")}
+          description={t(
+            "Applies to models without explicit prompt cache settings.",
+          )}
+          placeholder={t(
+            sources.isPending || rootConfiguration.isFetching
+              ? "Loading…"
+              : "Unavailable",
+          )}
+          value={
+            rootConfiguration.configuration &&
+            readAutoPromptCache(
+              rootConfiguration.configuration.auto_prompt_cache,
+            )
+          }
+          options={autoPromptCacheModes.map((mode) => ({
+            value: mode,
+            label: cacheLabels[mode],
+          }))}
+          disabled={
+            !root?.writable ||
+            !rootConfiguration.configuration ||
+            updateRootSetting.isPending
+          }
+          onValueChange={(mode) => {
+            // YAML 1.1 readers treat an unquoted 'off' as a boolean.
+            const value =
+              mode === "off"
+                ? new Scalar(mode)
+                : mode === "all"
+                  ? undefined
+                  : mode;
+            if (value instanceof Scalar) value.type = Scalar.QUOTE_DOUBLE;
+            updateRootSetting.mutate({ field: ["auto_prompt_cache"], value });
+          }}
+        />
+        {updateRootSetting.isPending &&
+          updateRootSetting.variables?.field[0] === "auto_prompt_cache" && (
+            <small role="status">{t("Saving…")}</small>
+          )}
+      </SettingsSection>
+      <ErrorNotice
+        error={error}
+        message={
+          error instanceof ModelLocalError ? t(error.message) : undefined
+        }
+      />
       <div className={layout.collection}>
         <div className={layout.toolbar}>
           <SearchField
@@ -150,21 +205,6 @@ export function ModelsPage() {
             onChange={setSearch}
           />
         </div>
-        <ErrorNotice
-          error={
-            selectors.error || sources.error || clone.error || setDefault.error
-          }
-          message={(() => {
-            const error =
-              selectors.error ||
-              sources.error ||
-              clone.error ||
-              setDefault.error;
-            return error instanceof ModelLocalError
-              ? t(error.message)
-              : undefined;
-          })()}
-        />
         <DraftLinks kinds={["model"]} search={search} />
         {selectors.isPending && (
           <div role="status" aria-label={t("Loading models")}>
@@ -270,11 +310,18 @@ export function ModelsPage() {
                         key={kind}
                         disabled={
                           !root?.writable ||
-                          setDefault.isPending ||
+                          updateRootSetting.isPending ||
                           !model.media_capabilities?.includes(kind)
                         }
                         onClick={() =>
-                          setDefault.mutate({ kind, modelId: model.model_id })
+                          updateRootSetting.mutate({
+                            field: ["media_understanding", kind],
+                            value:
+                              selectors.data?.media_understanding?.[kind] ===
+                              model.model_id
+                                ? null
+                                : model.model_id,
+                          })
                         }
                       >
                         <Image aria-hidden="true" />

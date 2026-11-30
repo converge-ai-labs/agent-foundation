@@ -97,6 +97,22 @@ const mocks = vi.hoisted(() => ({
                 default_model: "grok-reviewed",
               },
               {
+                id: "anthropic",
+                label: "Anthropic API",
+                provider: "anthropic",
+                authentication: "api_key",
+                default_model: "claude-sonnet-4-6",
+                models: [],
+              },
+              {
+                id: "openrouter",
+                label: "OpenRouter API",
+                provider: "openrouter",
+                authentication: "api_key",
+                default_model: "anthropic/claude-sonnet-4.6",
+                models: [],
+              },
+              {
                 id: "openai-responses",
                 label: "API",
                 provider: "openai-responses",
@@ -855,3 +871,73 @@ model_configuration: {workspace: demo}
   expect(source()).toContain("kind: plugin_subscription");
   expect(mocks.prepare).not.toHaveBeenCalled();
 });
+
+it("edits Anthropic caching independently of the native settings preset", async () => {
+  const user = userEvent.setup();
+  mount(
+    original
+      .replace("openai-responses:old-custom", "anthropic:claude-sonnet-4-6")
+      .replace("  thinking: high", "  anthropic_cache: 1h\n  thinking: high"),
+  );
+  await openDefaults(user);
+  const cache = screen.getByRole("combobox", { name: "Prompt caching" });
+  await waitFor(() => expect(cache.textContent).toBe("Custom"));
+  expect(parse(source()).settings.anthropic_cache).toBe("1h");
+  const preset = screen.getByRole("combobox", { name: "Settings preset" });
+  await waitFor(() => expect(preset.textContent).toContain("High reasoning"));
+  const selectCache = async (label: string) => {
+    await user.click(cache);
+    await user.click(await screen.findByRole("option", { name: label }));
+  };
+  await selectCache("Block caching (1 hour)");
+  expect(parse(source()).settings).toEqual({
+    temperature: 0.3,
+    thinking: "high",
+    max_tokens: 4000,
+    anthropic_cache_instructions: "1h",
+    anthropic_cache_tool_definitions: "1h",
+    anthropic_cache_messages: "1h",
+  });
+  await selectCache("Block caching (5 min)");
+  expect(parse(source()).settings.anthropic_cache_messages).toBe("5m");
+  await user.click(preset);
+  await user.click(
+    await screen.findByRole("option", { name: "Provider defaults" }),
+  );
+  expect(parse(source()).settings.anthropic_cache_messages).toBe("5m");
+  await selectCache("Disabled");
+  expect(parse(source()).settings).toEqual({ temperature: 0.3, cache: false });
+  await selectCache("Automatic");
+  expect(parse(source()).settings).toEqual({ temperature: 0.3 });
+  expect(source()).toContain("# Keep custom setting");
+});
+
+it.each([
+  [
+    "openrouter:anthropic/claude-sonnet-4.6",
+    "  openrouter_cache_instructions: 1h\n  openrouter_cache_messages: 5m\n  openrouter_cache_tool_definitions: false\n",
+  ],
+  ["openai-responses:old-custom", "  openai_cache_instructions: false\n"],
+  ["openai-responses:old-custom", "  openai_prompt_cache_options: {}\n"],
+])(
+  "clears explicit cache overrides when disabling caching for %s (%s)",
+  async (route, overrides) => {
+    const user = userEvent.setup();
+    mount(
+      original
+        .replace("openai-responses:old-custom", route)
+        .replace("  thinking: high", `${overrides}  thinking: high`),
+    );
+    await openDefaults(user);
+    const cache = screen.getByRole("combobox", { name: "Prompt caching" });
+    expect(cache.textContent).toBe("Custom");
+    await user.click(cache);
+    await user.click(await screen.findByRole("option", { name: "Disabled" }));
+    expect(parse(source()).settings).toEqual({
+      temperature: 0.3,
+      thinking: "high",
+      max_tokens: 4000,
+      cache: false,
+    });
+  },
+);

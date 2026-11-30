@@ -30,6 +30,11 @@ import { ProviderAccount } from "../setup/accounts";
 import { useSubscriptions } from "../setup/subscriptions";
 import { readDocument, updateDocument } from "./documents";
 import { ResourceChoice } from "./resource-choice";
+import {
+  modelPromptCacheMode,
+  promptCacheKeys,
+  withModelPromptCache,
+} from "./prompt-cache";
 import styles from "../shell/workbench.module.css";
 
 type Recipe = Schema<"ModelRecipe">;
@@ -270,8 +275,16 @@ function LoadedModelEditor({
     enabled: !!selected && !!effectiveId,
   });
   const presets = options.data?.presets ?? [];
+  const supportsCacheControl =
+    selected?.authentication !== "plugin_subscription";
+  const presetOwns = (key: string) =>
+    !supportsCacheControl || !promptCacheKeys.has(key);
   const presetKeys = [
-    ...new Set(presets.flatMap((preset) => Object.keys(preset.settings))),
+    ...new Set(
+      presets
+        .flatMap((preset) => Object.keys(preset.settings))
+        .filter(presetOwns),
+    ),
   ];
   const selectedPreset = presets.find((preset) =>
     presetKeys.every(
@@ -580,6 +593,8 @@ function LoadedModelEditor({
     selected?.provider !== "openai-codex" &&
     (options.data?.reasoning_mode?.supported ||
       value?.settings?.openai_reasoning_mode != null);
+  const anthropic = selected?.provider === "anthropic";
+  const cacheMode = modelPromptCacheMode(value?.settings, anthropic);
   const modelDefaults = selected && matches && value && (
     <>
       <SettingsSection>
@@ -627,11 +642,49 @@ function LoadedModelEditor({
               const next = { ...value.settings };
               for (const choice of options.data?.presets ?? [])
                 for (const key of Object.keys(choice.settings))
-                  delete next[key];
-              update({ settings: { ...next, ...settings } });
+                  if (presetOwns(key)) delete next[key];
+              for (const [key, value] of Object.entries(settings))
+                if (presetOwns(key)) next[key] = value;
+              update({ settings: next });
             }
           }}
         />
+        {supportsCacheControl && (
+          <ChoiceField
+            label={t("Prompt caching")}
+            description={
+              cacheMode === "custom"
+                ? t("Choosing a mode replaces the custom cache settings.")
+                : t("Automatic follows Settings → Models.")
+            }
+            value={cacheMode}
+            options={[
+              { value: "automatic", label: t("Automatic") },
+              ...(anthropic
+                ? [
+                    { value: "5m", label: t("Block caching (5 min)") },
+                    { value: "1h", label: t("Block caching (1 hour)") },
+                  ]
+                : []),
+              { value: "disabled", label: t("Disabled") },
+              ...(cacheMode === "custom"
+                ? [{ value: "custom", label: t("Custom") }]
+                : []),
+            ]}
+            onValueChange={(mode) => {
+              if (
+                mode === "automatic" ||
+                mode === "disabled" ||
+                mode === "5m" ||
+                mode === "1h"
+              ) {
+                update({
+                  settings: withModelPromptCache(value.settings, mode),
+                });
+              }
+            }}
+          />
+        )}
         {showReasoningMode && (
           <ChoiceField
             label={t("Reasoning mode")}

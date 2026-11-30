@@ -32,6 +32,7 @@ from a13n_service.providers.browser.kubernetes import Cluster as BrowserCluster
 from a13n_service.providers.collectors import Configuration as CollectorConfiguration
 from a13n_service.providers.collectors import Kind as CollectorKind
 from a13n_service.providers.metrics import Endpoint as MetricsEndpoint
+from a13n_service.providers.model_settings import AutoPromptCacheMode
 from a13n_service.providers.tools.mcp_catalog import McpServers
 from a13n_service.providers.traces import TraceProvider
 from a13n_service.providers.traces.langfuse import Langfuse
@@ -737,6 +738,9 @@ class ConnectorEvents(Section):
 class Providers(Section):
     """Outbound network policy, call bounds and browser authorization flows for every provider and connection."""
 
+    auto_prompt_cache: AutoPromptCacheMode = Field(
+        default="all", description="Automatic prompt caching for all supported models, Anthropic routes only, or none."
+    )
     forward_model_context_headers: bool = True
     forward_mcp_context_headers: bool = True
 
@@ -761,6 +765,15 @@ class Providers(Section):
     # Public ChatGPT registration and loopback callback.
     chatgpt_client_id: str | None = Field(default=None, min_length=1, max_length=256)
     chatgpt_redirect_uri: str = Field(default="http://127.0.0.1:1456/auth/callback", max_length=2048)
+
+    @field_validator("auto_prompt_cache", mode="before")
+    @classmethod
+    def _auto_prompt_cache(cls, value: object) -> object:
+        if value is True or value == "true":
+            return "all"
+        if value is False or value == "false":
+            return "off"
+        return value
 
     @model_validator(mode="after")
     def chatgpt_callback(self) -> "Providers":

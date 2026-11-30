@@ -92,6 +92,16 @@ Configure local budgets and media capabilities under `model_characteristics`:
 
 ## Native request settings and connection wiring
 
+Set the instance default under **Settings → Models → Automatic prompt caching**, or set `auto_prompt_cache` in `a13n-harness-ui.yaml`:
+
+| Value       | Behavior                                                            |
+| ----------- | ------------------------------------------------------------------- |
+| `all`       | Enable automatic caching for all supported native models (default). |
+| `anthropic` | Enable it for `anthropic:` and OpenRouter `anthropic/` routes.      |
+| `off`       | Add no cache defaults; explicit model settings still apply.         |
+
+To override the default, open the model's **Model defaults → Prompt caching**. Choose **Automatic** to inherit the instance policy or **Disabled** to set `cache: false`. For an Anthropic Messages route, you can also select block caching for 5 minutes or 1 hour. If a model has custom cache settings, the editor shows **Custom**. Choosing another mode replaces only its cache settings.
+
 Use `settings` for provider parameters (`max_tokens`, `temperature`, `thinking`, `openai_reasoning_effort`, `anthropic_thinking`, `google_thinking_config`, `service_tier`, `openai_transport: websocket|http`, `extra_headers`, `extra_body`).
 
 Use `model_configuration.base_url` for custom HTTP/API-key endpoints or gateways (for example, `route: google-cloud:<model-id>` with `base_url: https://gateway.example.com`). Subscription routes and native `xai:` gRPC do not accept custom `base_url`.

@@ -74,7 +74,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from a13n_service.app_plugins import AppActivation, AppCatalog
 from a13n_service.infra.errors import ServiceError
-from a13n_service.providers.model_settings import effective_settings
+from a13n_service.providers.model_settings import AutoPromptCacheMode, effective_settings
 from a13n_service.providers.realtime import PROTOCOLS
 from a13n_service.providers.registry import Registry
 from a13n_service.resources.agents import definition, stored, toolsets
@@ -113,6 +113,7 @@ class ResolvedAgent:
     # Connection types determine permission identities; names describe their discovery groups.
     connections: Mapping[str, toolsets.ConnectionInfo]
     subagents: Mapping[str, "ResolvedSubagent"]
+    auto_prompt_cache: AutoPromptCacheMode = "all"
 
     def agents(self) -> Iterator["ResolvedAgent"]:
         """This agent and every agent of its inline graph, possibly repeated."""
@@ -232,6 +233,7 @@ async def resolve(
                 session, scope.workspace_id, [item.connection_id for item in config.connection_tools]
             ),
             subagents=subagents,
+            auto_prompt_cache=registry.auto_prompt_cache,
         )
 
     return await node(revision.agent_id, revision.definition_id, revision.revision_id, config)
@@ -374,7 +376,9 @@ class _MediaUnderstanding:
                 kind: _thread_model(model, self.models[model.key], usage.owner.thread_id)
                 for kind, model in self.agent.media.items()
             },
-            model_settings={kind: _settings(model, {}) for kind, model in self.agent.media.items()},
+            model_settings={
+                kind: _settings(model, {}, self.agent.auto_prompt_cache) for kind, model in self.agent.media.items()
+            },
             model_ids={kind: model.key for kind, model in self.agent.media.items()},
             image_input=(
                 self.agent.media["image"].config.characteristics.image_input
@@ -453,7 +457,10 @@ class _Host:
             agent=AgentSpec(
                 model=agent.model.key,
                 instructions=config.instructions or None,
-                model_settings=cast(dict[str, Any], _settings(agent.model, config.model_settings)) or None,
+                model_settings=cast(
+                    dict[str, Any], _settings(agent.model, config.model_settings, agent.auto_prompt_cache)
+                )
+                or None,
                 retries=None if config.retries is None else AgentRetries(**config.retries.model_dump()),
                 model_characteristics=_characteristics(agent),
             ),
@@ -488,7 +495,7 @@ class _Host:
         if reviewer is None or agent.reviewer is None:
             return ToolPermissionsCapability(permissions)
         review = reviewer.model_copy(
-            update={"model_settings": _settings(agent.reviewer, reviewer.model_settings or {})}
+            update={"model_settings": _settings(agent.reviewer, reviewer.model_settings or {}, agent.auto_prompt_cache)}
         )
         # The run's model resolver resolves `review.model`, the reviewer's model key.
         return ToolPermissionsCapability(permissions, review=review)
@@ -510,9 +517,17 @@ class _Host:
         )
 
 
-def _settings(model: ResolvedModel, settings: Mapping[str, JsonValue]) -> ModelSettings:
+def _settings(
+    model: ResolvedModel, settings: Mapping[str, JsonValue], auto_prompt_cache: AutoPromptCacheMode = "all"
+) -> ModelSettings:
     """The agent's native settings layered over the model's own defaults."""
-    effective = effective_settings(model.config.model_api, model.config.defaults(), settings)
+    effective = effective_settings(
+        model.config.model_api,
+        model.config.defaults(),
+        settings,
+        auto_prompt_cache=auto_prompt_cache,
+        model_name=model.config.model_name,
+    )
     if isinstance(headers := effective.get("extra_headers"), dict):
         effective["extra_headers"] = {name.lower(): value for name, value in headers.items()}
     return cast(ModelSettings, effective)

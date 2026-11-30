@@ -356,3 +356,31 @@ def test_cleanup_pool_is_independent_and_environment_overrides_file(tmp_path, mo
         monkeypatch.setenv("A13N_OBJECTS__CLEANUP_MAX_POOL_CONNECTIONS", invalid)
         with pytest.raises(ValueError, match="cleanup_max_pool_connections"):
             load_settings(config)
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (None, "all"),
+        ("all", "all"),
+        ("anthropic", "anthropic"),
+        ("off", "off"),
+        ("false", "off"),
+        ("true", "all"),
+    ],
+)
+def test_automatic_prompt_cache_toml_and_environment(tmp_path, monkeypatch, clean_environment, value, expected):
+    configuration = tmp_path / "service.toml"
+    toml = value if value in ("true", "false") else json.dumps(value)
+    configuration.write_text("[providers]\n" + (f"auto_prompt_cache = {toml}\n" if value else ""))
+    assert load_settings(configuration).providers.auto_prompt_cache == expected
+    if value is not None:
+        configuration.write_text('[providers]\nauto_prompt_cache = "anthropic"\n')
+        monkeypatch.setenv("A13N_PROVIDERS__AUTO_PROMPT_CACHE", value)
+        assert load_settings(configuration).providers.auto_prompt_cache == expected
+
+
+def test_automatic_prompt_cache_rejects_invalid_mode(monkeypatch, clean_environment):
+    monkeypatch.setenv("A13N_PROVIDERS__AUTO_PROMPT_CACHE", "sometimes")
+    with pytest.raises(ValueError, match="auto_prompt_cache"):
+        load_settings()

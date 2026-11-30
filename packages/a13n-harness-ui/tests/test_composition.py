@@ -215,7 +215,7 @@ async def test_resolves_complete_credential_free_run_composition(tmp_path: Path)
     assert composition.root.instructions == ("Root authored instructions.",)
     assert composition.root.model.route == "openai:gpt-5"
     assert composition.root.model.authentication.env == "OPENAI_API_KEY"
-    assert composition.root.model.settings == {"temperature": 0.0}
+    assert composition.root.model.settings == {"temperature": 0.0, "cache": True}
     assert composition.root.harness_plugins[0].configuration == {"capacity": 8}
     assert composition.root.mcp_servers[0].transport.headers["Authorization"].env == "MCP_TOKEN"
 
@@ -1047,11 +1047,13 @@ harness_plugins: null""",
         "thinking": "low",
         "openai_store": False,
         "openai_reasoning_summary": "concise",
+        "cache": True,
     }
     assert recipe.model.settings == {
         "thinking": "low",
         "openai_store": False,
         "openai_reasoning_summary": "detailed",
+        "cache": True,
     }
     assert recipe.model in reconstructed.model_resolver._recipes.values()
 
@@ -1822,7 +1824,7 @@ async def test_codex_mode_is_omitted_from_composition_without_rewriting_the_mode
     composition = AgentCompositionResolver(_catalog()).resolve_run(
         source, _selection(), model_overrides=RunModelOverrides(reasoning_mode=mode) if mode else None
     )
-    assert composition.root.model.settings == {"openai_reasoning_summary": "detailed"}
+    assert composition.root.model.settings == {"openai_reasoning_summary": "detailed", "cache": True}
     assert composition.model_overrides is None
     assert composition.root.children[0].definition.model == composition.root.model
     assert captured_configuration("capture", composition).agent.reasoning_mode == "default"

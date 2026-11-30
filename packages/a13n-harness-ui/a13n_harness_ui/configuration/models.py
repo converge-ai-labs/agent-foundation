@@ -559,6 +559,15 @@ class InboxConfiguration(ConfigurationModel):
     auto_mark_read: bool = True
 
 
+def _prompt_cache_mode(value: object) -> object:
+    if isinstance(value, bool):
+        return "all" if value else "off"
+    return value
+
+
+type AutoPromptCache = Literal["all", "anthropic", "off"]
+
+
 class HarnessUiDocument(ConfigurationModel):
     """Root ``a13n-harness-ui.yaml`` document."""
 
@@ -581,6 +590,9 @@ class HarnessUiDocument(ConfigurationModel):
     mcp: McpConfiguration = Field(
         default_factory=McpConfiguration,
         exclude_if=lambda value: not value.host_owned_servers and not value.protocol_overrides,
+    )
+    auto_prompt_cache: Annotated[AutoPromptCache, BeforeValidator(_prompt_cache_mode)] = Field(
+        default="all", exclude_if=lambda value: value == "all"
     )
     auto_chat_title: bool = Field(default=True, exclude_if=lambda value: value)
     input_prediction: InputPredictionConfiguration = Field(

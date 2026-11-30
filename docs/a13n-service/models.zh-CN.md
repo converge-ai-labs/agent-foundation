@@ -35,7 +35,9 @@ description: 在 Service 中接入模型提供方、注册工作区模型、配�
 
 在 `config.settings` 中配置模型全局默认值，在 `agent.config.model_settings` 中配置智能体级覆盖项（如 `openai_reasoning_effort`、`max_tokens`、`temperature`、`cache: "12h"`、`openai_store: false`、`extra_headers`、`extra_body`）。
 
-优先级顺序：Service 基线默认值 → 模型 `config.settings` → 智能体 `model_settings`（单次运行传入的 `model_settings` 会先整体替换智能体的 `model_settings`，再叠加在模型默认值之上）。使用兼容的非实时网关进行会话亲和缓存路由时，请在模型提供方的 `config.session_affinity_header` 中指定请求头名。
+优先级顺序：Service 基线默认值 → 模型 `config.settings` → 智能体 `model_settings`（单次运行传入的 `model_settings` 会先整体替换智能体的 `model_settings`，再叠加在模型默认值之上）。
+
+Service 默认对支持的请求式模型启用自动提示词缓存。在 Service 的 TOML 配置中，为 `[providers]` 设置 `auto_prompt_cache = "anthropic"`（也可用环境变量 `A13N_PROVIDERS__AUTO_PROMPT_CACHE=anthropic`），将自动缓存限定在 Anthropic Messages 和 OpenRouter、Bedrock 上的 Anthropic 上游。设为 `"off"` 则不添加默认缓存设置；模型和智能体中的显式配置仍然生效。通过兼容的非实时网关使用缓存亲和路由时，请在模型提供方的 `config.session_affinity_header` 中指定请求头名。
 
 ## 媒体理解
 

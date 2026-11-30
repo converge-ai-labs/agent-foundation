@@ -27,6 +27,7 @@ from a13n_harness_ui.connectors.models import Capture as ConnectorCapture
 from a13n_harness_ui.environment_bindings import EnvironmentBindingSelection, validate_environment_selection
 from a13n_harness_ui.errors import CompositionError
 from a13n_harness_ui.mcp_oauth.models import OAuthBinding
+from a13n_harness_ui.model_prompt_cache import ANTHROPIC_BLOCK_CACHE_KEYS, ANTHROPIC_CACHE_KEYS
 from a13n_harness_ui.model_thinking import ThinkingSelection
 from a13n_harness_ui.notification_origin import BrowserId
 from a13n_harness_ui.surfaces import RunModelOverrides
@@ -78,6 +79,14 @@ class ResolvedModelRecipe(CompositionModel):
     model_configuration: dict[str, JsonValue] = Field(default_factory=dict)
     model_characteristics: ModelCharacteristics | None = None
     thinking_override: ThinkingSelection | None = Field(default=None, exclude_if=lambda value: value is None)
+    automatic_anthropic_cache: bool = Field(default=False, exclude_if=lambda value: not value)
+
+    def settings_with_overrides(self, overrides: dict[str, JsonValue]) -> dict[str, JsonValue]:
+        settings = dict(self.settings)
+        if self.automatic_anthropic_cache and ("cache" in overrides or ANTHROPIC_CACHE_KEYS.intersection(overrides)):
+            for key in ANTHROPIC_BLOCK_CACHE_KEYS:
+                settings.pop(key, None)
+        return {**settings, **overrides}
 
 
 class ResolvedCapabilityRecipe(CompositionModel):

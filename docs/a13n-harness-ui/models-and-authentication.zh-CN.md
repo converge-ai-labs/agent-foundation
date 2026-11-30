@@ -92,6 +92,16 @@ authentication:
 
 ## 原生请求参数与连接配置
 
+在 **设置 → 模型 → 自动提示词缓存** 中设置实例默认策略，也可在 `a13n-harness-ui.yaml` 中配置 `auto_prompt_cache`：
+
+| 值          | 行为                                                    |
+| ----------- | ------------------------------------------------------- |
+| `all`       | 为所有支持缓存的原生模型启用自动缓存（默认）。          |
+| `anthropic` | 仅为 `anthropic:` 和 OpenRouter `anthropic/` 路由启用。 |
+| `off`       | 不添加默认缓存设置；模型的显式配置仍然生效。            |
+
+要为单个模型覆盖默认值，请打开 **模型默认设置 → 提示词缓存**。选择 **自动选择** 继承实例策略，或选择 **禁用** 写入 `cache: false`。Anthropic Messages 路由还支持保留 5 分钟或 1 小时的分块缓存。已有自定义缓存设置时，编辑器会显示 **自定义**；切换模式只会替换缓存相关设置。
+
 使用 `settings` 传递提供方原生参数（`max_tokens`、`temperature`、`thinking`、`openai_reasoning_effort`、`anthropic_thinking`、`google_thinking_config`、`service_tier`、`openai_transport: websocket|http`、`extra_headers`、`extra_body`）。
 
 使用 `model_configuration.base_url` 配置自定义 HTTP/API 密钥端点或网关（例如 `route: google-cloud:<model-id>` 搭配 `base_url: https://gateway.example.com`）。订阅路由与原生 `xai:` gRPC 不支持自定义 `base_url`。
