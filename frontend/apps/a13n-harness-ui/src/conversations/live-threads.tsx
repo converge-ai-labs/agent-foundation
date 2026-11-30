@@ -1,3 +1,4 @@
+import { pageLifecycle, pageVisible } from "../page-lifecycle";
 import {
   createContext,
   useContext,
@@ -50,7 +51,7 @@ class LiveThread {
     };
   };
   changed = () => {
-    if (this.timer !== undefined) return;
+    if (this.timer !== undefined || !pageVisible()) return;
     this.timer = setTimeout(() => {
       this.timer = undefined;
       this.snapshot = {
@@ -154,12 +155,16 @@ function ObserveThread({
       entry.display,
       entry.changed,
       entry.connection,
-      (reason) => refreshThread(queries, id, reason),
+      (reason) => refreshThread(queries, id, reason, undefined, "observation"),
       (snapshot, requestedAt) =>
         seedThreadSnapshot(queries, id, snapshot, requestedAt),
     );
+    const unobserve = pageLifecycle.subscribe(() => {
+      if (!pageVisible()) entry.dispose();
+    });
     entry.restartFocus = stop.reset;
     return () => {
+      unobserve();
       entry.restartFocus = undefined;
       stop();
       // Force an authoritative snapshot handshake on next visit so events emitted

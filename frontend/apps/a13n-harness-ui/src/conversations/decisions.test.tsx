@@ -44,6 +44,7 @@ const shell: Schema<"ApprovalRequestView"> = {
 function setup(
   requests: Schema<"DecisionRequestView">[],
   POST = vi.fn().mockResolvedValue({ data: { receipt_id: "receipt-one" } }),
+  timing: { expires_at?: string; server_time?: string } = {},
 ) {
   const reconcile = vi.fn();
   render(
@@ -60,7 +61,7 @@ function setup(
       <TransportContext value={{ client: { POST } } as unknown as Transport}>
         <DecisionForm
           threadId="thread-one"
-          batch={{ continuation_id: "C1", requests }}
+          batch={{ continuation_id: "C1", requests, ...timing }}
           reconcile={reconcile}
         />
       </TransportContext>
@@ -354,4 +355,39 @@ it("switches language without losing a denial draft or replaying a pending decis
     await screen.findByText(/execution has not been confirmed/),
   ).toBeTruthy();
   expect(POST).toHaveBeenCalledOnce();
+});
+
+it("recomputes an expired countdown on return instead of running a hidden interval", () => {
+  vi.useFakeTimers();
+  const visibility = vi
+    .spyOn(document, "visibilityState", "get")
+    .mockReturnValue("visible");
+  const interval = vi.spyOn(window, "setInterval");
+  try {
+    const server = new Date("2026-03-01T00:00:00Z");
+    const { reconcile } = setup([shell], undefined, {
+      server_time: server.toISOString(),
+      expires_at: new Date(+server + 3000).toISOString(),
+    });
+    expect(
+      interval.mock.calls.filter(([, delay]) => delay === 1000),
+    ).toHaveLength(1);
+    visibility.mockReturnValue("hidden");
+    fireEvent(document, new Event("visibilitychange"));
+    act(() => vi.advanceTimersByTime(4000));
+    expect(reconcile).not.toHaveBeenCalled();
+    visibility.mockReturnValue("visible");
+    fireEvent(window, new Event("pageshow"));
+    expect(reconcile).toHaveBeenCalledOnce();
+    act(() => vi.advanceTimersByTime(6000));
+    expect(reconcile).toHaveBeenCalledOnce();
+    expect(
+      interval.mock.calls.filter(([, delay]) => delay === 1000),
+    ).toHaveLength(1);
+  } finally {
+    cleanup();
+    visibility.mockRestore();
+    interval.mockRestore();
+    vi.useRealTimers();
+  }
 });

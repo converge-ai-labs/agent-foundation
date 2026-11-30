@@ -1,3 +1,4 @@
+import { canConnect, pageLifecycle, usePageState } from "../page-lifecycle";
 import { useAppearance } from "../appearance/react";
 import { useContext, useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
@@ -85,6 +86,7 @@ export default function TerminalScreen({
   isTerminalDark.current = terminalDark;
   const scheduleResize = useRef<(() => void) | null>(null);
   const shortcuts = terminalShortcutLabels();
+  const page = usePageState();
   const shown = useRef(visible);
   shown.current = visible;
   const queries = useQueryClient();
@@ -243,14 +245,24 @@ export default function TerminalScreen({
     );
     const observer = new ResizeObserver(resize);
     observer.observe(host);
-    if (visible)
+    if (visible && canConnect())
       session.connect(
         window.location.origin,
         transport.key,
         () => claim.current?.() ?? false,
       );
     else resumeOnShow.current = true;
+    const unsubscribe = pageLifecycle.subscribe(() => {
+      if (
+        !canConnect() &&
+        (session.state.connection !== "Detached" || session.recoverable)
+      ) {
+        resumeOnShow.current = true;
+        session.parkPage();
+      }
+    });
     return () => {
+      unsubscribe();
       session.dispose();
       connection.current = null;
       terminal.current = null;
@@ -279,7 +291,7 @@ export default function TerminalScreen({
   }, [appearance.sizes.terminal, visible]);
   useEffect(() => {
     const session = connection.current;
-    if (!session) return;
+    if (!session || !canConnect()) return;
     if (!visible) {
       if (session.state.connection !== "Detached") {
         resumeOnShow.current = true;
@@ -303,6 +315,7 @@ export default function TerminalScreen({
     const reconnect = () => {
       if (
         shown.current &&
+        canConnect() &&
         connection.current === session &&
         session.state.connection === "Detached" &&
         session.recoverable &&
@@ -313,20 +326,21 @@ export default function TerminalScreen({
     };
     const timer = setTimeout(reconnect, delay);
     const onResume = () => {
-      if (document.visibilityState === "hidden") return;
+      if (!canConnect()) return;
       clearTimeout(timer);
       reconnect();
     };
     window.addEventListener("focus", onResume);
-    window.addEventListener("online", onResume);
-    document.addEventListener("visibilitychange", onResume);
+    const unobserve = pageLifecycle.subscribe(() => {
+      clearTimeout(timer);
+      if (canConnect()) reconnect();
+    });
     return () => {
       clearTimeout(timer);
       window.removeEventListener("focus", onResume);
-      window.removeEventListener("online", onResume);
-      document.removeEventListener("visibilitychange", onResume);
+      unobserve();
     };
-  }, [visible, state, transport]);
+  }, [visible, page.generation, state, transport]);
   useEffect(() => {
     if (visible) terminal.current?.focus();
   }, [visible]);

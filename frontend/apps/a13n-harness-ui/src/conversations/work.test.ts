@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { QueryClient } from "@tanstack/react-query";
+import { mockPage } from "../../tests/page-events";
 import type { Schema } from "../transport/client";
 import { invalidateWorkRead, readCurrentWork } from "./work";
 
@@ -82,4 +83,37 @@ it("keeps last content on failure and does not publish a cancelled read", async 
     "retained",
   );
   client.clear();
+});
+
+it("waits for the foreground before retrying a stale Work read", async () => {
+  const page = mockPage();
+  const client = new QueryClient();
+  client.setQueryData(key, observation("previous"));
+  let resolve!: (value: Schema<"ThreadWork">) => void;
+  const first = new Promise<Schema<"ThreadWork">>((done) => {
+    resolve = done;
+  });
+  const read = vi
+    .fn(async () => observation("current"))
+    .mockReturnValueOnce(first);
+  try {
+    const pending = client.fetchQuery({
+      queryKey: key,
+      queryFn: ({ signal }) => readCurrentWork(client, key, signal, read),
+    });
+    invalidateWorkRead(client.getQueryCache().find({ queryKey: key })!);
+    page.hide();
+    resolve(observation("old-run"));
+    await first;
+    expect(read).toHaveBeenCalledOnce();
+    expect(client.getQueryData<Schema<"ThreadWork">>(key)?.run_id).toBe(
+      "previous",
+    );
+    page.show();
+    expect((await pending).run_id).toBe("current");
+    expect(read).toHaveBeenCalledTimes(2);
+  } finally {
+    client.clear();
+    vi.unstubAllGlobals();
+  }
 });

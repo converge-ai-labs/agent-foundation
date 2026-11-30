@@ -179,3 +179,25 @@ it("coalesces movement, clears on blur and does not publish unsupported or touch
   act(() => vi.advanceTimersByTime(100));
   expect(ws.send).not.toHaveBeenCalled();
 });
+
+it("clears pointers on hide and drops frames until the page is visible", () => {
+  const visible = vi
+    .spyOn(document, "visibilityState", "get")
+    .mockReturnValue("visible");
+  const { receive } = setup();
+  const frame = {
+    kind: "pointers",
+    target,
+    pointers: { peer: { anchor: "composer", x: 0.5, y: 0.25 } },
+  } as const;
+  receive(frame);
+  expect(screen.getByText("Bob")).toBeTruthy();
+  visible.mockReturnValue("hidden");
+  fireEvent(document, new Event("visibilitychange"));
+  receive(frame);
+  expect(screen.queryByText("Bob")).toBeNull();
+  visible.mockReturnValue("visible");
+  fireEvent(document, new Event("visibilitychange"));
+  receive(frame);
+  expect(screen.getByText("Bob")).toBeTruthy();
+});

@@ -1,3 +1,4 @@
+import { canConnect, pageLifecycle } from "../page-lifecycle";
 import {
   createContext,
   useContext,
@@ -212,7 +213,7 @@ export class ResultTracker {
     this.dirty = true;
     if (threadId) this.dirtyIds.add(threadId);
     else this.fullRefresh = true;
-    if (!this.timer && !this.refreshing)
+    if (canConnect() && !this.timer && !this.refreshing)
       this.timer = setTimeout(() => {
         this.timer = undefined;
         void this.refresh(false);
@@ -222,10 +223,11 @@ export class ResultTracker {
     this.dirty = true;
     this.fullRefresh ||= full;
     if (this.refreshing) return this.refreshing;
+    if (!canConnect()) return Promise.resolve();
     clearTimeout(this.timer);
     this.timer = undefined;
     this.refreshing = (async () => {
-      while (this.dirty) {
+      while (this.dirty && canConnect()) {
         this.dirty = false;
         const all = this.fullRefresh;
         this.fullRefresh = false;
@@ -241,6 +243,10 @@ export class ResultTracker {
                 ids.add(thread.thread_id);
             let cursor: string | undefined;
             do {
+              if (!canConnect()) {
+                this.dirty = this.fullRefresh = true;
+                break;
+              }
               const observedAt = Date.now();
               const page = await result(
                 this.transport.client.GET("/api/threads", {
@@ -253,6 +259,11 @@ export class ResultTracker {
           }
           const identities = [...ids];
           for (let offset = 0; offset < identities.length; offset += 100) {
+            if (!canConnect()) {
+              this.dirty = true;
+              for (const id of identities.slice(offset)) this.dirtyIds.add(id);
+              break;
+            }
             const batch = identities.slice(offset, offset + 100);
             const observedAt = Date.now();
             const page = await result(
@@ -263,7 +274,7 @@ export class ResultTracker {
             this.observeMany(page.threads, observedAt, batch);
           }
           if (this.snapshot.lookupFailed) this.publish({ lookupFailed: false });
-          if (this.failedAcknowledgements.size)
+          if (canConnect() && this.failedAcknowledgements.size)
             await this.acknowledgeReceipts(
               [...this.failedAcknowledgements.values()],
               true,
@@ -281,14 +292,20 @@ export class ResultTracker {
   };
   start() {
     const foreground = () => {
-      if (document.visibilityState === "visible") this.invalidate();
+      if (canConnect()) this.invalidate();
     };
     window.addEventListener("focus", foreground);
-    document.addEventListener("visibilitychange", foreground);
+    const unsubscribe = pageLifecycle.subscribe(() => {
+      if (canConnect()) foreground();
+      else {
+        clearTimeout(this.timer);
+        this.timer = undefined;
+      }
+    });
     void this.refresh();
     return () => {
       window.removeEventListener("focus", foreground);
-      document.removeEventListener("visibilitychange", foreground);
+      unsubscribe();
       clearTimeout(this.timer);
       this.timer = undefined;
     };

@@ -1,3 +1,4 @@
+import { canConnect } from "./page-lifecycle";
 import { browserSubmissionHeaders } from "./shell/notification-browser";
 import { result, type Schema, type Transport } from "./transport/client";
 
@@ -53,6 +54,12 @@ export class VoiceSession {
     if (call) this.release(call); // Control disconnect stops Host voice, never executor Runs.
     this.update({ status: "idle", error: "", errorLocalizable: false });
   };
+  parkPage() {
+    // An established call is user-authorized background media; starting one
+    // is not. Explicit navigation away still stops both in the provider.
+    if (this.call && this.call.peer?.connectionState !== "connected")
+      this.stop();
+  }
   private fail(call: Call, error: unknown) {
     if (this.call !== call) return;
     this.release(call);
@@ -67,7 +74,7 @@ export class VoiceSession {
     });
   }
   start = async () => {
-    if (this.call) return;
+    if (this.call || !canConnect()) return;
     const call: Call = {
       owner: crypto.randomUUID(),
       id: crypto.randomUUID(),

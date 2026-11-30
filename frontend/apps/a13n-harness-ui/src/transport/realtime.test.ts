@@ -1,3 +1,4 @@
+import { mockPage } from "../../tests/page-events";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createTransport } from "./client";
 import { FakeWebSocket, mockWebSocket } from "../../tests/fake-websocket";
@@ -63,7 +64,8 @@ it("multiplexes roots and summary, resumes independently, and rejects frames fro
   transport.close();
 });
 
-it("terminates the entire access lifetime on rejected socket authentication", async () => {
+it("terminates the entire access lifetime on rejected authentication after a short tab switch", async () => {
+  const page = mockPage();
   const socket = mockWebSocket();
   const rejected = vi.fn();
   const transport = createTransport("invalid", rejected);
@@ -73,8 +75,13 @@ it("terminates the entire access lifetime on rejected socket authentication", as
     receive: vi.fn(),
     state: vi.fn(),
   });
-  socket().open();
-  socket().close(4401);
+  const current = socket();
+  current.open();
+  page.hide();
+  page.show();
+  expect(socket()).toBe(current);
+  expect(current.readyState).toBe(1);
+  current.close(4401);
   expect(rejected).toHaveBeenCalledOnce();
   await expect(transport.fetch("/api/status")).rejects.toMatchObject({
     name: "AbortError",
@@ -103,3 +110,88 @@ it.each([undefined, "share-one"])(
     transport.close();
   },
 );
+
+it("unsubscribes focus immediately in a background tab without losing its cursor", () => {
+  const page = mockPage();
+  const current = mockWebSocket();
+  const rejected = vi.fn();
+  const transport = createTransport("test", rejected);
+  const receive = vi.fn();
+  const focus = transport.realtime.subscribe({
+    stream: "focus",
+    root: "one",
+    cursor: () => "retained",
+    receive,
+    state: vi.fn(),
+  });
+  transport.realtime.subscribe({
+    stream: "summary",
+    cursor: () => undefined,
+    receive: vi.fn(),
+    state: vi.fn(),
+  });
+  try {
+    current().open();
+    const old = current().sent[1].channel;
+    page.hide();
+    expect(current().readyState).toBe(1);
+    expect(current().sent.at(-1)).toMatchObject({
+      kind: "unsubscribe",
+      channel: old,
+    });
+    current().frame({ kind: "event" }, old);
+    expect(receive).not.toHaveBeenCalled();
+    page.show();
+    page.pageshow();
+    expect(current().sent.at(-1)).toMatchObject({
+      kind: "subscribe",
+      stream: "focus",
+      after: "retained",
+    });
+    expect(current().sent.at(-1)?.channel).not.toBe(old);
+    expect(
+      current().sent.filter(({ stream }) => stream === "focus"),
+    ).toHaveLength(2);
+  } finally {
+    focus();
+    transport.close();
+  }
+});
+
+it("parks reversible sockets, ignores stale authentication callbacks, and reconnects once online", async () => {
+  vi.useFakeTimers();
+  const page = mockPage(true);
+  const current = mockWebSocket();
+  const rejected = vi.fn();
+  const transport = createTransport("test", rejected);
+  transport.realtime.subscribe({
+    stream: "summary",
+    cursor: () => "retained",
+    receive: vi.fn(),
+    state: vi.fn(),
+  });
+  try {
+    const old = current();
+    old.open();
+    transport.realtime.suspend();
+    expect(old.readyState).toBe(3);
+    old.onclose?.({ code: 4401 });
+    expect(rejected).not.toHaveBeenCalled();
+    transport.realtime.resume();
+    expect(FakeWebSocket.instances).toHaveLength(2);
+    current().open();
+    expect(current().sent.at(-1)?.after).toBe("retained");
+    current().close(1006);
+    page.hide();
+    page.network(false);
+    await vi.advanceTimersByTimeAsync(30000);
+    page.show();
+    page.pageshow();
+    expect(FakeWebSocket.instances).toHaveLength(2);
+    page.network(true);
+    page.network(true);
+    expect(FakeWebSocket.instances).toHaveLength(3);
+  } finally {
+    transport.close();
+  }
+});

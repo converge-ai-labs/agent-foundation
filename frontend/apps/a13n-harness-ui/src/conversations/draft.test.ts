@@ -1,3 +1,4 @@
+import { mockPage } from "../../tests/page-events";
 import { afterEach, expect, it, vi } from "vitest";
 import { mockWebSocket } from "../../tests/fake-websocket";
 import { createTransport } from "../transport/client";
@@ -513,4 +514,191 @@ it("does not publish owner options on a guest connection", () => {
     true,
   );
   connection.close();
+});
+
+it("parks a clean standalone draft and merges edits made before rejoin", () => {
+  const page = mockPage(true);
+  const socket = mockWebSocket();
+  const transport = createTransport("test", vi.fn());
+  const draft = new ThreadDraft();
+  const connection = draft.connect(transport, "one", vi.fn());
+  const server = replica();
+  try {
+    socket().open();
+    socket().message({ kind: "draft", ...frame(server) });
+    expect(draft.synchronized).toBe(true);
+    const original = socket();
+    page.hide();
+    expect(original.readyState).toBe(3);
+    page.show();
+    const text = draft.doc.getText("text");
+    text.insert(0, "typed while connecting");
+    socket().open();
+    socket().message({ kind: "draft", ...frame(server) });
+    const sync = socket().sent.find((item) => item.kind === "sync");
+    Y.applyUpdate(server, decode(String(sync?.update_base64)));
+    socket().message({ kind: "draft", ...frame(server) });
+    expect(draft.synchronized).toBe(true);
+    expect(server.getText("text").toString()).toBe("typed while connecting");
+  } finally {
+    connection.close();
+    transport.close();
+  }
+});
+
+it.each(["pending", "unknown", "upload", "composition", "in-flight"] as const)(
+  "keeps a %s draft protected without hidden retries or new syncs",
+  async (kind) => {
+    vi.useFakeTimers();
+    const page = mockPage(true);
+    const socket = mockWebSocket();
+    const unauthorized = vi.fn();
+    const transport = createTransport("test", unauthorized);
+    const draft = new ThreadDraft();
+    const connection = draft.connect(
+      transport,
+      "one",
+      unauthorized,
+      () => kind === "composition",
+    );
+    const server = replica();
+    try {
+      socket().open();
+      socket().message({ kind: "draft", ...frame(server) });
+      if (kind === "in-flight") draft.doc.getText("text").insert(0, "first");
+      if (kind === "upload")
+        draft.uploads.set("key", {
+          file: new File(["data"], "test.txt"),
+          status: "staged",
+        });
+      if (kind === "pending" || kind === "unknown")
+        draft.submission = {
+          ...draft.submission,
+          kind,
+          action: "send",
+          message: "status",
+        } as typeof draft.submission;
+      const old = socket();
+      connection.presence({
+        name: "Editor",
+        color: "#2563eb",
+        anchor: "start",
+        head: "end",
+      });
+      page.hide();
+      expect(old.readyState).toBe(1);
+      expect(old.sent.filter((item) => item.kind === "presence")).toHaveLength(
+        2,
+      );
+      expect(old.sent.at(-1)).toMatchObject({
+        kind: "presence",
+        presence: { anchor: null, head: null },
+      });
+      if (kind === "in-flight") {
+        const sync = old.sent.find((item) => item.kind === "sync");
+        Y.applyUpdate(server, decode(String(sync?.update_base64)));
+        old.message({ kind: "draft", ...frame(server) });
+        expect(old.readyState).toBe(3);
+        expect(old.sent.filter((item) => item.kind === "sync")).toHaveLength(1);
+      } else old.close(4401);
+      await vi.advanceTimersByTimeAsync(30000);
+      expect(socket()).toBe(old);
+      expect(unauthorized).not.toHaveBeenCalled();
+      page.show();
+      expect(socket()).not.toBe(old);
+    } finally {
+      connection.close();
+      transport.close();
+    }
+  },
+);
+
+it("parks after the admitted sync settles and merges unsent tail edits on resume", () => {
+  const page = mockPage(true);
+  const socket = mockWebSocket();
+  const transport = createTransport("test", vi.fn());
+  const draft = new ThreadDraft();
+  const connection = draft.connect(transport, "one", vi.fn());
+  const server = replica();
+  try {
+    const first = socket();
+    first.open();
+    first.message({ kind: "draft", ...frame(server) });
+    const text = draft.doc.getText("text");
+    text.insert(0, "first");
+    text.insert(text.length, " tail");
+    const sync = first.sent.find((command) => command.kind === "sync");
+    page.hide();
+    expect(first.readyState).toBe(1);
+    Y.applyUpdate(server, decode(String(sync?.update_base64)));
+    first.message({ kind: "draft", ...frame(server) });
+    expect(first.readyState).toBe(3);
+    expect(
+      first.sent.filter((command) => command.kind === "sync"),
+    ).toHaveLength(1);
+    expect(server.getText("text").toString()).toBe("first");
+    expect(text.toString()).toBe("first tail");
+    page.show();
+    const resumed = socket();
+    resumed.open();
+    resumed.message({ kind: "draft", ...frame(server) });
+    const tail = resumed.sent.filter((command) => command.kind === "sync");
+    expect(tail).toHaveLength(1);
+    Y.applyUpdate(server, decode(String(tail[0].update_base64)));
+    resumed.message({ kind: "draft", ...frame(server) });
+    expect(draft.synchronized).toBe(true);
+    expect(server.getText("text").toString()).toBe("first tail");
+  } finally {
+    connection.close();
+    transport.close();
+  }
+});
+
+it("parks a rejected draft and keeps the error and unsent text without hidden writes", () => {
+  const page = mockPage(true);
+  const socket = mockWebSocket();
+  const transport = createTransport("test", vi.fn());
+  const draft = new ThreadDraft();
+  const connection = draft.connect(transport, "one", vi.fn());
+  try {
+    const current = socket();
+    current.open();
+    current.message({ kind: "draft", ...frame(replica()) });
+    draft.doc.getText("text").insert(0, "unsent");
+    page.hide();
+    expect(current.readyState).toBe(1);
+    current.message({ error: { message: "Rejected revision" } });
+    expect(current.readyState).toBe(3);
+    expect(
+      current.sent.filter((command) => command.kind === "sync"),
+    ).toHaveLength(1);
+    expect(draft.error).toBe("Rejected revision");
+    expect(draft.doc.getText("text").toString()).toBe("unsent");
+  } finally {
+    connection.close();
+    transport.close();
+  }
+});
+
+it("honors a current draft disconnect for revoked access after a tab switch", () => {
+  const page = mockPage();
+  const socket = mockWebSocket();
+  const unauthorized = vi.fn();
+  const transport = createTransport("test", unauthorized);
+  const draft = new ThreadDraft();
+  const connection = draft.connect(transport, "one", unauthorized);
+  try {
+    const current = socket();
+    current.open();
+    current.message({ kind: "draft", ...frame(replica()) });
+    page.hide();
+    page.show();
+    expect(socket()).toBe(current);
+    expect(current.readyState).toBe(1);
+    current.close(4401);
+    expect(unauthorized).toHaveBeenCalledOnce();
+  } finally {
+    connection.close();
+    transport.close();
+  }
 });

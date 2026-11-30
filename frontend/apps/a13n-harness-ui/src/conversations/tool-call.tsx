@@ -1,3 +1,4 @@
+import { ActiveLabel } from "./active-label";
 import { useBackground } from "./background-context";
 import { BackgroundLink, useBackgroundHandoff } from "./background-links";
 import conversation from "./conversation.module.css";
@@ -592,12 +593,9 @@ function ToolOperation({ tool }: { tool: ToolView }) {
       data-state={toolState(detail.phase)}
     >
       <header>
-        <span
-          className={styles.operationName}
-          data-running-label={detail.running || undefined}
-        >
+        <ActiveLabel className={styles.operationName} running={detail.running}>
           {toolLabel(detail, t)}
-        </span>
+        </ActiveLabel>
         <span className={styles.operationSummary} title={detail.summary}>
           {toolSummary(detail, t)}
         </span>
@@ -824,8 +822,10 @@ export const ToolCall = memo(function ToolCall({ tool }: { tool: ToolView }) {
       <DisclosureSection
         title={
           <span className={styles.title}>
-            <strong data-running-label={info.running || undefined}>
-              {toolLabel(info, t)}
+            <strong>
+              <ActiveLabel running={info.running}>
+                {toolLabel(info, t)}
+              </ActiveLabel>
             </strong>{" "}
             {!child && info.summary && (
               <span title={info.summary}>{toolSummary(info, t)}</span>
@@ -990,10 +990,12 @@ export const ToolActivity = memo(function ToolActivity({
       <DisclosureSection
         title={
           <span className={styles.title}>
-            <strong data-running-label={info.running || undefined}>
-              {kind === "work" && single
-                ? toolLabel(single, t)
-                : activityText(info.title, t)}
+            <strong>
+              <ActiveLabel running={info.running}>
+                {kind === "work" && single
+                  ? toolLabel(single, t)
+                  : activityText(info.title, t)}
+              </ActiveLabel>
             </strong>{" "}
             {target && <span title={target}>{target}</span>}
           </span>

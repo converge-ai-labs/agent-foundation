@@ -1,3 +1,4 @@
+import { canConnect, pageLifecycle, usePageState } from "../page-lifecycle";
 import { useTranslation } from "../i18n";
 import { errorMessage } from "../i18n/error-message";
 import { useEffect, useRef, useState } from "react";
@@ -48,10 +49,14 @@ export function BrowserPanel({
   const [scale, setScale] = useState<BrowserScale>("fit");
   const [now, setNow] = useState(() => Date.now());
   const lastRenewal = useRef(0);
+  const page = usePageState();
+  const foreground = page.phase === "visible" && page.online;
   useEffect(() => {
+    if (!foreground) return;
+    setNow(Date.now());
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
-  }, []);
+  }, [foreground]);
   const [error, setError] = useState<{ cause: unknown } | null>(null);
   const [authority, setAuthority] = useState<{
     threadId: string;
@@ -60,7 +65,7 @@ export function BrowserPanel({
   } | null>(null);
   const state = useQuery({
     queryKey: ["browser", threadId],
-    enabled: !!threadId && fullControl && !busy,
+    enabled: foreground && !!threadId && fullControl && !busy,
     queryFn: ({ signal }) =>
       result(
         client.GET("/api/threads/{thread_id}/browser", {
@@ -74,6 +79,7 @@ export function BrowserPanel({
   });
   const session = state.data;
   const controlToken =
+    foreground &&
     authority &&
     authority.threadId === threadId &&
     authority.binding === session?.session_id
@@ -81,7 +87,9 @@ export function BrowserPanel({
       : "";
   const refresh = () => queries.invalidateQueries({ queryKey: ["browser"] });
   const renewControl = () => {
-    if (!threadId || !session?.session_id || !controlToken) return;
+    if (!canConnect() || !threadId || !session?.session_id || !controlToken)
+      return;
+    const generation = pageLifecycle.getSnapshot().generation;
     const now = Date.now();
     if (now - lastRenewal.current < 10000) return;
     lastRenewal.current = now;
@@ -91,14 +99,21 @@ export function BrowserPanel({
         body: { session_id: session.session_id, control_token: controlToken },
       }),
     ).then(
-      () => refresh(),
-      () => refresh(),
+      () => {
+        if (generation === pageLifecycle.getSnapshot().generation)
+          void refresh();
+      },
+      () => {
+        if (generation === pageLifecycle.getSnapshot().generation)
+          void refresh();
+      },
     );
   };
   const command = async (
     kind: "start" | "reset" | "close" | "take-control" | "handback",
   ) => {
-    if (!threadId || busy) return;
+    if (!canConnect() || !threadId || busy) return;
+    const generation = pageLifecycle.getSnapshot().generation;
     setPending(kind);
     setError(null);
     await queries.cancelQueries({ queryKey: ["browser", threadId] });
@@ -130,15 +145,20 @@ export function BrowserPanel({
         setAuthority(null);
       }
       if (kind === "take-control") {
+        if (generation !== pageLifecycle.getSnapshot().generation) return;
         const value = await result(
           client.POST("/api/threads/{thread_id}/browser/take-control", path),
         );
         queries.setQueryData(["browser", threadId], value.state);
-        setAuthority({
-          threadId,
-          binding: value.state.session_id!,
-          token: value.control_token,
-        });
+        if (
+          generation === pageLifecycle.getSnapshot().generation &&
+          canConnect()
+        )
+          setAuthority({
+            threadId,
+            binding: value.state.session_id!,
+            token: value.control_token,
+          });
       }
       if (kind === "handback") {
         const value = await result(
@@ -186,6 +206,16 @@ export function BrowserPanel({
       setPending("");
     }
   };
+  useEffect(
+    () =>
+      pageLifecycle.subscribe(() => {
+        if (canConnect()) return;
+        setAuthority(null);
+        lastRenewal.current = 0;
+        void queries.cancelQueries({ queryKey: ["browser", threadId] });
+      }),
+    [queries, threadId],
+  );
   useEffect(() => {
     if (session?.control !== "human") setAuthority(null);
   }, [session?.control]);

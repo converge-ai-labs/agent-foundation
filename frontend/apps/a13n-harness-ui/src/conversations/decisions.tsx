@@ -1,3 +1,4 @@
+import { pageLifecycle, pageVisible } from "../page-lifecycle";
 import {
   useCallback,
   useEffect,
@@ -240,16 +241,27 @@ function useDecisionCountdown(
       Date.parse(expiresAt) -
       (serverTime ? Date.parse(serverTime) : Date.now());
     const started = performance.now();
-    const update = () =>
-      setRemaining(
-        Math.max(
-          0,
-          Math.ceil((duration - (performance.now() - started)) / 1000),
-        ),
+    let timer: number | undefined;
+    const stop = () => {
+      window.clearInterval(timer);
+      timer = undefined;
+    };
+    const update = () => {
+      if (!pageVisible()) return stop();
+      const seconds = Math.max(
+        0,
+        Math.ceil((duration - (performance.now() - started)) / 1000),
       );
+      setRemaining(seconds);
+      if (seconds > 0) timer ??= window.setInterval(update, 1000);
+      else stop();
+    };
+    const unsubscribe = pageLifecycle.subscribe(update);
     update();
-    const timer = window.setInterval(update, 250);
-    return () => window.clearInterval(timer);
+    return () => {
+      unsubscribe();
+      stop();
+    };
   }, [expiresAt, serverTime]);
   return remaining;
 }

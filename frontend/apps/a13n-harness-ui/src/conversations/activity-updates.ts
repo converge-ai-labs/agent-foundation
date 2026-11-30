@@ -1,6 +1,7 @@
+import { canConnect, pageLifecycle } from "../page-lifecycle";
 import type { InfiniteData, Query, QueryClient } from "@tanstack/react-query";
 import { result, type Schema, type Transport } from "../transport/client";
-import { scheduleRefresh } from "./refresh";
+import { scheduleRefresh, type RefreshSource } from "./refresh";
 import { retainThreadSelections } from "./thread-updates";
 import type { ResultTracker } from "./results";
 
@@ -13,7 +14,8 @@ type Page = Schema<"ThreadActivityPage"> & {
 };
 type Row = Schema<"ThreadActivityView">;
 type Pending = {
-  ids: Map<string, ResultTracker | undefined>;
+  ids: Map<string, { tracker?: ResultTracker; source: RefreshSource }>;
+  unobserve?: () => void;
   timer?: ReturnType<typeof setTimeout>;
   running: boolean;
 };
@@ -50,7 +52,17 @@ export function applyActivityUpdates(
   rows: Row[],
   ids: string[],
   observed?: ReadonlyMap<Query, unknown>,
+  actionIds?: ReadonlySet<string>,
 ) {
+  const refresh = (query: Query, affected: string[]) =>
+    scheduleRefresh(
+      client,
+      (candidate) => candidate === query,
+      200,
+      !actionIds || affected.some((id) => actionIds.has(id))
+        ? "action"
+        : "observation",
+    );
   const observedAt = Date.now();
   const updates = new Map(
     rows.map((row) => [
@@ -67,16 +79,15 @@ export function applyActivityUpdates(
     .findAll({ queryKey: ["threads"] })) {
     if (query.queryKey.length === 3 && query.queryKey[1] === "owners") {
       const owners = query.queryKey[2] as string[];
-      if (ids.some((id) => owners.includes(id)))
-        scheduleRefresh(client, (candidate) => candidate === query);
+      const affected = ids.filter((id) => owners.includes(id));
+      if (affected.length) refresh(query, affected);
       continue;
     }
     const data = query.state.data as InfiniteData<Page> | undefined;
     if (!data?.pages) {
       // An initial read can also predate the hint. It has no rows with which to
       // establish old membership, so reconcile it after its own request settles.
-      if (query.state.fetchStatus === "fetching")
-        scheduleRefresh(client, (candidate) => candidate === query);
+      if (query.state.fetchStatus === "fetching") refresh(query, ids);
       continue;
     }
     const existing = new Map(
@@ -88,13 +99,13 @@ export function applyActivityUpdates(
         ])
         .map((row) => [row.thread.thread_id, row]),
     );
-    let reconcile = false;
-    let affected = false;
+    const reconcile: string[] = [];
+    const affected: string[] = [];
     for (const id of ids) {
       const old = existing.get(id);
       const next = updates.get(id);
       if (!old && (!next || !belongs(query, next, client))) continue;
-      affected = true;
+      affected.push(id);
       // Content-only checkpoints replace one normalized row. Membership, order,
       // search and active/inactive transitions reconcile only affected lists.
       if (
@@ -117,15 +128,15 @@ export function applyActivityUpdates(
         (old.thread.root_activity.state === "inactive") !==
           (next.thread.root_activity.state === "inactive")
       ) {
-        reconcile = true;
+        reconcile.push(id);
       }
     }
-    if (!affected) continue;
+    if (!affected.length) continue;
     if (
       query.state.fetchStatus === "fetching" ||
       (observed && observed.get(query) !== data)
     ) {
-      scheduleRefresh(client, (candidate) => candidate === query);
+      refresh(query, affected);
       continue;
     }
     client.setQueryData<InfiniteData<Page>>(query.queryKey, {
@@ -152,7 +163,7 @@ export function applyActivityUpdates(
         }),
       })),
     });
-    if (reconcile) scheduleRefresh(client, (candidate) => candidate === query);
+    if (reconcile.length) refresh(query, reconcile);
   }
 }
 
@@ -161,6 +172,7 @@ export function refreshActivity(
   transport: Transport,
   threadId: string,
   results?: ResultTracker | null,
+  source: RefreshSource = "action",
 ) {
   if (transport.shareId) {
     void client.invalidateQueries({ queryKey: ["shared-threads"] });
@@ -171,73 +183,113 @@ export function refreshActivity(
     work = { ids: new Map(), running: false };
     pending.set(client, work);
   }
-  work.ids.set(threadId, results ?? work.ids.get(threadId));
-  if (work.timer || work.running) return;
   const batch = work;
-  batch.timer = setTimeout(() => {
-    batch.timer = undefined;
-    batch.running = true;
-    void (async () => {
-      while (batch.ids.size) {
-        const entries = [...batch.ids].slice(0, 100);
-        const ids = entries.map(([id]) => id);
-        ids.forEach((id) => batch.ids.delete(id));
-        const fallback = () => {
-          for (const [id, tracker] of entries) tracker?.invalidate(id);
-        };
-        const queries = client
-          .getQueryCache()
-          .findAll({ queryKey: ["threads"] });
-        if (!queries.length) {
-          fallback();
-          continue;
-        }
-        // Do not wait for unrelated pagination before looking up this Thread.
-        // applyActivityUpdates reconciles affected lists whose reads overlap.
-        const observed = new Map(
-          queries.map((query) => [query, query.state.data]),
-        );
-        const observedAt = Date.now();
-        try {
-          const rows = await result(
-            transport.client.POST("/api/threads/activity/lookup", {
-              body: { thread_ids: ids },
-            }),
-          );
-          if (
-            queries.some(
-              (query) => client.getQueryCache().get(query.queryHash) === query,
-            )
-          )
-            applyActivityUpdates(client, rows, ids, observed);
-          const trackers = new Map<ResultTracker, string[]>();
-          for (const [id, tracker] of entries) {
-            if (tracker) {
-              const requested = trackers.get(tracker) ?? [];
-              requested.push(id);
-              trackers.set(tracker, requested);
-            }
-          }
-          for (const [tracker, requested] of trackers) {
-            const matching = new Set(requested);
-            tracker.observeLookup(
-              requested,
-              rows.flatMap(({ thread }) =>
-                matching.has(thread.thread_id) ? [thread] : [],
-              ),
-              observedAt,
-            );
-          }
-        } catch {
-          // A failed lookup cannot establish membership: the hint may introduce
-          // a new row. Reconcile captured collections once, without spinning or
-          // relying on valid resume (which deliberately skips full refreshes).
-          fallback();
-          scheduleRefresh(client, (query) => queries.includes(query));
-        }
+  const existing = batch.ids.get(threadId);
+  batch.ids.set(threadId, {
+    tracker: results ?? existing?.tracker,
+    source: existing?.source === "action" ? "action" : source,
+  });
+  const schedule = () => {
+    if (!batch.ids.size || batch.timer || batch.running) return;
+    if (
+      !canConnect() &&
+      ![...batch.ids.values()].some(({ source }) => source === "action")
+    ) {
+      batch.unobserve ??= pageLifecycle.subscribe(() => {
+        if (!canConnect()) return;
+        batch.unobserve?.();
+        batch.unobserve = undefined;
+        schedule();
+      });
+      return;
+    }
+    batch.timer = setTimeout(() => {
+      batch.timer = undefined;
+      batch.running = true;
+      void collect().finally(() => {
+        batch.running = false;
+        schedule();
+      });
+    }, 100);
+  };
+  const collect = async () => {
+    while (batch.ids.size) {
+      const foreground = canConnect();
+      const entries = [...batch.ids]
+        .filter(([, { source }]) => foreground || source === "action")
+        .slice(0, 100);
+      if (!entries.length) return;
+      const ids = entries.map(([id]) => id);
+      ids.forEach((id) => batch.ids.delete(id));
+      const fallback = () => {
+        for (const [id, { tracker }] of entries) tracker?.invalidate(id);
+      };
+      const queries = client.getQueryCache().findAll({ queryKey: ["threads"] });
+      if (!queries.length) {
+        fallback();
+        continue;
       }
-    })().finally(() => {
-      batch.running = false;
-    });
-  }, 100);
+      // Do not wait for unrelated pagination before looking up this Thread.
+      // applyActivityUpdates reconciles affected lists whose reads overlap.
+      const observed = new Map(
+        queries.map((query) => [query, query.state.data]),
+      );
+      const observedAt = Date.now();
+      try {
+        const rows = await result(
+          transport.client.POST("/api/threads/activity/lookup", {
+            body: { thread_ids: ids },
+          }),
+        );
+        if (
+          queries.some(
+            (query) => client.getQueryCache().get(query.queryHash) === query,
+          )
+        )
+          applyActivityUpdates(
+            client,
+            rows,
+            ids,
+            observed,
+            new Set(
+              entries
+                .filter(([, value]) => value.source === "action")
+                .map(([id]) => id),
+            ),
+          );
+        const trackers = new Map<ResultTracker, string[]>();
+        for (const [id, { tracker }] of entries) {
+          if (tracker) {
+            const requested = trackers.get(tracker) ?? [];
+            requested.push(id);
+            trackers.set(tracker, requested);
+          }
+        }
+        for (const [tracker, requested] of trackers) {
+          const matching = new Set(requested);
+          tracker.observeLookup(
+            requested,
+            rows.flatMap(({ thread }) =>
+              matching.has(thread.thread_id) ? [thread] : [],
+            ),
+            observedAt,
+          );
+        }
+      } catch {
+        // A failed lookup cannot establish membership: the hint may introduce
+        // a new row. Reconcile captured collections once, without spinning or
+        // relying on valid resume (which deliberately skips full refreshes).
+        fallback();
+        scheduleRefresh(
+          client,
+          (query) => queries.includes(query),
+          200,
+          entries.some(([, value]) => value.source === "action")
+            ? "action"
+            : "observation",
+        );
+      }
+    }
+  };
+  schedule();
 }

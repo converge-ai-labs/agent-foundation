@@ -1,3 +1,4 @@
+import { ActiveLabel } from "./active-label";
 import {
   ExecutionNoticeLinks,
   useNoticeLabel,
@@ -864,8 +865,10 @@ function Reasoning({
         setUserOverride(next);
       }}
     >
-      <summary data-running-label={running || undefined}>
-        {running ? t("Thinking", { context: "active" }) : t("Thought")}
+      <summary>
+        <ActiveLabel running={running}>
+          {running ? t("Thinking", { context: "active" }) : t("Thought")}
+        </ActiveLabel>
         {duration && (
           <span className={styles.executionDuration}>
             {t("for {{duration}}", { duration })}

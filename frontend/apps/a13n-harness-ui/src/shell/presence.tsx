@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQueryClient, type Query } from "@tanstack/react-query";
 import { useLocation } from "react-router";
 import { useSources, useTransport } from "../transport/context";
 import { watchSummary } from "../transport/events";
@@ -8,6 +8,18 @@ import { refreshActivity } from "../conversations/activity-updates";
 import type { Schema } from "../transport/client";
 import { useNotifications } from "./notifications";
 import { useResults } from "../conversations/results";
+import {
+  canConnect,
+  pageLifecycle,
+  pageVisible,
+  usePageVisible,
+  type PageState,
+} from "../page-lifecycle";
+import { SummaryReconcile } from "./summary-reconcile";
+
+const finePointer = () =>
+  window.matchMedia?.("(any-hover: hover) and (any-pointer: fine)")?.matches ===
+  true;
 
 export type Profile = { display_name: string; color: string };
 export function pageFocus(
@@ -69,6 +81,9 @@ export function useLiveWorkbench(
   const transport = useTransport();
   const queries = useQueryClient();
   const notify = useNotifications()?.receive;
+  const notifyRef = useRef(notify);
+  notifyRef.current = notify;
+  const visible = usePageVisible();
   const { tracker: results } = useResults();
   const location = useLocation();
   const sources = useSources();
@@ -105,160 +120,197 @@ export function useLiveWorkbench(
       : transport.shareId && !location.pathname.startsWith("/threads/")
         ? null
         : pageFocus(location.pathname, focusedSource),
-    foreground: document.visibilityState === "visible" && document.hasFocus(),
-    pointer_enabled: true,
+    foreground: pageVisible() && document.hasFocus(),
+    pointer_enabled: finePointer(),
   };
 
   useEffect(() => {
     if (transport.shareId) return;
+    const refresh = (matches: (query: Query) => boolean) =>
+      scheduleRefresh(queries, matches, 200, "observation");
+    const reconcile = new SummaryReconcile((event) => {
+      if (
+        event?.root_thread_id === "thread_bot" ||
+        event?.thread_id === "thread_bot"
+      )
+        refresh((query) => query.queryKey[0] === "bot");
+      if (!event || event.kind === "configuration") {
+        results?.invalidate();
+        refresh((query) => query.queryKey[0] === "connectors");
+      }
+      if (!event || event.kind === "inbox")
+        refresh((query) => query.queryKey[0] === "inbox");
+      if (event?.kind === "inbox") return;
+      if (event?.kind === "draft") {
+        refresh((query) => query.queryKey[0] === "unsent-drafts");
+        return;
+      }
+      if (
+        event?.kind === "acp_commands" ||
+        event?.kind === "connector_offers"
+      ) {
+        refresh((query) => {
+          const [kind, id, section] = query.queryKey;
+          return event.kind === "acp_commands"
+            ? kind === "thread" &&
+                id === event.thread_id &&
+                section === "acp-commands"
+            : kind === "connectors" &&
+                id === "offers" &&
+                section === event.thread_id;
+        });
+        return;
+      }
+      if (event?.kind === "thread_links") {
+        refresh(
+          (query) =>
+            query.queryKey[0] === "thread-links" &&
+            query.queryKey[1] === event.thread_id,
+        );
+        return;
+      }
+      if (event?.kind === "thread_work") {
+        refresh((query) =>
+          ["bot-note", "bot-notes"].includes(String(query.queryKey[0])),
+        );
+        const id = event.root_thread_id ?? event.thread_id;
+        if (id) refreshThread(queries, id, "work", undefined, "observation");
+      } else if (
+        event &&
+        ["thread", "root_operation", "child_execution"].includes(event.kind)
+      ) {
+        const id = event.root_thread_id ?? event.thread_id;
+        if (id) {
+          refreshActivity(
+            queries,
+            transport,
+            id,
+            event.kind === "child_execution" ? null : results,
+            "observation",
+          );
+          refreshThread(
+            queries,
+            id,
+            event.kind === "child_execution"
+              ? "children"
+              : event.kind === "thread"
+                ? "checkpoint"
+                : "lifecycle",
+            event.execution_id,
+            "observation",
+          );
+        } else {
+          if (event.kind !== "child_execution") results?.invalidate();
+          refresh((query) =>
+            ["bot", "thread", "threads", "unsent-drafts"].includes(
+              String(query.queryKey[0]),
+            ),
+          );
+        }
+      } else {
+        // Open/reset reconcile all observations. Configuration changes do not
+        // invalidate native files, and routine execution never reaches here.
+        refresh((query) => !event || query.queryKey[0] !== "native");
+      }
+    });
     const close = watchSummary(
       transport,
       (event) => {
-        if (event) notify?.(event);
-        if (
-          event?.root_thread_id === "thread_bot" ||
-          event?.thread_id === "thread_bot"
-        )
-          scheduleRefresh(queries, (query) => query.queryKey[0] === "bot");
-        if (!event || event.kind === "configuration") {
-          results?.invalidate();
-          scheduleRefresh(
-            queries,
-            (query) => query.queryKey[0] === "connectors",
-          );
-        }
-        if (!event || event.kind === "inbox")
-          scheduleRefresh(queries, (query) => query.queryKey[0] === "inbox");
-        if (event?.kind === "inbox") return;
-        if (event?.kind === "draft") {
-          scheduleRefresh(
-            queries,
-            (query) => query.queryKey[0] === "unsent-drafts",
-          );
-          return;
-        }
-        if (
-          event?.kind === "acp_commands" ||
-          event?.kind === "connector_offers"
-        ) {
-          scheduleRefresh(queries, (query) => {
-            const [kind, id, section] = query.queryKey;
-            return event.kind === "acp_commands"
-              ? kind === "thread" &&
-                  id === event.thread_id &&
-                  section === "acp-commands"
-              : kind === "connectors" &&
-                  id === "offers" &&
-                  section === event.thread_id;
-          });
-          return;
-        }
-        if (event?.kind === "thread_links") {
-          scheduleRefresh(
-            queries,
-            (query) =>
-              query.queryKey[0] === "thread-links" &&
-              query.queryKey[1] === event.thread_id,
-          );
-          return;
-        }
-        if (event?.kind === "thread_work") {
-          scheduleRefresh(queries, (query) =>
-            ["bot-note", "bot-notes"].includes(String(query.queryKey[0])),
-          );
-          const id = event.root_thread_id ?? event.thread_id;
-          if (id) refreshThread(queries, id, "work");
-        } else if (
-          event &&
-          ["thread", "root_operation", "child_execution"].includes(event.kind)
-        ) {
-          const id = event.root_thread_id ?? event.thread_id;
-          if (id) {
-            refreshActivity(
-              queries,
-              transport,
-              id,
-              event.kind === "child_execution" ? null : results,
-            );
-            refreshThread(
-              queries,
-              id,
-              event.kind === "child_execution"
-                ? "children"
-                : event.kind === "thread"
-                  ? "checkpoint"
-                  : "lifecycle",
-              event.execution_id,
-            );
-          } else {
-            if (event.kind !== "child_execution") results?.invalidate();
-            scheduleRefresh(queries, (query) =>
-              ["bot", "thread", "threads", "unsent-drafts"].includes(
-                String(query.queryKey[0]),
-              ),
-            );
-          }
-        } else {
-          // Open/reset reconcile all observations. Configuration changes do not
-          // invalidate native files, and routine execution never reaches here.
-          scheduleRefresh(
-            queries,
-            (query) => !event || query.queryKey[0] !== "native",
-          );
-        }
+        if (event) notifyRef.current?.(event);
+        reconcile.receive(event);
       },
       setSummary,
     );
     summarySubscription.current = close;
-    return close;
-  }, [transport, queries, notify, results]);
+    return () => {
+      close();
+      reconcile.close();
+      summarySubscription.current = null;
+    };
+  }, [transport, queries, results]);
 
   useEffect(() => {
-    if (summary === "Live") return;
+    if (!visible || summary === "Live") return;
     const timer = setInterval(() => {
-      if (document.visibilityState === "visible") {
-        results?.invalidate();
-        scheduleRefresh(queries, (query) =>
+      if (!canConnect()) return;
+      results?.invalidate();
+      scheduleRefresh(
+        queries,
+        (query) =>
           ["bot", "thread", "threads", "unsent-drafts"].includes(
             String(query.queryKey[0]),
           ),
-        );
-      }
+        200,
+        "observation",
+      );
     }, 15000);
     return () => clearInterval(timer);
-  }, [summary, queries, results]);
+  }, [visible, summary, queries, results]);
 
   useEffect(() => {
     if (!enabled) {
       setPresenceState("Unavailable");
       return;
     }
-    let stopped = false;
     let retry: ReturnType<typeof setTimeout> | undefined;
     let heartbeat: ReturnType<typeof setInterval> | undefined;
     let stale: ReturnType<typeof setTimeout> | undefined;
     let failures = 0;
     const send = () => {
-      report.current.foreground =
-        document.visibilityState === "visible" && document.hasFocus();
+      report.current.foreground = pageVisible() && document.hasFocus();
+      report.current.pointer_enabled = finePointer();
       if (socket.current?.readyState === WebSocket.OPEN)
         socket.current.send(JSON.stringify(report.current));
     };
+    const reportVisible = () => {
+      if (canConnect()) send();
+    };
+    const beat = () => {
+      clearInterval(heartbeat);
+      heartbeat = setInterval(reportVisible, 20000);
+    };
+    const watchStale = (ws: WebSocket) => {
+      clearTimeout(stale);
+      stale = setTimeout(() => {
+        if (socket.current === ws && canConnect())
+          ws.close(4000, "Presence updates timed out");
+      }, 45000);
+    };
+    const disconnect = () => {
+      clearInterval(heartbeat);
+      clearTimeout(stale);
+      clearTimeout(retry);
+      retry = undefined;
+      const ws = socket.current;
+      socket.current = null;
+      ws?.close();
+    };
     function connect() {
+      if (!canConnect() || socket.current) return;
       setPresenceState("Connecting");
-      const url = transport.socketUrl("/api/presence/connect");
-      const ws = new WebSocket(url);
+      const generation = pageLifecycle.getSnapshot().generation;
+      const ws = new WebSocket(transport.socketUrl("/api/presence/connect"));
       socket.current = ws;
       ws.onopen = () => {
+        if (socket.current !== ws) return;
+        if (
+          !canConnect() ||
+          generation !== pageLifecycle.getSnapshot().generation
+        ) {
+          disconnect();
+          return;
+        }
         ws.send(
           JSON.stringify({
             api_key: transport.key,
           } satisfies Schema<"InteractiveAuthentication">),
         );
         send();
-        heartbeat = setInterval(send, 20000);
+        beat();
+        watchStale(ws);
       };
       ws.onmessage = (event) => {
+        if (socket.current !== ws || !pageVisible()) return;
         try {
           const frame: unknown = JSON.parse(String(event.data));
           // Pointer delivery is consumed by its own lightweight overlay, not the workbench tree.
@@ -278,12 +330,7 @@ export function useLiveWorkbench(
             !Array.isArray(frame.participants)
           )
             throw new Error("Invalid presence frame.");
-          clearTimeout(stale);
-          stale = setTimeout(() => {
-            setPresence(null);
-            setPresenceState("Reconnecting");
-            ws.close(4000, "Presence updates timed out");
-          }, 45000);
+          watchStale(ws);
           setPresence(frame as Schema<"PresenceFrame">);
           setPresenceState("Live");
           failures = 0;
@@ -292,37 +339,68 @@ export function useLiveWorkbench(
         }
       };
       ws.onclose = (event) => {
+        if (socket.current !== ws) return;
+        socket.current = null;
         clearInterval(heartbeat);
         clearTimeout(stale);
         setPresence(null);
-        if (stopped) return;
+        setPresenceState("Reconnecting");
+        if (!canConnect()) return;
+        const current = pageLifecycle.getSnapshot().generation;
         if (event.code === 4401) {
           unauthorized();
           if (!transport.shareId) return;
         }
-        setPresenceState("Reconnecting");
-        retry = setTimeout(connect, Math.min(1000 * 2 ** failures++, 15000));
+        retry = setTimeout(
+          () => {
+            retry = undefined;
+            if (current === pageLifecycle.getSnapshot().generation) connect();
+          },
+          Math.min(1000 * 2 ** failures++, 15000),
+        );
       };
     }
-    connect();
-    document.addEventListener("visibilitychange", send);
-    window.addEventListener("focus", send);
-    window.addEventListener("blur", send);
-    return () => {
-      stopped = true;
-      clearInterval(heartbeat);
-      clearTimeout(stale);
+    const transition = (next: PageState, previous: PageState) => {
       clearTimeout(retry);
-      document.removeEventListener("visibilitychange", send);
-      window.removeEventListener("focus", send);
-      window.removeEventListener("blur", send);
-      socket.current?.close();
-      socket.current = null;
+      retry = undefined;
+      if (previous.phase === "visible" && next.phase !== "visible") {
+        send();
+        clearInterval(heartbeat);
+        clearTimeout(stale);
+        setPresence(null);
+      }
+      if (
+        next.phase === "quiesced" ||
+        !next.online ||
+        (next.phase === "grace" &&
+          socket.current?.readyState !== WebSocket.OPEN)
+      ) {
+        disconnect();
+        setPresence(null);
+        setPresenceState("Reconnecting");
+      } else if (next.phase === "visible") {
+        failures = 0;
+        if (socket.current?.readyState === WebSocket.OPEN) {
+          send();
+          beat();
+          watchStale(socket.current);
+        } else connect();
+      }
+    };
+    const unsubscribe = pageLifecycle.subscribe(transition);
+    connect();
+    window.addEventListener("focus", reportVisible);
+    window.addEventListener("blur", reportVisible);
+    return () => {
+      unsubscribe();
+      window.removeEventListener("focus", reportVisible);
+      window.removeEventListener("blur", reportVisible);
+      disconnect();
     };
   }, [transport, enabled, unauthorized]);
 
   useEffect(() => {
-    if (socket.current?.readyState === WebSocket.OPEN)
+    if (canConnect() && socket.current?.readyState === WebSocket.OPEN)
       socket.current.send(JSON.stringify(report.current));
   }, [profile, location.pathname, location.search, focusedSource, nativeFocus]);
   return {

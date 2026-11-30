@@ -1,3 +1,4 @@
+import { pageLifecycle, pageVisible } from "../page-lifecycle";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "a13n-ui";
 import { Microphone, Stop, X, CircleNotch } from "@phosphor-icons/react";
@@ -40,20 +41,21 @@ export function Dictation({
   const bar = useRef<HTMLDivElement>(null);
   const rail = useRef<HTMLDivElement>(null);
   const firstSampleAt = useRef<number | undefined>(undefined);
+  const drawing = useRef(0);
   // Move the whole strip at display cadence. Audio callbacks only append bars.
   useLayoutEffect(() => {
     const strip = rail.current;
     if (phase !== "recording" || !strip) return;
-    let frame: number;
     const draw = () => {
+      if (!pageVisible()) return;
       if (firstSampleAt.current !== undefined) {
         const x = (performance.now() - firstSampleAt.current) * pixelsPerMs;
         strip.style.transform = `translate3d(${-x}px, 0, 0)`;
       }
-      frame = requestAnimationFrame(draw);
+      drawing.current = requestAnimationFrame(draw);
     };
     draw();
-    return () => cancelAnimationFrame(frame);
+    return () => cancelAnimationFrame(drawing.current);
   }, [phase]);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -68,6 +70,13 @@ export function Dictation({
         onActive(false);
       }
     },
+    [onActive],
+  );
+  useEffect(
+    () =>
+      pageLifecycle.subscribe(() => {
+        if (!pageVisible() && controller.current && !pending.current) reset();
+      }),
     [onActive],
   );
   async function transcribe() {
@@ -98,6 +107,7 @@ export function Dictation({
     }
   }
   function reset() {
+    cancelAnimationFrame(drawing.current);
     controller.current?.abort();
     controller.current = null;
     pending.current = undefined;
@@ -109,7 +119,7 @@ export function Dictation({
     onActive(false);
   }
   async function start() {
-    if (controller.current) return;
+    if (controller.current || !pageVisible()) return;
     const draft = readDraft();
     if (!draft) return;
     const ctl = new AbortController();
@@ -146,6 +156,10 @@ export function Dictation({
         fail,
       );
       if (ctl.signal.aborted) return;
+      if (!pageVisible()) {
+        reset();
+        return;
+      }
       setPhase("recording");
       finish.current = async () => {
         finish.current = undefined;

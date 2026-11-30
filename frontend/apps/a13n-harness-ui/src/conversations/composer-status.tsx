@@ -1,3 +1,4 @@
+import { usePageVisible } from "../page-lifecycle";
 import { reasoningModeLabel } from "./reasoning-mode-picker";
 import { speedLabel } from "./speed-label";
 import { useEffect, useRef, useState } from "react";
@@ -100,16 +101,18 @@ export function ComposerStatus({
   const context = useContextUsage(threadId);
   const contextBody = useRef<HTMLDivElement>(null);
   const [now, setNow] = useState(Date.now);
+  const visible = usePageVisible();
   useEffect(() => {
-    if (!active) return;
+    if (!active || !visible) return;
     setNow(Date.now());
     const timer = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(timer);
-  }, [active, operation?.receipt.receipt_id]);
+  }, [active, operation?.receipt.receipt_id, visible]);
   const { refetch: refreshContext } = context;
   useEffect(() => {
-    if (detail === "Context" && liveRecordId) void refreshContext();
-  }, [detail, liveRecordId, liveTokens, refreshContext]);
+    if (visible && detail === "Context")
+      void refreshContext({ cancelRefetch: false });
+  }, [active, detail, liveRecordId, refreshContext, visible]);
   const tokens =
     acpContext === null
       ? undefined

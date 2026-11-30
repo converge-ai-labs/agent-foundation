@@ -150,3 +150,69 @@ it("unmount aborts the request and never inserts", async () => {
   resolve({ data: { text: "late" } });
   expect(insert).not.toHaveBeenCalled();
 });
+
+it.each(["permission", "recording"])(
+  "aborts %s on hide without uploading or restarting",
+  async (stage) => {
+    const visibility = vi
+      .spyOn(document, "visibilityState", "get")
+      .mockReturnValue("visible");
+    const post = vi.fn();
+    setup(post);
+    let accept!: (stop: () => Promise<Blob>) => void;
+    const stop = vi.fn(async () => new Blob(["sample"]));
+    vi.mocked(recordAudio).mockReturnValueOnce(
+      new Promise((resolve) => {
+        accept = resolve;
+      }),
+    );
+    try {
+      fireEvent.click(screen.getByRole("button", { name: "Voice input" }));
+      const signal = vi.mocked(recordAudio).mock.calls.at(-1)![0];
+      if (stage === "recording") {
+        accept(stop);
+        await screen.findByRole("button", { name: "Stop recording" });
+      }
+      visibility.mockReturnValue("hidden");
+      fireEvent(document, new Event("visibilitychange"));
+      expect(signal.aborted).toBe(true);
+      accept(stop);
+      visibility.mockReturnValue("visible");
+      fireEvent(document, new Event("visibilitychange"));
+      expect(
+        await screen.findByRole("button", { name: "Voice input" }),
+      ).toBeTruthy();
+      expect(stop).not.toHaveBeenCalled();
+      expect(post).not.toHaveBeenCalled();
+    } finally {
+      visibility.mockRestore();
+    }
+  },
+);
+
+it("cleans up if the mic opens after visibility changes but before its event", async () => {
+  const visibility = vi
+    .spyOn(document, "visibilityState", "get")
+    .mockReturnValue("visible");
+  const post = vi.fn();
+  setup(post);
+  let grant!: (stop: () => Promise<Blob>) => void;
+  const stop = vi.fn(async () => new Blob(["sample"]));
+  vi.mocked(recordAudio).mockReturnValueOnce(
+    new Promise((resolve) => {
+      grant = resolve;
+    }),
+  );
+  try {
+    fireEvent.click(screen.getByRole("button", { name: "Voice input" }));
+    const signal = vi.mocked(recordAudio).mock.calls.at(-1)![0];
+    visibility.mockReturnValue("hidden");
+    grant(stop);
+    await screen.findByRole("button", { name: "Voice input" });
+    expect(signal.aborted).toBe(true);
+    expect(stop).not.toHaveBeenCalled();
+    expect(post).not.toHaveBeenCalled();
+  } finally {
+    visibility.mockRestore();
+  }
+});

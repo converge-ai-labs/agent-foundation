@@ -1,3 +1,4 @@
+import { canConnect, waitForConnectable } from "../page-lifecycle";
 import type { TFunction } from "i18next";
 import {
   useQuery,
@@ -30,6 +31,9 @@ export async function readCurrentWork(
     const value = await read();
     signal.throwIfAborted();
     if (!query || generation === (generations.get(query) ?? 0)) return value;
+    // A hint made this read stale. Preserve the generation fence without
+    // issuing the replacement read from a hidden or offline page.
+    while (!canConnect()) await waitForConnectable(signal);
   }
 }
 

@@ -76,17 +76,30 @@ export async function recordAudio(
       source.connect(node);
       node.connect(ctx.destination);
       return async () => {
-        await new Promise<void>((resolve, reject) => {
-          flushed = resolve;
-          signal.addEventListener("abort", () => reject(signal.reason), {
-            once: true,
+        let timeout: ReturnType<typeof setTimeout> | undefined;
+        let aborted: (() => void) | undefined;
+        try {
+          signal.throwIfAborted();
+          await new Promise<void>((resolve, reject) => {
+            flushed = resolve;
+            aborted = () => reject(signal.reason);
+            signal.addEventListener("abort", aborted, { once: true });
+            timeout = setTimeout(
+              () => reject(new Error("Recording could not finish.")),
+              2000,
+            );
+            node.port.postMessage("stop");
           });
-          node.port.postMessage("stop");
-        });
-        source.disconnect();
-        node.disconnect();
-        close();
-        signal.removeEventListener("abort", close);
+        } finally {
+          clearTimeout(timeout);
+          if (aborted) signal.removeEventListener("abort", aborted);
+          flushed = undefined;
+          node.port.onmessage = null;
+          source.disconnect();
+          node.disconnect();
+          close();
+          signal.removeEventListener("abort", close);
+        }
         if (!audible) throw new Error("No sound recorded.");
         return wav(chunks, ctx.sampleRate);
       };

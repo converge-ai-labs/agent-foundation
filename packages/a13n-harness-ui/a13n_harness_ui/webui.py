@@ -2738,6 +2738,7 @@ def create_webui(
                 async with app().live_events(
                     root_thread_id=thread_id, after=LiveCursor(epoch=parsed.epoch, sequence=parsed.sequence)
                 ) as subscription:
+                    yield FocusReadyFrame(resume_cursor=after)
                     async for event in subscription:
                         yield FocusEventFrame(
                             event=event, resume_cursor=_cursor("focus", thread_id, event.epoch, event.sequence)

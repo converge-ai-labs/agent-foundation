@@ -1,3 +1,4 @@
+import { canConnect, pageLifecycle, usePageState } from "../page-lifecycle";
 import { useTranslation } from "../i18n";
 import {
   lazy,
@@ -211,7 +212,9 @@ export function Desktop({
   useEffect(() => {
     if (rfb.current) rfb.current.viewOnly = !interactive;
   }, [interactive]);
+  const { generation } = usePageState();
   useEffect(() => {
+    if (!canConnect()) return;
     let disposed = false;
     let failed = false;
     const admission = new AbortController();
@@ -295,7 +298,7 @@ export function Desktop({
             },
           }),
         );
-        if (disposed || failed) return;
+        if (disposed || failed || !canConnect()) return;
         const url = new URL(
           `/api/threads/${encodeURIComponent(threadId)}/browser/connect`,
           window.location.origin,
@@ -406,7 +409,8 @@ export function Desktop({
         fail(cause instanceof Error ? cause.message : String(cause));
       }
     })();
-    return () => {
+    const dispose = () => {
+      if (disposed) return;
       retain();
       disposed = true;
       clearTimeout(timeout);
@@ -424,7 +428,15 @@ export function Desktop({
       rfb.current?.disconnect();
       rfb.current = null;
     };
+    const unsubscribe = pageLifecycle.subscribe(() => {
+      if (!canConnect()) dispose();
+    });
+    return () => {
+      unsubscribe();
+      dispose();
+    };
   }, [
+    generation,
     client,
     threadId,
     session.session_id,

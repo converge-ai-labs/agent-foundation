@@ -35,7 +35,7 @@ Page presence runs across the authenticated workbench independently of drafts an
 
 - **Identity:** A live participation ID identifies one browser tab in the current App lifetime. Display names and colors are user-supplied attribution; separate tabs stay distinct even with identical names. Reconnect registers a fresh participation ID and reports the current page.
 - **Page targets:** A target identifies a workbench area and semantic resource (root Thread, Project settings, configured resource, or native file/diff/terminal view) using App projections. Unsupported or missing targets show as unavailable.
-- **Same-page and activity:** Participants share a page when their area and resource match (layout, scroll, and display preferences are personal). Visible focused tabs report foreground participation; background/unfocused tabs report inactive. Closing, forgetting access, or transport loss clears membership within the bounded loss-detection interval. Opening a collaborator's location is an explicit personal navigation action.
+- **Same-page and activity:** Participants share a page when their area and resource match (layout, scroll, and display preferences are personal). Visible focused tabs report foreground participation; hiding or losing focus reports inactive. A hidden installed WebUI disconnects immediately; an ordinary hidden tab disconnects after 15 seconds. Page suspension or navigation away bypasses that grace period. Disconnect clears membership; the WebUI rejoins when it returns to the foreground with network access. Transport loss clears membership within the bounded loss-detection interval. Opening a collaborator's location is an explicit personal navigation action.
 
 ## Shared Mouse Pointers
 

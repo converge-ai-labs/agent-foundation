@@ -90,8 +90,10 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
+let receive: NonNullable<ReturnType<typeof useNotifications>>["receive"];
 function Controls() {
   const notifications = useNotifications()!;
+  receive = notifications.receive;
   const location = useLocation();
   return (
     <>
@@ -134,6 +136,7 @@ it.each(["completed", "failed", "suspended"] as const)(
 it("relocalizes a retained suspended notice without replaying it", async () => {
   await act(() => i18n.changeLanguage("en"));
   mount("/threads/thread-other");
+  const before = receive;
   expect(screen.getByRole("region", { name: "Notifications" })).toBeTruthy();
   event = notice("retained", "suspended");
   fireEvent.click(screen.getByText("Emit"));
@@ -142,6 +145,7 @@ it("relocalizes a retained suspended notice without replaying it", async () => {
   try {
     await act(() => i18n.changeLanguage("zh-CN"));
     expect(screen.getByRole("region", { name: "通知" })).toBeTruthy();
+    expect(receive).toBe(before);
     expect(screen.getByText("需要你的输入 - UI polish")).toBe(title);
     expect(screen.getByRole("button", { name: "打开聊天" })).toBe(action);
     expect(screen.getByText("Which project should I update?")).toBeTruthy();
@@ -564,8 +568,10 @@ it("pulses visible pages immediately and every minute, coalesces waits, and stop
   await act(async () => vi.advanceTimersByTime(120000));
   expect(activity).toHaveBeenCalledOnce();
   const signal = activity.mock.calls[0][1];
-  view.unmount();
+  vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+  fireEvent(document, new Event("visibilitychange"));
   expect(signal.aborted).toBe(true);
+  view.unmount();
   await act(async () => finish());
   await act(async () => vi.advanceTimersByTime(120000));
   expect(activity).toHaveBeenCalledOnce();

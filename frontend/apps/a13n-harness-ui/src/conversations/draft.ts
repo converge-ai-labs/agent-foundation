@@ -1,3 +1,4 @@
+import { canConnect, pageLifecycle, pageVisible } from "../page-lifecycle";
 import * as Y from "yjs";
 import type { ReplyAnnotation } from "./reply-quote";
 import type { Schema, Transport } from "../transport/client";
@@ -469,7 +470,12 @@ export class ThreadDraft {
       .delete(selection.from, selection.to - selection.from);
     this.undo.stopCapturing();
   }
-  connect(transport: Transport, threadId: string, unauthorized: () => void) {
+  connect(
+    transport: Transport,
+    threadId: string,
+    unauthorized: () => void,
+    composerProtected = () => false,
+  ) {
     let stopped = false;
     let socket: WebSocket | undefined;
     let retry: ReturnType<typeof setTimeout> | undefined;
@@ -501,8 +507,16 @@ export class ThreadDraft {
           } satisfies Schema<"DraftCommand">),
         );
     };
+    const watchPresenceExpiry = () => {
+      clearTimeout(presenceExpiry);
+      presenceExpiry = setTimeout(() => {
+        this.participants = {};
+        this.notify();
+      }, 30000);
+    };
     this.send = () => {
       if (
+        !canConnect() ||
         !joined ||
         inFlight ||
         this.status !== "Connected" ||
@@ -538,7 +552,36 @@ export class ThreadDraft {
         } satisfies Schema<"DraftCommand">),
       );
     };
+    const disconnect = (closeSocket = true) => {
+      const current = socket;
+      socket = undefined;
+      joined = false;
+      inFlight = undefined;
+      clearTimeout(presenceExpiry);
+      this.participants = {};
+      this.status = "Disconnected";
+      if (closeSocket) current?.close();
+      this.notify();
+    };
+    const reconsider = () => {
+      // Once the admitted sync settles, unsent tail edits and sync errors are
+      // local to this replica. Keep them in memory and reconcile on rejoin.
+      if (
+        pageLifecycle.getSnapshot().phase === "quiesced" &&
+        socket &&
+        joined &&
+        !inFlight &&
+        !this.replacement &&
+        this.submission.kind !== "pending" &&
+        this.submission.kind !== "unknown" &&
+        ![...this.uploads.values()].some(({ status }) => status !== "failed") &&
+        !composerProtected()
+      )
+        disconnect();
+    };
     const connect = () => {
+      if (stopped || socket || !canConnect()) return;
+      const generation = pageLifecycle.getSnapshot().generation;
       joined = false;
       inFlight = undefined;
       this.status = "Connecting";
@@ -548,9 +591,17 @@ export class ThreadDraft {
       );
       const ws = new WebSocket(url);
       socket = ws;
-      ws.onopen = () => ws.send(JSON.stringify({ api_key: transport.key }));
+      ws.onopen = () => {
+        if (socket !== ws) return;
+        if (
+          !canConnect() ||
+          generation !== pageLifecycle.getSnapshot().generation
+        )
+          return disconnect();
+        ws.send(JSON.stringify({ api_key: transport.key }));
+      };
       ws.onmessage = (event) => {
-        if (stopped) return;
+        if (socket !== ws) return;
         try {
           const frame: unknown = JSON.parse(String(event.data));
           if (typeof frame !== "object" || frame === null)
@@ -584,6 +635,7 @@ export class ThreadDraft {
           joined = true;
           if (frame.draft_id !== this.draftId) inFlight = undefined;
           this.receive(frame as Schema<"DraftFrame">);
+          if (socket !== ws) return;
           if (
             inFlight &&
             this.accepted &&
@@ -597,15 +649,13 @@ export class ThreadDraft {
           }
           clearTimeout(presenceExpiry);
           // A half-open receiver must not leave peer carets painted indefinitely.
-          presenceExpiry = setTimeout(() => {
-            this.participants = {};
-            this.notify();
-          }, 30000);
+          if (pageVisible()) watchPresenceExpiry();
           failures = 0;
           if (first) {
             if (!this.synchronized) this.send?.();
-            sendPresence();
+            if (pageVisible()) sendPresence();
           }
+          reconsider();
         } catch (error) {
           this.errorRaw = false;
           this.error =
@@ -617,37 +667,64 @@ export class ThreadDraft {
         }
       };
       ws.onclose = (event) => {
-        if (stopped) return;
-        joined = false;
+        if (socket !== ws) return;
         if (latestPresence)
           latestPresence = { ...latestPresence, anchor: null, head: null };
-        clearTimeout(presenceExpiry);
-        this.status = "Disconnected";
-        this.participants = {};
-        this.notify();
+        disconnect(false);
+        if (!canConnect()) return;
+        const current = pageLifecycle.getSnapshot().generation;
         if (event.code === 4401 || (transport.shareId && event.code === 4403)) {
           unauthorized();
           return;
         }
-        retry = setTimeout(connect, Math.min(1000 * 2 ** failures++, 15000));
+        retry = setTimeout(
+          () => {
+            if (pageLifecycle.getSnapshot().generation === current) connect();
+          },
+          Math.min(1000 * 2 ** failures++, 15000),
+        );
       };
     };
+    const unsubscribe = pageLifecycle.subscribe((state, previous) => {
+      clearTimeout(retry);
+      if (canConnect()) {
+        failures = 0;
+        if (socket) {
+          if (joined) watchPresenceExpiry();
+          this.send?.();
+        } else connect();
+      } else {
+        clearTimeout(presenceExpiry);
+        if (socket && (!state.online || socket.readyState !== WebSocket.OPEN))
+          disconnect();
+        else if (state.phase === "quiesced") reconsider();
+        if (latestPresence) {
+          const hadSelection =
+            latestPresence.anchor != null || latestPresence.head != null;
+          latestPresence = { ...latestPresence, anchor: null, head: null };
+          // A retained draft room must not advertise a hidden caret until TTL.
+          if (hadSelection && state.online && previous.phase === "visible")
+            sendPresence();
+        }
+      }
+    });
+    const unsubscribeDraft = this.subscribe(() => {
+      if (pageLifecycle.getSnapshot().phase === "quiesced") reconsider();
+    });
     connect();
     return {
       presence: (presence: Schema<"DraftPresence">) => {
         latestPresence = presence;
         presenceUpdated = Date.now();
-        sendPresence();
+        if (canConnect()) sendPresence();
       },
       close: () => {
         stopped = true;
         this.send = undefined;
+        unsubscribe();
+        unsubscribeDraft();
         clearTimeout(retry);
-        clearTimeout(presenceExpiry);
-        socket?.close();
-        this.participants = {};
-        this.status = "Disconnected";
-        this.notify();
+        disconnect();
       },
     };
   }

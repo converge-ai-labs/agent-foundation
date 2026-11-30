@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { summaryFrame } from "./events";
 import { ApiError, createTransport, result } from "./client";
 import { mockWebSocket, FakeWebSocket } from "../../tests/fake-websocket";
+import { mockPage } from "../../tests/page-events";
 
 beforeEach(() => {
   vi.stubGlobal("window", { location: { origin: "http://localhost:3000" } });
@@ -118,8 +119,13 @@ it("rejoins summary streams with cursors, discards reset cursors and cancels ret
     socket().frame({ kind: "open", resume_cursor: "epoch:7", resumed: true });
     expect(invalidate).toHaveBeenCalledOnce();
     socket().frame({ kind: "reset", reason: "epoch_changed" });
+    socket().message({ version: 1, kind: "ping" });
+    expect(invalidate).toHaveBeenCalledOnce();
+    expect(states).toHaveBeenLastCalledWith("Reconnecting");
     await vi.advanceTimersByTimeAsync(1000);
     expect(socket().sent.at(-1)?.after).toBeNull();
+    socket().frame({ kind: "open", resume_cursor: "new:0", resumed: false });
+    expect(invalidate).toHaveBeenCalledTimes(2);
     expect(FakeWebSocket.instances).toHaveLength(2);
     close();
     await vi.advanceTimersByTimeAsync(30000);
@@ -220,3 +226,38 @@ it("manual retry retains the summary cursor and receives missed notices without 
     vi.useRealTimers();
   }
 });
+
+it.each([true, false])(
+  "handles a current 401 after page activity with visible=%s",
+  async (visible) => {
+    const page = mockPage();
+    mockWebSocket();
+    const expired = vi.fn();
+    let release!: (response: Response) => void;
+    const response = new Promise<Response>((resolve) => {
+      release = resolve;
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => response),
+    );
+    const transport = createTransport("example-key", expired);
+    const close = transport.realtime.subscribe({
+      stream: "summary",
+      cursor: () => undefined,
+      receive: vi.fn(),
+      state: vi.fn(),
+    });
+    try {
+      const request = transport.fetch("/api/status");
+      page.hide();
+      if (visible) page.show();
+      release(new Response("", { status: 401 }));
+      await expect(request).rejects.toMatchObject({ status: 401 });
+      expect(expired).toHaveBeenCalledTimes(visible ? 1 : 0);
+    } finally {
+      close();
+      transport.close();
+    }
+  },
+);

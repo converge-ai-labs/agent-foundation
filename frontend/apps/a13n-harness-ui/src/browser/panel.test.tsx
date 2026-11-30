@@ -531,3 +531,25 @@ it("renews on controller activity and sends the observed episode on handback", a
     ),
   );
 });
+
+it("clears cached control on hide and reconnects as a viewer without handing back", async () => {
+  const state = vi
+    .spyOn(document, "visibilityState", "get")
+    .mockReturnValue("visible");
+  const { client } = show();
+  try {
+    await screen.findByText("thread-a:readonly");
+    fireEvent.click(screen.getByRole("button", { name: "Take control" }));
+    await screen.findByText("thread-a:controller-a");
+    state.mockReturnValue("hidden");
+    fireEvent(document, new Event("visibilitychange"));
+    state.mockReturnValue("visible");
+    fireEvent(document, new Event("visibilitychange"));
+    await screen.findByText("thread-a:readonly");
+    expect(client.POST.mock.calls.map(([path]) => path)).toEqual([
+      "/api/threads/{thread_id}/browser/take-control",
+    ]);
+  } finally {
+    state.mockRestore();
+  }
+});

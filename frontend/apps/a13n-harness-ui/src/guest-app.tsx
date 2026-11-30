@@ -1,3 +1,4 @@
+import { canConnect } from "./page-lifecycle";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "./i18n";
 import { SendShortcutContext } from "./conversations/send-shortcut";
@@ -92,7 +93,11 @@ export function GuestApp({ shareId }: { shareId: string }) {
     () =>
       new QueryClient({
         defaultOptions: {
-          queries: { retry: false, staleTime: 15000 },
+          queries: {
+            retry: false,
+            staleTime: 15000,
+            refetchOnReconnect: canConnect,
+          },
           mutations: { retry: false, networkMode: "always" },
         },
       }),

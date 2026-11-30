@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { QueryClient, type InfiniteData } from "@tanstack/react-query";
+import { mockPage } from "../../tests/page-events";
 import { createTransport, type Schema } from "../transport/client";
 import { applyActivityUpdates, refreshActivity } from "./activity-updates";
 
@@ -292,4 +293,34 @@ it("does not reconcile activity for an unrelated Coordinator or unchanged search
   for (const scope of [coordinator, independent, search])
     expect(client.getQueryState(scope)?.isInvalidated).toBe(false);
   client.clear();
+});
+
+it("defers secondary membership reads when an observation lookup resolves while hidden", async () => {
+  vi.useFakeTimers();
+  const lifecycle = mockPage();
+  const client = new QueryClient();
+  const list = key("one");
+  client.setQueryData(list, page([]));
+  let resolve!: (response: Response) => void;
+  const response = new Promise<Response>((done) => {
+    resolve = done;
+  });
+  const fetcher = vi.fn(() => response);
+  vi.stubGlobal("fetch", fetcher);
+  const transport = createTransport("", vi.fn());
+  try {
+    refreshActivity(client, transport, "new", null, "observation");
+    await vi.advanceTimersByTimeAsync(100);
+    expect(fetcher).toHaveBeenCalledOnce();
+    lifecycle.hide();
+    resolve(Response.json([row("new")]));
+    await vi.advanceTimersByTimeAsync(500);
+    expect(client.getQueryState(list)?.isInvalidated).toBe(false);
+    lifecycle.show();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(client.getQueryState(list)?.isInvalidated).toBe(true);
+  } finally {
+    client.clear();
+    transport.close();
+  }
 });
