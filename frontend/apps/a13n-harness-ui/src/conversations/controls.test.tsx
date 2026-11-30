@@ -598,20 +598,22 @@ it("extends on question activity at a bounded rate and on demand without clearin
     server_time: "2026-01-01T00:00:00Z",
     can_extend: true,
   };
-  const POST = vi.fn().mockResolvedValueOnce({
-    data: {
-      ...timedBatch,
-      expires_at: "2026-01-01T00:00:31Z",
-      server_time: "2026-01-01T00:00:11Z",
-    },
-  });
-  let reply: (value: object) => void = () => {};
-  POST.mockImplementationOnce(
-    () =>
-      new Promise((resolve) => {
-        reply = resolve;
-      }),
-  );
+  let finishAuto: (value: object) => void = () => {};
+  let finishManual: (value: object) => void = () => {};
+  const POST = vi
+    .fn()
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishAuto = resolve;
+        }),
+    )
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishManual = resolve;
+        }),
+    );
   const reconcile = vi.fn();
   const form = (value: Schema<"DecisionBatchView">) => (
     <DecisionForm threadId="one" batch={value} reconcile={reconcile} />
@@ -627,9 +629,14 @@ it("extends on question activity at a bounded rate and on demand without clearin
     const right = screen.getByRole<HTMLInputElement>("radio", {
       name: "Right Choose right",
     });
-    await act(async () => {
-      fireEvent.click(right);
+    fireEvent.click(right);
+    const extend = screen.getByRole<HTMLButtonElement>("button", {
+      name: "Extend time",
     });
+    expect(extend.getAttribute("aria-busy")).toBeNull();
+    expect(extend.getAttribute("aria-disabled")).toBeNull();
+    expect(extend.disabled).toBe(false);
+    fireEvent.click(extend); // Manual action shares the in-flight guard, not the spinner.
     expect(POST).toHaveBeenCalledTimes(1);
     expect(POST).toHaveBeenCalledWith(
       "/api/threads/{thread_id}/decisions/extend",
@@ -638,11 +645,21 @@ it("extends on question activity at a bounded rate and on demand without clearin
         body: { continuation_id: batch.continuation_id },
       },
     );
+    await act(async () => {
+      finishAuto({
+        data: {
+          ...timedBatch,
+          expires_at: "2026-01-01T00:00:31Z",
+          server_time: "2026-01-01T00:00:11Z",
+        },
+      });
+    });
     fireEvent.click(left);
     expect(POST).toHaveBeenCalledTimes(1);
 
-    fireEvent.click(screen.getByRole("button", { name: "Extend time" }));
+    fireEvent.click(extend);
     expect(POST).toHaveBeenCalledTimes(2);
+    expect(extend.getAttribute("aria-busy")).toBe("true");
     view.rerender(
       form({
         ...timedBatch,
@@ -652,7 +669,7 @@ it("extends on question activity at a bounded rate and on demand without clearin
       }),
     );
     await act(async () => {
-      reply({ data: timedBatch });
+      finishManual({ data: timedBatch });
     }); // Stale POST response after a newer read.
     expect(screen.getByText(/27 seconds left/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Extend time" })).toBeNull();
@@ -672,4 +689,36 @@ it("extends on question activity at a bounded rate and on demand without clearin
     view.unmount();
     vi.useRealTimers();
   }
+});
+
+it("clears a manual-extension error when a newer deadline is observed", async () => {
+  const timedBatch = {
+    ...batch,
+    expires_at: "2026-01-01T00:00:20Z",
+    server_time: "2026-01-01T00:00:00Z",
+    can_extend: true,
+  };
+  const POST = vi
+    .fn()
+    .mockRejectedValue(new Error("Extension could not be confirmed"));
+  const reconcile = vi.fn();
+  const form = (value: Schema<"DecisionBatchView">) => (
+    <DecisionForm threadId="one" batch={value} reconcile={reconcile} />
+  );
+  const { rerender } = render(form(timedBatch), { wrapper: harness({ POST }) });
+  fireEvent.click(screen.getByRole("button", { name: "Extend time" }));
+  expect((await screen.findByRole("alert")).textContent).toContain(
+    "Extension could not be confirmed",
+  );
+  expect(reconcile).toHaveBeenCalledOnce();
+  rerender(form({ ...timedBatch, server_time: "2026-01-01T00:00:01Z" }));
+  expect(screen.getByRole("alert")).toBeTruthy();
+  rerender(
+    form({
+      ...timedBatch,
+      expires_at: "2026-01-01T00:00:21Z",
+      server_time: "2026-01-01T00:00:01Z",
+    }),
+  );
+  expect(screen.queryByRole("alert")).toBeNull();
 });

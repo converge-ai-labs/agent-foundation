@@ -72,6 +72,9 @@ export function useInteractionDeadline(
     else observe({ expires_at, server_time, can_extend }, true);
   }, [observe, expires_at, server_time, can_extend]);
   const current = reading?.id === id ? reading : undefined;
+  const expires = current?.expires;
+  // Clear errors only when the observed deadline advances or is disarmed.
+  useEffect(() => setError(undefined), [expires]);
   const end = current?.end;
   const remaining =
     end === undefined ? null : Math.max(0, Math.ceil((end - tick) / 1000));
@@ -96,8 +99,10 @@ export function useInteractionDeadline(
       return;
     active.pending = true;
     active.last = now;
-    setPending(true);
-    setError(undefined);
+    if (manual) {
+      setPending(true);
+      setError(undefined);
+    }
     try {
       observe(await extend());
     } catch (failure) {
@@ -105,7 +110,7 @@ export function useInteractionDeadline(
       reconcile();
     } finally {
       active.pending = false;
-      setPending(false);
+      if (manual) setPending(false);
     }
   }
   return {
@@ -154,6 +159,10 @@ export function DeadlineControl({
 export function isDeadlineNavigation(target: EventTarget) {
   return (
     target instanceof Element &&
-    Boolean(target.closest('summary, [role="tab"]:not([aria-selected="true"])'))
+    Boolean(
+      target.closest(
+        'summary, [role="tab"]:not([aria-selected="true"]), [data-slot="collapsible-trigger"]',
+      ),
+    )
   );
 }

@@ -151,6 +151,7 @@ export function McpElicitationForm({
             href={request.url ?? undefined}
             target="_blank"
             rel="noopener noreferrer"
+            onClick={() => onActivity?.()}
           >
             {t("Open external page")}
           </a>

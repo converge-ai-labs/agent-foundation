@@ -1648,10 +1648,11 @@ dl.detailGrid > .detailLongRow dd {
   flex-wrap: wrap;
   align-items: center;
   gap: 4px 10px;
-  color: var(--harness-log-text);
 }
 .deadline > p {
   margin: 0;
+  font-size: var(--a13n-text-sm);
+  color: var(--a13n-secondary);
   font-variant-numeric: tabular-nums;
 }
 .decision > .deadlineNote {

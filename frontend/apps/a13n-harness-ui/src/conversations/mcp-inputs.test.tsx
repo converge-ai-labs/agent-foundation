@@ -486,3 +486,64 @@ it("extends an in-Thread form without resetting local text or choices", async ()
     { params: { path: { thread_id: "root-one", request_id: "mcpinp-one" } } },
   );
 });
+
+it.each(["permission", "url"] as const)(
+  "extends %s input on meaningful navigation",
+  async (mode) => {
+    vi.useFakeTimers({
+      toFake: ["setInterval", "clearInterval", "performance"],
+    });
+    try {
+      const timed = {
+        ...request,
+        mode,
+        schema: null,
+        server_time: "2026-10-01T19:59:40Z",
+        can_extend: true,
+        ...(mode === "permission"
+          ? {
+              permission: {
+                tool_kind: "execute",
+                arguments: { dry_run: true },
+                options: [],
+              },
+            }
+          : {
+              url: "https://calendar.example.org/continue",
+              url_host: "calendar.example.org",
+            }),
+      };
+      client.GET.mockResolvedValue({ data: [timed] });
+      client.POST.mockResolvedValue({
+        data: {
+          request_id: request.request_id,
+          expires_at: "2026-10-01T20:00:11Z",
+          server_time: "2026-10-01T19:59:51Z",
+          can_extend: true,
+        },
+      });
+      mount();
+      const trigger =
+        mode === "permission"
+          ? await screen.findByRole("button", { name: "Details" })
+          : await screen.findByRole("link", { name: "Open external page" });
+      await screen.findByRole("button", { name: "Extend time" });
+      expect(client.POST).not.toHaveBeenCalled();
+      act(() => vi.advanceTimersByTime(11_000));
+      await act(async () => {
+        fireEvent.click(trigger);
+      });
+      if (mode === "permission")
+        expect(trigger.getAttribute("aria-expanded")).toBe("true");
+      expect(client.POST).toHaveBeenCalledExactlyOnceWith(
+        "/api/threads/{thread_id}/mcp/inputs/{request_id}/extend",
+        {
+          params: { path: { thread_id: "root-one", request_id: "mcpinp-one" } },
+        },
+      );
+    } finally {
+      cleanup();
+      vi.useRealTimers();
+    }
+  },
+);
