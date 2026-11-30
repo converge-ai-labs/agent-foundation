@@ -31,8 +31,9 @@ def tool_results(runtime: Runtime) -> Handler:
             if row.first_delivered_at is not None:
                 await settle(session, claimed, "delivered")
                 return
-            if thread.archived_at is not None or origin.cancel_requested_at is not None:
-                # A stopped origin never wakes the conversation. Its result stays explicitly readable.
+            external_notice = claimed.payload.get("external_notice")
+            if thread.archived_at is not None or (external_notice is None and origin.cancel_requested_at is not None):
+                # Late worker results from a stopped origin stay readable without waking the thread.
                 await settle(session, claimed, "delivered", error="continuation_suppressed")
                 return
             record = observation(row)
@@ -41,6 +42,8 @@ def tool_results(runtime: Runtime) -> Handler:
                 "tool_name": record.tool_name,
                 "status": row.status,
             }
+            if isinstance(external_notice, str):
+                payload["external_notice"] = external_notice
             size = inbox.payload_size(payload)
             if not await inbox.has_room(session, thread.id, runtime.settings.control, adding=1, growth=size):
                 await settle(session, claimed, "deferred", error="inbox_full", retry_after=30)

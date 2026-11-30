@@ -72,6 +72,7 @@ async def report_backlog(
             ToolExecutionRow.lease_expires_at,
             current,
             ToolExecutionRow.completed_at.is_(None),
+            ToolExecutionRow.external.is_(None),
             ToolExecutionRow.shell.is_(None),
             ToolExecutionRow.mcp_task.is_(None),
         )

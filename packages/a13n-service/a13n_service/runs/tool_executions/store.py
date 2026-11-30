@@ -11,9 +11,15 @@ from datetime import datetime, timedelta
 
 from a13n_harness.environment.process_recovery import ShellExecutionState
 from a13n_harness.mcp_task_state import McpTaskExecutionState
-from a13n_harness.tool_execution import StoredToolExecution, ToolExecutionAdmissionRejected, ToolExecutionRecord
+from a13n_harness.tool_execution import (
+    ExternalExecutionState,
+    StoredToolExecution,
+    ToolExecutionAdmissionRejected,
+    ToolExecutionRecord,
+)
 from a13n_harness.tool_execution_payload import ToolExecutionPayload as Payload
 from sqlalchemy import case, func, or_, select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from a13n_service.infra.crypto import secret_hash
@@ -25,7 +31,7 @@ from a13n_service.runs.attempts import Lease, LeaseLost, lock_thread_lease
 from a13n_service.runs.findings.tables import AnalysisRow
 from a13n_service.runs.runtime import Runtime
 from a13n_service.runs.schemas import EnvironmentMount, RunOptions
-from a13n_service.runs.tables import RunRow, ToolExecutionRow
+from a13n_service.runs.tables import RunRow, ThreadRow, ToolExecutionRow
 
 DURATION = meter.create_histogram(
     "a13n.execution.duration",
@@ -79,7 +85,11 @@ def observation(row: ToolExecutionRow) -> ToolExecutionRecord:
     )
 
 
-async def notify(session: AsyncSession, row: ToolExecutionRow) -> None:
+def external_state(row: ToolExecutionRow) -> ExternalExecutionState | None:
+    return ExternalExecutionState.model_validate(row.external) if row.external is not None else None
+
+
+async def notify(session: AsyncSession, row: ToolExecutionRow, *, notice: str | None = None) -> None:
     # Callers hold the execution row lock. Recovery and late foreground release
     # reuse the original intent without resetting a claimed or settled delivery.
     existing = await session.scalar(
@@ -94,8 +104,44 @@ async def notify(session: AsyncSession, row: ToolExecutionRow) -> None:
         kind="tool_result",
         dedupe_key=row.id,
         target={"thread_id": row.thread_id, "origin_run_id": row.run_id},
-        payload={"execution_id": row.id},
+        payload={"execution_id": row.id} if notice is None else {"execution_id": row.id, "external_notice": notice},
     )
+
+
+def settle_external(
+    session: AsyncSession,
+    row: ToolExecutionRow,
+    record: ToolExecutionRecord,
+    external: ExternalExecutionState,
+    *,
+    at: datetime,
+    seconds: int,
+    ref: ObjectRef | None = None,
+) -> None:
+    row.status = record.status
+    row.record = record.model_copy(update={"completed_at": at}).model_dump(mode="json")
+    row.external = external.model_dump(mode="json")
+    row.completed_at = at
+    row.expires_at = at + timedelta(seconds=seconds)
+    row.result_ref = asdict(ref) if ref is not None else None
+    ended(session, row)
+
+
+async def cancel_row(session: AsyncSession, thread: ThreadRow, row: ToolExecutionRow, *, seconds: int) -> None:
+    if row.completed_at is not None:
+        return
+    at = await now(session)
+    row.cancel_requested_at = row.cancel_requested_at or at
+    if (external := external_state(row)) is not None:
+        settle_external(
+            session,
+            row,
+            observation(row).model_copy(update={"status": "cancelled"}),
+            external.model_copy(update={"awaiting_response": False}),
+            at=at,
+            seconds=seconds,
+        )
+        thread.version += 1
 
 
 def delivered(row: ToolExecutionRow, at: datetime, seconds: int) -> None:
@@ -110,6 +156,10 @@ class Store:
         self.runtime = runtime
 
     async def save(self, execution: StoredToolExecution, *, poll_cancelled: bool | None = None) -> None:
+        if execution.external is not None:
+            assert execution.record.status == "running" and execution.external.awaiting_response
+            await self._admit_external(execution.record, execution.external)
+            return
         # Retry publication, never the operation. An uncertain commit is reconciled by stable identity.
         # Admission failures are returned immediately, before any effects can start.
         if not execution.record.terminal:
@@ -126,6 +176,54 @@ class Store:
                     raise
                 await asyncio.sleep(0.1 * (2**attempt))
 
+    async def _admit_external(self, record: ToolExecutionRecord, external: ExternalExecutionState) -> None:
+        lease = ORIGIN.get()
+        try:
+            async with transaction(self.runtime.storage) as session:
+                if record.thread_id != lease.thread_id:
+                    raise LeaseLost()
+                thread, run, _, _ = await lock_thread_lease(session, lease)
+                if thread.archived_at is not None or run.cancel_requested_at is not None:
+                    raise LeaseLost()
+                # The Thread lock serializes the cap with all admissions and settlements.
+                if await session.get(ToolExecutionRow, record.execution_id) is not None:
+                    return
+                open_count = await session.scalar(
+                    select(func.count())
+                    .select_from(ToolExecutionRow)
+                    .where(
+                        ToolExecutionRow.thread_id == thread.id,
+                        ToolExecutionRow.external.is_not(None),
+                        ToolExecutionRow.completed_at.is_(None),
+                    )
+                )
+                if open_count is not None and open_count >= 8:
+                    raise ToolExecutionAdmissionRejected("This Thread already has eight open external requests.")
+                created = await session.scalar(
+                    insert(ToolExecutionRow)
+                    .values(
+                        id=record.execution_id,
+                        organization_id=lease.organization_id,
+                        workspace_id=lease.workspace_id,
+                        thread_id=lease.thread_id,
+                        run_id=lease.run_id,
+                        attempt_id=lease.attempt_id,
+                        status=record.status,
+                        created_at=record.created_at,
+                        record=record.model_dump(mode="json"),
+                        external=external.model_dump(mode="json"),
+                        environment_mounts=[],
+                    )
+                    .on_conflict_do_nothing(index_elements=[ToolExecutionRow.id])
+                    .returning(ToolExecutionRow.id)
+                )
+                if created is not None:
+                    thread.version += 1
+        except LeaseLost:
+            raise ToolExecutionAdmissionRejected(
+                "Tool admission was rejected: its origin is no longer current."
+            ) from None
+
     async def _save(self, execution: StoredToolExecution, *, poll_cancelled: bool | None = None) -> None:
         record, lease = execution.record, ORIGIN.get()
         if record.thread_id != lease.thread_id:
@@ -138,6 +236,7 @@ class Store:
                     if (
                         row is None
                         or row.worker_id != lease.worker_id
+                        or row.lease_token_hash is None
                         or not hmac.compare_digest(row.lease_token_hash, secret_hash(lease.token))
                     ):
                         raise LeaseLost()
@@ -209,8 +308,10 @@ class Store:
                 )
                 session.add(row)
                 return
-            if row.worker_id != lease.worker_id or not hmac.compare_digest(
-                row.lease_token_hash, secret_hash(lease.token)
+            if (
+                row.worker_id != lease.worker_id
+                or row.lease_token_hash is None
+                or not hmac.compare_digest(row.lease_token_hash, secret_hash(lease.token))
             ):
                 raise LeaseLost()
             if row.completed_at is not None:
@@ -221,7 +322,7 @@ class Store:
                     if row.first_delivered_at is None and row.expires_at is not None and row.expires_at > current:
                         await notify(session, row)
                 return
-            if row.lease_expires_at <= current:
+            if row.lease_expires_at is None or row.lease_expires_at <= current:
                 raise LeaseLost()
             if poll_cancelled is False and row.cancel_requested_at is not None:
                 raise LeaseLost()
@@ -256,10 +357,13 @@ class Store:
             record, ref = observation(row), ObjectRef(**row.result_ref) if row.result_ref is not None else None
             shell = ShellExecutionState.model_validate(row.shell) if row.shell is not None else None
             mcp_task = McpTaskExecutionState.model_validate(row.mcp_task) if row.mcp_task is not None else None
+            external = external_state(row)
         if ref is None:
-            return StoredToolExecution(record, shell=shell, mcp_task=mcp_task)
+            return StoredToolExecution(record, shell=shell, mcp_task=mcp_task, external=external)
         data = await read(self.runtime.objects, ref)
-        return replace(Payload.model_validate_json(data).execution(record), shell=shell, mcp_task=mcp_task)
+        return replace(
+            Payload.model_validate_json(data).execution(record), shell=shell, mcp_task=mcp_task, external=external
+        )
 
     async def list(self, thread_id: str, *, offset: int, limit: int) -> tuple[ToolExecutionRecord, ...]:
         priority = case(
@@ -280,9 +384,12 @@ class Store:
 
     async def request_cancellation(self, thread_id: str, execution_id: str) -> None:
         async with transaction(self.runtime.storage) as session:
+            thread = await lock(session, ThreadRow, thread_id)
             row = await lock(session, ToolExecutionRow, execution_id)
-            if row is not None and row.thread_id == thread_id and row.completed_at is None:
-                row.cancel_requested_at = row.cancel_requested_at or await now(session)
+            if thread is not None and row is not None and row.thread_id == thread.id:
+                await cancel_row(
+                    session, thread, row, seconds=self.runtime.settings.tool_executions.max_retention_seconds
+                )
 
     async def release_foreground(self, thread_id: str, execution_id: str) -> None:
         lease = ORIGIN.get()
@@ -293,7 +400,9 @@ class Store:
                 row is None
                 or row.thread_id != thread_id
                 or row.worker_id != lease.worker_id
+                or row.lease_token_hash is None
                 or not hmac.compare_digest(row.lease_token_hash, secret_hash(lease.token))
+                or row.lease_expires_at is None
                 or row.lease_expires_at <= current
             ):
                 raise LeaseLost()

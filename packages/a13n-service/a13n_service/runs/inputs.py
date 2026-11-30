@@ -234,9 +234,10 @@ async def content(
         payload = dict(entry.payload)
         if payload.get("status") == "succeeded":
             payload["status"] = "finished"
+        external_notice = payload.get("external_notice")
         return (
             TextContent(
-                hint + json.dumps(payload, ensure_ascii=False),
+                external_notice if isinstance(external_notice, str) else hint + json.dumps(payload, ensure_ascii=False),
                 metadata={
                     "source_id": entry.id,
                     "notice_kind": "tool_execution.completion",

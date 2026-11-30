@@ -11,7 +11,7 @@ from typing import Literal, cast
 
 from a13n_harness.configuration import RunConfiguration
 from a13n_logging import exception_details, get_logger
-from sqlalchemy import and_, case, exists, func, select, true, update
+from sqlalchemy import and_, case, exists, func, or_, select, true, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from a13n_service.app_provenance import AppProvenance
@@ -649,11 +649,13 @@ async def accept(
     last = await _run(session, thread.last_run_id)
     if not eligible(thread, last):
         return None
-    if paused(last):
-        # An explicit submission may start that new message; unrelated pending entries never replace it.
-        entries = [explicit.entry] if explicit is not None and explicit.entry is not None else []
+    if paused(last) and explicit is not None and explicit.entry is not None:
+        entries = [explicit.entry]
     else:
-        entries = await inbox.pending_entries(session, thread.id, limit=SCAN, auto_start=True)
+        # An explicit external response can wake a paused thread. Other queued work still cannot.
+        entries = await inbox.pending_entries(
+            session, thread.id, limit=SCAN, auto_start=True, external_only=paused(last)
+        )
     for entry in entries:
         try:
             source = await _source(session, runtime, thread, entry, explicit)
@@ -689,10 +691,10 @@ async def advance(runtime: Runtime, thread_id: str, *, skip_locked: bool = False
 
 
 class ThreadAdvancer:
-    """The advance_threads sweep: idle, unpaused threads with pending input, visited in rotating ID order.
+    """Sweep idle threads with eligible input, in rotating ID order.
 
-    Threads whose last run waits, failed or was cancelled are excluded before the batch limit. Rotation keeps a
-    thread that fails to advance from holding up the others; it is logged and retried by a later pass.
+    Waiting Threads require a resume. A failed or cancelled Thread requires an explicit external response
+    to advance queued input. Filter ineligible Threads before the batch limit.
     """
 
     def __init__(self, runtime: Runtime, *, batch: int):
@@ -716,7 +718,23 @@ class ThreadAdvancer:
                 ThreadRow.current_run_id.is_(None),
                 ThreadRow.archived_at.is_(None),
                 ~exists().where(
-                    RunRow.id == ThreadRow.last_run_id, RunRow.status.in_(("waiting", "failed", "cancelled"))
+                    RunRow.id == ThreadRow.last_run_id,
+                    or_(
+                        RunRow.status == "waiting",
+                        and_(
+                            RunRow.status.in_(("failed", "cancelled")),
+                            ~exists(
+                                select(InboxEntryRow.id)
+                                .where(
+                                    InboxEntryRow.thread_id == ThreadRow.id,
+                                    InboxEntryRow.status == "pending",
+                                    inbox.external_response(),
+                                    inbox.auto_startable(),
+                                )
+                                .correlate(ThreadRow)
+                            ),
+                        ),
+                    ),
                 ),
             )
             .limit(1)

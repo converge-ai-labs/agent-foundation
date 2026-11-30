@@ -271,6 +271,13 @@ def test_worker_has_no_mcp_and_unmarked_routes_are_absent() -> None:
         ("/api/v1/runs/{run_id}/attempts/{attempt_id}", "get"),
         ("/api/v1/runs/{run_id}/agent", "get"),
     } <= selected
+    executions = "/api/v1/threads/{thread_id}/tool-executions"
+    assert (executions, "get") in selected
+    kind = next(item for item in schema["paths"][executions]["get"]["parameters"] if item["name"] == "kind")
+    assert kind["schema"]["anyOf"][0]["$ref"] == "#/components/schemas/ExecutionKind"
+    assert schema["components"]["schemas"]["ExecutionKind"]["enum"] == ["shell", "mcp_task", "external"]
+    assert (f"{executions}/{{execution_id}}/respond", "post") not in selected
+    assert (f"{executions}/{{execution_id}}/cancel", "post") not in selected
     assert ("/api/v1/runs/{run_id}/interrupt", "post") not in selected
     assert ("/api/v1/runs/{run_id}/attempts/{attempt_id}/trace", "get") in selected
     assert ("/api/v1/traces/{trace_id}/spans/{span_id}", "get") in selected

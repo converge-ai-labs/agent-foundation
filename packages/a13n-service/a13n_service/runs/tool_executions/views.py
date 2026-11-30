@@ -4,33 +4,42 @@ import json
 from datetime import datetime
 from typing import Literal
 
-from a13n_harness.tool_execution import ToolExecutionRecord
+from a13n_harness.tool_execution import ExternalExecutionKind, ToolExecutionRecord
 from a13n_harness.tool_execution_payload import ToolExecutionPayload as Payload
 from a13n_harness.toolsets.shell_observation import ShellStream
 from a13n_harness.toolsets.shell_results import ProcessStatusProjection, ShellExecSuccess
-from pydantic import BaseModel, Field, TypeAdapter, ValidationError
+from pydantic import BaseModel, Field, JsonValue, TypeAdapter, ValidationError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from a13n_service.infra import cursors, reads
-from a13n_service.infra.db import now, short_session, transaction
+from a13n_service.infra.db import now, short_session
 from a13n_service.infra.errors import not_found
 from a13n_service.infra.objects.interface import ObjectRef, read
 from a13n_service.runs.runtime import Runtime
 from a13n_service.runs.tables import ToolExecutionRow
 from a13n_service.runs.threads import get_thread
-from a13n_service.runs.tool_executions.store import available, observation
+from a13n_service.runs.tool_executions.store import available, external_state, observation
 from a13n_service.tenancy.access import workspace_scope
 from a13n_service.tenancy.authorize import Principal
 
+type ExecutionKind = Literal["shell", "mcp_task", "external"]
+
+
+class ExternalExecutionView(BaseModel):
+    kind: ExternalExecutionKind
+    awaiting_response: bool
+    arguments: dict[str, JsonValue]
+
 
 class ExecutionView(ToolExecutionRecord):
-    """Run identity is the Service Run; attempt and worker identify the retained owner."""
+    """Attempt identifies the origin. Worker identifies the owner of a worker-backed execution."""
 
     # Ordering intent is persisted for supervision, not exposed by the inspection API.
     sequential: bool = Field(default=False, exclude=True)
     attempt_id: str
-    worker_id: str
+    worker_id: str | None = None
+    external: ExternalExecutionView | None = Field(default=None, exclude_if=lambda value: value is None)
     cancel_requested_at: datetime | None
     first_delivered_at: datetime | None
     expires_at: datetime | None
@@ -42,12 +51,18 @@ class ExecutionPage(BaseModel):
 
 
 def view(row: ToolExecutionRow) -> ExecutionView:
+    external = external_state(row)
     return ExecutionView.model_validate(
         {
             **observation(row).model_dump(),
             "run_id": row.run_id,
             "attempt_id": row.attempt_id,
             "worker_id": row.worker_id,
+            "external": ExternalExecutionView(
+                kind=external.kind, awaiting_response=external.awaiting_response, arguments=external.arguments
+            )
+            if external is not None
+            else None,
             "cancel_requested_at": row.cancel_requested_at,
             "first_delivered_at": row.first_delivered_at,
             "expires_at": row.expires_at,
@@ -55,7 +70,9 @@ def view(row: ToolExecutionRow) -> ExecutionView:
     )
 
 
-async def _get(session: AsyncSession, thread_id: str, execution_id: str, *, lock: bool = False) -> ToolExecutionRow:
+async def execution_row(
+    session: AsyncSession, thread_id: str, execution_id: str, *, lock: bool = False
+) -> ToolExecutionRow:
     query = select(ToolExecutionRow).where(
         ToolExecutionRow.thread_id == thread_id, ToolExecutionRow.id == execution_id, available()
     )
@@ -75,6 +92,7 @@ async def list_executions(
     active: bool | None,
     limit: int,
     cursor: str | None,
+    kind: ExecutionKind | None = None,
 ) -> ExecutionPage:
     async with short_session(runtime.storage) as session:
         await workspace_scope(session, actor, workspace_id, "read")
@@ -86,12 +104,20 @@ async def list_executions(
             query = query.where(
                 ToolExecutionRow.completed_at.is_(None) if active else ToolExecutionRow.completed_at.is_not(None)
             )
+        if kind is not None:
+            column = {
+                "shell": ToolExecutionRow.shell,
+                "mcp_task": ToolExecutionRow.mcp_task,
+                "external": ToolExecutionRow.external,
+            }[kind]
+            query = query.where(column.is_not(None))
+        filters = (workspace_id, thread_id, run_id, active)
         rows, next_cursor = await cursors.keyset_page(
             session,
             query,
             (ToolExecutionRow.created_at, ToolExecutionRow.id),
             kind="tool_executions",
-            owner=cursors.query_owner(workspace_id, thread_id, run_id, active),
+            owner=cursors.query_owner(*filters) if kind is None else cursors.query_owner(*filters, kind),
             cursor=cursor,
             limit=limit,
             newest_first=True,
@@ -105,7 +131,7 @@ async def get_execution(
     async with short_session(runtime.storage) as session:
         await workspace_scope(session, actor, workspace_id, "read")
         await get_thread(session, workspace_id, thread_id)
-        return view(await _get(session, thread_id, execution_id))
+        return view(await execution_row(session, thread_id, execution_id))
 
 
 async def result(
@@ -123,7 +149,7 @@ async def result(
     async with short_session(runtime.storage) as session:
         await workspace_scope(session, actor, workspace_id, "read")
         await get_thread(session, workspace_id, thread_id)
-        row = await _get(session, thread_id, execution_id)
+        row = await execution_row(session, thread_id, execution_id)
         ref = ObjectRef(**row.result_ref) if row.result_ref is not None else None
     # Reuse the stored native result codec; spill artifacts are retrieved by Harness, not this inspector.
     payload = json.loads(await read(runtime.objects, ref)) if ref is not None else None
@@ -200,18 +226,27 @@ async def observe(
     async with short_session(runtime.storage) as session:
         await workspace_scope(session, actor, workspace_id, "read")
         await get_thread(session, workspace_id, thread_id)
-        row = await _get(session, thread_id, execution_id)
+        row = await execution_row(session, thread_id, execution_id)
         worker_id = row.worker_id
         terminal = row.completed_at is not None
-    cached = None if terminal else await runtime.executions.output.get(thread_id, execution_id, worker_id)
+    cached = (
+        None
+        if terminal or worker_id is None
+        else await runtime.executions.output.get(thread_id, execution_id, worker_id)
+    )
     # Recheck after cache I/O: durable completion, expiry and owner loss win.
     async with short_session(runtime.storage) as session:
         await workspace_scope(session, actor, workspace_id, "read")
         await get_thread(session, workspace_id, thread_id)
-        row = await _get(session, thread_id, execution_id)
+        row = await execution_row(session, thread_id, execution_id)
         execution = view(row)
         ref = ObjectRef(**row.result_ref) if row.result_ref is not None else None
-        live = row.completed_at is None and row.worker_id == worker_id and row.lease_expires_at > await now(session)
+        live = (
+            row.completed_at is None
+            and row.worker_id == worker_id
+            and row.lease_expires_at is not None
+            and row.lease_expires_at > await now(session)
+        )
     if execution.completed_at is not None:
         payload = Payload.model_validate_json(await read(runtime.objects, ref)) if ref is not None else None
         shell = (
@@ -231,15 +266,3 @@ async def observe(
             ),
         )
     return ExecutionObservation(execution=execution, source="unavailable")
-
-
-async def cancel(
-    runtime: Runtime, actor: Principal, workspace_id: str, thread_id: str, execution_id: str
-) -> ExecutionView:
-    async with transaction(runtime.storage) as session:
-        await workspace_scope(session, actor, workspace_id, "run")
-        await get_thread(session, workspace_id, thread_id, lock=True)
-        row = await _get(session, thread_id, execution_id, lock=True)
-        if row.completed_at is None:
-            row.cancel_requested_at = row.cancel_requested_at or await now(session)
-        return view(row)

@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from a13n_harness import HarnessError
 from a13n_harness.plugin_factories import HarnessPluginFactoryCatalog
 from a13n_harness.tools import ToolIdentity, ToolPermissions
+from a13n_harness.toolsets.interaction import ASK_USER_QUESTION_ASYNC_TOOL_NAME
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError
 from pydantic import JsonValue, ValidationError
@@ -215,6 +216,8 @@ def _check_rules(config: AgentConfig) -> None:
         ):
             raise invalid(field, "domain restrictions and non-allow permissions require a Host backend")
     reserved = toolsets.model_names(config.toolsets) | ({definition.QUESTION_TOOL} if config.user_questions else set())
+    if config.async_user_questions:
+        reserved |= {ASK_USER_QUESTION_ASYNC_TOOL_NAME}
     reserved |= _subagent_tool_names(config)
     if config.summarize:
         reserved |= {"summarize"}

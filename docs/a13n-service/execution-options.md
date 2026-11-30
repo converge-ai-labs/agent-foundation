@@ -113,12 +113,15 @@ A thread reuses compatible Envd Sessions across runs and human-input pauses. Act
 
 Open **Tool executions** from the Console session menu or run details. Use **Inspect** for metadata and **Read result** for a bounded result fragment. API operations are under `/threads/{thread_id}`:
 
-| Endpoint                                      | Action                                                   |
-| --------------------------------------------- | -------------------------------------------------------- |
-| `GET /tool-executions`                        | List calls, optionally filtered by `run_id` or `active`. |
-| `GET /tool-executions/{execution_id}`         | Inspect status.                                          |
-| `GET /tool-executions/{execution_id}/result`  | Read with `offset`, `limit` and `version`.               |
-| `POST /tool-executions/{execution_id}/cancel` | Request cancellation.                                    |
+| Endpoint                                       | Action                                                            |
+| ---------------------------------------------- | ----------------------------------------------------------------- |
+| `GET /tool-executions`                         | List calls, optionally filtered by `run_id`, `active`, or `kind`. |
+| `GET /tool-executions/{execution_id}`          | Inspect status.                                                   |
+| `GET /tool-executions/{execution_id}/result`   | Read with `offset`, `limit` and `version`.                        |
+| `POST /tool-executions/{execution_id}/cancel`  | Request cancellation.                                             |
+| `POST /tool-executions/{execution_id}/respond` | Submit the result of an asynchronous request.                     |
+
+In Console, answer or dismiss async questions above the composer. In your own app, find open requests with `?active=true&kind=external`, then send `{"status":"succeeded","value":…}` or `{"status":"failed","error":"…"}`. Respond with workspace run permission; questions require a human account. Retry with the same response; changed responses and cancelled requests return `409`. Dismissing a request does not start a new Run.
 
 References belong to one exact thread. Agent result retrieval or first mailbox delivery starts the delivered-result retention window: one hour by default, bounded by 24 hours after completion. Console and HTTP inspection, including result reads, leave delivery and retention unchanged. Repeated reads do not extend retention; expired records return 404.
 

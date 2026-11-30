@@ -97,6 +97,7 @@ async def relinquish_shell(
             row is not None
             and row.thread_id == lease.thread_id
             and row.worker_id == lease.worker_id
+            and row.lease_token_hash is not None
             and hmac.compare_digest(row.lease_token_hash, secret_hash(lease.token))
             and row.completed_at is None
             and (row.shell is not None or row.mcp_task is not None)

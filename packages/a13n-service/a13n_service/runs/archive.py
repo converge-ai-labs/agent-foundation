@@ -1,6 +1,6 @@
 """Archiving a thread: it stops for good and keeps every fact."""
 
-from sqlalchemy import delete, update
+from sqlalchemy import delete, select, update
 
 from a13n_service.infra.db import lock, now, transaction
 from a13n_service.infra.http import require_match
@@ -12,6 +12,7 @@ from a13n_service.runs.schemas import ThreadView
 from a13n_service.runs.seal import stop
 from a13n_service.runs.tables import RunRow, ToolExecutionRow
 from a13n_service.runs.threads import get_thread, refresh_version
+from a13n_service.runs.tool_executions.store import cancel_row
 from a13n_service.tenancy.access import workspace_scope
 from a13n_service.tenancy.authorize import Principal
 
@@ -45,12 +46,24 @@ async def archive(
             await stop(session, runtime, thread, run)
         # Admission takes the same Thread lock, so it either precedes this update
         # or observes archived_at and is rejected before effects.
+        external = await session.scalars(
+            select(ToolExecutionRow)
+            .where(
+                ToolExecutionRow.thread_id == thread.id,
+                ToolExecutionRow.external.is_not(None),
+                ToolExecutionRow.completed_at.is_(None),
+            )
+            .with_for_update()
+        )
+        for row in external:
+            await cancel_row(session, thread, row, seconds=runtime.settings.tool_executions.max_retention_seconds)
         await session.execute(
             update(ToolExecutionRow)
             .where(
                 ToolExecutionRow.thread_id == thread.id,
                 ToolExecutionRow.completed_at.is_(None),
                 ToolExecutionRow.cancel_requested_at.is_(None),
+                ToolExecutionRow.external.is_(None),
             )
             .values(cancel_requested_at=current)
         )

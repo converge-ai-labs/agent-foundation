@@ -1,0 +1,45 @@
+.rail {
+  min-width: 0;
+  border: 1px solid var(--a13n-border-soft);
+  border-radius: 12px;
+  background: var(--a13n-canvas);
+  box-shadow: var(--a13n-shadow-subtle);
+}
+
+.header,
+.pager,
+.actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.header {
+  justify-content: space-between;
+  padding: 4px 8px;
+}
+
+.toggle {
+  gap: 6px;
+  padding-inline: 6px;
+}
+
+.pager {
+  color: var(--a13n-secondary);
+  font-size: var(--a13n-text-xs);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.questionBody {
+  max-height: min(34dvh, 18rem);
+  overflow: auto;
+  overscroll-behavior: contain;
+  border-block: 1px solid var(--a13n-border-soft);
+  padding: 10px 12px;
+}
+
+.actions {
+  justify-content: flex-end;
+  padding: 4px 8px;
+}

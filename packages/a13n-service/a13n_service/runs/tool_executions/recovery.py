@@ -39,7 +39,11 @@ async def acknowledge(session: AsyncSession, run: RunRow, state: HarnessState, *
         return
     rows = await session.scalars(
         select(ToolExecutionRow)
-        .where(ToolExecutionRow.run_id == run.id, ToolExecutionRow.record["tool_call_id"].astext.in_(answered))
+        .where(
+            ToolExecutionRow.run_id == run.id,
+            ToolExecutionRow.external.is_(None),
+            ToolExecutionRow.record["tool_call_id"].astext.in_(answered),
+        )
         .with_for_update()
     )
     for row in rows:
@@ -56,6 +60,7 @@ async def _inline(
                 .where(
                     ToolExecutionRow.thread_id == thread_id,
                     ToolExecutionRow.run_id == run_id,
+                    ToolExecutionRow.external.is_(None),
                     ToolExecutionRow.record["tool_call_id"].astext.in_(pending),
                 )
                 .order_by(ToolExecutionRow.created_at)

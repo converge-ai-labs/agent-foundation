@@ -47,6 +47,8 @@ export function conversationKeys(workspaceId: string) {
     attempts: (runId: string) => [...root, "attempts", runId] as const,
     toolExecutions: (threadId: string, runId?: string) =>
       [...root, "tool-executions", threadId, runId] as const,
+    externalExecutions: (threadId: string) =>
+      [...root, "external-executions", threadId] as const,
     lineage: (runId: string) => [...root, "lineage", runId] as const,
     context: (id: string) => [...root, "context", id] as const,
     requestMetrics: (runId: string, recordId: string) =>
@@ -242,6 +244,21 @@ export function conversationQueries(client: Client, workspaceId: string) {
             })
             .then(data),
         getNextPageParam: (page) => page.next_cursor ?? undefined,
+      }),
+    externalExecutions: (thread_id: string) =>
+      queryOptions({
+        queryKey: keys.externalExecutions(thread_id),
+        queryFn: ({ signal }) =>
+          client
+            .workspace(workspaceId)
+            .GET("/api/v1/threads/{thread_id}/tool-executions", {
+              params: {
+                path: { thread_id },
+                query: { active: true, kind: "external" },
+              },
+              signal,
+            })
+            .then(data),
       }),
     lineage: (run_id: string) =>
       infiniteQueryOptions({
@@ -588,6 +605,7 @@ export function applyThreadState(
             id === current_run?.id ||
             id === last_run?.id)) ||
         (!!previous && kind === "inbox" && id === thread.id) ||
+        (kind === "external-executions" && id === thread.id) ||
         (kind === "ranked-runs" && id === thread.id && membershipChanged) ||
         (kind === "runs" &&
           id === thread.id &&
