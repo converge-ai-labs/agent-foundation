@@ -483,7 +483,6 @@ class RootRunReceipt(SurfaceModel):
     receipt_id: str = Field(min_length=1, max_length=128)
     thread_id: str = Field(min_length=1, max_length=80)
     submitted_at: datetime
-    consume_draft_on_checkpoint: bool = False
 
     @field_validator("submitted_at")
     @classmethod
@@ -491,6 +490,12 @@ class RootRunReceipt(SurfaceModel):
         if value.tzinfo is None or value.utcoffset() is None:
             raise ValueError("Receipt timestamp must include a UTC offset")
         return value.astimezone(UTC)
+
+
+class RootSubmitReceipt(RootRunReceipt):
+    """WebUI Send acknowledgement, including the submitted draft's clear boundary."""
+
+    consume_draft_on_checkpoint: bool = False
 
 
 class MessageEditReceipt(SurfaceModel):
@@ -1117,6 +1122,7 @@ __all__ = [
     "RootRunOutcomeView",
     "RootRunReceipt",
     "RootSteerResult",
+    "RootSubmitReceipt",
     "SelectableResourceSummary",
     "SkillCatalogItemView",
     "SkillCatalogView",

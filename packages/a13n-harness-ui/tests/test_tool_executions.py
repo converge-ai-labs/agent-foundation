@@ -869,7 +869,7 @@ async def test_http_execution_status_is_non_consuming_and_cancel_is_thread_scope
     from contextlib import asynccontextmanager
 
     import httpx
-    from a13n_harness_ui.surfaces import ChildControlResult, RootControlResult
+    from a13n_harness_ui.surfaces import ChildControlResult, RootSteerResult
     from a13n_harness_ui.webui import create_webui
 
     path = _write_configuration(tmp_path)
@@ -912,7 +912,7 @@ async def test_http_execution_status_is_non_consuming_and_cancel_is_thread_scope
 
         async def steer_root(**kwargs):
             calls.append(kwargs)
-            return RootControlResult(receipt_id=kwargs["receipt_id"], accepted=True)
+            return RootSteerResult(receipt_id=kwargs["receipt_id"], accepted=True, delivery="accepted")
 
         async def steer_child(**kwargs):
             calls.append(kwargs)
@@ -939,7 +939,10 @@ async def test_http_execution_status_is_non_consuming_and_cancel_is_thread_scope
             ).record.status == "cancelled"
             for route in ("/api/operations/receipt-a/steer", f"/api/threads/{first.thread_id}/children/child-a/steer"):
                 body = {"parts": ["Focus"]} if "/operations/" in route else {"prompt": "Focus"}
-                assert (await client.post(route, json=body)).status_code == 200
+                offered = await client.post(route, json=body)
+                assert offered.status_code == 200
+                if "/operations/" in route:
+                    assert offered.json()["delivery"] == "accepted"
             assert len(calls) == 2 and all("immediate" not in call for call in calls)
 
 
@@ -976,14 +979,16 @@ async def test_global_steering_mode_defaults_immediate_for_root_and_child_but_no
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
 
-    from a13n_harness_ui.surfaces import ChildControlResult, RootControlResult
+    from a13n_harness_ui.surfaces import ChildControlResult, RootSteerResult
 
     path = _write_configuration(tmp_path)
     async with open_harness_ui_app(_settings(tmp_path / "state"), configuration_path=path) as app:
         thread = await app.create_thread()
         receipt = SimpleNamespace(receipt_id="receipt-test", thread_id=thread.thread_id)
         operation = SimpleNamespace(receipt=receipt)
-        root = AsyncMock(return_value=RootControlResult(receipt_id=receipt.receipt_id, accepted=False))
+        root = AsyncMock(
+            return_value=RootSteerResult(receipt_id=receipt.receipt_id, accepted=False, delivery="not_delivered")
+        )
         child = AsyncMock(return_value=ChildControlResult(execution_id="child-test", accepted=False))
         monkeypatch.setattr(app._root_runs, "get", AsyncMock(return_value=operation))
         monkeypatch.setattr(app._root_runs, "active", AsyncMock(return_value=operation))

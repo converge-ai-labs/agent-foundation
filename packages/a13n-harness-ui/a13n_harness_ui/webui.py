@@ -226,6 +226,7 @@ from a13n_harness_ui.surfaces import (
     RootOperationView,
     RootRunReceipt,
     RootSteerResult,
+    RootSubmitReceipt,
     RunModelOverrides,
     SkillCatalogView,
     SkillReference,
@@ -2649,7 +2650,7 @@ def create_webui(
 
     @server.post(
         "/api/threads/{thread_id}/submit",
-        response_model=RootRunReceipt,
+        response_model=RootSubmitReceipt,
         openapi_extra=_body(SubmitRequest),
         dependencies=[Depends(browser_submission)],
     )
@@ -2999,7 +3000,7 @@ def create_webui(
 
     @guest.post(
         "/threads/{thread_id}/submit",
-        response_model=RootRunReceipt,
+        response_model=RootSubmitReceipt,
         openapi_extra=_body(RootSteerRequest),
         dependencies=[Depends(require_prompt), Depends(browser_submission)],
     )

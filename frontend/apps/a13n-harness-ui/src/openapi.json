@@ -9489,7 +9489,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/RootRunReceipt"
+                  "$ref": "#/components/schemas/RootSubmitReceipt"
                 }
               }
             }
@@ -9995,7 +9995,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/RootRunReceipt"
+                  "$ref": "#/components/schemas/RootSubmitReceipt"
                 }
               }
             }
@@ -24729,11 +24729,6 @@
             "format": "date-time",
             "title": "Submitted At",
             "type": "string"
-          },
-          "consume_draft_on_checkpoint": {
-            "default": false,
-            "title": "Consume Draft On Checkpoint",
-            "type": "boolean"
           }
         },
         "required": [
@@ -24787,6 +24782,41 @@
           "delivery"
         ],
         "title": "RootSteerResult"
+      },
+      "RootSubmitReceipt": {
+        "properties": {
+          "receipt_id": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Receipt Id"
+          },
+          "thread_id": {
+            "type": "string",
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Thread Id"
+          },
+          "submitted_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Submitted At"
+          },
+          "consume_draft_on_checkpoint": {
+            "type": "boolean",
+            "title": "Consume Draft On Checkpoint",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "receipt_id",
+          "thread_id",
+          "submitted_at"
+        ],
+        "title": "RootSubmitReceipt",
+        "description": "WebUI Send acknowledgement, including the submitted draft's clear boundary."
       },
       "RunUsageView": {
         "properties": {

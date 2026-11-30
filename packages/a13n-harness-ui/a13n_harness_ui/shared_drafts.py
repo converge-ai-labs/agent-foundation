@@ -271,7 +271,7 @@ class SharedDraft:
         del captured.get("text", type=Text)[:]
         return captured.get_update(), options_clear
 
-    async def clear(self, updates: tuple[bytes, bytes | None]) -> bool:
+    async def clear(self, updates: tuple[bytes | None, bytes | None]) -> bool:
         """Consume captured identities while preserving later and concurrent edits."""
         from anyio import to_thread
 
@@ -280,9 +280,11 @@ class SharedDraft:
                 return False
 
             def apply_clear() -> tuple[Doc, Doc]:
-                candidate = composer_document()
-                candidate.apply_update(self._update)
-                candidate.apply_update(updates[0])
+                candidate = self.document
+                if updates[0] is not None:
+                    candidate = composer_document()
+                    candidate.apply_update(self._update)
+                    candidate.apply_update(updates[0])
                 options = options_document(prediction=True)
                 options.apply_update(self._options_update)
                 if updates[1] is not None:

@@ -356,17 +356,19 @@ export class ThreadDraft {
     });
     this.undo.stopCapturing();
     Y.applyUpdate(this.doc, Y.encodeStateAsUpdate(captured.doc), captureClear);
-    if (resetMode) {
-      captured.optionsDoc.getMap("options").delete("mode");
-      Y.applyUpdate(
-        this.optionsDoc,
-        Y.encodeStateAsUpdate(captured.optionsDoc),
-        captureClear,
-      );
-    }
+    if (resetMode) this.resetCapturedMode(captured);
     this.undo.clear();
     for (const key of this.uploads.keys())
       if (!this.doc.getMap("attachments").has(key)) this.uploads.delete(key);
+  }
+  resetCapturedMode(captured: DraftCapture) {
+    if (captured.draftId !== this.draftId || this.replacement) return;
+    captured.optionsDoc.getMap("options").delete("mode");
+    Y.applyUpdate(
+      this.optionsDoc,
+      Y.encodeStateAsUpdate(captured.optionsDoc),
+      captureClear,
+    );
   }
   receive(frame: Schema<"DraftFrame">) {
     if (this.draftId && this.draftId !== frame.draft_id) {

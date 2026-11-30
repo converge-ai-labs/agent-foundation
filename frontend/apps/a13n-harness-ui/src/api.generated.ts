@@ -8524,11 +8524,6 @@ export interface components {
              * Format: date-time
              */
             submitted_at: string;
-            /**
-             * Consume Draft On Checkpoint
-             * @default false
-             */
-            consume_draft_on_checkpoint?: boolean;
         };
         /** RootSteerResult */
         RootSteerResult: {
@@ -8543,6 +8538,26 @@ export interface components {
              * @enum {string}
              */
             delivery: "accepted" | "not_delivered" | "unknown";
+        };
+        /**
+         * RootSubmitReceipt
+         * @description WebUI Send acknowledgement, including the submitted draft's clear boundary.
+         */
+        RootSubmitReceipt: {
+            /** Receipt Id */
+            receipt_id: string;
+            /** Thread Id */
+            thread_id: string;
+            /**
+             * Submitted At
+             * Format: date-time
+             */
+            submitted_at: string;
+            /**
+             * Consume Draft On Checkpoint
+             * @default false
+             */
+            consume_draft_on_checkpoint?: boolean;
         };
         /** RunUsageView */
         RunUsageView: {
@@ -19113,7 +19128,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["RootRunReceipt"];
+                    "application/json": components["schemas"]["RootSubmitReceipt"];
                 };
             };
             /** @description Validation Error */
@@ -19419,7 +19434,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["RootRunReceipt"];
+                    "application/json": components["schemas"]["RootSubmitReceipt"];
                 };
             };
             /** @description Validation Error */

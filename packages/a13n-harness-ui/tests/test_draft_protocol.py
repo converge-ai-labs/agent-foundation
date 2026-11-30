@@ -486,10 +486,16 @@ async def test_stopping_native_preparation_preserves_the_shared_draft(
 ):
     from a13n_harness_ui.root_execution import RootRunExecutor
     from a13n_harness_ui.root_run import RootRunCoordinator
+    from a13n_harness_ui.shared_drafts import options_document
     from anyio import sleep_forever
 
     blocked = Event()
     persist_execution = RootRunCoordinator._persist_execution
+
+    def options(frame: dict[str, Any]) -> Map:
+        doc = options_document()
+        doc.apply_update(base64.b64decode(frame["options_update_base64"]))
+        return doc.get("options", type=Map)
 
     async def prepare(self, admission, **kwargs):
         blocked.set()
@@ -516,19 +522,35 @@ async def test_stopping_native_preparation_preserves_the_shared_draft(
                 initial = await join(editor)
                 authored = document(initial)
                 authored.get("text", type=Text).insert(0, "Keep this prompt")
-                await send(editor, initial["draft_id"], authored)
-                captured = await containing(editor, "Keep this prompt")
+                authored_options = options_document()
+                authored_options.get("options", type=Map)["mode"] = "goal"
+                await editor.send(
+                    json.dumps(
+                        {
+                            "kind": "sync",
+                            "draft_id": initial["draft_id"],
+                            "update_base64": base64.b64encode(authored.get_update()).decode(),
+                            "options_update_base64": base64.b64encode(authored_options.get_update()).decode(),
+                        }
+                    )
+                )
+                captured = await frame_until(
+                    editor, lambda f: f.get("kind") == "draft" and options(f).get("mode") == "goal"
+                )
                 response = await api.post(
                     prefix + "/submit",
                     json={
                         "parts": ["Keep this prompt"],
+                        "mode": "goal",
                         "source_id": "input_" + "1" * 32,
-                        "draft": {key: captured[key] for key in ("draft_id", "update_base64")},
+                        "draft": {key: captured[key] for key in ("draft_id", "update_base64", "options_update_base64")},
                     },
                 )
                 assert response.status_code == 200, response.text
                 assert response.json()["consume_draft_on_checkpoint"]
                 receipt = response.json()["receipt_id"]
+                reset = await frame_until(editor, lambda f: f.get("kind") == "draft" and "mode" not in options(f))
+                assert composer_values(document(reset)) == ("Keep this prompt", ())
                 with fail_after(5):
                     await blocked.wait()
                 assert (await app.get_root_operation(receipt)).status == ("running" if has_stream else "preparing")
@@ -547,4 +569,6 @@ async def test_stopping_native_preparation_preserves_the_shared_draft(
     # A new browser connection to a new App loads the original draft and later edit.
     async with listener(tmp_path, configuration_path=root, sharing=False) as (http, ws):
         async with connect(ws + prefix + "/draft/connect", proxy=None, origin=http) as editor:
-            assert composer_values(document(await join(editor))) == ("A newer edit. Keep this prompt", ())
+            restored = await join(editor)
+            assert composer_values(document(restored)) == ("A newer edit. Keep this prompt", ())
+            assert "mode" not in options(restored)

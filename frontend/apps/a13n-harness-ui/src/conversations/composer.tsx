@@ -368,8 +368,8 @@ export async function submitDraft(
       acceptedReceipt = receipt;
     }
     input.state = "accepted";
-    if (!input.preparingReceipt && !retryParts)
-      draft.clear(captured, action === "send");
+    if (input.preparingReceipt) draft.resetCapturedMode(captured);
+    else if (!retryParts) draft.clear(captured, action === "send");
     if (annotations.length)
       draft.setAnnotations(
         draft.annotations.filter((note) => !annotations.includes(note)),
@@ -919,6 +919,7 @@ export function Composer({
     !transport.shareId &&
     busy &&
     ((!externalAgent &&
+      !queuedInput &&
       activity.available_actions?.includes("cancel") &&
       !activity.available_actions.includes("steer")) ||
       !hasInput ||

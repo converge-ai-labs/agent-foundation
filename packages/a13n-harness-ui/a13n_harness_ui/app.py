@@ -389,6 +389,7 @@ from a13n_harness_ui.surfaces import (
     RootOperationView,
     RootRunReceipt,
     RootSteerResult,
+    RootSubmitReceipt,
     RunModelOverrides,
     SkillCatalogView,
     SkillReference,
@@ -2618,7 +2619,7 @@ class HarnessUiApp:
         return draft, cleared
 
     async def _clear_submitted_draft(
-        self, thread_id: str, prepared: tuple[SharedDraft, tuple[bytes, bytes | None]] | None
+        self, thread_id: str, prepared: tuple[SharedDraft, tuple[bytes | None, bytes | None]] | None
     ) -> None:
         if prepared is None:
             return
@@ -3117,10 +3118,16 @@ class HarnessUiApp:
                     default_environment,
                 )
             draft_clear = await self._prepare_draft_clear(thread_id, draft, reset_mode=True)
-            draft_source_id = None
+            draft_checkpoint = None
             if draft_clear is not None and isinstance(prompt, ComposerInput):
-                draft_source_id = prompt.source_id or f"input_{uuid4().hex}"
-                prompt = replace(prompt, source_id=draft_source_id)
+                room, (text_clear, _) = draft_clear
+                source_id = prompt.source_id or f"input_{uuid4().hex}"
+                prompt = replace(prompt, source_id=source_id)
+                draft_checkpoint = DraftCheckpoint(
+                    source_id,
+                    partial(self._clear_submitted_draft, thread_id, (room, (text_clear, None))),
+                    text_clear,
+                )
             selected_context = await self._apps().capture_context(thread_id, app_context) if app_context else ()
             goal = None
             if mode == "goal":
@@ -3195,16 +3202,19 @@ class HarnessUiApp:
                 strict_inputs=strict_inputs,
                 run_capabilities=run_capabilities,
                 on_admitted=on_admitted,
-                draft_checkpoint=DraftCheckpoint(
-                    draft_source_id,
-                    partial(self._clear_submitted_draft, thread_id, draft_clear),
-                    draft_clear[1][0],
-                )
-                if draft_source_id is not None and draft_clear is not None
-                else None,
+                draft_checkpoint=draft_checkpoint,
             )
             self._tool_executions.retry(thread_id, refresh=True)
-            if not receipt.consume_draft_on_checkpoint:
+            if (
+                draft_clear is not None
+                and isinstance(receipt, RootSubmitReceipt)
+                and receipt.consume_draft_on_checkpoint
+            ):
+                # Goal intent is consumed on admission; only the editable input waits for history.
+                room, (_, options_clear) = draft_clear
+                if options_clear is not None:
+                    await self._clear_submitted_draft(thread_id, (room, (None, options_clear)))
+            else:
                 await self._clear_submitted_draft(thread_id, draft_clear)
             return receipt
 

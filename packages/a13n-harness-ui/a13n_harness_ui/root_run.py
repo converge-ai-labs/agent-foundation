@@ -68,6 +68,7 @@ from a13n_harness_ui.surfaces import (
     RootRunOutcomeView,
     RootRunReceipt,
     RootSteerResult,
+    RootSubmitReceipt,
     RunModelOverrides,
     ThreadDeferredResponse,
 )
@@ -645,7 +646,7 @@ class RootRunCoordinator:
                 operation.composition = admission.published.reference
                 if draft_checkpoint is not None and isinstance(admission.published.value.root, ResolvedAgentNode):
                     operation.draft_checkpoint = draft_checkpoint
-                    receipt = operation.receipt = receipt.model_copy(update={"consume_draft_on_checkpoint": True})
+                    receipt = RootSubmitReceipt(**receipt.model_dump(), consume_draft_on_checkpoint=True)
                 if (
                     pending is not None
                     and admission.response is not None
