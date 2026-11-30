@@ -118,6 +118,8 @@ async def test_mcp_posts_to_the_same_inbox_without_starting_a_run(tmp_path: Path
             httpx.AsyncClient(base_url=url, headers=_AUTH) as http,
         ):
             tool = next(tool for tool in await mcp.list_tools() if tool.name == "post_to_inbox")
+            assert tool.description is not None
+            assert "Write both `title` and `message` in the user's language." in tool.description
             schema = tool.input_schema
             assert set(schema["required"]) == {"thread_id", "kind", "title", "message"}
             assert schema["properties"]["kind"]["enum"] == ["result", "needs_human", "milestone"]

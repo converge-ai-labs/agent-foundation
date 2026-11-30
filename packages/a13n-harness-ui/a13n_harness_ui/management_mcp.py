@@ -173,7 +173,8 @@ def build_management_mcp(controller: Callable[[], ThreadToolController]) -> Star
         """Post one item to the user's Inbox, linked to the specified Thread.
 
         Use `result` for a final outcome, `needs_human` for a decision or response, and `milestone`
-        for a major checkpoint. Write `message` as standalone Markdown. An Inbox post does not start a Run.
+        for a major checkpoint. Write both `title` and `message` in the user's language. Use standalone
+        Markdown for `message`. An Inbox post does not start a Run.
         """
         try:
             item = await controller().post_owner_inbox(thread_id=thread_id, kind=kind, title=title, message=message)
