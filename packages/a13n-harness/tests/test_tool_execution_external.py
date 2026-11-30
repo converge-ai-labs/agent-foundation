@@ -234,7 +234,9 @@ async def test_external_execution_payload_round_trip_preserves_request_and_termi
     assert (await _admit(runtime, external=_QUESTION)).status == "succeeded"
 
 
-@pytest.mark.parametrize(("payload", "error"), [("é" * 32768, "64 KiB"), (float("nan"), "finite")])
+@pytest.mark.parametrize(
+    ("payload", "error"), [("é" * 32768, "64 KiB"), (float("nan"), "finite")], ids=["oversized-utf8", "nan"]
+)
 def test_externally_stored_request_enforces_finite_bounded_json(payload, error) -> None:
     with pytest.raises(ValidationError, match=error):
         ExternalExecutionState(kind="client_tool", tool_identity=_REQUEST.tool_identity, arguments={"query": payload})
