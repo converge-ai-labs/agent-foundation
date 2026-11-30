@@ -9,14 +9,14 @@
 }
 .heading h2 {
   margin: 0 0 8px;
-  font-size: 16px;
+  font-size: var(--a13n-text-lg);
   font-weight: 500;
 }
 .heading p,
 .caption {
   margin: 0;
   color: var(--a13n-secondary);
-  font-size: 13px;
+  font-size: var(--a13n-text-sm);
   line-height: 1.6;
 }
 .reader {
@@ -59,7 +59,7 @@
   gap: 4px 12px;
   margin: 6px 0 12px;
   color: var(--a13n-secondary);
-  font-size: 12px;
+  font-size: var(--a13n-text-xs);
 }
 .preview {
   max-height: 9em;
@@ -68,7 +68,7 @@
 }
 .preview,
 .full {
-  font-size: 14px;
+  font-size: var(--a13n-text-md);
   overflow-wrap: anywhere;
 }
 .full {
@@ -76,7 +76,7 @@
 }
 .empty {
   color: var(--a13n-secondary);
-  font-size: 13px;
+  font-size: var(--a13n-text-sm);
   line-height: 1.6;
 }
 .own {
@@ -93,12 +93,12 @@
 }
 .ownHeading h3 {
   margin: 0;
-  font-size: 14px;
+  font-size: var(--a13n-text-md);
   font-weight: 500;
 }
 .ownHeading span {
   color: var(--a13n-secondary);
-  font-size: 12px;
+  font-size: var(--a13n-text-xs);
 }
 .own .caption {
   margin-bottom: 16px;

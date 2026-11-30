@@ -61,7 +61,7 @@
   padding: 2px 8px 2px 12px;
   border-bottom: 1px solid var(--a13n-border-soft, var(--a13n-border));
   background: var(--a13n-surface);
-  font-size: calc(var(--a13n-text-body) * 12 / 14);
+  font-size: var(--a13n-text-xs);
   color: var(--a13n-secondary);
   flex-shrink: 0;
 }
@@ -87,19 +87,19 @@
   height: 6px;
   border-radius: 999px;
   flex-shrink: 0;
-  background: var(--a13n-tertiary, #a1a1aa);
+  background: var(--a13n-tertiary);
 }
 .statusDot[data-tone="active"] {
-  background: #10b981;
+  background: var(--a13n-success);
 }
 .statusDot[data-tone="pending"] {
-  background: #f59e0b;
+  background: var(--a13n-warning);
 }
 .statusDot[data-tone="viewer"] {
-  background: #64748b;
+  background: var(--a13n-secondary);
 }
 .statusDot[data-tone="disconnected"] {
-  background: #ef4444;
+  background: var(--a13n-danger);
 }
 .actions {
   display: flex;
@@ -127,7 +127,7 @@
   color-scheme: light;
 }
 .viewport[data-terminal-theme="dark"] {
-  background: #111214;
+  background: var(--harness-terminal-dark-canvas);
   color-scheme: dark;
 }
 .emulator {
@@ -151,7 +151,7 @@
   gap: 4px;
   padding: 4px 6px;
   border: 1px solid var(--a13n-border);
-  border-radius: 10px;
+  border-radius: var(--a13n-radius-group);
   background: var(--a13n-elevated, var(--a13n-canvas));
   color: var(--a13n-text);
   box-shadow: var(--a13n-shadow);
@@ -165,7 +165,7 @@
 .search small {
   padding-inline: 4px;
   color: var(--a13n-secondary);
-  font-size: calc(var(--a13n-text-body) * 12 / 14);
+  font-size: var(--a13n-text-xs);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -180,7 +180,7 @@
   gap: 4px;
   padding: 6px 10px;
   border: 1px solid var(--a13n-border);
-  border-radius: 8px;
+  border-radius: var(--a13n-radius-row);
   background: var(--a13n-elevated, var(--a13n-surface));
   box-shadow: var(--a13n-shadow);
 }
@@ -192,7 +192,7 @@
 }
 .message {
   margin: 0;
-  font-size: calc(var(--a13n-text-body) * 12 / 14);
+  font-size: var(--a13n-text-xs);
   color: var(--a13n-secondary);
 }
 .statusNotice,
@@ -220,7 +220,7 @@
 .empty h3 {
   margin: 0;
   color: var(--a13n-text);
-  font-size: calc(var(--a13n-text-body) * 15 / 14);
+  font-size: var(--a13n-text-lg);
   font-weight: 500;
 }
 .empty p {

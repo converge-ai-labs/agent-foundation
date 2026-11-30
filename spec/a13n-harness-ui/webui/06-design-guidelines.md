@@ -2,7 +2,7 @@
 
 ## Scope
 
-This document owns Harness presentation. The [shared design system](../../frontend/design-system.md) owns common primitives and accessibility; [workbench interaction](04-workbench-interaction.md) owns behavior and state. Console dimensions and layouts do not apply here.
+This document owns Harness presentation. The [shared design system](../../frontend/design-system.md) owns common primitives and accessibility; [workbench interaction](04-workbench-interaction.md) owns behavior and state. Harness shares Console’s control density, emphasis and hover treatment while retaining its own workbench layout.
 
 Harness adopts the shared `a13n-ui` cool-neutral palette, Indigo signal, typography scale, and elevation roles directly. Settings supply the grouping and label/value language across editors, dialogs, Activity and chat options.
 
@@ -11,7 +11,7 @@ Harness adopts the shared `a13n-ui` cool-neutral palette, Indigo signal, typogra
 | Role                                                                      | Baseline                                                 |
 | ------------------------------------------------------------------------- | -------------------------------------------------------- |
 | Relationship spacing                                                      | 4, 8, 12, 16, 24, 32, 48, 64px                           |
-| Desktop controls / menu rows                                              | 32px                                                     |
+| Default and small buttons / menu rows                                     | 32px and 28px / 32px                                     |
 | Sidebar rows                                                              | 32px high; 2px between adjacent fills                    |
 | Touch targets                                                             | At least 44px; determined by pointer capability          |
 | Radius: chip / control and row / group and overlay / composer             | 6 / 8 / 12 / 16px                                        |
@@ -20,7 +20,7 @@ Harness adopts the shared `a13n-ui` cool-neutral palette, Indigo signal, typogra
 | Field groups / page sections                                              | 16 / 32px gaps                                           |
 | Default type: navigation / interface / prose / composer / code / terminal | 13 / 14 / 15 / 16 / 12 / 13px                            |
 | Type: secondary / UI label / dialog title / page title                    | 12 / 13 / 17 / 24px (scaled from interface baseline)     |
-| Weight                                                                    | 400 regular; 500 label emphasis; 600 headings            |
+| Weight                                                                    | 400 regular; 500 headings and emphasis                   |
 | Line height: prose / large heading                                        | About 1.65 / 1.1–1.3                                     |
 
 Use the existing system sans-serif and monospace stacks. The six independent sizes are viewer-local preferences under [Appearance](04-workbench-interaction.md#appearance); interface titles and secondary text scale from the interface baseline. De-emphasize supporting text through color or weight. Heading levels must be visibly distinct. Narrow touch editors retain at least 16px effective input text to avoid focus zoom without changing the stored size; narrow desktop windows retain compact controls. Navigation rows grow when needed to fit their text while retaining action space and touch targets. Appearance preferences leave browser root font size, zoom, spacing and layout widths unchanged.
@@ -35,9 +35,9 @@ Use the shared `a13n-ui` theme tokens directly, including their light and dark c
 
 Placeholder text uses a quieter theme tone than secondary labels across composer, form and search inputs. Entered text retains normal contrast; increased-contrast settings strengthen placeholders.
 
-Navigation rows and list items use flat hover and selection fills without layout shifts or weight jumps. Shared `a13n-ui` buttons, inputs, popups and dialogs retain their native primitive styling, subtle borders and elevations. Transcript disclosures use subtle hover fills and visible resting carets without heavy enclosing boxes.
+Navigation rows and list items use flat fills: hover mixes 2% foreground in light mode and 3% in dark mode; selection uses 7%. Navigation and disclosure triggers keep their geometry on press; ordinary action buttons may scale slightly. Shared `a13n-ui` buttons, inputs, popups and dialogs retain their native primitive styling, subtle borders and elevations. Transcript disclosures use subtle hover fills and visible resting carets without heavy enclosing boxes.
 
-Floating menus, popovers and dialogs retain shared `a13n-ui` overlay and floating shadows. Borders identify controls, sidebars, floating boundaries or dense row separation; ordinary grouping uses space and tone. Avoid nested frames. Where rounded surfaces are nested, inner radius is outer radius minus inset, bounded at zero.
+Floating menus, popovers and dialogs retain shared `a13n-ui` overlay and floating shadows. The tinted sidebar is borderless. Borders identify controls, floating boundaries or dense row separation; ordinary grouping uses space and tone. Avoid nested frames. Where rounded surfaces are nested, inner radius is outer radius minus inset, bounded at zero.
 
 ## Alignment and Identity
 
@@ -61,7 +61,7 @@ Rows drag directly without a grip icon. Use a compact preview and thin insertion
 
 ### Reading and Execution Details
 
-Saved conversations and New chat use a centered column capped at 760px with symmetric gutters; transcript, Activity row and composer share an axis. Left navigation retains its existing layout and controls. User bubbles fit content within a bounded width using the shared `16px 16px 6px 16px` surface bubble. User messages and intermediate and final assistant prose share primary text color, the conversation size (15px by default) and 1.65 line height. Markdown tables follow that size; heading levels use 1.5, 1.25, 1.125 and 1em at weight 600. Inline code stays relative to surrounding prose. Code blocks and line numbers use the independent code size; their toolbar labels use the compact metadata scale. Interface labels and tool rows retain their compact scale. Tool and Thought labels use quiet secondary text with subtle hover fills.
+Saved conversations and New chat use a centered column capped at 760px with symmetric gutters; transcript, Activity row and composer share an axis. Left navigation retains its existing layout and controls. User bubbles fit content within a bounded width using the shared `16px 16px 6px 16px` surface bubble. User messages and intermediate and final assistant prose share primary text color, the conversation size (15px by default) and 1.65 line height. Markdown tables follow that size; heading levels use 1.5, 1.25, 1.125 and 1em at weight 500. Inline code stays relative to surrounding prose. Code blocks and line numbers use the independent code size; their toolbar labels use the compact metadata scale. Interface labels and tool rows retain their compact scale. Tool and Thought labels use quiet secondary text with subtle hover fills.
 
 Execution stretches stay collapsed by default behind their single-line tool overview while tools run and behind **Worked** or **Worked for …** once settled, leaving all assistant prose in the conversation, under the [conversation contract](04-workbench-interaction.md#conversation-and-shared-composer). On desktop, when trailing thinking streams non-empty text in an active execution stretch (or settles with no running tool), an unboxed `144px` live-scrolling thinking preview sits directly beneath the single **Thinking** trigger with soft top and bottom edge fades, disappearing as soon as a tool call starts, the work log is opened, or the turn settles; mobile keeps its compact preview trigger and opens the full-screen reader only on demand. Omit **Work log**, tool-count summaries and tool elapsed times. Recorded Run/Thought timing uses muted tabular figures. While a thought streams or a tool call is pending, a bright highlight sweeps across its label and the corresponding execution preview. Routine pending calls use the highlight alone. Tool rows and group summaries omit receiving, waiting and running status labels, counts and pulsing dots. Settled steps, reduced-motion preferences and forced colors use static text. Assistant prose, execution labels and the preparing or working logo align with the leading edge of the composer frame.
 
@@ -106,7 +106,7 @@ Child identity is a small generated SVG glyph: a candy-colored rounded polygon w
 ## Settings, Dialogs and Popovers
 
 - Settings groups use 16px horizontal insets. Headings sit 8px above their content. Desktop rows have 8px vertical insets and a 48px minimum; controls center against the complete label/description block. Nested disclosures reuse the group's surface and inset.
-- Form dialogs use the geometry above. Text entry uses available width; short selectors may sit beside labels. Wider complex editors and readers need actual content to justify the width. Advanced sections and folder browsers scroll within a bounded body; actions stay reachable and own the footer inset once.
+- Form dialogs use the geometry above. Dialog titles and descriptions scale with interface text; popover titles use the smaller UI-label size at weight 500. Narrow dialogs reduce horizontal gutters while retaining the shared close placement and vertical spacing. Text entry uses available width; short selectors may sit beside labels. Wider complex editors and readers need actual content to justify the width. Advanced sections and folder browsers scroll within a bounded body; actions stay reachable and own the footer inset once.
 - Narrow forms stack where needed, fit the visible viewport and accommodate the software keyboard. Long values stay inspectable.
 - Menus use one 4px outer inset, aligned icon/text columns and trailing states. Separate functional groups only. Small menus need no page-style title or close button; nested choices retain one Back header. Optional explanations use help; consequences stay visible.
 - Popups fit the viewport independently of trigger width. Opening a dialog hides its originating menu through entry and exit; closing restores focus without reopening the menu. Form footers pair Cancel and the primary action; information-only dialogs use Close.

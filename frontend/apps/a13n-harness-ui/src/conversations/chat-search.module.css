@@ -65,7 +65,7 @@
   align-items: center;
   min-height: 44px;
   padding: 8px 8px;
-  border-radius: 6px;
+  border-radius: var(--a13n-radius-chip);
 }
 .result:hover,
 .result:focus-visible {

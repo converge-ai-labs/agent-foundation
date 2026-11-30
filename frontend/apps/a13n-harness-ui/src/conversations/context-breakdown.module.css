@@ -1,6 +1,6 @@
 .section {
   margin: 0 0 14px;
-  font-size: calc(var(--a13n-text-body) * 12 / 14);
+  font-size: var(--a13n-text-xs);
   font-variant-numeric: tabular-nums;
 }
 .heading,

@@ -14,9 +14,9 @@
   height: 32px;
   padding: 0 10px;
   border: 1px solid var(--a13n-border);
-  border-radius: 8px;
+  border-radius: var(--a13n-radius-row);
   background: var(--popover);
-  box-shadow: 0 3px 12px #00000014;
+  box-shadow: var(--a13n-shadow-subtle);
   color: var(--a13n-text);
   font-size: var(--harness-nav-font);
 }

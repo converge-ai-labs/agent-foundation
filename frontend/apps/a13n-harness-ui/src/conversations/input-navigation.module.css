@@ -112,7 +112,7 @@
   padding: 12px 8px;
   background: transparent;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--a13n-radius-chip);
   text-align: start;
   cursor: pointer;
 }

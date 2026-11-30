@@ -180,7 +180,7 @@
   min-width: 0;
 }
 .identity h1 {
-  font-size: calc(var(--a13n-text-body) * 16 / 14);
+  font-size: var(--a13n-text-lg);
   font-weight: 500;
   margin: 0;
   white-space: nowrap;
@@ -276,7 +276,7 @@
   width: 32px;
   display: grid;
   place-items: center;
-  border-radius: 8px;
+  border-radius: var(--a13n-radius-row);
   color: var(--a13n-secondary);
   cursor: pointer;
 }
@@ -335,7 +335,7 @@
 }
 .welcome h2,
 .unavailable h1 {
-  font-size: calc(var(--a13n-text-body) * 20 / 14);
+  font-size: var(--a13n-text-xl);
   font-weight: 500;
   letter-spacing: -0.02em;
   margin: 24px 0 12px;

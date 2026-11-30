@@ -118,7 +118,7 @@
   mask: none;
   background: transparent;
   font-family: var(--a13n-font-mono);
-  font-size: 13px;
+  font-size: var(--a13n-text-sm);
   font-weight: 500;
 }
 

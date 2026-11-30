@@ -141,7 +141,7 @@
 }
 .balanceValue {
   color: var(--a13n-text);
-  font-size: calc(var(--a13n-text-body) * 16 / 14);
+  font-size: var(--a13n-text-lg);
   font-weight: 500;
   font-variant-numeric: tabular-nums;
 }
@@ -159,7 +159,7 @@
   padding: 12px;
   background: var(--a13n-canvas);
   border: 1px solid var(--a13n-border);
-  border-radius: 8px;
+  border-radius: var(--a13n-radius-row);
 }
 .identity {
   display: grid;
@@ -230,7 +230,7 @@
 }
 .meterHeading strong {
   color: var(--a13n-text);
-  font-size: calc(var(--a13n-text-body) * 16 / 14);
+  font-size: var(--a13n-text-lg);
   font-weight: 500;
 }
 .meterHeading > span:first-child {
@@ -269,7 +269,7 @@
   background: var(--a13n-selected);
   color: var(--a13n-text);
   padding: 4px 8px;
-  border-radius: 6px;
+  border-radius: var(--a13n-radius-chip);
   overflow-wrap: anywhere;
 }
 .memberDetail,
@@ -293,7 +293,7 @@
   padding: 12px;
   background: var(--a13n-canvas);
   border: 1px solid var(--a13n-border);
-  border-radius: 8px;
+  border-radius: var(--a13n-radius-row);
 }
 .voucherRow > button {
   flex-shrink: 0;
@@ -391,7 +391,7 @@
 }
 .member {
   padding: 12px;
-  border-radius: 8px;
+  border-radius: var(--a13n-radius-row);
   background: var(--a13n-surface);
 }
 .memberNumber {
@@ -495,7 +495,7 @@
 .accountList {
   display: grid;
   border: 1px solid var(--a13n-border);
-  border-radius: 8px;
+  border-radius: var(--a13n-radius-row);
   background: var(--a13n-canvas);
   overflow: hidden;
 }

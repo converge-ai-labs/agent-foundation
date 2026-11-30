@@ -29,7 +29,7 @@
   max-width: 640px;
   padding: 12px;
   border: 1px solid var(--a13n-border);
-  border-radius: 12px;
+  border-radius: var(--a13n-radius-group);
   background: var(--a13n-surface);
 }
 .linkedPreview img,
@@ -73,7 +73,7 @@
 .markdown h4,
 .markdown h5,
 .markdown h6 {
-  font-weight: 600;
+  font-weight: 500;
   letter-spacing: var(--a13n-tracking-heading);
   line-height: 1.4;
   margin: 16px 0 8px;

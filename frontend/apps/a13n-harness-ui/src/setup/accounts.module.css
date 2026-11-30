@@ -77,7 +77,7 @@
 .loginHeader h3 {
   margin: 0;
   font-size: var(--a13n-text-lg);
-  font-weight: 600;
+  font-weight: 500;
   letter-spacing: var(--a13n-tracking-heading);
 }
 .loginStatus {
@@ -140,10 +140,10 @@
   min-width: 0;
   padding: 12px 16px;
   border: 1px dashed var(--a13n-input-border);
-  border-radius: 6px;
+  border-radius: var(--a13n-radius-chip);
   background: var(--a13n-canvas);
   color: var(--a13n-text);
-  font-size: calc(var(--a13n-text-body) * 20 / 14);
+  font-size: var(--text-xl);
   font-weight: 500;
   font-variant-numeric: tabular-nums;
   letter-spacing: 0.12em;
@@ -169,7 +169,7 @@
     padding: 16px;
   }
   .deviceCode {
-    font-size: calc(var(--a13n-text-body) * 20 / 14);
+    font-size: var(--text-xl);
   }
 }
 

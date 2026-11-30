@@ -24,7 +24,7 @@
 }
 .heading h3 span {
   color: var(--a13n-secondary);
-  font-size: calc(var(--a13n-text-body) * 13 / 14);
+  font-size: var(--a13n-text-sm);
   font-weight: 400;
 }
 .heading button {
@@ -46,11 +46,11 @@
 }
 .bulk button {
   color: var(--a13n-secondary);
-  font-size: calc(var(--a13n-text-body) * 13 / 14);
+  font-size: var(--a13n-text-sm);
 }
 .note {
   color: var(--a13n-secondary);
-  font-size: calc(var(--a13n-text-body) * 13 / 14);
+  font-size: var(--a13n-text-sm);
   margin: 8px 0;
 }
 .list {
@@ -110,7 +110,7 @@
 .toolDescription {
   display: block;
   color: var(--a13n-secondary);
-  font-size: calc(var(--a13n-text-body) * 13 / 14);
+  font-size: var(--a13n-text-sm);
   line-height: 20px;
   overflow: hidden;
   white-space: nowrap;
@@ -123,7 +123,7 @@
   border-radius: 4px;
 }
 .detail {
-  font-size: calc(var(--a13n-text-body) * 13 / 14);
+  font-size: var(--a13n-text-sm);
   padding: 8px 0;
 }
 .detail p {
@@ -133,7 +133,7 @@
   overflow-wrap: anywhere;
 }
 .detail h4 {
-  font-size: calc(var(--a13n-text-body) * 13 / 14);
+  font-size: var(--a13n-text-sm);
   font-weight: 500;
   margin: 12px 0 8px;
 }
@@ -142,19 +142,19 @@
   padding: 12px;
   overflow: auto;
   background: var(--a13n-surface);
-  border-radius: 8px;
+  border-radius: var(--a13n-radius-row);
   font-size: var(--harness-code-size);
   max-height: 240px;
 }
 .unavailable {
   color: var(--a13n-secondary);
   margin-left: 8px;
-  font-size: calc(var(--a13n-text-body) * 12 / 14);
+  font-size: var(--a13n-text-xs);
 }
 .empty {
   color: var(--a13n-secondary);
   padding: 24px 16px;
-  font-size: calc(var(--a13n-text-body) * 13 / 14);
+  font-size: var(--a13n-text-sm);
 }
 .footer {
   display: flex;
@@ -165,7 +165,7 @@
 .footer > span {
   flex: 1;
   color: var(--a13n-secondary);
-  font-size: calc(var(--a13n-text-body) * 13 / 14);
+  font-size: var(--a13n-text-sm);
 }
 .footer > div {
   display: flex;

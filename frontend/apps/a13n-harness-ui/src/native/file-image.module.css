@@ -6,7 +6,7 @@
   display: block;
   width: 100%;
   max-height: 60dvh;
-  border-radius: 10px;
+  border-radius: var(--a13n-radius-group);
 }
 .preview video {
   background: var(--a13n-canvas);
@@ -19,7 +19,7 @@
   min-height: 120px;
   padding: 16px;
   border: 0;
-  border-radius: 12px;
+  border-radius: var(--a13n-radius-group);
   background-color: var(--a13n-canvas);
   background-image: conic-gradient(
     var(--a13n-surface) 25%,

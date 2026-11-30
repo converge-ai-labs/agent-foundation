@@ -4,8 +4,8 @@
   min-width: 0;
 }
 .monitor h3 {
-  font-size: calc(var(--a13n-text-body) * 16 / 14);
-  font-weight: 600;
+  font-size: var(--a13n-text-lg);
+  font-weight: 500;
   margin: 0;
 }
 .monitor p {
@@ -32,7 +32,7 @@
   width: 100%;
   padding: 8px 12px;
   border: 1px solid var(--a13n-input-border);
-  border-radius: 8px;
+  border-radius: var(--a13n-radius-row);
   background: var(--a13n-elevated);
 }
 .toolbar > span,
@@ -74,7 +74,7 @@
 }
 .gauges > div {
   background: var(--a13n-surface);
-  border-radius: 12px;
+  border-radius: var(--a13n-radius-group);
   padding: 12px 16px;
   display: grid;
   grid-template-columns: 1fr auto;
@@ -89,7 +89,7 @@
   grid-column: 1 / -1;
 }
 .gauges strong {
-  font-size: calc(var(--a13n-text-body) * 20 / 14);
+  font-size: var(--a13n-text-xl);
   font-weight: 500;
   font-variant-numeric: tabular-nums;
 }
@@ -259,7 +259,7 @@
   gap: 8px;
   padding: 12px;
   background: var(--a13n-surface);
-  border-radius: 8px;
+  border-radius: var(--a13n-radius-row);
 }
 .monitor details {
   font-size: var(--a13n-text-body);
@@ -274,7 +274,7 @@
   overflow: auto;
   background: var(--a13n-surface);
   padding: 12px;
-  border-radius: 8px;
+  border-radius: var(--a13n-radius-row);
 }
 @media (max-width: 600px) {
   .toolbar {
@@ -314,7 +314,7 @@
   }
   .gauges strong {
     text-align: right;
-    font-size: calc(var(--a13n-text-body) * 20 / 14);
+    font-size: var(--a13n-text-xl);
   }
   .gauges small {
     grid-column: 1 / -1;
@@ -344,7 +344,7 @@
   margin: 0;
   padding: 16px;
   background: var(--a13n-surface);
-  border-radius: 12px;
+  border-radius: var(--a13n-radius-group);
 }
 .metricList dt {
   color: var(--a13n-secondary);
@@ -353,7 +353,7 @@
 }
 .metricList dd {
   margin: 0;
-  font-size: calc(var(--a13n-text-body) * 16 / 14);
+  font-size: var(--a13n-text-lg);
   font-weight: 500;
   font-variant-numeric: tabular-nums;
 }

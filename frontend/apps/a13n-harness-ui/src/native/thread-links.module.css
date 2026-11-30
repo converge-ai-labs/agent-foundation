@@ -9,7 +9,7 @@
   display: grid;
   gap: 2px;
   padding: 2px 4px 2px 8px;
-  border-radius: 8px;
+  border-radius: var(--a13n-radius-row);
 }
 .row {
   display: flex;
@@ -18,7 +18,7 @@
   min-height: 32px;
 }
 .linkRow {
-  border-radius: 8px;
+  border-radius: var(--a13n-radius-row);
   padding: 2px 4px 2px 8px;
   transition: background-color 120ms ease-out;
 }

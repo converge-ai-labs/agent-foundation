@@ -7,7 +7,7 @@
   min-width: 0;
   padding: 4px 8px;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--a13n-radius-row);
   background: transparent;
   color: var(--a13n-text-supporting);
   font-family: inherit;
@@ -17,6 +17,7 @@
   text-align: start;
   text-decoration: none;
   cursor: pointer;
+  scale: none;
   transition:
     background-color 120ms ease-out,
     color 120ms ease-out;

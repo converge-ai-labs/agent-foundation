@@ -72,7 +72,7 @@
 .summary dd {
   margin: 0;
   font-size: var(--a13n-text-2xl);
-  font-weight: 600;
+  font-weight: 500;
   letter-spacing: var(--a13n-tracking-title);
   font-variant-numeric: tabular-nums;
 }
@@ -97,7 +97,7 @@
 }
 .sectionHeader h2 {
   font-size: var(--a13n-text-lg);
-  font-weight: 600;
+  font-weight: 500;
   letter-spacing: var(--a13n-tracking-heading);
   margin: 0;
 }

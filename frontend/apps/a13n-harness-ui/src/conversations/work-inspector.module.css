@@ -76,7 +76,7 @@
 }
 .heading h2 {
   font-size: var(--a13n-text-xl);
-  font-weight: 600;
+  font-weight: 500;
   letter-spacing: var(--a13n-tracking-heading);
 }
 .tabs {
@@ -296,7 +296,7 @@
 .tasks:not(:empty),
 .notes:has(> details) {
   padding: 4px var(--harness-group-inset);
-  border-radius: 8px;
+  border-radius: var(--a13n-radius-row);
   background: var(--a13n-surface);
 }
 .notes > details {
@@ -319,7 +319,7 @@
   min-height: 128px;
   margin: 0;
   padding: 24px 16px;
-  border-radius: 8px;
+  border-radius: var(--a13n-radius-row);
   background: var(--a13n-surface);
   color: var(--a13n-secondary);
   text-align: center;

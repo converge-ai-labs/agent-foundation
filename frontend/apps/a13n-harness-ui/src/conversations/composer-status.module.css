@@ -7,7 +7,7 @@
   flex-wrap: nowrap;
   gap: 0 4px;
   color: var(--a13n-secondary);
-  font-size: calc(var(--a13n-text-body) * 12 / 14);
+  font-size: var(--a13n-text-xs);
   font-variant-numeric: tabular-nums;
 }
 .metrics[data-debug] {
@@ -86,7 +86,7 @@ button.metric {
 .contextCapacity {
   margin-top: 16px;
   font-size: var(--a13n-text-xl);
-  font-weight: 600;
+  font-weight: 500;
   letter-spacing: var(--a13n-tracking-heading);
 }
 .contextMeter {
@@ -120,7 +120,7 @@ button.metric {
   grid-row: 2;
   margin: 0;
   font-size: var(--a13n-text-xl);
-  font-weight: 600;
+  font-weight: 500;
   letter-spacing: var(--a13n-tracking-heading);
 }
 .usageOverview dd strong {
@@ -175,7 +175,7 @@ button.metric {
 .emptyScope {
   margin: 16px 0;
   padding: 24px 16px;
-  border-radius: 8px;
+  border-radius: var(--a13n-radius-row);
   background: var(--a13n-surface);
   text-align: center;
   color: var(--a13n-secondary);
@@ -184,7 +184,7 @@ button.metric {
 .breakdown {
   margin-block: 8px;
   background: var(--a13n-surface);
-  border-radius: 8px;
+  border-radius: var(--a13n-radius-row);
 }
 .breakdown > .numbers,
 .breakdown > .scope {
@@ -270,7 +270,7 @@ button.metric {
   margin-block: 16px 12px;
 }
 .contextNumbers[data-unknown-limit] dd {
-  font-size: calc(var(--a13n-text-body) * 20 / 14);
+  font-size: var(--a13n-text-xl);
   line-height: 1.2;
   letter-spacing: -0.02em;
 }
@@ -329,7 +329,7 @@ button.metric {
   padding: 4px;
   margin-top: 12px;
   background: var(--a13n-surface);
-  border-radius: 6px;
+  border-radius: var(--a13n-radius-chip);
 }
 .scopeSelector button {
   flex: 1;
@@ -477,14 +477,14 @@ button.metric:focus-visible {
   gap: 8px;
 }
 .contextHero strong {
-  font-size: calc(var(--a13n-text-body) * 28 / 14);
+  font-size: var(--a13n-text-2xl);
   line-height: 1.2;
   font-weight: 500;
   letter-spacing: -0.04em;
 }
 .contextHero span {
   color: var(--a13n-secondary);
-  font-size: calc(var(--a13n-text-body) * 12 / 14);
+  font-size: var(--a13n-text-xs);
 }
 .contextHero .contextPercent {
   font-size: var(--a13n-text-body);
@@ -494,7 +494,7 @@ button.metric:focus-visible {
   margin: 0;
   gap: 4px 16px;
   align-items: baseline;
-  font-size: calc(var(--a13n-text-body) * 12 / 14);
+  font-size: var(--a13n-text-xs);
 }
 .contextStats .numbers:empty {
   display: none;
@@ -519,7 +519,7 @@ button.metric:focus-visible {
   margin: 12px 0 0;
   padding-top: 12px;
   border-top: 1px solid var(--a13n-border-soft);
-  font-size: calc(var(--a13n-text-body) * 12 / 14);
+  font-size: var(--a13n-text-xs);
 }
 .contextCache dt {
   color: var(--a13n-secondary);

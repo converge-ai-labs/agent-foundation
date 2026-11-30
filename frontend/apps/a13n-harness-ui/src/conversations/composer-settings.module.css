@@ -24,7 +24,7 @@
 .title {
   flex: 1;
   font-size: var(--a13n-text-sm);
-  font-weight: 600;
+  font-weight: 500;
 }
 .header > button {
   width: 28px;
@@ -322,7 +322,7 @@
     padding: 8px 16px 4px;
   }
   .sheet .title {
-    font-size: calc(var(--a13n-text-body) * 16 / 14);
+    font-size: var(--a13n-text-lg);
     line-height: 20px;
   }
   .sheet .body {
@@ -335,7 +335,7 @@
   color: var(--a13n-text);
 }
 .choice {
-  border-radius: 6px;
+  border-radius: var(--a13n-radius-chip);
 }
 .value {
   display: inline-flex;
@@ -415,7 +415,7 @@
 .effortPanel .title {
   min-width: 0;
   text-align: center;
-  font-size: calc(var(--a13n-text-body) * 1.15);
+  font-size: var(--a13n-text-lg);
   line-height: 1.4;
   overflow-wrap: anywhere;
 }
@@ -549,7 +549,7 @@
   max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
-  font-size: calc(var(--a13n-text-body) * 0.84);
+  font-size: var(--a13n-text-xs);
   font-weight: 400;
   line-height: 16px;
   color: var(--a13n-secondary);

@@ -15,7 +15,6 @@
   padding: 0 12px;
   min-height: var(--work-header-height);
   flex-shrink: 0;
-  border-bottom: 1px solid var(--a13n-border-soft);
 }
 /* Toolbar controls share one 32px height; touch devices keep
    a centered 44px hit area from Button. */
@@ -199,7 +198,7 @@
 .newTabChoices h2 {
   margin: 0 0 8px;
   font-size: var(--a13n-text-xl);
-  font-weight: 600;
+  font-weight: 500;
   letter-spacing: var(--a13n-tracking-heading);
 }
 .newTabChoices > p {
@@ -236,7 +235,7 @@
 .newTabChoices small {
   margin-top: 4px;
   color: var(--a13n-secondary);
-  font-size: calc(var(--a13n-text-body) * 12 / 14);
+  font-size: var(--a13n-text-xs);
   font-weight: 400;
 }
 .resizeHandle {
@@ -629,7 +628,7 @@
   display: flex;
   align-items: center;
   margin-bottom: 4px;
-  border-radius: 6px;
+  border-radius: var(--a13n-radius-chip);
 }
 .fileLink,
 .changeRow {
@@ -647,7 +646,7 @@
   min-width: 0;
   width: 100%;
   text-align: left;
-  border-radius: 6px;
+  border-radius: var(--a13n-radius-chip);
 }
 .changeRow {
   margin-bottom: 4px;
@@ -717,7 +716,7 @@
 }
 .unsupportedPreview strong {
   color: var(--a13n-text);
-  font-size: 14px;
+  font-size: var(--a13n-text-md);
   font-weight: 500;
 }
 .previewFileMark {
@@ -813,7 +812,7 @@
 .notice {
   padding: 12px;
   background: var(--a13n-surface);
-  border-radius: 6px;
+  border-radius: var(--a13n-radius-chip);
   display: grid;
   gap: 12px;
   font-size: var(--a13n-text-body);
@@ -871,7 +870,7 @@
   flex-wrap: wrap;
   background: var(--a13n-surface);
   padding: 8px;
-  border-radius: 6px;
+  border-radius: var(--a13n-radius-chip);
 }
 .buffers > small {
   flex-basis: 100%;
@@ -1021,7 +1020,7 @@
   --diff-deleted: light-dark(#fbe9e9, #402525);
   --diff-hunk: light-dark(#edf2f8, #232f40);
   border: 1px solid var(--a13n-border);
-  border-radius: 6px;
+  border-radius: var(--a13n-radius-chip);
   min-height: 220px;
 }
 
@@ -1050,7 +1049,7 @@
   bottom: 12px;
   padding: 4px 8px;
   background: var(--a13n-bg);
-  border-radius: 6px;
+  border-radius: var(--a13n-radius-chip);
   z-index: 1;
 }
 
@@ -1154,7 +1153,7 @@
   justify-content: center;
   gap: 9px;
   color: var(--a13n-secondary);
-  font-size: 12px;
+  font-size: var(--a13n-text-xs);
 }
 .previewStage:has([data-file-pending]) > .loadingPreview {
   display: flex;
@@ -1173,7 +1172,7 @@
   place-items: center;
   width: 42px;
   height: 42px;
-  border-radius: 12px;
+  border-radius: var(--a13n-radius-group);
   background: var(--a13n-surface);
 }
 .loadingPreview span {

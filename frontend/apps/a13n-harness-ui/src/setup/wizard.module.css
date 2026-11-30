@@ -35,7 +35,7 @@
   margin: 0;
 }
 .title {
-  font-size: calc(var(--a13n-text-body) * 20 / 14);
+  font-size: var(--a13n-text-2xl);
   font-weight: 500;
   line-height: 1.25;
 }
@@ -62,7 +62,7 @@
   border-radius: 50%;
   border: 1px solid var(--a13n-border);
   background: transparent;
-  font-size: 11px;
+  font-size: var(--a13n-text-2xs);
   font-weight: 500;
   font-variant-numeric: tabular-nums;
 }
@@ -91,7 +91,7 @@
 }
 .content h2 {
   margin: 0;
-  font-size: calc(var(--a13n-text-body) * 16 / 14);
+  font-size: var(--a13n-text-lg);
   font-weight: 500;
   line-height: 1.375;
   outline: none;
@@ -106,7 +106,7 @@
   gap: 8px;
 }
 .content h3.sectionHeading {
-  font-size: calc(var(--a13n-text-body) * 13 / 14);
+  font-size: var(--a13n-text-sm);
   font-weight: 500;
   color: var(--a13n-secondary);
 }
@@ -148,7 +148,7 @@
   min-width: 0;
   color: var(--a13n-text);
   border: 1px solid var(--a13n-border-soft);
-  border-radius: 8px;
+  border-radius: var(--a13n-radius-row);
   background: var(--a13n-canvas);
   text-align: start;
   cursor: pointer;
@@ -265,7 +265,7 @@
   align-items: flex-start;
   gap: 8px;
   padding: 10px 12px;
-  border-radius: 8px;
+  border-radius: var(--a13n-radius-row);
   background: var(--a13n-surface);
 }
 .comparison > svg {
@@ -296,7 +296,7 @@
   display: grid;
   gap: 8px;
   padding: 16px 16px;
-  border-radius: 10px;
+  border-radius: var(--a13n-radius-group);
   background: var(--a13n-surface);
   font-size: var(--a13n-text-body);
 }
@@ -338,7 +338,7 @@
   flex-basis: 100%;
   margin: 0;
   color: var(--a13n-secondary);
-  font-size: calc(var(--a13n-text-body) * 13 / 14);
+  font-size: var(--a13n-text-sm);
   line-height: 1.3;
 }
 .footer {
@@ -386,7 +386,7 @@
   }
   .steps li {
     gap: 4px;
-    font-size: calc(var(--a13n-text-body) * 13 / 14);
+    font-size: var(--a13n-text-sm);
   }
   .steps li > span {
     width: 18px;

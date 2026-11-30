@@ -13,7 +13,7 @@
   margin: 0 0 8px;
   text-align: center;
   font-size: var(--a13n-text-2xl);
-  font-weight: 600;
+  font-weight: 500;
   line-height: 1.25;
   letter-spacing: var(--a13n-tracking-title);
 }
@@ -102,7 +102,7 @@
   width: min(var(--harness-reading-width), 100% - 84px);
   margin: 0 auto 12px;
   padding: 12px 12px;
-  border-radius: 12px;
+  border-radius: var(--a13n-radius-group);
   background: var(--a13n-surface);
   font-size: var(--a13n-text-body);
   line-height: 1.5;
@@ -146,7 +146,7 @@
     padding: 12vh 0 0;
   }
   .inputArea > .welcome {
-    font-size: calc(var(--a13n-text-body) * 20 / 14);
+    font-size: var(--a13n-text-xl);
   }
   .context {
     gap: 8px;

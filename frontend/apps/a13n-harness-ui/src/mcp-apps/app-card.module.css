@@ -2,7 +2,7 @@
   min-width: 0;
   margin-block: 12px 24px;
   overflow: hidden;
-  border-radius: 12px;
+  border-radius: var(--a13n-radius-group);
   background: var(--a13n-surface);
 }
 .header {
@@ -60,7 +60,7 @@
   padding: 12px;
   margin-bottom: 12px;
   background: var(--a13n-elevated);
-  border-radius: 10px;
+  border-radius: var(--a13n-radius-group);
 }
 .requestHeading {
   display: flex;

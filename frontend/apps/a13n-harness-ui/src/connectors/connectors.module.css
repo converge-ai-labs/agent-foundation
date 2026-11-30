@@ -13,7 +13,7 @@
 .header h2,
 .fields h3 {
   margin: 0;
-  font-size: 16px;
+  font-size: var(--a13n-text-lg);
   font-weight: 500;
 }
 .header > strong {

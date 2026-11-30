@@ -28,7 +28,7 @@
 .instructions {
   min-height: 96px;
   padding: 0;
-  border-radius: 8px;
+  border-radius: var(--a13n-radius-row);
   font-size: var(--a13n-text-body);
   line-height: 21px;
 }

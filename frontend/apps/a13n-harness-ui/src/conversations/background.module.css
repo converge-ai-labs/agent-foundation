@@ -19,7 +19,7 @@
   align-items: center;
   gap: 2px;
   color: var(--a13n-secondary);
-  font-size: 12px;
+  font-size: var(--a13n-text-xs);
   line-height: 1;
 }
 .toggleBadge svg {
@@ -53,7 +53,7 @@
 }
 .card h2 {
   font-size: var(--a13n-text-sm);
-  font-weight: 600;
+  font-weight: 500;
   margin: 0;
 }
 .cardBody {
@@ -103,7 +103,7 @@
   display: flex;
   align-items: center;
   padding-inline: 4px;
-  border-radius: 8px;
+  border-radius: var(--a13n-radius-row);
 }
 .row:hover,
 .row:focus-within {
@@ -118,7 +118,7 @@
   flex: 1;
   min-width: 0;
   padding: 6px 0 6px 4px;
-  border-radius: 8px;
+  border-radius: var(--a13n-radius-row);
   text-align: left;
   background: none;
   color: inherit;
@@ -137,7 +137,7 @@
   height: 16px;
 }
 .name {
-  line-height: calc(var(--a13n-text-body) * 20 / 14);
+  line-height: 1.5;
   grid-column: 2;
   grid-row: 1;
   min-width: 0;
@@ -163,10 +163,10 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  line-height: calc(var(--a13n-text-body) * 20 / 14);
+  line-height: 1.5;
   grid-column: 3;
   grid-row: 1;
-  font-size: calc(var(--a13n-text-body) * 13 / 14);
+  font-size: var(--a13n-text-sm);
   color: var(--a13n-secondary);
   text-align: right;
   white-space: nowrap;
@@ -295,7 +295,7 @@
   overflow-wrap: anywhere;
   background: var(--a13n-surface);
   padding: 12px;
-  border-radius: 8px;
+  border-radius: var(--a13n-radius-row);
 }
 .noticeLink {
   display: inline-flex;

@@ -1,9 +1,12 @@
 /* System typography and native a13n-ui cool-neutral surfaces carry the workbench. */
 :root {
   color-scheme: light;
-  --text-sm: calc(var(--a13n-text-body) * 13 / 14);
+  --font-weight-semibold: 500;
+  --font-weight-bold: 500;
+  --accent: color-mix(in srgb, var(--foreground) 2%, transparent);
+  --text-sm: var(--a13n-text-sm);
   --text-sm--line-height: 1.45;
-  --text-xs: calc(var(--a13n-text-body) * 12 / 14);
+  --text-xs: var(--a13n-text-xs);
   --text-base: calc(var(--a13n-text-body) * 16 / 14);
   --text-lg: calc(var(--a13n-text-body) * 18 / 14);
   --text-xl: calc(var(--a13n-text-body) * 20 / 14);
@@ -28,6 +31,8 @@
   --a13n-identity-ink: #231f33;
   --a13n-identity-light: #fff;
   --harness-terminal-size: 13px;
+  --harness-terminal-dark-canvas: #111214;
+  --harness-terminal-dark-text: #ececee;
   --a13n-text-body: 14px;
   /* Align Harness radii and reading measure with shared a13n-ui tokens. */
   --harness-radius-control: var(--a13n-radius-row);
@@ -57,6 +62,13 @@
 
 :root.dark {
   color-scheme: dark;
+  --accent: color-mix(in srgb, var(--foreground) 3%, transparent);
+}
+
+@layer base {
+  .a13n-root :is(h1, h2, h3, h4, h5, h6, strong, b) {
+    font-weight: 500;
+  }
 }
 
 /* The workbench is an app surface: the page itself never pans sideways,
@@ -156,16 +168,24 @@ body {
   display: grid;
   gap: 16px;
 }
-[data-a13n-modal]:has(> [data-slot="dialog-footer"])
-  [data-slot="dialog-panel"] {
-  padding-bottom: 0;
+[data-slot="dialog-title"] {
+  font-size: var(--a13n-text-xl);
+  line-height: 1.35;
 }
-[data-a13n-modal] [data-slot="dialog-panel"]:empty {
-  display: none;
+[data-slot="dialog-description"] {
+  font-size: var(--a13n-text-sm);
+  line-height: 1.65;
 }
-[data-a13n-modal] [data-slot="dialog-title"],
-[data-a13n-modal] [data-slot="dialog-description"] {
+:is([data-slot="dialog-title"], [data-slot="dialog-description"]) {
   overflow-wrap: anywhere;
+}
+[data-slot="popover-title"] {
+  font-size: var(--a13n-text-sm);
+  font-weight: 500;
+  line-height: 1.45;
+}
+[data-slot="collapsible-trigger"] {
+  scale: none;
 }
 
 [data-slot="combobox-positioner"] > span {
@@ -199,28 +219,21 @@ body {
   [data-slot="menu-link-item"],
   [data-slot="menu-checkbox-item"],
   [data-slot="menu-radio-item"],
-  [data-slot="menu-sub-trigger"] {
-    min-height: 44px;
+  [data-slot="menu-sub-trigger"],
+  [data-slot="select-item"],
+  [data-slot="combobox-item"] {
+    min-height: var(--harness-menu-row);
   }
 }
 
-@media (max-width: 600px) {
-  [data-a13n-modal] > :is([data-slot="dialog-close"], button[aria-label]) {
-    top: 12px;
-    right: 8px;
-    width: var(--harness-control-height);
-    height: var(--harness-control-height);
-  }
+/* Shared dialogs own close placement and block spacing. Narrow form dialogs
+   only reduce the side gutters and keep the header clear of the close button. */
+@media (width < 40rem) {
   [data-a13n-modal] [data-slot="dialog-header"] {
-    padding: 16px 56px 16px 16px;
+    padding-inline-start: 16px;
   }
-  [data-a13n-modal] [data-slot="dialog-panel"] {
+  [data-a13n-modal]
+    :is([data-slot="dialog-panel"], [data-slot="dialog-footer"]) {
     padding-inline: 16px;
-  }
-  [data-a13n-modal] [data-slot="dialog-footer"] {
-    padding: 16px;
-  }
-  [data-a13n-modal] [data-a13n-form-actions] {
-    padding-bottom: 16px;
   }
 }

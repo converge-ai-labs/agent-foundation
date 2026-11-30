@@ -1,6 +1,6 @@
 .list {
   padding: 4px;
-  border-radius: 8px;
+  border-radius: var(--a13n-radius-row);
   background: var(--a13n-surface);
 }
 .project {

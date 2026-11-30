@@ -48,7 +48,7 @@
   text-decoration: none;
   white-space: nowrap;
   font-size: var(--a13n-text-md);
-  font-weight: 600;
+  font-weight: 500;
   letter-spacing: var(--a13n-tracking-heading);
   border-radius: var(--a13n-radius-row);
 }
@@ -61,7 +61,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: calc(var(--a13n-text-body) * 16 / 14);
+  font-size: var(--a13n-text-lg);
   font-weight: 500;
 }
 .sidebarCaption {
@@ -101,7 +101,7 @@
   border-radius: 50%;
   color: white;
   font-size: var(--a13n-text-xs);
-  font-weight: 600;
+  font-weight: 500;
 }
 .profileName {
   overflow: hidden;
@@ -201,7 +201,7 @@
 }
 .main :where(h1) {
   font-size: var(--a13n-text-2xl);
-  font-weight: 600;
+  font-weight: 500;
   line-height: 1.25;
   letter-spacing: var(--a13n-tracking-title);
   margin: 0 0 8px;
@@ -209,7 +209,7 @@
 }
 .main :where(h2) {
   font-size: var(--a13n-text-lg);
-  font-weight: 600;
+  font-weight: 500;
   letter-spacing: var(--a13n-tracking-heading);
   line-height: 1.4;
   margin: 0 0 16px;
@@ -328,7 +328,7 @@
 }
 .hero h2 {
   font-size: var(--a13n-text-xl);
-  font-weight: 600;
+  font-weight: 500;
   letter-spacing: var(--a13n-tracking-heading);
   margin: 12px 0;
 }
@@ -350,7 +350,7 @@
 }
 .heroStats strong {
   font-size: var(--a13n-text-xl);
-  font-weight: 600;
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
 }
 .heroStats span {
@@ -503,7 +503,7 @@
 .errorNotice {
   flex-wrap: wrap;
   border: 1px solid var(--a13n-border);
-  border-radius: 6px;
+  border-radius: var(--a13n-radius-chip);
 }
 .errorMessage {
   display: flex;
@@ -725,7 +725,7 @@
 }
 .accessCard h1 {
   font-size: var(--a13n-text-xl);
-  font-weight: 600;
+  font-weight: 500;
   letter-spacing: var(--a13n-tracking-heading);
 }
 .accessCard p {
@@ -814,14 +814,14 @@
     gap: 24px;
   }
   .hero h2 {
-    font-size: calc(var(--a13n-text-body) * 20 / 14);
+    font-size: var(--a13n-text-xl);
   }
   .heroStats {
     display: flex;
     gap: 12px;
   }
   .heroStats strong {
-    font-size: calc(var(--a13n-text-body) * 20 / 14);
+    font-size: var(--a13n-text-xl);
   }
   .panel {
     padding: 16px;
@@ -932,14 +932,14 @@ body:has(.settingsContent) [data-slot="select-list"] {
 .settingsContent .pageHeader > div > h1 {
   min-height: var(--harness-control-height);
   font-size: var(--a13n-text-2xl);
-  font-weight: 600;
+  font-weight: 500;
   letter-spacing: var(--a13n-tracking-title);
   line-height: 1.25;
 }
 .settingsContent .pageHeader > div > h2 {
   min-height: 24px;
   font-size: var(--a13n-text-lg);
-  font-weight: 600;
+  font-weight: 500;
   letter-spacing: var(--a13n-tracking-heading);
   line-height: 20px;
 }
@@ -960,7 +960,7 @@ body:has(.settingsContent) [data-slot="select-list"] {
 .emptyList {
   margin: 0;
   padding: 16px 12px;
-  border-radius: 8px;
+  border-radius: var(--a13n-radius-row);
   color: var(--a13n-secondary);
   font-size: var(--a13n-text-body);
   line-height: 20px;
@@ -1098,7 +1098,7 @@ body:has(.settingsContent) [data-slot="select-list"] {
   align-items: center;
   gap: 12px;
   padding: 8px;
-  border-radius: 6px;
+  border-radius: var(--a13n-radius-chip);
   font-size: var(--a13n-text-body);
   cursor: pointer;
   overflow-wrap: anywhere;
@@ -1131,7 +1131,7 @@ body:has(.settingsContent) [data-slot="select-list"] {
 }
 .agentSelectionKind {
   flex: none;
-  font-size: 12px;
+  font-size: var(--a13n-text-xs);
   color: var(--a13n-secondary);
 }
 /* Unknown route: a centered state, like other empty states. */
@@ -1150,7 +1150,7 @@ body:has(.settingsContent) [data-slot="select-list"] {
   margin: 0;
   color: var(--a13n-text);
   font-size: var(--a13n-text-lg);
-  font-weight: 600;
+  font-weight: 500;
 }
 .notFound p {
   margin: 0 0 8px;
@@ -1207,7 +1207,7 @@ body:has(.settingsContent) [data-slot="select-list"] {
   width: 30px;
   height: 30px;
   font-size: var(--a13n-text-sm);
-  font-weight: 600;
+  font-weight: 500;
 }
 .sidebarFooter .workspacePerson small {
   padding: 0;
@@ -1243,7 +1243,7 @@ body:has(.settingsContent) [data-slot="select-list"] {
 
 .pageHeader > div > h1 {
   font-size: var(--a13n-text-2xl);
-  font-weight: 600;
+  font-weight: 500;
   letter-spacing: var(--a13n-tracking-title);
 }
 

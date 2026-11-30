@@ -162,11 +162,11 @@
 }
 .item[data-unread] .title {
   color: var(--a13n-text);
-  font-weight: 600;
+  font-weight: 500;
 }
 .item[data-expanded] .title {
   color: var(--a13n-text);
-  font-weight: 600;
+  font-weight: 500;
   white-space: normal;
   overflow-wrap: anywhere;
 }
@@ -382,7 +382,7 @@
   margin: 8px 0;
   padding: 12px;
   border: 1px solid var(--a13n-border);
-  border-radius: 8px;
+  border-radius: var(--a13n-radius-row);
   background: var(--a13n-surface);
   scroll-margin-top: 16px;
 }
@@ -448,7 +448,7 @@
   block-size: var(--post-action-block-size);
   padding: 0;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--a13n-radius-row);
   background: transparent;
   color: var(--a13n-secondary);
   cursor: pointer;
@@ -514,6 +514,6 @@
 .postTitle {
   color: var(--a13n-text);
   font-size: var(--a13n-text-body);
-  font-weight: 600;
+  font-weight: 500;
   overflow-wrap: anywhere;
 }

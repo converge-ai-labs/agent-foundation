@@ -74,7 +74,7 @@
   min-height: 40px;
   padding: 6px 8px;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--a13n-radius-row);
   background: none;
   color: inherit;
   font: inherit;
@@ -201,7 +201,7 @@
   border-radius: 999px;
   background: var(--a13n-selected);
   color: var(--a13n-secondary);
-  font-size: 11px;
+  font-size: var(--a13n-text-2xs);
   font-weight: 500;
   line-height: 1;
   white-space: nowrap;
@@ -224,7 +224,7 @@
 .nativeOptions > summary {
   width: fit-content;
   color: var(--a13n-secondary);
-  font-size: 12px;
+  font-size: var(--a13n-text-xs);
   font-weight: 500;
   cursor: pointer;
 }
@@ -242,13 +242,13 @@
 .subLabel {
   margin: 0;
   color: var(--a13n-secondary);
-  font-size: 12px;
+  font-size: var(--a13n-text-xs);
   font-weight: 500;
 }
 .mutedHint {
   margin: 0;
   color: var(--a13n-tertiary, var(--a13n-secondary));
-  font-size: 12px;
+  font-size: var(--a13n-text-xs);
   line-height: 1.5;
 }
 .backendActions {
@@ -265,7 +265,7 @@
 }
 .manageLink {
   color: var(--a13n-secondary);
-  font-size: 12px;
+  font-size: var(--a13n-text-xs);
   text-decoration: underline;
   text-underline-offset: 2px;
 }

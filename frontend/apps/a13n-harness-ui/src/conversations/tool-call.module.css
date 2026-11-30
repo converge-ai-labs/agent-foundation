@@ -120,10 +120,10 @@
   }
 }
 .tool[data-state="failed"] .phase {
-  color: var(--destructive);
+  color: var(--a13n-danger);
 }
 .error {
-  color: var(--destructive);
+  color: var(--a13n-danger);
 }
 .fileLink {
   margin: 0;
@@ -258,10 +258,10 @@
   padding: 12px;
 }
 .add {
-  background: color-mix(in srgb, #22c55e 12%, transparent);
+  background: color-mix(in srgb, var(--a13n-success) 12%, transparent);
 }
 .remove {
-  background: color-mix(in srgb, #ef4444 12%, transparent);
+  background: color-mix(in srgb, var(--destructive) 12%, transparent);
 }
 .hunk {
   color: var(--muted-foreground);
@@ -271,13 +271,10 @@
   color: var(--muted-foreground);
 }
 .addCount {
-  color: #15803d;
+  color: var(--success-foreground);
 }
 .removeCount {
-  color: var(--destructive);
-}
-:global(.dark) .addCount {
-  color: #4ade80;
+  color: var(--a13n-danger);
 }
 .format {
   display: flex;
@@ -399,7 +396,7 @@
   gap: 4px;
 }
 .operation[data-state="failed"] .phase {
-  color: var(--destructive);
+  color: var(--a13n-danger);
 }
 .recordedDisclosure
   > [data-slot="disclosure-surface"]
@@ -555,7 +552,7 @@
   max-height: 24rem;
   height: auto;
   object-fit: contain;
-  border-radius: 8px;
+  border-radius: var(--a13n-radius-row);
 }
 
 .tool [data-slot="disclosure-heading"] {

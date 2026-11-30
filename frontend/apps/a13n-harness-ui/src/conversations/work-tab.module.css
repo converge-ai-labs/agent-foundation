@@ -16,7 +16,7 @@
 .note {
   width: 100%;
   text-align: start;
-  border-radius: 6px;
+  border-radius: var(--a13n-radius-chip);
   overflow-wrap: anywhere;
 }
 .task:hover,
@@ -62,7 +62,7 @@
 .reader h3 {
   margin: 0 0 14px;
   font-size: 1.15em;
-  font-weight: 600;
+  font-weight: 500;
   line-height: 1.4;
 }
 .status {

@@ -7,7 +7,7 @@
   padding: 0 8px;
   height: 20px;
   border: 1px dashed var(--a13n-border);
-  border-radius: 6px;
+  border-radius: var(--a13n-radius-chip);
   background: transparent;
   color: var(--a13n-secondary);
   font-family: var(--font-mono, ui-monospace, monospace);
@@ -29,7 +29,7 @@
   position: relative;
   margin-top: 8px;
   border: 1px dashed var(--a13n-border);
-  border-radius: 10px;
+  border-radius: var(--a13n-radius-group);
   background: var(--a13n-surface);
   font-size: var(--harness-code-size);
 }
@@ -66,13 +66,10 @@
 .badge {
   padding: 1px 8px;
   border-radius: 999px;
-  background: color-mix(in srgb, #d97706 16%, transparent);
-  color: #92400e;
+  background: color-mix(in srgb, var(--a13n-warning) 16%, transparent);
+  color: var(--warning-foreground);
   font-size: var(--a13n-text-body);
   font-weight: 500;
-}
-:global(.dark) .badge {
-  color: #fbbf24;
 }
 .copy {
   position: absolute;
@@ -80,7 +77,7 @@
   right: 4px;
   min-height: 32px;
   padding: 4px 8px;
-  border-radius: 6px;
+  border-radius: var(--a13n-radius-chip);
   border: 0;
   background: transparent;
   color: inherit;

@@ -11,7 +11,7 @@
 .menuValue {
   margin-inline-start: auto;
   color: var(--a13n-secondary);
-  font-size: calc(var(--a13n-text-body) * 12 / 14);
+  font-size: var(--a13n-text-xs);
   white-space: nowrap;
 }
 .controlOverlay {
@@ -32,17 +32,17 @@
   max-width: 300px;
   padding: 20px 24px;
   border: 1px solid var(--a13n-input-border);
-  border-radius: 12px;
+  border-radius: var(--a13n-radius-group);
   background: var(--a13n-elevated);
   color: var(--a13n-text);
   box-shadow: var(--a13n-shadow);
   text-align: center;
-  font-size: calc(var(--a13n-text-body) * 12 / 14);
+  font-size: var(--a13n-text-xs);
   line-height: 1.6;
 }
 .controlHint strong {
   font-size: var(--a13n-text-body);
-  font-weight: 600;
+  font-weight: 500;
 }
 .controlHint > span {
   color: var(--a13n-secondary);
@@ -65,8 +65,8 @@
   text-align: center;
 }
 .empty strong {
-  font-size: calc(var(--a13n-text-body) * 15 / 14);
-  font-weight: 600;
+  font-size: var(--a13n-text-lg);
+  font-weight: 500;
 }
 .empty p {
   max-width: 310px;
@@ -76,7 +76,7 @@
 }
 .notice {
   margin: 4px 12px;
-  font-size: calc(var(--a13n-text-body) * 12 / 14);
+  font-size: var(--a13n-text-xs);
   color: var(--a13n-text);
 }
 .toolbar {
@@ -95,7 +95,7 @@
   margin-right: auto;
   padding-inline: 4px;
   color: var(--a13n-secondary);
-  font-size: calc(var(--a13n-text-body) * 12 / 14);
+  font-size: var(--a13n-text-xs);
 }
 .desktop {
   flex: 1;
@@ -192,11 +192,11 @@
   justify-content: space-between;
   gap: 4px 12px;
   padding: 8px 12px;
-  border-radius: 8px;
+  border-radius: var(--a13n-radius-row);
   background: var(--a13n-elevated);
   color: var(--a13n-text);
   box-shadow: var(--a13n-shadow);
-  font-size: calc(var(--a13n-text-body) * 12 / 14);
+  font-size: var(--a13n-text-xs);
   pointer-events: none;
 }
 

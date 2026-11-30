@@ -47,7 +47,7 @@
   min-height: 44px;
   gap: 10px;
   padding: 4px 20px 8px;
-  font-size: calc(var(--a13n-text-body) * 12 / 14);
+  font-size: var(--a13n-text-xs);
   color: var(--a13n-secondary);
 }
 .spacer {
@@ -59,10 +59,10 @@
   height: 28px;
   padding: 0 6px;
   border: 1px solid var(--a13n-input-border);
-  border-radius: 6px;
+  border-radius: var(--a13n-radius-chip);
   background: var(--a13n-elevated);
   color: var(--a13n-text);
-  font-size: calc(var(--a13n-text-body) * 12 / 14);
+  font-size: var(--a13n-text-xs);
 }
 .swatch {
   width: 20px;
@@ -107,7 +107,7 @@
   max-width: 100%;
   min-height: 80px;
   padding: 4px;
-  border: 1px solid #3b82f6;
+  border: 1px solid var(--a13n-focus);
   border-radius: 3px;
   background: rgb(255 255 255 / 92%);
   font-family: sans-serif;
@@ -126,7 +126,7 @@
   gap: 12px;
   min-height: 42px;
   padding: 8px 20px;
-  font-size: calc(var(--a13n-text-body) * 12 / 14);
+  font-size: var(--a13n-text-xs);
   color: var(--a13n-secondary);
 }
 .footer span {

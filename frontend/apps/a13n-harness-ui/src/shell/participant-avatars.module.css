@@ -102,7 +102,7 @@
   width: 5px;
   height: 5px;
   border-radius: 50%;
-  background: var(--a13n-success, #059669);
+  background: var(--a13n-success);
 }
 .statusDot[data-away] {
   background: var(--a13n-secondary);

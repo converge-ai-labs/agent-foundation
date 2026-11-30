@@ -179,7 +179,7 @@
   justify-content: space-between;
   color: var(--a13n-text);
   font-size: var(--harness-nav-font);
-  border-radius: 8px;
+  border-radius: var(--a13n-radius-row);
   margin-bottom: 0;
 }
 .groupHeading:hover {
@@ -211,7 +211,7 @@
   font: inherit;
   text-align: start;
   cursor: pointer;
-  border-radius: 8px;
+  border-radius: var(--a13n-radius-row);
   line-height: 20px;
 }
 .groupToggle > span:not(.projectIndicator) {
@@ -284,7 +284,7 @@
 .movingProject {
   background: var(--a13n-surface);
   box-shadow: 0 -2px 0 var(--ring);
-  border-radius: 8px;
+  border-radius: var(--a13n-radius-row);
 }
 .srOnly {
   position: absolute;
@@ -318,7 +318,7 @@
   margin-inline-start: 8px;
   padding: 0;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--a13n-radius-row);
   background: transparent;
   color: var(--a13n-secondary);
   cursor: pointer;
@@ -423,7 +423,7 @@
   min-height: 30px;
   padding: 4px 8px;
   padding-inline-start: var(--thread-label-inset, 32px);
-  border-radius: 8px;
+  border-radius: var(--a13n-radius-row);
   color: var(--a13n-text);
   text-decoration: none;
   font-size: var(--harness-nav-font);
@@ -564,7 +564,7 @@
   color: var(--a13n-secondary);
 }
 .summary {
-  border-radius: 8px;
+  border-radius: var(--a13n-radius-row);
   padding: 12px;
   background: var(--a13n-surface);
   overflow-wrap: anywhere;
@@ -586,7 +586,7 @@
   z-index: 2;
   max-width: calc(100% - 16px);
   padding: 4px 8px;
-  border-radius: 6px;
+  border-radius: var(--a13n-radius-chip);
   background: var(--a13n-surface);
   pointer-events: none;
   display: flex;
@@ -695,10 +695,10 @@
   height: 26px;
   padding-inline: 8px 2px;
   border: 1px solid var(--a13n-border-soft);
-  border-radius: 8px;
+  border-radius: var(--a13n-radius-row);
   background: var(--a13n-surface);
   color: var(--a13n-secondary);
-  font-size: calc(var(--a13n-text-body) * 13 / 14);
+  font-size: var(--a13n-text-sm);
 }
 .editAttachmentRemove {
   flex-shrink: 0;
@@ -857,7 +857,7 @@
   width: 100%;
   padding: 0;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--a13n-radius-chip);
   background: transparent;
   color: var(--a13n-secondary);
   text-align: left;
@@ -961,7 +961,7 @@
   line-height: 1.6;
   background: var(--a13n-surface);
   padding: 12px;
-  border-radius: 6px;
+  border-radius: var(--a13n-radius-chip);
   overflow: auto;
   max-height: 420px;
   white-space: pre-wrap;
@@ -1231,7 +1231,7 @@ summary:is(:hover, :focus-visible) > .logCaret {
 .executionLoad > button {
   padding: 8px 12px;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--a13n-radius-row);
   background: var(--a13n-surface);
   color: var(--harness-log-text);
   cursor: pointer;
@@ -1274,7 +1274,7 @@ summary:is(:hover, :focus-visible) > .logCaret {
   min-width: 0;
   max-width: min(280px, 100%);
   padding: 4px 8px;
-  border-radius: 8px;
+  border-radius: var(--a13n-radius-row);
   background: var(--a13n-hover);
   color: var(--harness-log-text);
   font-size: var(--a13n-text-body);
@@ -1391,7 +1391,7 @@ a.workerIdentity:focus-visible {
 .composerActions > button.composerMode {
   flex: none;
   height: 28px;
-  border-radius: 8px;
+  border-radius: var(--a13n-radius-row);
   padding-inline: 8px;
   gap: 5px;
   color: var(--a13n-text);
@@ -1500,7 +1500,7 @@ a.workerIdentity:focus-visible {
 .empty h2 {
   color: var(--a13n-text);
   font-size: var(--a13n-text-xl);
-  font-weight: 600;
+  font-weight: 500;
   letter-spacing: var(--a13n-tracking-heading);
 }
 .newOutput {
@@ -1584,7 +1584,7 @@ dl.detailGrid > .detailLongRow dd {
 }
 .inspection section > h3 {
   margin: 0 0 8px;
-  font-size: calc(var(--a13n-text-body) * 16 / 14);
+  font-size: var(--a13n-text-lg);
   font-weight: 500;
   line-height: 20px;
 }
@@ -1646,7 +1646,7 @@ dl.detailGrid > .detailLongRow dd {
 }
 .decision h2 {
   font-size: var(--a13n-text-lg);
-  font-weight: 600;
+  font-weight: 500;
   letter-spacing: var(--a13n-tracking-heading);
   margin-bottom: 8px;
 }
@@ -1682,7 +1682,7 @@ dl.detailGrid > .detailLongRow dd {
 }
 .question > p {
   margin-bottom: 12px;
-  font-size: calc(var(--a13n-text-body) * 15 / 14);
+  font-size: var(--a13n-text-lg);
   font-weight: 500;
 }
 .answerOption {
@@ -1692,7 +1692,7 @@ dl.detailGrid > .detailLongRow dd {
   padding: 10px 12px;
   margin: 6px 0;
   border: 1px solid var(--a13n-border-soft);
-  border-radius: 10px;
+  border-radius: var(--a13n-radius-group);
   background: var(--a13n-elevated);
   font-size: var(--a13n-text-body);
   cursor: pointer;
@@ -1760,7 +1760,7 @@ dl.detailGrid > .detailLongRow dd {
   padding: 12px;
   margin: 8px 0;
   border: 1px solid var(--a13n-border);
-  border-radius: 8px;
+  border-radius: var(--a13n-radius-row);
   background: var(--a13n-surface);
   overflow-wrap: anywhere;
 }
@@ -1781,7 +1781,7 @@ dl.detailGrid > .detailLongRow dd {
   margin-block-start: 4px;
   margin-inline-start: calc(var(--thread-label-inset) - 8px);
   padding-inline: 7px;
-  font-size: calc(var(--a13n-text-body) * 12 / 14);
+  font-size: var(--a13n-text-xs);
   font-weight: 400;
 }
 .showMore:not([data-loading]) {
@@ -1799,10 +1799,10 @@ dl.detailGrid > .detailLongRow dd {
   max-width: min(280px, calc(100% - 5px));
   margin: 2px 4px 2px 1px;
   border: 1px solid var(--a13n-border-soft);
-  border-radius: 8px;
+  border-radius: var(--a13n-radius-row);
   background: var(--a13n-surface);
   font-family: inherit;
-  font-size: calc(var(--a13n-text-body) * 13 / 14);
+  font-size: var(--a13n-text-sm);
   line-height: 1;
   overflow: hidden;
 }
@@ -2229,7 +2229,7 @@ dl.detailGrid > .detailLongRow dd {
 .turn:focus-visible {
   outline: 2px solid var(--a13n-border);
   outline-offset: 6px;
-  border-radius: 8px;
+  border-radius: var(--a13n-radius-row);
 }
 .execution {
   margin: 8px 0;
@@ -2509,7 +2509,7 @@ div:has(+ .execution) > .assistantMessage {
   overscroll-behavior: contain;
   margin-bottom: 8px;
   padding: 10px 12px;
-  border-radius: 12px;
+  border-radius: var(--a13n-radius-group);
   background: var(--a13n-surface);
   font-size: var(--a13n-text-body);
   line-height: 1.5;

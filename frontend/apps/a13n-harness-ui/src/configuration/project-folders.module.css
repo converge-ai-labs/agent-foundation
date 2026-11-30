@@ -147,7 +147,7 @@
   min-height: var(--harness-control-height, 32px);
   padding: 4px 8px;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--a13n-radius-chip);
   background: transparent;
   color: var(--a13n-text);
   font: inherit;

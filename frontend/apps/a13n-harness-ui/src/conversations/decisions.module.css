@@ -45,7 +45,7 @@
 .header h3,
 .heading h3 {
   margin: 0;
-  font-size: calc(var(--a13n-text-body) * 15 / 14);
+  font-size: var(--a13n-text-lg);
   font-weight: 500;
   line-height: 1.35;
   color: var(--a13n-text);
@@ -88,7 +88,7 @@
   min-width: 0;
   overflow: hidden;
   border: 1px solid var(--a13n-border-soft);
-  border-radius: 10px;
+  border-radius: var(--a13n-radius-group);
   background: var(--a13n-elevated);
 }
 :global(.dark) .commandFrame {
@@ -141,7 +141,7 @@
   background: var(--a13n-elevated);
   border: 1px solid var(--a13n-border-soft);
   padding: 10px 12px;
-  border-radius: 10px;
+  border-radius: var(--a13n-radius-group);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }

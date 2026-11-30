@@ -48,7 +48,7 @@
   padding: 48px 24px 24px;
 }
 .center h1 {
-  font-size: calc(var(--a13n-text-body) * 20 / 14);
+  font-size: var(--a13n-text-xl);
   font-weight: 500;
   letter-spacing: -0.02em;
   line-height: 1.25;
@@ -70,7 +70,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: calc(var(--a13n-text-body) * 16 / 14);
+  font-size: var(--a13n-text-lg);
   font-weight: 500;
   margin: 0;
 }
@@ -81,7 +81,7 @@
   background: var(--a13n-tertiary);
 }
 .status span[data-active="true"] {
-  background: #059669;
+  background: var(--a13n-success);
 }
 .hint {
   font-size: var(--a13n-text-body);
@@ -101,7 +101,7 @@
   overflow-wrap: anywhere;
   margin-top: 32px;
   text-align: left;
-  font-size: calc(var(--a13n-text-body) * 16 / 14);
+  font-size: var(--a13n-text-lg);
   line-height: 1.6;
   color: var(--a13n-text);
 }
@@ -127,7 +127,7 @@
   right: 0;
   width: min(320px, calc(100vw - 40px));
   padding: 12px;
-  border-radius: 10px;
+  border-radius: var(--a13n-radius-group);
   background: var(--a13n-elevated);
   box-shadow: var(--a13n-shadow);
   color: var(--a13n-text);
@@ -166,7 +166,7 @@
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: #059669;
+  background: var(--a13n-success);
 }
 @media (max-width: 600px) {
   .controlLabel {

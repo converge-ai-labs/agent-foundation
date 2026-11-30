@@ -1,7 +1,6 @@
-/* Inputs, buttons and selectors share the narrow-screen control height.
-   Text entry remains 16px to avoid focus zoom; compact labels stay 14px.
-   Coarse pointers retain the primitives' enlarged hit areas. */
-@media (max-width: 639px) {
+/* Keep the desktop button sizes in narrow layouts. Shared Button expands
+   the hit area independently on coarse pointers. */
+@media (width < 40rem) {
   :is([data-slot="button"], [data-a13n-button]),
   [data-slot="select-trigger"],
   [data-slot="toggle"] {
@@ -13,19 +12,19 @@
     font-size: var(--text-sm);
     line-height: var(--text-sm--line-height);
   }
-  :is([data-slot="button"], [data-a13n-button])[class~="sm:h-8"] {
-    height: var(--harness-control-height);
+  :where([data-a13n-button][data-size="default"]),
+  :where([data-a13n-button][data-size="icon"]) {
+    block-size: 32px;
   }
-  :is([data-slot="button"], [data-a13n-button])[class~="sm:h-7"] {
-    height: var(--harness-control-height);
+  :where([data-a13n-button][data-size="sm"]),
+  :where([data-a13n-button][data-size="icon-sm"]) {
+    block-size: 28px;
   }
-  :is([data-slot="button"], [data-a13n-button])[class~="sm:size-8"] {
-    width: var(--harness-control-height);
-    height: var(--harness-control-height);
+  :where([data-a13n-button][data-size="icon"]) {
+    inline-size: 32px;
   }
-  :is([data-slot="button"], [data-a13n-button])[class~="sm:size-7"] {
-    width: var(--harness-control-height);
-    height: var(--harness-control-height);
+  :where([data-a13n-button][data-size="icon-sm"]) {
+    inline-size: 28px;
   }
   [data-slot="select-trigger"] {
     min-height: var(--harness-control-height);

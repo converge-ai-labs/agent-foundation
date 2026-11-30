@@ -55,21 +55,25 @@
   overflow-x: auto;
   margin: 12px 0;
   padding: 8px 12px;
-  border-radius: 8px;
+  border-radius: var(--a13n-radius-row);
   border: 1px solid var(--a13n-border);
   font: var(--harness-terminal-size)/1.5 var(--a13n-mono);
   white-space: pre;
 }
 .previewTerminal[data-terminal-theme="dark"] {
-  background: #141416;
-  color: #e4e4e7;
-  border-color: #27272a;
+  background: var(--harness-terminal-dark-canvas);
+  color: var(--harness-terminal-dark-text);
+  border-color: color-mix(in srgb, currentColor 12%, transparent);
 }
 .previewTerminal > span {
   color: var(--a13n-secondary);
 }
 .previewTerminal[data-terminal-theme="dark"] > span {
-  color: #a1a1aa;
+  color: color-mix(
+    in srgb,
+    currentColor 68%,
+    var(--harness-terminal-dark-canvas)
+  );
 }
 .previewComposer {
   padding: 12px 16px;
@@ -81,7 +85,7 @@
 .previewMetadata {
   margin-top: 8px;
   color: var(--a13n-secondary);
-  font-size: var(--a13n-text-body);
+  font-size: var(--a13n-text-xs);
 }
 .saveError {
   color: var(--a13n-danger);

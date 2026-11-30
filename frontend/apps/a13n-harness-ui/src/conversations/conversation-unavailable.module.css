@@ -20,7 +20,7 @@
 }
 .unavailable h2 {
   margin: 16px 0 8px;
-  font-size: calc(var(--a13n-text-body) * 16 / 14);
+  font-size: var(--a13n-text-lg);
   font-weight: 500;
   line-height: 1.3;
 }

@@ -5,7 +5,7 @@
   margin: 0;
   font-size: var(--a13n-text-lg);
   line-height: 20px;
-  font-weight: 600;
+  font-weight: 500;
   letter-spacing: var(--a13n-tracking-heading);
   color: var(--a13n-text);
 }

@@ -1,9 +1,6 @@
 .icon {
-  color: #4b6f9a;
+  color: var(--info-foreground);
   flex-shrink: 0;
-}
-:global(.dark) .icon {
-  color: #92b5e2;
 }
 .intro {
   display: grid;
@@ -42,6 +39,6 @@
   margin-inline-start: calc(var(--thread-label-inset) - 8px);
   padding-inline: 7px;
   color: var(--harness-log-text);
-  font-size: calc(var(--a13n-text-body) * 12 / 14);
+  font-size: var(--a13n-text-xs);
   font-weight: 400;
 }

@@ -12,7 +12,7 @@
 .rows {
   display: grid;
   border: 1px solid var(--a13n-border);
-  border-radius: 8px;
+  border-radius: var(--a13n-radius-row);
   overflow: hidden;
 }
 .rows:empty {
@@ -63,6 +63,6 @@
 .empty h2 {
   margin: 0;
   color: var(--a13n-text);
-  font-size: calc(var(--a13n-text-body) * 16 / 14);
+  font-size: var(--a13n-text-lg);
   font-weight: 500;
 }

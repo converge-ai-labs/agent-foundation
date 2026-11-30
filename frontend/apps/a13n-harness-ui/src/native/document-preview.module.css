@@ -8,7 +8,7 @@
   display: flex;
   align-items: center;
   gap: 4px;
-  font-size: 12px;
+  font-size: var(--a13n-text-xs);
   color: var(--a13n-secondary);
 }
 .navigation select {
@@ -18,7 +18,7 @@
   background: var(--a13n-surface);
   padding: 4px 6px;
   border: 1px solid var(--a13n-border);
-  border-radius: 6px;
+  border-radius: var(--a13n-radius-chip);
 }
 .page canvas {
   display: block;
@@ -32,7 +32,7 @@
 }
 .grid table {
   border-collapse: collapse;
-  font-size: 13px;
+  font-size: var(--a13n-text-sm);
 }
 .grid td,
 .grid th {
