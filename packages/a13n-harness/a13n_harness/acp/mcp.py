@@ -17,7 +17,7 @@ from typing import Any, cast
 from acp import RequestError, schema
 from aiohttp import web
 from pydantic import ValidationError
-from pydantic_ai import BinaryContent, ModelRetry, RunContext, TextContent, ToolDenied, ToolReturn
+from pydantic_ai import BinaryContent, ModelRetry, RunContext, TextContent, ToolDenied, ToolFailed, ToolReturn
 from pydantic_ai.agent import _build_run_capabilities
 from pydantic_ai.capabilities import AbstractCapability, CombinedCapability
 from pydantic_ai.exceptions import ApprovalRequired, CallDeferred, UnexpectedModelBehavior
@@ -27,6 +27,7 @@ from pydantic_ai.toolsets import AbstractToolset, CombinedToolset
 from pydantic_ai.toolsets.prepared import PreparedToolset
 from pydantic_core import to_jsonable_python
 
+from a13n_harness._tool_execution import _ACP_EXTERNAL_CALL, TOOL_EXECUTION_METADATA_KEY
 from a13n_harness.context import AgentContext
 from a13n_harness.model_context import (
     ModelContextBlock,
@@ -144,24 +145,40 @@ class AcpHostToolScope:
             if tool.kind == "function"
         ]
 
-    async def _call(self, params: dict[str, Any], anchor: str | None) -> dict[str, Any]:
+    async def _call(
+        self, params: dict[str, Any], anchor: str | None, *, anchor_verified: bool = False
+    ) -> dict[str, Any]:
         manager = await self._manager()
         name, arguments = params.get("name"), params.get("arguments", {})
         if not isinstance(name, str) or not isinstance(arguments, dict):
             raise RequestError.invalid_params()
-        if not any(tool.name == name and tool.kind == "function" for tool in manager.tool_defs):
+        tool = next((tool for tool in manager.tool_defs if tool.name == name and tool.kind == "function"), None)
+        if tool is None:
             raise RequestError.invalid_params({"code": "acp_tool_unavailable"})
         self._bridge._tool_call_started = True
-        # Each unanchored invocation has its own identity but links to the same turn.
-        call_id = anchor or f"{_UNANCHORED_CALL_PREFIX}{self.context.deps.run_id}:{secrets.token_hex(8)}"
+        display_id = anchor or self.context.deps.run_id
+        external = (tool.metadata or {}).get(TOOL_EXECUTION_METADATA_KEY) == "external"
+        verified = bool(anchor) and anchor_verified
+        # Each unanchored invocation (or unverified external anchor) gets a unique turn-linked key.
+        call_id = (
+            anchor
+            if anchor and (not external or verified)
+            else f"{_UNANCHORED_CALL_PREFIX}{self.context.deps.run_id}:{secrets.token_hex(8)}"
+        )
+        token = _ACP_EXTERNAL_CALL.set((display_id, verified) if external else None)
         try:
-            result = await manager.handle_call(ToolCallPart(name, arguments, tool_call_id=call_id))
-        except (ModelRetry, ValidationError) as exc:
+            result = await manager.handle_call(
+                ToolCallPart(name, arguments, tool_call_id=call_id),
+                wrap_validation_errors=False,
+            )
+        except (ModelRetry, ToolFailed, ValidationError) as exc:
             return _tool_result(str(exc), error=True)
         except (ApprovalRequired, CallDeferred):
             return _tool_result("This tool requires an inline interaction handler.", error=True)
         except UnexpectedModelBehavior:
             return _tool_result("The host could not complete the tool call.", error=True)
+        finally:
+            _ACP_EXTERNAL_CALL.reset(token)
         if isinstance(result, ToolDenied):
             return _tool_result(result.message, error=True)
         return _tool_result(result)
@@ -230,7 +247,29 @@ class AcpHostToolBridge:
         capabilities: Sequence[AbstractCapability[AgentContext]] = (),
         toolsets: Sequence[AbstractToolset[AgentContext]] = (),
     ) -> AsyncIterator[AcpHostToolScope]:
-        capability = await CombinedCapability((*self._capabilities, *capabilities)).for_run(context)
+        sources = (*self._capabilities, *capabilities)
+        toolsets = (*self._toolsets, *toolsets)
+        composition = CombinedCapability(sources)
+        if isinstance(context.deps, AgentContext) and context.deps.tool_execution is not None:
+            from a13n_harness.capabilities.interaction import AsyncUserInteractionCapability
+            from a13n_harness.tools.client import ClientToolsCapability
+            from a13n_harness.tools.invocation import ToolExecutionBoundaryCapability
+            from a13n_harness.tools.surface import ToolSurfaceCapability
+            from a13n_harness.toolsets.async_deferred import AsyncDeferredToolset
+
+            selected = tuple(_build_run_capabilities(composition).values())
+            if any(
+                isinstance(item, AsyncUserInteractionCapability | ClientToolsCapability) for item in selected
+            ) or any(isinstance(item, AsyncDeferredToolset) for item in toolsets):
+                # ACP uses the same preparation and permission boundary as the native managed tools.
+                mandatory = (ToolExecutionBoundaryCapability, ToolSurfaceCapability)
+                composition = CombinedCapability(
+                    (
+                        *sources,
+                        *(wrapper() for wrapper in mandatory if not any(isinstance(c, wrapper) for c in selected)),
+                    )
+                )
+        capability = await composition.for_run(context)
         # Capability-owned toolsets resolve ownership through the same registry
         # as a native agent step, including generated IDs for anonymous capabilities.
         context = replace(context, root_capability=capability, capabilities=_build_run_capabilities(capability))
@@ -238,7 +277,6 @@ class AcpHostToolBridge:
         assert capability_tools is None or isinstance(capability_tools, AbstractToolset)
         toolset: AbstractToolset[AgentContext] = CombinedToolset(
             [
-                *self._toolsets,
                 *toolsets,
                 *([capability_tools] if capability_tools is not None else []),
             ]
@@ -315,6 +353,8 @@ class AcpHostToolBridge:
         if scope is None:
             raise RequestError.invalid_request({"code": "acp_run_inactive"})
         name = params.get("name")
+        # MCP-over-ACP may supply an explicit per-call anchor. Name matching below is for display only.
+        anchor_verified = bool(call_id)
         if call_id is None and isinstance(name, str):
             matches = [key for key, active_name in self._active_names.items() if active_name == name]
             if not matches:
@@ -322,7 +362,7 @@ class AcpHostToolBridge:
                 matches = [key for key, active_name in self._active_names.items() if active_name in names]
             if len(matches) == 1:
                 call_id = matches[0]
-        task = asyncio.create_task(scope._call(params, call_id))
+        task = asyncio.create_task(scope._call(params, call_id, anchor_verified=anchor_verified))
         self._calls.add(task)
         try:
             result = await task

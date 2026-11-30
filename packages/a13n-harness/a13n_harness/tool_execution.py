@@ -13,13 +13,15 @@ from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
+from hashlib import sha256
 from typing import Any, Literal, Protocol, runtime_checkable
 from uuid import uuid4
 
 from a13n_logging import get_logger
-from pydantic import BaseModel, ConfigDict, Field, JsonValue
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter, ValidationInfo, field_validator
 from pydantic_ai.exceptions import ModelRetry, ToolFailed
 
+from a13n_harness._json import dump_json_bytes, dump_json_text
 from a13n_harness._retained_scope import RetainedScope as RetainedScope
 from a13n_harness.environment.process_recovery import ShellExecutionState
 from a13n_harness.execution_identity import format_execution_header
@@ -36,6 +38,36 @@ class ToolExecutionConfig(BaseModel):
 
     mode: Literal["inline", "auto"] = "inline"
     foreground_wait_seconds: float = Field(default=5.0, ge=0, allow_inf_nan=False)
+
+
+type ExternalExecutionKind = Literal["ask_user_question", "client_tool"]
+
+_MAX_EXTERNAL_ARGUMENT_BYTES = 64 * 1024
+_MAX_EXTERNAL_RESULT_BYTES = 256 * 1024
+_MAX_EXTERNAL_NOTICE_BYTES = 16 * 1024
+_JSON_VALUE = TypeAdapter(JsonValue)
+
+
+class ExternalExecutionState(BaseModel):
+    """Durable external request data, without any live execution owner."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: ExternalExecutionKind
+    tool_identity: str
+    arguments: dict[str, JsonValue]
+    awaiting_response: bool = True
+
+    @field_validator("arguments")
+    @classmethod
+    def _validate_arguments(cls, value: dict[str, JsonValue], info: ValidationInfo) -> dict[str, JsonValue]:
+        if info.data.get("kind") == "ask_user_question":
+            from a13n_harness.toolsets.interaction import AskUserQuestionRequest
+
+            value = AskUserQuestionRequest.model_validate(value).model_dump(mode="json", by_alias=True)
+        if len(dump_json_bytes(value)) > _MAX_EXTERNAL_ARGUMENT_BYTES:
+            raise ValueError("external tool arguments exceed 64 KiB")
+        return value
 
 
 class ToolExecutionRecord(BaseModel):
@@ -58,6 +90,7 @@ class ToolExecutionRecord(BaseModel):
     delivery_acknowledged: bool = False
     cancel_requested: bool = False
     error: str | None = None
+    external_kind: ExternalExecutionKind | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @property
     def terminal(self) -> bool:
@@ -65,18 +98,30 @@ class ToolExecutionRecord(BaseModel):
 
     def receipt(self) -> dict[str, str]:
         """Close a foreground call without delivering or reissuing its owned invocation."""
+        if self.external_kind is None:
+            message = (
+                "Running in the background; do not reissue it. Its result is delivered to this conversation "
+                "automatically when it finishes, even after your turn ends. You can continue with other work "
+                "meanwhile. Call tool_execution_wait or tool_execution_result only when your next step needs "
+                "the result now."
+            )
+        elif self.terminal:
+            message = (
+                "This external request has already ended. Use tool_execution_result to inspect it; do not reissue it."
+            )
+        else:
+            message = (
+                "Awaiting an external response; do not reissue this request. Its result is delivered automatically "
+                "to this conversation when available, even after your turn ends. Continue independent work if any, "
+                "or finish your turn and wait."
+            )
         return {
             "header": format_execution_header("Tool notification", self.tool_name, self.execution_id, self.status),
             "type": "tool_execution_receipt",
             "execution_id": self.execution_id,
             "tool_name": self.tool_name,
             "status": self.status,
-            "message": (
-                "Running in the background; do not reissue it. Its result is delivered to this conversation "
-                "automatically when it finishes, even after your turn ends. You can continue with other work "
-                "meanwhile. Call tool_execution_wait or tool_execution_result only when your next step needs "
-                "the result now."
-            ),
+            "message": message,
         }
 
 
@@ -104,6 +149,63 @@ class StoredToolExecution:
     retry_prompt: str | None = None
     shell: ShellExecutionState | None = None
     mcp_task: McpTaskExecutionState | None = None
+    external: ExternalExecutionState | None = None
+
+
+def validate_external_result(external: ExternalExecutionState, value: object) -> JsonValue:
+    """Normalize a Host-supplied success value before committing the external result."""
+    if external.kind == "ask_user_question":
+        from a13n_harness.toolsets.interaction import validate_user_question_result
+
+        value = validate_user_question_result(external.arguments, value)
+    result = _JSON_VALUE.validate_python(value, strict=True)
+    if len(dump_json_bytes(result)) > _MAX_EXTERNAL_RESULT_BYTES:
+        raise ValueError("external tool result exceeds 256 KiB")
+    return result
+
+
+def format_external_completion_notice(execution: StoredToolExecution) -> str:
+    """Render data for a Host-authenticated completion notice, bounded to 16 KiB."""
+    record, external = execution.record, execution.external
+    if external is None or record.status not in {"succeeded", "failed"}:
+        raise ValueError("expected a succeeded or failed external execution")
+    identity: dict[str, JsonValue] = {
+        "execution_id": record.execution_id,
+        "tool_name": record.tool_name,
+        "status": record.status,
+    }
+    arguments: JsonValue = external.arguments
+    if external.kind == "ask_user_question":
+        questions = external.arguments["questions"]
+        assert isinstance(questions, list)
+        arguments = {
+            "questions": [
+                {"header": question["header"], "question": str(question["question"])[:256]}
+                for question in questions
+                if isinstance(question, dict)
+            ]
+        }
+    elif len(dump_json_bytes(arguments)) > 2 * 1024:
+        arguments = {"summary": "Arguments omitted from inline notice."}
+    data = {**identity, "arguments": arguments}
+    if record.status == "succeeded":
+        data["value"] = execution.result
+    else:
+        data["error"] = record.error
+
+    header = format_execution_header("Tool notification", record.tool_name, record.execution_id, record.status)
+
+    def envelope(payload: dict[str, JsonValue]) -> str:
+        # Escape delimiter characters inside JSON strings so tool data cannot close the envelope.
+        text = dump_json_text(payload).replace("<", "\\u003c")
+        return f"{header}\n<external_tool_completion>\n{text}\n</external_tool_completion>"
+
+    notice = envelope(data)
+    if len(notice.encode("utf-8")) <= _MAX_EXTERNAL_NOTICE_BYTES:
+        return notice
+    return envelope(
+        {**identity, "hint": "Use tool_execution_result with this execution_id to read the retained result."}
+    )
 
 
 class ToolExecutionLost(ToolFailed):
@@ -128,7 +230,13 @@ class ToolExecutionStore(Protocol):
     atomically. Acknowledgment changes delivery only, never execution status.
     """
 
-    async def save(self, execution: StoredToolExecution) -> None: ...
+    async def save(self, execution: StoredToolExecution) -> None:
+        """Atomically publish a record and its result.
+
+        A running external record awaiting a response is an initial admission.
+        Create it only if its ID is absent; leave any existing record and payload unchanged.
+        """
+        ...
 
     async def get(self, thread_id: str, execution_id: str) -> StoredToolExecution | None: ...
 
@@ -172,6 +280,12 @@ class MemoryToolExecutionStore:
     async def save(self, execution: StoredToolExecution) -> None:
         previous = self._executions.get(execution.record.execution_id)
         if previous is not None:
+            if (
+                execution.record.status == "running"
+                and execution.external is not None
+                and execution.external.awaiting_response
+            ):
+                return
             # Foreground release and consumption are monotonic metadata, not
             # snapshots that an in-flight publication may reset.
             execution = replace(
@@ -398,6 +512,66 @@ class ToolExecutionRuntime:
         slot = self._reserve(thread_id, sequential=sequential)
         live.task = asyncio.create_task(self._execute(live, operation, release, slot), name=record.execution_id)
         return record
+
+    async def admit_external(
+        self,
+        external: ExternalExecutionState,
+        *,
+        thread_id: str,
+        run_id: str,
+        tool_call_id: str | None,
+        tool_name: str,
+        tool_call_id_verified: bool = False,
+        tool_call_scope: str | None = None,
+    ) -> ToolExecutionRecord:
+        """Commit an external request in the foreground without retaining an invocation.
+
+        Supply a stable scope when a verified call ID is unique only within a batch or transport.
+        """
+        if not external.awaiting_response:
+            raise ValueError("external admission requires a request awaiting response")
+        if self._closing:
+            raise system_failure("tool_runtime_closed", "Tool execution runtime is shutting down.")
+        verified = bool(tool_call_id) and tool_call_id_verified
+        if verified:
+            # The store's create-if-absent boundary reconciles retries across runtimes.
+            digest = sha256(dump_json_bytes(["external", thread_id, run_id, tool_call_scope, tool_call_id])).hexdigest()
+            execution_id = f"exec-{digest[:32]}"
+        else:
+            execution_id = f"exec-{uuid4().hex[:16]}"
+        record = ToolExecutionRecord(
+            execution_id=execution_id,
+            thread_id=thread_id,
+            run_id=run_id,
+            tool_call_id=tool_call_id or execution_id,
+            tool_name=tool_name,
+            status="running",
+            foreground_released=True,
+            external_kind=external.kind,
+        )
+        try:
+            await self.store.save(StoredToolExecution(record, external=external))
+            if not verified:
+                return record
+            existing = await self.store.get(thread_id, execution_id)
+            if existing is None:
+                raise RuntimeError("Committed external execution was not found")
+        except ToolExecutionAdmissionRejected:
+            raise
+        except Exception as exc:
+            self.stop_admission()
+            raise system_failure(
+                "tool_admission_unknown", "External tool request admission is uncertain. Do not reissue it."
+            ) from exc
+        if (
+            existing.external is None
+            or existing.external.kind != external.kind
+            or existing.external.tool_identity != external.tool_identity
+            or dump_json_bytes(existing.external.arguments, sort_keys=True)
+            != dump_json_bytes(external.arguments, sort_keys=True)
+        ):
+            raise system_failure("external_invocation_conflict", "This external tool call was already used.")
+        return existing.record
 
     async def _execute(
         self,

@@ -14,6 +14,7 @@ from a13n_harness.context import AgentContext
 from a13n_harness.toolsets.interaction import (
     ASK_USER_QUESTION_KIND,
     AskUserQuestionRequest,
+    AsyncUserInteractionToolset,
     UserInteractionToolset,
     UserQuestion,
     UserQuestionAnswers,
@@ -21,6 +22,7 @@ from a13n_harness.toolsets.interaction import (
 )
 
 USER_INTERACTION_CAPABILITY_ID = "a13n.user-interaction"
+ASYNC_USER_INTERACTION_CAPABILITY_ID = "a13n.async-user-interaction"
 
 
 @dataclass(kw_only=True)
@@ -59,8 +61,23 @@ class UserInteractionCapability(AbstractCapability[AgentContext]):
         return UserInteractionToolset().get_toolset()
 
 
+@dataclass(kw_only=True)
+class AsyncUserInteractionCapability(AbstractCapability[AgentContext]):
+    """Expose asynchronous structured questions when the Host binds a tool execution runtime."""
+
+    id: str | None = ASYNC_USER_INTERACTION_CAPABILITY_ID
+
+    def __post_init__(self) -> None:
+        if self.id != ASYNC_USER_INTERACTION_CAPABILITY_ID:
+            raise ValueError(f"AsyncUserInteractionCapability.id must be {ASYNC_USER_INTERACTION_CAPABILITY_ID!r}")
+
+    def get_toolset(self) -> AbstractToolset[AgentContext]:
+        return AsyncUserInteractionToolset().get_toolset()
+
+
 __all__ = [
     "AskUserQuestionRequest",
+    "AsyncUserInteractionCapability",
     "UserInteractionCapability",
     "UserQuestion",
     "UserQuestionAnswers",

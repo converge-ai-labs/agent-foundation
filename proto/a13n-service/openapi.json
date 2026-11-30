@@ -4733,6 +4733,15 @@
             "title": "Metadata",
             "type": "object"
           },
+          "mode": {
+            "default": "blocking",
+            "enum": [
+              "blocking",
+              "async"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
           "name": {
             "maxLength": 256,
             "minLength": 1,
@@ -10418,6 +10427,16 @@
             ],
             "title": "Expires At"
           },
+          "external_kind": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExternalExecutionKind"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "first_delivered_at": {
             "anyOf": [
               {
@@ -10790,6 +10809,13 @@
         },
         "title": "ExportHealth",
         "type": "object"
+      },
+      "ExternalExecutionKind": {
+        "enum": [
+          "ask_user_question",
+          "client_tool"
+        ],
+        "type": "string"
       },
       "ExternalTargetCreate": {
         "additionalProperties": false,

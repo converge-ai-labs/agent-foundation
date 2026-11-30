@@ -7,13 +7,16 @@ from pydantic_ai.tools import ToolDefinition
 from pydantic_ai.toolsets import ExternalToolset
 
 from a13n_harness.context import AgentContext
+from a13n_harness.tools.identity import ToolIdentity
 
 from ._instructions import InstructionExternalToolset, tool_guidance
+from .async_deferred import AsyncDeferredToolset, external_admission_tool
 
 _USER_INTERACTION_INSTRUCTION = tool_guidance("ask_user_question")
 
 ASK_USER_QUESTION_KIND = "ask_user_question"
 ASK_USER_QUESTION_TOOL_NAME = "ask_user_question"
+ASK_USER_QUESTION_ASYNC_TOOL_NAME = "ask_user_question_async"
 
 
 class UserQuestionOption(BaseModel):
@@ -104,6 +107,26 @@ class UserInteractionToolset:
         )
 
 
+class AsyncUserInteractionToolset:
+    """Ask a structured question that can be answered after the current turn."""
+
+    def get_toolset(self) -> AsyncDeferredToolset:
+        identity = ToolIdentity("interaction.ask_user_question_async")
+        question_tool = external_admission_tool(
+            kind=ASK_USER_QUESTION_KIND,
+            identity=identity,
+            managed_id=identity.tool_id,
+            name=ASK_USER_QUESTION_ASYNC_TOOL_NAME,
+            description=(
+                "Ask one to four structured questions when the user's answer materially shapes the work. "
+                "Continue independent work if any, or finish your turn and wait. Do not assume an unanswered "
+                "preference or use this tool for permission or approval."
+            ),
+            parameters_json_schema=AskUserQuestionRequest.model_json_schema(by_alias=True),
+        )
+        return AsyncDeferredToolset(tools=[question_tool], id="a13n-async-user-interaction-tools")
+
+
 def validate_user_question_result(arguments: object, value: object) -> dict[str, object]:
     """Validate and normalize one answer against its exact pending question request."""
     request = AskUserQuestionRequest.model_validate(arguments)
@@ -127,9 +150,11 @@ def validate_user_question_result(arguments: object, value: object) -> dict[str,
 
 
 __all__ = [
+    "ASK_USER_QUESTION_ASYNC_TOOL_NAME",
     "ASK_USER_QUESTION_KIND",
     "ASK_USER_QUESTION_TOOL_NAME",
     "AskUserQuestionRequest",
+    "AsyncUserInteractionToolset",
     "UserInteractionToolset",
     "UserQuestion",
     "UserQuestionAnswers",

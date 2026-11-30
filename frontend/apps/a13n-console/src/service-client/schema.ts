@@ -7453,6 +7453,12 @@ export interface components {
       metadata?: {
         [key: string]: components["schemas"]["JsonValue"];
       };
+      /**
+       * Mode
+       * @default blocking
+       * @enum {string}
+       */
+      mode?: "blocking" | "async";
       /** Name */
       name: string;
       /** Parameters Json Schema */
@@ -9538,6 +9544,7 @@ export interface components {
       execution_id: string;
       /** Expires At */
       expires_at: string | null;
+      external_kind?: components["schemas"]["ExternalExecutionKind"] | null;
       /** First Delivered At */
       first_delivered_at: string | null;
       /**
@@ -9750,6 +9757,8 @@ export interface components {
        */
       queued?: number;
     };
+    /** @enum {string} */
+    ExternalExecutionKind: "ask_user_question" | "client_tool";
     /**
      * ExternalTargetCreate
      * @description An envd daemon someone runs, registered by its endpoint and the token it accepts.

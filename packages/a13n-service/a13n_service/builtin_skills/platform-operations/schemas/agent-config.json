@@ -356,6 +356,15 @@
           "title": "Metadata",
           "type": "object"
         },
+        "mode": {
+          "default": "blocking",
+          "enum": [
+            "blocking",
+            "async"
+          ],
+          "title": "Mode",
+          "type": "string"
+        },
         "name": {
           "maxLength": 256,
           "minLength": 1,
