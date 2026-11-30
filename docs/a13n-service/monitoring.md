@@ -20,6 +20,8 @@ description: Export Prometheus metrics and OpenTelemetry traces from Service, co
 
 Configure JSON stdout logs (default) or rotating log files (`telemetry.log_file`, `log_file_max_mb`, `log_file_backups`) in `service.toml`.
 
+In your trace backend, `a13n.observation.metadata.agent_id` identifies the Agent owning the Service Run, and `a13n.observation.metadata.agent_revision_id` identifies its accepted published revision. Inline child spans retain that Run's Agent correlation; separately accepted child Runs carry their own source Agent. Dynamic snapshot Runs retain the source Agent ID and omit the published revision field. Existing retained traces may lack these additive attributes; their current lookup paths remain available.
+
 ## Metrics
 
 Enable a private Prometheus listener on a port separate from `server.port` and scrape **every `control` and `worker` replica** (see [`deploy/monitoring`](https://github.com/converge-ai-labs/agent-foundation/tree/main/deploy/monitoring) for Grafana dashboards and alerts):

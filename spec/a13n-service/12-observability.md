@@ -140,16 +140,22 @@ Executing roles export Harness spans over OTLP/HTTP to the configured trace back
 
 Every exported span of an attempt, its inline child runs included, carries the attempt's correlation as Harness observation metadata:
 
-| Attribute                                   | Value                  |
-| ------------------------------------------- | ---------------------- |
-| `a13n.observation.metadata.organization_id` | the run's organization |
-| `a13n.observation.metadata.workspace_id`    | the run's workspace    |
-| `a13n.observation.metadata.session_id`      | the run's session      |
-| `a13n.observation.metadata.service_run_id`  | the Service run        |
-| `a13n.observation.metadata.run_attempt_id`  | the attempt            |
-| `a13n.observation.session.id`               | the thread             |
+| Attribute                                     | Value                                         |
+| --------------------------------------------- | --------------------------------------------- |
+| `a13n.observation.metadata.organization_id`   | the run's organization                        |
+| `a13n.observation.metadata.workspace_id`      | the run's workspace                           |
+| `a13n.observation.metadata.session_id`        | the run's session                             |
+| `a13n.observation.metadata.service_run_id`    | the Service run                               |
+| `a13n.observation.metadata.run_attempt_id`    | the attempt                                   |
+| `a13n.observation.metadata.agent_id`          | the owning Run's source Agent                 |
+| `a13n.observation.metadata.agent_revision_id` | its accepted published revision, when present |
+| `a13n.observation.session.id`                 | the thread                                    |
 
 The thread is the observation session, by which a backend such as Langfuse groups a conversation; the Harness keeps its own `run_id` and `thread_id` metadata keys, hence `service_run_id`. One function owns these names, and trace queries select by the same attributes ([07](07-facts-and-delivery.md#trace-query)). The backend is both the export target and the query source ([08](08-providers.md#trace-backends)).
+
+Agent correlation comes from the accepted execution source, including on retry or Worker recovery, so changing an Agent's default revision does not change a Run's recorded revision. Inline child spans retain their owning Service Run's Agent correlation; separately accepted child Runs carry their own source Agent. Snapshot Runs identify their source Agent and omit `agent_revision_id` because their frozen definition is not a published revision.
+
+These fields are additive on newly exported spans. Previously retained traces may lack them and remain readable through the existing query paths. Agent identities remain trace attributes, outside metric labels. Arbitrary `attribute` selectors retain the reserved `a13n.` namespace restriction; these correlation fields do not grant query or execution authority.
 
 The Service adds no spans of its own. HTTP, database and delivery failures are located by request logs and metrics, since the Service is one process over one database, and a Service root span around an attempt would take the trace name, session and tags the Harness root span owns. The `run_id` and `attempt_id` of the attempt's log records are the `service_run_id` and `run_attempt_id` of its trace.
 

@@ -1864,5 +1864,7 @@ class _Attempt:
                 thread_id=lease.thread_id,
                 run_id=lease.run_id,
                 run_attempt_id=lease.attempt_id,
+                agent_id=self.plan.agent.agent_id,
+                agent_revision_id=self.plan.agent.revision_id,
             ),
         )
