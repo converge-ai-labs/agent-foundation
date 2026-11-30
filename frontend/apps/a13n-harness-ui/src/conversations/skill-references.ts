@@ -3,11 +3,21 @@ import type {
   CompletionContext,
   CompletionResult,
 } from "@codemirror/autocomplete";
-import { result, type Schema, type Transport } from "../transport/client";
+import {
+  ApiError,
+  result,
+  type Schema,
+  type Transport,
+} from "../transport/client";
 import type { OrderedInputPart } from "./inline-attachments";
 
 export type SkillCatalog = Schema<"SkillCatalogView">;
 export type LoadSkills = () => Promise<SkillCatalog>;
+
+export function isSkillCatalogPreparing(error: unknown) {
+  return error instanceof ApiError && error.code === "skill_catalog_preparing";
+}
+
 export function loadThreadSkills(
   transport: Transport,
   threadId: string,
@@ -217,7 +227,10 @@ function skillQuery(context: CompletionContext) {
 
 export function skillCompletion(
   load: LoadSkills,
-  options?: { commandNames?: () => ReadonlySet<string> },
+  options?: {
+    commandNames?: () => ReadonlySet<string>;
+    onError?: (error: unknown) => void;
+  },
 ) {
   return async (
     context: CompletionContext,
@@ -226,8 +239,9 @@ export function skillCompletion(
     let catalog: SkillCatalog;
     try {
       catalog = await load();
-    } catch {
-      // The composer reports catalog failures; keep ordinary input editable.
+    } catch (error) {
+      if (!context.aborted && !isSkillCatalogPreparing(error))
+        options?.onError?.(error);
       return null;
     }
     if (context.aborted) return null;

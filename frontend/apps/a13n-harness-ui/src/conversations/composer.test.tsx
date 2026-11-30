@@ -13,6 +13,7 @@ import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import * as Y from "yjs";
 import { EditorView } from "@codemirror/view";
+import { completionStatus } from "@codemirror/autocomplete";
 import { recordAudio } from "./dictation-audio";
 vi.mock("./dictation-audio", () => ({
   recordAudio: vi.fn(),
@@ -853,6 +854,212 @@ it.each([
     expect(values(draft.doc).prompt).toBe(" later");
   },
 );
+
+const skillsPreparingError = new ApiError(
+  "The Run's Skill catalog is still preparing.",
+  409,
+  "skill_catalog_preparing",
+);
+
+const reviewSkillCatalog = {
+  catalog_id: "catalog",
+  context_kind: "active",
+  items: [
+    {
+      item_id: "review-item",
+      name: "review",
+      description: "Review carefully",
+      source_id: "project",
+      logical_path: ".agents/skills/review",
+    },
+  ],
+} satisfies Schema<"SkillCatalogView">;
+
+function renderSkillComposer(
+  GET: ReturnType<typeof vi.fn>,
+  initialActivity: Schema<"RootActivityView">,
+  POST = vi.fn(),
+  prompt = "",
+) {
+  const makeDraft = (text: string) => {
+    const draft = new ThreadDraft();
+    draft.doc.getText("text").insert(0, text);
+    vi.spyOn(draft, "connect").mockReturnValue({ presence() {}, close() {} });
+    draft.receive({
+      draft_id: "draft-one",
+      participant_id: "participant-one",
+      participants: {},
+      update_base64: encode(Y.encodeStateAsUpdate(draft.doc)),
+    });
+    return draft;
+  };
+  const draft = makeDraft(prompt);
+  const drafts = new Map([
+    ["thread-one", draft],
+    ["thread-two", makeDraft("")],
+  ]);
+  const query = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  const transport = { client: { GET, POST } } as unknown as Transport;
+  const composer = (activity: Schema<"RootActivityView">, threadId: string) => (
+    <QueryClientProvider client={query}>
+      <TransportContext value={transport}>
+        <ComposerDrafts value={drafts}>
+          <Composer
+            threadId={threadId}
+            activity={activity}
+            externalAgent
+            profile={{ display_name: "Alice", color: "#2563eb" }}
+            unauthorized={() => {}}
+            reconcile={() => {}}
+          />
+        </ComposerDrafts>
+      </TransportContext>
+    </QueryClientProvider>
+  );
+  const view = render(composer(initialActivity, "thread-one"));
+  const editor = () =>
+    EditorView.findFromDOM(view.container.querySelector(".cm-editor")!)!;
+  return {
+    draft,
+    editor,
+    update: (activity: Schema<"RootActivityView">, threadId = "thread-one") =>
+      view.rerender(composer(activity, threadId)),
+    typeSkillTrigger: () =>
+      act(() => {
+        const active = editor();
+        active.focus();
+        const end = active.state.doc.length;
+        const insert = end ? " $" : "$";
+        active.dispatch({
+          changes: { from: end, insert },
+          selection: { anchor: end + insert.length },
+          userEvent: "input.type",
+        });
+      }),
+  };
+}
+
+it("does not preload skills for a new receipt while the submitted Skill text is still in the draft", async () => {
+  const GET = vi
+    .fn()
+    .mockResolvedValueOnce({ data: reviewSkillCatalog })
+    .mockRejectedValue(skillsPreparingError);
+  const acknowledgement = {
+    data: { receipt_id: "receipt-one", thread_id: "thread-one" },
+  };
+  let admit!: (value: typeof acknowledgement) => void;
+  const POST = vi.fn(
+    () =>
+      new Promise<typeof acknowledgement>((resolve) => {
+        admit = resolve;
+      }),
+  );
+  const composer = renderSkillComposer(
+    GET,
+    { state: "inactive" },
+    POST,
+    "$review",
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Send" }));
+  await waitFor(() => expect(POST).toHaveBeenCalledOnce());
+
+  composer.update({ state: "preparing", receipt_id: "receipt-one" });
+  expect(values(composer.draft.doc).prompt).toBe("$review");
+  expect(GET).toHaveBeenCalledOnce();
+
+  await act(async () => {
+    admit(acknowledgement);
+  });
+  expect(values(composer.draft.doc).prompt).toBe("");
+  expect(GET).toHaveBeenCalledOnce();
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("retries explicit Skill completion after the Run freezes its catalog, without a preparation error banner", async () => {
+  let rejectCatalog!: (error: Error) => void;
+  const GET = vi
+    .fn()
+    .mockImplementationOnce(
+      () =>
+        new Promise<never>((_resolve, reject) => {
+          rejectCatalog = reject;
+        }),
+    )
+    .mockResolvedValueOnce({ data: reviewSkillCatalog });
+  const composer = renderSkillComposer(GET, {
+    state: "preparing",
+    receipt_id: "receipt-one",
+  });
+  composer.typeSkillTrigger();
+  await waitFor(() => expect(GET).toHaveBeenCalledOnce());
+  expect(completionStatus(composer.editor().state)).toBe("pending");
+  await act(async () => rejectCatalog(skillsPreparingError));
+  await waitFor(() =>
+    expect(completionStatus(composer.editor().state)).toBeNull(),
+  );
+  expect(screen.queryByRole("alert")).toBeNull();
+
+  composer.update({ state: "running", receipt_id: "receipt-one" });
+  composer.typeSkillTrigger();
+  await screen.findByRole("option", { name: /Review/ });
+  expect(GET).toHaveBeenCalledTimes(2);
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it.each(["successful load", "cleared draft", "new receipt", "new thread"])(
+  "clears a genuine skill completion error after a %s",
+  async (recovery) => {
+    const GET = vi
+      .fn()
+      .mockRejectedValueOnce(new ApiError("Catalog unavailable.", 500))
+      .mockResolvedValue({ data: reviewSkillCatalog });
+    const composer = renderSkillComposer(GET, { state: "inactive" });
+    composer.typeSkillTrigger();
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Could not load skills: Catalog unavailable.",
+    );
+
+    if (recovery === "successful load") {
+      composer.typeSkillTrigger();
+      await screen.findByRole("option", { name: /Review/ });
+    } else if (recovery === "cleared draft") {
+      act(() => composer.editor().dispatch({ changes: { from: 0, to: 1 } }));
+    } else if (recovery === "new receipt") {
+      composer.update({ state: "preparing", receipt_id: "receipt-two" });
+    } else {
+      composer.update({ state: "inactive" }, "thread-two");
+    }
+    expect(screen.queryByRole("alert")).toBeNull();
+  },
+);
+
+it("keeps a Skill steering draft and asks the user to retry if the catalog is preparing", async () => {
+  const GET = vi.fn().mockRejectedValue(skillsPreparingError);
+  const POST = vi.fn();
+  const composer = renderSkillComposer(
+    GET,
+    {
+      state: "running",
+      receipt_id: "receipt-one",
+      available_actions: ["steer"],
+    },
+    POST,
+    "$review",
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Steer" }));
+  expect((await screen.findByRole("alert")).textContent).toBe(
+    "Skills are still preparing. Try again in a moment.",
+  );
+  expect(POST).not.toHaveBeenCalled();
+  expect(values(composer.draft.doc).prompt).toBe("$review");
+
+  GET.mockResolvedValue({ data: reviewSkillCatalog });
+  composer.typeSkillTrigger();
+  await screen.findByRole("option", { name: /Review/ });
+  expect(screen.queryByRole("alert")).toBeNull();
+});
 
 it("does not submit after navigation cancels a pending skill catalog read", async () => {
   const draft = new ThreadDraft();

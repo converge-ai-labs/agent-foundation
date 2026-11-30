@@ -1325,6 +1325,7 @@
   "Preview unavailable.": "प्रीव्यू उपलब्ध नहीं।",
   "Could not load skills: {{message}}": "Skills लोड नहीं की जा सकीं: {{message}}",
   "Could not load skills. Type $ again to retry.": "Skills लोड नहीं की जा सकीं। फिर से कोशिश करने के लिए दोबारा $ टाइप करें।",
+  "Skills are still preparing. Try again in a moment.": "Skills अभी तैयार हो रही हैं। थोड़ी देर में फिर कोशिश करें।",
   "This upload is unavailable in this tab. Remove it and attach the file again.": "यह अपलोड इस टैब में उपलब्ध नहीं है। इसे हटाएँ और फ़ाइल फिर से अटैच करें।",
   "This draft is over the 512 KiB limit. Copy your text before joining a new draft.": "यह ड्राफ़्ट 512 KiB की सीमा से अधिक है। नए ड्राफ़्ट से जुड़ने से पहले अपना टेक्स्ट कॉपी करें।",
   "Invalid draft frame.": "अमान्य ड्राफ़्ट फ़्रेम।",

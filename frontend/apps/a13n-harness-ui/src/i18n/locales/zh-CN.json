@@ -1319,6 +1319,7 @@
   "Preview unavailable.": "无法预览。",
   "Could not load skills: {{message}}": "无法加载技能：{{message}}",
   "Could not load skills. Type $ again to retry.": "无法加载技能。请再次输入 $ 重试。",
+  "Skills are still preparing. Try again in a moment.": "技能仍在准备中，请稍后重试。",
   "This upload is unavailable in this tab. Remove it and attach the file again.": "此附件在当前标签页中不可用。请移除后重新添加文件。",
   "This draft is over the 512 KiB limit. Copy your text before joining a new draft.": "草稿超过 512 KiB 限制。加入新草稿前，请先复制文本。",
   "Invalid draft frame.": "草稿数据帧无效。",

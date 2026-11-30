@@ -66,6 +66,7 @@ import {
   hasSkillTrigger,
   loadThreadSkills,
   skillReferences,
+  isSkillCatalogPreparing,
   type LoadSkills,
 } from "./skill-references";
 import styles from "./conversation.module.css";
@@ -238,6 +239,7 @@ export async function submitDraft(
   let skillCatalog: Schema<"SkillCatalogView"> | undefined;
   let appContext: Schema<"AppContextReference">[] = [];
   let capturing = false;
+  let loadingSkills = false;
   try {
     if (action === "send") appContext = captureAppContext?.() ?? [];
     if (prepare) await prepare();
@@ -258,18 +260,27 @@ export async function submitDraft(
       loadSkills &&
       hasSkillTrigger(parts, excludedSlashNames)
     ) {
+      loadingSkills = true;
       skillCatalog = await loadSkills();
+      loadingSkills = false;
       references = skillReferences(parts, skillCatalog, { excludedSlashNames });
     }
     parts = withReplyAnnotations(parts, annotations);
     signal?.throwIfAborted();
   } catch (error) {
     input.state = "rejected";
+    const skillsPreparing = isSkillCatalogPreparing(error);
     draft.submission = {
       kind: "rejected",
-      message: error instanceof Error ? error.message : "Cannot capture input.",
+      ...(loadingSkills ? { skillCatalog: true } : {}),
+      message: skillsPreparing
+        ? "Skills are still preparing. Try again in a moment."
+        : error instanceof Error
+          ? error.message
+          : "Cannot capture input.",
       raw:
         error instanceof Error &&
+        !skillsPreparing &&
         !capturing &&
         !(error instanceof AppContextPendingError),
     };
@@ -717,7 +728,14 @@ export function Composer({
     values?: Record<string, string>;
     raw?: boolean;
   }>({ message: "" });
+  const [skillLoadError, setSkillLoadError] = useState<string | null>(null);
   const error = notice.message;
+  const skillNotice =
+    skillLoadError === null
+      ? null
+      : skillLoadError
+        ? t("Could not load skills: {{message}}", { message: skillLoadError })
+        : t("Could not load skills. Type $ again to retry.");
   const setError = (
     message: string,
     values?: Record<string, string>,
@@ -729,6 +747,7 @@ export function Composer({
     coordinatorRequested &&
     !!coordinator?.available;
   const skillContext = JSON.stringify([
+    threadId,
     local,
     externalAgent,
     skillDefaults,
@@ -1421,6 +1440,7 @@ export function Composer({
           </div>
         )}
         {(error ||
+          skillNotice ||
           (draft.error &&
             draft.error !==
               (feedbackError instanceof Error
@@ -1429,13 +1449,14 @@ export function Composer({
           draft.submission.kind !== "rejected" &&
           !unknown && (
             <p role="alert" className={styles.warning}>
-              {(error ? notice.raw : draft.errorRaw)
-                ? error || draft.error
-                : composerMessage(
-                    error || draft.error,
-                    t,
-                    error ? notice.values : undefined,
-                  )}
+              {error
+                ? notice.raw
+                  ? error
+                  : composerMessage(error, t, notice.values)
+                : (skillNotice ??
+                  (draft.errorRaw
+                    ? draft.error
+                    : composerMessage(draft.error, t)))}
             </p>
           )}
         {(draft.submission.kind === "rejected" || unknown) && (
@@ -1527,25 +1548,21 @@ export function Composer({
               local={local}
               skillContext={skillContext}
               acpCommands={acpCommands}
+              submitting={preparing || pending}
               loadSkills={
-                transport.shareId || queuedInput
-                  ? undefined
-                  : async () => {
-                      try {
-                        return await loadSkills();
-                      } catch (failure) {
-                        setError(
-                          failure instanceof Error
-                            ? "Could not load skills: {{message}}"
-                            : "Could not load skills. Type $ again to retry.",
-                          failure instanceof Error
-                            ? { message: failure.message }
-                            : undefined,
-                        );
-                        throw failure;
-                      }
-                    }
+                transport.shareId || queuedInput ? undefined : loadSkills
               }
+              onSkillLoadError={(message) => {
+                setSkillLoadError(message);
+                if (
+                  message === null &&
+                  draft.submission.kind === "rejected" &&
+                  draft.submission.skillCatalog
+                ) {
+                  draft.submission = { kind: "idle" };
+                  draft.notify();
+                }
+              }}
               draft={draft}
               profile={profile}
               presence={(value) => {

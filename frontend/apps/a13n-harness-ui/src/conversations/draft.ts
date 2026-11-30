@@ -100,7 +100,7 @@ export type Submission =
       action?: "send" | "steer";
       receipt: string;
     }
-  | { kind: "rejected"; message: string; raw?: boolean };
+  | { kind: "rejected"; message: string; raw?: boolean; skillCatalog?: true };
 
 export class ThreadDraft {
   doc = replica();
