@@ -51,7 +51,7 @@ type FileViewProps = {
   path: string;
   threadId?: string;
   open: (path: string) => void;
-  line?: number;
+  lineJump?: { line: number };
 };
 export function FileView(props: FileViewProps) {
   const { t } = useTranslation();
@@ -77,7 +77,7 @@ function FileContent({
   path,
   threadId,
   open,
-  line,
+  lineJump,
 }: FileViewProps) {
   const { t } = useTranslation();
   const transport = useTransport();
@@ -93,11 +93,11 @@ function FileContent({
   const [textOpened, setTextOpened] = useState(false);
   const [selection, setSelection] = useState<LineRange>();
   useEffect(() => {
-    if (line !== undefined) {
+    if (lineJump) {
       setMode("text");
       setTextOpened(true);
     }
-  }, [line]);
+  }, [lineJump]);
   const read = useQuery({
     queryKey: ["native", "text", path],
     queryFn: async ({ signal }) => {
@@ -172,8 +172,7 @@ function FileContent({
   const unsupported = unavailablePreview(buffer.observed.resolved_path);
   const svg = buffer.observed.media_type === "image/svg+xml";
   const mode =
-    chosenMode ??
-    ((markdown || svg) && line === undefined ? "preview" : "text");
+    chosenMode ?? ((markdown || svg) && !lineJump ? "preview" : "text");
   const document = documentKind(buffer.observed.resolved_path);
   const media = svg
     ? "image"
@@ -352,7 +351,7 @@ function FileContent({
                 value={buffer.observed.text ?? ""}
                 language="plain"
                 filename={path}
-                line={line}
+                lineJump={lineJump}
                 wrap={wrap}
                 position={buffer.position}
                 onPosition={(position) => {

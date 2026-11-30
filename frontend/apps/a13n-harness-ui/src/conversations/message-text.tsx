@@ -24,7 +24,11 @@ import { MarkdownPre, MarkdownTable } from "./markdown-block";
 import styles from "./markdown.module.css";
 import { linkedHostFile } from "../shell/page-links";
 import { OpenHostFile } from "./tool-call";
-import { linkedMediaPreviews } from "./linked-media";
+import {
+  linkedMediaPreviews,
+  localFileLinks,
+  rejectInvalidFileLinks,
+} from "./linked-media";
 import { LinkedMediaPreview } from "./linked-media-preview";
 
 function MarkdownLink({
@@ -34,7 +38,8 @@ function MarkdownLink({
 }: ComponentPropsWithoutRef<"a">) {
   const openHostFile = useContext(OpenHostFile);
   const guest = useGuestAccess();
-  if (guest && href) {
+  if (!href) return <span>{children}</span>;
+  if (guest) {
     try {
       if (new URL(href, window.location.href).origin === window.location.origin)
         return <span>{children}</span>;
@@ -42,21 +47,21 @@ function MarkdownLink({
       return <span>{children}</span>;
     }
   }
-  const path = href ? linkedHostFile(href, window.location.href) : null;
-  if (path && openHostFile)
+  const file = linkedHostFile(href, window.location.href);
+  if (file && openHostFile)
     return (
       <a
         {...props}
         href={href}
         onClick={(event) => {
           event.preventDefault();
-          openHostFile(path);
+          openHostFile(file.path, file.line);
         }}
       >
         {children}
       </a>
     );
-  if (path)
+  if (file)
     return (
       <a {...props} href={href}>
         {children}
@@ -150,12 +155,14 @@ export const MessageText = memo(function MessageText({
               remarkLatex,
               remarkClosedDiagram,
               [remarkCitations, prepared],
+              ...(guest ? [] : [rejectInvalidFileLinks]),
             ]}
             rehypePlugins={
               guest
                 ? [rehypeKatex]
                 : [
                     rehypeKatex,
+                    [localFileLinks, { currentPath: window.location.pathname }],
                     [
                       linkedMediaPreviews,
                       { currentHref: window.location.href },

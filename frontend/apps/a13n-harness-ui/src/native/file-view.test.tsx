@@ -20,11 +20,13 @@ vi.mock("../configuration/editor", () => ({
     label,
     ref,
     onCursor,
+    lineJump,
   }: {
     value: string;
     label: string;
     ref?: Ref<SourceEditorHandle>;
     onCursor?: (cursor: EditorCursor) => void;
+    lineJump?: { line: number };
   }) => {
     useImperativeHandle(ref, () => ({
       find,
@@ -36,7 +38,14 @@ vi.mock("../configuration/editor", () => ({
       () => onCursor?.({ line: 1, column: 1, selected: 0 }),
       [onCursor],
     );
-    return <textarea aria-label={label} value={value} readOnly />;
+    return (
+      <textarea
+        aria-label={label}
+        value={value}
+        data-line={lineJump?.line}
+        readOnly
+      />
+    );
   },
 }));
 vi.mock("./capture", () => ({
@@ -123,6 +132,40 @@ it.each(["text", "binary"] as const)(
     );
   },
 );
+
+it("honors a line jump on fresh Markdown and when re-opening text after switching to Preview", async () => {
+  const path = "/code/readme.md";
+  const value = file("# Rendered heading\n\nBody", "one", path);
+  const queries = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  const buffers = new Map([[path, new FileBuffer(value)]]);
+  const GET = vi.fn(async () => ({ data: value }));
+  const open = vi.fn();
+  const view = (line: number) => (
+    <QueryClientProvider client={queries}>
+      <TransportContext value={{ client: { GET } } as unknown as Transport}>
+        <FileBuffers value={buffers}>
+          <FileView path={path} open={open} lineJump={{ line }} />
+        </FileBuffers>
+      </TransportContext>
+    </QueryClientProvider>
+  );
+  const rendered = render(view(3));
+  const editor = await screen.findByLabelText(`File text: ${path}`);
+  expect(editor.getAttribute("data-line")).toBe("3");
+  fireEvent.click(screen.getByRole("button", { name: "Preview" }));
+  expect(
+    screen.getByRole("heading", { name: "Rendered heading" }),
+  ).toBeTruthy();
+  rendered.rerender(view(3));
+  expect(
+    screen.queryByRole("heading", { name: "Rendered heading" }),
+  ).toBeNull();
+  expect(screen.getByLabelText(`File text: ${path}`)).toBe(editor);
+  rendered.rerender(view(1));
+  expect(editor.getAttribute("data-line")).toBe("1");
+});
 
 it("opens Markdown in Preview and switches between rendered and Text buttons", async () => {
   const path = "/code/readme.md";

@@ -31,7 +31,11 @@ vi.mock("lowlight", async (importOriginal) => {
 vi.mock("a13n-ui/mermaid-render", () => ({ renderDiagram: vi.fn() }));
 // Preview HTTP and decoding have their own integration tests; these cases own
 // Markdown rendering and workbench navigation independently of native access.
-vi.mock("./linked-media-preview", () => ({ LinkedMediaPreview: () => null }));
+vi.mock("./linked-media-preview", () => ({
+  LinkedMediaPreview: ({ path }: { path: string }) => (
+    <figure aria-label={`Preview ${path}`} />
+  ),
+}));
 afterEach(() => {
   cleanup();
   vi.resetAllMocks();
@@ -324,9 +328,63 @@ it("opens same-instance Host file links in the workbench and leaves external lin
   const report = screen.getByRole("link", { name: "Open report" });
   expect(report.getAttribute("target")).toBeNull();
   fireEvent.click(report);
-  expect(open).toHaveBeenCalledWith("/tmp/report.md");
+  expect(open).toHaveBeenCalledWith("/tmp/report.md", undefined);
   const website = screen.getByRole("link", { name: "Website" });
   expect(website.getAttribute("target")).toBe("_blank");
+});
+
+it("routes local file links and images through the existing Host-file controls and previews", () => {
+  const open = vi.fn();
+  const view = render(
+    <OpenHostFile value={open}>
+      <MessageText
+        text={`[Source](file:///tmp/a%20%E7%95%8C.ts?line=5#l10-L20) [Same-instance line](?native=files&native_path=%2Ftmp%2Fa.ts#L42)
+
+## ![Chart](file://LOCALHOST/C:/reports/chart.png)`}
+      />
+    </OpenHostFile>,
+  );
+  const source = screen.getByRole("link", { name: "Source" });
+  expect(source.getAttribute("href")).toBe(
+    "/?native=files&native_path=%2Ftmp%2Fa%20%E7%95%8C.ts&line=10",
+  );
+  fireEvent.click(source);
+  expect(open).toHaveBeenLastCalledWith("/tmp/a 界.ts", 10);
+  const chart = screen.getByRole("link", { name: "Chart" });
+  fireEvent.click(chart);
+  expect(open).toHaveBeenLastCalledWith("C:\\reports\\chart.png", undefined);
+  expect(
+    screen.getByRole("figure", { name: "Preview C:\\reports\\chart.png" }),
+  ).toBeTruthy();
+  fireEvent.click(screen.getByRole("link", { name: "Same-instance line" }));
+  expect(open).toHaveBeenLastCalledWith("/tmp/a.ts", 42);
+  expect(view.container.querySelector("img")).toBeNull();
+});
+
+it("renders stripped and malformed destinations as text without repairing them into Host paths", () => {
+  const view = render(
+    <MessageText
+      text={`[Empty]() [Script](javascript:alert%281%29) [IDE](vscode://editor/tmp/report.md) [Remote](file://other-host/tmp/report.png) [Malformed](file:///tmp/a%ZZ.png) [Bad reference][broken] [Percent](file:///tmp/a%25ZZ.png)
+
+[broken]: file:///tmp/a%.png`}
+    />,
+  );
+  for (const label of [
+    "Empty",
+    "Script",
+    "IDE",
+    "Remote",
+    "Malformed",
+    "Bad reference",
+  ])
+    expect(screen.getByText(label).tagName).toBe("SPAN");
+  expect(screen.getAllByRole("link")).toEqual([
+    screen.getByRole("link", { name: "Percent" }),
+  ]);
+  expect(screen.getAllByRole("figure")).toEqual([
+    screen.getByRole("figure", { name: "Preview /tmp/a%ZZ.png" }),
+  ]);
+  expect(view.container.querySelector('a[href=""]')).toBeNull();
 });
 
 it("keeps GFM alignment and wraps wide tables in a keyboard-scrollable region", () => {
@@ -458,11 +516,16 @@ it("keeps guest transcript links readable without opening owner pages or Host pr
         },
       }}
     >
-      <MessageText text="[Report](/threads/other?native=files&native_path=%2Ftmp%2Freport.png) [Settings](/settings) [Broken](http://[) [External](https://example.com)" />
+      <MessageText text="[Report](/threads/other?native=files&native_path=%2Ftmp%2Freport.png) [Settings](/settings) [Broken](http://[) [Local](file:///tmp/guest.png#L10) ![Image](file:///tmp/guest.png) [IDE](vscode://editor/tmp/guest.png) [External](https://example.com)" />
     </GuestAccessContext>,
   );
   expect(screen.getByText("Report").tagName).toBe("SPAN");
   expect(screen.getByText("Settings").tagName).toBe("SPAN");
+  expect(screen.getByText("Local").tagName).toBe("SPAN");
+  expect(screen.getByText("IDE").tagName).toBe("SPAN");
+  expect(screen.getByText("[Image: Image]").tagName).toBe("SPAN");
+  expect(document.body.innerHTML).not.toContain("guest.png");
+  expect(screen.queryByRole("figure")).toBeNull();
   expect(screen.getAllByRole("link")).toHaveLength(1);
   expect(
     screen.getByRole("link", { name: "External" }).getAttribute("href"),

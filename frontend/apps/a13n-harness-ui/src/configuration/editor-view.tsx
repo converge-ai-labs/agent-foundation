@@ -101,7 +101,7 @@ export function SourceEditor({
   extensions,
   wrap = true,
   filename,
-  line,
+  lineJump,
   position,
   onPosition,
   onSave,
@@ -117,7 +117,7 @@ export function SourceEditor({
   extensions?: Extension;
   wrap?: boolean;
   filename?: string;
-  line?: number;
+  lineJump?: { line: number };
   position?: EditorPosition;
   onPosition?: (position: EditorPosition) => void;
   onSave?: () => void;
@@ -416,15 +416,15 @@ export function SourceEditor({
   }, [wrap]);
   useEffect(() => {
     const view = editor.current;
-    if (!view || line === undefined) return;
+    if (!view || !lineJump) return;
     const target = view.state.doc.line(
-      Math.max(1, Math.min(line, view.state.doc.lines)),
+      Math.max(1, Math.min(lineJump.line, view.state.doc.lines)),
     ).from;
     view.dispatch({
       selection: { anchor: target },
       effects: EditorView.scrollIntoView(target, { y: "center" }),
     });
-  }, [line]);
+  }, [lineJump]);
   useEffect(() => {
     const view = editor.current;
     if (view && !view.state.toText(value).eq(view.state.doc))
