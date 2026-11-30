@@ -15,6 +15,7 @@ from a13n_harness_ui.configuration.models import (
     AgentCreationConfiguration,
     AgentToolSearch,
     BackgroundCompactionConfiguration,
+    CapabilitySelection,
     DeviceResource,
     ModelCharacteristics,
     SubagentsConfiguration,
@@ -22,6 +23,7 @@ from a13n_harness_ui.configuration.models import (
     WebProviderResource,
     lift_legacy_agent_creation,
     mcp_roots_enabled,
+    upgrade_web_capabilities,
 )
 from a13n_harness_ui.connectors.models import Capture as ConnectorCapture
 from a13n_harness_ui.environment_bindings import EnvironmentBindingSelection, validate_environment_selection
@@ -208,6 +210,19 @@ class ResolvedAgentNode(CompositionModel):
     tools: tuple[str, ...] | None = Field(default=None, max_length=256)
     tool_search: AgentToolSearch | None = Field(default=None, exclude_if=lambda value: value is None)
     children: tuple[ResolvedSubagent, ...] = Field(default=(), max_length=256)
+
+    def runtime_capabilities(self) -> tuple[ResolvedCapabilityRecipe, ...]:
+        selections = tuple(
+            CapabilitySelection(capability=item.capability, configuration=item.configuration)
+            for item in self.capabilities
+        )
+        originals = {id(selection): item for selection, item in zip(selections, self.capabilities, strict=True)}
+        return tuple(
+            originals[id(selection)]
+            if id(selection) in originals
+            else ResolvedCapabilityRecipe(capability=selection.capability, configuration=selection.configuration)
+            for selection in upgrade_web_capabilities(selections)
+        )
 
     @model_validator(mode="before")
     @classmethod

@@ -14,6 +14,7 @@ from typing import Literal
 from weakref import WeakValueDictionary
 
 from a13n_harness import DeferredToolRequests
+from a13n_harness.acp import acp_host_tool_turn_id
 from a13n_harness.capabilities.working_state import WORKING_STATE_CAPABILITY_ID, Task, TaskState, WorkingState
 from a13n_harness.content import ContentItem, prompt_content, request_input_content
 from a13n_harness.model_context import user_prompt_content
@@ -510,13 +511,14 @@ class ThreadProjectionService:
             ),
             None,
         )
-        # ACP host tools without a unique peer call ID use the Run's input identity.
+        # Older unanchored ACP calls used the Run ID as the call ID itself.
+        fallback_turn_id = acp_host_tool_turn_id(tool_call_id) or tool_call_id
         turns = await self._store.inspections.turns(
             thread_id,
             header.source_id,
             lower=position,
             upper=None if position is None else position + 1,
-            turn_id=tool_call_id if position is None else None,
+            turn_id=fallback_turn_id if position is None else None,
             limit=1,
         )
         return header.source_id, TranscriptTurn.model_validate_json(turns[0]).turn_id if turns else None

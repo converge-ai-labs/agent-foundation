@@ -99,9 +99,13 @@ async def test_post_tool_belongs_to_roots_that_report_to_the_human(tmp_path: Pat
 
         for reporter in (ordinary, lead):
             tools = await capability(reporter.thread_id)
-            assert "post_to_inbox" in tools.get_toolset().tools
+            description = tools.get_toolset().tools["post_to_inbox"].function_schema.description
+            assert description is not None
+            assert "Write both `title` and `message` in the user's language." in description
+            assert "standalone Markdown summary" in description
             instructions = tools.get_instructions()
             assert "Use post_to_inbox as a cross-chat alert once per requested deliverable (result)" in instructions
+            assert "Write both title and message in the user's language." in instructions
             assert "skip routine chat and quick back-and-forth" in instructions
             assert "Inbox alerts do not collect answers" in instructions
         managed = await capability(worker.thread_id)
@@ -312,7 +316,15 @@ async def test_thread_mark_read_is_owner_only_scoped_and_bounded(tmp_path: Path)
                 mcp.item_id: False,
                 done.item_id: True,
             }
-            assert snapshot[call.item_id]["tool_call_id"] == call.tool_call_id
+            for item in (call, mcp, done):
+                post = snapshot[item.item_id]
+                assert (post["tool_call_id"], post["kind"], post["title"], post["message"]) == (
+                    item.tool_call_id,
+                    item.kind,
+                    item.title,
+                    item.message,
+                )
+                assert post["turn_id"] is None
             assert snapshot[call.item_id]["created_at"] == call.model_dump(mode="json")["created_at"]
             assert snapshot[call.item_id]["read_at"] is snapshot[call.item_id]["done_at"] is None
             assert snapshot[done.item_id]["done_at"] == done.model_dump(mode="json")["done_at"]

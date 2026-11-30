@@ -543,3 +543,31 @@ it("remaps native source exclusions without creating proxy fields", () => {
     "con_source",
   ]);
 });
+
+it("remaps each ordered Host backend without replacing the native backend or its options", () => {
+  const config = {
+    ...initialConfig(),
+    toolsets: {
+      web: {
+        tools: {
+          search: {
+            config: {
+              backends: ["native", "wprov_one", "wprov_two"],
+              native: { external_web_access: true },
+            },
+          },
+        },
+      },
+    },
+  };
+  const refs = agentDependencies(config).filter((item) => item.kind === "web");
+  expect(refs.map((item) => [item.path, item.value])).toEqual([
+    ["toolsets.web.tools.search.config.backends.1", "wprov_one"],
+    ["toolsets.web.tools.search.config.backends.2", "wprov_two"],
+  ]);
+  const updated = refs[1]!.replace("wprov_target");
+  expect(updated.toolsets?.web?.tools?.search?.config).toEqual({
+    backends: ["native", "wprov_one", "wprov_target"],
+    native: { external_web_access: true },
+  });
+});

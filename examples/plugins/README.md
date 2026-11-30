@@ -273,8 +273,8 @@ executable = HarnessBuilder().build(
     capabilities=(
         WebCapability(
             WebConfiguration(
-                search=WebSearchConfiguration(mode="off"),
-                scrape=WebScrapeConfiguration(mode="off"),
+                search=WebSearchConfiguration(backends=()),
+                scrape=WebScrapeConfiguration(backends=()),
             ),
         ),
     ),

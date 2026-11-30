@@ -34,7 +34,7 @@ def _wizard(provider="codex", model="gpt-5.6-sol"):
 
 @pytest.mark.parametrize(
     "provider,model,expected",
-    [("codex", "gpt-5.6-sol", {"web_search"}), ("grok", "grok-4.6", {"web_search", "citations"})],
+    [("codex", "gpt-5.6-sol", set()), ("grok", "grok-4.6", {"citations"})],
 )
 def test_subscription_multiselect_defaults_and_explicit_clear(provider, model, expected):
     wizard = _wizard(provider, model)
@@ -46,29 +46,28 @@ def test_subscription_multiselect_defaults_and_explicit_clear(provider, model, e
     assert selector.answer() == "none"
     wizard.accept(selector.answer())
     wizard.accept("full-control")
-    assert wizard.selection("/tmp")["tool_capabilities"] == [
-        {"capability": "web", "configuration": {"search": {"mode": "host"}, "scrape": {"mode": "host"}}}
-    ]
+    assert wizard.selection("/tmp")["tool_capabilities"] == []
 
 
 @pytest.mark.parametrize(
-    "selected,search,scrape",
+    "route,authentication,base_url,search,scrape",
     [
-        ((), "host", "host"),
-        (("web_search",), "off", "host"),
-        (("web_fetch",), "host", "off"),
-        (("web_search", "web_fetch"), "off", "off"),
+        ("openai-responses:gpt-5.4", "api_key", None, ["native", "default"], ["default"]),
+        ("anthropic:claude-sonnet-4-6", "api_key", None, ["native", "default"], ["native", "default"]),
+        ("openai-responses:gpt-5.4", "api_key", "https://gateway.example/v1", ["default"], ["default"]),
+        ("openai-chat:gpt-4.1", "api_key", None, ["default"], ["default"]),
     ],
 )
-def test_native_web_operations_independently_replace_host_defaults(selected, search, scrape):
-    from a13n_harness_ui.tool_presets import selected_tool_capabilities
+def test_starter_web_capability_routes_native_and_host_defaults(route, authentication, base_url, search, scrape):
+    from a13n_harness_ui.tool_presets import selected_tool_capabilities, starter_web_capability
 
-    capabilities = selected_tool_capabilities(selected)
-    assert capabilities[0] == {
+    assert starter_web_capability(route, authentication=authentication, base_url=base_url) == {
         "capability": "web",
-        "configuration": {"search": {"mode": search}, "scrape": {"mode": scrape}},
+        "configuration": {"search": {"backends": search}, "scrape": {"backends": scrape}},
     }
-    assert [cap["configuration"]["kind"] for cap in capabilities[1:]] == list(selected)
+    for rejected in ("web_search", "web_fetch"):
+        with pytest.raises(ValueError, match="Unknown model tool"):
+            selected_tool_capabilities((rejected,))
 
 
 def test_backtracking_preserves_tools_but_model_change_resets_resource_inputs():
@@ -108,23 +107,22 @@ def test_google_file_search_requires_deselecting_other_native_tools():
     while wizard.question.key != "tools":
         wizard.index += 1
     with pytest.raises(ValueError, match="cannot combine"):
-        wizard.accept("file_search,web_search")
+        wizard.accept("file_search,code_execution")
     wizard.accept("file_search")
     wizard.accept("fileSearchStores/test")
     wizard.accept("Search agent")
     selections = wizard.selection("/tmp")["tool_capabilities"]
-    assert selections[0]["capability"] == "web"
-    assert selections[1]["configuration"]["file_store_ids"] == ["fileSearchStores/test"]
+    assert selections[0]["configuration"]["file_store_ids"] == ["fileSearchStores/test"]
 
 
 @pytest.mark.anyio
 async def test_landing_keyboard_toggle_and_clear_preserve_empty_selection():
-    wizard = _wizard()
+    wizard = _wizard("api", "gpt-5.4")
     with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()):
         async with LandingScreen() as screen:
             task = asyncio.create_task(screen.ask(wizard.question, wizard.selection_prompt()))
             await asyncio.sleep(0)
-            # Clear recommended search, toggle optional image generation on/off,
+            # Clear recommended image generation, toggle optional code execution on/off,
             # then confirm. Space must not re-apply the recommended defaults.
             pipe.send_text(" \x1b[B  \r")
             assert await asyncio.wait_for(task, 2) == "none"
@@ -156,7 +154,7 @@ async def test_add_model_handoff_publishes_resources_and_native_tools_on_new_age
             return "agent"
         if phase == "model" and question.key == "tools":
             assert "x_search" in question.choices
-            return "web_search,x_search,file_search,mcp_server"
+            return "x_search,file_search,mcp_server"
         if question.key == "file_stores":
             return "collection-docs"
         if question.key == "mcp_url":
@@ -183,7 +181,9 @@ async def test_add_model_handoff_publishes_resources_and_native_tools_on_new_age
         native = {
             cap.configuration["kind"]: cap.configuration for cap in agent.capabilities if cap.capability == "NativeTool"
         }
-        assert set(native) == {"web_search", "x_search", "file_search", "mcp_server"}
+        assert set(native) == {"x_search", "file_search", "mcp_server"}
+        web = next(cap.configuration for cap in agent.capabilities if cap.capability == "web")
+        assert web == {"search": {"backends": ["native", "default"]}, "scrape": {"backends": ["default"]}}
         assert native["file_search"]["file_store_ids"] == ["collection-docs"]
         assert native["mcp_server"]["url"] == "https://mcp.example/mcp"
         assert ("model", "base_url") not in asked
@@ -191,26 +191,30 @@ async def test_add_model_handoff_publishes_resources_and_native_tools_on_new_age
 
 
 @pytest.mark.parametrize(
-    "route,search,image",
+    "route,expected_tool,image",
     [
-        ("openai-responses:gpt-4.1", True, True),
-        ("openai-responses:gpt-6-astra", True, True),
-        ("openai-responses:gateway-model-alias", True, True),
-        ("openai-chat:gpt-4.1", False, False),
-        ("anthropic:claude-sonnet-4-6", True, False),
-        ("google:gemini-3.1-pro-preview", True, False),
-        ("google:gemini-2.5-pro", False, False),
-        ("google:gemini-3-pro-image-preview", False, False),
-        ("openrouter:openai/gpt-5.4", True, False),
-        ("xai:grok-4.6", True, False),
-        ("grok:grok-4.6", False, False),
+        ("openai-responses:gpt-4.1", "code_execution", True),
+        ("openai-responses:gpt-6-astra", "code_execution", True),
+        ("openai-responses:gateway-model-alias", "code_execution", True),
+        ("openai-chat:gpt-4.1", None, False),
+        ("anthropic:claude-sonnet-4-6", "code_execution", False),
+        ("google:gemini-3.1-pro-preview", "code_execution", False),
+        ("google:gemini-2.5-pro", None, False),
+        ("google:gemini-3-pro-image-preview", None, False),
+        ("openrouter:openai/gpt-5.4", "advisor", False),
+        ("xai:grok-4.6", "x_search", False),
+        ("grok:grok-4.6", None, False),
     ],
 )
 @pytest.mark.parametrize("endpoint", [None, "https://gateway.example/v1"])
-def test_api_native_choices_follow_adapter_not_endpoint_or_model_suggestion_list(route, search, image, endpoint):
+def test_api_native_choices_follow_adapter_not_endpoint_or_model_suggestion_list(route, expected_tool, image, endpoint):
     choices = tool_choices(route, authentication="api_key", base_url=endpoint)
     keys = {choice.key for choice in choices}
-    assert ("web_search" in keys) is search
+    assert "web_search" not in keys and "web_fetch" not in keys
+    if expected_tool is None:
+        assert not keys
+    else:
+        assert expected_tool in keys
     assert ("image_generation" in keys) is image
     if endpoint is not None:
         assert not any(choice.recommended for choice in choices)
@@ -292,7 +296,7 @@ async def test_custom_api_setup_and_existing_model_agent_publish_selected_search
             "base_url": "https://gateway.example/v1",
             "credential": "env:TEST_KEY",
             "model": "gateway-model-alias",
-            "tools": "web_search,image_generation",
+            "tools": "image_generation",
         }
         if question.key == "tools":
             assert not selection.checked
@@ -319,8 +323,8 @@ async def test_custom_api_setup_and_existing_model_agent_publish_selected_search
         configuration = await app.current_configuration()
         for agent in configuration.agents.values():
             caps = {cap.capability: cap.configuration for cap in agent.capabilities}
-            assert caps["web"] == {"search": {"mode": "off"}, "scrape": {"mode": "host"}}
-            assert caps["NativeTool"]["kind"] == "web_search"
+            assert caps["web"] == {"search": {"backends": ["default"]}, "scrape": {"backends": ["default"]}}
+            assert "NativeTool" not in caps
             assert caps["native_image_generation"] == {}
         assert all(file.read_bytes() == content for file, content in original.items())
 
@@ -332,9 +336,9 @@ def test_citation_choice_materializes_separately_from_native_tools(route):
     from a13n_harness_ui.tool_presets import selected_tool_capabilities
 
     assert "citations" in {choice.key for choice in tool_choices(route)}
-    capabilities = selected_tool_capabilities(("citations", "web_fetch"))
-    assert capabilities[1:] == [
+    capabilities = selected_tool_capabilities(("citations", "code_execution"))
+    assert capabilities == [
         {"capability": "Citations", "configuration": {}},
-        {"capability": "NativeTool", "configuration": {"kind": "web_fetch"}},
+        {"capability": "NativeTool", "configuration": {"kind": "code_execution"}},
     ]
-    assert selected_tool_capabilities(("web_fetch",))[1:] == capabilities[2:]
+    assert selected_tool_capabilities(("code_execution",)) == capabilities[1:]

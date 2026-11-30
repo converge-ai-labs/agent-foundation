@@ -1,5 +1,19 @@
-import { ArrowSquareOutIcon, ShieldWarningIcon } from "@phosphor-icons/react";
-import { Alert, AlertDescription, AlertTitle, Button } from "a13n-ui";
+import {
+  ArrowCircleUpIcon,
+  ArrowSquareOutIcon,
+  ShieldWarningIcon,
+  XIcon,
+} from "@phosphor-icons/react";
+import {
+  Alert,
+  AlertDescription,
+  AlertTitle,
+  Button,
+  Popover,
+  PopoverPopup,
+  PopoverTitle,
+  PopoverTrigger,
+} from "a13n-ui";
 import { useState } from "react";
 import { useTranslation } from "../i18n";
 import { copyText } from "../platform";
@@ -42,17 +56,25 @@ export function useUpdateNoticeState() {
     visibleAdvisories,
     indicator: visibleAdvisories.length
       ? {
-          tone: "warning",
+          tone: "warning" as const,
           description: t("Security advisory for this installation"),
         }
       : hasUnreadUpdate
-        ? { tone: "update", description: t("Harness UI update available") }
+        ? {
+            tone: "update" as const,
+            description: t("Harness UI update available"),
+          }
         : null,
     toggleUpdateBadge() {
       if (!latest) return;
       const value = hasUnreadUpdate ? latest.version : "";
       writePreference(updateBadgeKey, value);
       setDismissedVersion(value);
+    },
+    dismissUpdate() {
+      if (!latest || !hasUnreadUpdate) return;
+      writePreference(updateBadgeKey, latest.version);
+      setDismissedVersion(latest.version);
     },
     dismissAdvisory(key: string, revision: string) {
       writePreference(key, revision);
@@ -75,6 +97,117 @@ export function UpdateNoticeIndicator({
       aria-hidden="true"
     />
   ) : null;
+}
+
+export function UpdateNoticeStrip({
+  notices,
+  installedVersion,
+}: {
+  notices: UpdateNoticeState;
+  installedVersion: string;
+}) {
+  const { t } = useTranslation();
+  const { indicator, latest, visibleAdvisories } = notices;
+  if (!indicator) return null;
+
+  const isWarning = indicator.tone === "warning";
+  const currentVersion = notices.currentVersion ?? installedVersion;
+  const label = isWarning
+    ? t("Security advisory")
+    : latest
+      ? t("v{{version}} available", { version: latest.version })
+      : t("Update available");
+
+  return (
+    <div className={styles.strip} data-tone={indicator.tone}>
+      <Popover>
+        <PopoverTrigger
+          className={styles.stripTrigger}
+          aria-description={indicator.description}
+          title={label}
+        >
+          {isWarning ? (
+            <ShieldWarningIcon
+              size={16}
+              className={styles.stripIcon}
+              aria-hidden="true"
+            />
+          ) : (
+            <ArrowCircleUpIcon
+              size={16}
+              className={styles.stripIcon}
+              aria-hidden="true"
+            />
+          )}
+          <span className={styles.stripLabel}>{label}</span>
+        </PopoverTrigger>
+        <PopoverPopup
+          side="top"
+          align="start"
+          sideOffset={8}
+          className={styles.popover}
+        >
+          <div className={styles.popoverBody}>
+            <div className={styles.popoverHeader}>
+              <div className={styles.popoverHeading}>
+                <PopoverTitle className={styles.popoverTitle}>
+                  {isWarning ? t("Security advisory") : t("Update available")}
+                </PopoverTitle>
+                {latest && (
+                  <p className={styles.popoverVersions}>
+                    v{currentVersion}
+                    {" → "}v{latest.version}
+                  </p>
+                )}
+              </div>
+              {latest && (
+                <a
+                  href={latest.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className={styles.popoverReleaseLink}
+                >
+                  {t("Release notes")}
+                  <ArrowSquareOutIcon size={13} aria-hidden="true" />
+                </a>
+              )}
+            </div>
+            {visibleAdvisories.length > 0 && (
+              <div className={styles.popoverAdvisories}>
+                {visibleAdvisories.map(({ advisory, key, revision }) => (
+                  <AdvisoryNotice
+                    key={advisory.id}
+                    advisory={advisory}
+                    hide={() => notices.dismissAdvisory(key, revision)}
+                  />
+                ))}
+              </div>
+            )}
+            {latest && (
+              <div className={styles.popoverUpgrade}>
+                <p className={styles.popoverHint}>
+                  {notices.installMethod === "uv_tool"
+                    ? t("Stop Harness UI, then run this command.")
+                    : t("Update with the original package manager.")}
+                </p>
+                {notices.installMethod === "uv_tool" && <UpgradeCommand />}
+              </div>
+            )}
+          </div>
+        </PopoverPopup>
+      </Popover>
+      {!isWarning && notices.hasUnreadUpdate && (
+        <button
+          type="button"
+          className={styles.stripDismiss}
+          aria-label={t("Dismiss update notice")}
+          onClick={notices.dismissUpdate}
+        >
+          <XIcon size={12} aria-hidden="true" />
+        </button>
+      )}
+    </div>
+  );
 }
 
 export function UpdateNotices({

@@ -198,7 +198,10 @@ async def test_restricted_web_run_does_not_expose_provider_native_navigation():
 
     definition = WebCapability()
     assert definition.get_native_tools()
-    context = SimpleNamespace(deps=SimpleNamespace(configuration=RunConfiguration(allowed_hosts={"allowed.test"})))
+    context = SimpleNamespace(
+        agent=None,
+        deps=SimpleNamespace(configuration=RunConfiguration(allowed_hosts={"allowed.test"}), web=None),
+    )
     owner = await definition.for_run(context)
     assert owner.get_native_tools() == []
     assert definition.get_native_tools()

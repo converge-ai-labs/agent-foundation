@@ -58,6 +58,7 @@ import {
 import { SettingsNavigation } from "../configuration/settings-navigation";
 import {
   UpdateNoticeIndicator,
+  UpdateNoticeStrip,
   useUpdateNoticeState,
 } from "../configuration/update-notices";
 import noticeStyles from "../configuration/update-notices.module.css";
@@ -285,20 +286,21 @@ function WorkbenchContent({
         />
       )}
       <div className={styles.sidebarFooter}>
+        <UpdateNoticeStrip
+          notices={notices}
+          installedVersion={status.version}
+        />
         <Menu>
           <MenuTrigger
             className={styles.workspaceMenu}
             aria-label={t("Workspace menu")}
-            aria-description={notices.indicator?.description}
           >
-            <span className={noticeStyles.avatar} aria-hidden="true">
-              <span
-                className={styles.profileAvatar}
-                style={{ backgroundColor: profile.color }}
-              >
-                {Array.from(profile.display_name)[0]?.toUpperCase()}
-              </span>
-              <UpdateNoticeIndicator indicator={notices.indicator} />
+            <span
+              className={styles.profileAvatar}
+              style={{ backgroundColor: profile.color }}
+              aria-hidden="true"
+            >
+              {Array.from(profile.display_name)[0]?.toUpperCase()}
             </span>
             <span className={styles.workspacePerson}>
               <strong>{profile.display_name}</strong>
@@ -470,8 +472,9 @@ function WorkbenchContent({
                     ref={expandButton}
                     variant="ghost"
                     size="icon"
-                    className={styles.expandNavigation}
+                    className={`${styles.expandNavigation} ${noticeStyles.indicatorButton}`}
                     aria-label={t("Expand navigation")}
+                    aria-description={notices.indicator?.description}
                     {...shortcutAttributes(
                       t("Expand navigation"),
                       sidebarShortcut,
@@ -479,14 +482,16 @@ function WorkbenchContent({
                     onClick={() => changeSidebar(false)}
                   >
                     <SidebarSimple />
+                    <UpdateNoticeIndicator indicator={notices.indicator} />
                   </Button>
                 )}
                 <Button
                   ref={mobileMenuButton}
                   variant="ghost"
                   size="icon"
-                  className={styles.mobileMenu}
+                  className={`${styles.mobileMenu} ${noticeStyles.indicatorButton}`}
                   aria-label={t("Open navigation")}
+                  aria-description={notices.indicator?.description}
                   {...shortcutAttributes(t("Open navigation"), sidebarShortcut)}
                   aria-haspopup="dialog"
                   aria-expanded={menu}
@@ -494,6 +499,7 @@ function WorkbenchContent({
                   onClick={openNavigation}
                 >
                   <List />
+                  <UpdateNoticeIndicator indicator={notices.indicator} />
                 </Button>
               </>
             }

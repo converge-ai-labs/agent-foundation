@@ -19,7 +19,7 @@ from a13n_service.infra.errors import conflict, disabled, invalid, not_found
 from a13n_service.infra.ids import new_object_id
 from a13n_service.infra.labels import label_filter
 from a13n_service.infra.objects.interface import ObjectStore
-from a13n_service.providers.registry import Registry, web_operations
+from a13n_service.providers.registry import Registry
 from a13n_service.resources import revisions
 from a13n_service.resources.agents import instructions, preset_edits, read_views, stored, toolsets
 from a13n_service.resources.agents.plugins import PluginCatalog
@@ -607,16 +607,13 @@ def _selected(revision: AgentRevisionRow) -> SelectedRevision:
 
 
 async def toolset_catalog(
-    storage: Storage, actor: Principal, workspace_id: str, *, registry: Registry, connection_ids: tuple[str, ...] = ()
+    storage: Storage, actor: Principal, workspace_id: str, *, connection_ids: tuple[str, ...] = ()
 ) -> toolsets.ToolsetCatalog:
-    """The built-in toolsets; web tools whose operation no registered web provider type serves are unsupported."""
+    """The built-in toolsets, including model-native Web operations."""
     async with short_session(storage) as session:
         await workspace_scope(session, actor, workspace_id, "read")
         connections = await connection_info(session, workspace_id, connection_ids)
-    return toolsets.catalog(
-        frozenset(operation for definition in registry.web.values() for operation in web_operations(definition)),
-        connections=connections,
-    )
+    return toolsets.catalog(connections=connections)
 
 
 async def plugin_catalog(

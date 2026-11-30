@@ -502,7 +502,9 @@ The hidden `<thread-links>` runtime block projects the current explicit referenc
 
 ### Inbox Posting
 
-`post_to_inbox(kind, title, message)` delivers one item to [Inbox](webui/04-workbench-interaction.md#entry-and-navigation) from WebUI ordinary roots, Coordinators, and Bot (excluded from workers, children, Live, Memory, and Terminal; active only when the Run captured `inbox.enabled=true`, [Inbox configuration](01-configuration-and-resource-catalog.md#inbox)). `kind` is `result`, `needs_human`, or `milestone`; `title` is 1–120 chars; `message` is 1–4096 chars of standalone Markdown. Posting is non-suspending and deduplicates by tool-call ID, emitting an App-wide `inbox` summary event and eligible Web Push. A request-epilogue reminder emits on each input request, after context replacement, and once per Run after 10 minutes without a post.
+`post_to_inbox(kind, title, message)` delivers one item to [Inbox](webui/04-workbench-interaction.md#entry-and-navigation) from WebUI ordinary roots, Coordinators, and Bot (excluded from workers, children, Live, Memory, and Terminal; active only when the Run captured `inbox.enabled=true`, [Inbox configuration](01-configuration-and-resource-catalog.md#inbox)). `kind` is `result`, `needs_human`, or `milestone`; `title` is 1–120 chars; `message` is 1–4096 chars of standalone Markdown. Both `title` and `message` use the user's language.
+
+Posting is non-suspending and deduplicates by tool-call ID, emitting an App-wide `inbox` summary event and eligible Web Push. A request-epilogue reminder emits on each input request, after context replacement, and once per Run after 10 minutes without a post.
 
 Inbox provides cross-chat alerts: post once per requested deliverable (`result`), major checkpoint (`milestone`), or turn pausing for a user decision (`needs_human`), skipping routine chat and quick back-and-forth. Inbox items notify the user without collecting the answer; answers stay in chat or structured questions. ACP exposes available `harness-host` question and Inbox tools through its prepared catalog.
 
@@ -510,7 +512,7 @@ Owner Inbox APIs:
 
 - `GET /api/inbox`, `PATCH /api/inbox/{item_id}`, and `GET /api/inbox/{item_id}/location` list, update, and locate items.
 - `POST /api/inbox/mark-read` and `POST /api/inbox/mark-done` update an Open section across pages.
-- `GET /api/inbox/threads/{thread_id}` returns each item's `item_id`, `tool_call_id`, `has_transcript`, `created_at`, nullable `read_at`, and nullable `done_at`, including read and Done items.
+- `GET /api/inbox/threads/{thread_id}` returns each item's `item_id`, `tool_call_id`, `kind`, `title`, `message`, `has_transcript`, `created_at`, nullable `read_at`, and nullable `done_at`, including read and Done items. For an ACP host call without a peer tool-call anchor, `turn_id` identifies the originating turn; that turn may still be live.
 - `POST /api/inbox/threads/{thread_id}/mark-read` sets `read_at` on the supplied `item_ids` still unread in that Thread, leaving `done_at` unchanged. Accepted owner chat input also reads prior items in that Thread. Both automatic paths honor the current accepted [`inbox.auto_mark_read`](01-configuration-and-resource-catalog.md#inbox) value and publish an `inbox` summary event when they change state. Explicit item mutations remain available independently.
 
 ### Coordinator instructions

@@ -270,9 +270,7 @@ async def set_default_agent_revision(
 
 async def list_toolsets(ctx: ToolContext) -> ToolsetCatalog:
     """Read the complete deployment toolset catalog and supported configuration schemas."""
-    return await service.toolset_catalog(
-        ctx.runtime.storage, ctx.actor, ctx.workspace_id, registry=ctx.runtime.registry
-    )
+    return await service.toolset_catalog(ctx.runtime.storage, ctx.actor, ctx.workspace_id)
 
 
 async def search_toolsets(

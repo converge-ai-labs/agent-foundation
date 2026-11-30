@@ -4775,5 +4775,22 @@
   "Each event creates a new thread in this session.": "每条事件都会在此 Session 下创建一个新 Thread。",
   "Each event queues a message for a new run in this thread.": "每条事件都会向此 Thread 排队发送消息，用于启动新的 Run。",
   "The agent revision is fixed when you save. Events already accepted keep their saved target.": "保存时固定 Agent 版本。已接收的事件继续使用原目标。",
-  "Thread ID": "Thread ID"
+  "Thread ID": "Thread ID",
+  "Backends": "后端顺序",
+  "Add backend": "添加后端",
+  "Native options": "原生选项",
+  "Search context size": "搜索上下文大小",
+  "Live web access": "实时网页访问",
+  "Priority 1": "优先",
+  "Fallback order": "回退顺序",
+  "Host backends": "主机后端",
+  "No Host fallback configured.": "未配置主机回退。",
+  "Fetch live web pages during search. Turn off for cached results only (OpenAI Responses).": "搜索时实时访问网页；关闭后仅使用缓存结果（OpenAI Responses）。",
+  "Maximum uses": "最多调用次数",
+  "Move {{name}} up": "将 {{name}} 上移",
+  "Move {{name}} down": "将 {{name}} 下移",
+  "Model provider built-in. Used first when supported and unrestricted; otherwise falls back to Host backends below.": "由模型提供商直接执行。模型支持且无域名限制时优先使用，否则按下方主机后端顺序回退。",
+  "Domain restrictions or tool permissions require a Host backend.": "域名限制或工具权限要求使用主机后端。",
+  "Add an eligible Host backend to enable this tool.": "添加可用的主机后端即可启用此工具。",
+  "A selected backend is unavailable or does not support this operation and its restrictions.": "所选后端中有不可用或不支持此操作及其限制的后端。"
 }

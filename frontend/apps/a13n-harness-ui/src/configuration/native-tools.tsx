@@ -15,11 +15,20 @@ export function nativeToolKind(value: unknown): string | undefined {
     configuration?: { kind?: string };
   };
   if (item.capability === "Citations") return "citations";
-  return item.capability === "native_image_generation"
-    ? "image_generation"
-    : item.capability === "NativeTool"
-      ? item.configuration?.kind
-      : undefined;
+  if (item.capability === "native_image_generation") return "image_generation";
+  const kind = item.configuration?.kind;
+  if (
+    item.capability === "NativeTool" &&
+    kind &&
+    [
+      "x_search",
+      "code_execution",
+      "file_search",
+      "mcp_server",
+      "advisor",
+    ].includes(kind)
+  )
+    return kind;
 }
 
 export function toggleNativeTool(source: string, tool: Tool, enabled: boolean) {
@@ -36,33 +45,6 @@ export function toggleNativeTool(source: string, tool: Tool, enabled: boolean) {
     if (!document.has("capabilities"))
       document.set("capabilities", document.createNode([]));
     document.addIn(["capabilities"], document.createNode(tool.capability));
-  }
-  // Keep Host fetch/download and unrelated web settings. Only the corresponding
-  // search/scrape operation changes when the user explicitly toggles its native tool.
-  if (tool.replaces_host_operation) {
-    const updated = document.toJS().capabilities as typeof capabilities;
-    let webIndex = updated.findIndex((item) => item.capability === "web");
-    if (webIndex < 0) {
-      webIndex = updated.length;
-      document.addIn(
-        ["capabilities"],
-        document.createNode({
-          capability: "web",
-          configuration: {},
-        }),
-      );
-    }
-    const operationPath = [
-      "capabilities",
-      webIndex,
-      "configuration",
-      tool.replaces_host_operation,
-    ];
-    document.setIn([...operationPath, "mode"], enabled ? "off" : "host");
-    if (enabled) {
-      document.deleteIn([...operationPath, "backend"]);
-      document.deleteIn([...operationPath, "backend_priority"]);
-    }
   }
   return document.toString();
 }

@@ -4775,5 +4775,22 @@
   "Each event creates a new thread in this session.": "हर इवेंट इस सेशन में एक नया थ्रेड बनाता है।",
   "Each event queues a message for a new run in this thread.": "हर इवेंट इस थ्रेड में नए रन के लिए एक संदेश कतार में जोड़ता है।",
   "The agent revision is fixed when you save. Events already accepted keep their saved target.": "सेव करने पर एजेंट रिविज़न तय हो जाता है। पहले से स्वीकार किए गए इवेंट अपना सहेजा गया लक्ष्य रखते हैं।",
-  "Thread ID": "थ्रेड ID"
+  "Thread ID": "थ्रेड ID",
+  "Backends": "बैकएंड",
+  "Add backend": "बैकएंड जोड़ें",
+  "Native options": "नेटिव विकल्प",
+  "Search context size": "खोज के संदर्भ का आकार",
+  "Live web access": "लाइव वेब ऐक्सेस",
+  "Priority 1": "प्राथमिकता 1",
+  "Fallback order": "फ़ॉलबैक क्रम",
+  "Host backends": "होस्ट बैकएंड",
+  "No Host fallback configured.": "कोई वैकल्पिक होस्ट बैकएंड कॉन्फ़िगर नहीं है।",
+  "Fetch live web pages during search. Turn off for cached results only (OpenAI Responses).": "खोज के दौरान लाइव वेब पेज प्राप्त करें। सिर्फ़ कैश किए गए नतीजों के लिए इसे बंद करें (OpenAI Responses)।",
+  "Maximum uses": "इस्तेमाल की अधिकतम संख्या",
+  "Move {{name}} up": "{{name}} ऊपर ले जाएँ",
+  "Move {{name}} down": "{{name}} नीचे ले जाएँ",
+  "Model provider built-in. Used first when supported and unrestricted; otherwise falls back to Host backends below.": "मॉडल प्रदाता का बिल्ट-इन टूल। समर्थन होने और कोई पाबंदी न होने पर यह पहले इस्तेमाल होता है। अन्यथा नीचे दिए गए होस्ट बैकएंड इस्तेमाल होते हैं।",
+  "Domain restrictions or tool permissions require a Host backend.": "डोमेन की पाबंदियों या टूल की अनुमतियों की वजह से होस्ट बैकएंड ज़रूरी है।",
+  "Add an eligible Host backend to enable this tool.": "इस टूल को चालू करने के लिए एक योग्य होस्ट बैकएंड जोड़ें।",
+  "A selected backend is unavailable or does not support this operation and its restrictions.": "चुना गया कोई बैकएंड उपलब्ध नहीं है या इस ऑपरेशन और इसकी पाबंदियों का समर्थन नहीं करता।"
 }

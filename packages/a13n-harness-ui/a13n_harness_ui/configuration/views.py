@@ -3,11 +3,18 @@
 from pathlib import Path
 from typing import Literal
 
+import yaml
 from pydantic import BaseModel, ConfigDict
 
 from a13n_harness_ui.errors import ConfigurationError
 
-from .models import DEFAULT_CAPABILITY_KEYS, AgentResource, AgentToolSearch, LoadedHarnessUiConfiguration
+from .models import (
+    DEFAULT_CAPABILITY_KEYS,
+    AgentResource,
+    AgentToolSearch,
+    CapabilitySelection,
+    LoadedHarnessUiConfiguration,
+)
 from .mutation import ConfigurationMutationResult, _select_target
 
 
@@ -53,6 +60,7 @@ class AgentToolSearchView(BaseModel):
 class ConfigurationSourceView(ConfigurationSourceInfo):
     generation_digest: str
     content: str | None
+    upgraded_capabilities: tuple[CapabilitySelection, ...] | None = None
 
 
 class ConfigurationValidation(BaseModel):
@@ -109,10 +117,21 @@ def source_view(
     for info in catalog.sources:
         if info.relative_path == relative_path:
             assert source is not None
+            content = source.source(relative_path).content if info.content_available else None
+            upgraded = None
+            if info.resource_kind == "agent" and content is not None:
+                agent = source.agents[info.resource_ids[0]]
+                original = tuple(
+                    CapabilitySelection.model_validate(item)
+                    for item in ((yaml.safe_load(content) or {}).get("capabilities") or ())
+                )
+                if original != agent.capabilities:
+                    upgraded = agent.capabilities
             return ConfigurationSourceView(
                 **info.model_dump(),
                 generation_digest=source.source_digest,
-                content=source.source(relative_path).content if info.content_available else None,
+                content=content,
+                upgraded_capabilities=upgraded,
             )
     raise ConfigurationError("The accepted configuration source does not exist.", code="configuration_source_not_found")
 

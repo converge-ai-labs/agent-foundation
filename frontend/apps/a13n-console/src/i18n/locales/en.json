@@ -4775,5 +4775,22 @@
   "Each event creates a new thread in this session.": "Each event creates a new thread in this session.",
   "Each event queues a message for a new run in this thread.": "Each event queues a message for a new run in this thread.",
   "The agent revision is fixed when you save. Events already accepted keep their saved target.": "The agent revision is fixed when you save. Events already accepted keep their saved target.",
-  "Thread ID": "Thread ID"
+  "Thread ID": "Thread ID",
+  "Backends": "Backends",
+  "Add backend": "Add backend",
+  "Native options": "Native options",
+  "Search context size": "Search context size",
+  "Live web access": "Live web access",
+  "Priority 1": "Priority 1",
+  "Fallback order": "Fallback order",
+  "Host backends": "Host backends",
+  "No Host fallback configured.": "No Host fallback configured.",
+  "Fetch live web pages during search. Turn off for cached results only (OpenAI Responses).": "Fetch live web pages during search. Turn off for cached results only (OpenAI Responses).",
+  "Maximum uses": "Maximum uses",
+  "Move {{name}} up": "Move {{name}} up",
+  "Move {{name}} down": "Move {{name}} down",
+  "Model provider built-in. Used first when supported and unrestricted; otherwise falls back to Host backends below.": "Model provider built-in. Used first when supported and unrestricted; otherwise falls back to Host backends below.",
+  "Domain restrictions or tool permissions require a Host backend.": "Domain restrictions or tool permissions require a Host backend.",
+  "Add an eligible Host backend to enable this tool.": "Add an eligible Host backend to enable this tool.",
+  "A selected backend is unavailable or does not support this operation and its restrictions.": "A selected backend is unavailable or does not support this operation and its restrictions."
 }

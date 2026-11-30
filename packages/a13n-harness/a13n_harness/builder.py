@@ -48,6 +48,7 @@ from a13n_harness.capabilities.tool_search import (
     ToolSearchPlan,
 )
 from a13n_harness.capabilities.video_url import VideoUrlCapability
+from a13n_harness.capabilities.web import validate_web_tool_conflicts
 from a13n_harness.capability_types import (
     CapabilityTypeCatalog,
     first_party_declarative_capability_types,
@@ -644,6 +645,7 @@ class HarnessBuilder:
             definition.agent,
             selected_capabilities,
         )
+        validate_web_tool_conflicts(authored_capabilities, spec=definition.agent)
         model_characteristics = (
             definition.agent.model_characteristics if isinstance(definition.agent, HarnessAgentSpec) else None
         )
@@ -739,6 +741,7 @@ class HarnessBuilder:
                 capabilities=capabilities,
                 defer_model_check=True,
             )
+            validate_web_tool_conflicts((agent.root_capability,))
             agent.instrument = False
             _validate_built_capability_tree(
                 agent.root_capability,

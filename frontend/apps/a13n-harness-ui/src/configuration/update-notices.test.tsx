@@ -10,7 +10,11 @@ import {
 import { afterEach, expect, it, vi } from "vitest";
 import { createTransport, type Schema } from "../transport/client";
 import { TransportContext, useUpdateNotices } from "../transport/context";
-import { UpdateNotices, useUpdateNoticeState } from "./update-notices";
+import {
+  UpdateNotices,
+  UpdateNoticeStrip,
+  useUpdateNoticeState,
+} from "./update-notices";
 
 const queryKey = ["update-notices"];
 const advisory: Schema<"SecurityAdvisory"> = {
@@ -156,4 +160,79 @@ it("does not request notices for a shared-view transport", () => {
   );
   expect(screen.getByText("idle")).toBeTruthy();
   expect(fetch).not.toHaveBeenCalled();
+});
+
+function StripHarness() {
+  const notices = useUpdateNoticeState();
+  return <UpdateNoticeStrip notices={notices} installedVersion="1.9.0" />;
+}
+
+function showStrip(data: Schema<"UpdateNotices">) {
+  const query = new QueryClient();
+  query.setQueryData(queryKey, data);
+  return {
+    query,
+    ...render(
+      <QueryClientProvider client={query}>
+        <TransportContext.Provider value={createTransport("test", vi.fn())}>
+          <StripHarness />
+        </TransportContext.Provider>
+      </QueryClientProvider>,
+    ),
+  };
+}
+
+it("shows a compact sidebar update strip with an in-place popover and inline dismiss", async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal("navigator", { clipboard: { writeText } });
+  showStrip({ ...snapshot, advisories: [] });
+
+  const trigger = screen.getByRole("button", { name: "v1.10.0 available" });
+  expect(trigger.getAttribute("aria-description")).toBe(
+    "Harness UI update available",
+  );
+  fireEvent.click(trigger);
+
+  expect(await screen.findByText("Update available")).toBeTruthy();
+  expect(screen.getByText("v1.9.0 → v1.10.0")).toBeTruthy();
+  const release = screen.getByRole("link", { name: "Release notes" });
+  expect(release.getAttribute("href")).toBe(snapshot.latest_stable?.url);
+
+  fireEvent.click(screen.getByRole("button", { name: "Copy command" }));
+  await screen.findByText("Copied");
+  expect(writeText).toHaveBeenCalledExactlyOnceWith("a13n-harness-ui update");
+
+  fireEvent.click(
+    screen.getByRole("button", { name: "Dismiss update notice" }),
+  );
+  expect(
+    screen.queryByRole("button", { name: "v1.10.0 available" }),
+  ).toBeNull();
+});
+
+it("prioritizes security advisories in the sidebar strip without blind inline dismissal", async () => {
+  showStrip(snapshot);
+
+  const trigger = screen.getByRole("button", { name: "Security advisory" });
+  expect(trigger.getAttribute("aria-description")).toBe(
+    "Security advisory for this installation",
+  );
+  expect(
+    screen.queryByRole("button", { name: "Dismiss update notice" }),
+  ).toBeNull();
+
+  fireEvent.click(trigger);
+  expect(
+    await screen.findByText("High severity security advisory"),
+  ).toBeTruthy();
+  expect(screen.getByText(advisory.summary)).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("button", { name: "Hide on this browser" }));
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(
+    await screen.findByRole("button", { name: "v1.10.0 available" }),
+  ).toBeTruthy();
+  expect(
+    screen.getByRole("button", { name: "Dismiss update notice" }),
+  ).toBeTruthy();
 });
