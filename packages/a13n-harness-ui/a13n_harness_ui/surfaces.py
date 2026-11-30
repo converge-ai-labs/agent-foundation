@@ -1056,11 +1056,29 @@ type DecisionRequestView = Annotated[
 ]
 
 
+class DecisionExtension(SurfaceModel):
+    continuation_id: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class DecisionDeadlineView(DecisionExtension):
+    expires_at: datetime
+    server_time: datetime
+    can_extend: bool
+
+
+class McpInputDeadlineView(SurfaceModel):
+    request_id: str
+    expires_at: datetime
+    server_time: datetime
+    can_extend: bool
+
+
 class DecisionBatchView(SurfaceModel):
     continuation_id: str = Field(pattern=r"^[0-9a-f]{64}$")
     requests: tuple[DecisionRequestView, ...] = Field(min_length=1, max_length=256)
     expires_at: datetime | None = None
     server_time: datetime | None = None
+    can_extend: bool = False
 
 
 class QuestionResponse(SurfaceModel):

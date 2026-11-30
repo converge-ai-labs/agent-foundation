@@ -1643,6 +1643,21 @@ dl.detailGrid > .detailLongRow dd {
   font-size: var(--a13n-text-body);
   line-height: 20px;
 }
+.deadline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+}
+.deadline > p {
+  margin: 0;
+  font-size: var(--a13n-text-sm);
+  color: var(--a13n-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.decision > .deadlineNote {
+  margin-top: 4px;
+}
 .decision > form {
   margin-top: 20px;
 }

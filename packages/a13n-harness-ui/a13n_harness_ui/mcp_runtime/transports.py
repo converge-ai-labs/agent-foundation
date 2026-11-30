@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import AsyncGenerator, Awaitable, Callable
-from contextlib import asynccontextmanager
+from contextlib import AbstractContextManager, asynccontextmanager, nullcontext
 from dataclasses import replace
 from typing import Any, Unpack
 
@@ -24,10 +24,12 @@ class ObservedTransport(ClientTransport):
         wrapped: ClientTransport,
         on_closed: Callable[[], None],
         before_request: Callable[[Any], Awaitable[None]] | None = None,
+        request_window: Callable[[Any, float | None], AbstractContextManager[None]] | None = None,
     ) -> None:
         self.wrapped = wrapped
         self.on_closed = on_closed
         self.before_request = before_request
+        self.request_window = request_window
         self.legacy_only = wrapped.legacy_only
 
     @asynccontextmanager
@@ -39,6 +41,7 @@ class ObservedTransport(ClientTransport):
     ) -> AsyncGenerator[ClientSession]:
         options = transport_options or TransportOptions()
         on_closed, before_request, wrapped = self.on_closed, self.before_request, self.wrapped
+        request_window = self.request_window
 
         class ObservedDispatcher(JSONRPCDispatcher):
             async def run(self, *args: Any, **kwargs: Any) -> None:
@@ -51,11 +54,21 @@ class ObservedTransport(ClientTransport):
             def __init__(self, read_stream: Any, write_stream: Any, **kwargs: Any) -> None:
                 super().__init__(dispatcher=ObservedDispatcher(read_stream, write_stream), **kwargs)
 
-            async def send_request(self, request: Any, *args: Any, **kwargs: Any) -> Any:
+            async def send_request(
+                self,
+                request: Any,
+                result_type: Any,
+                request_read_timeout_seconds: float | None = None,
+                *args: Any,
+                **kwargs: Any,
+            ) -> Any:
                 if before_request is not None:
                     await before_request(request)
                 try:
-                    return await super().send_request(request, *args, **kwargs)
+                    with request_window(request, request_read_timeout_seconds) if request_window else nullcontext():
+                        return await super().send_request(
+                            request, result_type, request_read_timeout_seconds, *args, **kwargs
+                        )
                 except MCPError as exc:
                     # Session termination exists only in the handshake era. A modern
                     # stateless 404, per-request interruption or business error is not

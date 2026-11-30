@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import math
-import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
@@ -169,6 +168,8 @@ class QuestionCard:
         self.editor = TextArea(multiline=True, wrap_lines=True, height=self._editor_height, style="class:input-area")
         if isinstance(interaction, AsyncQuestionDraft):
             self.editor.buffer.document = interaction.editors.get(interaction.question_index, Document())
+        else:
+            self.editor.buffer.on_text_changed += lambda _: interaction.extend()
         self.control = FormattedTextControl(self.text, focusable=True, show_cursor=False)
         self.window = Window(self.control, height=self.height, wrap_lines=False, style="class:task-pane")
         self.container = HSplit(
@@ -275,9 +276,8 @@ class QuestionCard:
     def hint(self) -> str:
         if isinstance(self.interaction, AsyncQuestionDraft):
             return self._async_hint()
-        remaining = max(
-            0, math.ceil(self.interaction.timeout_seconds - (time.monotonic() - self.interaction.request_started))
-        )
+        remaining = math.ceil(self.interaction.remaining)
+        extend = " · F6 extend" if self.interaction.can_extend else ""
         total = len(self.rows(max(1, get_app().output.get_size().columns)))
         position = f"{self.top + 1}-{min(total, self.top + self.height().max)}/{total}"
         keys = (
@@ -287,14 +287,14 @@ class QuestionCard:
         )
         if self.selection.multiple and not self.editing:
             keys += " · Space toggle"
-        full = f"{remaining}s · {position} · {keys} · PgUp/PgDn scroll"
+        full = f"{remaining}s{extend} · {position} · {keys} · PgUp/PgDn scroll"
         width = get_app().output.get_size().columns
         if get_cwidth(full) <= width:
             return full
-        compact = f"{remaining}s · Enter confirm · Tab {'choices' if self.editing else 'text'} · PgUp/PgDn scroll"
+        compact = f"{remaining}s{extend} · Enter confirm · Tab {'choices' if self.editing else 'text'}"
         if get_cwidth(compact) <= width:
             return compact
-        return f"{remaining}s ↵ Tab Esc Pg↑↓"
+        return f"{remaining}s{' F6' if extend else ''} ↵ Tab Esc"
 
     def _async_enter_label(self, source: AsyncQuestionDraft) -> str:
         will_send = all(
@@ -374,6 +374,10 @@ class QuestionCard:
         self.error = ""
         self.focus()
 
+    def _activity(self) -> None:
+        if isinstance(self.interaction, DecisionInteraction):
+            self.interaction.extend()
+
     def move(self, offset: int) -> None:
         count = len(self.selection.choices) + 1
         if self.selection.cursor < 0:
@@ -382,6 +386,7 @@ class QuestionCard:
             self.selection.cursor = (self.selection.cursor + offset) % count
         self._follow_focus = True
         self.error = ""
+        self._activity()
 
     def scroll(self, amount: int) -> None:
         self.top += amount
@@ -396,6 +401,8 @@ class QuestionCard:
         elif event.event_type == MouseEventType.MOUSE_UP and 0 <= event.position.y < len(self._visible):
             target = self._visible[event.position.y].option
             if target is not None:
+                if self.selection.cursor != target:
+                    self._activity()
                 self.selection.cursor = target
                 self.edit(False)
         get_app().invalidate()
@@ -439,6 +446,12 @@ class QuestionCard:
         keys = KeyBindings()
         selecting = Condition(lambda: not self.editing)
 
+        if isinstance(self.interaction, DecisionInteraction):
+
+            @keys.add("f6")
+            def extend(event: KeyPressEvent) -> None:
+                self._activity()
+
         @keys.add("enter")
         def confirm(event: KeyPressEvent) -> None:
             self.confirm()
@@ -458,6 +471,7 @@ class QuestionCard:
         @keys.add("c-space")
         def toggle_editor(event: KeyPressEvent) -> None:
             self.edit(not self.editing)
+            self._activity()
 
         @keys.add("escape")
         def escape(event: KeyPressEvent) -> None:
@@ -507,15 +521,19 @@ class QuestionCard:
         def space(event: KeyPressEvent) -> None:
             if self.selection.multiple and 0 <= self.selection.cursor < len(self.selection.choices):
                 self.selection.toggle()
+                self._activity()
 
         for number in "1234":
 
             @keys.add(number, filter=selecting)
             def locate(event: KeyPressEvent) -> None:
+                previous = self.selection.cursor
                 self.selection.cursor = int(event.data) - 1
                 if self.selection.cursor >= len(self.selection.choices):
                     self.selection.cursor = -1
                 self._follow_focus = True
+                if self.selection.cursor != previous:
+                    self._activity()
 
         @keys.add(Keys.Any, filter=selecting)
         def type_answer(event: KeyPressEvent) -> None:

@@ -1997,6 +1997,54 @@
         }
       }
     },
+    "/api/threads/{thread_id}/mcp/inputs/{request_id}/extend": {
+      "post": {
+        "summary": "Extend Mcp Input",
+        "operationId": "extend_mcp_input_api_threads__thread_id__mcp_inputs__request_id__extend_post",
+        "parameters": [
+          {
+            "name": "thread_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Thread Id"
+            }
+          },
+          {
+            "name": "request_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Request Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpInputDeadlineView"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/threads/{thread_id}/apps/activate": {
       "post": {
         "summary": "Activate Mcp App",
@@ -7958,6 +8006,55 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/DecisionResponseBatch"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/threads/{thread_id}/decisions/extend": {
+      "post": {
+        "summary": "Extend Decisions",
+        "operationId": "extend_decisions_api_threads__thread_id__decisions_extend_post",
+        "parameters": [
+          {
+            "name": "thread_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Thread Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DecisionDeadlineView"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DecisionExtension"
               }
             }
           }
@@ -16997,6 +17094,11 @@
               }
             ],
             "title": "Server Time"
+          },
+          "can_extend": {
+            "type": "boolean",
+            "title": "Can Extend",
+            "default": false
           }
         },
         "additionalProperties": false,
@@ -17006,6 +17108,38 @@
           "requests"
         ],
         "title": "DecisionBatchView"
+      },
+      "DecisionDeadlineView": {
+        "properties": {
+          "continuation_id": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Continuation Id"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Expires At"
+          },
+          "server_time": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Server Time"
+          },
+          "can_extend": {
+            "type": "boolean",
+            "title": "Can Extend"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "continuation_id",
+          "expires_at",
+          "server_time",
+          "can_extend"
+        ],
+        "title": "DecisionDeadlineView"
       },
       "DecisionRequestView": {
         "oneOf": [
@@ -21057,6 +21191,37 @@
         ],
         "title": "MarkdownSubagentSource"
       },
+      "McpInputDeadlineView": {
+        "properties": {
+          "request_id": {
+            "type": "string",
+            "title": "Request Id"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Expires At"
+          },
+          "server_time": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Server Time"
+          },
+          "can_extend": {
+            "type": "boolean",
+            "title": "Can Extend"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "request_id",
+          "expires_at",
+          "server_time",
+          "can_extend"
+        ],
+        "title": "McpInputDeadlineView"
+      },
       "McpInputRequestView": {
         "properties": {
           "kind": {
@@ -21228,6 +21393,24 @@
             "format": "date-time",
             "title": "Expires At",
             "type": "string"
+          },
+          "server_time": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Server Time"
+          },
+          "can_extend": {
+            "default": false,
+            "title": "Can Extend",
+            "type": "boolean"
           }
         },
         "required": [
@@ -35358,6 +35541,21 @@
           "responses"
         ],
         "title": "DecisionResponseBatch",
+        "type": "object"
+      },
+      "DecisionExtension": {
+        "additionalProperties": false,
+        "properties": {
+          "continuation_id": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Continuation Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "continuation_id"
+        ],
+        "title": "DecisionExtension",
         "type": "object"
       },
       "ThreadLookup": {

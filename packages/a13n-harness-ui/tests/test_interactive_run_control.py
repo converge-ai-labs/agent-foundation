@@ -239,7 +239,7 @@ async def test_default_tasks_and_sync_questions_suspend_resume_through_native_ui
         assert interaction is not None and interaction.title() == "Option"
         assert interaction.timeout_seconds == 30
         if timeout:
-            interaction.request_started -= interaction.timeout_seconds
+            interaction.timing.deadline -= interaction.timeout_seconds
             assert interaction.expired
             response = interaction.expire()
         else:

@@ -369,10 +369,12 @@ from a13n_harness_ui.surfaces import (
     ConfigurationProvenance,
     ContextUsageView,
     DecisionBatchView,
+    DecisionDeadlineView,
     DecisionResponseBatch,
     EnvironmentProfileSummary,
     ExternalToolResult,
     LaunchProjectResolution,
+    McpInputDeadlineView,
     MemoryFileEntry,
     MemoryFileText,
     MessageEditReceipt,
@@ -1575,6 +1577,12 @@ class HarnessUiApp:
                 expected_continuation_id=expected_continuation_id,
             )
 
+    async def extend_decisions(self, thread_id: str, continuation_id: str) -> DecisionDeadlineView:
+        async with self._operation():
+            if await self._store.threads.get(thread_id) is None:
+                raise ThreadError("Thread does not exist.", code="thread_not_found")
+            return await self._root_runs.extend_decisions(thread_id, continuation_id)
+
     async def thread_selectors(self) -> ThreadSelectorCatalog:
         environments = await self.environment_profiles()
         async with self._operation():
@@ -2111,6 +2119,25 @@ class HarnessUiApp:
             if self._mcp_inputs is None:
                 raise HarnessUiError("Interactive MCP input is unavailable.", code="mcp_input_unavailable")
             return await self._mcp_inputs.respond(await self._mcp_input_scope(thread_id), request_id, response)
+
+    async def extend_mcp_input(self, thread_id: str, request_id: str) -> McpInputDeadlineView:
+        async with self._operation():
+            try:
+                scope = await self._mcp_input_scope(thread_id)
+            except ThreadError as exc:
+                if exc.code != "thread_missing":
+                    raise
+                raise ThreadError(str(exc), code="thread_not_found") from exc
+            if self._mcp_inputs is None:
+                raise HarnessUiError("MCP input request is unavailable.", code="mcp_input_not_found")
+            view = await self._mcp_inputs.extend(scope, request_id)
+            assert view.server_time is not None
+            return McpInputDeadlineView(
+                request_id=view.request_id,
+                expires_at=view.expires_at,
+                server_time=view.server_time,
+                can_extend=view.can_extend,
+            )
 
     async def open_mcp_app(self, thread_id: str, reference: AppReference) -> AppPresentation:
         async with self._operation():

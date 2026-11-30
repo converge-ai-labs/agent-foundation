@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
-from contextlib import asynccontextmanager
+from collections.abc import AsyncGenerator, Awaitable, Callable, Iterator, Mapping, Sequence
+from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import timedelta
@@ -51,7 +51,12 @@ operation_context: ContextVar[Operation | None] = ContextVar("mcp_operation", de
 
 class InputHandler(Protocol):
     async def __call__(
-        self, connection: Connection, operation: Operation, params: ElicitRequestParams
+        self,
+        connection: Connection,
+        operation: Operation,
+        params: ElicitRequestParams,
+        *,
+        upstream: float | None = None,
     ) -> ElicitResult[Any]: ...
 
     async def collect(
@@ -137,6 +142,8 @@ class Connection:
         self._active_operation: Operation | None = None
         self._authorize: Callable[[], Awaitable[None]] | None = None
         self._input_handler = input_handler
+        self._request_timeout = 360 if input_handler is not None else 60
+        self._legacy_deadline: float | None = None
         self.roots = roots
         self._cleanup_timeout = cleanup_timeout_seconds
         self.retired = False
@@ -150,13 +157,13 @@ class Connection:
                 DurableTasks(server_id, server_id=task_server_id(binding), input_handler=self.task_inputs),
             )
         self.client = client_factory(
-            ObservedTransport(transport, self._disconnected, self._before_request),
+            ObservedTransport(transport, self._disconnected, self._before_request, self._request_window),
             mode=protocol,
             cache=False,
             init_timeout=init_timeout,
             # Legacy server requests share the business-request deadline. Leave
             # room for the Host's five-minute human-input window and final round.
-            timeout=360 if input_handler is not None else 60,
+            timeout=self._request_timeout,
             extensions=extensions,
             elicitation_handler=self._elicit if input_handler is not None else None,
             roots=self._list_roots if roots is not None else None,
@@ -253,6 +260,26 @@ class Connection:
             await self._authorize()
         return {key: response}
 
+    @contextmanager
+    def _request_window(self, request: Any, timeout: float | None) -> Iterator[None]:
+        if (
+            self._input_handler is None
+            or self._active_operation is None
+            or self.client.protocol_version in MODERN_PROTOCOL_VERSIONS
+            or not isinstance(request, (CallToolRequest, ReadResourceRequest, GetPromptRequest))
+        ):
+            yield
+            return
+        # Start with the authorized wire request; the SDK starts its read timer
+        # after sending it, so this is a conservative bound.
+        self._legacy_deadline = asyncio.get_running_loop().time() + (
+            self._request_timeout if timeout is None else timeout
+        )
+        try:
+            yield
+        finally:
+            self._legacy_deadline = None
+
     async def _elicit(
         self, message: str, response_type: Any, params: ElicitRequestParams, context: Any
     ) -> ElicitResult[Any]:
@@ -265,7 +292,7 @@ class Connection:
         self.require_admission()
         if self._authorize is not None:
             await self._authorize()
-        response = await handler(self, operation, params)
+        response = await handler(self, operation, params, upstream=self._legacy_deadline)
         self.require_admission()
         if self._authorize is not None:
             await self._authorize()

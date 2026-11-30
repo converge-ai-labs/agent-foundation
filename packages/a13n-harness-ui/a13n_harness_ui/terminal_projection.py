@@ -6,7 +6,6 @@ import hashlib
 import json
 import os
 from dataclasses import replace
-from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 from typing import Literal
@@ -441,12 +440,13 @@ class TerminalProjectionService:
                     override_allowed=not omitted,
                 )
             )
-        expires_at = await self._root_runs.interaction_expiry(thread_id, continuation_id)
+        deadline = self._root_runs.interaction_deadline(thread_id, continuation_id)
         return DecisionBatchView(
             continuation_id=continuation_id,
             requests=tuple(projected),
-            expires_at=expires_at,
-            server_time=datetime.now(UTC) if expires_at is not None else None,
+            expires_at=deadline.expires_at if deadline is not None else None,
+            server_time=deadline.server_time if deadline is not None else None,
+            can_extend=deadline is not None and deadline.can_extend,
         )
 
     async def selectors(self, environments: tuple[EnvironmentProfileSummary, ...]) -> ThreadSelectorCatalog:
