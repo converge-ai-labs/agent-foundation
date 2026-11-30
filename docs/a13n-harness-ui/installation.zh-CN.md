@@ -58,7 +58,9 @@ a13n-harness-ui webui
 
    此命令要求 `PATH` 中有 `uv`，不会再次确认。在 Windows 上，命令会打开更新窗口并退出，以便替换自身的可执行文件。等待该窗口报告成功，再按 Enter 关闭窗口。在 macOS 和 Linux 上，等待命令完成。
 
-   需要安装器退出状态的脚本应直接运行 `uv tool upgrade a13n-harness-ui`。Windows 上原命令的零退出状态只表示交接成功。其他安装方式使用原来的包管理器。
+   在 Linux 上，如果 uv 工具目录位于 ZFS，命令默认使用 `UV_LINK_MODE=copy`，避免文件克隆失败。可以设置 `UV_LINK_MODE` 覆盖默认值。
+
+   需要安装器退出状态的脚本应直接运行 `uv tool upgrade a13n-harness-ui`。在 ZFS 上直接升级的用法见[升级排障](automation-and-troubleshooting.md#update-harness-ui-and-the-envd-runtime)。Windows 上原命令的零退出状态只表示交接成功。其他安装方式使用原来的包管理器。
 
 3. 所有共享安装都升级完成后，重新启动应用，并刷新已打开的 WebUI 页面。
 

@@ -51,6 +51,12 @@ OTLP 链路追踪配置见[可观测性](observation.md)，WebUI 重启恢复见
 a13n-harness-ui update
 ```
 
+在 Linux 上升级 ZFS 中的工具目录时，如果 uv 报 `Failed to clone`，请使用复制模式。`a13n-harness-ui update` 会自动选择复制模式，除非你为 `UV_LINK_MODE` 设置了非空白的值。如果脚本或旧版命令仍遇到此错误，可以指定复制模式直接运行 uv：
+
+```bash
+UV_LINK_MODE=copy uv tool upgrade a13n-harness-ui
+```
+
 在 WebUI 的**设置 → 诊断 → 关于**中，可以查看已安装版本、可用更新和适用于当前版本的安全公告。终端通过系统消息提示可用更新。请使用初次安装时的包管理器升级 Harness UI。
 
 如需跳过本次检查，在 `webui` 子命令之前传入 `--no-update-check`，或启动终端时直接传入该参数。要同时关闭 WebUI 和终端的检查，请在 `a13n-harness-ui.yaml` 中设置：

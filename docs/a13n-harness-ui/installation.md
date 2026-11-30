@@ -58,7 +58,9 @@ Upgrade all installations sharing a data root together:
 
    This requires `uv` on `PATH` and proceeds without another confirmation. On Windows, the command opens an update window and exits so its executable can be replaced. Wait for that window to report success, then press Enter to close it. On macOS and Linux, wait for the command to finish.
 
-   Scripts that need the installer's exit status should run `uv tool upgrade a13n-harness-ui` directly. The Windows command's zero exit status confirms handoff only. For other installation methods, use the original package manager.
+   On Linux, if the uv tool directory is on ZFS, the command defaults to `UV_LINK_MODE=copy` to avoid file-cloning errors. Set `UV_LINK_MODE` to override the default.
+
+   Scripts that need the installer's exit status should run `uv tool upgrade a13n-harness-ui` directly. For direct upgrades on ZFS, see [update troubleshooting](automation-and-troubleshooting.md#update-harness-ui-and-the-envd-runtime). The Windows command's zero exit status confirms handoff only. For other installation methods, use the original package manager.
 
 3. After every shared installation has been upgraded, restart the applications and reload open WebUI pages.
 
