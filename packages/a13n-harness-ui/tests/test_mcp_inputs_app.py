@@ -103,7 +103,8 @@ async def test_input_completes_same_receipt_across_runs(tmp_path: Path, monkeypa
             active = await app.active_root_operation(thread.thread_id)
             assert active is not None and active.receipt.receipt_id == receipt.receipt_id
             async with app.watch_thread(root_thread_id=thread.thread_id) as watch:
-                assert request in watch.snapshot.mcp_inputs
+                observed = next(view for view in watch.snapshot.mcp_inputs if view.request_id == request.request_id)
+                assert observed.expires_at == request.expires_at and observed.server_time is not None
             answer = McpInputResponse(action="accept", content={"name": "Ada"})
             await app.respond_mcp_input(thread.thread_id, request.request_id, answer)
             assert (await app.respond_mcp_input(thread.thread_id, request.request_id, answer)).state == "accepted"
@@ -156,9 +157,19 @@ async def test_http_input_response_is_authenticated_scoped_and_not_run_admission
             receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="Confirm")
             request = await pending(app, thread.thread_id)
             base = f"/api/threads/{thread.thread_id}/mcp"
+            extend_path = base + f"/inputs/{request.request_id}/extend"
             assert (await client.get(base + "/inputs")).status_code == 401
+            assert (await client.post(extend_path)).status_code == 401
             client.headers["Authorization"] = "Bearer input-test-key"
             assert (await client.get(base + "/inputs")).json()[0]["request_id"] == request.request_id
+            extension = await client.post(extend_path)
+            assert extension.status_code == 200, extension.text
+            assert extension.json()["request_id"] == request.request_id
+            assert extension.json()["expires_at"] > request.expires_at.isoformat().replace("+00:00", "Z")
+            assert extension.json()["can_extend"] is True
+            assert (await app.active_root_operation(thread.thread_id)).receipt == receipt
+            assert (await client.post(extend_path.replace(thread.thread_id, other.thread_id))).status_code == 404
+            assert (await client.post(extend_path.replace(thread.thread_id, "thread_unknown"))).status_code == 404
             response_path = base + f"/inputs/{request.request_id}/response"
             body = {"action": "accept", "content": {"name": "Ada"}}
             assert (
@@ -171,6 +182,7 @@ async def test_http_input_response_is_authenticated_scoped_and_not_run_admission
             accepted = await client.post(response_path, json=body)
             assert accepted.status_code == 200 and accepted.json()["state"] == "accepted"
             assert (await client.post(response_path, json=body)).json() == accepted.json()
+            assert (await client.post(extend_path)).status_code == 409
             assert (await app.wait_root_operation(receipt.receipt_id)).status is RootOperationStatus.completed
             assert (await client.post(base + "/integrations/mcp-input/close")).status_code == 204
 
@@ -201,9 +213,21 @@ async def test_terminal_input_keeps_active_job_and_restores_draft(tmp_path: Path
         shell.job = job
         shell.composer.buffer.text = "My unfinished draft"
         await shell._activate_mcp_inputs()
-        assert shell.mcp_input is not None
+        interaction = shell.mcp_input
+        assert interaction is not None
         await shell._answer_mcp_input("Ada")
         assert shell.job is job and not job.done()
+        shell.composer.text = "unfinished confirmation"
+        external = await app.extend_mcp_input(thread.thread_id, interaction.request.request_id)
+        assert external.expires_at > interaction.request.expires_at
+        await shell._activate_mcp_inputs()
+        assert shell.mcp_input is interaction and interaction.request.expires_at == external.expires_at
+        shell._interaction_activity(manual=True)
+        async with asyncio.timeout(3):
+            while interaction.request.expires_at == external.expires_at:
+                await asyncio.sleep(0.01)
+        assert interaction.content == {"name": "Ada"} and interaction.position == 1
+        assert shell.composer.text == "unfinished confirmation"
         await shell._answer_mcp_input("accept")
         assert shell.job is job
         assert shell.composer.buffer.text == "My unfinished draft"

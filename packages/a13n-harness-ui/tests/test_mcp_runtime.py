@@ -119,7 +119,9 @@ async def test_input_answers_active_operation_without_business_lane_lock(tmp_pat
             token = operation_context.set(operation)
             try:
                 return await connection.client.call_tool_mcp(
-                    "confirm" if protocol != "legacy" else "legacy_confirm", {}
+                    "confirm" if protocol != "legacy" else "legacy_confirm",
+                    {},
+                    timeout=30 if protocol == "legacy" else None,
                 )
             finally:
                 operation_context.reset(token)
@@ -128,6 +130,13 @@ async def test_input_answers_active_operation_without_business_lane_lock(tmp_pat
         request = await _pending(inputs)
         assert request.run_id == "run-one"
         assert request.tool_call_id == "call-one"
+        assert request.server_time is not None
+        if protocol == "legacy":
+            assert 0 < (request.expires_at - request.server_time).total_seconds() <= 30
+            assert not request.can_extend
+            assert (await inputs.extend({"thread-one"}, request.request_id)).expires_at == request.expires_at
+        else:
+            assert request.can_extend
         response = McpInputResponse(
             action="accept", content={"name": "Ada"} if protocol != "legacy" else {"value": "Ada"}
         )
@@ -318,8 +327,6 @@ async def test_close_is_bounded_for_cancellation_resistant_operation(tmp_path: P
 
 
 async def test_response_after_expiry_cannot_win_the_timer_race(tmp_path: Path) -> None:
-    from datetime import UTC, datetime, timedelta
-
     async def changed(thread_id):
         pass
 
@@ -330,7 +337,7 @@ async def test_response_after_expiry_cannot_win_the_timer_race(tmp_path: Path) -
         task = asyncio.create_task(connection.client.call_tool_mcp("confirm", {}))
         pending = await _pending(inputs)
         request = inputs._requests[pending.request_id]
-        request.view = request.view.model_copy(update={"expires_at": datetime.now(UTC) - timedelta(seconds=1)})
+        request.timing.deadline = asyncio.get_running_loop().time() - 1
         with pytest.raises(HarnessUiError, match="no longer pending"):
             await inputs.respond(
                 {"thread-one"}, pending.request_id, McpInputResponse(action="accept", content={"name": "Ada"})
@@ -555,3 +562,70 @@ async def test_harness_ui_mcp_progress_correlates_model_call(tmp_path, retained)
         assert updates == [{"tool_call_id": "scan-call", "progress": 2.0, "total": 4.0, "message": "Scanning"}]
     finally:
         await connections.close()
+
+
+@pytest.mark.parametrize("answer_first", [True, False])
+async def test_mcp_deadline_arbitrates_on_monotonic_time_and_reschedules_waiter(monkeypatch, answer_first):
+    from datetime import UTC, datetime, timedelta
+    from types import SimpleNamespace
+
+    from a13n_harness.mcp_inputs import McpTaskInputRequest
+
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+
+    monkeypatch.setattr("a13n_harness_ui.mcp_runtime.inputs.datetime", SimpleNamespace(now=lambda tz: now))
+    loop = asyncio.get_running_loop()
+    start = loop.time()
+    elapsed = 0.0
+    monkeypatch.setattr(loop, "time", lambda: start + elapsed)
+    registered = asyncio.Event()
+
+    async def changed(thread_id):
+        registered.set()
+
+    inputs = Inputs(changed, timeout_seconds=30)
+    operation = Operation(run_id="run-one")
+    connection = SimpleNamespace(
+        thread_id="thread-one",
+        server_id="input",
+        _active_operation=operation,
+        require_admission=lambda: None,
+    )
+    ceiling = now + timedelta(seconds=40)
+    prompt = McpTaskInputRequest(
+        mode="form",
+        message="Confirm",
+        schema={"type": "object", "properties": {}},
+        expires_at=ceiling,
+    )
+    task = asyncio.create_task(inputs.collect(connection, operation, prompt))
+    try:
+        await registered.wait()
+        (request,) = inputs.requests({"thread-one"})
+        assert request.expires_at == now + timedelta(seconds=30)
+        assert request.can_extend
+        # Wall-clock changes after admission cannot renew or expire the input.
+        now += timedelta(days=1)
+        elapsed = 20
+        extended = await inputs.extend({"thread-one"}, request.request_id)
+        assert extended.expires_at == ceiling and not extended.can_extend
+        assert extended.expires_at - extended.server_time == timedelta(seconds=20)
+        elapsed = 32  # Pass the original deadline without firing its replaced timer.
+        await asyncio.sleep(0)
+        assert not task.done()
+        answer = McpInputResponse(action="accept", content={})
+        if answer_first:
+            settled = await inputs.respond({"thread-one"}, request.request_id, answer)
+            elapsed = 40
+            assert await task == answer
+            assert await inputs.respond({"thread-one"}, request.request_id, answer) == settled
+        else:
+            elapsed = 40
+            with pytest.raises(HarnessUiError) as late:
+                await inputs.respond({"thread-one"}, request.request_id, answer)
+            assert late.value.code == "mcp_input_stale"
+            assert (await task).action == "cancel"
+            assert inputs.requests({"thread-one"})[0].state == "expired"
+    finally:
+        await inputs.close()
+        await task

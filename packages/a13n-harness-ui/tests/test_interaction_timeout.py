@@ -427,3 +427,56 @@ async def test_failed_response_capture_preserves_pending_interaction():
         assert coordinator._thread_fences == {}
     finally:
         await coordinator.close(timeout_seconds=1)
+
+
+async def test_extension_checks_the_latest_deadline_before_admitting_a_queued_timeout(monkeypatch):
+    responses = []
+
+    async def execute(admission, **kwargs):
+        if admission.response is not None:
+            responses.append(admission.response)
+            return completed_outcome()
+        return suspended_outcome(seconds=120)
+
+    coordinator = RootRunCoordinator(
+        cast(Any, SimpleNamespace(capture=capture, execute=execute)), interaction_timeouts=True
+    )
+    now = 1000.0
+    monkeypatch.setattr("a13n_harness_ui.root_run.monotonic", lambda: now)
+    await coordinator.start()
+    try:
+        receipt = await coordinator.submit_prompt(thread_id=THREAD, prompt="ask")
+        await coordinator.wait(receipt.receipt_id)
+        wait = coordinator._interaction_waits[THREAD]
+        first = wait.view()
+        with pytest.raises(RunCoordinationError) as stale:
+            await coordinator.extend_decisions(THREAD, "2" * 64)
+        assert stale.value.code == "thread_interaction_stale"
+
+        now += 90
+        extended = await coordinator.extend_decisions(THREAD, CONTINUATION)
+        assert wait.deadline == now + 120
+        assert (extended.expires_at - first.expires_at).total_seconds() == 90
+        assert extended.can_extend
+        repeated = await coordinator.extend_decisions(THREAD, CONTINUATION)
+        assert repeated.expires_at == extended.expires_at and wait.deadline == now + 120
+
+        # A stale timeout tries to enter root admission after the old deadline.
+        now += 31
+        with pytest.raises(RunCoordinationError) as queued:
+            await coordinator._submit(
+                thread_id=THREAD,
+                prompt=None,
+                response=wait.response,
+                mutation=None,
+                model_overrides=None,
+                touch=False,
+                timeout=wait,
+            )
+        assert queued.value.code == "thread_interaction_extended"
+        assert responses == []
+        human = await coordinator.submit_response(thread_id=THREAD, response=answer())
+        await coordinator.wait(human.receipt_id)
+        assert responses == [answer()]
+    finally:
+        await coordinator.close(timeout_seconds=1)

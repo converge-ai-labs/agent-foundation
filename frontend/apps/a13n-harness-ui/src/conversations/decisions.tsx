@@ -14,6 +14,11 @@ import { ApiError, result, type Schema } from "../transport/client";
 import { ErrorNotice } from "../shell/ui";
 import { DebugId } from "../shell/debug";
 import styles from "./conversation.module.css";
+import {
+  DeadlineControl,
+  isDeadlineNavigation,
+  useInteractionDeadline,
+} from "./interaction-deadline";
 
 import {
   DecisionInput,
@@ -80,7 +85,7 @@ export function DecisionForm({
   reconcile: () => void;
 }) {
   const { t } = useTranslation();
-  const { client } = useTransport();
+  const { client, shareId } = useTransport();
   const [responses, setResponses] = useState<Partial<Record<string, Response>>>(
     {},
   );
@@ -88,12 +93,6 @@ export function DecisionForm({
   const submitting = useRef(false);
   const singleApproval =
     batch.requests.length === 1 && batch.requests[0].kind === "approval";
-  const remaining = useDecisionCountdown(batch.expires_at, batch.server_time);
-  const expired = remaining === 0;
-  useEffect(() => {
-    // Expiry belongs to the App. Refetch only; never submit or retry from a timer.
-    if (expired) reconcile();
-  }, [expired, reconcile]);
   const send = useMutation({
     mutationFn: async (submitted: Response[]) => {
       return result(
@@ -115,6 +114,26 @@ export function DecisionForm({
     },
   });
   const stale = send.error instanceof ApiError && send.error.status === 409;
+  const timer = useInteractionDeadline(
+    batch.continuation_id,
+    batch,
+    async () => {
+      const view = await result(
+        client.POST("/api/threads/{thread_id}/decisions/extend", {
+          params: { path: { thread_id: threadId } },
+          body: { continuation_id: batch.continuation_id },
+        }),
+      );
+      return view.continuation_id === batch.continuation_id ? view : {};
+    },
+    reconcile,
+    !shareId && !unknown && !stale && !send.isPending && !send.isSuccess,
+  );
+  const expired = timer.remaining === 0;
+  useEffect(() => {
+    // Expiry belongs to the App. Refetch only; never submit or retry from a timer.
+    if (expired) reconcile();
+  }, [expired, reconcile]);
   function submit(values: Partial<Record<string, Response>>) {
     if (
       submitting.current ||
@@ -139,18 +158,19 @@ export function DecisionForm({
           "Answer below or send a message to continue. Unanswered requests are denied.",
         )}
       </p>
-      {remaining !== null && (
-        <p role="status" aria-live="off">
-          {expired
-            ? t("Time to respond has ended. Waiting for the result.")
-            : t(
-                "{{count, number}} seconds left. Work continues without unsubmitted answers or approvals when time expires, even if you leave.",
-                { count: remaining },
-              )}
+      <DeadlineControl timer={timer} />
+      {timer.remaining !== null && !expired && (
+        <p className={styles.deadlineNote}>
+          {t(
+            "Work continues without unsubmitted answers or approvals when time expires, even if you leave.",
+          )}
         </p>
       )}
       <form
         className={styles.form}
+        onClickCapture={(event) => {
+          if (isDeadlineNavigation(event.target)) timer.activity();
+        }}
         onSubmit={(event) => {
           event.preventDefault();
           if (!singleApproval) submit(responses);
@@ -180,6 +200,7 @@ export function DecisionForm({
                   expired
                 )
                   return;
+                timer.activity();
                 if (!unknown && !send.isSuccess) send.reset();
                 setResponses((previous) => ({
                   ...previous,
@@ -223,33 +244,4 @@ export function DecisionForm({
       </form>
     </section>
   );
-}
-function useDecisionCountdown(
-  expiresAt?: string | null,
-  serverTime?: string | null,
-) {
-  const [remaining, setRemaining] = useState<number | null>(null);
-  useEffect(() => {
-    if (!expiresAt) {
-      setRemaining(null);
-      return;
-    }
-    // Anchor to server time so a participant's wall-clock skew does not change
-    // the advertised window. Timers only repaint; the server enforces admission.
-    const duration =
-      Date.parse(expiresAt) -
-      (serverTime ? Date.parse(serverTime) : Date.now());
-    const started = performance.now();
-    const update = () =>
-      setRemaining(
-        Math.max(
-          0,
-          Math.ceil((duration - (performance.now() - started)) / 1000),
-        ),
-      );
-    update();
-    const timer = window.setInterval(update, 250);
-    return () => window.clearInterval(timer);
-  }, [expiresAt, serverTime]);
-  return remaining;
 }

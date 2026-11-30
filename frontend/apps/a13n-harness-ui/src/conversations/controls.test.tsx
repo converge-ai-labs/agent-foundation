@@ -589,3 +589,87 @@ it("edits Run-only local and remote selections without changing the Thread", asy
   await user.click(screen.getByRole("button", { name: "Use chat defaults" }));
   expect(onChange).toHaveBeenLastCalledWith(undefined);
 });
+
+it("extends on question activity at a bounded rate and on demand without clearing drafts", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "performance"] });
+  const timedBatch = {
+    ...batch,
+    expires_at: "2026-01-01T00:00:20Z",
+    server_time: "2026-01-01T00:00:00Z",
+    can_extend: true,
+  };
+  const POST = vi.fn().mockResolvedValueOnce({
+    data: {
+      ...timedBatch,
+      expires_at: "2026-01-01T00:00:31Z",
+      server_time: "2026-01-01T00:00:11Z",
+    },
+  });
+  let reply: (value: object) => void = () => {};
+  POST.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        reply = resolve;
+      }),
+  );
+  const reconcile = vi.fn();
+  const form = (value: Schema<"DecisionBatchView">) => (
+    <DecisionForm threadId="one" batch={value} reconcile={reconcile} />
+  );
+  const view = render(form(timedBatch), { wrapper: harness({ POST }) });
+  try {
+    const left = screen.getByRole<HTMLInputElement>("radio", {
+      name: "Left Choose left",
+    });
+    fireEvent.click(left);
+    expect(POST).not.toHaveBeenCalled();
+    act(() => vi.advanceTimersByTime(11_000));
+    const right = screen.getByRole<HTMLInputElement>("radio", {
+      name: "Right Choose right",
+    });
+    await act(async () => {
+      fireEvent.click(right);
+    });
+    expect(POST).toHaveBeenCalledTimes(1);
+    expect(POST).toHaveBeenCalledWith(
+      "/api/threads/{thread_id}/decisions/extend",
+      {
+        params: { path: { thread_id: "one" } },
+        body: { continuation_id: batch.continuation_id },
+      },
+    );
+    fireEvent.click(left);
+    expect(POST).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "Extend time" }));
+    expect(POST).toHaveBeenCalledTimes(2);
+    view.rerender(
+      form({
+        ...timedBatch,
+        expires_at: "2026-01-01T00:00:38Z",
+        server_time: "2026-01-01T00:00:11Z",
+        can_extend: false,
+      }),
+    );
+    await act(async () => {
+      reply({ data: timedBatch });
+    }); // Stale POST response after a newer read.
+    expect(screen.getByText(/27 seconds left/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Extend time" })).toBeNull();
+    expect(left.checked).toBe(true);
+    view.rerender(
+      form({
+        ...timedBatch,
+        expires_at: null,
+        server_time: null,
+        can_extend: false,
+      }),
+    );
+    expect(screen.queryByText(/seconds? left/)).toBeNull();
+    expect(left.checked).toBe(true);
+    expect(POST).toHaveBeenCalledTimes(2);
+  } finally {
+    view.unmount();
+    vi.useRealTimers();
+  }
+});

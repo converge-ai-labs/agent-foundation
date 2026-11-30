@@ -613,11 +613,10 @@ class SessionBackend:
         batch = await self.app.thread_decisions(thread_id=self.thread_id)
         if batch is None:
             return None
-        interaction = DecisionInteraction(batch)
         configuration = await self.app.current_configuration()
-        if configuration is not None:
-            interaction.timeout_seconds = configuration.document.tools.interaction_timeout_seconds
-        return interaction
+        if configuration is None:
+            return DecisionInteraction(batch)
+        return DecisionInteraction(batch, timeout_seconds=configuration.document.tools.interaction_timeout_seconds)
 
     async def pending(self) -> str:
         if self.thread_id is None:

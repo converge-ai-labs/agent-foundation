@@ -819,6 +819,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/threads/{thread_id}/mcp/inputs/{request_id}/extend": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Extend Mcp Input */
+        post: operations["extend_mcp_input_api_threads__thread_id__mcp_inputs__request_id__extend_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/threads/{thread_id}/apps/activate": {
         parameters: {
             query?: never;
@@ -2860,6 +2877,23 @@ export interface paths {
         put?: never;
         /** Decisions */
         post: operations["decisions_api_threads__thread_id__decisions_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/threads/{thread_id}/decisions/extend": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Extend Decisions */
+        post: operations["extend_decisions_api_threads__thread_id__decisions_extend_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -5781,6 +5815,28 @@ export interface components {
             expires_at?: string | null;
             /** Server Time */
             server_time?: string | null;
+            /**
+             * Can Extend
+             * @default false
+             */
+            can_extend?: boolean;
+        };
+        /** DecisionDeadlineView */
+        DecisionDeadlineView: {
+            /** Continuation Id */
+            continuation_id: string;
+            /**
+             * Expires At
+             * Format: date-time
+             */
+            expires_at: string;
+            /**
+             * Server Time
+             * Format: date-time
+             */
+            server_time: string;
+            /** Can Extend */
+            can_extend: boolean;
         };
         DecisionRequestView: components["schemas"]["StructuredQuestionRequestView"] | components["schemas"]["ApprovalRequestView"] | components["schemas"]["ExternalRequestView"];
         /** Declaration */
@@ -7205,6 +7261,23 @@ export interface components {
             /** Id */
             id: string;
         };
+        /** McpInputDeadlineView */
+        McpInputDeadlineView: {
+            /** Request Id */
+            request_id: string;
+            /**
+             * Expires At
+             * Format: date-time
+             */
+            expires_at: string;
+            /**
+             * Server Time
+             * Format: date-time
+             */
+            server_time: string;
+            /** Can Extend */
+            can_extend: boolean;
+        };
         /** McpInputRequestView */
         McpInputRequestView: {
             /**
@@ -7292,6 +7365,16 @@ export interface components {
              * Format: date-time
              */
             expires_at: string;
+            /**
+             * Server Time
+             * @default null
+             */
+            server_time?: string | null;
+            /**
+             * Can Extend
+             * @default false
+             */
+            can_extend?: boolean;
         };
         /** McpIntegrationView */
         McpIntegrationView: {
@@ -12454,6 +12537,11 @@ export interface components {
             /** Responses */
             responses: (components["schemas"]["ApprovalDecision"] | components["schemas"]["ExternalToolResult"] | components["schemas"]["QuestionResponse"])[];
         };
+        /** DecisionExtension */
+        DecisionExtension: {
+            /** Continuation Id */
+            continuation_id: string;
+        };
         /** ThreadLookup */
         ThreadLookup: {
             /**
@@ -14076,6 +14164,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["McpInputRequestView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    extend_mcp_input_api_threads__thread_id__mcp_inputs__request_id__extend_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                thread_id: string;
+                request_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["McpInputDeadlineView"];
                 };
             };
             /** @description Validation Error */
@@ -18338,6 +18458,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RootRunReceipt"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    extend_decisions_api_threads__thread_id__decisions_extend_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                thread_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DecisionExtension"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DecisionDeadlineView"];
                 };
             };
             /** @description Validation Error */

@@ -193,6 +193,24 @@ async def test_guest_cannot_read_other_threads_or_call_owner_apis(tmp_path):
         ).status_code == 403
 
 
+async def test_only_owner_can_extend_thread_interactions(tmp_path):
+    async with shared_server(tmp_path) as (_, app, client):
+        thread = await app.create_thread()
+        prefix, guest = await create_link(client, "thread", thread.thread_id, permission="prompt")
+        owner = {"Authorization": "Bearer owner-test-key"}
+        for section, body in [
+            ("decisions/extend", {"continuation_id": "1" * 64}),
+            ("mcp/inputs/mcpinp_unknown/extend", None),
+        ]:
+            path = f"/threads/{thread.thread_id}/{section}"
+            assert (await client.post(f"{prefix}{path}", headers=guest, json=body)).status_code in {404, 405}
+            assert (await client.post(f"/api{path}", headers=guest, json=body)).status_code == 401
+            reply = await client.post(f"/api{path}", headers=owner, json=body)
+            assert reply.status_code == (409 if section.startswith("decisions") else 404), reply.text
+            missing = await client.post(f"/api/threads/thread_unknown/{section}", headers=owner, json=body)
+            assert missing.status_code == 404, missing.text
+
+
 async def test_project_guest_creation_scope_and_permission_changes(tmp_path):
     async with shared_server(tmp_path) as (_, app, client):
         prefix, headers = await create_link(client, "project", "project-main", "prompt")
@@ -565,7 +583,8 @@ async def test_acp_fallback_cancels_pending_permission_only_for_owner(tmp_path, 
                     headers={"Authorization": f"Bearer {share.key}"},
                 )
                 assert response.status_code == 200 and response.json()["accepted"], response.text
-                assert (await app.mcp_input_requests(thread_id)) == (request,)
+                (still_pending,) = await app.mcp_input_requests(thread_id)
+                assert still_pending.model_dump(exclude={"server_time"}) == request.model_dump(exclude={"server_time"})
                 await app.respond_mcp_input(thread_id, request.request_id, answer)
             else:
                 offer = await app.steer_root_operation(receipt_id=receipt.receipt_id, message="Steering follow-up")

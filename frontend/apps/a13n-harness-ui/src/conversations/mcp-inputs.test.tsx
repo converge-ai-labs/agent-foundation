@@ -455,3 +455,34 @@ it("omits the MCP server warning for ACP questions and renders enum form fields 
   ).toBeTruthy();
   expect(screen.queryByText(/MCP server/)).toBeNull();
 });
+
+it("extends an in-Thread form without resetting local text or choices", async () => {
+  const timed = {
+    ...request,
+    server_time: "2026-10-01T19:59:40Z",
+    can_extend: true,
+  };
+  client.GET.mockResolvedValue({ data: [timed] });
+  client.POST.mockResolvedValue({
+    data: {
+      request_id: request.request_id,
+      expires_at: "2026-10-01T20:00:10Z",
+      server_time: "2026-10-01T19:59:41Z",
+      can_extend: false,
+    },
+  });
+  mount();
+  const input = await screen.findByLabelText<HTMLInputElement>("Name");
+  fireEvent.change(input, { target: { value: "Ada" } });
+  fireEvent.click(screen.getByLabelText("Alpha"));
+  expect(client.POST).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Extend time" }));
+  await screen.findByText("29 seconds left");
+  expect(screen.queryByRole("button", { name: "Extend time" })).toBeNull();
+  expect(input.value).toBe("Ada");
+  expect(screen.getByLabelText<HTMLInputElement>("Alpha").checked).toBe(true);
+  expect(client.POST).toHaveBeenCalledExactlyOnceWith(
+    "/api/threads/{thread_id}/mcp/inputs/{request_id}/extend",
+    { params: { path: { thread_id: "root-one", request_id: "mcpinp-one" } } },
+  );
+});
