@@ -119,6 +119,7 @@ function setup({
   const patch = vi.fn();
   let patchGate: Promise<boolean> | undefined;
   let markGate: Promise<void> | undefined;
+  let failNextMark = false;
   const queries = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
@@ -129,6 +130,13 @@ function setup({
     if (path === `/api/inbox/threads/${threadId}/mark-read`) {
       const body = await request.json();
       mark(body);
+      if (failNextMark) {
+        failNextMark = false;
+        return Response.json(
+          { error: { message: "Try again" } },
+          { status: 503 },
+        );
+      }
       await markGate;
       posts
         .filter((post) => unread(post) && body.item_ids.includes(post.item_id))
@@ -181,6 +189,10 @@ function setup({
     mark,
     patch,
     fetch,
+    queries,
+    failMark: () => {
+      failNextMark = true;
+    },
     deferMark: () => {
       let finish!: () => void;
       markGate = new Promise((resolve) => {
@@ -265,6 +277,32 @@ it("reveals the unread dot but only clears at the focused, visible bottom", asyn
     expect(screen.queryByRole("img", { name: "Unread" })).toBeNull(),
   );
   expect(await screen.findByRole("link", { name: "Inbox" })).toBeTruthy();
+});
+
+it("retries a failed automatic read only after a successful Inbox refetch even if posts are unchanged", async () => {
+  vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  const { mark, queries, failMark } = setup();
+  await screen.findByRole("img", { name: "Unread" });
+  const queryKey = ["inbox", "thread", "thread-example"];
+  const posts = queries.getQueryData(queryKey);
+  const reader = screen.getByTestId("reader");
+  failMark();
+  reader.scrollTop = 500;
+  fireEvent.scroll(reader);
+  await waitFor(() =>
+    expect(queries.getMutationCache().getAll().at(-1)?.state.status).toBe(
+      "error",
+    ),
+  );
+  fireEvent.scroll(reader);
+  fireEvent.focus(window);
+  expect(mark).toHaveBeenCalledTimes(1);
+  await act(async () => {
+    await queries.refetchQueries({ queryKey });
+    expect(queries.getQueryData(queryKey)).toBe(posts);
+  });
+  await screen.findByRole("button", { name: "Mark as unread" });
+  expect(mark).toHaveBeenCalledTimes(2);
 });
 
 it("updates an open historical card after Inbox invalidation without clearing an explicit unread mark", async () => {

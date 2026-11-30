@@ -183,12 +183,29 @@ it("deduplicates simultaneous visibility reports and retains failed read intent 
   failRead = true;
   await item.acknowledge("one", 2, 3);
   expect(item.isUnread("one")).toBe(true);
-  expect(item.getSnapshot().mutationError).toContain("could not be saved");
+  expect(item.getSnapshot().lookupFailed).toBe(false);
   threads.set("one", thread("one", 3, true, 4));
   failRead = false;
   await item.refresh();
   expect(item.isUnread("one")).toBe(true);
-  expect(item.getSnapshot().mutationError).toBe("");
+  expect(reads.at(-1)).toEqual([
+    { thread_id: "one", completion_version: 2, read_state_version: 3 },
+  ]);
+});
+
+it("returns failed explicit reads to the caller for deliberate retry", async () => {
+  const item = tracker();
+  const row = thread("one");
+  threads.set("one", row);
+  await item.refresh();
+  failRead = true;
+  expect(await item.acknowledgeAll([row])).toBe(false);
+  expect(item.isUnread("one")).toBe(true);
+  failRead = false;
+  await item.refresh();
+  expect(reads).toHaveLength(1);
+  expect(await item.acknowledgeAll([row])).toBe(true);
+  expect(item.isUnread("one")).toBe(false);
 });
 
 it("coalesces dirty identities including never-opened roots and reconciles deletes", async () => {
@@ -200,12 +217,13 @@ it("coalesces dirty identities including never-opened roots and reconciles delet
   expect(item.isUnread("unopened")).toBe(true);
   failLookup = true;
   await item.refresh();
-  expect(item.getSnapshot().lookupError).toContain("retained");
+  expect(item.getSnapshot().lookupFailed).toBe(true);
   expect(item.isUnread("unopened")).toBe(true);
   failLookup = false;
   threads.delete("unopened");
   await item.refresh();
   expect(item.getSnapshot().threads.has("unopened")).toBe(false);
+  expect(item.getSnapshot().lookupFailed).toBe(false);
 });
 
 it("processes hints arriving during an in-flight refresh", async () => {

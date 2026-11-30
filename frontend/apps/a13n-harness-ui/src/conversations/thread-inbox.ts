@@ -29,7 +29,7 @@ export function useThreadInbox({
   const { client, shareId } = useTransport();
   const queries = useQueryClient();
   const path = { thread_id: threadId };
-  const { data } = useQuery({
+  const { data: posts, dataUpdatedAt } = useQuery({
     queryKey: ["inbox", "thread", threadId],
     enabled: enabled && !shareId,
     queryFn: ({ signal }) =>
@@ -49,7 +49,6 @@ export function useThreadInbox({
     retry: false,
     onSuccess: () => queries.invalidateQueries({ queryKey: ["inbox"] }),
   });
-  const posts = data;
   // Explicitly unread items stay unread for the lifetime of this chat view.
   // Consult the fence at dispatch so a refetch cannot race the card action.
   const manualUnread = useRef(new Set<string>());
@@ -100,7 +99,10 @@ export function useThreadInbox({
       )
       .map((post) => post.item_id);
   }, [autoMarkRead, posts, savedEntries, savedTurns, publications]);
-  const attempted = useRef<{ posts: typeof posts; idsKey: string }>(undefined);
+  // A successful refetch can retain the same structurally shared posts array.
+  const attempted = useRef<{ dataUpdatedAt: number; idsKey: string }>(
+    undefined,
+  );
   useEffect(() => {
     if (!autoMarkRead) {
       attempted.current = undefined;
@@ -123,11 +125,11 @@ export function useThreadInbox({
         !idsKey ||
         autoRead.current ||
         blocked() ||
-        (attempted.current?.posts === posts &&
+        (attempted.current?.dataUpdatedAt === dataUpdatedAt &&
           attempted.current?.idsKey === idsKey)
       )
         return;
-      attempted.current = { posts, idsKey };
+      attempted.current = { dataUpdatedAt, idsKey };
       const clear = () => {
         autoRead.current = undefined;
       };
@@ -141,7 +143,7 @@ export function useThreadInbox({
     canRead,
     blocked,
     isPending,
-    posts,
+    dataUpdatedAt,
     eligibleIds,
     mutateAsync,
   ]);

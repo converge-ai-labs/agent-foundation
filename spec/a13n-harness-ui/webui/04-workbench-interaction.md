@@ -96,7 +96,8 @@ Workbench shortcuts ignore handled, composing, and repeating keys. An open dialo
 Read/unread state belongs to the trusted instance and is shared across owner browsers for independent roots, Coordinators, and visible Bot text publications (Coordinator workers are excluded and never carry unread state or offer **Mark unread**; guests stay read-only).
 
 - **State and mutations:** SQLite stores one boolean and monotonic `read_state_version` per Thread (constant storage per conversation). A successful independent root or Coordinator completion sets unread atomically with [saved root completions](../03-local-storage-and-recovery.md#saved-root-completions), while Coordinator worker completions retain completion markers without marking unread; Bot sets unread and advances `read_state_version` on each visible assistant publication. Row menus offer **Mark unread** on independent roots and Coordinators (advancing `read_state_version` to fence stale read reports; Coordinator workers reject manual unread marks).
-- **Automatic read and Mark all read:** Automatic clearing requires the saved transcript rendered in a visible, focused document scrolled to the bottom, sending exact `(completion_version, read_state_version)`. Group menus offer **Mark all read** (batches up to 100 non-archived unread non-worker Threads, capturing both versions at activation).
+- **Automatic read:** Automatic clearing requires the saved transcript rendered in a visible, focused document scrolled to the bottom, sending exact `(completion_version, read_state_version)`. Marking the open chat unread preserves that completion's unread mark until the chat is reopened or a newer completion is visible.
+- **Mark all read:** Group menus offer **Mark all read** in batches of up to 100 non-archived unread non-worker Threads, capturing both versions at activation. Failed batches can be retried from the affected group.
 
 ## Update Notices
 

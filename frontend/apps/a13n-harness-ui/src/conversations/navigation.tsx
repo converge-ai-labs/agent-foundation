@@ -1,5 +1,12 @@
 import { useTranslation } from "../i18n";
-import { Fragment, useEffect, useId, useRef, useState } from "react";
+import {
+  Fragment,
+  useContext,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { SharePanel } from "../sharing";
 import { NavLink, useMatch, useNavigate } from "react-router";
@@ -29,10 +36,13 @@ import {
   PencilSimpleIcon,
   Check,
   ChatCircle,
+  WarningCircleIcon,
 } from "@phosphor-icons/react";
 import { useProjects, useTransport } from "../transport/context";
 import { result, type Schema } from "../transport/client";
 import { ErrorNotice } from "../shell/ui";
+import { ConnectionNoticeContext } from "../shell/connection";
+import { useResults } from "./results";
 import { refreshThreadLists, useThread, useThreads } from "./queries";
 import {
   useProjectExpansion,
@@ -72,9 +82,30 @@ type Group = {
   scope?: "projectless" | "unavailable";
 };
 
+function SidebarReadNotice({
+  message,
+  retry,
+}: {
+  message: string;
+  retry: () => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <div role="alert" className={styles.sidebarReadNotice}>
+      <WarningCircleIcon aria-hidden="true" />
+      <span>{message}</span>
+      <button type="button" className={styles.sidebarRetry} onClick={retry}>
+        {t("Retry")}
+      </button>
+    </div>
+  );
+}
+
 export function ConversationNavigation() {
   const { t } = useTranslation();
   const newChatShortcut = useWorkbenchShortcut("new_chat");
+  const disconnected = useContext(ConnectionNoticeContext);
+  const { tracker, lookupFailed } = useResults();
   const projects = useProjects();
   const navigate = useNavigate();
   const match = useMatch("/threads/:threadId");
@@ -242,6 +273,14 @@ export function ConversationNavigation() {
           <InboxNavigation />
           <BotNavigation />
         </nav>
+        {!disconnected && lookupFailed && (
+          <SidebarReadNotice
+            message={t(
+              "New results couldn't be refreshed. Existing reminders are kept.",
+            )}
+            retry={() => void tracker?.refresh()}
+          />
+        )}
         <div className={styles.navigationHeading}>
           <span>{view === "recent" ? t("Recent") : t("Projects")}</span>
           <div className={styles.navigationHeadingActions}>
@@ -379,6 +418,7 @@ function ProjectGroup({
   const { t } = useTranslation();
   const navigate = useNavigate();
   const [markingRead, setMarkingRead] = useState(false);
+  const [markReadFailed, setMarkReadFailed] = useState(false);
   const [sharing, setSharing] = useState(false);
   const [showAll, setShowAll] = useState(false);
   const summaryId = useId();
@@ -487,8 +527,9 @@ function ProjectGroup({
       .filter(({ thread }) => !thread.archived && thread.role !== "worker")
       .map(({ thread }) => thread);
     setMarkingRead(true);
+    setMarkReadFailed(false);
     try {
-      await results.tracker.acknowledgeAll(unread);
+      setMarkReadFailed(!(await results.tracker.acknowledgeAll(unread)));
     } finally {
       setMarkingRead(false);
     }
@@ -704,6 +745,12 @@ function ProjectGroup({
           )}
         </div>
       </div>
+      {markReadFailed && unreadCount > 0 && (
+        <SidebarReadNotice
+          message={t("Some chats couldn't be marked as read.")}
+          retry={() => void markAllRead()}
+        />
+      )}
       {group.projectId && (
         <SharePanel
           open={sharing}
