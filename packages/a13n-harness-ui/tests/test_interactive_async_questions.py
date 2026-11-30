@@ -161,11 +161,20 @@ async def test_open_directly_or_through_picker_while_streaming(tmp_path, shortcu
             await keys(pipe, "\x1b[B\r")
         assert shell.question_card is not None
         assert shell.question_card.question.question == f"Plan {count - 1}?"
-        assert "Ctrl+X dismiss · Esc minimize" in shell.question_card.hint()
+        hint = shell.question_card.hint()
+        assert "Enter send" in hint and "Ctrl+X dismiss" in hint and "Esc close" in hint
+        if count == 2:
+            assert "Request 2/2" in shell.question_card.interaction.title(
+                80, request_position=shell.question_card.request_position()
+            )
         await keys(pipe, "\x03")  # Ctrl+C minimizes the card, not the Run.
         assert shell.question_card is None and shell.busy
         app.respond_tool_execution.assert_not_awaited()
         app.cancel_tool_execution.assert_not_awaited()
+        await keys(pipe, F3)
+        assert (shell.selection if count == 2 else shell.question_card) is not None
+        await keys(pipe, F3)  # Second F3 toggles the async question view closed.
+        assert shell.question_card is None and shell.selection is None and shell.busy
 
 
 async def test_batched_questions_keep_chat_and_per_question_drafts_and_send_while_busy(tmp_path):
@@ -177,12 +186,14 @@ async def test_batched_questions_keep_chat_and_per_question_drafts_and_send_whil
         await keys(pipe, F3)
         card = shell.question_card
         assert card is not None
-        assert "[1 Rollout] [2 Verify] · 1/2" in card.interaction.title(80)
+        assert "[1 Rollout]  2 Verify · 1/2" == card.interaction.title(80)
         assert "Rollout · 1/2" == card.interaction.title(18)
+        assert "Enter next" in card.hint()
         await keys(pipe, "2\tcustom draft\nsecond line")
         await keys(pipe, ESC)
         await until(lambda: not card.editing)
         assert card.editor.text == "custom draft\nsecond line"
+        assert any("Type another answer… (custom draft second line)" in row.text for row in card.rows(80))
         await keys(pipe, RIGHT + "1 2 ")
         assert card.question.question == "Which checks?"
         assert card.selection.cursor == 1 and card.selection.checked == {0, 1}
@@ -199,7 +210,8 @@ async def test_batched_questions_keep_chat_and_per_question_drafts_and_send_whil
         assert card is not None
         assert card.question.question == "Plan?" and card.selection.cursor == 1
         await keys(pipe, "\t\r")
-        assert "[✓ Rollout] [2 Verify] · 2/2" in card.interaction.title(80)
+        assert "✓ Rollout  [2 Verify] · 2/2" == card.interaction.title(80)
+        assert "Enter send" in card.hint()
         assert card.selection.checked == {0, 1}
         app.respond_tool_execution.assert_not_awaited()
         await keys(pipe, "\r")

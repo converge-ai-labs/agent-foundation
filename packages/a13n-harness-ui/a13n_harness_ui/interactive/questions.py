@@ -87,18 +87,40 @@ class AsyncQuestionDraft:
             document.text for document in self.editors.values()
         )
 
-    def title(self, width: int) -> str:
+    def title(self, width: int, *, request_position: tuple[int, int] | None = None) -> str:
         questions = self.questions
         question = questions[self.question_index]
         header = question_heading(question.header)
+        req_suffix = ""
+        if request_position is not None and request_position[1] > 1:
+            req_index, req_total = request_position
+            req_suffix = f" · Request {req_index}/{req_total}"
         if len(questions) == 1:
+            full = header + req_suffix
+            if get_cwidth(full) <= width:
+                return full
+            if request_position is not None and request_position[1] > 1:
+                compact = f"{header} · {request_position[0]}/{request_position[1]}"
+                if get_cwidth(compact) <= width:
+                    return compact
             return header
         progress = f" · {self.question_index + 1}/{len(questions)}"
-        tabs = " ".join(
-            f"[{'✓' if item.question in self.answers else index + 1} {question_heading(item.header)}]"
+        tabs = "  ".join(
+            f"[{prefix} {label}]" if index == self.question_index else f"{prefix} {label}"
             for index, item in enumerate(questions)
+            for prefix, label in (
+                ("✓" if item.question in self.answers else str(index + 1), question_heading(item.header)),
+            )
         )
-        return tabs + progress if get_cwidth(tabs + progress) <= width else header + progress
+        for candidate in (
+            tabs + progress + req_suffix,
+            tabs + progress,
+            header + progress + req_suffix,
+            header + progress,
+        ):
+            if get_cwidth(candidate) <= width:
+                return candidate
+        return header + progress
 
 
 def question_heading(header: str) -> str:
@@ -117,7 +139,7 @@ class QuestionCard:
         send: Callable[[dict[str, QuestionAnswer]], None] | None = None,
         dismiss: Callable[[], None] | None = None,
         switch_request: Callable[[int], None] | None = None,
-        request_count: Callable[[], int] = lambda: 1,
+        request_position: Callable[[], tuple[int, int]] = lambda: (1, 1),
     ) -> None:
         self.interaction = interaction
         self.review_hint = ""
@@ -137,7 +159,7 @@ class QuestionCard:
         self.send = send
         self.dismiss = dismiss
         self.switch_request = switch_request
-        self.request_count = request_count
+        self.request_position = request_position
         self.editing = False
         self.top = 0
         self.error = ""
@@ -185,7 +207,9 @@ class QuestionCard:
 
         source = self.interaction
         add(
-            source.title(width) if isinstance(source, AsyncQuestionDraft) else source.title(),
+            source.title(width, request_position=self.request_position())
+            if isinstance(source, AsyncQuestionDraft)
+            else source.title(),
             "class:session-selector.title",
         )
         add(self.question.question, "")
@@ -206,8 +230,16 @@ class QuestionCard:
             add(f"{marker} {index + 1}. {option.label}", style, index)
             add(option.description, "class:selection.description", index, "   ")
         custom = len(self.selection.choices)
+        if isinstance(source, AsyncQuestionDraft):
+            custom_label = "Type another answer…"
+            draft_text = " ".join(terminal_text(self.editor.text).split())
+            if draft_text and not self.editing:
+                snippet = draft_text[:35] + "…" if len(draft_text) > 36 else draft_text
+                custom_label = f"{custom_label} ({snippet})"
+        else:
+            custom_label = "Write your own answer…"
         add(
-            ("> " if self.selection.cursor == custom else "  ") + "Write your own answer…",
+            ("> " if self.selection.cursor == custom else "  ") + custom_label,
             "class:selection.focus" if self.selection.cursor == custom else "class:selection",
             custom,
         )
@@ -264,32 +296,57 @@ class QuestionCard:
             return compact
         return f"{remaining}s ↵ Tab Esc Pg↑↓"
 
+    def _async_enter_label(self, source: AsyncQuestionDraft) -> str:
+        will_send = all(
+            item.question in source.answers or index == source.question_index
+            for index, item in enumerate(source.questions)
+        )
+        return "Enter send" if will_send else "Enter next"
+
     def _async_hint(self) -> str:
         source = self.interaction
         assert isinstance(source, AsyncQuestionDraft)
         if self.settling:
-            return "Saving question… · Esc minimize"
-        if self.editing:
-            primary = "Esc choices · Ctrl+X dismiss"
-            keys = ["Enter confirm", "Ctrl+J newline"]
-        else:
-            primary = "Ctrl+X dismiss · Esc minimize"
-            keys = self._async_selection_hints(source)
+            return "Sending answer… · Esc close"
+        enter_label = self._async_enter_label(source)
         width = get_app().output.get_size().columns
-        for key in keys:
-            if get_cwidth(f"{primary} · {key}") <= width:
-                primary += f" · {key}"
-        return primary
+        if self.editing:
+            ordered = [enter_label, "Esc choices", "Ctrl+J newline", "Ctrl+X dismiss"]
+            compact = f"{enter_label} · Esc choices"
+        else:
+            ordered = self._async_selection_hints(source, enter_label)
+            compact = f"{enter_label} · Ctrl+X dismiss · Esc close"
+        full = " · ".join(ordered)
+        if get_cwidth(full) <= width:
+            return full
+        line = ""
+        # Keep the essential action + dismiss + close controls visible on narrow terminals.
+        priority = (
+            [enter_label, "Esc choices", "Ctrl+X dismiss", "Ctrl+J newline"]
+            if self.editing
+            else [
+                enter_label,
+                "Ctrl+X dismiss",
+                "Esc close",
+                *[item for item in ordered if item not in {enter_label, "Ctrl+X dismiss", "Esc close"}],
+            ]
+        )
+        for item in priority:
+            candidate = f"{line} · {item}" if line else item
+            if get_cwidth(candidate) <= width:
+                line = candidate
+        return line or compact
 
-    def _async_selection_hints(self, source: AsyncQuestionDraft) -> list[str]:
-        keys = ["Enter confirm", "↑↓/1-4 choose", "Tab text"]
-        if len(source.questions) > 1:
-            keys.insert(0, "←→ questions")
-        if self.request_count() > 1:
-            keys.insert(0, "Ctrl+P/N switch")
+    def _async_selection_hints(self, source: AsyncQuestionDraft, enter_label: str) -> list[str]:
+        keys = ["↑↓/1-4 choose"]
         if self.selection.multiple:
             keys.append("Space toggle")
-        keys.append("PgUp/PgDn scroll")
+        if len(source.questions) > 1:
+            keys.append("←→ steps")
+        keys.extend([enter_label, "Tab type"])
+        if self.request_position()[1] > 1:
+            keys.append("Ctrl+P/N switch")
+        keys.extend(["Ctrl+X dismiss", "Esc close"])
         return keys
 
     def remember(self) -> None:

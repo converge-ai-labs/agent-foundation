@@ -998,10 +998,17 @@ class CliShell:
             send=self._settle_async_question,
             dismiss=lambda: self._settle_async_question(None),
             switch_request=self._switch_async_question,
-            request_count=lambda: len(self.async_questions),
+            request_position=lambda execution_id=record.execution_id: self._async_request_position(execution_id),
         )
         self.question_card.focus()
         self.app.invalidate()
+
+    def _async_request_position(self, execution_id: str) -> tuple[int, int]:
+        total = len(self.async_questions)
+        if total <= 1:
+            return (1, max(1, total))
+        index = next((i + 1 for i, item in enumerate(self.async_questions) if item.execution_id == execution_id), 1)
+        return (index, total)
 
     def _switch_async_question(self, offset: int) -> None:
         card = self.question_card
@@ -1509,8 +1516,17 @@ class CliShell:
         @question_shortcuts.add("f3", save_before=lambda event: False)
         @question_shortcuts.add("escape", "q", save_before=lambda event: False)
         def open_questions(event: KeyPressEvent) -> None:
-            if self._input_task is None or self._input_task.done():
-                self._open_async_questions()
+            if self._input_task is not None and not self._input_task.done():
+                return
+            if self.history_browser is not None or self.resume_browser is not None:
+                return
+            card = self.question_card
+            if self._async_question_picker or (
+                card is not None and isinstance(card.interaction, AsyncQuestionDraft) and not card.settling
+            ):
+                self._close_async_questions()
+                return
+            self._open_async_questions()
 
         return merge_key_bindings(
             [
