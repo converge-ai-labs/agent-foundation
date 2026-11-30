@@ -520,6 +520,8 @@
   "Native default": "नेटिव डिफ़ॉल्ट",
   "Custom budget": "कस्टम बजट",
   "Working context budget": "वर्किंग संदर्भ बजट",
+  "Increase {{field}}": "{{field}} बढ़ाएँ",
+  "Decrease {{field}}": "{{field}} घटाएँ",
   "Auto-compaction threshold (%)": "अपने-आप संक्षिप्त करने की सीमा (%)",
   "Automatically compacts context at this threshold. Default: 90%.": "इस सीमा पर संदर्भ अपने-आप संक्षिप्त होता है। डिफ़ॉल्ट: 90%।",
   "Automatically compacts context at this threshold. Default: 90%. About {{count, number}} tokens.": "इस सीमा पर संदर्भ अपने-आप संक्षिप्त होता है। डिफ़ॉल्ट: 90%। लगभग {{count, number}} टोकन।",

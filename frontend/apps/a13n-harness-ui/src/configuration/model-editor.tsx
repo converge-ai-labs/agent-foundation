@@ -8,9 +8,14 @@ import { SettingsChoice as ChoiceField } from "../shell/settings";
 import { SettingsRow, SettingsSection } from "../shell/settings";
 import type { ReactNode } from "react";
 import layout from "./settings.module.css";
-import { useEffect, useRef, useState } from "react";
-import { ArrowCounterClockwise } from "@phosphor-icons/react";
+import { useEffect, useId, useRef, useState } from "react";
+import {
+  ArrowCounterClockwise,
+  CaretDown,
+  CaretUp,
+} from "@phosphor-icons/react";
 import management from "./management.module.css";
+import modelEditor from "./model-editor.module.css";
 import { Link } from "react-router";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import {
@@ -40,6 +45,8 @@ import styles from "../shell/workbench.module.css";
 
 type Recipe = Schema<"ModelRecipe">;
 type Connection = Schema<"ModelConnection">;
+const COMPACTION_DEFAULT_PERCENT = 90;
+const REMINDER_DEFAULT_PERCENT = 65;
 
 function isFiniteNumber(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value);
@@ -52,17 +59,24 @@ function thresholdPercent(value: number | null | undefined) {
 }
 
 function ThresholdField({
+  label,
+  description,
+  defaultPercent,
+  placeholder = String(defaultPercent),
+  min,
   value,
   onChange,
-  ...props
 }: {
   label: string;
   description: string;
-  placeholder: string;
+  defaultPercent: number;
+  placeholder?: string;
   min: number;
   value: number | null | undefined;
   onChange: (ratio: number | undefined) => void;
 }) {
+  const { t } = useTranslation();
+  const id = useId();
   const [draft, setDraft] = useState<{
     text: string;
     ratio: number | undefined;
@@ -70,23 +84,70 @@ function ThresholdField({
   const currentDraft = draft?.ratio === value ? draft : undefined;
   // Keep partial decimal text for our own edits; discard it when the recipe changes.
   if (draft && !currentDraft) setDraft(undefined);
+  const text = currentDraft?.text ?? thresholdPercent(value);
+  const current = text === "" ? defaultPercent : Number(text);
+  // Stepping uses a whole-percent floor; typing still allows fractions below it.
+  const floor = Math.ceil(min);
+  const canIncrease = current < 100;
+  const canDecrease = current > floor;
+
+  const commit = (next: string) => {
+    const parsed = Number(next);
+    if (!Number.isFinite(parsed)) return;
+    const ratio = next === "" ? undefined : parsed / 100;
+    setDraft({ text: next, ratio });
+    onChange(ratio);
+  };
+  const step = (direction: 1 | -1) => {
+    if (direction === 1 ? !canIncrease : !canDecrease) return;
+    const next = Math.round((current + direction) * 1e6) / 1e6;
+    commit(String(Math.min(100, Math.max(floor, next))));
+  };
 
   return (
-    <TextField
-      {...props}
-      type="number"
-      max={100}
-      step="any"
-      value={currentDraft?.text ?? thresholdPercent(value)}
-      onChange={(text, badInput) => {
-        if (badInput) return;
-        const parsed = Number(text);
-        if (!Number.isFinite(parsed)) return;
-        const ratio = text === "" ? undefined : parsed / 100;
-        setDraft({ text, ratio });
-        onChange(ratio);
-      }}
-    />
+    <SettingsRow label={label} description={description} controlId={id}>
+      <div className={modelEditor.thresholdControl} data-slot="input-control">
+        <input
+          id={id}
+          type="number"
+          inputMode="decimal"
+          min={min}
+          max={100}
+          step="any"
+          autoComplete="off"
+          placeholder={placeholder}
+          aria-describedby={`${id}-description`}
+          value={text}
+          onChange={(event) => {
+            const input = event.currentTarget;
+            if (!input.validity.badInput) commit(input.value);
+          }}
+          onKeyDown={(event) => {
+            if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+            event.preventDefault();
+            step(event.key === "ArrowUp" ? 1 : -1);
+          }}
+        />
+        <div className={modelEditor.thresholdButtons}>
+          <button
+            type="button"
+            aria-label={t("Increase {{field}}", { field: label })}
+            disabled={!canIncrease}
+            onClick={() => step(1)}
+          >
+            <CaretUp aria-hidden="true" size={12} />
+          </button>
+          <button
+            type="button"
+            aria-label={t("Decrease {{field}}", { field: label })}
+            disabled={!canDecrease}
+            onClick={() => step(-1)}
+          >
+            <CaretDown aria-hidden="true" size={12} />
+          </button>
+        </div>
+      </div>
+    </SettingsRow>
   );
 }
 
@@ -373,11 +434,11 @@ function LoadedModelEditor({
   const reminder = characteristics?.proactive_context_management_threshold;
   const compactionTokens = estimateThresholdTokens(
     contextWindow,
-    compaction === undefined ? 0.9 : compaction,
+    compaction === undefined ? COMPACTION_DEFAULT_PERCENT / 100 : compaction,
   );
   const reminderTokens = estimateThresholdTokens(
     contextWindow,
-    reminder === undefined ? 0.65 : reminder,
+    reminder === undefined ? REMINDER_DEFAULT_PERCENT / 100 : reminder,
     true,
   );
   const affinityHeader = String(
@@ -916,7 +977,7 @@ function LoadedModelEditor({
         <ThresholdField
           label={t("Auto-compaction threshold (%)")}
           min={0.01}
-          placeholder="90"
+          defaultPercent={COMPACTION_DEFAULT_PERCENT}
           value={compaction}
           onChange={(ratio) =>
             update({
@@ -940,7 +1001,8 @@ function LoadedModelEditor({
         <ThresholdField
           label={t("Context reminder threshold (%)")}
           min={0}
-          placeholder={reminder === null ? t("Off") : "65"}
+          defaultPercent={REMINDER_DEFAULT_PERCENT}
+          placeholder={reminder === null ? t("Off") : undefined}
           value={reminder}
           onChange={(ratio) =>
             update({

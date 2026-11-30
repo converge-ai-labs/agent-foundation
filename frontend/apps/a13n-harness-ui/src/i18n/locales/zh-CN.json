@@ -520,6 +520,8 @@
   "Native default": "原生默认",
   "Custom budget": "自定义预算",
   "Working context budget": "工作上下文预算",
+  "Increase {{field}}": "提高{{field}}",
+  "Decrease {{field}}": "降低{{field}}",
   "Auto-compaction threshold (%)": "自动压缩阈值（%）",
   "Automatically compacts context at this threshold. Default: 90%.": "达到此阈值时自动压缩上下文。默认：90%。",
   "Automatically compacts context at this threshold. Default: 90%. About {{count, number}} tokens.": "达到此阈值时自动压缩上下文。默认：90%。约 {{count, number}} tokens。",

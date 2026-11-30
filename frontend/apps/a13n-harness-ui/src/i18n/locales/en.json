@@ -520,6 +520,8 @@
   "Native default": "Native default",
   "Custom budget": "Custom budget",
   "Working context budget": "Working context budget",
+  "Increase {{field}}": "Increase {{field}}",
+  "Decrease {{field}}": "Decrease {{field}}",
   "Auto-compaction threshold (%)": "Auto-compaction threshold (%)",
   "Automatically compacts context at this threshold. Default: 90%.": "Automatically compacts context at this threshold. Default: 90%.",
   "Automatically compacts context at this threshold. Default: 90%. About {{count, number}} tokens.": "Automatically compacts context at this threshold. Default: 90%. About {{count, number}} tokens.",

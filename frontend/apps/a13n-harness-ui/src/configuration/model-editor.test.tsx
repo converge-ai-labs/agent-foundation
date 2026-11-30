@@ -446,6 +446,129 @@ it("edits context thresholds as percentages and clears overrides independently",
   expect(parse(source()).settings).toEqual(parse(initial).settings);
 });
 
+it.each([
+  ["Auto-compaction threshold (%)", "compact_threshold", "Increase", 91, ""],
+  ["Auto-compaction threshold (%)", "compact_threshold", "Decrease", 89, ""],
+  [
+    "Context reminder threshold (%)",
+    "proactive_context_management_threshold",
+    "Increase",
+    66,
+    "",
+  ],
+  [
+    "Context reminder threshold (%)",
+    "proactive_context_management_threshold",
+    "Decrease",
+    64,
+    "  proactive_context_management_threshold: null\n",
+  ],
+] as const)(
+  "steps %s from its default (%s, %s)",
+  async (label, key, action, percent, override) => {
+    mount(`${original}${override}`);
+    const user = userEvent.setup();
+    await openDefaults(user);
+    const input = screen.getByRole<HTMLInputElement>("spinbutton", {
+      name: label,
+    });
+    expect(input.value).toBe("");
+    await user.click(
+      screen.getByRole("button", { name: `${action} ${label}` }),
+    );
+    expect(input.value).toBe(String(percent));
+    expect(parse(source()).model_characteristics[key]).toBe(percent / 100);
+  },
+);
+
+it("steps decimal thresholds the same way by button and keyboard while preserving YAML comments", async () => {
+  mount(
+    `${original}  compact_threshold: 0.8005 # Keep threshold comment\n  proactive_context_management_threshold: 0.805\n`,
+  );
+  const user = userEvent.setup();
+  await openDefaults(user);
+  const label = "Auto-compaction threshold (%)";
+  const input = screen.getByRole<HTMLInputElement>("spinbutton", {
+    name: label,
+  });
+  await user.click(screen.getByRole("button", { name: `Increase ${label}` }));
+  expect(input.value).toBe("81.05");
+  expect(parse(source()).model_characteristics.compact_threshold).toBe(0.8105);
+  await user.click(input);
+  await user.keyboard("{ArrowDown}");
+  expect(input.value).toBe("80.05");
+  await user.keyboard("{ArrowUp}");
+  expect(input.value).toBe("81.05");
+  expect(source()).toContain(
+    "compact_threshold: 0.8105 # Keep threshold comment",
+  );
+
+  const reminder = screen.getByRole<HTMLInputElement>("spinbutton", {
+    name: "Context reminder threshold (%)",
+  });
+  await user.click(reminder);
+  await user.keyboard("{ArrowDown}");
+  expect(reminder.value).toBe("79.5");
+  await user.click(
+    screen.getByRole("button", {
+      name: "Increase Context reminder threshold (%)",
+    }),
+  );
+  expect(reminder.value).toBe("80.5");
+});
+
+it("clamps steps and disables buttons at each threshold's bounds", async () => {
+  mount(
+    `${original}  compact_threshold: 0.015\n  proactive_context_management_threshold: 0.995\n`,
+  );
+  const user = userEvent.setup();
+  await openDefaults(user);
+  const compact = screen.getByRole<HTMLInputElement>("spinbutton", {
+    name: "Auto-compaction threshold (%)",
+  });
+  const reminder = screen.getByRole<HTMLInputElement>("spinbutton", {
+    name: "Context reminder threshold (%)",
+  });
+  const compactDown = screen.getByRole<HTMLButtonElement>("button", {
+    name: "Decrease Auto-compaction threshold (%)",
+  });
+  const reminderUp = screen.getByRole<HTMLButtonElement>("button", {
+    name: "Increase Context reminder threshold (%)",
+  });
+  const reminderDown = screen.getByRole<HTMLButtonElement>("button", {
+    name: "Decrease Context reminder threshold (%)",
+  });
+
+  await user.click(compactDown);
+  expect(compact.value).toBe("1");
+  expect(compactDown.disabled).toBe(true);
+  await user.click(compact);
+  await user.keyboard("{ArrowDown}");
+  expect(parse(source()).model_characteristics.compact_threshold).toBe(0.01);
+  fireEvent.change(compact, { target: { value: "0.5" } });
+  expect(compact.validity.valid).toBe(true);
+  expect(compactDown.disabled).toBe(true);
+  expect(parse(source()).model_characteristics.compact_threshold).toBe(0.005);
+
+  await user.click(reminderUp);
+  expect(reminder.value).toBe("100");
+  expect(reminderUp.disabled).toBe(true);
+  await user.click(reminder);
+  await user.keyboard("{ArrowUp}");
+  expect(
+    parse(source()).model_characteristics
+      .proactive_context_management_threshold,
+  ).toBe(1);
+  fireEvent.change(reminder, { target: { value: "0.5" } });
+  await user.click(reminderDown);
+  expect(reminder.value).toBe("0");
+  expect(reminderDown.disabled).toBe(true);
+  expect(
+    parse(source()).model_characteristics
+      .proactive_context_management_threshold,
+  ).toBe(0);
+});
+
 it("distinguishes zero compaction from a zero reminder threshold", async () => {
   mount(
     `${original}  compact_threshold: 0\n  proactive_context_management_threshold: 0\n`,
