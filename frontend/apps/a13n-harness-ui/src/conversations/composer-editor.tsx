@@ -39,6 +39,7 @@ import skillStyles from "./skill-chip.module.css";
 import predictionStyles from "./composer-prediction.module.css";
 import { emptyForPrediction } from "./input-prediction";
 import { composerSkills, refreshSkills } from "./composer-skills";
+import { composerCaretLabels } from "./composer-caret-labels";
 import { composerWordKeymap } from "./composer-word-motion";
 import { defaultKeymap, insertNewline } from "@codemirror/commands";
 import { yCollab, yUndoManagerKeymap } from "y-codemirror.next";
@@ -438,6 +439,7 @@ export function ComposerEditor({
           ...defaultKeymap,
         ]),
         yCollab(doc.getText("text"), awareness, { undoManager: draft.undo }),
+        composerCaretLabels,
         EditorView.theme({
           "&": {
             backgroundColor: "transparent",
@@ -475,25 +477,6 @@ export function ComposerEditor({
             pointerEvents: "none",
           },
           ".cm-ySelectionCaretDot": { display: "none" },
-          ".cm-ySelectionInfo": {
-            fontFamily: "inherit",
-            fontSize: "var(--a13n-text-body)",
-            fontWeight: "500",
-            lineHeight: "20px",
-            top: "-20px",
-            padding: "0 4px",
-            borderRadius: "4px 4px 4px 0",
-            maxWidth: "160px",
-            overflow: "hidden",
-            textOverflow: "ellipsis",
-            opacity: "1",
-            // Keep arbitrary profile colors identifiable with readable label text.
-            color: "var(--a13n-text)",
-            backgroundColor: "var(--a13n-canvas)",
-            boxShadow: "0 1px 3px #0002",
-            borderTop: "2px solid",
-            borderTopColor: "inherit",
-          },
         }),
       ],
     });
