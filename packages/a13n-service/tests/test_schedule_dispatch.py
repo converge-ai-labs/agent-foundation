@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from a13n_service.infra.db import now, short_session, transaction
-from a13n_service.infra.errors import ServiceError, rate_limited
+from a13n_service.infra.errors import ServiceError, conflict, rate_limited
 from a13n_service.runs.schedules import dispatch, queries
 from a13n_service.runs.schedules.tables import OccurrenceRow, ScheduleRow
 from a13n_service.runs.tables import InboxEntryRow, RunRow, ThreadRow
@@ -151,18 +151,28 @@ async def test_entry_rejected_by_accept_stays_submitted(service, scripted_model,
     assert busy.status_code == 409 and busy.json()["error"]["details"]["reason"] == "schedule_busy"
 
 
-async def test_retry_rolls_back_candidates_and_honors_backoff(service, scripted_model, runs_kit) -> None:  # type: ignore[no-untyped-def]
+@pytest.mark.parametrize("fixed", [False, True])
+@pytest.mark.parametrize("code", ["unavailable", "rate_limited", "request_timeout"])
+async def test_retry_rolls_back_candidates_and_honors_backoff(service, scripted_model, runs_kit, fixed, code) -> None:  # type: ignore[no-untyped-def]
     schedule, _ = await schedule_for(service, scripted_model, runs_kit)
+    if fixed:
+        changed = await service.client.patch(
+            f"{service.api}/schedules/{schedule['id']}",
+            json={"target": {"mode": "thread", "session_id": schedule["session_id"]}},
+            headers=runs_kit.if_match(schedule),
+        )
+        assert changed.status_code == 200, changed.text
+        schedule = changed.json()
     item = await trigger(service, schedule, runs_kit)
     admission = AsyncMock()
-    admission.accept.side_effect = ServiceError("unavailable", "Private input must not be retained")
+    admission.accept.side_effect = ServiceError(code, "Private input must not be retained", {"retry_after_seconds": 60})
     runtime = replace(service.runtime, admission=admission)
     await dispatch.process(runtime, schedule["id"])
     async with short_session(service.runtime.storage) as session:
         stored = await session.get_one(OccurrenceRow, item["id"])
-        assert stored.status == "pending" and stored.dispatch_attempts == 1 and stored.last_error == "unavailable"
-        assert stored.next_attempt_at > await now(session)
-        assert await session.scalar(select(func.count()).select_from(ThreadRow)) == 0
+        assert stored.status == "pending" and stored.dispatch_attempts == 1 and stored.last_error == code
+        assert stored.next_attempt_at > await now(session) + timedelta(seconds=50)
+        assert await session.scalar(select(func.count()).select_from(ThreadRow)) == int(fixed)
         assert await session.scalar(select(func.count()).select_from(InboxEntryRow)) == 0
     await dispatch.process(runtime, schedule["id"])
     assert admission.accept.await_count == 1
@@ -605,3 +615,57 @@ async def test_expired_intent_is_finished_even_during_backoff(service, scripted_
         stored = await session.get_one(OccurrenceRow, occurrence_id)
         assert stored.status == "skipped" and stored.reason == "missed_deadline" and stored.dispatch_attempts == 0
         assert stored.next_attempt_at is None
+
+
+@pytest.mark.parametrize(
+    "error, reason, last_error",
+    [
+        (RuntimeError("private input"), "internal_error", "internal"),
+        (ServiceError("internal", "private input"), "internal_error", "internal"),
+        (ServiceError("invalid_argument", "private input"), "submission_rejected", "invalid_argument"),
+        (
+            conflict("thread", "unknown", "initial_run_not_accepted"),
+            "submission_rejected",
+            "conflict:initial_run_not_accepted",
+        ),
+    ],
+)
+@pytest.mark.parametrize("boundary", ["prepare_thread", "has_unfinished"])
+async def test_rejected_or_broken_submission_fails_once_without_pausing(
+    service, scripted_model, runs_kit, monkeypatch, error, reason, last_error, boundary
+):
+    schedule, _ = await schedule_for(service, scripted_model, runs_kit)
+    enabled = await service.client.post(
+        f"{service.api}/schedules/{schedule['id']}/enable", json={}, headers=runs_kit.if_match(schedule)
+    )
+    assert enabled.status_code == 200, enabled.text
+    schedule = enabled.json()
+    item = await trigger(service, schedule, runs_kit)
+    prepare = AsyncMock(side_effect=error)
+    monkeypatch.setattr(dispatch if boundary == "prepare_thread" else queries, boundary, prepare)
+    await dispatch.process(service.runtime, schedule["id"])
+    await dispatch.process(service.runtime, schedule["id"])
+    assert prepare.await_count == 1
+    async with short_session(service.runtime.storage) as session:
+        row = await session.get_one(ScheduleRow, schedule["id"])
+        stored = await session.get_one(OccurrenceRow, item["id"])
+        assert row.state == "enabled" and row.pause_reason is None
+        assert stored.status == "failed" and stored.reason == reason and stored.last_error == last_error
+        assert stored.next_attempt_at is None and stored.dispatch_attempts == 1
+        assert await session.scalar(select(func.count()).select_from(InboxEntryRow)) == 0
+
+
+async def test_retry_after_cannot_hide_schedule_deadline(service, scripted_model, runs_kit, monkeypatch):
+    schedule, _ = await schedule_for(service, scripted_model, runs_kit)
+    item = await trigger(service, schedule, runs_kit)
+    monkeypatch.setattr(dispatch, "prepare_thread", AsyncMock(side_effect=rate_limited("Busy", 100000)))
+    await dispatch.process(service.runtime, schedule["id"])
+    async with short_session(service.runtime.storage) as session:
+        stored = await session.get_one(OccurrenceRow, item["id"])
+        assert stored.next_attempt_at == stored.deadline_at
+        deadline = stored.deadline_at
+    monkeypatch.setattr(dispatch, "now", AsyncMock(return_value=deadline))
+    await dispatch.process(service.runtime, schedule["id"])
+    async with short_session(service.runtime.storage) as session:
+        stored = await session.get_one(OccurrenceRow, item["id"])
+        assert stored.status == "skipped" and stored.reason == "missed_deadline"

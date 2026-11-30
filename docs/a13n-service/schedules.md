@@ -19,7 +19,7 @@ You can create and test a recurring schedule directly in Console:
 8. Click **Run once** to trigger an immediate manual test run. Inspect the output to verify tool calls and responses.
 9. Click **Enable** to activate automatic cron execution.
 
-Service schedules enforce strict **overlap prevention**: if a prior occurrence is still actively executing when the next cron tick arrives, Service holds the new occurrence until the active run settles, preventing duplicate resource consumption and concurrent write conflicts.
+Service schedules enforce strict **overlap prevention**: if a prior occurrence has pending or unfinished work when the next cron tick arrives, Service skips the new occurrence with reason `overlap`.
 
 ## One-time schedules
 
@@ -30,21 +30,28 @@ For tasks that need to run exactly once at a designated future time (e.g., deplo
 3. Save the schedule and enable it.
 4. Once the target time arrives, Service dispatches the task, marks the schedule state as `completed`, and records the execution result.
 
-If a transient network partition occurs, Service will execute the one-time schedule within its configured maximum lateness window (default 300 seconds).
+Temporary submission failures can retry within the maximum lateness window (default 300 seconds). The deadline and attempt limit bound those retries; they do not guarantee execution.
 
 ## Read the result
 
 Each time a schedule fires, Service creates an **Occurrence** record tracking the lifecycle of that specific trigger:
 
-| Occurrence status | Phase                                                                  |
-| :---------------- | :--------------------------------------------------------------------- |
-| `pending`         | Trigger timestamp reached; trigger intent safely recorded in the queue |
-| `submitted`       | Inbox entry allocated and assigned to a compute run                    |
-| `running`         | Worker actively executing the agent run and invoking tools             |
-| `completed`       | Run finished; terminal output and token metrics captured               |
-| `skipped`         | Trigger skipped due to active overlap or exceeded lateness deadline    |
+| Occurrence status | Meaning                                                   |
+| :---------------- | :-------------------------------------------------------- |
+| `pending`         | Intent saved; submission has not completed                |
+| `submitted`       | Message saved in Inbox, possibly queued or executing      |
+| `completed`       | The trigger's run finished; inspect its execution outcome |
+| `failed`          | Submission was rejected or exhausted its attempts         |
+| `skipped`         | Overlap or the lateness deadline prevented submission     |
+| `cancelled`       | Pending intent was cancelled by a schedule change         |
 
 Click any occurrence row in the schedule history table to inspect the generated output, review exact tool arguments, or follow the complete execution trace in Debug view.
+
+## Submission failures
+
+Temporary submission failures retry with bounded exponential backoff and respect `Retry-After`, up to the occurrence deadline and attempt limit. Expired occurrences become `skipped`; exhausted retries become `failed`. Persistent authority or target failures can automatically pause the schedule. Invalid input and unexpected internal errors fail only the current occurrence, leaving future triggers enabled. Inspect `reason` and `last_error` in the occurrence history.
+
+A submitted occurrence means its message reached Inbox, including when it is queued behind an active run. Execution failure does not resubmit that message.
 
 ## Use the HTTP API
 

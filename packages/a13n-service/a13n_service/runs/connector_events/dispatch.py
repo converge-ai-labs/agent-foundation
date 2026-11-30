@@ -1,14 +1,12 @@
 """Event-to-Inbox handoff: current authority, Event lock, native admission, one commit."""
 
-from datetime import timedelta
-
-from a13n_logging import get_logger
+from a13n_logging import exception_details, get_logger
 from sqlalchemy import select, update
 
 from a13n_service.infra.db import now, short_session, transaction
-from a13n_service.infra.errors import ServiceError, conflict
+from a13n_service.infra.errors import conflict
 from a13n_service.resources.connections.access import ConnectorConnection, resolve_connection
-from a13n_service.runs import submit
+from a13n_service.runs import submission_errors, submit
 from a13n_service.runs.connector_events import metrics
 from a13n_service.runs.connector_events.tables import EventRow
 from a13n_service.runs.connector_events.triggers.schemas import StoreOnly
@@ -113,26 +111,32 @@ async def deliver(runtime: Runtime, event_id: str) -> None:
         metrics.latency.record(elapsed)
         logger.info("Connector event submitted to Inbox", extra={"event_id": event_id, "thread_id": receipt.thread.id})
     except Exception as error:
-        transient = (
-            not isinstance(error, ServiceError)
-            or error.code in {"unavailable", "rate_limited"}
-            or (error.code == "conflict" and error.details.get("reason") == "initial_run_not_accepted")
-        )
-        reason = error.code if isinstance(error, ServiceError) else "delivery_failed"
+        transient = submission_errors.is_transient(error)
+        reason = submission_errors.label(error)
         attempts += 1
         state = "pending" if transient and attempts < runtime.settings.connector_events.max_attempts else "failed"
         async with transaction(runtime.storage) as session:
-            await session.execute(
+            current = await now(session)
+            changed = await session.scalar(
                 update(EventRow)
                 .where(EventRow.id == event_id, EventRow.state == "pending", EventRow.version == version)
                 .values(
                     state=state,
                     failure=reason,
                     attempts=attempts,
-                    due_at=await now(session) + timedelta(seconds=min(300, 2 ** min(attempts, 8))),
+                    due_at=submission_errors.retry_at(error, attempts, current) if state == "pending" else current,
                 )
+                .returning(EventRow.id)
             )
+        if changed is None:
+            return
         metrics.deliveries.add(1, {"state": state})
         logger.warning(
-            "Connector event delivery failed", extra={"event_id": event_id, "reason": reason, "state": state}
+            "Connector event delivery failed",
+            extra={
+                "event_id": event_id,
+                "reason": reason,
+                "state": state,
+                "exception_details": exception_details(error),
+            },
         )

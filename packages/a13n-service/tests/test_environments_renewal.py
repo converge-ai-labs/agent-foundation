@@ -590,8 +590,8 @@ async def test_idle_retired_successor_releases_quota_then_reunites_its_sharers(e
     # Idle deletion returned the slot. A successor competes with ordinary reservations for it.
     other = (await reserve(env, template))["id"]
     for receipt in (early, late):
-        blocked = (await follow_up(env, receipt["thread"]["id"], "full")).json()
-        assert blocked["run"] is None and blocked["entry"]["failure"]["code"] == "environment_limit"
+        blocked = await follow_up(env, receipt["thread"]["id"], "full")
+        assert blocked.status_code == 409 and reason(blocked.json()) == "environment_limit"
     assert (await act(env, "DELETE", other))[0] == 202
 
     # The late thread still selects the original loss. The early thread's mount names its retired successor.

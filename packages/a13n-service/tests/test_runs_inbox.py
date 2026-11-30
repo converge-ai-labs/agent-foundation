@@ -25,15 +25,18 @@ class _RefusingAgent:
 
     async def accept(self, session, intent) -> None:  # type: ignore[no-untyped-def]
         if intent.agent_id == self.agent_id:
-            raise ServiceError("rate_limited", "No runs of this agent")
+            raise ServiceError("forbidden", "No runs of this agent")
 
     async def proceed(self, session, call) -> None:  # type: ignore[no-untyped-def]
         return None
 
 
 class _Unavailable:
+    def __init__(self, code="unavailable"):
+        self.code = code
+
     async def accept(self, session, intent) -> None:  # type: ignore[no-untyped-def]
-        raise ServiceError("unavailable", "Admission is unavailable")
+        raise ServiceError(self.code, "Admission is unavailable")
 
     async def proceed(self, session, call) -> None:  # type: ignore[no-untyped-def]
         return None
@@ -77,16 +80,19 @@ async def test_a_refused_entry_fails_alone_and_the_next_one_starts(service, scri
     scripted_model.say("Done")
     await (await runs_kit.attempt(service, runtime=replace(service.runtime, admission=_RefusingAgent(refused["id"]))))
     entries = await runs_kit.inbox(service, thread_id)
-    assert _dispositions(entries) == [("consumed", None), ("failed", "rate_limited"), ("assigned", None)]
+    assert _dispositions(entries) == [("consumed", None), ("failed", "forbidden"), ("assigned", None)]
     assert (await runs_kit.get_thread(service, thread_id))["current_run_id"] == entries[2]["assigned_run_id"]
 
 
-async def test_an_unavailable_admission_stores_nothing(service, scripted_model, runs_kit, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+@pytest.mark.parametrize("code, status", [("unavailable", 503), ("rate_limited", 429), ("request_timeout", 408)])
+async def test_an_unavailable_admission_stores_nothing(
+    service, scripted_model, runs_kit, monkeypatch, code, status
+) -> None:  # type: ignore[no-untyped-def]
     agent = await runs_kit.create_agent(service, scripted_model)
     body, key = runs_kit.message(agent, "hi"), runs_kit.fresh_key()
-    monkeypatch.setattr(service.app.state, "runtime", replace(service.runtime, admission=_Unavailable()))
+    monkeypatch.setattr(service.app.state, "runtime", replace(service.runtime, admission=_Unavailable(code)))
     refused = await service.client.post(f"{service.api}/threads", json=body, headers=key)
-    assert refused.status_code == 503, refused.text
+    assert refused.status_code == status, refused.text
     assert (await service.client.get(f"{service.api}/threads")).json()["items"] == []
 
     monkeypatch.undo()
@@ -465,3 +471,18 @@ async def test_waiting_threads_do_not_use_the_advance_batch(service, scripted_mo
     await ThreadAdvancer(service.runtime, batch=1)()
     assert (await runs_kit.get_thread(service, blocked))["current_run_id"] is None
     assert (await runs_kit.get_thread(service, healthy))["current_run_id"] is not None
+
+
+@pytest.mark.parametrize("code", ["rate_limited", "request_timeout"])
+async def test_transient_acceptance_keeps_committed_input_pending(service, scripted_model, runs_kit, code):
+    await runs_kit.pause_sweeps(service)
+    agent = await runs_kit.create_agent(service, scripted_model)
+    thread_id = (await runs_kit.start_thread(service, agent, "first"))["thread"]["id"]
+    queued = await _queue(service, runs_kit, thread_id, agent, "next")
+    scripted_model.say("Done")
+    await (await runs_kit.attempt(service, runtime=replace(service.runtime, admission=_Unavailable(code))))
+    entries = await runs_kit.inbox(service, thread_id)
+    assert _dispositions(entries) == [("consumed", None), ("pending", None)]
+    await advance(service.runtime, thread_id)
+    entries = await runs_kit.inbox(service, thread_id)
+    assert len(entries) == 2 and entries[1]["id"] == queued["id"] and entries[1]["status"] == "assigned"
