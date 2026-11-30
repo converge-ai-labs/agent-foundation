@@ -621,7 +621,8 @@
 .directoryChildren {
   margin-inline-start: 16px;
 }
-.fileLink[aria-expanded="true"] > svg:first-child {
+.fileLink[aria-expanded="true"] > svg:first-child,
+.changeDirRow[aria-expanded="true"] > svg:first-child {
   transform: rotate(90deg);
 }
 .fileRow {
@@ -631,7 +632,8 @@
   border-radius: 6px;
 }
 .fileLink,
-.changeRow {
+.changeRow,
+.changeDirRow {
   border: 0;
   background: transparent;
   color: var(--a13n-text);
@@ -648,26 +650,52 @@
   text-align: left;
   border-radius: 6px;
 }
-.changeRow {
+.changeRow,
+.changeDirRow {
   margin-bottom: 4px;
+}
+.changeDirRow {
+  color: var(--a13n-secondary);
+}
+.changeDirRow:hover {
+  color: var(--a13n-text);
 }
 @media (pointer: coarse) {
   .fileLink,
-  .changeRow {
+  .changeRow,
+  .changeDirRow {
     min-height: 44px;
   }
 }
 .fileLink span,
-.changeRow span {
+.changeRow > span,
+.changeDirRow > span {
   flex: 1;
   min-width: 0;
   overflow-wrap: anywhere;
 }
-.fileLink svg {
+.changeLabel {
+  display: flex;
+  flex-direction: column;
+}
+.changeOrigin {
+  color: var(--a13n-tertiary);
+  font-size: calc(var(--a13n-text-body) * 12 / 14);
+  line-height: 16px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fileLink svg,
+.changeRow svg,
+.changeDirRow svg {
   flex-shrink: 0;
 }
+.changeFolderIcon {
+  color: var(--a13n-secondary);
+}
 .fileLink small,
-.changeRow small {
+.changeRow > small {
   flex-shrink: 0;
   color: var(--a13n-secondary);
   font-size: var(--a13n-text-body);
@@ -689,6 +717,7 @@
 .fileRow:hover,
 .fileRow:has([data-popup-open]),
 .changeRow:hover,
+.changeDirRow:hover,
 .selected {
   background: var(--a13n-surface);
 }

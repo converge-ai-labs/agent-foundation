@@ -1,6 +1,6 @@
 import { useTranslation } from "../i18n";
 import type { TFunction } from "i18next";
-import { useEffect, useMemo, useState } from "react";
+import { Fragment, type ReactNode, useEffect, useMemo, useState } from "react";
 import {
   useInfiniteQuery,
   useQuery,
@@ -8,13 +8,18 @@ import {
 } from "@tanstack/react-query";
 import {
   Button,
+  FileTypeIcon,
   Menu,
   MenuTrigger,
   MenuPopup,
   MenuCheckboxItem,
+  MenuRadioGroup,
+  MenuRadioItem,
+  MenuSeparator,
 } from "a13n-ui";
 import {
   CaretRight,
+  Folder,
   GitBranch,
   DotsThree,
   ArrowLeft,
@@ -24,8 +29,18 @@ import { result, type Schema } from "../transport/client";
 import { useStatus, useTransport } from "../transport/context";
 import { ErrorNotice, SearchField } from "../shell/ui";
 import { DebugOnly } from "../shell/debug";
+import { readPreference, writePreference } from "../shell/preferences";
 import { PatchEditor } from "./patch-editor";
 import { gitPath } from "./buffer";
+import {
+  ancestorDirectoryPaths,
+  buildChangeTree,
+  flattenChangeTree,
+  type ChangePathEntry,
+  type ChangeTreeFileNode,
+  type ChangeTreeNode,
+  type ChangeViewMode,
+} from "./changes-tree";
 import styles from "./native.module.css";
 
 type Page = { offset: number; expected_revision?: string };
@@ -113,6 +128,117 @@ export type DiffSelection = {
   path: string;
   comparison: Schema<"GitDiff">["comparison"];
 };
+type ChangeEntry = Schema<"GitChange"> | Schema<"GitBranchChange">;
+
+function changeRowTitle(entry: ChangePathEntry) {
+  return entry.original_path
+    ? `${entry.original_path} → ${entry.path}`
+    : entry.path;
+}
+
+function entryStatusText(
+  entry: ChangeEntry,
+  axis: Schema<"GitDiff">["comparison"],
+  t: TFunction,
+) {
+  const status =
+    "status" in entry
+      ? entry.status
+      : entry.kind === "conflicted"
+        ? t("Conflict")
+        : axis === "staged"
+          ? entry.index_status
+          : axis === "unstaged"
+            ? entry.worktree_status
+            : t("New", { context: "git" });
+  const submodule =
+    "submodule" in entry && entry.submodule && entry.submodule !== "N..."
+      ? ` - ${entry.submodule}`
+      : "";
+  return `${status}${submodule}`;
+}
+
+function ChangeEntryIcon({ path }: { path: string }) {
+  return path.endsWith("/") ? (
+    <Folder size={16} aria-hidden className={styles.changeFolderIcon} />
+  ) : (
+    <FileTypeIcon name={path} kind="file" />
+  );
+}
+
+function CompactDirectoryLabel({ label }: { label: string }) {
+  const segments = label.split("/");
+  return (
+    <>
+      {segments.map((segment, index) => (
+        <Fragment key={`${index}-${segment}`}>
+          {index > 0 && (
+            <>
+              /<wbr />
+            </>
+          )}
+          {segment}
+        </Fragment>
+      ))}
+    </>
+  );
+}
+
+function ChangeTreeList<T extends ChangePathEntry>({
+  scope,
+  nodes,
+  collapsed,
+  onToggle,
+  renderFile,
+}: {
+  scope: string;
+  nodes: readonly ChangeTreeNode<T>[];
+  collapsed: ReadonlySet<string>;
+  onToggle: (key: string) => void;
+  renderFile: (node: ChangeTreeFileNode<T>) => ReactNode;
+}) {
+  return (
+    <>
+      {nodes.map((node) => {
+        if (node.kind === "file") return renderFile(node);
+        const key = `${scope}:${node.path}`;
+        const expanded = !collapsed.has(key);
+        return (
+          <Fragment key={key}>
+            <button
+              type="button"
+              className={styles.changeDirRow}
+              aria-expanded={expanded}
+              title={node.path}
+              onClick={() => onToggle(key)}
+            >
+              <FileTypeIcon name={node.label} kind="directory" />
+              <span>
+                <CompactDirectoryLabel label={node.label} />
+              </span>
+            </button>
+            {expanded && (
+              <div
+                className={styles.directoryChildren}
+                role="group"
+                aria-label={node.label}
+              >
+                <ChangeTreeList
+                  scope={scope}
+                  nodes={node.children}
+                  collapsed={collapsed}
+                  onToggle={onToggle}
+                  renderFile={renderFile}
+                />
+              </div>
+            )}
+          </Fragment>
+        );
+      })}
+    </>
+  );
+}
+
 export function Changes({
   path,
   openFile,
@@ -130,25 +256,59 @@ export function Changes({
   const queries = useQueryClient();
   const [ignored, setIgnored] = useState(false);
   const [filter, setFilter] = useState("");
+  const [view, setView] = useState<ChangeViewMode>(() =>
+    readPreference("changes-view", "tree") === "list" ? "list" : "tree",
+  );
+  const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
+  const [filterCollapseState, setFilterCollapseState] = useState<{
+    query: string;
+    paths: Set<string>;
+  }>({ query: "", paths: new Set() });
+  const filterActive = filter.trim().length > 0;
+  const activeCollapsed = filterActive
+    ? filterCollapseState.query === filter
+      ? filterCollapseState.paths
+      : new Set<string>()
+    : collapsed;
+  const changeView = (next: ChangeViewMode) => {
+    setView(next);
+    writePreference("changes-view", next);
+  };
+  const toggleDirectory = (key: string) => {
+    if (filterActive) {
+      setFilterCollapseState((previous) => {
+        const next = new Set(
+          previous.query === filter ? previous.paths : undefined,
+        );
+        if (next.has(key)) next.delete(key);
+        else next.add(key);
+        return { query: filter, paths: next };
+      });
+      return;
+    }
+    setCollapsed((previous) => {
+      const next = new Set(previous);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
   const { discovery, status, feature, entries } = useGitStatus(path, ignored);
   const firstPage = status.data?.pages[0];
   const repository = firstPage?.repository ?? discovery.data?.repository;
   const baseRef = firstPage?.base_ref;
   const branchEntries = firstPage?.branch_entries;
   const branchError = firstPage?.branch_error;
-  const { groups, ignoredMatches } = useMemo(() => {
+  const { rawGroups, ignoredMatches } = useMemo(() => {
     const query = filter.toLowerCase();
-    const matchesPath = (entry: {
-      path: string;
-      original_path?: string | null;
-    }) =>
+    const matchesPath = (entry: ChangePathEntry) =>
       `${entry.path} ${entry.original_path ?? ""}`
         .toLowerCase()
         .includes(query);
     const matches = entries.filter(matchesPath);
     const workingAxes = ["staged", "unstaged", "untracked"] as const;
     return {
-      groups: [
+      rawGroups: [
         ...workingAxes.map((axis) => ({
           axis,
           rows: matches.filter((entry) => changeAxes(entry).includes(axis)),
@@ -163,12 +323,28 @@ export function Changes({
         : [],
     };
   }, [entries, branchEntries, filter, ignored]);
+  const groups = useMemo(
+    () =>
+      rawGroups.map((group) => {
+        const tree = buildChangeTree<ChangeEntry>(group.rows);
+        return {
+          ...group,
+          tree,
+          orderedRows: view === "tree" ? flattenChangeTree(tree) : group.rows,
+        };
+      }),
+    [rawGroups, view],
+  );
+  const ignoredTree = useMemo(
+    () => (view === "tree" ? buildChangeTree(ignoredMatches) : []),
+    [ignoredMatches, view],
+  );
   const root = repository?.root;
   const choices = useMemo(
     () =>
       root
-        ? groups.flatMap(({ axis, rows }) =>
-            rows.map(({ path }) => ({
+        ? groups.flatMap(({ axis, orderedRows }) =>
+            orderedRows.map(({ path }) => ({
               repository_path: root,
               path,
               comparison: axis,
@@ -180,6 +356,26 @@ export function Changes({
   useEffect(() => {
     onChoices?.(choices);
   }, [choices, onChoices]);
+  const selectedRepo = selected?.repository_path;
+  const selectedPath = selected?.path;
+  const selectedComparison = selected?.comparison;
+  useEffect(() => {
+    if (!selectedPath || !selectedComparison || selectedRepo !== root) return;
+    const ancestors = ancestorDirectoryPaths(selectedPath);
+    if (!ancestors.length) return;
+    const keys = ancestors.map((dir) => `${selectedComparison}:${dir}`);
+    const reveal = (previous: Set<string>) => {
+      if (!keys.some((key) => previous.has(key))) return previous;
+      const next = new Set(previous);
+      for (const key of keys) next.delete(key);
+      return next;
+    };
+    setCollapsed(reveal);
+    setFilterCollapseState((previous) => {
+      const next = reveal(previous.paths);
+      return next === previous.paths ? previous : { ...previous, paths: next };
+    });
+  }, [root, selectedComparison, selectedPath, selectedRepo]);
   if (!feature)
     return (
       <div className={styles.empty}>
@@ -281,12 +477,28 @@ export function Changes({
                     variant="ghost"
                     size="icon-sm"
                     aria-label={t("Change filters")}
+                    title={t("Change filters")}
                   />
                 }
               >
                 <DotsThree />
               </MenuTrigger>
               <MenuPopup align="end">
+                <MenuRadioGroup
+                  value={view}
+                  onValueChange={(value) => {
+                    if (value === "tree" || value === "list") changeView(value);
+                  }}
+                  aria-label={t("Display as")}
+                >
+                  <MenuRadioItem value="tree" closeOnClick>
+                    {t("Tree view")}
+                  </MenuRadioItem>
+                  <MenuRadioItem value="list" closeOnClick>
+                    {t("List view")}
+                  </MenuRadioItem>
+                </MenuRadioGroup>
+                <MenuSeparator />
                 <MenuCheckboxItem
                   checked={ignored}
                   onCheckedChange={setIgnored}
@@ -301,7 +513,7 @@ export function Changes({
               {t("Counts and filtering cover loaded changes only.")}
             </small>
           )}
-          {groups.map(({ axis, rows }) => (
+          {groups.map(({ axis, rows, tree }) => (
             <details className={styles.changeGroup} key={axis} open>
               <summary title={labels[axis].title}>
                 <CaretRight size={12} aria-hidden />
@@ -311,45 +523,77 @@ export function Changes({
                   {axis !== "branch" && status.hasNextPage ? "+" : ""}
                 </small>
               </summary>
-              {rows.map((entry) => (
-                <button
-                  type="button"
-                  className={`${styles.changeRow} ${selected?.path === entry.path && selected.comparison === axis && selected.repository_path === repository.root ? styles.selected : ""}`}
-                  key={entry.path}
-                  title={entry.path}
-                  onClick={() =>
-                    select(
-                      {
-                        repository_path: repository.root,
-                        path: entry.path,
-                        comparison: axis,
-                      },
-                      choices,
-                    )
-                  }
-                >
-                  <span>
-                    {entry.original_path ? `${entry.original_path} → ` : ""}
-                    {entry.path}
-                  </span>
-                  <small>
-                    {"status" in entry
-                      ? entry.status
-                      : entry.kind === "conflicted"
-                        ? t("Conflict")
-                        : axis === "staged"
-                          ? entry.index_status
-                          : axis === "unstaged"
-                            ? entry.worktree_status
-                            : t("New", { context: "git" })}
-                    {"submodule" in entry &&
-                    entry.submodule &&
-                    entry.submodule !== "N..."
-                      ? ` - ${entry.submodule}`
-                      : ""}
-                  </small>
-                </button>
-              ))}
+              {view === "tree" ? (
+                <ChangeTreeList
+                  scope={axis}
+                  nodes={tree}
+                  collapsed={activeCollapsed}
+                  onToggle={toggleDirectory}
+                  renderFile={(node) => {
+                    const entry = node.entry;
+                    return (
+                      <button
+                        type="button"
+                        className={`${styles.changeRow} ${selected?.path === entry.path && selected.comparison === axis && selected.repository_path === repository.root ? styles.selected : ""}`}
+                        key={entry.path}
+                        title={changeRowTitle(entry)}
+                        onClick={() =>
+                          select(
+                            {
+                              repository_path: repository.root,
+                              path: entry.path,
+                              comparison: axis,
+                            },
+                            choices,
+                          )
+                        }
+                      >
+                        <ChangeEntryIcon path={entry.path} />
+                        <span className={styles.changeLabel}>
+                          <span>
+                            {node.sameDirectoryFrom
+                              ? `${node.sameDirectoryFrom} → `
+                              : ""}
+                            {node.name}
+                          </span>
+                          {node.movedFrom && (
+                            <span className={styles.changeOrigin}>
+                              {`← ${node.movedFrom}`}
+                            </span>
+                          )}
+                        </span>
+                        <small>{entryStatusText(entry, axis, t)}</small>
+                      </button>
+                    );
+                  }}
+                />
+              ) : (
+                rows.map((entry) => (
+                  <button
+                    type="button"
+                    className={`${styles.changeRow} ${selected?.path === entry.path && selected.comparison === axis && selected.repository_path === repository.root ? styles.selected : ""}`}
+                    key={entry.path}
+                    title={changeRowTitle(entry)}
+                    onClick={() =>
+                      select(
+                        {
+                          repository_path: repository.root,
+                          path: entry.path,
+                          comparison: axis,
+                        },
+                        choices,
+                      )
+                    }
+                  >
+                    <ChangeEntryIcon path={entry.path} />
+                    <span>
+                      {entry.original_path ? `${entry.original_path} → ` : ""}
+                      {entry.path}
+                    </span>
+                    <small>{entryStatusText(entry, axis, t)}</small>
+                  </button>
+                ))
+              )}
             </details>
           ))}
           {branchError && (
@@ -361,17 +605,43 @@ export function Changes({
               })}
             />
           )}
-          {ignoredMatches.map((entry) => (
-            <button
-              type="button"
-              className={styles.changeRow}
-              key={entry.path}
-              onClick={() => openFile(gitPath(repository.root, entry.path))}
-            >
-              <span>{entry.path}</span>
-              <small>{t("Open in Files")}</small>
-            </button>
-          ))}
+          {view === "tree" ? (
+            <ChangeTreeList
+              scope="ignored"
+              nodes={ignoredTree}
+              collapsed={activeCollapsed}
+              onToggle={toggleDirectory}
+              renderFile={(node) => (
+                <button
+                  type="button"
+                  className={styles.changeRow}
+                  key={node.entry.path}
+                  title={node.entry.path}
+                  onClick={() =>
+                    openFile(gitPath(repository.root, node.entry.path))
+                  }
+                >
+                  <ChangeEntryIcon path={node.entry.path} />
+                  <span>{node.name}</span>
+                  <small>{t("Open in Files")}</small>
+                </button>
+              )}
+            />
+          ) : (
+            ignoredMatches.map((entry) => (
+              <button
+                type="button"
+                className={styles.changeRow}
+                key={entry.path}
+                title={entry.path}
+                onClick={() => openFile(gitPath(repository.root, entry.path))}
+              >
+                <ChangeEntryIcon path={entry.path} />
+                <span>{entry.path}</span>
+                <small>{t("Open in Files")}</small>
+              </button>
+            ))
+          )}
           {!groups.length &&
             !ignoredMatches.length &&
             !branchError &&

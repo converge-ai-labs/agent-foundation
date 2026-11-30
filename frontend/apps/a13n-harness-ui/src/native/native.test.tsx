@@ -47,6 +47,7 @@ vi.mock("../configuration/editor", () => ({
 }));
 afterEach(() => {
   cleanup();
+  localStorage.clear();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -546,6 +547,146 @@ it("shows a bounded branch error without losing working-tree changes or claiming
   });
   expect(screen.queryByText("No loaded changes match this filter.")).toBeNull();
   expect(screen.queryByText("No changes in this worktree.")).toBeNull();
+});
+
+it("renders Changes in a compacted tree view by default, switches to list view, and keeps DiffView navigation in display order", async () => {
+  const f = fixture();
+  const repository = {
+    root: "/code",
+    git_dir: "/code/.git",
+    common_dir: "/code/.git",
+    head_oid: "head",
+    branch: "feat/tree",
+  };
+  const statusEntries = [
+    {
+      path: "README.md",
+      kind: "ordinary",
+      index_status: ".",
+      worktree_status: "M",
+    },
+    {
+      path: "frontend/apps/a13n-harness-ui/src/native/changes.tsx",
+      kind: "ordinary",
+      index_status: ".",
+      worktree_status: "M",
+    },
+    {
+      path: "frontend/apps/a13n-harness-ui/src/native/renamed.tsx",
+      original_path: "legacy/old.tsx",
+      kind: "ordinary",
+      index_status: ".",
+      worktree_status: "R",
+    },
+  ];
+  f.get.mockImplementation(async (path, options) => {
+    if (path === "/api/status")
+      return { data: { features: { host_git: true } } };
+    if (path === "/api/host/git/repository")
+      return { data: { state: "repository", repository } };
+    if (path === "/api/host/git/status")
+      return {
+        data: {
+          repository,
+          revision: "status-version",
+          next_offset: null,
+          entries: statusEntries,
+        },
+      };
+    const { query } = (options as { params: { query: DiffSelection } }).params;
+    return { data: { repository, ...query, presentation: "binary" } };
+  });
+  function Review() {
+    const [selection, setSelection] = useState<DiffSelection | null>(null);
+    const [choices, setChoices] = useState<DiffSelection[]>([]);
+    return (
+      <>
+        <Changes
+          path={repository.root}
+          selected={selection}
+          select={setSelection}
+          openFile={() => {}}
+          onChoices={setChoices}
+        />
+        {selection && (
+          <DiffView
+            selection={selection}
+            choices={choices}
+            openFile={() => {}}
+            navigate={setSelection}
+          />
+        )}
+      </>
+    );
+  }
+  render(<Review />, { wrapper: f.Wrapper });
+  const user = userEvent.setup();
+
+  const group = await screen.findByTitle("Index → worktree");
+  expect(within(group).getByText("3")).toBeTruthy();
+
+  // Single-child directory chain is compacted into one folder row.
+  const compactedDir = screen.getByRole("button", {
+    name: "frontend/apps/a13n-harness-ui/src/native",
+  });
+  expect(compactedDir.getAttribute("aria-expanded")).toBe("true");
+  const movedButton = screen.getByRole("button", {
+    name: /renamed\.tsx.*← legacy\/old\.tsx.*R/,
+  });
+  expect(movedButton.getAttribute("title")).toBe(
+    "legacy/old.tsx → frontend/apps/a13n-harness-ui/src/native/renamed.tsx",
+  );
+
+  // Collapsing the folder hides its files, while filtering reveals matches.
+  await user.click(compactedDir);
+  expect(compactedDir.getAttribute("aria-expanded")).toBe("false");
+  expect(
+    screen.queryByRole("button", { name: /^changes\.tsx\s*M$/ }),
+  ).toBeNull();
+
+  const filter = screen.getByLabelText("Filter loaded changes by path");
+  await user.type(filter, "changes");
+  expect(
+    screen.getByRole("button", { name: /^changes\.tsx\s*M$/ }),
+  ).toBeTruthy();
+  expect(within(group).getByText("1")).toBeTruthy();
+  await user.clear(filter);
+  // Clearing the filter restores the user's collapsed folder state.
+  expect(
+    screen.queryByRole("button", { name: /^changes\.tsx\s*M$/ }),
+  ).toBeNull();
+
+  // Clicking README.md in tree view is 3 / 3 (directories precede files).
+  await user.click(screen.getByRole("button", { name: /^README\.md\s*M$/ }));
+  expect(screen.getByText("3 / 3")).toBeTruthy();
+
+  // Previous file navigates to renamed.tsx and expands its collapsed ancestor.
+  await user.click(screen.getByRole("button", { name: "Previous file" }));
+  await waitFor(() => expect(screen.getByText("2 / 3")).toBeTruthy());
+  expect(
+    screen
+      .getByRole("button", { name: "frontend/apps/a13n-harness-ui/src/native" })
+      .getAttribute("aria-expanded"),
+  ).toBe("true");
+
+  // Switching to list view renders flat relative paths and updates navigation order.
+  await user.click(screen.getByRole("button", { name: "Change filters" }));
+  await user.click(
+    await screen.findByRole("menuitemradio", { name: "List view" }),
+  );
+  expect(localStorage.getItem("a13n-harness-ui.changes-view")).toBe("list");
+  expect(
+    screen.queryByRole("button", {
+      name: "frontend/apps/a13n-harness-ui/src/native",
+    }),
+  ).toBeNull();
+  expect(
+    screen.getByRole("button", {
+      name: /^frontend\/apps\/a13n-harness-ui\/src\/native\/changes\.tsx\s*M$/,
+    }),
+  ).toBeTruthy();
+  // In list view, README.md is first so renamed.tsx becomes 3 / 3.
+  expect(screen.getByText("3 / 3")).toBeTruthy();
 });
 
 it("nonstandard source separators offer only explicit whole-source capture, for Files and Changes", async () => {
