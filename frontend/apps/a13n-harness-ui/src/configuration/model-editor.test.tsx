@@ -396,6 +396,52 @@ it.each([false, true])(
     ).toBe("64000");
   },
 );
+it("edits context thresholds as percentages and clears overrides independently", async () => {
+  const initial = original.replace(
+    "context_window: 128000",
+    "context_window_tokens: 128000\n  compact_threshold: 0.875 # Keep threshold comment\n  proactive_context_management_threshold: null",
+  );
+  mount(initial);
+  const user = userEvent.setup();
+  await openDefaults(user);
+
+  const compact = screen.getByRole<HTMLInputElement>("spinbutton", {
+    name: "Auto-compaction threshold (%)",
+  });
+  const reminder = screen.getByRole<HTMLInputElement>("spinbutton", {
+    name: "Context reminder threshold (%)",
+  });
+  expect(compact.value).toBe("87.5");
+  expect(reminder.placeholder).toBe("Off");
+  expect(screen.getByText(/About 112,000 tokens/)).toBeTruthy();
+
+  fireEvent.change(compact, { target: { value: "80.5" } });
+  expect(parse(source()).model_characteristics).toMatchObject({
+    context_window_tokens: 128000,
+    compact_threshold: 0.805,
+    proactive_context_management_threshold: null,
+  });
+  expect(source()).toContain("# Keep threshold comment");
+  expect(screen.getByText(/About 103,040 tokens/)).toBeTruthy();
+
+  await user.type(reminder, "72.5");
+  expect(parse(source()).model_characteristics).toMatchObject({
+    compact_threshold: 0.805,
+    proactive_context_management_threshold: 0.725,
+  });
+  await user.clear(compact);
+  expect(parse(source()).model_characteristics).not.toHaveProperty(
+    "compact_threshold",
+  );
+  expect(screen.getByText(/About 115,200 tokens/)).toBeTruthy();
+  await user.clear(reminder);
+  expect(parse(source()).model_characteristics).not.toHaveProperty(
+    "proactive_context_management_threshold",
+  );
+  expect(screen.getByText(/About 83,200 tokens/)).toBeTruthy();
+  expect(parse(source()).settings).toEqual(parse(initial).settings);
+});
+
 it("provider defaults remove preset-owned fields without removing custom native settings", async () => {
   mount();
   const user = userEvent.setup();

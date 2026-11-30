@@ -72,6 +72,7 @@ export function SettingsTextField({
   onChange,
   type = "text",
   disabled = false,
+  ...inputProps
 }: {
   label: string;
   description?: string;
@@ -79,11 +80,15 @@ export function SettingsTextField({
   onChange: (value: string) => void;
   type?: string;
   disabled?: boolean;
-}) {
+} & Pick<
+  ComponentProps<typeof Input>,
+  "placeholder" | "min" | "max" | "step"
+>) {
   const id = useId();
   return (
     <SettingsRow label={label} description={description} controlId={id}>
       <Input
+        {...inputProps}
         id={id}
         className={styles.textInput}
         value={value}
