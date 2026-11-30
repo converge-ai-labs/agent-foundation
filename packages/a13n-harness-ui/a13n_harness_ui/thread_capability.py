@@ -61,15 +61,14 @@ _THREAD_CAPABILITY_ID = "a13n.harness-ui.thread-collaboration"
 _MAX_OUTPUT_CHARS = 64 * 1024
 _INBOX_REMINDER_SOURCE = "a13n-harness-ui.inbox-reminder"
 _INBOX_REMINDER = (
-    "<inbox-reminder>Before you end this turn: if it delivers the user's requested result or waits for the "
-    "user's decision, call post_to_inbox once (result or needs_human). A chat reply or ask_user_question does "
-    "not replace it. Skip ordinary short answers.</inbox-reminder>"
+    "<inbox-reminder>Call post_to_inbox once when delivering a requested result (result), reaching a major "
+    "checkpoint (milestone), or pausing to wait for a human decision (needs_human). Skip routine chat and "
+    "quick back-and-forth.</inbox-reminder>"
 )
-# A Run that works this long without posting is likely unattended work.
 _INBOX_LONG_RUN_SECONDS = 600
 _INBOX_LONG_RUN_REMINDER = (
-    "<inbox-reminder>This Run has worked for over 10 minutes without an Inbox item, so the user is probably "
-    "away. When you finish or need the user's decision, call post_to_inbox before you end the turn."
+    "<inbox-reminder>This Run has worked for over 10 minutes without an Inbox item. "
+    "Call post_to_inbox when you reach a major checkpoint, deliver the result, or pause for a decision."
     "</inbox-reminder>"
 )
 
@@ -765,12 +764,9 @@ class ThreadCollaborationCapability(AbstractModelContextCapability):
                     )
         if self._inbox_available:
             instructions += (
-                "\nThe user reads important outcomes in one Inbox instead of opening every chat. Before you end a turn "
-                "that delivers the user's requested result or waits for the user's decision, call post_to_inbox once "
-                "with kind result or needs_human; use milestone for a major checkpoint in long work. A chat reply or "
-                "ask_user_question does not replace the Inbox item, and the item does not duplicate the chat reply. "
-                "Post once per outcome; skip routine progress, acknowledgements and ordinary short answers. After a "
-                "needs_human item, also ask in chat and end your turn."
+                "\nUse post_to_inbox as a cross-chat alert once per requested deliverable (result), major checkpoint "
+                "(milestone), or turn that pauses for a user decision (needs_human); skip routine chat and quick "
+                "back-and-forth. Inbox alerts do not collect answers—ask in chat or with ask_user_question as needed."
             )
         if self._notes_available and self.source_thread_id != BOT_THREAD_ID:
             instructions += (
@@ -781,13 +777,16 @@ class ThreadCollaborationCapability(AbstractModelContextCapability):
                 "parts and clear_bot_note when nothing needs follow-up. Simple one-shot answers need no note. "
                 "The slot itself registers work; do not create a separate registration system. Read the latest projected "
                 "note before replacing it; read_bot_note recovers it after an uncertain write. Last committed write wins. "
-                "Notes are durable handoffs; send_thread_message(thread_id='thread_bot', kind='report', message=...) "
-                "asks Bot for attention now. For an initial handoff, blocker, question or verified result requiring "
-                "attention, update the note first, then send one substantive message; never send acknowledgement-only "
-                "replies. Managed workers route coordination through their Coordinator. Writing or clearing notes never "
-                "wakes Bot or grants execution authority. While Bot is off, existing notes remain editable offline "
-                "without active follow-up. Paused automation retains messages for later delivery."
+                "Notes are durable handoffs. Writing or clearing them never wakes Bot or grants execution authority. "
+                "While Bot is off, existing notes remain editable offline without active follow-up. "
+                "Paused automation retains messages for later delivery."
             )
+            if self.composition is None or self.composition.coordinator_thread_id is None:
+                instructions += (
+                    " To get Bot's attention for an initial handoff, blocker, question, or verified result, "
+                    "update the note first, then send one substantive report with "
+                    "send_thread_message(thread_id='thread_bot', kind='report', message=...)."
+                )
         return instructions
 
     async def wrap_model_context(
@@ -943,12 +942,9 @@ class ThreadCollaborationCapability(AbstractModelContextCapability):
     ) -> dict[str, Any]:
         """Post one item to the user's Inbox, where they read outcomes without opening each chat.
 
-        Call it before you end a turn that delivers the user's requested result or waits for the user's decision.
-        A chat reply or ask_user_question does not replace it. kind: `result` for a final result or deliverable;
-        `needs_human` for a question, decision, approval or confirmation the user must give; `milestone` for a
-        major checkpoint in long work. Post once per outcome; skip routine progress, acknowledgements and ordinary
-        short answers. Write `message` in Markdown so it stands alone: the conclusion, key evidence and exactly
-        what the user must do. The item links back to this point in the chat.
+        Use `result` for a requested deliverable, `milestone` for a major checkpoint, or `needs_human`
+        when pausing for a user decision. Write a standalone Markdown summary with the conclusion, key
+        evidence, and any action needed. Skip routine progress and short conversational replies.
         """
         self._require_context(ctx)
         assert self.controller.inbox is not None and ctx.tool_call_id is not None

@@ -118,7 +118,19 @@ async def test_note_tool_schemas_bind_ordinary_roots_and_recheck_host_context(tm
         bot_tools = privileged.get_toolset().tools
         assert "list_bot_notes" in bot_tools
         assert "your own slot" in ordinary.get_instructions()
+        bot_report = "send_thread_message(thread_id='thread_bot', kind='report'"
+        assert bot_report in ordinary.get_instructions()
         assert "your own slot" not in privileged.get_instructions()
+
+        lead = await app.create_thread(coordinator=True)
+        worker = await app.create_thread(coordinator_thread_id=lead.thread_id)
+        managed_capture = await app._root_runs._executor.capture(thread_id=worker.thread_id, prompt="Work")
+        managed = ThreadCollaborationCapability(
+            controller=controller, source_thread_id=worker.thread_id, composition=managed_capture.published.value
+        )
+        assert "write_bot_note" in managed.get_toolset().tools
+        assert bot_report not in managed.get_instructions()
+
         captured = await app._root_runs._executor.capture(thread_id=thread.thread_id, prompt="Inspect scope")
         composition = captured.published.value
         for kind in ("live", "memory"):

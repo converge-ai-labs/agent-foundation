@@ -14,7 +14,7 @@ from a13n_harness import HarnessBuilder
 from a13n_harness.acp import AcpSessionRuntime, AcpSessionSetup
 from a13n_harness.context import AgentContext
 from a13n_harness_ui.acp_auth import AcpAuthRequest, acp_auth, auth_input_scope
-from a13n_harness_ui.acp_execution import AcpTurn, _prior_conversation
+from a13n_harness_ui.acp_execution import AcpTurn, _host_tool_hint, _prior_conversation
 from a13n_harness_ui.acp_sessions import AcpOptionChange, AcpSessions, AcpSessionState, local_transport
 from a13n_harness_ui.configuration.models import AcpAgentResource
 from a13n_harness_ui.errors import HarnessUiError
@@ -48,6 +48,23 @@ def _ui_peer_config(tmp_path: Path, *flags: str) -> Path:
     resource = _resource().model_copy(update={"args": (str(_PEER), "ui", "use-http", *flags)})
     (resources / "fixture.yaml").write_text(resource.model_dump_json(exclude_none=True))
     return config
+
+
+@pytest.mark.parametrize("question", [False, True])
+@pytest.mark.parametrize("inbox", [False, True])
+def test_acp_host_tool_hint_follows_available_channels(question: bool, inbox: bool) -> None:
+    catalog = frozenset(
+        name for name, available in (("ask_user_question", question), ("post_to_inbox", inbox)) if available
+    )
+    hint = _host_tool_hint(catalog)
+    if not catalog:
+        assert hint is None
+        return
+    assert hint is not None
+    assert ("harness-host ask_user_question" in hint) == question
+    assert ("structured choices or confirmations" in hint) == question
+    assert ("within the active prompt" in hint) == question
+    assert ("harness-host post_to_inbox for Inbox outcomes and decision alerts" in hint) == inbox
 
 
 def test_new_acp_session_prior_conversation_omits_retained_text_preview():
@@ -1402,7 +1419,8 @@ async def test_acp_prompt_context_deduplication_pruning_and_compaction_reset(tmp
         system_prompt = json.loads(await reply("echo-instructions"))
         joined_instructions = "\n".join(block["text"] for block in system_prompt["content"])
         assert "Global Harness UI guidance." in joined_instructions
-        assert "Use harness-host post_to_inbox to report results or blockers." in joined_instructions
+        assert "Use harness-host post_to_inbox for Inbox outcomes and decision alerts." in joined_instructions
+        assert "Inbox alerts do not collect answers" in joined_instructions
         assert "Use harness-host ask_user_question" not in joined_instructions
 
 

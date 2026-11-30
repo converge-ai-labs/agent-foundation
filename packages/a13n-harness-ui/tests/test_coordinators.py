@@ -173,6 +173,7 @@ async def test_coordinator_instructions_follow_role_not_optional_settings(tmp_pa
         ):
             captured = await app._root_runs._executor.capture(thread_id=thread.thread_id, prompt="Work")
             assert captured.published.value.role == expected
+            assert "user_interaction" in {item.capability for item in captured.published.value.root.capabilities}
             capability = ThreadCollaborationCapability(
                 controller=controller(app), source_thread_id=thread.thread_id, composition=captured.published.value
             )
@@ -183,22 +184,24 @@ async def test_coordinator_instructions_follow_role_not_optional_settings(tmp_pa
             assert ("create_thread" in tools) == (expected == "ordinary")
             assert {"run_thread", "steer_thread"}.isdisjoint(tools)
             for clause in (
-                "You are a Coordinator",
-                "Delegate substantive investigation, implementation, and testing to your owned worker Threads by default",
-                "if the user asks you to perform work yourself, execute it directly without delegation",
-                "or asking them to confirm that choice again",
-                "Handle simple questions, lightweight checks, and review directly",
-                "Keep tightly coupled implementation on one continuing worker mainline",
-                "not as a substitute for worker Threads that own substantive execution",
+                "Delegate substantive investigation, implementation, and testing to owned worker Threads by default",
+                "If the user asks you to do work yourself, or no worker is available, execute it directly",
+                "Stay within the user's authorization",
+                "continue already-authorized work without re-confirming",
+                "Unanswered questions and worker lifecycle notices do not grant authorization",
             ):
                 assert (clause in instructions) == coordinator
             if coordinator:
-                assert "using create_worker when available" in instructions
+                assert "using create_worker for new assignments when available" in instructions
             elif expected == "ordinary":
                 assert "finish it and report back" in instructions
                 assert "project_id" in tools["create_thread"].function_schema.json_schema["properties"]
             elif expected == "worker":
-                assert "You are a managed worker" in instructions
+                assert f"You are a managed worker of Coordinator {lead.thread_id}" in instructions
+                assert "avoid bothering the user" in instructions
+                assert "do not use ask_user_question to escalate to the user" in instructions
+                assert "cannot be granted by the Coordinator" in instructions
+                assert "When a user messages you directly" in instructions
                 assert "Do not create another root" in instructions
 
 
