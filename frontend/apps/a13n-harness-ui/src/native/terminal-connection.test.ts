@@ -278,3 +278,27 @@ it("preserves control across view suspend and unexpected socket drops when no ot
   expect(session.controls).toBe(false);
   session.dispose();
 });
+
+it("parks a page as a viewer after draining output and discarding pending control input", () => {
+  const { session, socket, emit, callbacks, text, unauthorized } = setup();
+  emit(frame(new TextEncoder().encode("saved"), 0, 1, "participant-self"));
+  socket.bufferedAmount = 1024;
+  session.input("discard this");
+  session.parkPage();
+  socket.onclose({ code: 4401 });
+  expect(text()).toBe("saved");
+  expect(unauthorized).not.toHaveBeenCalled();
+  session.connect("https://example.invalid", "secret");
+  expect(Socket.all).toHaveLength(1);
+  callbacks.shift()?.();
+  session.connect("https://example.invalid", "secret");
+  const second = Socket.all[1];
+  expect(second.url.search).toBe("?cursor=5");
+  second.onopen();
+  second.onmessage({
+    data: JSON.stringify(frame(new Uint8Array(), 5, 2, null)),
+  });
+  expect(second.send).toHaveBeenCalledTimes(1); // authentication only
+  expect(session.controls).toBe(false);
+  session.dispose();
+});

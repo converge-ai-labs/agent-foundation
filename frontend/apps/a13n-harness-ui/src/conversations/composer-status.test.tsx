@@ -65,23 +65,20 @@ it("ticks the exact current receipt and paints live context and speed without wa
     },
   };
   queries.setQueryData(usageKey, usage);
-  const transport = {
-    client: {
-      GET: vi.fn(async (path: string) => ({
-        data: path.includes("operations")
-          ? operation
-          : path.includes("activity")
-            ? { rows: [], next_cursor: null }
-            : path.includes("context-usage")
-              ? {
-                  thread_id: "one",
-                  context_window: 1000,
-                  latest_request_tokens: 100,
-                }
-              : { root: { tokens: [] } },
-      })),
-    },
-  } as unknown as Transport;
+  const get = vi.fn(async (path: string) => ({
+    data: path.includes("operations")
+      ? operation
+      : path.includes("activity")
+        ? { rows: [], next_cursor: null }
+        : path.includes("context-usage")
+          ? {
+              thread_id: "one",
+              context_window: 1000,
+              latest_request_tokens: 100,
+            }
+          : { root: { tokens: [] } },
+  }));
+  const transport = { client: { GET: get } } as unknown as Transport;
   const content = (liveTokens: number, busy: boolean) => (
     <QueryClientProvider client={queries}>
       <TransportContext value={transport}>
@@ -91,6 +88,7 @@ it("ticks the exact current receipt and paints live context and speed without wa
             receipt="current"
             busy={busy}
             liveTokens={liveTokens}
+            liveRecordId="record-one"
           />
         </DebugProvider>
       </TransportContext>
@@ -112,6 +110,15 @@ it("ticks the exact current receipt and paints live context and speed without wa
   expect(screen.getByRole("heading", { name: "Context usage" })).toBeTruthy();
   expect(screen.getByText("Cache rate")).toBeTruthy();
   expect(screen.getByText("40.5%")).toBeTruthy();
+  expect(
+    get.mock.calls.filter(([path]) => path.endsWith("context-usage")),
+  ).toHaveLength(1);
+  view.rerender(content(300, true));
+  view.rerender(content(350, true));
+  expect(
+    get.mock.calls.filter(([path]) => path.endsWith("context-usage")),
+  ).toHaveLength(1);
+  view.rerender(content(250, true));
   fireEvent.keyDown(document.activeElement!, { key: "Escape" });
   fireEvent.keyDown(window, { code: "KeyD", ctrlKey: true, altKey: true });
   expect(
@@ -307,7 +314,7 @@ it("keeps ACP cache rate reachable without showing an unreported context window"
   queries.clear();
 });
 
-it("renders context and cost for guests without requesting owner configuration or activity routes", () => {
+it("renders context and cost for guests without requesting owner configuration or activity routes", async () => {
   const queries = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity } },
   });
@@ -373,7 +380,11 @@ it("renders context and cost for guests without requesting owner configuration o
     screen.getByRole("button", { name: "Cost details" }).textContent,
   ).toContain("0.042");
   fireEvent.click(screen.getByRole("button", { name: "Context details" }));
-  fireEvent.click(screen.getByRole("button", { name: "Refresh usage" }));
+  const refresh = screen.getByRole<HTMLButtonElement>("button", {
+    name: "Refresh usage",
+  });
+  await waitFor(() => expect(refresh.disabled).toBe(false));
+  fireEvent.click(refresh);
   const requested = get.mock.calls.map(([path]) => path);
   expect(requested).not.toContain("/api/threads/{thread_id}/configuration");
   expect(requested).not.toContain("/api/threads/activity");

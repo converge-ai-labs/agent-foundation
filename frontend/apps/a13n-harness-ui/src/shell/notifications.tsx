@@ -1,3 +1,4 @@
+import { canConnect, isStandalone, pageLifecycle } from "../page-lifecycle";
 import { useTranslation } from "../i18n";
 import { SettingsRow, SettingsSection } from "./settings";
 import {
@@ -98,11 +99,9 @@ export function notificationPermission(): Permission {
   const appleMobile =
     /iPad|iPhone|iPod/.test(navigator.userAgent) ||
     (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
-  const standalone =
-    window.matchMedia?.("(display-mode: standalone)").matches ||
-    (navigator as Navigator & { standalone?: boolean }).standalone === true;
   // Prefer capability detection; the platform hint only explains missing APIs.
-  if (appleMobile && !standalone && !supportsPush()) return "install-required";
+  if (appleMobile && !isStandalone() && !supportsPush())
+    return "install-required";
   return supportsPush() ? Notification.permission : "unavailable";
 }
 
@@ -274,26 +273,36 @@ function NotificationState({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!transport || !enabled || permission !== "granted" || requesting)
       return;
-    const controller = new AbortController();
-    let pending = false;
+    let pending: AbortController | undefined;
+    let timer: number | undefined;
     const pulse = () => {
-      if (pending || document.visibilityState !== "visible") return;
-      pending = true;
+      if (pending || !canConnect()) return;
+      const controller = new AbortController();
+      pending = controller;
       void reportPushActivity(transport, controller.signal)
         .catch(() => {
           // Best effort: retry on the next visible pulse, never recreate a row.
         })
         .finally(() => {
-          pending = false;
+          if (pending === controller) pending = undefined;
         });
     };
-    pulse();
-    const timer = window.setInterval(pulse, 60000);
-    document.addEventListener("visibilitychange", pulse);
-    return () => {
-      controller.abort();
+    const stop = () => {
+      pending?.abort();
+      pending = undefined;
       window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", pulse);
+      timer = undefined;
+    };
+    const update = () => {
+      if (!canConnect()) return stop();
+      pulse();
+      timer ??= window.setInterval(pulse, 60000);
+    };
+    const unsubscribe = pageLifecycle.subscribe(update);
+    update();
+    return () => {
+      unsubscribe();
+      stop();
     };
   }, [transport, enabled, permission, requesting, background]);
   const setEnabled = (value: boolean) => {
@@ -362,6 +371,8 @@ function NotificationState({ children }: { children: ReactNode }) {
       if (alive.current) setRequesting(false);
     }
   };
+  const translate = useRef(t);
+  translate.current = t;
   const receive = useCallback(
     (event: SummaryEvent) => {
       const acceptsOrigin = (id: string | null | undefined) =>
@@ -382,7 +393,7 @@ function NotificationState({ children }: { children: ReactNode }) {
           id,
           title: (
             <>
-              {t("New in Inbox")} -{" "}
+              {translate.current("New in Inbox")} -{" "}
               {Array.from(item.title).slice(0, 80).join("")}
             </>
           ),
@@ -450,7 +461,7 @@ function NotificationState({ children }: { children: ReactNode }) {
         },
       });
     },
-    [queries, t],
+    [queries],
   );
   const test = () => {
     setError("");

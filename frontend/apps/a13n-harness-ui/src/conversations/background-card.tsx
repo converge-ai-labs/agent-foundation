@@ -1,3 +1,4 @@
+import { usePageVisible } from "../page-lifecycle";
 import { WorkPreview, useWorkPreview } from "./work-activity";
 import { ActivitySectionHeading } from "./activity-section-heading";
 import { ThreadLinksPreview } from "../native/thread-links";
@@ -224,16 +225,22 @@ export function BackgroundList({
 }) {
   const { t } = useTranslation();
   const bg = useBackground();
-  const [now, setNow] = useState(Date.now());
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, []);
+  const [now, setNow] = useState(Date.now);
+  const visible = usePageVisible();
   // The card previews both sections; a section tab lists one complete history.
   const compact = !section;
   const groups = backgroundGroups(bg.items).filter(
     (group) => group.items.length && (compact || group.section === section),
   );
+  const ticking = groups.some((group) =>
+    group.items.some((item) => item.started && item.running && !item.ended),
+  );
+  useEffect(() => {
+    if (!visible || !ticking) return;
+    setNow(Date.now());
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [visible, ticking]);
   return (
     <ScrollArea
       autoHeight={compact}

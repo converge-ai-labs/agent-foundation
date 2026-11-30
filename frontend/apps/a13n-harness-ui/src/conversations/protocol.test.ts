@@ -654,6 +654,18 @@ it("multiplexes real summary and focus replay with independent reset and authent
       root_thread_id: created.thread_id,
       after: initial.resume_cursor,
     });
+    // An idle resumed subscription must become ready without waiting for a token or ping.
+    await until(() => frames.some((item) => item.channel === "resumed"));
+    const resumed = frames.find((item) => item.channel === "resumed")!.frame;
+    expect(resumed).toEqual({
+      kind: "ready",
+      resume_cursor: initial.resume_cursor,
+    });
+    const display = new FocusDisplay();
+    display.accept(initial as Parameters<FocusDisplay["accept"]>[0]);
+    display.accept(resumed as Parameters<FocusDisplay["accept"]>[0]);
+    expect(display.ready).toBe(true);
+    expect(display.snapshot).toBe(initial.snapshot);
     const opened = frames.find(
       (item) => item.channel === "summary" && item.frame.kind === "open",
     )!.frame;
@@ -673,10 +685,15 @@ it("multiplexes real summary and focus replay with independent reset and authent
       stream: "summary",
       after: "invalid",
     });
-    await until(() =>
-      frames.some(
-        (item) => item.channel === "invalid" && item.frame.kind === "reset",
-      ),
+    await until(
+      () =>
+        frames.some(
+          (item) => item.channel === "invalid" && item.frame.kind === "reset",
+        ) &&
+        frames.some(
+          (item) =>
+            item.channel === "summary-resumed" && item.frame.kind === "open",
+        ),
     );
     expect(
       frames.find((item) => item.channel === "summary-resumed")?.frame,
@@ -702,6 +719,7 @@ it("multiplexes real summary and focus replay with independent reset and authent
     expect(
       frames
         .filter((item) => item.channel === "resumed")
+        .slice(1)
         .every((item) => item.frame.kind === "event"),
     ).toBe(true);
     const rows = await result(

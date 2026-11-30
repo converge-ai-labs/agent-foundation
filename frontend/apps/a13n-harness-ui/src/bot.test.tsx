@@ -509,6 +509,7 @@ it("waits for shared acknowledgement and clears only captured edits after admiss
     transport,
     BOT_THREAD_ID,
     expect.any(Function),
+    expect.any(Function),
   );
 });
 

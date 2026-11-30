@@ -1,3 +1,4 @@
+import { canConnect } from "../page-lifecycle";
 import createClient from "openapi-fetch";
 import { Realtime } from "./realtime";
 import type { components, paths } from "../api.generated";
@@ -134,10 +135,11 @@ export function createTransport(
         throw new NetworkError(error);
       throw error;
     }
-    lifetime.signal.throwIfAborted();
+    signal.throwIfAborted();
     if (!response.ok) {
       const error = await responseError(response);
-      if (response.status === 401) {
+      signal.throwIfAborted();
+      if (response.status === 401 && canConnect()) {
         if (
           shareId &&
           new URL(request.url).pathname !== apiUrl("/api/access").pathname

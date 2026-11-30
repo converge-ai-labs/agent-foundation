@@ -1,3 +1,4 @@
+import { pageLifecycle, pageVisible } from "../page-lifecycle";
 import { useTranslation } from "../i18n";
 import {
   useEffect,
@@ -104,6 +105,7 @@ export function SharedPointers({
       if (published) send(null);
     };
     const receive = (event: MessageEvent) => {
+      if (!pageVisible()) return;
       try {
         const value = JSON.parse(String(event.data)) as Schema<"PointerFrame">;
         if (value.kind !== "pointers") return;
@@ -118,7 +120,7 @@ export function SharedPointers({
       if (
         event.pointerType === "touch" ||
         !document.hasFocus() ||
-        document.visibilityState !== "visible"
+        !pageVisible()
       )
         return clear();
       pending = pointerPosition(event.target, event.clientX, event.clientY);
@@ -128,20 +130,23 @@ export function SharedPointers({
       // Keep the latest position at most ten times a second, independent of React rendering.
       throttle ??= setTimeout(() => {
         throttle = undefined;
-        send(pending);
+        if (pageVisible()) send(pending);
       }, 100);
     };
     const leave = (event: PointerEvent) => {
       if (!event.relatedTarget) clear();
     };
     const inactive = () => {
+      clearTimeout(stale);
       clear();
       setFrame(null);
     };
     ws.addEventListener("message", receive);
     document.addEventListener("pointermove", move);
     document.addEventListener("pointerout", leave);
-    document.addEventListener("visibilitychange", inactive);
+    const unsubscribe = pageLifecycle.subscribe(() => {
+      if (!pageVisible()) inactive();
+    });
     window.addEventListener("blur", inactive);
     window.addEventListener("scroll", clear, true);
     window.addEventListener("resize", clear);
@@ -151,7 +156,7 @@ export function SharedPointers({
       ws.removeEventListener("message", receive);
       document.removeEventListener("pointermove", move);
       document.removeEventListener("pointerout", leave);
-      document.removeEventListener("visibilitychange", inactive);
+      unsubscribe();
       window.removeEventListener("blur", inactive);
       window.removeEventListener("scroll", clear, true);
       window.removeEventListener("resize", clear);

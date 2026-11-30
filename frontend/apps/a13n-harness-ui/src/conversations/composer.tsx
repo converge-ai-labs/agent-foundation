@@ -1,3 +1,7 @@
+import {
+  pageVisible as isPageVisible,
+  usePageVisible,
+} from "../page-lifecycle";
 import { Link } from "react-router";
 import { browserSubmissionHeaders } from "../shell/notification-browser";
 import { useInputPrediction } from "./input-prediction";
@@ -665,6 +669,10 @@ export function Composer({
   const [clearing, setClearing] = useState(false);
   const [contextCleared, setContextCleared] = useState(false);
   const preparation = useRef<AbortController | null>(null);
+  const composing = useRef(false);
+  const composerBusy = useRef(false);
+  composerBusy.current = preparing || editingMessage || !!queuedInput?.pending;
+  const pageVisible = usePageVisible();
   useEffect(() => () => preparation.current?.abort(), [threadId]);
   const transport = useTransport();
   const queries = useQueryClient();
@@ -813,10 +821,10 @@ export function Composer({
     syncDelayed;
   useEffect(() => {
     setSyncDelayed(false);
-    if (synchronized || local) return;
+    if (synchronized || local || !pageVisible) return;
     const timer = setTimeout(() => setSyncDelayed(true), 700);
     return () => clearTimeout(timer);
-  }, [synchronized, draft.status, local]);
+  }, [synchronized, draft.status, local, pageVisible]);
   const [imagePreview, setImagePreview] = useState<
     | { kind: "retained"; attachment: Schema<"ThreadAttachment"> }
     | { kind: "local"; name: string; url: string }
@@ -847,7 +855,12 @@ export function Composer({
   });
   useEffect(() => {
     if (local) return;
-    const current = draft.connect(transport, threadId, unauthorized);
+    const current = draft.connect(
+      transport,
+      threadId,
+      unauthorized,
+      () => !!preparation.current || composing.current || composerBusy.current,
+    );
     connection.current = current;
     if (editorPresence.current?.draft === draft)
       current.presence(editorPresence.current.value);
@@ -856,6 +869,9 @@ export function Composer({
       connection.current = null;
     };
   }, [draft, transport, threadId, unauthorized, local]);
+  useEffect(() => {
+    if (!isPageVisible()) draft.notify();
+  }, [draft, preparing, editingMessage, queuedInput?.pending]);
   useEffect(
     () => () => {
       if (imagePreview?.kind === "local") URL.revokeObjectURL(imagePreview.url);
@@ -1584,7 +1600,12 @@ export function Composer({
               submit={sendInput}
               editor={editor}
               prediction={prediction}
-              onComposition={setComposing}
+              onComposition={(active) => {
+                composing.current = active;
+                setComposing(active);
+                if (!active && !isPageVisible())
+                  queueMicrotask(() => draft.notify());
+              }}
               attachments={{
                 transport,
                 threadId,

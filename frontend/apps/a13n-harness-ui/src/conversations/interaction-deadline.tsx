@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "a13n-ui";
 import { useTranslation } from "../i18n";
+import { pageLifecycle, pageVisible } from "../page-lifecycle";
 import { ErrorNotice } from "../shell/ui";
 import styles from "./conversation.module.css";
 
@@ -26,7 +27,7 @@ export function useInteractionDeadline(
   enabled: boolean,
 ) {
   const [reading, setReading] = useState<Reading>();
-  const [tick, setTick] = useState(() => performance.now());
+  const [countdown, setCountdown] = useState<number | null>(null);
   const attempt = useRef({ id, pending: false, last: -Infinity });
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<Error>();
@@ -62,7 +63,6 @@ export function useInteractionDeadline(
           canExtend: Boolean(view.can_extend),
         };
       });
-      setTick(seen);
     },
     [id],
   );
@@ -76,14 +76,32 @@ export function useInteractionDeadline(
   // Clear errors only when the observed deadline advances or is disarmed.
   useEffect(() => setError(undefined), [expires]);
   const end = current?.end;
-  const remaining =
-    end === undefined ? null : Math.max(0, Math.ceil((end - tick) / 1000));
-  const expired = remaining === 0;
+  const remaining = end === undefined ? null : countdown;
   useEffect(() => {
-    if (end === undefined || expired) return;
-    const timer = window.setInterval(() => setTick(performance.now()), 250);
-    return () => window.clearInterval(timer);
-  }, [end, expired]);
+    if (end === undefined) {
+      setCountdown(null);
+      return;
+    }
+    let timer: number | undefined;
+    const stop = () => {
+      window.clearInterval(timer);
+      timer = undefined;
+    };
+    const update = () => {
+      if (!pageVisible()) return stop();
+      // Use the server-derived monotonic deadline even after a long suspension.
+      const seconds = Math.max(0, Math.ceil((end - performance.now()) / 1000));
+      setCountdown(seconds);
+      if (seconds > 0) timer ??= window.setInterval(update, 1000);
+      else stop();
+    };
+    const unsubscribe = pageLifecycle.subscribe(update);
+    update();
+    return () => {
+      unsubscribe();
+      stop();
+    };
+  }, [end]);
   const available = Boolean(enabled && current?.canExtend && remaining);
   async function request(manual: boolean) {
     if (!current || !available) return;

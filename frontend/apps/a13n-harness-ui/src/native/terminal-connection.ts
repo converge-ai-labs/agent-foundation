@@ -1,3 +1,4 @@
+import { canConnect } from "../page-lifecycle";
 import type { Schema } from "../transport/client";
 
 export const OUTPUT_LIMIT = 1024 * 1024;
@@ -163,7 +164,13 @@ export class TerminalConnection {
     this.pendingInputEpoch = -1;
   }
   connect(origin: string, key: string, claimCreated?: () => boolean) {
-    if (this.disposed || this.socket || this.writing || this.queue.length)
+    if (
+      !canConnect() ||
+      this.disposed ||
+      this.socket ||
+      this.writing ||
+      this.queue.length
+    )
       return;
     const url = new URL(
       `/api/host/terminals/${encodeURIComponent(this.id)}/connect`,
@@ -180,12 +187,14 @@ export class TerminalConnection {
     });
     const socket = new WebSocket(url);
     this.socket = socket;
-    socket.onopen = () =>
+    socket.onopen = () => {
+      if (this.socket !== socket || !canConnect()) return;
       socket.send(
         JSON.stringify({
           api_key: key,
         } satisfies Schema<"InteractiveAuthentication">),
       );
+    };
     socket.onmessage = (event) => {
       if (this.socket !== socket) return;
       try {
@@ -288,7 +297,7 @@ export class TerminalConnection {
         undefined,
         !unauthorized && !closed,
       );
-      if (unauthorized) this.unauthorized();
+      if (unauthorized && canConnect()) this.unauthorized();
     };
   }
   private schedule() {
@@ -490,6 +499,12 @@ export class TerminalConnection {
       undefined,
       true,
     );
+  }
+  parkPage() {
+    this.detach();
+    clearTimeout(this.flushTimer);
+    this.flushTimer = undefined;
+    this.flush();
   }
   detach(
     message = "Detached from this view. The shared process was not closed.",

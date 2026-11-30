@@ -68,7 +68,6 @@ export function watchSummary(
   state: (state: string) => void,
 ) {
   let cursor: string | undefined;
-  let timer: ReturnType<typeof setTimeout> | undefined;
   let failures = 0;
   const subscription = transport.realtime.subscribe({
     stream: "summary",
@@ -87,20 +86,12 @@ export function watchSummary(
         } else invalidate(frame.event);
       } catch {
         cursor = undefined;
-        invalidate();
+        // A successful fresh open reconciles the reset once. An unavailable
+        // summary channel uses the workbench's foreground fallback instead.
         state("Reconnecting");
-        clearTimeout(timer);
-        timer = setTimeout(
-          () => subscription.restart(),
-          Math.min(1000 * 2 ** failures++, 15000),
-        );
+        subscription.restart(Math.min(1000 * 2 ** failures++, 15000));
       }
     },
   });
-  const close = () => {
-    clearTimeout(timer);
-    subscription();
-  };
-  close.retry = subscription.retry;
-  return close;
+  return subscription;
 }

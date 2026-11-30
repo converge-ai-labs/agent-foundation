@@ -1,3 +1,4 @@
+import { pageLifecycle, pageVisible } from "../page-lifecycle";
 import type RFB from "@novnc/novnc";
 
 class ClipboardMessage extends Error {}
@@ -220,8 +221,17 @@ export function bindClipboard({
   root.addEventListener("pointerup", pointer);
   root.addEventListener("focusin", focus);
   window.addEventListener("focus", focus);
-  document.addEventListener("visibilitychange", focus);
-  const interval = setInterval(sync, 500);
+  let interval: ReturnType<typeof setInterval> | undefined;
+  const update = () => {
+    clearInterval(interval);
+    interval = undefined;
+    if (pageVisible()) {
+      focus();
+      interval = setInterval(sync, 500);
+    }
+  };
+  const unsubscribe = pageLifecycle.subscribe(update);
+  if (pageVisible()) interval = setInterval(sync, 500);
   return {
     sync: focus,
     copyRemote,
@@ -254,7 +264,7 @@ export function bindClipboard({
       root.removeEventListener("pointerup", pointer);
       root.removeEventListener("focusin", focus);
       window.removeEventListener("focus", focus);
-      document.removeEventListener("visibilitychange", focus);
+      unsubscribe();
     },
   };
 }

@@ -484,3 +484,44 @@ async def test_focus_socket_releases_bootstrap_while_remaining_subscribed(tmp_pa
             )
             received = await frame_until(client, lambda value: value.get("frame", {}).get("kind") == "event")
             assert received["frame"]["event"]["payload"]["name"] == "still-live"
+
+
+async def test_idle_focus_resume_acknowledges_attached_cursor_without_skipping_events(tmp_path: Path) -> None:
+    from ag_ui.core import CustomEvent
+
+    root = _write_configuration(tmp_path)
+    async with listener_with_app(tmp_path, configuration_path=root) as (http, ws, app):
+        thread = await app.create_thread()
+        command = {
+            "version": 1,
+            "kind": "subscribe",
+            "stream": "focus",
+            "root_thread_id": thread.thread_id,
+        }
+
+        async def publish(name: str) -> None:
+            await app._live_hub.publish(
+                run_kind="child",
+                root_thread_id=thread.thread_id,
+                parent_thread_id=thread.thread_id,
+                thread_id="child",
+                run_id="child-run",
+                events=(CustomEvent(name=name, value=42),),
+            )
+
+        async with connect(ws + "/api/realtime/connect", proxy=None, origin=http) as client:
+            await client.send('{"api_key":"test-only-key"}')
+            await client.send(json.dumps({**command, "channel": "initial"}))
+            snapshot = await frame_until(client, lambda frame: frame.get("channel") == "initial")
+            assert snapshot["frame"]["kind"] == "snapshot"
+            after = snapshot["frame"]["resume_cursor"]
+            await client.send('{"version":1,"kind":"unsubscribe","channel":"initial"}')
+            await publish("retained")
+            await client.send(json.dumps({**command, "channel": "resume", "after": after}))
+            ready = await frame_until(client, lambda frame: frame.get("channel") == "resume")
+            assert ready["frame"] == {"kind": "ready", "resume_cursor": after}
+            await publish("attached")
+            for name in ("retained", "attached"):
+                observed = await frame_until(client, lambda frame: frame.get("channel") == "resume")
+                assert observed["frame"]["kind"] == "event"
+                assert observed["frame"]["event"]["payload"]["name"] == name

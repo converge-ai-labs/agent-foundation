@@ -261,6 +261,7 @@ export class FocusDisplay {
         this.fold(event.event_type, event.payload, event.payload_omitted);
       }
     } else if (frame.kind === "ready") {
+      if (this.ready && this.cursor === frame.resume_cursor) return;
       if (
         !this.snapshot?.root_stream ||
         this.replayCount !== this.snapshot.root_stream.event_count
@@ -1482,14 +1483,12 @@ export function watchThread(
     requestedAt: number,
   ) => boolean | void,
 ) {
-  let timer: ReturnType<typeof setTimeout> | undefined;
   let failures = 0;
   let snapshotRetryAvailable = true;
   let cursorUsed = false;
   let replacement: FocusDisplay | undefined;
   let reconcileAfterReset = false;
   let snapshotRequestedAt = Date.now();
-  let restarting = false;
   const subscription = transport.realtime.subscribe({
     stream: "focus",
     root: threadId,
@@ -1510,7 +1509,6 @@ export function watchThread(
       );
     },
     receive(value) {
-      if (restarting) return;
       let immediate = false;
       try {
         const frame = focusFrame(value);
@@ -1570,15 +1568,10 @@ export function watchThread(
         display.processes.end();
         reconcileAfterReset ||= !!display.snapshot;
         replacement = undefined;
-        restarting = true;
         if (!display.ready) display.reset();
         changed();
         connection("Loading current output");
-        timer = setTimeout(
-          () => {
-            restarting = false;
-            subscription.restart();
-          },
+        subscription.restart(
           immediate || error instanceof RootRunChanged
             ? 0
             : Math.min(1000 * 2 ** failures++, 15000),
@@ -1588,14 +1581,11 @@ export function watchThread(
   });
   function stop() {
     display.processes.end();
-    clearTimeout(timer);
     subscription();
   }
   return Object.assign(stop, {
     reset() {
-      clearTimeout(timer);
       failures = 0;
-      restarting = false;
       replacement = undefined;
       snapshotRetryAvailable = true;
       reconcileAfterReset = false;

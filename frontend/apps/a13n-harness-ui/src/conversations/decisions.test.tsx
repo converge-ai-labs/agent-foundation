@@ -44,6 +44,10 @@ const shell: Schema<"ApprovalRequestView"> = {
 function setup(
   requests: Schema<"DecisionRequestView">[],
   POST = vi.fn().mockResolvedValue({ data: { receipt_id: "receipt-one" } }),
+  timing: Pick<
+    Schema<"DecisionBatchView">,
+    "expires_at" | "server_time" | "can_extend"
+  > = {},
 ) {
   const reconcile = vi.fn();
   render(
@@ -60,7 +64,7 @@ function setup(
       <TransportContext value={{ client: { POST } } as unknown as Transport}>
         <DecisionForm
           threadId="thread-one"
-          batch={{ continuation_id: "C1", requests }}
+          batch={{ continuation_id: "C1", requests, ...timing }}
           reconcile={reconcile}
         />
       </TransportContext>
@@ -354,4 +358,100 @@ it("switches language without losing a denial draft or replaying a pending decis
     await screen.findByText(/execution has not been confirmed/),
   ).toBeTruthy();
   expect(POST).toHaveBeenCalledOnce();
+});
+
+it("preserves an extension received while hidden and resumes its updated countdown", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "performance"] });
+  const visibility = vi
+    .spyOn(document, "visibilityState", "get")
+    .mockReturnValue("visible");
+  const interval = vi.spyOn(window, "setInterval");
+  let finishExtension!: (value: {
+    data: Schema<"DecisionDeadlineView">;
+  }) => void;
+  const POST = vi.fn(
+    () => new Promise((resolve) => (finishExtension = resolve)),
+  );
+  try {
+    const { reconcile } = setup([shell], POST, {
+      server_time: "2026-03-01T00:00:00Z",
+      expires_at: "2026-03-01T00:00:03Z",
+      can_extend: true,
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Extend time" }));
+    expect(POST).toHaveBeenCalledExactlyOnceWith(
+      "/api/threads/{thread_id}/decisions/extend",
+      {
+        params: { path: { thread_id: "thread-one" } },
+        body: { continuation_id: "C1" },
+      },
+    );
+    visibility.mockReturnValue("hidden");
+    fireEvent(document, new Event("visibilitychange"));
+    await act(async () => {
+      finishExtension({
+        data: {
+          continuation_id: "C1",
+          server_time: "2026-03-01T00:00:00Z",
+          expires_at: "2026-03-01T00:00:09Z",
+          can_extend: false,
+        },
+      });
+    });
+    act(() => vi.advanceTimersByTime(4000));
+    expect(screen.getByText("3 seconds left")).toBeTruthy();
+    expect(reconcile).not.toHaveBeenCalled();
+    expect(
+      interval.mock.calls.filter(([, delay]) => delay === 1000),
+    ).toHaveLength(1);
+
+    visibility.mockReturnValue("visible");
+    fireEvent(window, new Event("pageshow"));
+    expect(screen.getByText("5 seconds left")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Extend time" })).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Approve once" }).matches(":disabled"),
+    ).toBe(false);
+    expect(POST).toHaveBeenCalledOnce();
+  } finally {
+    cleanup();
+    visibility.mockRestore();
+    interval.mockRestore();
+    vi.useRealTimers();
+  }
+});
+
+it("recomputes an expired countdown on return instead of running a hidden interval", () => {
+  vi.useFakeTimers();
+  const visibility = vi
+    .spyOn(document, "visibilityState", "get")
+    .mockReturnValue("visible");
+  const interval = vi.spyOn(window, "setInterval");
+  try {
+    const server = new Date("2026-03-01T00:00:00Z");
+    const { reconcile } = setup([shell], undefined, {
+      server_time: server.toISOString(),
+      expires_at: new Date(+server + 3000).toISOString(),
+    });
+    expect(
+      interval.mock.calls.filter(([, delay]) => delay === 1000),
+    ).toHaveLength(1);
+    visibility.mockReturnValue("hidden");
+    fireEvent(document, new Event("visibilitychange"));
+    act(() => vi.advanceTimersByTime(4000));
+    expect(reconcile).not.toHaveBeenCalled();
+    visibility.mockReturnValue("visible");
+    fireEvent(window, new Event("pageshow"));
+    expect(reconcile).toHaveBeenCalledOnce();
+    act(() => vi.advanceTimersByTime(6000));
+    expect(reconcile).toHaveBeenCalledOnce();
+    expect(
+      interval.mock.calls.filter(([, delay]) => delay === 1000),
+    ).toHaveLength(1);
+  } finally {
+    cleanup();
+    visibility.mockRestore();
+    interval.mockRestore();
+    vi.useRealTimers();
+  }
 });

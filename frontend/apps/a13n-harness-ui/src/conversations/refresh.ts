@@ -1,9 +1,11 @@
+import { canConnect, pageLifecycle } from "../page-lifecycle";
 import type { Query, QueryClient } from "@tanstack/react-query";
 import { invalidateWorkRead } from "./work";
 
+export type RefreshSource = "action" | "observation";
 const scheduled = new WeakMap<
   Query,
-  { timer: ReturnType<typeof setTimeout>; delayMs: number }
+  { cancel: () => void; delayMs: number; source: RefreshSource }
 >();
 
 // Summary and focused channels can describe the same transition. Batch observations,
@@ -12,6 +14,7 @@ export function scheduleRefresh(
   client: QueryClient,
   matches: (query: Query) => boolean,
   delayMs = 200,
+  source: RefreshSource = "action",
 ) {
   const cache = client.getQueryCache();
   for (const query of cache.getAll().filter(matches)) {
@@ -29,29 +32,58 @@ export function scheduleRefresh(
       continue;
     invalidateWorkRead(query);
     const existing = scheduled.get(query);
-    if (existing) {
-      if (delayMs >= existing.delayMs) continue;
-      clearTimeout(existing.timer);
-    }
-    scheduled.set(query, {
-      delayMs,
-      timer: setTimeout(() => {
-        void (async () => {
-          try {
-            await query.promise;
-          } catch {
-            /* Reconcile after failed reads too. */
-          }
+    if (
+      existing &&
+      delayMs >= existing.delayMs &&
+      (source === "observation" || existing.source === "action")
+    )
+      continue;
+    existing?.cancel();
+    const refreshSource = existing?.source === "action" ? "action" : source;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let offPage: (() => void) | undefined;
+    let offCache: (() => void) | undefined;
+    const job = {
+      source: refreshSource,
+      delayMs: Math.min(delayMs, existing?.delayMs ?? delayMs),
+      cancel() {
+        clearTimeout(timer);
+        offPage?.();
+        offCache?.();
+      },
+    };
+    const refresh = async () => {
+      try {
+        await query.promise;
+      } catch {
+        /* Reconcile after failed reads too. */
+      }
+      if (scheduled.get(query) !== job) return;
+      if (cache.get(query.queryHash) !== query) {
+        scheduled.delete(query);
+        return;
+      }
+      if (job.source === "observation" && !canConnect()) {
+        offPage = pageLifecycle.subscribe(() => {
+          if (!canConnect()) return;
+          job.cancel();
+          void refresh();
+        });
+        offCache = cache.subscribe((event) => {
+          if (event.type !== "removed" || event.query !== query) return;
+          job.cancel();
           scheduled.delete(query);
-          // Logout/access replacement discards this cache; never revive it.
-          if (cache.get(query.queryHash) !== query) return;
-          await client.invalidateQueries(
-            { queryKey: query.queryKey, exact: true },
-            { cancelRefetch: false },
-          );
-        })();
-      }, delayMs),
-    });
+        });
+        return;
+      }
+      scheduled.delete(query);
+      await client.invalidateQueries(
+        { queryKey: query.queryKey, exact: true },
+        { cancelRefetch: false },
+      );
+    };
+    scheduled.set(query, job);
+    timer = setTimeout(() => void refresh(), job.delayMs);
   }
 }
 
@@ -69,6 +101,7 @@ export function refreshThread(
   threadId: string,
   reason: ThreadRefresh,
   executionId?: string | null,
+  source: RefreshSource = "action",
 ) {
   const sections: Record<ThreadRefresh, readonly string[]> = {
     reconcile: [],
@@ -121,5 +154,6 @@ export function refreshThread(
       );
     },
     reason === "lifecycle" ? 25 : 200,
+    source,
   );
 }

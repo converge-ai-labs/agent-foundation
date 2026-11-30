@@ -1,3 +1,4 @@
+import { pageLifecycle, pageVisible } from "../page-lifecycle";
 import { useThreadLinks, useWorktreeMode } from "../native/thread-links";
 import {
   localAlias,
@@ -339,7 +340,7 @@ function ConversationContent({
   const scrollToLatest = useCallback(
     (instant = false) => {
       const element = reader.current;
-      if (!element) return;
+      if (!element || !pageVisible()) return;
       if (
         instant ||
         window.matchMedia("(prefers-reduced-motion: reduce)").matches
@@ -351,7 +352,7 @@ function ConversationContent({
       if (scrollFrame.current !== null) return;
       let previous = performance.now();
       const step = (now: number) => {
-        if (!follow.current) {
+        if (!follow.current || !pageVisible()) {
           scrollFrame.current = null;
           return;
         }
@@ -378,7 +379,17 @@ function ConversationContent({
     },
     [stopScrolling],
   );
-  useEffect(() => stopScrolling, [stopScrolling]);
+  useEffect(() => {
+    const unsubscribe = pageLifecycle.subscribe((next, previous) => {
+      if (next.phase !== "visible") stopScrolling();
+      else if (previous.phase !== "visible" && follow.current)
+        scrollToLatest(true);
+    });
+    return () => {
+      unsubscribe();
+      stopScrolling();
+    };
+  }, [scrollToLatest, stopScrolling]);
   const interruptScroll = () => {
     pendingLivePost.current = undefined;
     stopScrolling();

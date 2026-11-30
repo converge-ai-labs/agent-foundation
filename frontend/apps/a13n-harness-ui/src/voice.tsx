@@ -1,3 +1,4 @@
+import { pageLifecycle, pageVisible } from "./page-lifecycle";
 import {
   createContext,
   useContext,
@@ -25,7 +26,11 @@ export function VoiceProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const stop = () => session.stop();
     window.addEventListener("pagehide", stop);
+    const unsubscribe = pageLifecycle.subscribe(() => {
+      if (!pageVisible()) session.parkPage();
+    });
     return () => {
+      unsubscribe();
       window.removeEventListener("pagehide", stop);
       session.stop();
     };

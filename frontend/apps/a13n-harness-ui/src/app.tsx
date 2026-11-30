@@ -1,3 +1,4 @@
+import { canConnect } from "./page-lifecycle";
 import { AppearanceProvider } from "./appearance/react";
 import { LanguageProvider, LanguageChoice } from "./i18n/language";
 import { useTranslation } from "./i18n";
@@ -134,7 +135,11 @@ function OwnerApp() {
     () =>
       new QueryClient({
         defaultOptions: {
-          queries: { retry: false, staleTime: 15000 },
+          queries: {
+            retry: false,
+            staleTime: 15000,
+            refetchOnReconnect: canConnect,
+          },
           mutations: { retry: false, networkMode: "always" },
         },
       }),

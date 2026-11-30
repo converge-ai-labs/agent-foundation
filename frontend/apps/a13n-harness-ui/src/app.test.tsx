@@ -144,7 +144,7 @@ beforeEach(() => {
       let active = true;
       const emit = () =>
         queueMicrotask(() => {
-          if (active)
+          if (active && subscription.stream === "summary")
             subscription.receive({
               kind: "open",
               resume_cursor: "epoch:1",
@@ -295,9 +295,12 @@ it.each(["saved", "new"] as const)(
     });
 
     render(<BrowserApp />);
-    const panel = await screen.findByRole("button", {
-      name: "Agent & Model settings",
-    });
+    // The first saved chat waits for the cold route and its initial reads.
+    const panel = await screen.findByRole(
+      "button",
+      { name: "Agent & Model settings" },
+      { timeout: 3000 },
+    );
     await waitFor(() => expect(reads).toBe(1));
     expect(panel.textContent).not.toContain("Fixture Model A");
     const user = userEvent.setup();
@@ -1803,6 +1806,7 @@ it("shows one connection notice for server loss and reconciles on retry without 
   vi.mocked(Realtime.prototype.subscribe).mockImplementation((subscription) => {
     let active = true;
     const emit = () => {
+      if (subscription.stream !== "summary") return;
       summaryRequests++;
       queueMicrotask(() => {
         if (!active) return;

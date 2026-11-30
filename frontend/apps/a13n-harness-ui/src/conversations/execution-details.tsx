@@ -1,3 +1,4 @@
+import { ActiveLabel } from "./active-label";
 import { ReaderFades } from "./reader-fades";
 import { useTranslation } from "../i18n";
 import {
@@ -68,13 +69,13 @@ export function ExecutionDetails({
         <div className={conversation.executionHeading}>
           <CollapsibleTrigger className={conversation.executionToggle}>
             {preview && (
-              <span
+              <ActiveLabel
                 className={conversation.executionPreview}
-                data-running-label={running || undefined}
+                running={running}
                 title={preview}
               >
                 {preview}
-              </span>
+              </ActiveLabel>
             )}
             <span className={conversation.srOnly}>{t("Work log")}</span>
             <CaretRight
@@ -108,12 +109,9 @@ export function ExecutionDetails({
     >
       <DialogTrigger className={`${styles.preview} ${conversation.execution}`}>
         <span className={styles.previewHeading}>
-          <span
-            className={styles.excerpt}
-            data-running-label={running || undefined}
-          >
+          <ActiveLabel className={styles.excerpt} running={running}>
             {preview}
-          </span>
+          </ActiveLabel>
           <span className={conversation.srOnly}>{t("Work log")}</span>
           <ArrowRight aria-hidden="true" />
         </span>

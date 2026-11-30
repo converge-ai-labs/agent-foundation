@@ -185,11 +185,12 @@ it("translates the status metrics and context help without replaying usage reque
     defaultOptions: { queries: { retry: false, staleTime: Infinity } },
   });
   queries.setQueryData(["thread", "one", "usage"], usage);
-  queries.setQueryData(["thread", "one", "context-usage"], {
+  const contextUsage = {
     thread_id: "one",
     context_window: 100000,
     latest_request_tokens: 25000,
-  });
+  };
+  queries.setQueryData(["thread", "one", "context-usage"], contextUsage);
   queries.setQueryData(["thread", "one", "configuration"], {
     capture_source: "active_operation",
     receipt_id: "current",
@@ -204,7 +205,9 @@ it("translates the status metrics and context help without replaying usage reque
     status: "completed",
     completed_at: "2026-01-01T00:00:02Z",
   });
-  const get = vi.fn(async () => ({ data: {} }));
+  const get = vi.fn(async (path: string) => ({
+    data: path.endsWith("/context-usage") ? contextUsage : {},
+  }));
   const transport = { client: { GET: get } } as unknown as Transport;
   render(
     <QueryClientProvider client={queries}>
@@ -217,8 +220,9 @@ it("translates the status metrics and context help without replaying usage reque
       </TransportContext>
     </QueryClientProvider>,
   );
-  const reads = get.mock.calls.length;
   fireEvent.click(screen.getByRole("button", { name: "Context details" }));
+  expect(get).toHaveBeenCalledTimes(1);
+  expect(get.mock.calls[0][0]).toBe("/api/threads/{thread_id}/context-usage");
   expect(screen.getByRole("heading", { name: "Context usage" })).toBeTruthy();
   const meter = screen.getByRole("meter");
   expect(meter.getAttribute("aria-valuetext")).toBe("25,000 of 100,000 tokens");
@@ -232,7 +236,7 @@ it("translates the status metrics and context help without replaying usage reque
     "已用 25,000 tokens，共 100,000",
   );
   expect(screen.getByText("缓存命中率")).toBeTruthy();
-  expect(get.mock.calls.length).toBe(reads);
+  expect(get).toHaveBeenCalledTimes(1);
   fireEvent.keyDown(window, {
     key: "d",
     code: "KeyD",
