@@ -654,12 +654,17 @@ export function InboxPost({ tool }: { tool: ToolView }) {
     </>
   );
   const kind =
-    post?.kind ??
-    (args.kind === "needs_human" || args.kind === "milestone"
+    args.kind === "result" ||
+    args.kind === "needs_human" ||
+    args.kind === "milestone"
       ? args.kind
-      : "result");
-  const title = post?.title ?? args.title;
-  const message = post?.message ?? args.message;
+      : (post?.kind ?? "result");
+  const title =
+    typeof args.title === "string" && args.title ? args.title : post?.title;
+  const message =
+    typeof args.message === "string" && args.message
+      ? args.message
+      : post?.message;
   return (
     <section
       className={styles.post}
@@ -701,12 +706,8 @@ export function InboxPost({ tool }: { tool: ToolView }) {
           />
         )}
       </header>
-      {typeof title === "string" && title && (
-        <strong className={styles.postTitle}>{title}</strong>
-      )}
-      {typeof message === "string" && message && (
-        <ClampedMessage text={message} />
-      )}
+      {title && <strong className={styles.postTitle}>{title}</strong>}
+      {message && <ClampedMessage text={message} />}
     </section>
   );
 }

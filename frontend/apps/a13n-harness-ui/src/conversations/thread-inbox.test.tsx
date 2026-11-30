@@ -368,6 +368,22 @@ it("renders saved ACP Inbox content when the peer does not provide tool argument
   expect(screen.getByText("three actionable fixes").tagName).toBe("STRONG");
 });
 
+it("preserves transcript arguments when an Inbox record has a reused peer call ID", async () => {
+  setup({
+    displayedTool: { ...tool, input: { ...tool.input, kind: "result" } },
+    postContent: {
+      kind: "milestone",
+      title: "Earlier post",
+      message: "Earlier body",
+    },
+  });
+  await screen.findByRole("button", { name: "Mark as read" });
+  expect(screen.getByText("Result")).toBeTruthy();
+  expect(screen.getByText("Ready")).toBeTruthy();
+  expect(screen.getByText("The draft is ready for review.")).toBeTruthy();
+  expect(screen.queryByText("Earlier post")).toBeNull();
+});
+
 it("clears Bot items even when a post has no transcript card", async () => {
   vi.spyOn(document, "hasFocus").mockReturnValue(true);
   const { mark } = setup({
