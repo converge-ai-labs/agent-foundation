@@ -151,7 +151,12 @@ async def test_mcp_posts_to_the_same_inbox_without_starting_a_run(tmp_path: Path
             assert {field: item[field] for field in payload} == payload
             location = await http.get(f"/api/inbox/{item['item_id']}/location")
             location.raise_for_status()
-            assert location.json() == {"thread_id": thread.thread_id, "continuation_id": None, "turn_id": None}
+            assert location.json() == {
+                "thread_id": thread.thread_id,
+                "continuation_id": None,
+                "turn_id": None,
+                "active_run_id": None,
+            }
             assert await app.active_root_operation(thread.thread_id) is None
             assert (await app.get_thread(thread.thread_id)).continuation_id is None
 
