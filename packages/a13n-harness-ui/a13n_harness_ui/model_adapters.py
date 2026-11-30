@@ -39,6 +39,27 @@ _SUPPORTED_PROVIDERS = frozenset(API_PROVIDER_BY_ROUTE) | frozenset(
     }
 )
 
+# Anthropic block-marker opt-ins, kept in step with Service `effective_settings`.
+_ANTHROPIC_BLOCK_CACHE = (
+    "anthropic_cache_instructions",
+    "anthropic_cache_tool_definitions",
+    "anthropic_cache_messages",
+)
+_ANTHROPIC_CACHE_POLICY = ("cache", "anthropic_cache", *_ANTHROPIC_BLOCK_CACHE)
+
+
+def _effective_settings(route: str, settings: Mapping[str, JsonValue]) -> dict[str, JsonValue]:
+    """Apply the Anthropic block-cache default to a recipe without rewriting the saved Model.
+
+    A Model that authors any cache policy (including an explicit `false` or `null`) keeps it. Otherwise the
+    three Anthropic block markers are enabled, which places cache markers on content blocks instead of
+    sending top-level `cache_control` that some gateways reject.
+    """
+    effective = dict(settings)
+    if route.partition(":")[0] == "anthropic" and not any(key in effective for key in _ANTHROPIC_CACHE_POLICY):
+        effective.update(dict.fromkeys(_ANTHROPIC_BLOCK_CACHE, True))
+    return effective
+
 
 @dataclass(frozen=True, slots=True)
 class ModelAdapterRegistration:
@@ -72,7 +93,10 @@ class _ModelConfiguration(BaseModel):
 
 
 class PydanticAiModelAdapter:
-    """Validate Host-owned Model wiring and pass native request settings through."""
+    """Validate Host-owned Model wiring and pass native request settings through.
+
+    The one default is Anthropic prompt caching: see `_effective_settings`.
+    """
 
     key = _PYDANTIC_AI_ADAPTER_KEY
 
@@ -128,7 +152,7 @@ class PydanticAiModelAdapter:
             ) from exc
         return NormalizedModelConfiguration(
             route=route,
-            settings=dict(settings),
+            settings=_effective_settings(route, settings),
             model_cfg=configuration.model_dump(mode="json", exclude_none=True),
         )
 

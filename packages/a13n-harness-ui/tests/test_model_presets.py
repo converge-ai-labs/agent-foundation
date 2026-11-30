@@ -173,9 +173,57 @@ def test_model_settings_pass_through_without_host_semantic_validation(route) -> 
         "seed": None,
     }
     normalized = PydanticAiModelAdapter().validate(route=route, settings=settings, model_cfg={})
-    assert normalized.settings == settings
+    # Anthropic alone gains its documented block-cache default; every authored value is kept as is.
+    expected = {**settings, **(_ANTHROPIC_BLOCK_CACHE if route.startswith("anthropic:") else {})}
+    assert normalized.settings == expected
     normalized.settings["extra_body"]["new"] = True
     assert "new" not in settings["extra_body"]
+
+
+_ANTHROPIC_BLOCK_CACHE = {
+    "anthropic_cache_instructions": True,
+    "anthropic_cache_tool_definitions": True,
+    "anthropic_cache_messages": True,
+}
+
+
+@pytest.mark.parametrize("model_cfg", [{}, {"base_url": "https://gateway.example/anthropic"}])
+def test_anthropic_model_without_cache_settings_gets_block_cache_default(model_cfg) -> None:
+    saved = {"thinking": "low"}
+    normalized = PydanticAiModelAdapter().validate(
+        route="anthropic:claude-opus-5.5", settings=saved, model_cfg=model_cfg
+    )
+    assert normalized.settings == {"thinking": "low", **_ANTHROPIC_BLOCK_CACHE}
+    assert saved == {"thinking": "low"}
+    assert PydanticAiModelAdapter().validate(
+        route="anthropic:claude-opus-5.5", settings={}, model_cfg=model_cfg
+    ).settings == dict(_ANTHROPIC_BLOCK_CACHE)
+
+
+@pytest.mark.parametrize(
+    "authored",
+    [
+        {"anthropic_cache_messages": False},
+        {"anthropic_cache_instructions": None},
+        {"anthropic_cache_tool_definitions": True},
+        {"anthropic_cache": "1h"},
+        {"anthropic_cache": False},
+        {"cache": False},
+        {"cache": "1h"},
+        {"cache": {"retention": "1h", "messages": False}},
+        {"cache": None},
+    ],
+)
+def test_authored_anthropic_cache_policy_is_not_extended(authored) -> None:
+    normalized = PydanticAiModelAdapter().validate(route="anthropic:claude-opus-5.5", settings=authored, model_cfg={})
+    assert normalized.settings == authored
+
+
+@pytest.mark.parametrize(
+    "route", ["openai-responses:gpt-5", "openai-chat:test", "openrouter:anthropic/claude-sonnet-4.6", "google:gemini"]
+)
+def test_non_anthropic_routes_do_not_get_anthropic_cache_settings(route) -> None:
+    assert PydanticAiModelAdapter().validate(route=route, settings={}, model_cfg={}).settings == {}
 
 
 def test_api_wizard_backtracking_drops_incompatible_settings_and_endpoints() -> None:
