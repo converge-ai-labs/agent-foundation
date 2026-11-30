@@ -3957,7 +3957,7 @@
   "Download web resources": "下载网页资源",
   "Recommended model tools & built-in subagents": "推荐的模型工具和内置子智能体",
   "The starter Agent includes Web Search and Scrape with a route for the selected model.": "起步智能体包含网页搜索和抓取，其后端顺序根据所选模型设置。",
-"Open questions": "待答问题",
+  "Open questions": "待答问题",
   "Open questions: {{total}}": "待答问题：{{total}}",
   "Minimize questions": "收起问题",
   "Expand questions": "展开问题",
