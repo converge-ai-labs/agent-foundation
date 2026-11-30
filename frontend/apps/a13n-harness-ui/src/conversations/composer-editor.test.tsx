@@ -65,6 +65,99 @@ it("mounts the actual CodeMirror binding and retains remote updates without repl
   fireEvent.keyDown(textbox, { key: "Enter", ctrlKey: true });
   expect(submit).toHaveBeenCalledTimes(2);
 });
+it("keeps remote caret names above the scroller and attached only to visible carets", async () => {
+  const draft = new ThreadDraft();
+  const text = draft.doc.getText("text");
+  text.insert(0, "First line\nSecond line");
+  const editor: { current: EditorView | null } = { current: null };
+  const { unmount } = render(
+    <ComposerEditor
+      draft={draft}
+      editor={editor}
+      profile={{ display_name: "Alice", color: "#2563eb" }}
+      presence={() => {}}
+      submit={() => {}}
+    />,
+  );
+  const view = editor.current!;
+  const rect = (x: number, y: number, width: number, height: number) =>
+    new DOMRect(x, y, width, height);
+  vi.spyOn(view.scrollDOM, "getBoundingClientRect").mockReturnValue(
+    rect(20, 100, 200, 48),
+  );
+  Object.defineProperties(view.scrollDOM, {
+    clientWidth: { value: 200 },
+    clientHeight: { value: 48 },
+  });
+  const pos = encode(
+    Y.encodeRelativePosition(Y.createRelativePositionFromTypeIndex(text, 0)),
+  );
+  act(() => {
+    draft.participants = {
+      bob: { name: "Bob", color: "#fc7e1c", anchor: pos, head: pos },
+    };
+    draft.notify();
+  });
+  const layer = view.dom.querySelector(".cm-composerCaretLabels")!;
+  const label = await waitFor(() => {
+    const badge = layer.querySelector<HTMLElement>(".cm-composerCaretLabel");
+    expect(badge?.textContent).toBe("Bob");
+    return badge!;
+  });
+  const caret = view.scrollDOM.querySelector(".cm-ySelectionCaret")!;
+  expect(layer.parentElement).toBe(view.scrollDOM.parentElement);
+  expect(view.scrollDOM.contains(label)).toBe(false);
+  vi.spyOn(layer, "getBoundingClientRect").mockReturnValue(
+    rect(20, 100, 200, 48),
+  );
+  vi.spyOn(label, "getBoundingClientRect").mockReturnValue(rect(0, 0, 60, 22));
+  const caretRect = vi.spyOn(caret, "getBoundingClientRect");
+
+  caretRect.mockReturnValue(rect(24, 104, 2, 20));
+  fireEvent.scroll(view.scrollDOM);
+  await waitFor(() => {
+    expect(label.style.visibility).toBe("visible");
+    expect(label.style.left).toBe("4px");
+    expect(label.style.top).toBe("4px");
+  });
+
+  caretRect.mockReturnValue(rect(212, 120, 2, 20));
+  fireEvent.scroll(view.scrollDOM);
+  await waitFor(() => {
+    expect(label.style.left).toBe("140px");
+    expect(label.style.top).toBe("20px");
+  });
+
+  // A partially visible caret pins the label to the scroller's top edge.
+  caretRect.mockReturnValue(rect(212, 90, 2, 20));
+  fireEvent.scroll(view.scrollDOM);
+  await waitFor(() => {
+    expect(label.style.visibility).toBe("visible");
+    expect(label.style.top).toBe("0px");
+  });
+
+  for (const hidden of [
+    rect(212, 80, 2, 20),
+    rect(212, 148, 2, 20),
+    rect(220, 104, 2, 20),
+  ]) {
+    caretRect.mockReturnValue(hidden);
+    fireEvent.scroll(view.scrollDOM);
+    await waitFor(() => expect(label.style.visibility).toBe("hidden"));
+    caretRect.mockReturnValue(rect(24, 104, 2, 20));
+    fireEvent.scroll(view.scrollDOM);
+    await waitFor(() => expect(label.style.visibility).toBe("visible"));
+  }
+
+  act(() => {
+    draft.participants = {};
+    draft.notify();
+  });
+  await waitFor(() => expect(layer.childElementCount).toBe(0));
+  unmount();
+  expect(layer.isConnected).toBe(false);
+});
+
 it("updates the mounted editor when the accepted shortcut changes", () => {
   const draft = new ThreadDraft();
   const submit = vi.fn();
@@ -223,7 +316,7 @@ it.each(["", "Shared"])(
       };
       draft.notify();
     });
-    await screen.findByText("Bob");
+    await screen.findByText("Bob", { selector: ".cm-composerCaretLabel" });
     expect(!!textbox.querySelector(".cm-placeholder")).toBe(!text);
     expect(draft.doc.getText("text").toString()).toBe(text);
     expect([...draft.doc.share.keys()].sort()).toEqual(["attachments", "text"]);
