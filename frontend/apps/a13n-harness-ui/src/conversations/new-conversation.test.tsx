@@ -13,7 +13,7 @@ import userEvent from "@testing-library/user-event";
 import { Link, MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import * as Y from "yjs";
-import { TransportContext } from "../transport/context";
+import { GuestAccessContext, TransportContext } from "../transport/context";
 import { createTransport } from "../transport/client";
 import { Realtime } from "../transport/realtime";
 import { ComposerDrafts } from "./composer";
@@ -436,7 +436,12 @@ function Location() {
     </>
   );
 }
-function mount(initial = path, sidebar = false, coordinatorByDefault = false) {
+function mount(
+  initial = path,
+  sidebar = false,
+  coordinatorByDefault = false,
+  guest: Schema<"ShareAccess"> | null = null,
+) {
   return render(
     <QueryClientProvider client={queries}>
       <TransportContext value={createTransport("test", () => {})}>
@@ -481,10 +486,12 @@ function mount(initial = path, sidebar = false, coordinatorByDefault = false) {
                   <Route
                     path="/threads/:threadId"
                     element={
-                      <ConversationPage
-                        profile={{ display_name: "Test", color: "#000000" }}
-                        unauthorized={() => {}}
-                      />
+                      <GuestAccessContext value={guest}>
+                        <ConversationPage
+                          profile={{ display_name: "Test", color: "#000000" }}
+                          unauthorized={() => {}}
+                        />
+                      </GuestAccessContext>
                     }
                   />
                   <Route path="*" element={<p>Other page</p>} />
@@ -1877,7 +1884,7 @@ it("automatically loads the whole visible turn when away from the top", async ()
   ).toBeNull();
 });
 
-it("returns to the latest window when New output is clicked from a historical input", async () => {
+function mockConversationWindows() {
   const original = vi.mocked(fetch).getMockImplementation()!;
   vi.mocked(fetch).mockImplementation(async (request) => {
     const url = new URL((request as Request).url);
@@ -1890,7 +1897,7 @@ it("returns to the latest window when New output is clicked from a historical in
       tool_count: 0,
       steering_count: 0,
     });
-    if (url.pathname.endsWith("/inputs"))
+    if (url.pathname === `/api/threads/${id}/inputs`)
       return json({
         continuation_id: "initial:one",
         turns: [turn(true), turn(false)],
@@ -1920,6 +1927,10 @@ it("returns to the latest window when New output is clicked from a historical in
       newer_cursor: old ? "later" : null,
     });
   });
+}
+
+it("returns to the latest window when New output is clicked from a historical input", async () => {
+  mockConversationWindows();
   mount(`/threads/${id}`);
   await screen.findByText("Latest answer");
   fireEvent.click(
@@ -1954,6 +1965,260 @@ it("returns to the latest window when New output is clicked from a historical in
   await screen.findByText("Latest answer");
   expect(screen.queryByText("Earlier answer")).toBeNull();
   expect(screen.queryByRole("button", { name: "Back to latest" })).toBeNull();
+});
+
+const acpQuestionText = "Which output format?";
+const acpQuestion: Schema<"McpInputRequestView"> = {
+  request_id: "mcpinp-question",
+  thread_id: id,
+  source: "acp",
+  server_id: "acp-antigravity",
+  server_name: "Antigravity",
+  run_id: "run-one",
+  mode: "question",
+  message: "",
+  questions: [
+    {
+      header: "Format",
+      question: acpQuestionText,
+      options: [{ label: "JSON", description: "Machine-readable output" }],
+    },
+  ],
+  state: "pending",
+  expires_at: "2099-01-01T00:00:00Z",
+};
+const nativeQuestionText = "Which project should I use?";
+const nativeQuestion: Schema<"StructuredQuestionRequestView"> = {
+  kind: "question",
+  request_id: "question-one",
+  tool_name: "ask_user_question",
+  questions: [
+    {
+      header: "Project",
+      question: nativeQuestionText,
+      options: [{ label: "Example project", description: "Use this project" }],
+    },
+  ],
+};
+const responseButton = () =>
+  screen.queryByRole("button", { name: "Response needed" });
+
+function mountResponseConversation({
+  acp = false,
+  native = false,
+  guest = null,
+}: {
+  acp?: boolean;
+  native?: boolean;
+  guest?: Schema<"ShareAccess"> | null;
+} = {}) {
+  let requests = acp ? [acpQuestion] : [];
+  const operation = {
+    receipt: {
+      receipt_id: "receipt-one",
+      thread_id: id,
+      submitted_at: "2026-09-16T00:00:00Z",
+    },
+    status: "running",
+  } satisfies Schema<"RootOperationView">;
+  focused = {
+    epoch: "epoch-one",
+    cutover_sequence: 0,
+    thread: {
+      ...threadDetail,
+      thread: {
+        ...threadDetail.thread,
+        root_activity: {
+          state: "running",
+          run_id: "run-one",
+          receipt_id: "receipt-one",
+        },
+      },
+      available_actions: ["cancel", "steer"],
+      deferred_requests: native
+        ? [
+            {
+              request_id: nativeQuestion.request_id,
+              kind: "external",
+              tool_name: nativeQuestion.tool_name,
+            },
+          ]
+        : [],
+    },
+    root_operation: operation,
+    mcp_inputs: guest ? [] : requests,
+  };
+  const mcpPath = `/api/threads/${id}/mcp/inputs`;
+  const mcpKey = ["thread", id, "mcp-inputs"];
+  const original = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (request) => {
+    const pathname = new URL((request as Request).url).pathname;
+    if ((request as Request).method === "GET") {
+      if (pathname === mcpPath) {
+        reads.push(pathname);
+        return json(requests);
+      }
+      if (pathname === `/api/threads/${id}/decisions`)
+        return json({
+          continuation_id: "initial:one",
+          requests: [nativeQuestion],
+        });
+      if (pathname === "/api/operations/receipt-one") return json(operation);
+    }
+    return original(request);
+  });
+  mockConversationWindows();
+  vi.stubGlobal("matchMedia", () => ({
+    matches: true, // Reduced motion keeps scroll jumps synchronous.
+    addEventListener() {},
+    removeEventListener() {},
+  }));
+  const { container } = mount(`/threads/${id}`, false, false, guest);
+  const reader = container.querySelector<HTMLElement>('[class*="reading"]')!;
+  const bottom = 800;
+  let top = 0;
+  Object.defineProperties(reader, {
+    clientHeight: { get: () => 600 },
+    scrollHeight: { get: () => 1400 },
+    scrollTop: {
+      get: () => top,
+      set: (value: number) => {
+        top = Math.max(0, Math.min(value, bottom));
+      },
+    },
+  });
+  return {
+    bottom,
+    reader,
+    mcpPath,
+    async updateAcp(state: Schema<"McpInputRequestView">["state"]) {
+      requests = [{ ...acpQuestion, state }];
+      await act(() => queries.invalidateQueries({ queryKey: mcpKey }));
+    },
+  };
+}
+
+function scrollUpFromLatest(reader: HTMLElement) {
+  fireEvent.wheel(reader, { deltaY: -300 });
+  reader.scrollTop -= 300;
+  fireEvent.scroll(reader);
+}
+
+it.each(["before", "after"])(
+  "offers a jump when scrolling away %s an ACP question arrives, but not at the latest bottom",
+  async (timing) => {
+    const { reader, bottom, updateAcp } = mountResponseConversation();
+    await screen.findByText("Latest answer");
+    await screen.findByText("Working…");
+    expect(reader.scrollTop).toBe(bottom);
+    if (timing === "before") {
+      scrollUpFromLatest(reader);
+      expect(responseButton()).toBeNull();
+    }
+    await updateAcp("pending");
+    await screen.findByText(acpQuestionText);
+    expect(screen.queryByText("Working…")).toBeNull();
+    if (timing === "after") {
+      expect(reader.scrollTop).toBe(bottom);
+      expect(responseButton()).toBeNull();
+      // Interacting with the card pauses following, but is not a scroll up.
+      fireEvent.pointerDown(screen.getByText(acpQuestionText));
+      expect(responseButton()).toBeNull();
+      scrollUpFromLatest(reader);
+    }
+    expect(reader.scrollTop).toBeLessThan(bottom);
+    expect(responseButton()).toBeTruthy();
+
+    reader.scrollTop = bottom;
+    fireEvent.scroll(reader);
+    expect(responseButton()).toBeNull();
+
+    scrollUpFromLatest(reader);
+    fireEvent.click(responseButton()!);
+    expect(reader.scrollTop).toBe(bottom);
+    expect(responseButton()).toBeNull();
+    expect(screen.getByText(acpQuestionText)).toBeTruthy();
+    expect(writes).toHaveLength(0);
+  },
+);
+
+it.each(["ACP", "native", "both"])(
+  "returns from earlier history to the latest cards for %s input",
+  async (kind) => {
+    const acp = kind !== "native";
+    const native = kind !== "ACP";
+    const { reader, bottom } = mountResponseConversation({ acp, native });
+    await screen.findByText("Latest answer");
+    if (acp) await screen.findByText(acpQuestionText);
+    if (native) await screen.findByText(nativeQuestionText);
+    expect(screen.queryByText("Working…")).toBeNull();
+    expect(responseButton()).toBeNull();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Input 1: Earlier task" }),
+    );
+    await screen.findByText("Earlier answer");
+    expect(screen.queryByText("Latest answer")).toBeNull();
+    expect(screen.queryByText(acpQuestionText)).toBeNull();
+    expect(screen.queryByText(nativeQuestionText)).toBeNull();
+    expect(screen.queryByRole("button", { name: "New output" })).toBeNull();
+
+    fireEvent.click(responseButton()!);
+    await screen.findByText("Latest answer");
+    if (acp) expect(screen.getByText(acpQuestionText)).toBeTruthy();
+    if (native) expect(screen.getByText(nativeQuestionText)).toBeTruthy();
+    expect(screen.queryByText("Earlier answer")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Back to latest" })).toBeNull();
+    expect(responseButton()).toBeNull();
+    expect(reader.scrollTop).toBe(bottom);
+    expect(writes).toHaveLength(0);
+  },
+);
+
+it.each(["expired", "accepted"] as const)(
+  "clears an %s ACP question without sending a response",
+  async (state) => {
+    const { reader, updateAcp } = mountResponseConversation({ acp: true });
+    await screen.findByText("Latest answer");
+    await screen.findByText(acpQuestionText);
+    scrollUpFromLatest(reader);
+    expect(responseButton()).toBeTruthy();
+    await updateAcp(state);
+    await screen.findByText("Working…");
+    expect(screen.queryByText(acpQuestionText)).toBeNull();
+    expect(responseButton()).toBeNull();
+    expect(screen.queryByRole("button", { name: "New output" })).toBeNull();
+    expect(writes).toHaveLength(0);
+  },
+);
+
+it("neither fetches nor reveals owner-only ACP input in a guest chat", async () => {
+  const { reader, mcpPath, updateAcp } = mountResponseConversation({
+    acp: true,
+    guest: {
+      title: "Shared conversation",
+      grant: {
+        share_id: "share-one",
+        scope: "thread",
+        target_id: id,
+        permission: "view",
+        created_at: "2026-09-16T00:00:00Z",
+        expires_at: "2099-01-01T00:00:00Z",
+      },
+    },
+  });
+  await screen.findByText("Latest answer");
+  await screen.findByText("Working…");
+  // A disabled query can still see cache data; the view must ignore it.
+  act(() => {
+    queries.setQueryData(["thread", id, "mcp-inputs"], [acpQuestion]);
+  });
+  await updateAcp("pending");
+  scrollUpFromLatest(reader);
+  expect(screen.getByText("Working…")).toBeTruthy();
+  expect(screen.queryByText(acpQuestionText)).toBeNull();
+  expect(responseButton()).toBeNull();
+  expect(reads).not.toContain(mcpPath);
+  expect(writes).toHaveLength(0);
 });
 
 it("offers Worktree after switching a new Git chat to Full Control and submits the selected mode", async () => {
