@@ -39,6 +39,7 @@ export const composerMessages = new Set([
   "Preview unavailable.",
   "Could not load skills: {{message}}",
   "Could not load skills. Type $ again to retry.",
+  "Skills are still preparing. Try again in a moment.",
   "This upload is unavailable in this tab. Remove it and attach the file again.",
   "This draft is over the 512 KiB limit. Copy your text before joining a new draft.",
   "Invalid draft frame.",

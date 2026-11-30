@@ -124,6 +124,8 @@ export function ComposerEditor({
   local = false,
   loadSkills,
   skillContext,
+  submitting = false,
+  onSkillLoadError,
   acpCommands,
   prediction,
   onComposition,
@@ -138,6 +140,8 @@ export function ComposerEditor({
   local?: boolean;
   loadSkills?: LoadSkills;
   skillContext?: string;
+  submitting?: boolean;
+  onSkillLoadError?: (message: string | null) => void;
   acpCommands?: readonly Schema<"AcpCommand">[];
   prediction?: { text: string; dismiss: () => void };
   onComposition?: (composing: boolean) => void;
@@ -176,6 +180,8 @@ export function ComposerEditor({
   };
   const skills = useRef(new Compartment());
   const load = useRef(loadSkills);
+  const skillLoading = useRef({ submitting, onSkillLoadError });
+  skillLoading.current = { submitting, onSkillLoadError };
   const commands = useRef(acpCommands);
   commands.current = acpCommands;
   const externalCommands = !!acpCommands?.length;
@@ -531,6 +537,9 @@ export function ComposerEditor({
     const view = currentView.current;
     if (!view) return;
     closeCompletion(view);
+    const reportSkillError = (message: string | null) =>
+      skillLoading.current.onSkillLoadError?.(message);
+    reportSkillError(null);
     let disposed = false;
     let loaded = false;
     let pending: ReturnType<LoadSkills> | undefined;
@@ -539,6 +548,7 @@ export function ComposerEditor({
         .then((catalog) => {
           if (!disposed) {
             loaded = true;
+            reportSkillError(null);
             view.dispatch({ effects: refreshSkills.of(catalog) });
           }
           return catalog;
@@ -547,7 +557,12 @@ export function ComposerEditor({
           pending = undefined;
         }));
     const loadIfNeeded = () => {
-      if (load.current && !loaded && view.state.doc.toString().includes("$"))
+      if (
+        load.current &&
+        !skillLoading.current.submitting &&
+        !loaded &&
+        view.state.doc.toString().includes("$")
+      )
         void loadCatalog().catch(() => {
           /* Ordinary editing remains available. */
         });
@@ -565,19 +580,20 @@ export function ComposerEditor({
                 ) {
                   draft.undo.stopCapturing();
                 }
-                if (update.docChanged) loadIfNeeded();
+                if (!update.docChanged) return;
+                if (!update.state.doc.length) reportSkillError(null);
                 if (
                   update.transactions.some(typedSkillTrigger) ||
                   (externalCommands &&
-                    update.docChanged &&
                     view.hasFocus &&
                     update.state.doc.toString() === "/")
                 ) {
                   // CodeMirror can open completion once this input update finishes.
                   queueMicrotask(() => {
-                    if (!disposed) startCompletion(view);
+                    if (!disposed && !skillLoading.current.submitting)
+                      startCompletion(view);
                   });
-                }
+                } else loadIfNeeded();
               }),
               tooltips({ parent: pickerHost.current!, position: "absolute" }),
               autocompletion({
@@ -588,6 +604,16 @@ export function ComposerEditor({
                   ...(loadSkills
                     ? [
                         skillCompletion(loadCatalog, {
+                          onError: (error) => {
+                            if (
+                              !disposed &&
+                              !skillLoading.current.submitting &&
+                              view.state.doc.length
+                            )
+                              reportSkillError(
+                                error instanceof Error ? error.message : "",
+                              );
+                          },
                           commandNames: () =>
                             new Set(
                               (commands.current ?? []).map((item) =>
@@ -638,6 +664,7 @@ export function ComposerEditor({
     }
     if (
       externalCommands &&
+      !skillLoading.current.submitting &&
       view.hasFocus &&
       acpCommandPrefix(view.state.doc.toString())
     ) {

@@ -1508,7 +1508,9 @@ async def test_acp_prompt_context_deduplication_pruning_and_compaction_reset(tmp
         assert "Use harness-host ask_user_question" not in joined_instructions
 
 
-async def test_acp_skills_discovery_index_direct_slash_and_host_paths(tmp_path: Path) -> None:
+async def test_acp_skills_discovery_index_direct_slash_and_host_paths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from a13n_harness_ui.app import open_harness_ui_app
     from a13n_harness_ui.environment_paths import (
         BUILTIN_COORDINATOR_SKILLS_PATH,
@@ -1568,9 +1570,30 @@ async def test_acp_skills_discovery_index_direct_slash_and_host_paths(tmp_path: 
         idle_catalog = await app.skill_catalog(thread_id=thread.thread_id)
         assert {item.name for item in idle_catalog.items} == names
 
+        # Hold the ACP lease before subprocess startup. The active catalog is already frozen.
+        leasing, release = asyncio.Event(), asyncio.Event()
+        sessions = app._root_runs._executor.acp_sessions
+        lease = sessions.lease
+
+        @asynccontextmanager
+        async def delayed_lease(**kwargs):
+            leasing.set()
+            await release.wait()
+            async with lease(**kwargs) as resident:
+                yield resident
+
+        with monkeypatch.context() as patch:
+            patch.setattr(sessions, "lease", delayed_lease)
+            first = await app.submit_thread(thread_id=thread.thread_id, prompt="echo-instructions")
+            await asyncio.wait_for(leasing.wait(), timeout=10)
+            active_catalog = await app.skill_catalog(thread_id=thread.thread_id)
+            assert active_catalog.context_kind == "active"
+            assert active_catalog.receipt_id == first.receipt_id
+            assert {item.name for item in active_catalog.items} == names
+            release.set()
+            assert (await app.wait_root_operation(first.receipt_id)).status is RootOperationStatus.completed
+
         # Session instructions include <available-skills source="harness-ui"> with real Host paths.
-        first = await app.submit_thread(thread_id=thread.thread_id, prompt="echo-instructions")
-        assert (await app.wait_root_operation(first.receipt_id)).status is RootOperationStatus.completed
         system_prompt = json.loads(await _latest_reply_text(app, thread.thread_id) or "{}")
         joined = "\n".join(block["text"] for block in system_prompt["content"])
         assert '<available-skills source="harness-ui">' in joined

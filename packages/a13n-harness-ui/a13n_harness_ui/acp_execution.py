@@ -820,6 +820,13 @@ class AcpTurn(AbstractHarnessPlugin):
                 if events:
                     await context.events.emit(AcpDisplayEvent(events=events))
 
+        skill_catalog = self.initial_skill_catalog
+        if not self.prewarm:
+            if self.skill_manager is not None:
+                skill_catalog = await self.skill_manager.scan_environment(environment=context.environment)
+            if self.on_skill_catalog is not None:
+                self.on_skill_catalog(skill_catalog or BoundSkillCatalog(items=()))
+
         async with self.sessions.lease(
             thread_id=context.thread_id,
             digest=self.digest,
@@ -850,11 +857,6 @@ class AcpTurn(AbstractHarnessPlugin):
             )
             history = previous.message_history
             messages = [*history, user_message] if user_message is not None else list(history)
-            skill_catalog = self.initial_skill_catalog
-            if self.skill_manager is not None and not self.prewarm:
-                skill_catalog = await self.skill_manager.scan_environment(environment=context.environment)
-            if self.on_skill_catalog is not None and not self.prewarm:
-                self.on_skill_catalog(skill_catalog or BoundSkillCatalog(items=()))
             # The external agent runs its own model loop. This RunContext only
             # binds Host capabilities and never invokes a native model.
             run_context = RunContext(
