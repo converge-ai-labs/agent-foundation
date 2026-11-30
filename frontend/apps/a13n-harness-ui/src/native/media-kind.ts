@@ -1,6 +1,16 @@
 export type MediaKind = "image" | "audio" | "video";
 export const MAX_MEDIA_BYTES = 10 * 1024 * 1024;
 
+// .ts is both TypeScript and an MPEG transport stream (video/mp2t) suffix.
+export function isAmbiguousTsMedia(
+  path: string | undefined,
+  mediaType: string | undefined,
+): boolean {
+  return (
+    mediaType === "video/mp2t" && path !== undefined && /\.ts$/i.test(path)
+  );
+}
+
 // MIME is a server filename hint. Browser decoding decides actual support;
 // active documents stay in the text/download presentation, never an embed.
 export function mediaKind(mediaType: string | undefined): MediaKind | null {

@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { expect, it } from "vitest";
 import { linkedMediaPreviews } from "./linked-media";
-import { mediaKind } from "../native/media-kind";
+import { isAmbiguousTsMedia, mediaKind } from "../native/media-kind";
 
 type Node = Parameters<ReturnType<typeof linkedMediaPreviews>>[0];
 const currentHref = "https://harness.test/threads/current";
@@ -41,6 +41,15 @@ it("selects renderers by MIME family, not a filename or format allowlist", () =>
     "application/octet-stream",
   ])
     expect(mediaKind(mime)).toBeNull();
+});
+
+it("identifies ambiguous .ts video/mp2t hints without affecting other videos", () => {
+  expect(isAmbiguousTsMedia("/code/app.ts", "video/mp2t")).toBe(true);
+  expect(isAmbiguousTsMedia("INDEX.TS", "video/mp2t")).toBe(true);
+  expect(isAmbiguousTsMedia("/code/app.ts", "video/mp4")).toBe(false);
+  expect(isAmbiguousTsMedia("/code/stream.m2ts", "video/mp2t")).toBe(false);
+  expect(isAmbiguousTsMedia("/code/app.tsx", "video/mp2t")).toBe(false);
+  expect(isAmbiguousTsMedia(undefined, "video/mp2t")).toBe(false);
 });
 
 it("deduplicates local media, keeps original anchors, and inserts controls outside paragraphs", () => {

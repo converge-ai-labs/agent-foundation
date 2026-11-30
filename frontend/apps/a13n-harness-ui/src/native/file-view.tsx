@@ -41,7 +41,7 @@ import {
 } from "./document-kind";
 import { FileMedia } from "./file-media";
 import { downloadFile, fileTransfer } from "./file-transfer";
-import { mediaKind, MAX_MEDIA_BYTES } from "./media-kind";
+import { isAmbiguousTsMedia, mediaKind, MAX_MEDIA_BYTES } from "./media-kind";
 import { modifierLabel } from "../platform";
 import { isFindShortcut } from "../platform/find-shortcut";
 import styles from "./native.module.css";
@@ -112,7 +112,9 @@ function FileContent({
       const next =
         unavailablePreview(info.resolved_path) ||
         documentKind(info.resolved_path) ||
-        (mediaKind(info.media_type) && !/\.ts$/i.test(path))
+        (mediaKind(info.media_type) &&
+          !isAmbiguousTsMedia(info.resolved_path, info.media_type) &&
+          !isAmbiguousTsMedia(path, info.media_type))
           ? info
           : {
               ...(await result(
