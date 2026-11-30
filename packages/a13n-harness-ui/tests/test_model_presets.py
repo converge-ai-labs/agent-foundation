@@ -220,7 +220,15 @@ def test_authored_anthropic_cache_policy_is_not_extended(authored) -> None:
 
 
 @pytest.mark.parametrize(
-    "route", ["openai-responses:gpt-5", "openai-chat:test", "openrouter:anthropic/claude-sonnet-4.6", "google:gemini"]
+    "route",
+    [
+        "openai-responses:gpt-5",
+        "openai-chat:test",
+        "google:gemini",
+        # Claude behind another calling API is out of scope here: no Anthropic block settings apply to it.
+        "openrouter:anthropic/claude-sonnet-4.6",
+        "vercel:anthropic/claude-sonnet-5.5",
+    ],
 )
 def test_non_anthropic_routes_do_not_get_anthropic_cache_settings(route) -> None:
     assert PydanticAiModelAdapter().validate(route=route, settings={}, model_cfg={}).settings == {}
