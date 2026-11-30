@@ -543,6 +543,10 @@ function ConversationContent({
       : (history.data?.pages[0]?.completion_version ?? 0));
   const readState = results.threads.get(threadId)?.thread;
   const threadRole = detail.data?.thread.role ?? readState?.role;
+  useLayoutEffect(
+    () => tracker?.registerReadView(threadId),
+    [tracker, threadId],
+  );
   useEffect(() => {
     if (
       hasLater ||

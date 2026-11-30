@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -563,6 +564,96 @@ it("marks unread without navigation, waits for confirmation, and keeps failure e
   await screen.findByText("Reading state unavailable");
   expect(results.isUnread("thread-one")).toBe(true);
 });
+
+it.each(["reopen", "new completion"])(
+  "resumes automatic reading after %s but keeps the open chat's manual mark",
+  async (next) => {
+    const { row } = mount();
+    const threadId = row.thread.thread_id;
+    const completion = {
+      version: 1,
+      run_id: "run-one",
+      continuation_id: "a".repeat(64),
+      completed_at: "2026-11-30T00:00:00Z",
+    };
+    const marked = {
+      ...row.thread,
+      completion,
+      unread: true,
+      read_state_version: 2,
+    };
+    act(() =>
+      results.observe({ ...marked, unread: false, read_state_version: 1 }),
+    );
+    const leave = results.registerReadView(threadId);
+    const read = vi.fn();
+    let finishMark!: () => void;
+    const marking = new Promise<void>((resolve) => {
+      finishMark = resolve;
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (request: Request) => {
+        const path = new URL(request.url).pathname;
+        if (path.endsWith("/unread")) {
+          await marking;
+          return Response.json(marked);
+        }
+        if (path === "/api/threads/read") {
+          const { threads } = await request.json();
+          read(threads[0]);
+          return Response.json({ threads: [], total: 0 });
+        }
+        return Response.json({});
+      }),
+    );
+    await userEvent.click(
+      screen.getByRole("button", { name: "Actions for Example" }),
+    );
+    await userEvent.click(
+      await screen.findByRole("menuitem", { name: "Mark unread" }),
+    );
+    // A real-time refresh may observe the write before its own response settles.
+    act(() => results.observe(marked));
+    await results.acknowledge(threadId, 1, 2);
+    expect(read).not.toHaveBeenCalled();
+    finishMark();
+    await waitFor(() =>
+      expect(
+        screen
+          .getByRole("button", { name: "Actions for Example" })
+          .getAttribute("aria-busy"),
+      ).not.toBe("true"),
+    );
+    await screen.findByRole("img", { name: "New result" });
+    await results.acknowledge(threadId, 1, 2);
+    expect(read).not.toHaveBeenCalled();
+    if (next === "reopen") {
+      leave();
+      results.registerReadView(threadId);
+      await results.acknowledge(threadId, 1, 2);
+      expect(read).toHaveBeenCalledExactlyOnceWith({
+        thread_id: threadId,
+        completion_version: 1,
+        read_state_version: 2,
+      });
+    } else {
+      act(() =>
+        results.observe({
+          ...marked,
+          read_state_version: 3,
+          completion: { ...completion, version: 2 },
+        }),
+      );
+      await results.acknowledge(threadId, 2, 3);
+      expect(read).toHaveBeenCalledExactlyOnceWith({
+        thread_id: threadId,
+        completion_version: 2,
+        read_state_version: 3,
+      });
+    }
+  },
+);
 
 it("hides Mark unread and the unread dot on Coordinator workers while keeping Mark unread on Coordinators", async () => {
   mount({ worker: true, unread: true });

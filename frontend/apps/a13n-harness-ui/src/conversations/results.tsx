@@ -15,17 +15,16 @@ export type ResultObservation = {
 };
 type ResultSnapshot = {
   threads: ReadonlyMap<string, ResultObservation>;
-  mutationError: string;
-  lookupError: string;
+  lookupFailed: boolean;
 };
+type ReadView = { manualUnread?: { completionVersion: number } };
 type ReadReceipt = Schema<"ThreadReadReceipt">;
 
 // A query cache only: SQLite owns read state across browsers and restarts.
 export class ResultTracker {
   private snapshot: ResultSnapshot = {
     threads: new Map(),
-    mutationError: "",
-    lookupError: "",
+    lookupFailed: false,
   };
   private listeners = new Set<() => void>();
   private timer?: ReturnType<typeof setTimeout>;
@@ -35,6 +34,7 @@ export class ResultTracker {
   private dirtyIds = new Set<string>();
   private acknowledgements = new Map<string, number>();
   private failedAcknowledgements = new Map<string, ReadReceipt>();
+  private readViews = new Map<string, ReadView>();
 
   constructor(private readonly transport: Transport) {}
   getSnapshot = () => this.snapshot;
@@ -88,6 +88,23 @@ export class ResultTracker {
     }
     this.publish({ threads });
   }
+  registerReadView(threadId: string) {
+    this.readViews.set(threadId, {});
+    return () => {
+      this.readViews.delete(threadId);
+    };
+  }
+  fenceManualUnread(threadId: string, completionVersion: number) {
+    const view = this.readViews.get(threadId);
+    if (!view) return;
+    // The summary hint can arrive before the mutation response.
+    const previous = view.manualUnread;
+    const fence = { completionVersion };
+    view.manualUnread = fence;
+    return () => {
+      if (view.manualUnread === fence) view.manualUnread = previous;
+    };
+  }
   acknowledge = async (
     threadId: string,
     completionVersion: number,
@@ -97,19 +114,28 @@ export class ResultTracker {
     if (
       !thread?.unread ||
       thread.role === "worker" ||
+      this.readViews.get(threadId)?.manualUnread?.completionVersion ===
+        completionVersion ||
       thread.read_state_version !== readStateVersion ||
       (thread.completion?.version ?? 0) !== completionVersion
     )
       return;
-    await this.acknowledgeReceipts([
-      {
-        thread_id: threadId,
-        completion_version: completionVersion,
-        read_state_version: readStateVersion,
-      },
-    ]);
+    await this.acknowledgeReceipts(
+      [
+        {
+          thread_id: threadId,
+          completion_version: completionVersion,
+          read_state_version: readStateVersion,
+        },
+      ],
+      true,
+    );
   };
-  private acknowledgeReceipts = async (receipts: readonly ReadReceipt[]) => {
+  private acknowledgeReceipts = async (
+    receipts: readonly ReadReceipt[],
+    retryInBackground: boolean,
+  ) => {
+    let saved = true;
     const pending = receipts.filter(
       (item) =>
         this.acknowledgements.get(item.thread_id) !== item.read_state_version,
@@ -134,18 +160,12 @@ export class ResultTracker {
           )
             this.failedAcknowledgements.delete(item.thread_id);
         });
-        this.publish({
-          mutationError: this.failedAcknowledgements.size
-            ? this.snapshot.mutationError
-            : "",
-        });
       } catch {
-        batch.forEach((item) =>
-          this.failedAcknowledgements.set(item.thread_id, item),
-        );
-        this.publish({
-          mutationError: "Read state could not be saved. Retry when connected.",
-        });
+        saved = false;
+        if (retryInBackground)
+          batch.forEach((item) =>
+            this.failedAcknowledgements.set(item.thread_id, item),
+          );
       } finally {
         batch.forEach((item) => {
           if (
@@ -156,9 +176,10 @@ export class ResultTracker {
         });
       }
     }
+    return saved;
   };
-  acknowledgeAll = async (threads: readonly Schema<"ThreadSummary">[]) => {
-    await this.acknowledgeReceipts(
+  acknowledgeAll = (threads: readonly Schema<"ThreadSummary">[]) =>
+    this.acknowledgeReceipts(
       threads
         .filter((thread) => thread.unread && thread.role !== "worker")
         .map((thread) => ({
@@ -166,8 +187,8 @@ export class ResultTracker {
           read_state_version: thread.read_state_version ?? 0,
           completion_version: thread.completion?.version ?? 0,
         })),
+      false,
     );
-  };
   isUnread(threadId: string) {
     const thread = this.snapshot.threads.get(threadId)?.thread;
     return thread?.role !== "worker" && (thread?.unread ?? false);
@@ -237,16 +258,14 @@ export class ResultTracker {
                 threads.delete(id);
             this.publish({ threads });
           }
+          if (this.snapshot.lookupFailed) this.publish({ lookupFailed: false });
           if (this.failedAcknowledgements.size)
-            await this.acknowledgeReceipts([
-              ...this.failedAcknowledgements.values(),
-            ]);
-          this.publish({ lookupError: "" });
+            await this.acknowledgeReceipts(
+              [...this.failedAcknowledgements.values()],
+              true,
+            );
         } catch {
-          this.publish({
-            lookupError:
-              "New results could not be refreshed. Existing reminders are retained; retry when connected.",
-          });
+          if (!this.snapshot.lookupFailed) this.publish({ lookupFailed: true });
           this.dirty = false;
           this.fullRefresh = true;
         }
@@ -281,8 +300,7 @@ export function ResultsProvider({ children }: { children: ReactNode }) {
 }
 const empty: ResultSnapshot = {
   threads: new Map(),
-  mutationError: "",
-  lookupError: "",
+  lookupFailed: false,
 };
 const noSubscribe = () => () => {};
 const emptySnapshot = () => empty;

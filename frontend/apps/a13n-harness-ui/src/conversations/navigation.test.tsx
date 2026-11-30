@@ -22,6 +22,7 @@ import { ChatSearchProvider } from "./chat-search";
 import { useLiveWorkbench } from "../shell/presence";
 import { watchSummary } from "../transport/events";
 import { ResultTracker, ResultsContext } from "./results";
+import { ConnectionNoticeContext } from "../shell/connection";
 import type { Schema } from "../transport/client";
 import { UnsentProvider, useTrackUnsent } from "./unsent";
 import { ThreadDraft } from "./draft";
@@ -120,6 +121,8 @@ let coordinators: ReturnType<typeof thread>[];
 let workerThreads: ReturnType<typeof thread>[];
 let failMore: boolean;
 let failSave: boolean;
+let failResultLookup: boolean;
+let failResultRead: boolean;
 let cwd: string;
 let pauseMore: Promise<void> | null;
 let pauseActivity: Promise<void> | null;
@@ -141,6 +144,8 @@ beforeEach(async () => {
   workerThreads = [];
   failMore = false;
   failSave = false;
+  failResultLookup = false;
+  failResultRead = false;
   cwd = "/outside";
   pauseMore = null;
   pauseActivity = null;
@@ -188,6 +193,8 @@ beforeEach(async () => {
         if (unsent) return json({ thread: withWorkerCount(unsent) });
       }
       if (url.pathname === "/api/threads/read") {
+        if (failResultRead)
+          return json({ error: { message: "Unavailable" } }, 503);
         const body = await request.json();
         return json({
           threads: body.threads.map((receipt: Schema<"ThreadReadReceipt">) => ({
@@ -201,7 +208,14 @@ beforeEach(async () => {
           total: body.threads.length,
         });
       }
+      if (
+        url.pathname === "/api/threads" &&
+        url.searchParams.get("unread") === "true"
+      )
+        return json({ threads: [], total: 0 });
       if (url.pathname === "/api/threads/lookup") {
+        if (failResultLookup)
+          return json({ error: { message: "Unavailable" } }, 503);
         const body = await request.json();
         return json({
           threads: coordinators
@@ -452,6 +466,7 @@ function mount(
   live = false,
   results: ResultTracker | null = null,
   draft?: ThreadDraft,
+  disconnected = false,
 ) {
   return render(
     <QueryClientProvider client={queryClient}>
@@ -460,9 +475,11 @@ function mount(
           <ResultsContext value={results}>
             <UnsentProvider>
               {draft && <TrackDraft draft={draft} />}
-              <ChatSearchProvider>
-                {live ? <LiveNavigation /> : <ConversationNavigation />}
-              </ChatSearchProvider>
+              <ConnectionNoticeContext value={disconnected}>
+                <ChatSearchProvider>
+                  {live ? <LiveNavigation /> : <ConversationNavigation />}
+                </ChatSearchProvider>
+              </ConnectionNoticeContext>
             </UnsentProvider>
           </ResultsContext>
           <Location />
@@ -475,6 +492,61 @@ const groupNames = () =>
   [...document.querySelectorAll("[data-project-key]")].map((element) =>
     element.getAttribute("aria-label"),
   );
+
+it.each([false, true])(
+  "keeps background refresh feedback in chat navigation (offline: %s)",
+  async (disconnected) => {
+    const results = new ResultTracker(createTransport("test", () => {}));
+    failResultLookup = true;
+    results.invalidate("unseen");
+    await results.refresh(false);
+    await i18n.changeLanguage("zh-CN");
+    mount("/", false, results, undefined, disconnected);
+    const message = "无法刷新新结果，已有提醒仍会保留。";
+    if (disconnected) {
+      expect(screen.queryByText(message)).toBeNull();
+    } else {
+      const notice = screen
+        .getByText(message)
+        .closest<HTMLElement>("[role='alert']")!;
+      failResultLookup = false;
+      await userEvent.click(within(notice).getByRole("button"));
+      await waitFor(() => expect(screen.queryByText(message)).toBeNull());
+    }
+  },
+);
+
+it("offers a localized retry beside the failed Mark all read action", async () => {
+  const results = new ResultTracker(createTransport("test", () => {}));
+  const unread = {
+    ...thread("Unread chat"),
+    unread: true,
+    read_state_version: 1,
+  } as Schema<"ThreadSummary">;
+  results.observe(unread);
+  mount("/", false, results);
+  const group = await screen.findByRole("region", { name: "One" });
+  failResultRead = true;
+  await userEvent.click(
+    within(group).getByRole("button", { name: "Actions for One" }),
+  );
+  await userEvent.click(
+    await screen.findByRole("menuitem", {
+      name: "Mark all results read in One",
+    }),
+  );
+  const alert = await within(group).findByRole("alert");
+  expect(alert.textContent).toContain("Some chats couldn't be marked as read.");
+  expect(results.isUnread(unread.thread_id)).toBe(true);
+  await act(() => i18n.changeLanguage("hi"));
+  expect(alert.textContent).toContain(
+    "कुछ चैट को पठित चिह्नित नहीं किया जा सका।",
+  );
+  failResultRead = false;
+  await userEvent.click(within(alert).getByRole("button"));
+  await waitFor(() => expect(results.isUnread(unread.thread_id)).toBe(false));
+  expect(within(group).queryByRole("alert")).toBeNull();
+});
 
 it("switches search language without losing scope, focus, loaded history or the selected chat", async () => {
   mount("/threads/selected-old");

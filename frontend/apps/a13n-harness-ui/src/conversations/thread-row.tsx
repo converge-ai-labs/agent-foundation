@@ -164,7 +164,7 @@ export function ThreadRow({
     star.mutate();
   };
   const markUnread = useMutation({
-    mutationFn: () =>
+    mutationFn: (_clearFence: (() => void) | undefined) =>
       result(
         transport.client.POST("/api/threads/{thread_id}/unread", {
           params: { path: { thread_id: row.thread.thread_id } },
@@ -175,6 +175,7 @@ export function ThreadRow({
       applyThreadMutation(queries, updated);
       refreshThread(queries, updated.thread_id, "metadata");
     },
+    onError: (_error, clearFence) => clearFence?.(),
     onSettled: () => {
       if (document.activeElement === document.body)
         actionsButton.current?.focus();
@@ -381,7 +382,14 @@ export function ThreadRow({
               <MenuItem
                 disabled={markUnread.isPending}
                 onClick={() => {
-                  if (!markUnread.isPending) markUnread.mutate();
+                  if (markUnread.isPending) return;
+                  markUnread.mutate(
+                    results?.fenceManualUnread(
+                      row.thread.thread_id,
+                      (reading?.completion ?? row.thread.completion)?.version ??
+                        0,
+                    ),
+                  );
                 }}
               >
                 <EnvelopeSimple />

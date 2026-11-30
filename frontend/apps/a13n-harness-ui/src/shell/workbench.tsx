@@ -88,7 +88,7 @@ import { useThread } from "../conversations/queries";
 import { MemoryNavigation, MemoryPage } from "../memory";
 import { NewConversationPage } from "../conversations/new-conversation";
 import { NativeWorkspace } from "../native/workspace";
-import { ResultsProvider, useResults } from "../conversations/results";
+import { ResultsProvider } from "../conversations/results";
 import { LiveThreadsProvider } from "../conversations/live-threads";
 import { UnsentProvider } from "../conversations/unsent";
 
@@ -150,7 +150,6 @@ function WorkbenchContent({
   unauthorized: () => void;
 }) {
   const { t } = useTranslation();
-  const results = useResults();
   const debug = useDebug();
   const setup = useSetup();
   const statusQuery = useStatus();
@@ -402,19 +401,6 @@ function WorkbenchContent({
         <main id="main-content" tabIndex={-1} className={styles.main}>
           <div className={styles.workbenchFeedback}>
             {disconnected && <ConnectionNotice retry={live.retrySummary} />}
-            {(results.mutationError ||
-              (!disconnected && results.lookupError)) && (
-              <div role="alert" className={styles.notice}>
-                <p>{results.mutationError || results.lookupError}</p>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => void results.tracker?.refresh()}
-                >
-                  {t("Retry updates")}
-                </Button>
-              </div>
-            )}
             {status.access === "dangerous_bypass" && (
               <div className={styles.notice}>
                 {t(
