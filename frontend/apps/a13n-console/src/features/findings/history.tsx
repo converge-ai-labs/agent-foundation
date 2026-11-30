@@ -377,6 +377,18 @@ function AnalysisInspector({
               )}
             </dd>
           </div>
+          {!!selection.attribute?.length && (
+            <div>
+              <dt>{t("Attributes")}</dt>
+              <dd>
+                {selection.attribute.map((selector) => (
+                  <div key={selector}>
+                    <code>{selector}</code>
+                  </div>
+                ))}
+              </dd>
+            </div>
+          )}
           <div>
             <dt>{t("Checks")}</dt>
             <dd className={styles.checkList}>

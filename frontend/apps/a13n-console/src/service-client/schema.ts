@@ -6399,6 +6399,11 @@ export interface components {
       /** Agent Id */
       agent_id?: string | null;
       /**
+       * Attribute
+       * @description Root-span key:value selectors matching the trace listing rules, combined with AND. With agent_id, searches the Agent's newest 100 ended Runs in the window.
+       */
+      attribute?: string[];
+      /**
        * Instructions
        * @default
        */

@@ -39,6 +39,18 @@ Use **Insights → Findings** to turn trace evidence into a reviewed improvement
 
 Analysis requires a trace query backend. Starting it automatically maintains the built-in Finding Agent's required tools while preserving your model, supported model settings and supplemental instructions. No separate preparation is needed. Selection scans at most 100 roots and chooses at most 20 traces. Execution/recovery rules prioritize failed runs and error/fatal roots within that scan. Counts report how many traces were selected, read, and cited; review findings against their linked span evidence before changing configuration.
 
+Use `attribute` in `POST /api/v1/finding-analyses` to filter by the same non-`a13n.` root-span attributes as the Traces list. Specify up to eight `key:value` selectors; all must match, and values can contain colons. For custom business keys such as `order.id`, record them on the root span; Session and Run labels stay separate.
+
+```sh
+curl -fsS "$A13N_URL/api/v1/finding-analyses" \
+  -H "Authorization: Bearer $A13N_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -H 'Idempotency-Key: analyze-order-123' \
+  -d '{"attribute":["order.id:123","deployment:production"],"max_traces":10}'
+```
+
+Workspace and Session scopes filter before sampling roots. With `agent_id`, analysis searches the Agent's newest 100 ended Runs in the window; narrow the window or use workspace scope to find older matches. Console analysis details show the recorded selectors, and Finding Agent receives them with its targets. Idempotent retries return the accepted selection. `selection_truncated` flags capped results; if nothing matches, the API returns an error without starting an analysis.
+
 Categories group observed symptoms across unclear requests, instruction issues, tool design, tool usage, tool execution, answer quality, context gaps, workflow issues and boundary violations; inspect the cited spans to confirm the underlying root cause. Policy-expected permission denials reflect normal enforcement, while unsupported success claims belong under answer quality.
 
 The analysis starts with a bounded selection of existing findings and reviewer feedback for the same agent revision. Changing the assessment clears the old rationale. Closing or reopening preserves saved feedback. When that initial selection is incomplete, Finding Agent can look up earlier findings and read their current assessments and notes. The accepted analysis keeps its original input.

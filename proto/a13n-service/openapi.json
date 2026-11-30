@@ -1813,6 +1813,15 @@
             ],
             "title": "Agent Id"
           },
+          "attribute": {
+            "description": "Root-span key:value selectors matching the trace listing rules, combined with AND. With agent_id, searches the Agent's newest 100 ended Runs in the window.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 8,
+            "title": "Attribute",
+            "type": "array"
+          },
           "instructions": {
             "default": "",
             "maxLength": 8192,

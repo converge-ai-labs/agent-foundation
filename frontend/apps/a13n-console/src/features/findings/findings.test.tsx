@@ -342,6 +342,7 @@ it("switches collections without stacking tables and preserves analysis evidence
                 run_status: "completed",
                 selection: {
                   instructions: "Check unsupported success claims.",
+                  attribute: ["order.id:123", "deployment:production"],
                 },
                 selected_traces: [
                   { trace_id: "a".repeat(32), run_id: "run_a" },
@@ -376,6 +377,8 @@ it("switches collections without stacking tables and preserves analysis evidence
     within(details).getByText(label, { selector: "dt" }).nextElementSibling
       ?.textContent;
   expect(fact("Scope")).toBe("Workspace traces");
+  expect(fact("Attributes")).toContain("order.id:123");
+  expect(fact("Attributes")).toContain("deployment:production");
   expect(fact("Selected")).toBe("2");
   expect(fact("trace.read")).toBe("2");
   expect(fact("Cited")).toBe("1");
