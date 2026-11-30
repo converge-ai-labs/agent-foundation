@@ -65,6 +65,7 @@ import { TaskOptions } from "./task-options";
 import { useStopOperation } from "./stop-operation";
 import {
   hasSkillTrigger,
+  loadSkillsWithRetry,
   loadThreadSkills,
   skillReferences,
   isSkillCatalogPreparing,
@@ -262,7 +263,10 @@ export async function submitDraft(
       hasSkillTrigger(parts, excludedSlashNames)
     ) {
       loadingSkills = true;
-      skillCatalog = await loadSkills();
+      skillCatalog = await loadSkillsWithRetry(loadSkills, {
+        signal,
+        retryDelaysMs: [150, 300, 500],
+      });
       loadingSkills = false;
       references = skillReferences(parts, skillCatalog, { excludedSlashNames });
     }

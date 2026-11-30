@@ -18,6 +18,66 @@ export function isSkillCatalogPreparing(error: unknown) {
   return error instanceof ApiError && error.code === "skill_catalog_preparing";
 }
 
+const SKILL_PREPARING_RETRY_DELAYS_MS = [150, 300, 500, 800] as const;
+
+function waitForSkillCatalogRetry(
+  delayMs: number,
+  options: {
+    signal?: AbortSignal;
+    onAbort?: (listener: () => void) => void;
+  },
+): Promise<boolean> {
+  if (options.signal?.aborted) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    let settled = false;
+    const cancel = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(false);
+    };
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      options.signal?.removeEventListener("abort", cancel);
+      resolve(true);
+    }, delayMs);
+    options.signal?.addEventListener("abort", cancel, { once: true });
+    options.onAbort?.(cancel);
+  });
+}
+
+export async function loadSkillsWithRetry(
+  load: LoadSkills,
+  options?: {
+    signal?: AbortSignal;
+    onAbort?: (listener: () => void) => void;
+    isAborted?: () => boolean;
+    retryDelaysMs?: readonly number[];
+  },
+): Promise<SkillCatalog> {
+  const delays = options?.retryDelaysMs ?? SKILL_PREPARING_RETRY_DELAYS_MS;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await load();
+    } catch (error) {
+      if (options?.signal?.aborted) options.signal.throwIfAborted();
+      if (
+        options?.isAborted?.() ||
+        !isSkillCatalogPreparing(error) ||
+        attempt >= delays.length
+      )
+        throw error;
+      const ready = await waitForSkillCatalogRetry(delays[attempt], {
+        signal: options?.signal,
+        onAbort: options?.onAbort,
+      });
+      if (options?.signal?.aborted) options.signal.throwIfAborted();
+      if (!ready || options?.isAborted?.()) throw error;
+    }
+  }
+}
+
 export function loadThreadSkills(
   transport: Transport,
   threadId: string,
@@ -230,6 +290,7 @@ export function skillCompletion(
   options?: {
     commandNames?: () => ReadonlySet<string>;
     onError?: (error: unknown) => void;
+    retryDelaysMs?: readonly number[];
   },
 ) {
   return async (
@@ -238,7 +299,11 @@ export function skillCompletion(
     if (!skillQuery(context)) return null;
     let catalog: SkillCatalog;
     try {
-      catalog = await load();
+      catalog = await loadSkillsWithRetry(load, {
+        isAborted: () => context.aborted,
+        onAbort: (cancel) => context.addEventListener("abort", cancel),
+        retryDelaysMs: options?.retryDelaysMs,
+      });
     } catch (error) {
       if (!context.aborted && !isSkillCatalogPreparing(error))
         options?.onError?.(error);

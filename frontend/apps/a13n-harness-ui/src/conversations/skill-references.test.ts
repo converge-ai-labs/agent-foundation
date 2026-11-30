@@ -1,10 +1,11 @@
 import { expect, it, vi } from "vitest";
-import { createTransport } from "../transport/client";
+import { ApiError, createTransport } from "../transport/client";
 import { CompletionContext } from "@codemirror/autocomplete";
 import { EditorState } from "@codemirror/state";
 import {
   hasSkillTrigger,
   leadingSlashSkillToken,
+  loadSkillsWithRetry,
   loadThreadSkills,
   skillCompletion,
   skillReferences,
@@ -243,4 +244,39 @@ it("disambiguates duplicate skill names when slash completion merges peer comman
       apply: "$review ",
     },
   ]);
+});
+
+it("retries skill_catalog_preparing with bounded delays, aborts promptly, and skips retry on other errors", async () => {
+  const preparing = new ApiError(
+    "The Run's Skill catalog is still preparing.",
+    409,
+    "skill_catalog_preparing",
+  );
+  const load = vi
+    .fn()
+    .mockRejectedValueOnce(preparing)
+    .mockResolvedValueOnce(catalog);
+  expect(await loadSkillsWithRetry(load, { retryDelaysMs: [1, 1] })).toBe(
+    catalog,
+  );
+  expect(load).toHaveBeenCalledTimes(2);
+
+  const other = new ApiError("Catalog unavailable.", 500);
+  const failing = vi.fn().mockRejectedValue(other);
+  await expect(
+    loadSkillsWithRetry(failing, { retryDelaysMs: [1000] }),
+  ).rejects.toBe(other);
+  expect(failing).toHaveBeenCalledOnce();
+
+  const controller = new AbortController();
+  const stopReason = new Error("Stopped");
+  const stuck = vi.fn().mockRejectedValue(preparing);
+  const pending = loadSkillsWithRetry(stuck, {
+    signal: controller.signal,
+    retryDelaysMs: [60_000],
+  });
+  await vi.waitFor(() => expect(stuck).toHaveBeenCalledOnce());
+  controller.abort(stopReason);
+  await expect(pending).rejects.toBe(stopReason);
+  expect(stuck).toHaveBeenCalledOnce();
 });

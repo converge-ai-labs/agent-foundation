@@ -982,7 +982,7 @@ it("does not preload skills for a new receipt while the submitted Skill text is 
   expect(screen.queryByRole("alert")).toBeNull();
 });
 
-it("retries explicit Skill completion after the Run freezes its catalog, without a preparation error banner", async () => {
+it("automatically retries Skill completion while the Run prepares its catalog, without a preparation error banner", async () => {
   let rejectCatalog!: (error: Error) => void;
   const GET = vi
     .fn()
@@ -1001,14 +1001,8 @@ it("retries explicit Skill completion after the Run freezes its catalog, without
   await waitFor(() => expect(GET).toHaveBeenCalledOnce());
   expect(completionStatus(composer.editor().state)).toBe("pending");
   await act(async () => rejectCatalog(skillsPreparingError));
-  await waitFor(() =>
-    expect(completionStatus(composer.editor().state)).toBeNull(),
-  );
-  expect(screen.queryByRole("alert")).toBeNull();
 
-  composer.update({ state: "running", receipt_id: "receipt-one" });
-  composer.typeSkillTrigger();
-  await screen.findByRole("option", { name: /Review/ });
+  await screen.findByRole("option", { name: /Review/ }, { timeout: 2000 });
   expect(GET).toHaveBeenCalledTimes(2);
   expect(screen.queryByRole("alert")).toBeNull();
 });
@@ -1040,7 +1034,31 @@ it.each(["successful load", "cleared draft", "new receipt", "new thread"])(
   },
 );
 
-it("keeps a Skill steering draft and asks the user to retry if the catalog is preparing", async () => {
+it("automatically retries Skill steering while the catalog prepares", async () => {
+  const GET = vi
+    .fn()
+    .mockRejectedValueOnce(skillsPreparingError)
+    .mockResolvedValueOnce({ data: reviewSkillCatalog });
+  const POST = vi.fn().mockResolvedValue({
+    data: { receipt_id: "receipt-one", accepted: true },
+  });
+  renderSkillComposer(
+    GET,
+    {
+      state: "running",
+      receipt_id: "receipt-one",
+      available_actions: ["steer"],
+    },
+    POST,
+    "$review",
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Steer" }));
+  await waitFor(() => expect(POST).toHaveBeenCalledOnce(), { timeout: 2000 });
+  expect(GET).toHaveBeenCalledTimes(2);
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("falls back cleanly when Skill preparation outlasts steering retries and recovers once ready", async () => {
   const GET = vi.fn().mockRejectedValue(skillsPreparingError);
   const POST = vi.fn();
   const composer = renderSkillComposer(
@@ -1054,9 +1072,9 @@ it("keeps a Skill steering draft and asks the user to retry if the catalog is pr
     "$review",
   );
   fireEvent.click(screen.getByRole("button", { name: "Steer" }));
-  expect((await screen.findByRole("alert")).textContent).toBe(
-    "Skills are still preparing. Try again in a moment.",
-  );
+  expect(
+    (await screen.findByRole("alert", {}, { timeout: 3000 })).textContent,
+  ).toBe("Skills are still preparing. Try again in a moment.");
   expect(POST).not.toHaveBeenCalled();
   expect(values(composer.draft.doc).prompt).toBe("$review");
 
