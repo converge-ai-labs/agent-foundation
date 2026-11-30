@@ -9,6 +9,8 @@ description: 使用工作区 API 密钥、官方多语言 SDK 或带幂等键与
 
 在 Console 打开目标智能体菜单并点击 **Connect to app**，复制 **Service URL** 与 **Agent ID**，创建或选用工作区 API 密钥，并将其保存为服务端环境变量 `A13N_API_KEY`。
 
+接入实时语音请使用[实时会话 API（Alpha）](realtime.md)。后端使用工作区 API 密钥换取一次性票据，再将票据交给客户端。
+
 ## 使用官方 SDK 快速接入
 
 使用 Python 3.13 运行（`uv run --python 3.13 --with 'a13n==0.0.98' call_agent.py`；TypeScript、Go 与 Rust 示例见 [SDK 指南](sdks.md#choose-a-client)）：
@@ -65,3 +67,5 @@ curl --fail-with-body -sS "$A13N_URL/api/v1/runs/$RUN_ID" \
 ```
 
 确认该收件箱条目已被 `RUN_ID` 标记为 `consumed`；后续追问使用新 `Idempotency-Key` 发送至 `POST /api/v1/threads/$THREAD_ID/inbox`。如需接收实时输出事件，可订阅[会话 SSE 流](stream-and-read-results.md#follow-a-session-stream)（`$SESSION_ID`）或 [Webhook](webhooks.md)。
+
+可以使用内置的 [Connector 事件](connector-events.md)接收 Composio 账号事件，并直接启动 Agent 对话。

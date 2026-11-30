@@ -5,6 +5,7 @@ import {
   DocsTitle,
   MarkdownCopyButton,
 } from "fumadocs-ui/layouts/notebook/page";
+import { getLayoutTabs } from "fumadocs-ui/layouts/shared";
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { APIPage } from "@/components/api-page";
@@ -16,7 +17,7 @@ import { withPageDocument } from "@/lib/openapi-page";
 import { markdownUrl, site, sourceUrl } from "@/lib/site";
 import { relativeLink } from "@/lib/relative-link";
 import { type Locale, localeUrl } from "@/lib/i18n";
-import { source } from "@/lib/source";
+import { type DocsPage as SourcePage, indexable, source } from "@/lib/source";
 
 const slots = { footer: PageFooter };
 
@@ -85,33 +86,70 @@ export function DocumentationPage({
   );
 }
 
+/**
+ * A section's landing page adds the section's navigation tagline, and a page inside a section
+ * names that section, so search results tell `Harness` from `Service` pages of one name.
+ */
+function metadataTitle(page: SourcePage, locale: Locale) {
+  const tagline = getLayoutTabs(source.getPageTree(locale)).find(
+    (tab) => tab.url === page.url,
+  )?.description;
+  if (typeof tagline === "string") return `${page.data.title}: ${tagline}`;
+  for (let depth = page.slugs.length - 1; depth > 0; depth--) {
+    const section = source.getPage(page.slugs.slice(0, depth), locale);
+    if (section) return `${page.data.title} | ${section.data.title}`;
+  }
+  return page.data.title;
+}
+
+/** Operations whose OpenAPI entry has no description are described by their endpoint. */
+function metadataDescription(page: SourcePage, locale: Locale) {
+  if (page.data.description || page.type !== "openapi")
+    return page.data.description;
+  const [operation] = page.data.getOpenAPIPageProps().operations ?? [];
+  if (!operation) return undefined;
+  const endpoint = `${operation.method.toUpperCase()} ${operation.path}`;
+  return locale === "zh-CN"
+    ? `${page.data.title}：a13n Service HTTP API 的 ${endpoint} 接口参考，包含请求参数、响应结构与调用示例。`
+    : `${page.data.title}: reference for ${endpoint} in the a13n Service HTTP API, with request parameters, response schemas, and example calls.`;
+}
+
 export function pageMetadata(slug: string[], locale: Locale): Metadata {
   const page = source.getPage(slug, locale);
   if (!page) notFound();
+  const title = metadataTitle(page, locale);
+  const description = metadataDescription(page, locale);
+  const reference = page.type === "openapi";
   return {
-    title: page.data.title,
-    description: page.data.description,
+    title,
+    description,
     alternates: {
       canonical: page.url,
-      languages: {
-        en: localeUrl(page.url, "en"),
-        "zh-CN": localeUrl(page.url, "zh-CN"),
-        "x-default": localeUrl(page.url, "en"),
-      },
+      languages: reference
+        ? undefined
+        : {
+            en: localeUrl(page.url, "en"),
+            // Simplified Chinese for readers in every region, not only mainland China.
+            "zh-Hans": localeUrl(page.url, "zh-CN"),
+            "x-default": localeUrl(page.url, "en"),
+          },
     },
+    robots: indexable(page, locale)
+      ? undefined
+      : { index: false, follow: true },
     // Next replaces the layout's Open Graph object, so keep its site fields.
     openGraph: {
       ...baseMetadata.openGraph,
-      title: `${page.data.title} | ${site.name}`,
-      description: page.data.description,
+      title: `${title} | ${site.name}`,
+      description,
       url: page.url,
       locale: locale === "zh-CN" ? "zh_CN" : "en_US",
       alternateLocale: locale === "zh-CN" ? "en_US" : "zh_CN",
     },
     twitter: {
       card: "summary",
-      title: `${page.data.title} | ${site.name}`,
-      description: page.data.description,
+      title: `${title} | ${site.name}`,
+      description,
     },
   };
 }

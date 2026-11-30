@@ -22,6 +22,8 @@ Configure capabilities on an agent draft in Console (or [Agent Composer](agent-c
 | Memory & compaction       | `memory`, `memory_mounts`, `background_compaction`                                     | [Memory](memory.md), [Compaction](#context-compaction)    |
 | Runtime plugins           | `plugins`                                                                              | [Configure plugins](#configure-plugins-in-console)        |
 
+Use a [realtime model](realtime.md) as the primary model of a voice agent. Choose non-realtime models for subagents, `reviewer`, and `media_understanding`. For work that can proceed in the background during a call, use `async` subagents with text models. If dynamic spawning is enabled, set `subagents.dynamic.default_model` to a non-realtime key from `allowed_models`.
+
 ## Tool permissions
 
 <span id="set-approvals-and-automatic-review"></span>

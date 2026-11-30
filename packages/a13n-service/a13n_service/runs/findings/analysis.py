@@ -111,6 +111,7 @@ async def _candidate_roots(
     if body.agent_id or body.session_ids:
         async with short_session(runtime.storage) as session:
             if body.agent_id:
+                # Agent scope caps unfiltered Runs before querying each Run's trace metadata.
                 run_ids = list(
                     await session.scalars(
                         select(RunRow.id)
@@ -155,7 +156,7 @@ async def _candidate_roots(
                     session_id=session_id,
                     run_id=run_id,
                     thread_id=None,
-                    attributes=(),
+                    attributes=body.attribute,
                     started_after=after,
                     started_before=before,
                     cursor=cursor,
@@ -194,6 +195,8 @@ async def start(
             target = await agents.resolve_agent(session, scope.workspace_id, body.agent_id)
             if target.preset_kind == "finding":
                 raise invalid("agent_id", "Finding Agent cannot analyze itself")
+    # Validate even when an Agent has no candidate Runs, before any provider I/O.
+    traces.parse_attribute_selectors(body.attribute)
     before = body.started_before or datetime.now(UTC)
     after = body.started_after or before - timedelta(days=1)
     if body.session_ids and body.started_after is None:
@@ -284,6 +287,7 @@ async def start(
     analysis_id = new_object_id("fan")
     task = AnalysisInput(
         analysis_id=analysis_id,
+        attribute=body.attribute,
         targets=[Target.model_validate({**item.model_dump(), **targets[item.trace_id]}) for item in selected],
         presets={key: preset.RULES[key] for key in body.presets},
         requirements=body.instructions,

@@ -97,6 +97,7 @@ Each `worker` runs up to `worker.slots` concurrent attempts (default `128`, rang
 - **Retries & leases:** `worker.max_attempts`, `lease_seconds`, `authority_seconds`.
 - **Delegation & inbox:** `worker.child_depth`, `child_count`, `control.inbox_count`, `inbox_bytes`.
 - **Retained tools & graceful drain:** `tool_executions.max_active` (default `64`), `shutdown_grace_seconds` (`300`), and `finalization_seconds` (`10`).
+- **Realtime calls:** Configure dedicated worker slots and workspace admission limits under `[worker]` (see [Realtime capacity](monitoring.md#realtime-capacity-and-health)). Set `control.realtime_ice_servers` to supply WebRTC clients with STUN or TURN servers (default: empty; see the [configuration reference](configuration-reference.md#control)).
 - **Plugins:** Allowlist installed Harness plugin factories via `plugins.keys`.
 
 ## Logs, metrics and traces

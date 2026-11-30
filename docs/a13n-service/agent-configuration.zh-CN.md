@@ -22,6 +22,8 @@ description: 在 Service 中管理不可变智能体版本、配置工具权限�
 | 记忆与上下文压缩 | `memory`、`memory_mounts`、`background_compaction`                                     | [记忆](memory.md)、[上下文压缩](#context-compaction) |
 | 运行时插件       | `plugins`                                                                              | [在 Console 配置插件](#configure-plugins-in-console) |
 
+语音智能体使用[实时模型](realtime.md)作为主模型。子智能体、`reviewer` 和 `media_understanding` 使用非实时模型。需要在通话期间后台处理的工作，可委派给使用文本模型的 `async` 子智能体。开启动态创建时，将 `subagents.dynamic.default_model` 设为 `allowed_models` 中的非实时模型 key。
+
 ## 工具权限
 
 <span id="set-approvals-and-automatic-review"></span>

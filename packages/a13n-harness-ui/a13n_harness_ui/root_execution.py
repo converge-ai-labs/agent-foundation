@@ -62,7 +62,7 @@ from a13n_harness_ui.composition import (
     RunCompositionService,
     ThreadCompositionSelection,
 )
-from a13n_harness_ui.composition.models import ResolvedAcpNode
+from a13n_harness_ui.composition.models import ResolvedAcpNode, normalize_codex_model_overrides
 from a13n_harness_ui.configuration import LoadedHarnessUiConfiguration, canonical_digest
 from a13n_harness_ui.conversation import ConversationExcerpt, ExcerptCollector, checkpoint_excerpt
 from a13n_harness_ui.diagnostics import exception_feedback
@@ -305,20 +305,21 @@ class RootRunExecutor:
         workspaces = composition.project_roots
         cwd = workspaces[0] if workspaces else str(self._store.settings.data_root)
         thread_files = self._thread_files.directory(thread_id) if self._thread_files is not None else None
+        digest_payload: dict[str, Any] = {
+            "root": node.model_dump(mode="json"),
+            "cwd": cwd,
+            # Retain the existing continuation identity for saved sessions.
+            "additional_directories": (
+                *workspaces[1:],
+                *((str(thread_files),) if thread_files else ()),
+            ),
+        }
+        if composition.role != "ordinary":
+            digest_payload["role"] = composition.role
         return AcpTurn(
             sessions=self.acp_sessions,
             resource=node.resource,
-            digest=canonical_digest(
-                {
-                    "root": node.model_dump(mode="json"),
-                    "cwd": cwd,
-                    # Retain the existing continuation identity for saved sessions.
-                    "additional_directories": (
-                        *workspaces[1:],
-                        *((str(thread_files),) if thread_files else ()),
-                    ),
-                }
-            ),
+            digest=canonical_digest(digest_payload),
             setup=AcpSessionSetup(
                 cwd=cwd,
                 instructions=(*node.global_guidance, node.resource.instructions),
@@ -570,7 +571,7 @@ class RootRunExecutor:
             source = await self._required_configuration()
             if model_overrides is None and previous is not None:
                 # Nobody selected a Model for this admission; keep the previous Run's selection.
-                model_overrides = previous.model_overrides
+                model_overrides = normalize_codex_model_overrides(previous.root.model, previous.model_overrides)
             published = await self._compositions.publish(source, selection, model_overrides=model_overrides)
         else:
             captured = await self._store.objects.read_model(restart.composition, ResolvedRunComposition)

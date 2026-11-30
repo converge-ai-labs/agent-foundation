@@ -60,7 +60,9 @@ Every route requires a credential except the health routes, the OpenAPI document
 
 A missing or dead credential is 401 `unauthenticated`. Every authenticated response, a route's own response and an error after authentication included, carries `Cache-Control: no-store` (stored content keeps its own `private, no-store`, [representations](#representations)) and any renewed login cookie.
 
-On API-serving roles, an explicitly supplied `Authorization` header is authenticated before HTTP route admission, including public paths. Public paths remain accessible without a credential; supplying an invalid credential yields 401. A Run credential also requires explicit operation admission even on a public path.
+On API-serving roles, Service-authenticated paths validate an explicitly supplied `Authorization` header before HTTP route admission, including public paths. Those public paths remain accessible without a credential; supplying an invalid credential yields 401. A Run credential also requires explicit operation admission even on those public paths.
+
+[Connector signature callbacks](16-connector-events.md#durable-receipt) and third-party App webhooks instead authenticate their sender through their own protocol. They ignore Service credentials, including Run credentials; those credentials cannot replace a valid sender signature.
 
 While the distribution keeps the local authenticator, the OpenAPI document declares these credentials as the security schemes `apiKey` (bearer), `loginSession` (the cookie) and `csrf` (the `X-CSRF-Token` header). Every authenticated operation accepts `apiKey` or `loginSession`, the latter together with `csrf` on methods other than GET, HEAD and OPTIONS; the public operations declare no scheme.
 
@@ -371,6 +373,8 @@ Retained-execution list, detail and bounded-result queries are admitted to MCP u
 | `/sessions/{session}/threads`           | GET                | [05](05-runs.md#reads)                            |
 | `/sessions/{session}/stream`            | GET                | [07](07-facts-and-delivery.md#the-session-stream) |
 | `/threads`                              | GET, POST          | [05](05-runs.md#submit-and-accept)                |
+| `/realtime`                             | GET                | [09](09-runtime.md#realtime-conversations)        |
+| `/realtime/sessions`                    | POST               | [09](09-runtime.md#realtime-conversations)        |
 | `/threads/{thread}`                     | GET, PATCH         | [05](05-runs.md#reads)                            |
 | `/threads/{thread}/archive`             | POST               | [05](05-runs.md#waiting-interrupt-and-fork)       |
 | `/threads/{thread}/runs`                | GET                | [05](05-runs.md#reads)                            |
@@ -394,6 +398,12 @@ Retained-execution list, detail and bounded-result queries are admitted to MCP u
 | `/runs/{run}/lineage`                   | GET                | [05](05-runs.md#reads)                            |
 | `/runs/{run}/attempts`                  | GET                | [05](05-runs.md#reads)                            |
 | `/runs/{run}/attempts/{attempt}`        | GET                | [05](05-runs.md#reads)                            |
+
+**Realtime sessions (Alpha).** `GET /api/v1/realtime` reports availability, transports, input capabilities, model audio rates, interruption support and the server maximum call duration. `POST /api/v1/realtime/sessions` returns a single-use ticket, both audio rates and the effective `max_duration_seconds`. Both responses carry `maturity: "alpha"`. If configured, `control.realtime_ice_servers` is returned only with WebRTC tickets; credentials are delivered to the caller and omitted from logs. `accepts_images` is `false` and `supported_image_types` is empty while image input is unavailable on this protocol.
+
+Clients redeem the ticket at `/api/v1/workspaces/{workspace_id}/realtime`. WebSocket `error` frames carry a machine-readable `code`; `sealed` frames carry an optional `reason`. `realtime_transport_failed` and `worker_draining` can be retried with a fresh ticket once the Thread is eligible. `duration_limit`, `idle_timeout`, `usage_limit_exceeded` and `authority_revoked` identify terminal outcomes. [Realtime conversations](09-runtime.md#realtime-conversations) owns the call lifecycle, limits and media rules.
+
+**Realtime session playback.** Realtime WebSocket output uses raw PCM binary frames. The initial offset is zero. Each frame starts at the preceding frame’s end unless a JSON `playback_position` event supplies the `offset` of the next binary frame after a discontinuity. A PCM client sends `interrupt.played_bytes` in this coordinate system at the actual device playhead, discards its outstanding playback, and resumes on `interrupted`. Playback-only clients may ignore position updates. WebRTC uses provider-side playback and truncation semantics. After interrupting WebRTC audio, mute the media element and unmute on `playback_start` for OpenAI Realtime or `playback_end` for GPT-Live. Service sends `playback_end` when the interrupted exchange finishes, or immediately if it already finished.
 
 ### Environments
 
@@ -474,3 +484,7 @@ A file `{path}` is the file's path in the memory, with its `/` separators. A fil
 - `thread-stream.schema.json`, the JSON Schema of each thread-stream frame's `data`, keyed by SSE event name (`delta`, `boundary`, `changed`, `reset`, `gap`).
 
 `make service-contract-generate` exports both and regenerates the Console's typed client; `make service-contract-check` fails when either export or the client differs from the code. A change to a route, schema or frame updates these exports in the same change.
+
+## Connector event routes
+
+[Connector events](16-connector-events.md#http-surface) owns event directory, callback setup, subscriptions and history routes. Only the exact `POST /connector-webhooks/{provider_id}` uses provider signatures in place of Service credentials; other paths keep ordinary authentication.

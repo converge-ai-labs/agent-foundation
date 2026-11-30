@@ -11,7 +11,12 @@ import {
   placeholder,
   tooltips,
 } from "@codemirror/view";
-import { Compartment, Prec, type Transaction } from "@codemirror/state";
+import {
+  Compartment,
+  Prec,
+  type StateEffect,
+  type Transaction,
+} from "@codemirror/state";
 import {
   autocompletion,
   completionKeymap,
@@ -55,6 +60,17 @@ function typedSkillTrigger(tr: Transaction) {
     if (/[$/]/.test(inserted.toString())) triggered = true;
   });
   return triggered;
+}
+
+function composerPlaceholder(prediction: string | undefined, hint: string) {
+  return prediction
+    ? placeholder((view) => {
+        const ghost = view.dom.ownerDocument.createElement("span");
+        ghost.className = predictionStyles.ghost;
+        ghost.textContent = prediction;
+        return ghost;
+      })
+    : placeholder(hint);
 }
 
 function acpCommandPrefix(text: string) {
@@ -164,6 +180,7 @@ export function ComposerEditor({
   const externalCommands = !!acpCommands?.length;
   load.current = loadSkills;
   const currentView = useRef<EditorView | null>(null);
+  const refreshEditor = useRef(() => {});
   const shortcut = useComposerSendShortcut();
   const shortcutRef = useRef(shortcut);
   shortcutRef.current = shortcut;
@@ -293,6 +310,40 @@ export function ComposerEditor({
       }
       awareness.emit("change", [{ added, updated: [], removed }, "server"]);
     };
+    const placeholderInputs = () =>
+      [
+        predictionRef.current?.text,
+        translate.current("Ask anything, or describe a task…"),
+      ] as const;
+    let shownAttributes = currentAttributes.current;
+    let [shownPrediction, shownHint] = placeholderInputs();
+    // CodeMirror discards DOM input it has not read yet when another
+    // transaction is dispatched, and iOS reads composition edits a frame late.
+    // Refreshes from outside the editor wait until it has read the composition.
+    let settling = false;
+    let stale = false;
+    let frame = 0;
+    const refresh = () => {
+      stale = true;
+      if (disposed || settling || view.compositionStarted) return;
+      stale = false;
+      const effects: StateEffect<unknown>[] = [refreshAttachments.of(null)];
+      if (currentAttributes.current !== shownAttributes) {
+        shownAttributes = currentAttributes.current;
+        effects.push(attributes.current.reconfigure(shownAttributes));
+      }
+      const [prediction, hint] = placeholderInputs();
+      if (prediction !== shownPrediction || hint !== shownHint) {
+        [shownPrediction, shownHint] = [prediction, hint];
+        effects.push(
+          placeholderSlot.current.reconfigure(
+            composerPlaceholder(prediction, hint),
+          ),
+        );
+      }
+      syncPresence();
+      view.dispatch({ effects });
+    };
     const view = new EditorView({
       parent: host.current,
       doc: doc.getText("text").toString(),
@@ -344,6 +395,13 @@ export function ComposerEditor({
           compositionend: (_event, editor) => {
             editor.dom.classList.remove(predictionStyles.composing);
             compositionRef.current?.(false);
+            settling = true;
+            cancelAnimationFrame(frame);
+            // Runs after the read CodeMirror deferred to this frame.
+            frame = requestAnimationFrame(() => {
+              settling = false;
+              if (stale) refresh();
+            });
           },
         }),
         ...(attachments
@@ -355,9 +413,11 @@ export function ComposerEditor({
               ),
             ]
           : []),
-        attributes.current.of(currentAttributes.current),
+        attributes.current.of(shownAttributes),
         skills.current.of([]),
-        placeholderSlot.current.of([]),
+        placeholderSlot.current.of(
+          composerPlaceholder(shownPrediction, shownHint),
+        ),
         keymap.of([
           { key: "Tab", run: (view) => acceptRef.current?.(view) ?? false },
           {
@@ -439,6 +499,7 @@ export function ComposerEditor({
     });
     view.scrollDOM.classList.add("a13n-scrollbar");
     currentView.current = view;
+    refreshEditor.current = refresh;
     if (editor) editor.current = view;
     window.addEventListener("blur", clearCursor);
     document.addEventListener("visibilitychange", clearCursor);
@@ -446,18 +507,18 @@ export function ComposerEditor({
     const unsubscribe = draft.subscribe(() => {
       if (scheduled) return;
       scheduled = true;
+      // Draft changes can arrive during a CodeMirror update.
       queueMicrotask(() => {
         scheduled = false;
-        if (!disposed) {
-          syncPresence();
-          view.dispatch({ effects: refreshAttachments.of(null) });
-        }
+        refresh();
       });
     });
     syncPresence();
     return () => {
       disposed = true;
       clearTimeout(idle);
+      cancelAnimationFrame(frame);
+      refreshEditor.current = () => {};
       unsubscribe();
       window.removeEventListener("blur", clearCursor);
       document.removeEventListener("visibilitychange", clearCursor);
@@ -475,37 +536,14 @@ export function ComposerEditor({
     };
   }, [draft, doc, editor]);
   useEffect(() => {
-    const text = prediction?.text;
-    currentView.current?.dispatch({
-      effects: placeholderSlot.current.reconfigure(
-        text
-          ? placeholder((view) => {
-              const ghost = view.dom.ownerDocument.createElement("span");
-              ghost.className = predictionStyles.ghost;
-              ghost.textContent = text;
-              return ghost;
-            })
-          : placeholder(t("Ask anything, or describe a task…")),
-      ),
-    });
-  }, [prediction?.text, draft, doc, t]);
+    refreshEditor.current();
+  }, [attachments, contentAttributes, prediction?.text, t]);
   useEffect(() => {
     currentView.current?.requestMeasure();
   }, [appearance.sizes.composer]);
   useEffect(() => {
     if (autoFocus) currentView.current?.focus();
   }, [autoFocus, draft, doc, editor]);
-  useEffect(() => {
-    currentView.current?.dispatch({
-      effects: [
-        attributes.current.reconfigure(contentAttributes),
-        refreshAttachments.of(null),
-      ],
-    });
-  }, [contentAttributes]);
-  useEffect(() => {
-    editor?.current?.dispatch({ effects: refreshAttachments.of(null) });
-  }, [attachments, editor]);
   useEffect(() => {
     const view = currentView.current;
     if (!view) return;

@@ -16,7 +16,10 @@ Create an agent in Console (**Agents → Create manually**) or via `POST /api/v1
 ```json
 {
   "name": "Support",
-  "config": {"model": "your-model-key", "instructions": "Answer product questions precisely."}
+  "config": {
+    "model": "your-model-key",
+    "instructions": "Answer product questions precisely."
+  }
 }
 ```
 
@@ -32,6 +35,10 @@ Call `POST /api/v1/threads` with a unique `Idempotency-Key` header to create a t
 
 Search past conversations across `/sessions`, `/threads`, and `/runs` with `?text_query=...`.
 
+## Start a realtime conversation from an app
+
+Use the [Realtime API (Alpha)](realtime.md) on a `control` or `all` replica. Select a realtime primary model, request a single-use ticket from your app backend, and hand the ticket to the client to connect. After `ready`, the client can send text, audio, or images using the selected model’s supported transport and inputs. A new call can continue saved history on the same idle thread.
+
 ## Submit a message
 
 Send follow-ups to `POST /api/v1/threads/{thread_id}/inbox` with `agent_id`, `payload`, optional `delivery`, and a fresh `Idempotency-Key`:
@@ -42,7 +49,12 @@ Send follow-ups to `POST /api/v1/threads/{thread_id}/inbox` with `agent_id`, `pa
 Manage queued `pending` entries with the thread's `If-Match` via `PATCH` / `DELETE /api/v1/threads/{thread_id}/inbox/{entry_id}` and `PUT .../inbox/order`. Pass one-run overrides or request caps via `options`:
 
 ```json
-{"options": {"max_usage": {"requests": 40}, "overrides": {"instructions": "Answer in German."}}}
+{
+  "options": {
+    "max_usage": { "requests": 40 },
+    "overrides": { "instructions": "Answer in German." }
+  }
+}
 ```
 
 <span id="caller-headers"></span> <span id="command-environment-variables"></span> <span id="retained-tool-executions"></span>

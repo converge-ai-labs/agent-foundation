@@ -17,17 +17,22 @@ The provider type determines which calling APIs a model may use. The first API i
 
 | Provider type                                                      | Model APIs                                                                        |
 | ------------------------------------------------------------------ | --------------------------------------------------------------------------------- |
-| `openai`, `azure_openai`                                           | `openai.responses`, `openai.chat_completions`                                     |
+| `openai`                                                           | `openai.responses`, `openai.chat_completions`, `openai.realtime`, `openai.live`   |
+| `azure_openai`                                                     | `openai.responses`, `openai.chat_completions`, `azure.realtime`                   |
 | `anthropic`                                                        | `anthropic.messages`                                                              |
-| `google_gemini`, `google_vertex`                                   | `google.generate_content`                                                         |
+| `google_gemini`                                                    | `google.generate_content`, `google.realtime`                                      |
+| `google_vertex`                                                    | `google.generate_content`                                                         |
 | `aws_bedrock`                                                      | `bedrock.converse`, `bedrock_mantle.responses`, `bedrock_mantle.chat_completions` |
 | `openrouter`                                                       | `openrouter.chat_completions`                                                     |
-| `fireworks`, `together`, `cerebras`, `sambanova`, `vercel`, `xai`  | `openai.chat_completions`                                                         |
+| `fireworks`, `together`, `cerebras`, `sambanova`, `vercel`         | `openai.chat_completions`                                                         |
+| `xai`                                                              | `openai.chat_completions`, `xai.realtime`                                         |
 | `ollama`                                                           | `ollama.chat_completions`                                                         |
 | `alibaba_model_studio`, `deepseek`, `moonshot`, `minimax`, `zhipu` | `openai.chat_completions`                                                         |
 | `cloudflare_ai_gateway`                                            | `openai.chat_completions`                                                         |
 | `typesafe`                                                         | `typesafe.system_one`                                                             |
 | `openai_chatgpt`                                                   | `openai.responses`; authorize as described below                                  |
+
+Realtime models use official endpoints. For Azure OpenAI, set `resource_endpoint` on `*.openai.azure.com`. See the [Realtime API (Alpha)](realtime.md#choose-a-provider-and-transport) for endpoint and header restrictions.
 
 API clients create accounts at `/api/v1/model-providers`. Read `GET /api/v1/provider-types/model` for the deployment's configuration, credential, and request-setting schemas. Most API-key types accept `credential: {"api_key": "..."}` and an optional `config.base_url`. [Provider operations](resources.md#providers) covers saving, testing, and rotating credentials.
 
@@ -42,7 +47,7 @@ For these Chat Completions providers, keep the full upstream model ID and use th
 | `vercel`      | `https://ai-gateway.vercel.sh/v1`       | `vercel`        |
 | `xai`         | `https://api.x.ai/v1`                   | `xai`, `x-ai`   |
 
-For example, Fireworks uses IDs such as `accounts/fireworks/models/llama-v3p3-70b-instruct`, Together uses `meta-llama/Llama-3.3-70B-Instruct-Turbo`, and Vercel uses gateway IDs such as `anthropic/claude-sonnet-4.6`. Choose an ID available to your account. These integrations use HTTP Chat Completions, without Responses API or xAI native server-side search tools. All except Vercel offer a connection-only test; Vercel's public model list cannot validate credentials, so verify access with a model request.
+For example, Fireworks uses IDs such as `accounts/fireworks/models/llama-v3p3-70b-instruct`, Together uses `meta-llama/Llama-3.3-70B-Instruct-Turbo`, and Vercel uses gateway IDs such as `anthropic/claude-sonnet-4.6`. Choose an ID available to your account. These endpoints are for HTTP Chat Completions. That API does not expose Responses or xAI native server-side search tools. Use `xai.realtime` for Grok Voice. All except Vercel offer a connection-only test; Vercel's public model list cannot validate credentials, so verify access with a model request.
 
 For **Google Vertex AI**, match the credential to your access method:
 

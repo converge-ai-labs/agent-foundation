@@ -53,6 +53,8 @@ model_characteristics:
 
 3. Run `a13n-harness-ui config validate`, then select `/model model-codex` and test a prompt.
 
+Codex subscription Models use the provider’s default reasoning mode. Harness UI hides **Reasoning mode** and ignores any older Pro or Standard selection when you send or retry. You can still adjust thinking effort and speed. Explicit Reasoning mode is available on supported OpenAI Responses API Models.
+
 ## Model file reference
 
 Every Model file requires `schema_version: "1"`, `kind: model`, a unique `model-` ID, and `name`:
@@ -102,6 +104,10 @@ Use `model_configuration.base_url` for custom HTTP/API-key endpoints or gateways
 | Codex / Grok   | `a13n-harness-ui login codex` / `grok`  | Browser OAuth; supports named account groups                  |
 | ChatGPT        | `a13n-harness-ui login chatgpt`         | OAuth callback-URL paste flow                                 |
 | GitHub Copilot | `a13n-harness-ui login copilot`         | Device authorization flow using the public Copilot App ID     |
+
+In **Settings → Accounts → Subscription accounts**, choose **Sign in again** when Codex has rejected your authorization. If only the usage refresh failed, choose **Retry refresh**. The card shows when it last obtained the saved allowance.
+
+Harness UI skips accounts that require reauthentication when routing requests. If the login was imported from a CLI, sign in here to create an independent Harness UI session and keep the CLI login unchanged.
 
 ### GitHub Copilot subscription
 

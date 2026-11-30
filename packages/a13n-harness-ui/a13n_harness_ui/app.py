@@ -124,6 +124,7 @@ from a13n_harness_ui.configuration.models import (
     McpRemoteTransport,
     PairedDeviceAuthentication,
     ProjectResource,
+    WebUiShortcutsConfiguration,
 )
 from a13n_harness_ui.configuration.mutation import validate_configuration_source
 from a13n_harness_ui.configuration.setup import (
@@ -266,7 +267,7 @@ from a13n_harness_ui.model_accounts.codex import BoundCodexCredentialSource
 from a13n_harness_ui.model_accounts.copilot import CopilotAccountStore, CopilotLoginCallback
 from a13n_harness_ui.model_accounts.login import LoginRequest, LoginSessions, LoginStatus
 from a13n_harness_ui.model_accounts.managed import SubscriptionAccount, SubscriptionAccounts
-from a13n_harness_ui.model_accounts.models import AccountCandidate, AccountSelection
+from a13n_harness_ui.model_accounts.models import AccountCandidate, AccountSelection, Availability, RequiredAction
 from a13n_harness_ui.model_accounts.provider_usage import CopilotUsage, read_copilot_usage
 from a13n_harness_ui.model_accounts.subscriptions import (
     SubscriptionAccountCreate,
@@ -274,7 +275,13 @@ from a13n_harness_ui.model_accounts.subscriptions import (
     SubscriptionAccountView,
     SubscriptionCatalog,
 )
-from a13n_harness_ui.model_accounts.usage import CodexUsage, CodexUsageClient, ResetRequest, ResetResult
+from a13n_harness_ui.model_accounts.usage import (
+    CodexUsage,
+    CodexUsageClient,
+    ResetRequest,
+    ResetResult,
+    UsageSignInRequired,
+)
 from a13n_harness_ui.model_accounts.usage_cache import SubscriptionUsage, UsageSnapshot
 from a13n_harness_ui.model_authoring import (
     ModelChoice,
@@ -405,7 +412,7 @@ from a13n_harness_ui.surfaces import (
     TranscriptPage,
 )
 from a13n_harness_ui.terminal_projection import TerminalProjectionService
-from a13n_harness_ui.thread_capability import ThreadCollaborationCapability, ThreadToolController
+from a13n_harness_ui.thread_capability import ThreadCollaborationCapability, ThreadLinksCapability, ThreadToolController
 from a13n_harness_ui.thread_files import (
     MAX_ATTACHMENTS,
     MAX_INPUT_BYTES,
@@ -415,6 +422,8 @@ from a13n_harness_ui.thread_files import (
     ThreadAttachment,
     ThreadFiles,
 )
+from a13n_harness_ui.thread_link_models import ThreadLinkKind, ThreadLinksView
+from a13n_harness_ui.thread_links import WORKTREE_PRESET, ThreadLinks
 from a13n_harness_ui.thread_projection import ThreadProjectionService
 from a13n_harness_ui.thread_service import (
     MessageRewind,
@@ -467,7 +476,9 @@ class AppStatus(BaseModel):
     memory_organization: MemoryOrganizationStatus | None = None
     input_prediction_enabled: bool = False
     send_shortcut: ComposerSendShortcut = "enter"
+    shortcuts: WebUiShortcutsConfiguration = Field(default_factory=WebUiShortcutsConfiguration)
     coordinator_by_default: bool = False
+    inbox_auto_mark_read: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -590,6 +601,11 @@ class HarnessUiApp:
         self._thread_files = thread_files
         self._host_files = HostFiles(enabled=share_computer)
         self._host_git = HostGit(enabled=share_computer)
+        self._thread_links = ThreadLinks(
+            store.threads,
+            self._host_git,
+            changed=lambda thread_id: summary_hub.publish_nowait(kind="thread_links", thread_id=thread_id),
+        )
         self._host_terminal = HostTerminal(enabled=share_computer)
         self._shared_drafts: dict[str, SharedDraft] = {}
         self._shared_drafts_lock = Lock()
@@ -672,6 +688,10 @@ class HarnessUiApp:
         if self._inbox is None:
             raise HarnessUiError("Inbox is available only in WebUI.", code="inbox_unavailable")
         return self._inbox
+
+    async def _inbox_auto_mark_read(self) -> bool:
+        configuration = await self._configurations.current()
+        return configuration is None or configuration.document.inbox.auto_mark_read
 
     def voice(self) -> VoiceController:
         if self._voice is None:
@@ -992,8 +1012,14 @@ class HarnessUiApp:
                 memory_organization=self._memory_organizer.status(configuration),
                 input_prediction_enabled=configuration is not None and configuration.document.input_prediction.enabled,
                 send_shortcut=configuration.document.webui.send_shortcut if configuration is not None else "enter",
+                shortcuts=(
+                    configuration.document.webui.shortcuts
+                    if configuration is not None
+                    else WebUiShortcutsConfiguration()
+                ),
                 coordinator_by_default=configuration is not None
                 and configuration.document.webui.coordinator_by_default,
+                inbox_auto_mark_read=configuration is None or configuration.document.inbox.auto_mark_read,
                 state=self._state,
                 object_count=await self._store.object_count(),
                 accepted_generation_digest=current_digest,
@@ -1671,6 +1697,14 @@ class HarnessUiApp:
                 await self._summary_hub.publish(kind="thread", thread_id=coordinator_thread_id)
             return await self._projections.get_thread(thread.thread_id)
 
+    async def thread_links(self, thread_id: str) -> ThreadLinksView:
+        async with self._operation():
+            return await self._thread_links.view(thread_id)
+
+    async def unlink_thread_resource(self, thread_id: str, kind: ThreadLinkKind, target: str) -> None:
+        async with self._operation():
+            await self._thread_links.unlink(thread_id, kind, target)
+
     async def fork_thread(self, thread_id: str) -> ThreadSummary:
         """Copy an independent ordinary Thread without admitting a Run."""
         async with self._operation():
@@ -1753,7 +1787,8 @@ class HarnessUiApp:
                     raise ThreadError(
                         "Resolve pending decisions before converting this Thread.", code="thread_deferred_pending"
                     )
-                await self._threads.promote_coordinator(thread_id)
+                if await self._threads.promote_coordinator(thread_id):
+                    await self._acp_sessions.retire(thread_id)
             await self._summary_hub.publish(kind="thread", thread_id=thread_id)
             return await self._projections.get_thread(thread_id)
 
@@ -3037,7 +3072,7 @@ class HarnessUiApp:
         skill_references: tuple[SkillReference, ...] = (),
         input_surface: Literal["tui", "webui"] | None = None,
         environment: EnvironmentSelectionPatch | None = None,
-        mode: GoalMode = "normal",
+        mode: GoalMode | Literal["worktree"] = "normal",
         app_context: tuple[AppContextReference, ...] = (),
         mcp_app_view: AppView | None = None,
         draft: DraftCapture | None = None,
@@ -3049,12 +3084,27 @@ class HarnessUiApp:
         """Submit a user turn with optional synchronous admission guards and receipt handoff."""
         prompt = deepcopy(prompt)
         attachment_ids = tuple(attachment_ids)
-        if mode not in {"normal", "goal"}:
+        if mode not in {"normal", "goal", "worktree"}:
             raise ValueError("Unknown submission mode")
         if thread_id == BOT_THREAD_ID:
             raise ThreadError("Send Bot messages through Bot chat.", code="bot_chat_required")
         async with self._operation():
-            await self._threads.require_interactive(thread_id)
+            thread = await self._threads.require_interactive(thread_id)
+            if mode == "worktree":
+                if input_surface != "webui":
+                    raise ValueError("Worktree mode is a WebUI submission mode.")
+                selection = environment or EnvironmentSelectionPatch()
+                default_environment = (
+                    selection.default_environment
+                    if "default_environment" in selection.model_fields_set
+                    else thread.configuration.default_environment
+                )
+                await self._thread_links.require_worktree_mode(
+                    thread,
+                    selection.environment_profile_id or thread.configuration.environment_profile_id,
+                    selection.local_roots if selection.local_roots is not None else thread.configuration.local_roots,
+                    default_environment,
+                )
             draft_clear = await self._prepare_draft_clear(thread_id, draft, reset_mode=True)
             selected_context = await self._apps().capture_context(thread_id, app_context) if app_context else ()
             goal = None
@@ -3087,6 +3137,12 @@ class HarnessUiApp:
                 environment=environment,
                 mutation=mutation,
             )
+            if mode == "worktree":
+                preset = TextContent(
+                    WORKTREE_PRESET,
+                    metadata={"display": False, "source_id": "a13n-harness-ui.worktree-mode"},
+                )
+                prompt = (preset, *((prompt,) if isinstance(prompt, str) else prompt))
             if selected_context:
                 prompt = tuple([prompt] if isinstance(prompt, str) else prompt) + tuple(
                     TextContent(
@@ -3560,9 +3616,10 @@ class HarnessUiApp:
             providers: list[SetupProvider] = []
             for provider in Provider:
                 try:
-                    account = await self._account(provider).inspect()
+                    account = await self._inspect_builtin_model_account(provider)
                     selected = account.usable or (
-                        account.availability.value == "available" and account.required_action.value == "refresh"
+                        account.availability is Availability.AVAILABLE
+                        and account.required_action is RequiredAction.REFRESH
                     )
                     providers.append(
                         SetupProvider(
@@ -3570,6 +3627,9 @@ class HarnessUiApp:
                             available=selected,
                             selected=selected,
                             action=account.required_action.value,
+                            diagnostic=account.message
+                            if account.required_action is RequiredAction.REAUTHENTICATE
+                            else None,
                         )
                     )
                 except (AccountStoreError, AppStateError) as exc:
@@ -4013,7 +4073,18 @@ class HarnessUiApp:
         async with self._operation():
             if self._catalog.model_providers.get(provider) is not None:
                 return await self._inspect_plugin_account(provider)
-            return await self._account(self._builtin_account_provider(provider)).inspect()
+            return await self._inspect_builtin_model_account(self._builtin_account_provider(provider))
+
+    async def _inspect_builtin_model_account(self, provider: Provider) -> AccountProjection:
+        if provider in {Provider.CODEX, Provider.GROK}:
+            try:
+                account = await self.subscription_accounts.get(f"acct-{provider.value}-default")
+            except AccountStoreError:
+                pass
+            else:
+                projection, _ = await self.subscription_usage.inspect(account)
+                return projection
+        return await self._account(provider).inspect()
 
     async def login_model_account(
         self,
@@ -4027,21 +4098,29 @@ class HarnessUiApp:
                 if self._copilot_login is None:
                     raise AppStateError("No Copilot login flow is registered.", code="model_account_login_unavailable")
                 return await self._copilot_account.login(self._copilot_login, allow_account_switch=allow_account_switch)
+            account_id = f"acct-{selected.value}-default"
             if selected is Provider.CODEX:
                 if self._codex_login is None:
                     raise AppStateError(
                         "No Codex login flow is registered.",
                         code="model_account_login_unavailable",
                     )
-                return await self.subscription_accounts.login_codex("acct-codex-default", self._codex_login)
-            account = self._account(Provider.GROK)
-            assert isinstance(account, GrokAccountStore)
-            if self._grok_login is None:
-                raise AppStateError(
-                    "No Grok login flow is registered.",
-                    code="model_account_login_unavailable",
-                )
-            return await self.subscription_accounts.login_grok("acct-grok-default", self._grok_login)
+                projection = await self.subscription_accounts.login_codex(account_id, self._codex_login)
+            else:
+                account = self._account(Provider.GROK)
+                assert isinstance(account, GrokAccountStore)
+                if self._grok_login is None:
+                    raise AppStateError(
+                        "No Grok login flow is registered.",
+                        code="model_account_login_unavailable",
+                    )
+                projection = await self.subscription_accounts.login_grok(account_id, self._grok_login)
+            try:
+                await self.subscription_usage.refresh(account_id)
+            except AccountStoreError:
+                # Credential publication has already succeeded.
+                pass
+            return projection
 
     async def logout_model_account(self, provider: Provider | str) -> bool:
         async with self._operation():
@@ -4270,11 +4349,12 @@ class HarnessUiApp:
             views = []
             for account in await self.subscription_accounts.list():
                 account = await self.subscription_accounts.get(account.id)
+                authentication, usage = await self.subscription_usage.inspect(account)
                 views.append(
                     SubscriptionAccountView(
                         account=account,
-                        authentication=await self.subscription_accounts.store(account).inspect(),
-                        usage=await self.subscription_usage.read(account),
+                        authentication=authentication,
+                        usage=usage,
                     )
                 )
             current = await self._configurations.current()
@@ -4290,7 +4370,8 @@ class HarnessUiApp:
                 if account_id == f"acct-{provider}-default":
                     return await self._inspect_plugin_account(provider)
             account = await self.subscription_accounts.get(account_id)
-            return await self.subscription_accounts.store(account).inspect()
+            authentication, _ = await self.subscription_usage.inspect(account)
+            return authentication
 
     async def create_subscription_account(self, request: SubscriptionAccountCreate) -> SubscriptionAccount:
         async with self._operation():
@@ -4345,6 +4426,9 @@ class HarnessUiApp:
                     return await CodexUsageClient(
                         account, client, expected_account_id=native.upstream_account_id
                     ).read()
+            except UsageSignInRequired as exc:
+                await self.subscription_usage.mark_reauthenticate(native, exc)
+                raise AppStateError(str(exc), code="subscription_usage_failed") from None
             except ValueError as exc:
                 raise AppStateError(str(exc), code="subscription_usage_failed") from None
 
@@ -4362,19 +4446,24 @@ class HarnessUiApp:
                     "The reset confirmation does not match the selected account.",
                     code="subscription_reset_identity_mismatch",
                 )
-            try:
-                async with httpx2.AsyncClient(verify=outbound_tls_verify()) as client:
-                    result = await CodexUsageClient(
-                        account,
-                        client,
-                        expected_account_id=request.account_id,
-                    ).redeem(request)
-            except ValueError as exc:
-                raise AppStateError(str(exc), code="subscription_reset_unconfirmed") from None
+            async with httpx2.AsyncClient(verify=outbound_tls_verify()) as client:
+                usage_client = CodexUsageClient(account, client, expected_account_id=request.account_id)
+                try:
+                    result = await usage_client.redeem(request)
+                except UsageSignInRequired as exc:
+                    await self.subscription_usage.mark_reauthenticate(native, exc)
+                    raise AppStateError(str(exc), code="subscription_reset_unconfirmed") from None
+                except ValueError as exc:
+                    if usage_client.grant_rejection is not None:
+                        await self.subscription_usage.mark_reauthenticate(native, usage_client.grant_rejection)
+                    raise AppStateError(str(exc), code="subscription_reset_unconfirmed") from None
             # A confirmed redemption stays successful even if a concurrent logout
             # prevents updating its advisory usage snapshot.
             try:
-                await self.subscription_usage.refresh(account_id, force=True)
+                if usage_client.grant_rejection is not None:
+                    await self.subscription_usage.mark_reauthenticate(native, usage_client.grant_rejection)
+                else:
+                    await self.subscription_usage.refresh(account_id, force=True)
             except AccountStoreError:
                 pass
             return result
@@ -5066,6 +5155,7 @@ async def open_harness_ui_app(
                     store=store,
                     projections=projections,
                     summaries=summary_hub,
+                    auto_mark_read=app._inbox_auto_mark_read,
                     notify=web_push.enqueue if web_push is not None else None,
                 )
                 thread_tools = ThreadToolController(
@@ -5087,6 +5177,18 @@ async def open_harness_ui_app(
                         [
                             ThreadCollaborationCapability(
                                 controller=thread_tools, source_thread_id=composition.thread_id, composition=composition
+                            ),
+                            *(
+                                [
+                                    ThreadLinksCapability(
+                                        links=app._thread_links,
+                                        thread_id=composition.thread_id,
+                                        allow_host_git=composition.environment_profile.profile_id
+                                        == "environment-native",
+                                    )
+                                ]
+                                if composition.root.source_kind not in {"live", "memory"}
+                                else []
                             ),
                             *(
                                 [
@@ -5124,7 +5226,9 @@ async def open_harness_ui_app(
                         background.start_soon(app._bot.run, automation_owned)
                     if app._voice is not None:
                         app._voice.start(background)
-                    app._logins = LoginSessions(background, app._account, app.subscription_accounts)
+                    app._logins = LoginSessions(
+                        background, app._account, app.subscription_accounts, app.subscription_usage
+                    )
                     background.start_soon(app.subscription_usage.poll)
                     background.start_soon(app._prune_storage_periodically)
                     background.start_soon(app._maintain_read_models)

@@ -2,10 +2,13 @@
 
 import asyncio
 from datetime import timedelta
+from types import SimpleNamespace
+from unittest.mock import Mock, call
 from uuid import uuid4
 
 import pytest
 from a13n_service.infra.db import now, transaction
+from a13n_service.runs import worker
 from a13n_service.runs.claim import claim
 from a13n_service.runs.members import Members
 from a13n_service.runs.tables import RunRow
@@ -13,6 +16,26 @@ from redis.asyncio import Redis
 from sqlalchemy import update
 
 pytestmark = pytest.mark.anyio
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+async def test_worker_reports_realtime_slots_separately(monkeypatch, enabled):
+    ordinary, realtime = Mock(), Mock()
+    monkeypatch.setattr(worker, "SLOTS", ordinary)
+    monkeypatch.setattr(worker, "REALTIME_SLOTS", realtime)
+    runtime = SimpleNamespace(
+        settings=SimpleNamespace(worker=SimpleNamespace(slots=4, realtime_slots=8)),
+        realtime_bridge=object() if enabled else None,
+    )
+    instance = worker.Worker(runtime, Mock())
+    instance.free -= 1
+    instance.realtime_free -= int(enabled)
+    instance._report_slots()
+    assert ordinary.set.call_args_list == [call(3, {"state": "free"}), call(1, {"state": "busy"})]
+    assert realtime.set.call_args_list == [
+        call(7 if enabled else 0, {"state": "free"}),
+        call(int(enabled), {"state": "busy"}),
+    ]
 
 
 async def test_join_leave_restart_and_scope_isolation(redis_url):
@@ -133,8 +156,13 @@ async def test_worker_uses_member_count_and_waits_between_shared_batches(service
         storage=original.storage,
         redis=original.redis,
         executions=original.executions,
+        realtime_bridge=original.realtime_bridge,
         settings=original.settings.model_copy(
-            update={"worker": original.settings.worker.model_copy(update={"slots": 128, "scan_seconds": 0.05})}
+            update={
+                "worker": original.settings.worker.model_copy(
+                    update={"slots": 128, "realtime_slots": 12, "scan_seconds": 0.05}
+                )
+            }
         ),
     )
     membership = SimpleNamespace(refresh=AsyncMock(return_value=count), leave=AsyncMock())
@@ -147,11 +175,14 @@ async def test_worker_uses_member_count_and_waits_between_shared_batches(service
 
     async def take(runtime, **kwargs):
         calls.append((asyncio.get_running_loop().time(), kwargs))
-        if len(calls) == 2:
+        if len(calls) == 3:
             reached.set()
         # Single-worker full batches may immediately refill; all other successful
         # batches must wait even when there are free slots and wake markers.
-        return [SimpleNamespace(attempt_id=f"attempt-{len(calls)}-{i}") for i in range(kwargs["limit"])]
+        return [
+            SimpleNamespace(attempt_id=f"attempt-{len(calls)}-{i}", realtime=kwargs["realtime"])
+            for i in range(kwargs["limit"])
+        ]
 
     worker = module.Worker(runtime, None)
     monkeypatch.setattr(module, "claim", take)
@@ -162,7 +193,10 @@ async def test_worker_uses_member_count_and_waits_between_shared_batches(service
 
     async def finish(lease, control):
         worker.running.pop(lease.attempt_id)
-        worker.free += 1
+        if lease.realtime:
+            worker.realtime_free += 1
+        else:
+            worker.free += 1
         worker.slot_released.set()
 
     async def drain():
@@ -175,10 +209,13 @@ async def test_worker_uses_member_count_and_waits_between_shared_batches(service
     try:
         async with asyncio.timeout(3):
             await reached.wait()
-        assert calls[0][1]["limit"] == expected_limit
-        assert calls[0][1]["members"] == (count if count is not None else 1)
+        assert [(call["realtime"], call["limit"], call["members"]) for _, call in calls[:3]] == [
+            (False, expected_limit, count if count is not None else 1),
+            (True, 8 if count is None else 12, count if count is not None else 1),
+            (False, expected_limit, count if count is not None else 1),
+        ]
         if count != 1:
-            assert calls[1][0] - calls[0][0] >= runtime.settings.worker.scan_seconds
+            assert calls[2][0] - calls[1][0] >= runtime.settings.worker.scan_seconds
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)

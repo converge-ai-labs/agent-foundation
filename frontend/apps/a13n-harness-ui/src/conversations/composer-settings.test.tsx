@@ -30,7 +30,7 @@ const catalog: Schema<"ThreadSelectorCatalog"> = {
     {
       model_id: "one",
       name: "Model One",
-      route: "openai-codex:gpt-6-astra",
+      route: "openai-responses:gpt-6-astra",
       fast: { supported: true, state: "off", ultrafast_supported: true },
       reasoning_mode: { supported: true, state: "pro" },
       thinking: {
@@ -160,6 +160,10 @@ function Input({
     <Composer
       local
       threadId="thread-responsive"
+      routeForModel={(id) =>
+        selectors.models?.find((model) => model.model_id === (id ?? "one"))
+          ?.route
+      }
       activity={{ state: "inactive" }}
       coordinator={{ active: false, available: true }}
       profile={{ display_name: "Tester", color: "#000000" }}
@@ -333,6 +337,29 @@ it.each([false, true])(
   },
 );
 
+it.each(["pro", "standard"] as const)(
+  "hides stale Codex %s and keeps the other model controls",
+  async (mode) => {
+    const user = userEvent.setup();
+    draft.controls = { reasoning_mode: mode, thinking: "low", fast: false };
+    mount({
+      ...catalog,
+      models: catalog.models?.map((model) =>
+        model.model_id === "one"
+          ? { ...model, route: "openai-codex:gpt-6-astra" }
+          : model,
+      ),
+    });
+    await user.click(
+      screen.getByRole("button", { name: "Agent & Model settings" }),
+    );
+    expect(screen.queryByRole("button", { name: "Reasoning mode" })).toBeNull();
+    expect(screen.queryByText("Unavailable selection")).toBeNull();
+    expect(screen.getByRole("button", { name: "Thinking" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Speed" })).toBeTruthy();
+  },
+);
+
 it("preserves an unknown submission and locked choices when the language changes", async () => {
   const user = userEvent.setup();
   draft.modelId = "one";
@@ -461,21 +488,22 @@ it("distinguishes inherited and explicit agents with long names on mobile", asyn
   const user = userEvent.setup();
   const onAgentChange = vi.fn();
   const name = "OpenAI GPT-6 Astra Coding";
-  render(
+  const choices = (agentId: string) => (
     <ThreadRunChoices
       catalog={{
         ...catalog,
         agents: [{ ...catalog.agents[0], name }],
       }}
-      agentId=""
+      agentId={agentId}
       defaultAgentId="writer"
       disabled={false}
       controls={{}}
       onAgentChange={onAgentChange}
       onModelChange={() => {}}
       onControlsChange={() => {}}
-    />,
+    />
   );
+  const view = render(choices(""));
   await user.click(
     screen.getByRole("button", { name: "Agent & Model settings" }),
   );
@@ -490,6 +518,7 @@ it("distinguishes inherited and explicit agents with long names on mobile", asyn
   expect(explicit.getAttribute("aria-pressed")).toBe("false");
   await user.click(explicit);
   expect(onAgentChange).toHaveBeenCalledWith("writer");
+  view.rerender(choices("writer"));
   await user.click(screen.getByRole("button", { name: "Agent" }));
   await user.click(
     screen.getByRole("button", {

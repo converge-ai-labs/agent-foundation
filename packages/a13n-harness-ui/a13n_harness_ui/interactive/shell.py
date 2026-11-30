@@ -2062,6 +2062,8 @@ class CliShell:
                 + f"Mode         {self.status.reasoning_mode_description} (requested)\n"
                 + f"Service tier {self.status.service_tier_text} (requested)\n"
                 + f"Context      {tokens} / {window} tokens\n"
+                + f"Cache rate   {self.status.cache_rate_text}\n"
+                + f"Cache read   {self.status.cache_read_text}\nCache write  {self.status.cache_write_text}\n"
                 + f"Environment  {self.status.environment}\nWorkspace    {self.directory}\n"
                 + f"Session      {self.status.session_id or '(new)'}\nDisplay      {self.status.mode}",
                 kind="info",

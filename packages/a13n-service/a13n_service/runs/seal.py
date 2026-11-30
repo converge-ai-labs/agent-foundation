@@ -116,7 +116,7 @@ def _finish_attempt(
 
 
 def _sealed(session: AsyncSession, run: RunRow, outcome: Outcome, at: datetime) -> None:
-    reason = outcome.failure.code if outcome.failure is not None else None
+    reason = outcome.failure.code if outcome.failure is not None else outcome.reason
     labels = {"status": outcome.status} | ({"reason": reason} if reason is not None else {})
     fields = {"run_id": run.id, "status": outcome.status, "reason": reason}
     duration = max(0, (at - run.created_at).total_seconds())
@@ -205,6 +205,10 @@ async def recover(
     """
     if run.cancel_requested_at is not None:
         await seal(session, runtime, thread, run, attempt, Outcome.cancelled(), at=at)
+        return
+    if run.trigger == "realtime":
+        failure = failure or Failure(code="realtime_unavailable", message="The realtime attempt lost its connection")
+        await seal(session, runtime, thread, run, attempt, Outcome(status="failed", failure=failure), at=at)
         return
     if status == "failed" and run.attempts >= run.max_attempts:
         await seal(session, runtime, thread, run, attempt, Outcome(status="failed", failure=failure), at=at)

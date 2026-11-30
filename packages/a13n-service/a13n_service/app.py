@@ -21,11 +21,13 @@ from fastapi import FastAPI, Request
 from fastapi.dependencies.models import Dependant
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.routing import APIRoute, APIRouter
-from redis.asyncio import Redis
+from redis.asyncio import BlockingConnectionPool, Redis
+from redis.asyncio.retry import Retry
+from redis.backoff import NoBackoff
 from sqlalchemy import text
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from a13n_service.api_access import CredentialAccess
+from a13n_service.api_access import CredentialAccess, connector_callback
 from a13n_service.app_definitions import InstalledApp, app_databases, discover_apps
 from a13n_service.app_plugin_runtime import (
     app_environment_events,
@@ -224,6 +226,22 @@ async def open_runtime(
         decode_responses=True,
     )
     stack.push_async_callback(redis.aclose)
+    from a13n_service.runs.realtime_transport import Bridge
+
+    realtime_redis = Redis.from_pool(
+        BlockingConnectionPool.from_url(
+            config.redis.url.get_secret_value(),
+            max_connections=128,
+            timeout=config.redis.timeout,
+            decode_responses=False,
+            socket_timeout=config.redis.timeout,
+            socket_connect_timeout=config.redis.timeout,
+            retry=Retry(NoBackoff(), 0),
+        )
+    )
+    stack.push_async_callback(realtime_redis.aclose)
+    bridge = Bridge(realtime_redis)
+    stack.push_async_callback(bridge.close)
     client_routing = Routing(config.redis, config.client_environments)
     stack.push_async_callback(client_routing.close)
     telemetry = config.telemetry
@@ -292,6 +310,7 @@ async def open_runtime(
         instrumentation=instrumentation,
         # Backends hold no connection between queries, so the query side needs no lifecycle.
         traces=telemetry.trace_config(),
+        realtime_bridge=bridge,
     )
     runtime = replace(runtime, metrics_proxy=Proxy(runtime))
     for app in apps:
@@ -484,7 +503,14 @@ def build_app(
         redoc_url=None,
         generate_unique_id_function=operation_id,
     )
-    app.add_middleware(BodyLimit, max_bytes=config.server.request_bytes, timeout=config.server.request_timeout)
+    app.add_middleware(
+        BodyLimit,
+        max_bytes=config.server.request_bytes,
+        timeout=config.server.request_timeout,
+        limit_for=lambda scope: (
+            config.connector_events.body_bytes if connector_callback(scope) else config.server.request_bytes
+        ),
+    )
     documented = distribution.routers if serves_api and distribution.authenticator is None else ()
     app.openapi = partial(contract, app, locally_authenticated=documented)
 
@@ -532,6 +558,12 @@ def build_app(
         if serves_api:
             app.include_router(router)
     if serves_api:
+        from a13n_service.runs.realtime import CONNECT_PATH
+        from a13n_service.runs.realtime import connect as connect_realtime
+        from a13n_service.runs.realtime import router as realtime_router
+
+        app.include_router(realtime_router)
+        app.add_api_websocket_route(CONNECT_PATH, connect_realtime)
         from a13n_service.runs.browsers.tables import BrowserRow
         from a13n_service.runs.browsers.viewer import relay as browser_viewer_relay
         from a13n_service.runs.devices.tables import DeviceRow

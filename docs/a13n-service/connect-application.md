@@ -9,6 +9,8 @@ Connect your backend to a tested Service agent using the **Service URL**, **Agen
 
 Open the agent's menu in Console and click **Connect to app**, copy the **Service URL** and **Agent ID**, create or select a workspace API key, and store it as `A13N_API_KEY` on your server.
 
+For live voice, use the [Realtime API (Alpha)](realtime.md). Your backend exchanges its workspace API key for a single-use ticket and passes the ticket to the client.
+
 ## Start with an SDK
 
 Run with Python 3.13 (`uv run --python 3.13 --with 'a13n==0.0.98' call_agent.py`; see [SDK guides](sdks.md#choose-a-client) for TypeScript, Go, and Rust):
@@ -65,3 +67,5 @@ curl --fail-with-body -sS "$A13N_URL/api/v1/runs/$RUN_ID" \
 ```
 
 Confirm the inbox entry is `consumed` by that `RUN_ID`, and send follow-ups to `POST /api/v1/threads/$THREAD_ID/inbox` with a new `Idempotency-Key`. To receive live progress events, subscribe to [session SSE streams](stream-and-read-results.md#follow-a-session-stream) (`$SESSION_ID`) or [webhooks](webhooks.md).
+
+Use built-in [Connector events](connector-events.md) to receive Composio account events and start Agent conversations directly.

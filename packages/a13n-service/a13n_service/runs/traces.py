@@ -201,7 +201,7 @@ async def list_traces(
     after = started_after or before - DEFAULT_WINDOW
     if not timedelta(0) < before - after <= MAX_WINDOW:
         raise invalid("started_after", "the window must end after it starts and span at most 31 days")
-    selected = _selected_attributes(attributes)
+    selected = parse_attribute_selectors(attributes)
     correlation = correlation_attributes(
         scope.organization_id, scope.workspace_id, session_id=session_id, thread_id=thread_id, run_id=run_id
     )
@@ -345,7 +345,7 @@ def _available(traces: TraceProvider | None) -> TraceProvider:
     return traces
 
 
-def _selected_attributes(selectors: Sequence[str]) -> dict[str, str]:
+def parse_attribute_selectors(selectors: Sequence[str]) -> dict[str, str]:
     """Selectors split at their first colon: OpenTelemetry keys are dotted and hold none, while values may."""
     if len(selectors) > MAX_ATTRIBUTE_SELECTORS:
         raise invalid("attribute", f"at most {MAX_ATTRIBUTE_SELECTORS} attribute selectors")

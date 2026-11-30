@@ -26,6 +26,10 @@ To change the display language, open your user menu and select **Language → Di
 
 To return later, open **Sessions** and select **Continue thread**. When a session has several possible main threads, choose one; searching by thread ID opens that exact target. Use Chat to continue the conversation and Debug to inspect execution.
 
+### Talk to an agent
+
+In **Sessions**, choose an agent with a realtime primary model, or select a realtime model in the run options. Choose **Start voice chat** and grant microphone access. During the call, you can speak, type, attach images on supported models, or answer tool approval prompts. Choose **End call** to save the conversation and return to the thread. To continue with an ordinary text run after the call ends, select a non-realtime model. For app integrations, see [Realtime API (Alpha)](realtime.md).
+
 ## Create a conversation branch
 
 Branch when you want to explore another direction while keeping the original conversation:

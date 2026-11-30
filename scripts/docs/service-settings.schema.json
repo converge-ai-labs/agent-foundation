@@ -541,9 +541,101 @@
       "title": "Configuration",
       "type": "object"
     },
+    "ConnectorEvents": {
+      "additionalProperties": false,
+      "description": "Signed ingress bounds and durable event maintenance, owned by control.",
+      "properties": {
+        "public_url": {
+          "anyOf": [
+            {
+              "maxLength": 2048,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Public Url"
+        },
+        "body_bytes": {
+          "default": 262144,
+          "maximum": 1048576,
+          "minimum": 1024,
+          "title": "Body Bytes",
+          "type": "integer"
+        },
+        "pending_per_provider": {
+          "default": 10000,
+          "maximum": 1000000,
+          "minimum": 1,
+          "title": "Pending Per Provider",
+          "type": "integer"
+        },
+        "unmatched_per_provider": {
+          "default": 100,
+          "maximum": 10000,
+          "minimum": 1,
+          "title": "Unmatched Per Provider",
+          "type": "integer"
+        },
+        "unmatched_seconds": {
+          "default": 300,
+          "maximum": 3600,
+          "minimum": 30,
+          "title": "Unmatched Seconds",
+          "type": "integer"
+        },
+        "scan_seconds": {
+          "default": 1,
+          "exclusiveMinimum": 0,
+          "maximum": 60,
+          "title": "Scan Seconds",
+          "type": "number"
+        },
+        "batch": {
+          "default": 32,
+          "maximum": 256,
+          "minimum": 1,
+          "title": "Batch",
+          "type": "integer"
+        },
+        "max_attempts": {
+          "default": 10,
+          "maximum": 100,
+          "minimum": 1,
+          "title": "Max Attempts",
+          "type": "integer"
+        },
+        "payload_days": {
+          "default": 7,
+          "maximum": 365,
+          "minimum": 1,
+          "title": "Payload Days",
+          "type": "integer"
+        },
+        "retention_days": {
+          "default": 30,
+          "maximum": 3650,
+          "minimum": 1,
+          "title": "Retention Days",
+          "type": "integer"
+        }
+      },
+      "title": "ConnectorEvents",
+      "type": "object"
+    },
     "Control": {
       "additionalProperties": false,
       "properties": {
+        "realtime_ice_servers": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/IceServerConfig"
+          },
+          "title": "Realtime Ice Servers",
+          "type": "array"
+        },
         "update_notices_enabled": {
           "default": true,
           "title": "Update Notices Enabled",
@@ -931,6 +1023,56 @@
         }
       },
       "title": "Environments",
+      "type": "object"
+    },
+    "IceServerConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "urls": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          ],
+          "title": "Urls"
+        },
+        "username": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Username"
+        },
+        "credential": {
+          "anyOf": [
+            {
+              "format": "password",
+              "type": "string",
+              "writeOnly": true
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Credential"
+        }
+      },
+      "required": [
+        "urls"
+      ],
+      "title": "IceServerConfig",
       "type": "object"
     },
     "Kind": {
@@ -2585,6 +2727,51 @@
     "Worker": {
       "additionalProperties": false,
       "properties": {
+        "realtime_slots": {
+          "default": 8,
+          "maximum": 1024,
+          "minimum": 1,
+          "title": "Realtime Slots",
+          "type": "integer"
+        },
+        "realtime_max_duration_seconds": {
+          "default": 1800,
+          "maximum": 14400,
+          "minimum": 30,
+          "title": "Realtime Max Duration Seconds",
+          "type": "integer"
+        },
+        "realtime_idle_seconds": {
+          "default": 300,
+          "maximum": 3600,
+          "minimum": 0,
+          "title": "Realtime Idle Seconds",
+          "type": "integer"
+        },
+        "realtime_call_limit": {
+          "default": 32,
+          "minimum": 1,
+          "title": "Realtime Call Limit",
+          "type": "integer"
+        },
+        "realtime_pcm_limit": {
+          "default": 8,
+          "minimum": 1,
+          "title": "Realtime Pcm Limit",
+          "type": "integer"
+        },
+        "realtime_accepted_limit": {
+          "default": 16,
+          "minimum": 1,
+          "title": "Realtime Accepted Limit",
+          "type": "integer"
+        },
+        "realtime_ticket_limit": {
+          "default": 128,
+          "minimum": 1,
+          "title": "Realtime Ticket Limit",
+          "type": "integer"
+        },
         "slots": {
           "default": 128,
           "maximum": 1024,
@@ -2795,6 +2982,9 @@
     },
     "providers": {
       "$ref": "#/$defs/Providers"
+    },
+    "connector_events": {
+      "$ref": "#/$defs/ConnectorEvents"
     },
     "plugins": {
       "$ref": "#/$defs/Plugins"

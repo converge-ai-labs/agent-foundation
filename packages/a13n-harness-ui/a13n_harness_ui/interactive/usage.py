@@ -11,6 +11,7 @@ from uuid import uuid4
 from a13n_harness.providers.model.openai_chatgpt import DEFINITION as CHATGPT_DEFINITION
 from pydantic_ai.exceptions import UserError
 
+from a13n_harness_ui.model_accounts.models import RequiredAction
 from a13n_harness_ui.model_accounts.provider_usage import GrokUsage
 from a13n_harness_ui.model_accounts.subscriptions import SubscriptionAccountUpdate, SubscriptionCatalog
 from a13n_harness_ui.model_accounts.usage import CodexUsage, ResetRequest
@@ -112,13 +113,15 @@ def _total_lines(totals: UsageTotals, *, exact: bool = False) -> list[str]:
     input_tokens, output_tokens = tokens.get("input_tokens", 0), tokens.get("output_tokens", 0)
     total = input_tokens + output_tokens
     cache = tokens.get("cache_read_tokens", 0)
+    cache_read = "unknown" if totals.unknown_cache_reads else f"{cache:,}"
+    if total and not totals.unknown_cache_reads:
+        cache_read += f" ({100 * cache / total:.1f}%)"
+    cache_write = "unknown" if totals.unknown_cache_writes else f"{tokens.get('cache_write_tokens', 0):,}"
     cost = _model_cost(totals, exact=exact)
     rows = [
         f"**{total:,} tokens** · **Cost {cost}** · {totals.model_requests:,} responses",
         f"Input {input_tokens:,} · Output {output_tokens:,}",
-        f"Cache read {cache:,}"
-        + (f" ({100 * cache / total:.1f}%)" if total else "")
-        + f" · Cache write {tokens.get('cache_write_tokens', 0):,}",
+        f"Cache read {cache_read} · Cache write {cache_write}",
     ]
     audio = [
         (label, tokens.get(key, 0))
@@ -165,9 +168,11 @@ def _diagnostic_lines(view: ThreadUsageView) -> list[str]:
         lines.extend(["### Agents and sources", "", "Overlapping breakdowns, not additional usage.", ""])
     for group in view.groups:
         role = "Subagent" if group.descendant else "Root"
-        source = {"agent": "Agent requests", "files.media_understanding": "Media understanding · view"}.get(
-            group.source, group.source or "Unattributed"
-        )
+        source = {
+            "agent": "Agent requests",
+            "acp": "External ACP agent",
+            "files.media_understanding": "Media understanding · view",
+        }.get(group.source, group.source or "Unattributed")
         lines.extend(
             [
                 f"**{_literal(group.model)}** · {role} · {_literal(source)}  ",
@@ -264,7 +269,17 @@ def subscription_text(catalog: SubscriptionCatalog) -> str:
     names = {view.account.id: view.account.name for view in catalog.accounts}
     for view in catalog.accounts:
         account = view.account
-        state = "paused" if not account.enabled else view.authentication.availability.value
+        authentication = view.authentication
+        if not account.enabled:
+            state = "paused"
+        elif authentication.required_action is RequiredAction.REAUTHENTICATE:
+            state = "reauthentication required"
+        elif authentication.required_action is RequiredAction.LOGIN:
+            state = "sign-in required"
+        elif authentication.required_action is RequiredAction.REFRESH or view.usage.required_action == "refresh":
+            state = "refresh required"
+        else:
+            state = authentication.availability.value
         usage = view.usage.usage
         windows = usage.rate_limit if isinstance(usage, CodexUsage) else None
         remaining = (
@@ -302,7 +317,8 @@ def subscription_text(catalog: SubscriptionCatalog) -> str:
             if vouchers is not None:
                 lines.append(f"  Reset vouchers: {vouchers.available_count} available")
         if view.usage.error:
-            lines.append(f"  Refresh failed: {view.usage.error}")
+            detail = authentication.message if authentication.required_action is RequiredAction.REAUTHENTICATE else None
+            lines.append(f"  {detail or view.usage.error}")
     lines.extend(["", "Account groups"])
     for group in catalog.groups:
         members = ", ".join(

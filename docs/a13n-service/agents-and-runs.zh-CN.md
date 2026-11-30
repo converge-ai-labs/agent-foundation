@@ -16,7 +16,10 @@ description: 掌握 Service 执行 API：固定智能体版本、幂等提交收
 ```json
 {
   "name": "Support",
-  "config": {"model": "your-model-key", "instructions": "Answer product questions precisely."}
+  "config": {
+    "model": "your-model-key",
+    "instructions": "Answer product questions precisely."
+  }
 }
 ```
 
@@ -32,6 +35,10 @@ description: 掌握 Service 执行 API：固定智能体版本、幂等提交收
 
 可通过 `/sessions`、`/threads` 与 `/runs` 上的 `?text_query=...` 检索历史对话文本。
 
+## 从 App 发起实时会话
+
+在 `control` 或 `all` 副本上接入 [实时会话 API（Alpha）](realtime.md)。为 agent 选择实时主模型，由应用后端申请一次性票据，再把票据交给客户端连接。收到 `ready` 后，客户端即可通过当前模型支持的传输方式发送文本、音频或图片。 新会话可以接续同一个空闲线程的已保存历史。
+
 ## 提交消息
 
 向 `POST /api/v1/threads/{thread_id}/inbox` 发送 `agent_id`、`payload`、可选 `delivery` 与新的 `Idempotency-Key` 继续对话：
@@ -42,7 +49,12 @@ description: 掌握 Service 执行 API：固定智能体版本、幂等提交收
 携带线程 `If-Match` 可对 `pending` 消息执行 `PATCH` / `DELETE /api/v1/threads/{thread_id}/inbox/{entry_id}` 或 `PUT .../inbox/order` 调整顺序。通过 `options` 传递单次运行限额或覆盖项：
 
 ```json
-{"options": {"max_usage": {"requests": 40}, "overrides": {"instructions": "Answer in German."}}}
+{
+  "options": {
+    "max_usage": { "requests": 40 },
+    "overrides": { "instructions": "Answer in German." }
+  }
+}
 ```
 
 <span id="caller-headers"></span> <span id="command-environment-variables"></span> <span id="retained-tool-executions"></span>

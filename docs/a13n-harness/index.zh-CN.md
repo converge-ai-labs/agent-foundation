@@ -1,7 +1,7 @@
 ---
 title: Harness
 sidebarTitle: 概览
-description: 在 Python 应用中嵌入类型安全的 AI Agent 执行引擎，支持可组合工具、CodeAct 编排、子 Agent 委派与状态持久化。
+description: Harness 是可嵌入 Python 应用的开源 Agent Harness，提供类型安全的 AI Agent 执行引擎，支持可组合工具、CodeAct 编排、子 Agent 委派与状态持久化。
 ---
 
 **Harness**（`a13n-harness`）是 Agent Foundation 的核心可嵌入 Python Agent SDK。你只需定义指令、模型、类型化工具与能力（Capabilities），Harness 即可在你的 Python 进程内驱动推理与工具调用循环，返回经过校验的结构化输出，并生成可序列化的 `HarnessState` 供下一轮对话继续使用。

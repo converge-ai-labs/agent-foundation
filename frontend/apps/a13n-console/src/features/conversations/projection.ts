@@ -1,4 +1,5 @@
 import { readContentParts } from "a13n-ui";
+import { readCitations, type Citation } from "a13n-ui/citations";
 import {
   readToolProgress,
   toolExecutionReceipt,
@@ -23,6 +24,9 @@ export interface PresentedItem {
   startedAt: string | null;
   endedAt: string | null;
   text: string;
+  citations?: readonly Citation[];
+  responseGroup?: string;
+  textPartial?: boolean;
   role: string;
   toolName: string;
   toolCallId?: string;
@@ -40,6 +44,8 @@ export interface PresentedItem {
   steeringSource?: string;
   sourceId?: string;
   inputSource?: string;
+  realtimeAssetIds?: string[];
+  speech?: boolean;
 }
 
 export interface PublishedAsset {
@@ -88,12 +94,21 @@ export function presentItem(item: DisplayItem): PresentedItem {
     state:
       item.kind === "tool_call" && toolExecutionReceipt(content.result)
         ? "handed_off"
-        : item.state,
+        : item.kind === "tool_call" &&
+            (content.outcome === "expired" || content.outcome === "interrupted")
+          ? content.outcome
+          : item.state,
     firstPosition: item.first_stream_id,
     lastPosition: item.last_stream_id,
     startedAt: item.started_at,
     endedAt: item.ended_at ?? null,
     text: text(content.text),
+    citations: readCitations(content.citations),
+    responseGroup: text(content.responseGroup) || undefined,
+    textPartial:
+      Boolean(
+        item.content_refs?.text || content.truncated || content.incomplete,
+      ) || undefined,
     role: text(content.role) || "assistant",
     toolName: text(content.toolCallName),
     toolCallId: content.provider
@@ -114,6 +129,14 @@ export function presentItem(item: DisplayItem): PresentedItem {
     // Harness input groups are not Service entry IDs. Service authorship lives in metadata.
     sourceId: sourceId && sourceId.length <= 72 ? sourceId : undefined,
     inputSource: text(content.input_source) || undefined,
+    ...(Array.isArray(metadata.realtime_asset_ids)
+      ? { realtimeAssetIds: metadata.realtime_asset_ids.filter(isAssetId) }
+      : {}),
+    // Older realtime runs retained only the synthetic message ID.
+    speech:
+      content.speech === true ||
+      /^run-[\w-]+:speech:\d+$/.test(text(content.messageId)) ||
+      undefined,
     protectedReasoning: "encrypted_value" in content,
     ...(typeof metadata.display === "boolean"
       ? { display: metadata.display }

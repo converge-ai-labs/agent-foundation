@@ -1,7 +1,7 @@
 ---
 title: Harness
 sidebarTitle: Overview
-description: Embed type-safe AI agent execution in your Python application with composable tools, CodeAct, subagents, and durable state.
+description: Harness is an open-source, embeddable Python agent harness. Run type-safe AI agent execution in your application with composable tools, CodeAct, subagents, and durable state.
 ---
 
 **Harness** (`a13n-harness`) is the embeddable Python agent SDK at the core of Agent Foundation. You define instructions, a model, typed tools, and capabilities; Harness executes the reasoning and tool-calling loop in your Python process and returns validated output plus a serializable `HarnessState` for the next turn.

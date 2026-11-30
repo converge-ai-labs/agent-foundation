@@ -193,7 +193,11 @@ export function AlwaysLoadField({
       )}
       {!readOnly && (
         <div className={styles.addPath}>
-          <FormField label={t("Path to always load")} error={error}>
+          <FormField
+            data-field-layout="stacked"
+            label={t("Path to always load")}
+            error={error}
+          >
             <Input
               value={path}
               list={suggestions}
@@ -201,7 +205,11 @@ export function AlwaysLoadField({
               autoComplete="off"
               onChange={(event) => setPath(event.target.value)}
               onKeyDown={(event) => {
-                if (event.key !== "Enter" || event.nativeEvent.isComposing)
+                if (
+                  event.key !== "Enter" ||
+                  event.nativeEvent.isComposing ||
+                  event.nativeEvent.keyCode === 229
+                )
                   return;
                 event.preventDefault();
                 add();

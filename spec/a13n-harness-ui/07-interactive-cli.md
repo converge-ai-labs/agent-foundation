@@ -77,7 +77,9 @@ Active-run `Enter` (or `/steer <message>`) sends ordered composer input (includi
 
 ### Observed Thread Usage
 
-Bare `/usage` (and `/usage all|root|subagents`) reads the [observed usage ledger](03-local-storage-and-recovery.md#observed-thread-usage) while idle or active, showing token/response/cost totals, cache counters, and per-model breakdowns (`/usage details` adds bounded agent/source attribution and the latest 32 observed Runs). `/usage subscription`, `/usage accounts`, and `/usage reset` inspect/refresh subscription accounts and redeem eligible Codex vouchers with account-bound confirmation ([native accounts and groups](02a-model-authentication-and-account-stores.md#native-accounts-and-groups)).
+The CLI shows `unknown` for incomplete ACP cache counts. The status bar and `/status` show `--` when the cache rate is unavailable; `/usage` omits the percentage next to an unknown cache-read count.
+
+Bare `/usage` (and `/usage all|root|subagents`) reads the [observed usage ledger](03-local-storage-and-recovery.md#observed-thread-usage) while idle or active, showing token/response/cost totals, cache counters and rate, and per-model breakdowns (`/usage details` adds bounded agent/source attribution and the latest 32 observed Runs). `/usage subscription`, `/usage accounts`, and `/usage reset` inspect/refresh subscription accounts and redeem eligible Codex vouchers with account-bound confirmation ([native accounts and groups](02a-model-authentication-and-account-stores.md#native-accounts-and-groups)).
 
 ### Goal Command and Status
 

@@ -25,6 +25,7 @@ import {
   Stop,
   X,
   Target,
+  GitBranch,
   CircleNotch,
 } from "@phosphor-icons/react";
 import type { EditorView } from "@codemirror/view";
@@ -196,6 +197,7 @@ export async function submitDraft(
   retryParts?: OrderedInputPart[],
   externalAgent = false,
   acpCommands?: readonly Schema<"AcpCommand">[],
+  routeForModel?: (id?: string | null) => string | undefined,
 ) {
   if (
     draft.submission.kind === "pending" ||
@@ -293,8 +295,11 @@ export async function submitDraft(
       const { environment, mode } = captured.options;
       const model = externalAgent ? undefined : captured.options.model;
       const { thinking, fast, reasoning_mode } = model ?? {};
-      const controls = modelControlRequest({ thinking, fast, reasoning_mode });
       const selectedModel = model?.model_id;
+      const controls = modelControlRequest(
+        { thinking, fast, reasoning_mode },
+        routeForModel?.(selectedModel),
+      );
       const accepted = await result(
         transport.client.POST("/api/threads/{thread_id}/submit", {
           headers: await browserSubmissionHeaders(),
@@ -396,6 +401,7 @@ export function submitContinuation(
   prepare?: () => Promise<void>,
   captureAppContext?: () => Schema<"AppContextReference">[],
   retryParts?: OrderedInputPart[],
+  routeForModel?: (id?: string | null) => string | undefined,
 ) {
   return submitDraft(
     draft,
@@ -415,6 +421,9 @@ export function submitContinuation(
     },
     captureAppContext,
     retryParts,
+    undefined,
+    undefined,
+    routeForModel,
   );
 }
 
@@ -560,6 +569,7 @@ export function Composer({
   autoFocus = false,
   local = false,
   externalAgent = false,
+  worktreeAvailable = false,
   acpCommands,
   skillDefaults,
   prepareThread,
@@ -571,6 +581,7 @@ export function Composer({
   onReviewOutcome,
   controls,
   leadingControls,
+  routeForModel,
   renderHeader,
   threadId,
   activity,
@@ -605,6 +616,7 @@ export function Composer({
   autoFocus?: boolean;
   local?: boolean;
   externalAgent?: boolean;
+  worktreeAvailable?: boolean;
   acpCommands?: Schema<"AcpCommand">[];
   skillDefaults?: Schema<"NewThreadDefaults">;
   prepareThread?: (coordinator: boolean) => Promise<void>;
@@ -622,6 +634,7 @@ export function Composer({
   onReviewOutcome?: () => void;
   controls?: () => ReactNode;
   leadingControls?: ReactNode;
+  routeForModel?: (id?: string | null) => string | undefined;
   renderHeader?: (identity: ReactNode) => ReactNode;
 }) {
   const canRun = !runBlock;
@@ -1108,6 +1121,7 @@ export function Composer({
         undefined,
         externalAgent,
         acpCommands,
+        routeForModel,
       );
       reconcile();
       if (submitted && !controller.signal.aborted) await onSubmitted?.();
@@ -1612,6 +1626,18 @@ export function Composer({
                     onCheckedChange={setGoalMode}
                   />
                 }
+                worktree={
+                  worktreeAvailable && (
+                    <Switch
+                      aria-label={t("Worktree")}
+                      checked={draft.mode === "worktree"}
+                      disabled={goalDisabled}
+                      onCheckedChange={(enabled) => {
+                        draft.mode = enabled ? "worktree" : "normal";
+                      }}
+                    />
+                  )
+                }
                 coordinator={
                   canChooseCoordinator ? (
                     <Switch
@@ -1688,6 +1714,24 @@ export function Composer({
               >
                 <Target aria-hidden weight="fill" />
                 <span>{t("Goal")}</span>
+              </Button>
+            )}
+            {!transport.shareId && draft.mode === "worktree" && (
+              <Button
+                variant="ghost"
+                size="sm"
+                className={styles.composerMode}
+                aria-pressed={true}
+                aria-label={t("Turn off worktree mode")}
+                title={t("Turn off worktree mode")}
+                disabled={goalDisabled}
+                onClick={() => {
+                  draft.mode = "normal";
+                  taskOptionsTrigger.current?.focus();
+                }}
+              >
+                <GitBranch aria-hidden />
+                <span>{t("Worktree")}</span>
               </Button>
             )}
             <div className={styles.composerChoices}>{controls?.()}</div>
