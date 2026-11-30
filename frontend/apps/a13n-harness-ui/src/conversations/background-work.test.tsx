@@ -105,6 +105,10 @@ function setup(
   children: Schema<"ChildExecutionView">[],
   tools: Schema<"ToolExecutionView">[] = [],
   closeOnOpen = false,
+  work: unknown = {
+    tasks: { total: 0, available: true, page: { tasks: [] } },
+    notes: { total: 0, available: true, page: { notes: [] } },
+  },
 ) {
   live.display = new FocusDisplay();
   const GET = vi.fn(
@@ -112,13 +116,10 @@ function setup(
       path: string,
       _init?: { params?: { query?: Record<string, unknown> } },
     ): Promise<{ data: unknown }> => {
-      if (path.endsWith("/work"))
-        return {
-          data: {
-            tasks: { total: 0, available: true, page: { tasks: [] } },
-            notes: { total: 0, available: true, page: { notes: [] } },
-          },
-        };
+      if (path.endsWith("/work")) {
+        if (work instanceof Error) throw work;
+        return { data: work };
+      }
       if (path.endsWith("/children"))
         return { data: { executions: [...children], total: children.length } };
       if (path.endsWith("/tool-executions")) return { data: [...tools] };
@@ -237,17 +238,125 @@ it("keeps the row action separate from opening a resource tab", async () => {
     }),
   );
 });
-it("limits each card section to three rows and opens its own history tab", async () => {
+it("keeps every running subagent visible when more than three are active", async () => {
+  const test = setup([
+    child("finished"),
+    ...Array.from({ length: 5 }, (_, i) => child(`running-${i}`, "running")),
+  ]);
+  render(test.view("root"));
+  await userEvent.click(screen.getByRole("button", { name: "Activity" }));
+  const section = within(
+    await screen.findByRole("region", { name: "Subagents" }),
+  );
+  expect(
+    section.getAllByRole("button", { name: /Agent running-/ }),
+  ).toHaveLength(5);
+  expect(section.queryByRole("button", { name: /Agent finished/ })).toBeNull();
+});
+
+it("shows every loaded task and note in the same scrolling region with omission notices", async () => {
+  const test = setup([], [], true, {
+    tasks: {
+      available: true,
+      page: {
+        omitted: 4,
+        tasks: Array.from({ length: 5 }, (_, index) => ({
+          task_id: `task-${index}`,
+          subject: `Review check ${index}`,
+          status: "pending",
+        })),
+      },
+    },
+    notes: {
+      available: true,
+      page: {
+        omitted: 2,
+        notes: Array.from({ length: 5 }, (_, index) => ({
+          key: `release-note-${index}`,
+          value: "Review notes",
+        })),
+      },
+    },
+  });
+  render(test.view("root"));
+  await userEvent.click(screen.getByRole("button", { name: "Activity" }));
+  const card = within(screen.getByRole("region", { name: "Activity" }));
+  const viewport = card.getByRole("region", { name: "Background items" });
+  expect(viewport.getAttribute("data-slot")).toBe("scroll-area-viewport");
+  expect(viewport.className).toContain("overscroll-y-contain");
+  expect(viewport.className).toContain("--scroll-area-overflow-y-end");
+  expect(
+    viewport.contains(card.getByRole("heading", { name: "Activity" })),
+  ).toBe(false);
+  const body = within(viewport);
+  await body.findByRole("heading", { name: "Tasks 5" });
+  await body.findByRole("heading", { name: "Notes 5" });
+  expect(body.getAllByRole("button", { name: /Review check/ })).toHaveLength(5);
+  expect(body.getAllByRole("button", { name: /release-note-/ })).toHaveLength(
+    5,
+  );
+  expect(body.getByText("4 tasks outside this bounded view.")).toBeTruthy();
+  expect(body.getByText("2 notes omitted by the server.")).toBeTruthy();
+  await userEvent.click(body.getByRole("button", { name: "release-note-4" }));
+  expect(test.open).toHaveBeenCalledWith(
+    expect.objectContaining({ kind: "notes", selection: "release-note-4" }),
+  );
+  expect(screen.queryByRole("region", { name: "Activity" })).toBeNull();
+});
+
+it.each([
+  {
+    tasks: { available: false, page: null },
+    notes: { available: false, page: null },
+  },
+  {
+    tasks: { available: true, page: { tasks: [] } },
+    notes: { available: true, page: { notes: [] } },
+  },
+  {
+    tasks: { available: true, page: null },
+    notes: { available: true, page: null },
+  },
+])(
+  "shows one empty state when work sections have no displayable items (%#)",
+  async (work) => {
+    render(setup([], [], false, work).view("root"));
+    await userEvent.click(screen.getByRole("button", { name: "Activity" }));
+    const card = within(screen.getByRole("region", { name: "Activity" }));
+    expect(await card.findByText("No activity yet.")).toBeTruthy();
+    expect(card.queryByRole("heading", { level: 3 })).toBeNull();
+  },
+);
+
+it("keeps a failed work read visible and offers retry", async () => {
+  render(setup([], [], false, new Error("Could not load work")).view("root"));
+  await userEvent.click(screen.getByRole("button", { name: "Activity" }));
+  const tasks = within(await screen.findByRole("region", { name: "Tasks" }));
+  expect((await tasks.findByRole("alert")).textContent).toContain(
+    "Could not load work",
+  );
+  expect(tasks.getByRole("button", { name: "Retry" })).toBeTruthy();
+  expect(screen.queryByText("No activity yet.")).toBeNull();
+});
+
+it("fills a compact preview with recent history and leaves the full history in its tab", async () => {
   const test = setup([
     child("running", "running"),
     ...Array.from({ length: 24 }, (_, i) => child(String(i))),
   ]);
   const page = render(test.view("root"));
   await userEvent.click(screen.getByRole("button", { name: "Activity" }));
-  await screen.findByRole("button", { name: "View all" });
-  expect(screen.getAllByRole("button", { name: /Agent / })).toHaveLength(3);
+  const section = within(
+    await screen.findByRole("region", { name: "Subagents" }),
+  );
+  const open = section.getByRole("button", {
+    name: "Open in side panel",
+    description: "Subagents 25",
+  });
+  expect(open.textContent).toBe("");
+  expect(section.getAllByRole("button", { name: /Agent / })).toHaveLength(3);
   expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
-  await userEvent.click(screen.getByRole("button", { name: "View all" }));
+  await userEvent.click(open);
   expect(test.open).toHaveBeenCalledWith({
     kind: "subagents",
     id: "root",
@@ -605,17 +714,12 @@ it("shows Cancel only for API-authorized tools and keeps Shell observations read
     screen.getByRole("button", { name: /pnpm test --watch/ }),
   ).toBeTruthy();
 });
-it("omits a zero badge and distinguishes an empty card", async () => {
-  const test = setup([]);
-  render(test.view("root"));
-  await waitFor(() =>
-    expect(screen.getByRole("button", { name: "Activity" }).textContent).toBe(
-      "",
-    ),
-  );
-  await userEvent.click(screen.getByRole("button", { name: "Activity" }));
-  expect(await screen.findByText("No tasks yet.")).toBeTruthy();
-  expect(await screen.findByText("No notes yet.")).toBeTruthy();
+it("omits a zero badge on the Activity toggle", async () => {
+  render(setup([]).view("root"));
+  const toggle = screen.getByRole("button", { name: "Activity" });
+  await userEvent.click(toggle);
+  await screen.findByText("No activity yet.");
+  expect(toggle.textContent).toBe("");
 });
 
 it("closes the card when opening a resource in the narrow layout without fetching tool output per row", async () => {

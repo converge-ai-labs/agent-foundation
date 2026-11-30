@@ -35,7 +35,7 @@
   right: var(--card-inset);
   z-index: 20;
   width: min(320px, calc(100% - var(--card-inset) - 8px));
-  max-height: calc(100% - 16px);
+  max-height: min(600px, calc(100% - 16px));
   display: flex;
   flex-direction: column;
   border: 1px solid var(--a13n-border-soft);
@@ -46,6 +46,7 @@
   color: var(--a13n-text);
 }
 .card > header {
+  flex: none;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -57,9 +58,16 @@
   margin: 0;
 }
 .cardBody {
-  max-height: 560px;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
   min-height: 0;
-  overflow: hidden;
+}
+.cardBody > [data-slot="scroll-area-viewport"] {
+  min-height: 0;
+  flex: 1 1 auto;
+}
+.cardBody [data-slot="scroll-area-content"] {
   padding: 0 8px 8px;
 }
 .groupHeader {
@@ -75,10 +83,14 @@
   font-size: inherit;
   font-weight: 400;
 }
-.groupHeader button {
-  padding-inline: 0;
-  color: var(--a13n-secondary);
+.groupCount {
+  margin-inline-start: 6px;
+  color: var(--a13n-tertiary);
   font-size: var(--a13n-text-sm);
+  font-variant-numeric: tabular-nums;
+}
+.groupHeader button {
+  color: var(--a13n-secondary);
 }
 .cardBody section:first-of-type .groupHeader {
   margin-top: 0;
@@ -405,7 +417,7 @@
     min-width: 28px;
   }
 }
-.previewEmpty {
+.previewNotice {
   margin: 0;
   padding: 2px 8px 8px;
   color: var(--a13n-tertiary);

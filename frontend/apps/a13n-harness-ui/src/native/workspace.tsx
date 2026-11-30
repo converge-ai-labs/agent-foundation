@@ -1193,7 +1193,7 @@ export function NativeWorkspace({
   };
   return (
     <BackgroundScope
-      closeOnOpen={showOneView}
+      closeOnOpen
       threadId={botMode && !bot.data?.thread ? "" : (threadId ?? "")}
       linkActions={linkActions}
       onOpen={(target) => {
