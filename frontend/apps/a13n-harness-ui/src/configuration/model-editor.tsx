@@ -40,6 +40,10 @@ import styles from "../shell/workbench.module.css";
 
 type Recipe = Schema<"ModelRecipe">;
 type Connection = Schema<"ModelConnection">;
+
+function thresholdPercent(value: number | null | undefined) {
+  return value == null ? "" : String(Number((value * 100).toPrecision(15)));
+}
 export type ModelEditorDraft = {
   connection: string;
   modelId: string;
@@ -299,8 +303,21 @@ function LoadedModelEditor({
         JSON.stringify(preset.settings[key]),
     ),
   );
-  const contextBudget = value?.model_characteristics?.context_window_tokens;
+  const characteristics = value?.model_characteristics;
+  const contextBudget = characteristics?.context_window_tokens;
   const contextChoices = options.data?.context_choices ?? [];
+  const knownContextWindow = options.data?.known_context_window;
+  const contextWindow = contextBudget ?? knownContextWindow;
+  const compaction = characteristics?.compact_threshold;
+  const reminder = characteristics?.proactive_context_management_threshold;
+  const thresholdEstimate = (ratio: number | null) =>
+    contextWindow &&
+    contextWindow > 0 &&
+    ratio != null &&
+    ratio >= 0 &&
+    ratio <= 1
+      ? ` ${t("About {{count, number}} tokens.", { count: Math.round(contextWindow * ratio) })}`
+      : "";
   const affinityHeader = String(
     value?.model_configuration?.session_affinity_header ?? "",
   );
@@ -770,43 +787,44 @@ function LoadedModelEditor({
             }
           />
         )}
-        {
-          <ChoiceField
-            label={t("Context budget")}
-            value={
-              customContext ||
-              (contextBudget != null &&
-                !contextChoices.some(
-                  (choice) => choice.value === contextBudget,
-                ))
-                ? "custom"
-                : contextBudget == null
-                  ? ""
-                  : String(contextBudget)
-            }
-            options={[
-              { value: "", label: t("Native default") },
-              { value: "custom", label: t("Custom budget") },
-              ...contextChoices.map((choice) => ({
-                value: String(choice.value),
-                label: t("{{label}} - {{count, number}} tokens", {
-                  label: choice.label,
-                  count: choice.value,
-                }),
-              })),
-            ]}
-            onValueChange={(context) => {
-              setCustomContext(context === "custom");
-              if (context === "custom") return;
-              update({
-                model_characteristics: {
-                  ...value.model_characteristics,
-                  context_window_tokens: context ? Number(context) : null,
-                },
-              });
-            }}
-          />
-        }
+      </SettingsSection>
+      <SettingsSection title={t("Context")}>
+        <ChoiceField
+          label={t("Context budget")}
+          description={t(
+            "Working token budget for Harness. This does not change the provider limit.",
+          )}
+          value={
+            customContext ||
+            (contextBudget != null &&
+              !contextChoices.some((choice) => choice.value === contextBudget))
+              ? "custom"
+              : contextBudget == null
+                ? ""
+                : String(contextBudget)
+          }
+          options={[
+            { value: "", label: t("Native default") },
+            { value: "custom", label: t("Custom budget") },
+            ...contextChoices.map((choice) => ({
+              value: String(choice.value),
+              label: t("{{label}} - {{count, number}} tokens", {
+                label: choice.label,
+                count: choice.value,
+              }),
+            })),
+          ]}
+          onValueChange={(context) => {
+            setCustomContext(context === "custom");
+            if (context === "custom") return;
+            update({
+              model_characteristics: {
+                ...value.model_characteristics,
+                context_window_tokens: context ? Number(context) : null,
+              },
+            });
+          }}
+        />
         {(customContext ||
           (contextBudget != null &&
             !contextChoices.some(
@@ -827,14 +845,59 @@ function LoadedModelEditor({
               })
             }
             description={
-              options.data?.known_context_window
+              knownContextWindow
                 ? t("Bundled limit: {{count, number}} tokens.", {
-                    count: options.data.known_context_window,
+                    count: knownContextWindow,
                   })
                 : t("Leave blank to use the model's default.")
             }
           />
         )}
+        <TextField
+          label={t("Auto-compaction threshold (%)")}
+          type="number"
+          min={0}
+          max={100}
+          step="any"
+          placeholder="90"
+          value={thresholdPercent(compaction)}
+          onChange={(input) =>
+            update({
+              model_characteristics: {
+                ...characteristics,
+                compact_threshold:
+                  input === "" ? undefined : Number(input) / 100,
+              },
+            })
+          }
+          description={
+            t(
+              "Automatically compacts context at this threshold. Default: 90%.",
+            ) + thresholdEstimate(compaction ?? 0.9)
+          }
+        />
+        <TextField
+          label={t("Context reminder threshold (%)")}
+          type="number"
+          min={0}
+          max={100}
+          step="any"
+          placeholder={reminder === null ? t("Off") : "65"}
+          value={thresholdPercent(reminder)}
+          onChange={(input) =>
+            update({
+              model_characteristics: {
+                ...characteristics,
+                proactive_context_management_threshold:
+                  input === "" ? undefined : Number(input) / 100,
+              },
+            })
+          }
+          description={
+            t("Reminds the Agent to manage context. Default: 65%.") +
+            thresholdEstimate(reminder === undefined ? 0.65 : reminder)
+          }
+        />
       </SettingsSection>
       {selected.supports_session_affinity && (
         <SettingsSection title={t("Gateway")}>
