@@ -144,7 +144,7 @@ beforeEach(() => {
       let active = true;
       const emit = () =>
         queueMicrotask(() => {
-          if (active)
+          if (active && subscription.stream === "summary")
             subscription.receive({
               kind: "open",
               resume_cursor: "epoch:1",
@@ -1803,6 +1803,7 @@ it("shows one connection notice for server loss and reconciles on retry without 
   vi.mocked(Realtime.prototype.subscribe).mockImplementation((subscription) => {
     let active = true;
     const emit = () => {
+      if (subscription.stream !== "summary") return;
       summaryRequests++;
       queueMicrotask(() => {
         if (!active) return;

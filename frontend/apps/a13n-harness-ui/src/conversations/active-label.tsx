@@ -12,7 +12,6 @@ export function ActiveLabel({
   className?: string;
   title?: string;
 }) {
-  const visible = usePageVisible();
   return (
     <span
       className={className}
@@ -20,13 +19,18 @@ export function ActiveLabel({
       data-running-label={running || undefined}
     >
       {children}
-      {running && visible && (
-        <span
-          className={styles.executionSweep}
-          data-label={children}
-          aria-hidden="true"
-        />
-      )}
+      {running && <RunningSweep label={children} />}
     </span>
   );
+}
+
+function RunningSweep({ label }: { label: string }) {
+  const visible = usePageVisible();
+  return visible ? (
+    <span
+      className={styles.executionSweep}
+      data-label={label}
+      aria-hidden="true"
+    />
+  ) : null;
 }

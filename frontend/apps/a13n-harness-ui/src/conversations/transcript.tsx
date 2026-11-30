@@ -866,9 +866,13 @@ function Reasoning({
       }}
     >
       <summary>
-        <ActiveLabel running={running}>
-          {running ? t("Thinking", { context: "active" }) : t("Thought")}
-        </ActiveLabel>
+        {running ? (
+          <ActiveLabel running>
+            {t("Thinking", { context: "active" })}
+          </ActiveLabel>
+        ) : (
+          t("Thought")
+        )}
         {duration && (
           <span className={styles.executionDuration}>
             {t("for {{duration}}", { duration })}
