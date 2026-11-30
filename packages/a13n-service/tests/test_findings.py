@@ -7,6 +7,7 @@ from typing import get_args
 
 import pytest
 from a13n_service.api_tools import tool_name
+from a13n_service.infra.db import transaction
 from a13n_service.infra.errors import ServiceError
 from a13n_service.infra.ids import new_object_id
 from a13n_service.infra.platform import PLATFORM_GROUPS, PLATFORM_TOOLS
@@ -14,6 +15,8 @@ from a13n_service.infra.telemetry import correlation_attributes
 from a13n_service.providers.traces import Span, SpanPage
 from a13n_service.runs.findings import analysis, preset
 from a13n_service.runs.findings.schemas import Category
+from a13n_service.runs.schemas import Failure
+from a13n_service.runs.tables import RunRow
 from a13n_service.tenancy.authorize import BUILT_IN_ROLES, Grant, Principal
 
 from .test_builtin_agents import historical_start
@@ -1139,13 +1142,39 @@ async def test_analysis_metadata_empty_pages_are_bounded_and_do_not_start_an_ana
     assert (await service.client.get("/api/v1/finding-analyses")).json()["items"] == []
 
 
-@pytest.mark.timeout(180)
 async def test_agent_metadata_selection_retains_the_documented_unfiltered_run_cap(service, scripted_model, runs_kit):
     agent, oldest = await target(service, scripted_model, runs_kit)
-    for index in range(100):
-        scripted_model.say("Done")
-        await runs_kit.start_thread(service, agent, f"Newer Run {index}")
-        await (await runs_kit.attempt(service))
+    async with transaction(service.runtime.storage) as session:
+        original = await session.get_one(RunRow, oldest["id"])
+        assert original.sealed_at is not None
+        # A cancelled realtime Run needs neither an Inbox source nor an execution checkpoint.
+        session.add_all(
+            RunRow(
+                id=new_object_id("run"),
+                organization_id=original.organization_id,
+                workspace_id=original.workspace_id,
+                session_id=original.session_id,
+                thread_id=original.thread_id,
+                agent_id=original.agent_id,
+                agent_revision_id=original.agent_revision_id,
+                revision_selection=original.revision_selection,
+                principal_id=original.principal_id,
+                authority=original.authority,
+                options=original.options,
+                options_digest=original.options_digest,
+                mcp_headers=original.mcp_headers,
+                environment_mounts=original.environment_mounts,
+                trigger="realtime",
+                lineage="root",
+                status="cancelled",
+                failure=Failure(code="cancelled", message="Cancelled before execution").model_dump(mode="json"),
+                labels={},
+                max_attempts=1,
+                created_at=original.created_at + timedelta(microseconds=index),
+                sealed_at=original.sealed_at + timedelta(microseconds=index),
+            )
+            for index in range(1, 101)
+        )
 
     class OldMatchBackend(Backend):
         async def query(self, query):

@@ -6400,7 +6400,7 @@ export interface components {
       agent_id?: string | null;
       /**
        * Attribute
-       * @description key:value selectors for externally recorded non-a13n. root attributes, combined with AND. Agent scope first caps candidates to its newest 100 ended Runs.
+       * @description Root-span key:value selectors matching the trace listing rules, combined with AND. With agent_id, searches the Agent's newest 100 ended Runs in the window.
        */
       attribute?: string[];
       /**

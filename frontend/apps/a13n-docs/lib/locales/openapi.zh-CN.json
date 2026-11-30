@@ -1,5 +1,5 @@
 {
-  "key:value selectors for externally recorded non-a13n. root attributes, combined with AND. Agent scope first caps candidates to its newest 100 ended Runs.": "按 AND 组合的 key:value 条件，用于筛选外部记录且不以 a13n. 开头的根属性。Agent 范围先将候选限制为最近 100 个已结束 Run。",
+  "Root-span key:value selectors matching the trace listing rules, combined with AND. With agent_id, searches the Agent's newest 100 ended Runs in the window.": "沿用 Trace 列表的 key:value 规则筛选根 span，所有条件须同时满足。指定 agent_id 时，筛选范围为该 Agent 在时间窗内最近的 100 个已结束 Run。",
   "App Id": "App ID",
   "Trigger App Id": "触发 App ID",
   "List pending human input for this run's retained MCP tool executions.": "列出此运行保留的 MCP 工具执行中等待人工处理的输入请求。",
