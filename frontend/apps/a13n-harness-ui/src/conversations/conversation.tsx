@@ -144,6 +144,10 @@ export function Conversation(
     </AppContextProvider>
   );
 }
+function atReaderBottom(element: HTMLDivElement) {
+  return element.scrollHeight - element.scrollTop - element.clientHeight <= 1;
+}
+
 function ConversationContent({
   threadId,
   profile,
@@ -186,6 +190,9 @@ function ConversationContent({
   const guest = useGuestAccess();
   const status = useStatus();
   const mcpInputs = useMcpInputRequests(threadId, !guest && !!detail.data);
+  const hasPendingMcpInput = !guest && !!mcpInputs.data?.length;
+  const responseNeeded =
+    hasPendingMcpInput || !!detail.data?.deferred_requests?.length;
   const readOnly = !!detail.data?.thread.memory_scope;
   const connectorOffers = useConnectorOffers(
     threadId,
@@ -309,7 +316,14 @@ function ConversationContent({
   const restoreScroll = useRef(readPreference(`scroll.${threadId}`, ""));
   const follow = useRef(true);
   const readingAnchor = useRef<ReadingAnchor | undefined>(undefined);
+  const [scrolledAway, setScrolledAway] = useState(false);
   const scrollFrame = useRef<number | null>(null);
+  const rememberReadingPosition = useCallback((element: HTMLDivElement) => {
+    readingAnchor.current = follow.current
+      ? undefined
+      : captureReadingAnchor(element);
+    setScrolledAway(scrollFrame.current === null && !atReaderBottom(element));
+  }, []);
   const stopScrolling = useCallback(() => {
     if (scrollFrame.current !== null) cancelAnimationFrame(scrollFrame.current);
     scrollFrame.current = null;
@@ -360,8 +374,7 @@ function ConversationContent({
   const interruptScroll = () => {
     stopScrolling();
     follow.current = false;
-    if (reader.current)
-      readingAnchor.current = captureReadingAnchor(reader.current);
+    if (reader.current) rememberReadingPosition(reader.current);
   };
   const olderAnchor = useRef<{ height: number; top: number } | null>(null);
   const [newOutput, setNewOutput] = useState(false);
@@ -371,6 +384,7 @@ function ConversationContent({
     readingAnchor.current = undefined;
     setSelectedTurn(undefined);
     follow.current = true;
+    setScrolledAway(false);
     setNewOutput(false);
     scrollToLatest();
   };
@@ -411,24 +425,27 @@ function ConversationContent({
   );
   // An Inbox jump lands on its post inside the turn when that post is rendered.
   const pendingPost = useRef<string | undefined>(undefined);
-  const landJump = useCallback((target: HTMLElement) => {
-    const element = reader.current!;
-    const post = pendingPost.current
-      ? target.querySelector<HTMLElement>(
-          `[data-inbox-call="${CSS.escape(pendingPost.current)}"]`,
-        )
-      : null;
-    const anchor = post ?? target;
-    element.scrollTop +=
-      anchor.getBoundingClientRect().top -
-      element.getBoundingClientRect().top -
-      16;
-    anchor.focus({ preventScroll: true });
-    if (post) flashInboxPost(post);
-    readingAnchor.current = captureReadingAnchor(element);
-    pendingJump.current = undefined;
-    pendingPost.current = undefined;
-  }, []);
+  const landJump = useCallback(
+    (target: HTMLElement) => {
+      const element = reader.current!;
+      const post = pendingPost.current
+        ? target.querySelector<HTMLElement>(
+            `[data-inbox-call="${CSS.escape(pendingPost.current)}"]`,
+          )
+        : null;
+      const anchor = post ?? target;
+      element.scrollTop +=
+        anchor.getBoundingClientRect().top -
+        element.getBoundingClientRect().top -
+        16;
+      anchor.focus({ preventScroll: true });
+      if (post) flashInboxPost(post);
+      rememberReadingPosition(element);
+      pendingJump.current = undefined;
+      pendingPost.current = undefined;
+    },
+    [rememberReadingPosition],
+  );
   const jumpToInput = (id: string) => {
     interruptScroll();
     const target = findTurn(id);
@@ -511,6 +528,7 @@ function ConversationContent({
       setSelectedTurn(undefined);
       pendingJump.current = undefined;
       follow.current = true;
+      setScrolledAway(false);
       setNewOutput(false);
       scrollToLatest(true);
     }
@@ -733,18 +751,18 @@ function ConversationContent({
       lastContent.current !== visibleContent
     )
       setNewOutput(true);
-    readingAnchor.current = follow.current
-      ? undefined
-      : captureReadingAnchor(element);
+    rememberReadingPosition(element);
     lastContent.current = visibleContent;
   }, [
     pageReady,
     revision,
     visibleContent,
+    responseNeeded,
     history.data,
     publicationHistory?.revision,
     fetchingEarlier,
     scrollToLatest,
+    rememberReadingPosition,
   ]);
   useEffect(() => {
     const element = reader.current;
@@ -766,14 +784,12 @@ function ConversationContent({
         scrollToLatest(true);
       else if (!follow.current && !olderAnchor.current && !pendingJump.current)
         restoreReadingAnchor(element, readingAnchor.current);
-      readingAnchor.current = follow.current
-        ? undefined
-        : captureReadingAnchor(element);
+      rememberReadingPosition(element);
     });
     observer.observe(element);
     observer.observe(content);
     return () => observer.disconnect();
-  }, [pageReady, scrollToLatest]);
+  }, [pageReady, scrollToLatest, rememberReadingPosition]);
   useEffect(() => {
     const element = reader.current;
     // Also retry the top-edge observation after an in-flight refetch settles.
@@ -1313,16 +1329,9 @@ function ConversationContent({
               // Layout-driven scroll events must not detach an active follower.
               // After a user gesture, resume only at the actual bottom.
               if (scrollFrame.current === null && !follow.current)
-                follow.current =
-                  !hasLater &&
-                  element.scrollHeight -
-                    element.scrollTop -
-                    element.clientHeight <=
-                    1;
+                follow.current = !hasLater && atReaderBottom(element);
               if (follow.current) setNewOutput(false);
-              readingAnchor.current = follow.current
-                ? undefined
-                : captureReadingAnchor(element);
+              rememberReadingPosition(element);
               if (
                 element.scrollTop < 160 &&
                 hasEarlier &&
@@ -1424,7 +1433,7 @@ function ConversationContent({
                         !showGoal &&
                         !hasLater &&
                         !thread?.archived &&
-                        !detail.data?.deferred_requests?.length ? (
+                        !responseNeeded ? (
                           <RunActivity
                             recovery={display.recovery}
                             activity={operation}
@@ -1449,7 +1458,7 @@ function ConversationContent({
                       }
                     />
                     {decisions.portal}
-                    {!guest && (
+                    {!guest && !hasLater && (
                       <McpInputs
                         threadId={threadId}
                         requests={mcpInputs.data}
@@ -1518,17 +1527,14 @@ function ConversationContent({
             </div>
           </div>
         </div>
-        {(newOutput ||
-          (hasLater && !!detail.data?.deferred_requests?.length)) && (
+        {(newOutput || (responseNeeded && (hasLater || scrolledAway))) && (
           <Button
             className={styles.newOutput}
             variant="outline"
             onClick={backToLatest}
           >
             <ArrowDown />
-            {detail.data?.deferred_requests?.length
-              ? t("Response needed")
-              : t("New output")}
+            {responseNeeded ? t("Response needed") : t("New output")}
           </Button>
         )}
         {!hasComposer && renderWorkInspector?.()}

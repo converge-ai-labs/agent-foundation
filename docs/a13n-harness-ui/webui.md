@@ -96,7 +96,7 @@ Click the current Model in the composer footer to change the **Agent**, **Model*
 
 ## Pending questions, approvals, and external results
 
-When an Agent pauses for input, respond in the decision card:
+Respond to pending decisions and ACP/MCP input requests in the cards in the latest conversation window. If you are reading earlier messages, click **Response needed** to return to the bottom and review the request. Submit your answer from the card itself.
 
 | Request           | What to do                                                            |
 | ----------------- | --------------------------------------------------------------------- |
