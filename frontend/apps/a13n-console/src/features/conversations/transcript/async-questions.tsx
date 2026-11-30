@@ -1,4 +1,5 @@
 import {
+  ArrowUpIcon,
   CaretDownIcon,
   CaretLeftIcon,
   CaretRightIcon,
@@ -196,7 +197,8 @@ function QuestionCard({
           disabled={pending || !answer}
           onClick={() => submit(answer)}
         >
-          {t("Send answer")}
+          <ArrowUpIcon size={14} weight="bold" aria-hidden="true" />
+          <span>{t("Send")}</span>
         </Button>
       </div>
     </div>

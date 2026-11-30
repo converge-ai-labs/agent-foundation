@@ -77,9 +77,7 @@ it("refreshes from Thread state and answers or dismisses the selected request", 
   expect(reads[0]?.searchParams.get("active")).toBe("true");
   expect(reads[0]?.searchParams.get("kind")).toBe("external");
   expect(
-    screen
-      .getByRole("button", { name: "Send answer" })
-      .hasAttribute("disabled"),
+    screen.getByRole("button", { name: "Send" }).hasAttribute("disabled"),
   ).toBe(true);
   const toggle = screen.getByRole("button", { name: /open questions/ });
   await user.click(toggle);
@@ -105,7 +103,7 @@ it("refreshes from Thread state and answers or dismisses the selected request", 
   );
   expect(screen.getByRole("group", { name: /Which route/ })).toBeTruthy();
   await user.click(screen.getByRole("radio", { name: /Second/ }));
-  await user.click(screen.getByRole("button", { name: "Send answer" }));
+  await user.click(screen.getByRole("button", { name: "Send" }));
   await waitFor(() => expect(actions).toHaveLength(1));
   expect(actions[0]?.url).toContain(
     "/threads/thr_1/tool-executions/exec_2/respond",

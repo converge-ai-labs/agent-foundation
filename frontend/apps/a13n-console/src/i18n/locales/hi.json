@@ -1875,7 +1875,6 @@
   "Previous question": "पिछला सवाल",
   "Next question": "अगला सवाल",
   "{{position}} of {{total}}": "{{total}} में से {{position}}",
-  "Send answer": "जवाब भेजें",
   "state.prepared": "तैयार",
   "Gateway session affinity": "गेटवे Session अफ़िनिटी",
   "Disabled (default)": "बंद (डिफ़ॉल्ट)",
