@@ -580,6 +580,89 @@ async def test_numeric_and_boolean_attributes_match_as_the_backend_selected_them
     assert "attributes->>'http.status_code' = '200'" in sql and "attributes->>'retry.enabled' = 'true'" in sql
 
 
+@pytest.mark.parametrize("provider_kind", ["langfuse", "logfire"])
+@pytest.mark.parametrize("transport", ["http", "mcp", "native"])
+async def test_agent_filter_intersects_scope_and_keeps_legacy_queries(api, backend, provider_kind, transport):
+    from a13n_service.runs import trace_tools
+
+    agent_id = new_object_id("ap")
+    agent_key = "a13n.observation.metadata.agent_id"
+    own = scope(api, session_id=SESSION, run_id="run_" + "1" * 27)
+    values = [
+        {**own, agent_key: agent_id, "stage": "prod"},
+        {**own, agent_key: new_object_id("ap"), "stage": "prod"},
+        {**own, "stage": "prod"},
+        {**own, agent_key: agent_id, "stage": "dev"},
+        {**own, agent_key: agent_id, "stage": "prod", ORGANIZATION: "org_foreign"},
+    ]
+    rows = [
+        langfuse_row(f"{index:016x}", {"attributes": attributes})
+        if provider_kind == "langfuse"
+        else logfire_row(f"{index:016x}", attributes)
+        for index, attributes in enumerate(values, start=1)
+    ]
+    answer = httpx2.Response(200, json={"data": rows, "meta": {}})
+    backend.answer(answer, answer)
+    provider = getattr(backend, provider_kind)()
+    query_through(api, provider)
+    params = {
+        "session_id": SESSION,
+        "run_id": own["a13n.observation.metadata.service_run_id"],
+        "attribute": ["stage:prod"],
+    }
+
+    async def listing(filters):
+        if transport == "mcp":
+            async with mcp_client(api, await mcp_key(api)) as http:
+                response = await mcp_call(http, api, "GET", "/traces", **filters)
+            assert response["status"] == 200, response
+            return response["body"]
+        if transport == "native":
+            context = SimpleNamespace(
+                runtime=replace(api.runtime, traces=provider), actor=admin(api), workspace_id=api.tenant.workspace_id
+            )
+            return (await trace_tools.list_traces(context, **filters)).model_dump(mode="json")
+        response = await api.client.get(f"{api.api}/traces", params=filters)
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    filtered = await listing({**params, "agent_id": agent_id})
+    assert [item["id"] for item in filtered["items"]] == ["0000000000000001"]
+    if provider_kind == "langfuse":
+        filters = json.loads(backend.requests[0].url.params["filter"])
+        assert {
+            "key": f"attributes.{agent_key}",
+            "type": "stringObject",
+            "column": "metadata",
+            "operator": "=",
+            "value": agent_id,
+        } in filters
+    else:
+        assert f"attributes->>'{agent_key}' = '{agent_id}'" in json.loads(backend.requests[0].content)["sql"]
+    legacy = await listing(params)
+    assert [item["id"] for item in legacy["items"]] == [f"{index:016x}" for index in (1, 2, 3)]
+
+
+async def test_agent_filter_is_bound_to_list_cursor_and_validated_before_provider(api, backend):
+    agent_id = new_object_id("ap")
+    own = scope(api, agent_id=agent_id)
+    backend.answer(
+        httpx2.Response(200, json={"data": [langfuse_row("root", {"attributes": own})], "meta": {"cursor": "next"}})
+    )
+    query_through(api, backend.langfuse())
+    listing = f"{api.api}/traces"
+    result = await api.client.get(listing, params={"agent_id": agent_id})
+    assert result.status_code == 200, result.text
+    cursor = result.json()["next_cursor"]
+    assert cursor
+    for filters in ({}, {"agent_id": new_object_id("ap")}):
+        changed = await api.client.get(listing, params={**filters, "cursor": cursor})
+        assert (changed.status_code, changed.json()["error"]["code"]) == (400, "invalid_cursor")
+    invalid = await api.client.get(listing, params={"agent_id": "not-an-id"})
+    assert invalid.status_code == 400
+    assert len(backend.requests) == 1
+
+
 async def test_attribute_selectors_never_name_correlation_or_credentials(
     api: SimpleNamespace, backend: Backend
 ) -> None:

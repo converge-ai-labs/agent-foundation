@@ -28,6 +28,8 @@ For example, minimum duration `60` and minimum cost `0.01`, sorted by descending
 
 Use `/traces/search` with explicit `started_after`, `started_before`, `order_by` and `direction`. Keep filters unchanged when following its keyset cursor. Searches have bounded collection and a 30-second deadline; narrow the range or add an ID filter when limits are exceeded. Results depend on backend sampling, ingestion and retention, and pagination does not freeze changing data. The [API reference](api-reference/index.md) lists trace, span and attempt endpoints.
 
+Both `/traces` and `/traces/search` accept an optional `agent_id` through the API and corresponding MCP/platform tools. It matches the owning Service Run's recorded Agent identity and combines with the other filters. Traces without Agent correlation, including older records, are excluded when it is set. Omit it and use run, thread or session filters to investigate historical traces. Findings analysis keeps its separate selection rules below.
+
 ## Find and improve execution issues
 
 Use **Insights → Findings** to turn trace evidence into a reviewed improvement:

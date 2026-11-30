@@ -28158,6 +28158,8 @@ export interface operations {
         session_id?: string | null;
         thread_id?: string | null;
         run_id?: string | null;
+        /** @description Match the owning Service Run's recorded Agent ID. Traces without Agent correlation are excluded; omit this filter to retain historical lookup behavior. */
+        agent_id?: string | null;
         /** @description key:value, an exact root span attribute */
         attribute?: string[] | null;
         started_after?: string | null;
@@ -28201,6 +28203,8 @@ export interface operations {
         session_id?: string | null;
         thread_id?: string | null;
         run_id?: string | null;
+        /** @description Match the owning Service Run's recorded Agent ID. Traces without Agent correlation are excluded; omit this filter to retain historical lookup behavior. */
+        agent_id?: string | null;
         attribute?: string[];
         started_after: string;
         started_before: string;

@@ -28,6 +28,8 @@ description: 在 Console 中深入分析 Token 消耗、首字延迟（TTFT）�
 
 调用 `/traces/search` 时，提供明确的 `started_after`、`started_before`、`order_by` 和 `direction`。使用 keyset 游标时保持筛选条件不变。查询有收集上限和 30 秒截止时间，超限时缩小范围或增加 ID 条件。结果受后端采样、入库和保留期影响，分页不会冻结变化的数据。Trace、span 和尝试端点见 [API 参考](api-reference/index.md)。
 
+通过 API 及对应的 MCP/平台工具调用 `/traces` 和 `/traces/search` 时，可传入 `agent_id`，按所属 Service Run 记录的 Agent 身份筛选，并与其他条件组合使用。设置此条件后，缺少 Agent 关联的 trace（包括旧记录）不会匹配。调查历史 trace 时，可省略它，继续按运行、线程或会话查询。发现项分析仍沿用下文的独立选择规则。
+
 ## 发现并改进执行问题
 
 通过**洞察 → 发现**，把 trace 证据转化为经过审阅的改进：
