@@ -5516,6 +5516,8 @@ export interface components {
              * @default false
              */
             media?: boolean;
+            /** Preview */
+            preview?: string | null;
         } & {
             [key: string]: unknown;
         };

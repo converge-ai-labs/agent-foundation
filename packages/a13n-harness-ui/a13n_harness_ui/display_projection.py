@@ -264,6 +264,18 @@ def _run_timings(display: DisplayHistory) -> dict[str, tuple[str, int]]:
     return timings
 
 
+def _input_preview(part: dict[str, Any]) -> str:
+    metadata = part.get("metadata") or {}
+    ui = metadata.get("harness_ui")
+    if isinstance(ui, dict) and ui.get("long_text") is True:
+        if isinstance(preview := metadata.get("preview"), str) and (excerpt := excerpt_text(preview)):
+            return excerpt
+        attachment = ui.get("attachment")
+        name = attachment.get("name") if isinstance(attachment, dict) else None
+        return name if isinstance(name, str) and name else "[attachment]"
+    return str(part.get("text") or "[attachment]")
+
+
 def display_turns(display: DisplayHistory) -> tuple[TranscriptTurn, ...]:
     timings = _run_timings(display)
     rows = _rows(display)
@@ -308,7 +320,7 @@ def display_turns(display: DisplayHistory) -> tuple[TranscriptTurn, ...]:
         source = first.items[0].content
         imported = source.get("turn")
         preview = " ".join(
-            str(part.get("text") or "[attachment]")
+            _input_preview(part)
             for part in first.parts
             if part["kind"] in {"user", "media"} and (part.get("metadata") or {}).get("display") is not False
         )

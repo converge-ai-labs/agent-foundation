@@ -1,5 +1,5 @@
 import { useTranslation } from "../i18n";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Button, Tooltip, TooltipPopup, TooltipTrigger } from "a13n-ui";
 import { Check, Copy } from "@phosphor-icons/react";
 import styles from "./conversation.module.css";
@@ -43,21 +43,32 @@ function MessageTime({ timestamp }: { timestamp: string | number }) {
   );
 }
 
+class CopyTextUnavailable extends Error {}
+
+// A delayed load should not overwrite a later Copy from another message.
+let pendingLoad: AbortController | undefined;
+
 export function CopyMessage({
   text,
+  loadText,
+  unavailableMessage,
   timestamp,
   truncated = false,
   action,
 }: {
   text?: string;
+  loadText?: (signal: AbortSignal) => Promise<string | null>;
+  unavailableMessage?: string;
   timestamp?: string | number;
   truncated?: boolean;
   action?: ReactNode;
 }) {
   const { t } = useTranslation();
-  const [state, setState] = useState<"idle" | "copying" | "copied" | "error">(
-    "idle",
-  );
+  const [state, setState] = useState<
+    "idle" | "copying" | "copied" | "unavailable" | "error"
+  >("idle");
+  const copy = useRef<AbortController | null>(null);
+  useEffect(() => () => copy.current?.abort(), []);
   useEffect(() => {
     if (state !== "copied") return;
     const timer = setTimeout(() => setState("idle"), 2000);
@@ -71,7 +82,7 @@ export function CopyMessage({
         : t("Copy message");
   return (
     <div className={styles.messageActions}>
-      {text?.trim() && (
+      {(loadText || text?.trim()) && (
         <Tooltip>
           <TooltipTrigger
             render={
@@ -85,12 +96,35 @@ export function CopyMessage({
             aria-label={label}
             aria-busy={state === "copying" || undefined}
             onClick={async () => {
+              pendingLoad?.abort();
               setState("copying");
+              const controller = loadText ? new AbortController() : undefined;
               try {
-                await copyText(text);
+                if (loadText && controller) {
+                  pendingLoad = copy.current = controller;
+                  const value = loadText(controller.signal)
+                    .catch(() => null)
+                    .then((loaded) => {
+                      controller.signal.throwIfAborted();
+                      if (loaded === null) throw new CopyTextUnavailable();
+                      return loaded;
+                    });
+                  await copyText(value);
+                } else {
+                  await copyText(text ?? "");
+                }
                 setState("copied");
-              } catch {
-                setState("error");
+              } catch (error) {
+                setState(
+                  controller?.signal.aborted
+                    ? "idle"
+                    : error instanceof CopyTextUnavailable
+                      ? "unavailable"
+                      : "error",
+                );
+              } finally {
+                if (pendingLoad === controller) pendingLoad = undefined;
+                if (copy.current === controller) copy.current = null;
               }
             }}
           >
@@ -108,9 +142,10 @@ export function CopyMessage({
       <span className="sr-only" aria-live="polite">
         {state === "copied" ? t("Copied to clipboard") : ""}
       </span>
-      {state === "error" && (
+      {(state === "error" || state === "unavailable") && (
         <small className={styles.copyError} role="alert">
-          {t("Could not copy. Try again or select the text to copy manually.")}
+          {(state === "unavailable" && unavailableMessage) ||
+            t("Could not copy. Try again or select the text to copy manually.")}
         </small>
       )}
     </div>

@@ -15,7 +15,7 @@ from a13n_harness.environment.models import EnvironmentAction, EnvironmentPermis
 from a13n_harness.environment.providers import BoundEnvironment
 from a13n_harness_ui.app import open_harness_ui_app
 from a13n_harness_ui.configuration import HarnessUiDocument, InputConfiguration
-from a13n_harness_ui.root_input import RootInputFiles
+from a13n_harness_ui.root_input import RootInputFiles, _long_text_preview
 from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
 from a13n_harness_ui.surfaces import RootOperationStatus
 from a13n_harness_ui.thread_files import AttachmentUpload, ComposerAttachment, ComposerInput, ThreadFiles
@@ -27,6 +27,7 @@ from pydantic_ai.messages import ModelRequest, ModelResponse, TextContent, TextP
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 
 from .test_interactive import _seed
+from .test_thread_collaboration import controller
 
 pytestmark = pytest.mark.usefixtures("migrated_databases")
 
@@ -113,7 +114,9 @@ def test_long_text_configuration_defaults_and_disabled_value():
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("threshold,length,converted", [(8000, 8000, False), (8000, 8001, True)])
-async def test_root_input_threshold_has_no_inline_preview(tmp_path, monkeypatch, threshold, length, converted):
+async def test_root_input_threshold_keeps_preview_out_of_model_text(
+    tmp_path, monkeypatch, threshold, length, converted
+):
     observed = []
 
     def model(messages, info):
@@ -131,8 +134,11 @@ async def test_root_input_threshold_has_no_inline_preview(tmp_path, monkeypatch,
         if converted:
             reference = references[0]
             assert "界" not in reference.content
-            assert "界" not in json.dumps(reference.metadata, ensure_ascii=False)
+            assert text not in json.dumps(reference.metadata, ensure_ascii=False)
             metadata = reference.metadata["harness_ui"]
+            assert reference.metadata["preview"] == "界" * 399 + "…"
+            summary = (await app.get_thread(thread.thread_id)).thread
+            assert summary.excerpt.first_input == reference.metadata["preview"]
             attachment, data = await app.read_thread_attachment(
                 thread_id=thread.thread_id, attachment_id=metadata["attachment"]["attachment_id"]
             )
@@ -142,6 +148,19 @@ async def test_root_input_threshold_has_no_inline_preview(tmp_path, monkeypatch,
             assert all(item != text for item in _text_parts(observed[0]))
         else:
             assert text in _text_parts(observed[0])
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("  First\r\n\x1bSecond\tline\n \n\n\nThird\x00\x85 \r", "First\nSecond line\n\nThird"),
+        ("🚀" * 401, "🚀" * 399 + "…"),
+        ("short", "sho…"),
+        ("\n\x00\t", ""),
+    ],
+)
+def test_long_text_preview_normalizes_only_the_excerpt(text, expected):
+    assert _long_text_preview(text) == expected
 
 
 @pytest.mark.anyio
@@ -174,6 +193,8 @@ async def test_long_composer_text_preserves_order_metadata_and_survives_restart(
         assert reference.metadata["source_id"] == "input-long-text"
         assert any(isinstance(part, BinaryContent) for part in _text_parts(observed[0]))
         identifier = reference.metadata["harness_ui"]["attachment"]["attachment_id"]
+        preview = reference.metadata["preview"]
+        assert preview.startswith("request\n保留这一行\n")
         transcript = (await app.get_thread_transcript(thread_id=thread.thread_id)).model_dump_json()
         assert identifier in transcript and "input-long-text" in transcript
         assert text not in transcript
@@ -192,6 +213,9 @@ async def test_long_composer_text_preserves_order_metadata_and_survives_restart(
         with fail_after(5):
             await pruned.wait()
         assert not scratch.exists()
+        transcript = await app.get_thread_transcript(thread_id=thread.thread_id)
+        assert transcript.entries[0].parts[0].metadata.preview == preview
+        assert transcript.turns[0].preview.startswith("request 保留这一行")
         assert (await app.read_thread_attachment(thread_id=thread.thread_id, attachment_id=identifier))[
             1
         ] == text.encode()
@@ -302,6 +326,7 @@ async def test_long_steering_uses_same_policy_and_stale_receipt_cannot_write(tmp
         assert result.status is RootOperationStatus.completed, result.failure
         reference = _references(observed[-1])[0]
         assert "steered text" not in reference.content
+        assert reference.metadata["preview"].startswith("steered text\n")
         identifier = reference.metadata["harness_ui"]["attachment"]["attachment_id"]
         assert (await app.read_thread_attachment(thread_id=thread.thread_id, attachment_id=identifier))[
             1
@@ -310,6 +335,78 @@ async def test_long_steering_uses_same_policy_and_stale_receipt_cannot_write(tmp
         before = set(retained.iterdir())
         assert not (await app.steer_root_operation(receipt_id=receipt.receipt_id, message=text)).accepted
         assert set(retained.iterdir()) == before
+
+
+@pytest.mark.anyio
+async def test_cross_thread_messages_keep_long_text_preview_and_attribution(tmp_path, monkeypatch):
+    observed = []
+    started, release = Event(), Event()
+
+    async def model(messages, info):
+        observed.extend(_references(messages))
+        if not started.is_set() and "Wait for worker" in _text_parts(messages):
+            started.set()
+            await release.wait()
+        return ModelResponse(parts=[TextPart("Received")])
+
+    async with _app(tmp_path, monkeypatch, _function_model(model)) as (app, _, _):
+        monkeypatch.setattr(app._root_runs, "_on_settled", None)
+        coordinator = await app.create_thread(coordinator=True)
+        lead_id = coordinator.thread_id
+        tools = controller(app)
+        initial = "Initial worker task\n" * 500
+        created = await tools.create_thread(
+            source_thread_id=lead_id, prompt=initial, title=None, agent_id=None, worker=True
+        )
+        worker_id = created["thread_id"]
+
+        async def settle(receipt_id):
+            with fail_after(10):
+                outcome = await app.wait_root_operation(receipt_id)
+            assert outcome.status is RootOperationStatus.completed, outcome.failure
+
+        async def assert_saved(target_id, source_id, text):
+            transcript = await app.get_thread_transcript(thread_id=target_id)
+            (part,) = [
+                part
+                for entry in transcript.entries
+                for part in entry.parts
+                if (part.metadata.preview or "").startswith(text[:40])
+            ]
+            namespace = part.metadata.model_extra["harness_ui"]
+            assert namespace["thread_message"]["source_thread_id"] == source_id
+            assert namespace["characters"] == len(text)
+            identifier = namespace["attachment"]["attachment_id"]
+            _, data = await app.read_thread_attachment(thread_id=target_id, attachment_id=identifier)
+            assert data == text.encode()
+            matching = [
+                item for item in observed if item.metadata["harness_ui"]["attachment"]["attachment_id"] == identifier
+            ]
+            assert matching and all(text[:40] not in item.content for item in matching)
+
+        await settle(created["receipt"]["receipt_id"])
+        await assert_saved(worker_id, lead_id, initial)
+        idle = "Report to idle Coordinator\n" * 500
+        result = await tools.send_thread_message(source_thread_id=worker_id, thread_id=lead_id, message=idle)
+        assert result["ok"] and result["mode"] == "run"
+        await settle(result["receipt"]["receipt_id"])
+        await assert_saved(lead_id, worker_id, idle)
+
+        receipt = await app.submit_thread(thread_id=lead_id, prompt="Wait for worker")
+        with fail_after(10):
+            await started.wait()
+            active = "Update to active Coordinator\n" * 500
+            result = await tools.send_thread_message(source_thread_id=worker_id, thread_id=lead_id, message=active)
+            assert result["ok"] and result["mode"] == "steer"
+            release.set()
+        await settle(receipt.receipt_id)
+        await assert_saved(lead_id, worker_id, active)
+
+        followup = "Continue worker task\n" * 500
+        result = await tools.send_thread_message(source_thread_id=lead_id, thread_id=worker_id, message=followup)
+        assert result["ok"] and result["mode"] == "run"
+        await settle(result["receipt"]["receipt_id"])
+        await assert_saved(worker_id, lead_id, followup)
 
 
 @pytest.mark.anyio

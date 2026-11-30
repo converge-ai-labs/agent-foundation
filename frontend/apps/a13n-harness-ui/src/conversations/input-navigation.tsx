@@ -20,7 +20,7 @@ import {
 import { result, type Schema } from "../transport/client";
 import { useTransport } from "../transport/context";
 import { historySignal, retryHistoryRead, useHistoryRecovery } from "./queries";
-import { inputAttachment } from "./input-content";
+import { inputAttachment, inputLongText } from "./input-content";
 import type { LocalInput } from "./local-input";
 import styles from "./input-navigation.module.css";
 
@@ -91,9 +91,14 @@ export function InputNavigation({
       turn_id: input.id,
       preview:
         input.parts
-          .map(
-            (part) => inputAttachment(part.metadata)?.name ?? part.text ?? "",
-          )
+          .filter((part) => part.metadata?.display !== false)
+          .map((part) => {
+            const attachment = inputAttachment(part.metadata);
+            return (
+              inputLongText(part.metadata, attachment)?.preview ||
+              (attachment?.name ?? part.text ?? "")
+            );
+          })
           .join(" ")
           .trim()
           .slice(0, 512) || t("Attachment"),

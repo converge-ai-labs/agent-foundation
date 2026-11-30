@@ -240,7 +240,7 @@ def _prior_conversation(history: Sequence[ModelMessage], session: AcpSessionStat
         if isinstance(message, ModelRequest):
             if (message.metadata or {}).get("a13n.context") in {"handoff", "compaction"}:
                 continue
-            text = input_excerpt(request_input_content(message))
+            text = input_excerpt(request_input_content(message), include_long_text_preview=False)
             tools = [part.tool_name for part in message.parts if isinstance(part, ToolReturnPart)]
             line = f"User: {text}" if text else ""
             if tools:
