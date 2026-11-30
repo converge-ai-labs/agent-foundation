@@ -44,6 +44,7 @@ from a13n_harness.tools.permission_gate import check_permission
 from a13n_harness.tools.permissions import ToolPermissionsCapability
 from a13n_harness.toolsets.interaction import AskUserQuestionRequest, UserQuestion
 from a13n_harness.usage import BoundedRequestUsage, ModelUsageRecord
+from a13n_logging import get_logger
 from a13n_stream_protocol.acp import AcpRunStream
 from acp import RequestError, schema
 from anyio import CancelScope, Event, create_task_group, current_time, move_on_after, to_thread
@@ -585,6 +586,16 @@ class AcpTurn(AbstractHarnessPlugin):
     def accepting_steer(self) -> bool:
         return self._accepting_steer
 
+    @property
+    def can_steer_native(self) -> bool:
+        runtime = self.runtime
+        return (
+            self.accepting_steer
+            and runtime is not None
+            and runtime.supports_steering
+            and self._steer_cancel is not None
+        )
+
     async def steer_native(self, message: str) -> SteeringOutcome:
         if self.runtime is None or self._stop_requested:
             return "not_delivered"
@@ -595,6 +606,7 @@ class AcpTurn(AbstractHarnessPlugin):
         value: RunInputValue,
         *,
         immediate: bool = True,
+        allow_acp_queue: bool = True,
         before_remote_offer: Callable[[], Awaitable[None]] | None = None,
         restore_unoffered: Callable[[], Awaitable[None]] | None = None,
     ) -> SteeringOutcome:
@@ -602,7 +614,7 @@ class AcpTurn(AbstractHarnessPlugin):
         if runtime is None or not self.accepting_steer:
             return "not_delivered"
         capabilities = runtime.capabilities.prompt_capabilities or schema.PromptCapabilities()
-        if runtime.supports_steering and self._steer_cancel is not None:
+        if self.can_steer_native:
             try:
                 blocks, retained = self.build_prompt_blocks(
                     value, prompt_capabilities=capabilities, text_only=not runtime.supports_multimodal_steering
@@ -618,9 +630,20 @@ class AcpTurn(AbstractHarnessPlugin):
                     with scope:
                         if before_remote_offer is not None:
                             await before_remote_offer()
-                        delivery = await runtime.steer(blocks)
+                        try:
+                            delivery = await runtime.steer(blocks)
+                        except Exception:
+                            if allow_acp_queue:
+                                raise
+                            # An exception after offering the wire request cannot establish non-delivery.
+                            get_logger(__name__).warning("ACP steering outcome is unknown", exc_info=True)
                     if delivery == "accepted" and self._record_steer is not None:
-                        await self._record_steer(_AcpSteer(value, blocks, retained))
+                        try:
+                            await self._record_steer(_AcpSteer(value, blocks, retained))
+                        except Exception:
+                            if allow_acp_queue:
+                                raise
+                            get_logger(__name__).warning("Could not record accepted ACP steering", exc_info=True)
                 finally:
                     self._native_steers.pop(scope)
                     finished.set()
@@ -628,7 +651,7 @@ class AcpTurn(AbstractHarnessPlugin):
                     return delivery
                 if restore_unoffered is not None:
                     await restore_unoffered()
-        if not self.accepting_steer:
+        if not allow_acp_queue or not self.accepting_steer:
             return "not_delivered"
         blocks, retained = self.build_prompt_blocks(value, prompt_capabilities=capabilities)
         if not blocks:

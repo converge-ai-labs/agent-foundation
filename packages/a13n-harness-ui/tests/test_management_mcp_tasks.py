@@ -260,3 +260,28 @@ async def test_task_finishes_with_webui_guidance_for_pending_approval(tmp_path, 
         assert payload["status"] == "suspended"
         assert "WebUI" in payload["message"]
         assert (await app.get_thread(payload["thread_id"])).deferred_requests
+
+
+async def test_queued_acp_message_does_not_create_an_mcp_task(tmp_path):
+    from .test_acp_execution import _ui_peer_config
+
+    config = _ui_peer_config(tmp_path, "no-steering")
+    with fail_after(20):
+        async with _server(config, tmp_path / "data") as (client, app):
+            thread = await app.create_thread()
+            async with app.live_events(root_thread_id=thread.thread_id) as live:
+                receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="wait-steer")
+                while ((await live.receive()).payload or {}).get("delta") != "waiting":
+                    pass
+                result = await _tool(client, "send_thread_message", thread_id=thread.thread_id, message="Queue this")
+                assert result["resultType"] == "complete"
+                assert "taskId" not in result
+                assert result["structuredContent"] == {
+                    "ok": True,
+                    "mode": "queued",
+                    "accepted": True,
+                    "receipt_id": receipt.receipt_id,
+                    "enqueue_id": None,
+                }
+            await app.cancel_root_operation(receipt.receipt_id)
+            await app.wait_root_operation(receipt.receipt_id)

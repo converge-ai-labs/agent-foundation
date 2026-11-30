@@ -99,6 +99,7 @@ class _RootOperation:
     scope: CancelScope | None = None
     stream: HarnessRunStream[Any] | None = None
     acp_turn: AcpTurn | None = None
+    is_acp: bool = False
     input_files: RootInputFiles | None = None
     branch_source: Thread | None = None
     selected_checkpoint: ObjectRef | None = None
@@ -113,6 +114,7 @@ class _RootOperation:
     outcome: RootRunOutcomeView | None = None
     failure: FailureView | None = None
     cancel_requested: bool = False
+    stop_requested: bool = False
     settling: bool = False
     restart: RestartItem | None = None
     goal: GoalView | None = None
@@ -485,6 +487,14 @@ class RootRunCoordinator:
             del self._message_edits[thread_id]
             reservation.set()
 
+    async def wait_for_message_edit(self, thread_id: str) -> bool:
+        """Wait once for an existing admission reservation to publish its successor or release the slot."""
+        reservation = self._message_edits.get(thread_id)
+        if reservation is None:
+            return False
+        await reservation.wait()
+        return True
+
     async def stop_for_message_edit(self, receipt_id: str) -> ObjectRef | None:
         """Only stop the captured receipt, outside the admission fence."""
         operation = self._operations.get(receipt_id)
@@ -721,6 +731,7 @@ class RootRunCoordinator:
                 if human_input and admission.prompt is not None and not operation.continuing_turn:
                     operation.editable_input = editable_input(content_items(admission.prompt))
                 operation.composition = admission.published.reference
+                operation.is_acp = admission.published.value.root.source_kind == "acp_agent"
                 if (
                     pending is not None
                     and admission.response is not None
@@ -782,6 +793,36 @@ class RootRunCoordinator:
     async def active(self, thread_id: str) -> RootOperationView | None:
         operation = self._active_operation(thread_id)
         return None if operation is None else _view(operation)
+
+    def is_acp_operation(self, receipt_id: str) -> bool:
+        """Use the admission's captured Agent, including before the ACP turn exists."""
+        operation = self._operations.get(receipt_id)
+        return operation is not None and operation.is_acp
+
+    def followup_target(self, thread_id: str) -> str | None:
+        """Return the receipt eligible to own buffered follow-ups without yielding."""
+        operation = self._active_operation(thread_id)
+        if (
+            not self._accepting
+            or operation is None
+            or operation.stop_requested
+            or operation.cancel_requested
+            or (operation.status in _TERMINAL and operation.status is not RootOperationStatus.completed)
+        ):
+            return None
+        # A completed operation can still hold the admission slot; its settlement hook will flush.
+        return operation.receipt.receipt_id
+
+    def followup_completed(self, receipt_id: str) -> bool:
+        """Check successful settlement for this exact receipt, including an explicit Stop in progress."""
+        operation = self._operations.get(receipt_id)
+        return (
+            operation is not None
+            and operation.status is RootOperationStatus.completed
+            and not operation.stop_requested
+            and not operation.cancel_requested
+            and self._active_by_thread.get(operation.receipt.thread_id) != receipt_id
+        )
 
     def register_inbox_item(self, thread_id: str, run_id: str, item_id: str) -> None:
         operation = self._active_operation(thread_id)
@@ -860,6 +901,7 @@ class RootRunCoordinator:
         message: RunInputValue,
         immediate: bool = False,
         allow_acp_interrupt: bool = True,
+        allow_acp_queue: bool = True,
         touch: bool = False,
         authorize: Callable[[], Awaitable[None]] | None = None,
         before_accept: Callable[[], None] | None = None,
@@ -881,8 +923,12 @@ class RootRunCoordinator:
             if before_accept is not None:
                 before_accept()
 
+        acp_turn = operation.acp_turn
+        if acp_turn is not None and not allow_acp_queue and not acp_turn.can_steer_native:
+            # A follow-up Run prepares its own input; don't retain attachments for an offer we won't make.
+            return RootControlResult(receipt_id=receipt_id, accepted=False)
+
         try:
-            acp_turn = operation.acp_turn
             prepared = await input_files.prepare(message, stream.context.environment) if input_files else message
             if self._restart is not None:
                 self._restart.require_input()
@@ -893,6 +939,7 @@ class RootRunCoordinator:
                 delivery = await acp_turn.steer(
                     prepared,
                     immediate=immediate and allow_acp_interrupt,
+                    allow_acp_queue=allow_acp_queue,
                     before_remote_offer=before_remote_offer,
                     restore_unoffered=restore_unoffered,
                 )
@@ -969,6 +1016,8 @@ class RootRunCoordinator:
             raise RunCoordinationError("Root receipt does not exist in this App.", code="root_receipt_missing")
         if operation.settling or operation.status in _TERMINAL:
             return RootControlResult(receipt_id=receipt_id, accepted=False)
+        # Stop excludes new follow-ups before waiting for durable restart invalidation.
+        operation.stop_requested = True
         if operation.acp_turn is not None:
             operation.acp_turn.request_stop()
         if self._browser_handback is not None:
@@ -1166,10 +1215,6 @@ class RootRunCoordinator:
             while len(self._latest_terminal) > self._terminal_retention:
                 self._latest_terminal.popitem(last=False)
             receipt_id = operation.receipt.receipt_id
-            self._terminal_receipts[receipt_id] = None
-            while len(self._terminal_receipts) > self._terminal_retention:
-                expired_receipt, _ = self._terminal_receipts.popitem(last=False)
-                self._operations.pop(expired_receipt, None)
             if outcome is not None and outcome.continuation.status == "selected":
                 pending = self._interaction_waits.get(thread_id)
                 reference = outcome.continuation.reference
@@ -1243,14 +1288,23 @@ class RootRunCoordinator:
                     )
                 except Exception:
                     pass
-            await self._publish_change(operation, notice=None if operation.observation_only else notice)
-            if self._on_settled is not None and self._accepting and not operation.observation_only:
-                try:
-                    await self._on_settled(admission.published.value.project_id, _view(operation))
-                except Exception:
-                    get_logger(__name__).warning(
-                        "Could not deliver root operation notification: %s", operation.receipt.receipt_id, exc_info=True
-                    )
+            try:
+                await self._publish_change(operation, notice=None if operation.observation_only else notice)
+                if self._on_settled is not None and self._accepting and not operation.observation_only:
+                    try:
+                        await self._on_settled(admission.published.value.project_id, _view(operation))
+                    except Exception:
+                        get_logger(__name__).warning(
+                            "Could not deliver root operation notification: %s",
+                            operation.receipt.receipt_id,
+                            exc_info=True,
+                        )
+            finally:
+                # The callback uses the exact terminal receipt to resolve cross-Thread follow-ups.
+                self._terminal_receipts[receipt_id] = None
+                while len(self._terminal_receipts) > self._terminal_retention:
+                    expired_receipt, _ = self._terminal_receipts.popitem(last=False)
+                    self._operations.pop(expired_receipt, None)
 
     def _start_interaction(self, operation: _RootOperation, outcome: RootRunOutcome) -> None:
         """Arm without yielding after successful continuation selection and settlement."""

@@ -153,9 +153,10 @@ def build_management_mcp(controller: Callable[[], ThreadToolController]) -> Star
 
     @server.tool
     async def send_thread_message(thread_id: str, message: str, ctx: Context) -> dict[str, Any]:
-        """Steer the current Run if active or start a new turn if idle. Returns acceptance, not completion.
+        """Send a message to a Thread. Returns acceptance, not completion.
 
-        A rejected steer does not fall back to a new Run. Inspect rejected or uncertain sends before retrying.
+        An idle Thread starts a Run. An active Thread accepts live steering or, for ACP, can queue the
+        message for a follow-up Run after successful completion. Inspect rejected or uncertain sends before retrying.
         """
         try:
             if not message.strip():

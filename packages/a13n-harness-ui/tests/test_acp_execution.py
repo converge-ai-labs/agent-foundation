@@ -1748,6 +1748,8 @@ async def test_acp_promote_coordinator_retires_ordinary_session_and_refreshes_to
         coord_instructions = json.loads(await _latest_reply_text(app, thread.thread_id) or "{}")
         coord_joined = "\n".join(block["text"] for block in coord_instructions["content"])
         assert "create_worker" in coord_joined
+        assert "summarize the active assignments and end the turn immediately" in coord_joined
+        assert "Never use sleep, timers, or polling loops to wait for workers." in coord_joined
         assert (
             str((BUILTIN_COORDINATOR_SKILLS_ROOT.resolve() / "coordinate-worktree-pr" / "SKILL.md").as_posix())
             in coord_joined
