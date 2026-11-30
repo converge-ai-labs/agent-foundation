@@ -123,7 +123,7 @@ function ModelPane({ entry, runId }: { entry: ModelEntry; runId: string }) {
       {usage?.recordId && (
         <ContextWindow scope={{ record_id: usage.recordId }} />
       )}
-      <PaneSection label={t("Response")}>
+      <PaneSection label={t("Response", { context: "model" })}>
         {reasoning.length || calls.length || replies.length ? (
           <div className={styles.responseBody}>
             {reasoning.map((child) => (
@@ -358,7 +358,7 @@ function OtherPane({ entry }: { entry: OtherEntry }) {
             <RawDialog
               title={observation.name}
               value={observation.detail}
-              label={t("Raw")}
+              label={t("Raw", { context: "json" })}
             />
             <ItemContents
               itemId={observation.id}

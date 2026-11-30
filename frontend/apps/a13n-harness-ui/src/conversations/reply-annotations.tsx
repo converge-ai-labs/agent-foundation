@@ -360,7 +360,7 @@ function SelectionPopup({
                   type="button"
                   size="icon-xs"
                   variant="ghost"
-                  aria-label={t("Delete annotation")}
+                  aria-label={t("Delete annotation", { context: "reply" })}
                   onClick={onDelete}
                 >
                   <Trash />
