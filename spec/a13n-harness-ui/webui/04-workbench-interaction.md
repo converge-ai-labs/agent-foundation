@@ -87,7 +87,11 @@ Independent roots and Coordinators offer **Star/Unstar conversation** in their r
 | Toggle Terminal / create a session | `terminal`                | `ctrl-backtick` | `off`                  |
 | Open Settings                      | `open_settings`           | `off`           | `mod-comma`            |
 
-`mod` is Command on Apple platforms and Control elsewhere. `both` enables both Search shortcuts. New chat follows the **New** link or focuses the composer on the existing `/` or `/new` route. The navigation toggle collapses the desktop sidebar or opens/closes the narrow navigation sheet. Supporting-panel shortcuts apply on workspace routes when the target is available; Files requires Host file sharing and Changes additionally requires Host Git. The Settings shortcut opens `/settings` or returns to the last chat from within Settings. Browser-reserved combinations (such as New window in regular tabs or Command+comma in macOS browsers) depend on the window's ability to deliver the keystroke.
+`mod` is Command on Apple platforms and Control elsewhere. `both` enables both Search shortcuts.
+
+The New chat shortcut focuses the existing composer on `/` or `/new`. From a saved chat with a known Project, it opens independent New chat with that Project, including from a Coordinator or owned worker. An unavailable Project stays selected for review; the composer can switch to an available one. From other pages or when the current chat has no known Project, the shortcut follows the sidebar **New** link and resumes the saved draft. Pending or unconfirmed creation or submission keeps its recovery lock and saved choices.
+
+The navigation toggle collapses the desktop sidebar or opens/closes the narrow navigation sheet. Supporting-panel shortcuts apply on workspace routes when the target is available; Files requires Host file sharing and Changes additionally requires Host Git. The Settings shortcut opens `/settings` or returns to the last chat from within Settings. Browser-reserved combinations (such as New window in regular tabs or Command+comma in macOS browsers) depend on the window's ability to deliver the keystroke.
 
 Workbench shortcuts ignore handled, composing, and repeating keys. An open dialog owns keyboard focus; the search and navigation bindings may refocus or close their own dialogs, respectively. Search leaves both keys to local find surfaces. A focused Host Browser screen or Terminal receives its own keys, except the enabled capture-phase Terminal toggle/create chords.
 

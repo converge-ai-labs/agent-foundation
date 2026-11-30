@@ -95,6 +95,7 @@ import {
 } from "./workspace-tabs";
 import { ReturnToChat } from "./capture";
 import { useThread } from "../conversations/queries";
+import { newConversationPath } from "../conversations/new-conversation";
 import { ComposerDrafts } from "../conversations/composer";
 import { conversationTitle } from "../conversations/local-input";
 import { nativeLink, pageLink } from "../shell/page-links";
@@ -167,9 +168,9 @@ export function NativeWorkspace({
   const debug = useDebug();
   const botMode = location.pathname === "/bot";
   const bot = useBot(botMode);
-  const threadId = botMode
-    ? BOT_THREAD_ID
-    : matchPath("/threads/:threadId", location.pathname)?.params.threadId;
+  const conversationId = matchPath("/threads/:threadId", location.pathname)
+    ?.params.threadId;
+  const threadId = botMode ? BOT_THREAD_ID : conversationId;
   const thread = useThread(
     botMode && !bot.data?.thread ? "" : (threadId ?? ""),
   );
@@ -867,7 +868,15 @@ export function NativeWorkspace({
     if (matchesShortcut(event, newChatShortcut)) {
       event.preventDefault();
       if (isNew) returnToChat();
-      else void navigate("/");
+      else {
+        const conversationProjectId =
+          conversationId && thread.data?.thread.configuration.project_id;
+        void navigate(
+          conversationProjectId
+            ? newConversationPath(conversationProjectId)
+            : "/",
+        );
+      }
       return;
     }
     if (!isWorkspace) return;
