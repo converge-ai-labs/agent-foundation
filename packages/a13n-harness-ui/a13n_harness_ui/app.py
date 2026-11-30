@@ -5154,6 +5154,7 @@ async def open_harness_ui_app(
                 app._inbox = InboxController(
                     store=store,
                     projections=projections,
+                    root_runs=root_runs,
                     summaries=summary_hub,
                     auto_mark_read=app._inbox_auto_mark_read,
                     notify=web_push.enqueue if web_push is not None else None,

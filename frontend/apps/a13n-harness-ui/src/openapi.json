@@ -20321,6 +20321,17 @@
               }
             ],
             "title": "Turn Id"
+          },
+          "active_run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Active Run Id"
           }
         },
         "additionalProperties": false,
@@ -20329,7 +20340,7 @@
           "thread_id"
         ],
         "title": "InboxLocation",
-        "description": "Where the posting tool call sits in the Thread's currently selected history."
+        "description": "The active posting Run or the location in the Thread's selected history."
       },
       "InboxPage": {
         "properties": {

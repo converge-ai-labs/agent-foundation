@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -19,10 +20,14 @@ from a13n_harness_ui.configuration.models import HarnessUiDocument
 from a13n_harness_ui.errors import HarnessUiError
 from a13n_harness_ui.inbox_models import InboxItemMutation
 from a13n_harness_ui.live import InboxNotice, RootOperationNotice
-from a13n_harness_ui.surfaces import NewThreadDefaults
+from a13n_harness_ui.model_runtime import HarnessUiModelResolver
+from a13n_harness_ui.surfaces import MessageEditSelection, NewThreadDefaults, RootOperationStatus
 from a13n_harness_ui.thread_capability import ThreadCollaborationCapability, ThreadToolController
+from a13n_harness_ui.thread_files import ComposerInput
 from a13n_harness_ui.web_push import in_scope, inbox_path, notice_payload
-from anyio import fail_after
+from anyio import Event, fail_after
+from pydantic_ai.messages import ToolReturnPart
+from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 
 from .test_app import _settings, _write_configuration
 from .test_coordinators import coordinator_configuration, create_coordinator
@@ -113,7 +118,9 @@ async def test_post_tool_belongs_to_roots_that_report_to_the_human(tmp_path: Pat
         assert "post_to_inbox" not in managed.get_instructions()
 
         tools = await capability(ordinary.thread_id)
-        context: Any = SimpleNamespace(deps=SimpleNamespace(thread_id=ordinary.thread_id), tool_call_id="call-ask")
+        context: Any = SimpleNamespace(
+            deps=SimpleNamespace(thread_id=ordinary.thread_id, run_id="run-fixture"), tool_call_id="call-ask"
+        )
         posted = await tools.post_to_inbox(context, "needs_human", "Approve the plan?", "Reply **yes** to proceed.")
         assert posted["ok"] is True
         item = (await app.inbox().page(state="open", before=None, limit=10)).items[0]
@@ -143,7 +150,7 @@ async def test_reminder_follows_inputs_lost_context_and_long_unposted_runs(tmp_p
         tools = ThreadCollaborationCapability(
             controller=_ordinary_tools(app), source_thread_id=thread.thread_id, composition=captured.published.value
         )
-        deps = SimpleNamespace(thread_id=thread.thread_id, elapsed_seconds=5.0)
+        deps = SimpleNamespace(thread_id=thread.thread_id, run_id="run-fixture", elapsed_seconds=5.0)
         context: Any = SimpleNamespace(deps=deps, tool_call_id="call-done")
         inputs, results = ModelContextRequestKind.INPUT, ModelContextRequestKind.TOOL_RESULTS
 
@@ -275,6 +282,94 @@ async def test_http_routes_list_update_and_locate_items(tmp_path: Path) -> None:
                 location = (await client.get(f"/api/inbox/{item.item_id}/location")).json()
                 assert location["thread_id"] == thread.thread_id and location["turn_id"] is None
                 assert (await client.get("/api/inbox?limit=0")).status_code == 422
+
+
+async def test_native_inbox_location_during_post_and_after_rewind(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _write_configuration(tmp_path)
+    call_id = "call-original"
+    posted, resume = Event(), Event()
+
+    async def stream(messages, info):
+        if any(isinstance(part, ToolReturnPart) and part.tool_name == "post_to_inbox" for part in messages[-1].parts):
+            yield "Done."
+        else:
+            yield {
+                0: DeltaToolCall(
+                    name="post_to_inbox",
+                    json_args=json.dumps({"kind": "result", "title": "Update", "message": "Work finished."}),
+                    tool_call_id=call_id,
+                )
+            }
+
+    async def resolve(self, context, model_id):
+        return FunctionModel(stream_function=stream)
+
+    monkeypatch.setattr(HarnessUiModelResolver, "__call__", resolve)
+    settings = _settings(tmp_path / "data").model_copy(update={"pricing_auto_update": False})
+    async with open_harness_ui_app(settings, configuration_path=root, host_mode="webui") as app:
+        thread_id = (await app.create_thread(title="Inbox location")).thread_id
+        inbox = app.inbox()
+        first = await app.submit_thread(thread_id=thread_id, prompt="Original")
+        initial = await app.wait_root_operation(first.receipt_id, timeout_seconds=10)
+        assert initial.status is RootOperationStatus.completed, initial
+        (old,) = (await inbox.page(state="open", before=None, limit=10)).items
+        previous = await inbox.location(old.item_id)
+        assert previous.turn_id is not None and previous.active_run_id is None
+        points = await app.branch_points(thread_id)
+
+        # Pause the tool return before the native model can reach its next checkpoint.
+        post = inbox.post
+
+        async def pause_after_post(**kwargs):
+            item = await post(**kwargs)
+            if kwargs.get("run_id") is not None:
+                posted.set()
+                await resume.wait()
+            return item
+
+        monkeypatch.setattr(inbox, "post", pause_after_post)
+        call_id = "call-replacement"
+        try:
+            with fail_after(10):
+                edited = await app.edit_thread_message(
+                    thread_id=thread_id,
+                    selection=MessageEditSelection(expected_source=points.edit_source, turn_key=previous.turn_id),
+                    prompt=ComposerInput(("Replacement",)),
+                )
+                await posted.wait()
+            operation = await app.get_root_operation(edited.receipt.receipt_id)
+            assert operation.status is RootOperationStatus.running and operation.run_id is not None
+            current, _ = (await inbox.page(state="open", before=None, limit=10)).items
+            assert current.tool_call_id == call_id
+            location = await inbox.location(current.item_id)
+            assert location.active_run_id == operation.run_id
+            assert location.continuation_id is location.turn_id is None
+
+            replay = await post(
+                thread_id=thread_id,
+                run_id=operation.run_id,
+                tool_call_id=old.tool_call_id,
+                kind="result",
+                title="Replay",
+                message="Retried.",
+            )
+            assert replay.item_id == old.item_id
+            rewound = await inbox.location(old.item_id)
+            assert rewound.continuation_id is not None and rewound.continuation_id != previous.continuation_id
+            assert rewound.turn_id is rewound.active_run_id is None
+
+            mcp = await inbox.post_from_mcp(thread_id=thread_id, kind="result", title="External", message="Done.")
+            chat = await inbox.location(mcp.item_id)
+            assert chat.thread_id == thread_id and chat.turn_id is chat.continuation_id is chat.active_run_id is None
+        finally:
+            resume.set()
+        completed = await app.wait_root_operation(edited.receipt.receipt_id, timeout_seconds=10)
+        assert completed.status is RootOperationStatus.completed, completed
+        saved = await inbox.location(current.item_id)
+        assert saved.turn_id is not None and saved.continuation_id is not None
+        assert saved.active_run_id is None
 
 
 async def test_thread_mark_read_is_owner_only_scoped_and_bounded(tmp_path: Path) -> None:

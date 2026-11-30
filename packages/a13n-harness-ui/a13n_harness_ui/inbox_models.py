@@ -73,8 +73,9 @@ class InboxItemMutation(InboxModel):
 
 
 class InboxLocation(InboxModel):
-    """Where the posting tool call sits in the Thread's currently selected history."""
+    """The active posting Run or the location in the Thread's selected history."""
 
     thread_id: str
     continuation_id: str | None = None
     turn_id: str | None = None
+    active_run_id: str | None = None

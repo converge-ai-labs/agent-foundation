@@ -6918,7 +6918,7 @@ export interface components {
         };
         /**
          * InboxLocation
-         * @description Where the posting tool call sits in the Thread's currently selected history.
+         * @description The active posting Run or the location in the Thread's selected history.
          */
         InboxLocation: {
             /** Thread Id */
@@ -6927,6 +6927,8 @@ export interface components {
             continuation_id?: string | null;
             /** Turn Id */
             turn_id?: string | null;
+            /** Active Run Id */
+            active_run_id?: string | null;
         };
         /** InboxPage */
         InboxPage: {

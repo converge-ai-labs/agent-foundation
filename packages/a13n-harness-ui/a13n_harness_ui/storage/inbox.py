@@ -3,7 +3,6 @@
 import json
 from collections.abc import Sequence
 from datetime import UTC, datetime
-from secrets import token_hex
 from typing import Literal
 
 from sqlalchemy import ColumnElement, CursorResult, func, or_, select, update
@@ -52,14 +51,14 @@ class InboxRepository:
         self._sessions = sessions
 
     async def post(
-        self, *, thread_id: str, tool_call_id: str, kind: InboxKind, title: str, message: str
+        self, *, item_id: str, thread_id: str, tool_call_id: str, kind: InboxKind, title: str, message: str
     ) -> tuple[InboxItem, bool]:
         """Insert once per tool call; a replayed call returns the original item."""
         async with transaction(self._sessions) as session:
             inserted = await session.scalar(
                 insert(InboxItemRecord)
                 .values(
-                    item_id=f"inbox_{token_hex(8)}",
+                    item_id=item_id,
                     thread_id=thread_id,
                     tool_call_id=tool_call_id,
                     kind=kind,
