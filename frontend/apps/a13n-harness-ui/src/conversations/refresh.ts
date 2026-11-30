@@ -123,6 +123,7 @@ export function refreshThread(
     checkpoint: [
       "work",
       "detail",
+      "decisions",
       "configuration",
       "usage",
       "context-usage",

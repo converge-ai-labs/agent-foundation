@@ -589,3 +589,136 @@ it("edits Run-only local and remote selections without changing the Thread", asy
   await user.click(screen.getByRole("button", { name: "Use chat defaults" }));
   expect(onChange).toHaveBeenLastCalledWith(undefined);
 });
+
+it("extends on question activity at a bounded rate and on demand without clearing drafts", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "performance"] });
+  const timedBatch = {
+    ...batch,
+    expires_at: "2026-01-01T00:00:20Z",
+    server_time: "2026-01-01T00:00:00Z",
+    can_extend: true,
+  };
+  let finishAuto: (value: object) => void = () => {};
+  let finishManual: (value: object) => void = () => {};
+  const POST = vi
+    .fn()
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishAuto = resolve;
+        }),
+    )
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishManual = resolve;
+        }),
+    );
+  const reconcile = vi.fn();
+  const form = (value: Schema<"DecisionBatchView">) => (
+    <DecisionForm threadId="one" batch={value} reconcile={reconcile} />
+  );
+  const view = render(form(timedBatch), { wrapper: harness({ POST }) });
+  try {
+    const left = screen.getByRole<HTMLInputElement>("radio", {
+      name: "Left Choose left",
+    });
+    fireEvent.click(left);
+    expect(POST).not.toHaveBeenCalled();
+    act(() => vi.advanceTimersByTime(11_000));
+    const right = screen.getByRole<HTMLInputElement>("radio", {
+      name: "Right Choose right",
+    });
+    fireEvent.click(right);
+    const extend = screen.getByRole<HTMLButtonElement>("button", {
+      name: "Extend time",
+    });
+    expect(extend.getAttribute("aria-busy")).toBeNull();
+    expect(extend.getAttribute("aria-disabled")).toBeNull();
+    expect(extend.disabled).toBe(false);
+    fireEvent.click(extend); // Manual action shares the in-flight guard, not the spinner.
+    expect(POST).toHaveBeenCalledTimes(1);
+    expect(POST).toHaveBeenCalledWith(
+      "/api/threads/{thread_id}/decisions/extend",
+      {
+        params: { path: { thread_id: "one" } },
+        body: { continuation_id: batch.continuation_id },
+      },
+    );
+    await act(async () => {
+      finishAuto({
+        data: {
+          ...timedBatch,
+          expires_at: "2026-01-01T00:00:31Z",
+          server_time: "2026-01-01T00:00:11Z",
+        },
+      });
+    });
+    fireEvent.click(left);
+    expect(POST).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(extend);
+    expect(POST).toHaveBeenCalledTimes(2);
+    expect(extend.getAttribute("aria-busy")).toBe("true");
+    view.rerender(
+      form({
+        ...timedBatch,
+        expires_at: "2026-01-01T00:00:38Z",
+        server_time: "2026-01-01T00:00:11Z",
+        can_extend: false,
+      }),
+    );
+    await act(async () => {
+      finishManual({ data: timedBatch });
+    }); // Stale POST response after a newer read.
+    expect(screen.getByText(/27 seconds left/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Extend time" })).toBeNull();
+    expect(left.checked).toBe(true);
+    view.rerender(
+      form({
+        ...timedBatch,
+        expires_at: null,
+        server_time: null,
+        can_extend: false,
+      }),
+    );
+    expect(screen.queryByText(/seconds? left/)).toBeNull();
+    expect(left.checked).toBe(true);
+    expect(POST).toHaveBeenCalledTimes(2);
+  } finally {
+    view.unmount();
+    vi.useRealTimers();
+  }
+});
+
+it("clears a manual-extension error when a newer deadline is observed", async () => {
+  const timedBatch = {
+    ...batch,
+    expires_at: "2026-01-01T00:00:20Z",
+    server_time: "2026-01-01T00:00:00Z",
+    can_extend: true,
+  };
+  const POST = vi
+    .fn()
+    .mockRejectedValue(new Error("Extension could not be confirmed"));
+  const reconcile = vi.fn();
+  const form = (value: Schema<"DecisionBatchView">) => (
+    <DecisionForm threadId="one" batch={value} reconcile={reconcile} />
+  );
+  const { rerender } = render(form(timedBatch), { wrapper: harness({ POST }) });
+  fireEvent.click(screen.getByRole("button", { name: "Extend time" }));
+  expect((await screen.findByRole("alert")).textContent).toContain(
+    "Extension could not be confirmed",
+  );
+  expect(reconcile).toHaveBeenCalledOnce();
+  rerender(form({ ...timedBatch, server_time: "2026-01-01T00:00:01Z" }));
+  expect(screen.getByRole("alert")).toBeTruthy();
+  rerender(
+    form({
+      ...timedBatch,
+      expires_at: "2026-01-01T00:00:21Z",
+      server_time: "2026-01-01T00:00:01Z",
+    }),
+  );
+  expect(screen.queryByRole("alert")).toBeNull();
+});

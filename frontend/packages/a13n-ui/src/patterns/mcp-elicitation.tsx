@@ -92,6 +92,7 @@ export function McpElicitationForm({
   t,
   context,
   feedback,
+  onActivity,
 }: {
   request: McpElicitationPrompt;
   send: (response: McpElicitationResponse) => void;
@@ -99,6 +100,7 @@ export function McpElicitationForm({
   t: (copy: Copy) => string;
   context?: ReactNode;
   feedback?: ReactNode;
+  onActivity?: () => void;
 }) {
   const formId = useId();
   const [checked, setChecked] = useState(false);
@@ -149,6 +151,7 @@ export function McpElicitationForm({
             href={request.url ?? undefined}
             target="_blank"
             rel="noopener noreferrer"
+            onClick={() => onActivity?.()}
           >
             {t("Open external page")}
           </a>
@@ -188,13 +191,15 @@ export function McpElicitationForm({
                 typeof field.description === "string"
                   ? field.description
                   : undefined;
-              const set = (value: unknown) =>
+              const set = (value: unknown) => {
+                onActivity?.();
                 setContent((old) => {
                   const next = { ...old };
                   if (value === undefined) delete next[name];
                   else next[name] = value;
                   return next;
                 });
+              };
               const error = checked ? errors[name] : undefined;
               const enums = enumOptions(field);
               const items = record(field.items);

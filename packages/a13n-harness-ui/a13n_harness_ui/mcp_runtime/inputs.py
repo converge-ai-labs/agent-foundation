@@ -18,6 +18,7 @@ from mcp.types import ElicitRequestFormParams, ElicitRequestParams
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, JsonValue
 
 from a13n_harness_ui.errors import HarnessUiError
+from a13n_harness_ui.interaction_deadline import InteractionDeadline
 
 from .connections import Connection, Operation
 
@@ -70,6 +71,8 @@ class McpInputRequestView(BaseModel):
     private_form: bool = False
     state: Literal["pending", "accepted", "declined", "cancelled", "expired", "unavailable"] = "pending"
     expires_at: AwareDatetime
+    server_time: AwareDatetime | None = None
+    can_extend: bool = False
 
     @classmethod
     def project(
@@ -124,7 +127,22 @@ class _Request:
     require_active: Callable[[], None]
     validate: Callable[[McpInputResponse], McpInputResponse]
     future: asyncio.Future[McpInputResponse]
+    timing: InteractionDeadline
+    extendable: bool = True
+    timer: asyncio.Timeout | None = None
     response: McpInputResponse | None = None
+
+    def project(self) -> McpInputRequestView:
+        if self.view.state != "pending":
+            return self.view.model_copy(deep=True)
+        now = asyncio.get_running_loop().time()
+        return self.view.model_copy(
+            update={
+                "server_time": self.timing.server_time(self.view.expires_at, now),
+                "can_extend": self.extendable and self.timing.can_extend(now),
+            },
+            deep=True,
+        )
 
 
 class Inputs:
@@ -143,17 +161,21 @@ class Inputs:
                 self._requests.pop(key)
         return len(self._requests) < 128
 
-    async def _await_request(self, request: _Request, expires: datetime) -> McpInputResponse:
+    async def _await_request(self, request: _Request) -> McpInputResponse:
         view = request.view
         self._requests[view.request_id] = request
         try:
             await self._changed(view.thread_id)
-            async with asyncio.timeout(max(0, (expires - datetime.now(UTC)).total_seconds())):
+            async with asyncio.timeout_at(request.timing.deadline) as timer:
+                request.timer = timer
                 return await asyncio.shield(request.future)
         except TimeoutError:
-            request.view = request.view.model_copy(update={"state": "expired"})
-            return McpInputResponse(action="cancel")
+            # An answer may have committed just as the waiting task was cancelled.
+            if request.future.done() and not request.future.cancelled():
+                return request.future.result()
+            return self._expire(request)
         finally:
+            request.timer = None
             if request.view.state == "pending":
                 request.view = request.view.model_copy(update={"state": "unavailable"})
             if view.private_form:
@@ -162,8 +184,21 @@ class Inputs:
                 request.future.cancel()
             await self._changed(view.thread_id)
 
+    @staticmethod
+    def _expire(request: _Request) -> McpInputResponse:
+        response = McpInputResponse(action="cancel")
+        if request.view.state == "pending":
+            request.view = request.view.model_copy(update={"state": "expired"})
+            request.future.set_result(response)
+        return response
+
     async def __call__(
-        self, connection: Connection, operation: Operation, params: ElicitRequestParams
+        self,
+        connection: Connection,
+        operation: Operation,
+        params: ElicitRequestParams,
+        *,
+        upstream: float | None = None,
     ) -> ElicitResult[Any]:
         form = isinstance(params, ElicitRequestFormParams)
         prompt = McpTaskInputRequest(
@@ -172,22 +207,31 @@ class Inputs:
             schema=params.requested_schema if form else None,
             url=None if form else params.url,
         )
-        response = await self.collect(connection, operation, prompt)
+        response = await self.collect(connection, operation, prompt, upstream=upstream)
         return ElicitResult(action=response.action, content=response.content)
 
     async def collect(
-        self, connection: Connection, operation: Operation, prompt: McpTaskInputRequest
+        self,
+        connection: Connection,
+        operation: Operation,
+        prompt: McpTaskInputRequest,
+        *,
+        upstream: float | None = None,
     ) -> McpInputResponse:
         if self._closed:
             return McpInputResponse(action="cancel")
         if not self._evict_completed():
             return McpInputResponse(action="decline")
         current = datetime.now(UTC)
-        expires = (
-            min(prompt.expires_at, current + timedelta(seconds=self._timeout))
-            if prompt.expires_at
-            else (current + timedelta(seconds=self._timeout))
-        )
+        loop = asyncio.get_running_loop()
+        now = loop.time()
+        ceiling = upstream if upstream is not None else float("inf")
+        if prompt.expires_at is not None:
+            ceiling = min(ceiling, now + (prompt.expires_at - current).total_seconds())
+        timing = InteractionDeadline.start(now, self._timeout, ceiling)
+        if timing.deadline <= now:
+            return McpInputResponse(action="cancel")
+        expires = current + timedelta(seconds=timing.deadline - now)
         try:
             view = McpInputRequestView.project(
                 prompt,
@@ -202,7 +246,10 @@ class Inputs:
             return McpInputResponse(action="decline")
 
         def require_active() -> None:
-            connection.require_admission()
+            try:
+                connection.require_admission()
+            except RuntimeError as exc:
+                raise HarnessUiError("The MCP operation is unavailable.", code="mcp_input_stale") from exc
             if connection._active_operation is not operation:
                 raise HarnessUiError("The MCP operation is unavailable.", code="mcp_input_stale")
 
@@ -210,8 +257,8 @@ class Inputs:
             prompt.validate_response(response)
             return response
 
-        request = _Request(view, require_active, validate, asyncio.get_running_loop().create_future())
-        return await self._await_request(request, expires)
+        request = _Request(view, require_active, validate, loop.create_future(), timing)
+        return await self._await_request(request)
 
     async def request(
         self,
@@ -235,6 +282,8 @@ class Inputs:
         if not self._evict_completed():
             return ElicitResult(action="decline")
         timeout = self._timeout if timeout_seconds is None else timeout_seconds
+        loop = asyncio.get_running_loop()
+        timing = InteractionDeadline.start(loop.time(), timeout)
         expires = datetime.now(UTC) + timedelta(seconds=timeout)
         if isinstance(params, PermissionInputRequest):
             options = params.detail.options
@@ -336,34 +385,56 @@ class Inputs:
 
             validator = validate_prompt_response
 
-        request = _Request(view, require_active, validator, asyncio.get_running_loop().create_future())
-        response = await self._await_request(request, expires)
+        request = _Request(view, require_active, validator, loop.create_future(), timing, extendable=run_id is not None)
+        response = await self._await_request(request)
         return ElicitResult(action=response.action, content=response.content)
 
     def thread_ids(self) -> set[str]:
         return {item.view.thread_id for item in self._requests.values()}
 
     def requests(self, thread_ids: set[str]) -> tuple[McpInputRequestView, ...]:
-        return tuple(
-            item.view.model_copy(deep=True) for item in self._requests.values() if item.view.thread_id in thread_ids
-        )
+        return tuple(item.project() for item in self._requests.values() if item.view.thread_id in thread_ids)
 
-    async def respond(self, thread_ids: set[str], request_id: str, response: McpInputResponse) -> McpInputRequestView:
+    def _scoped_request(self, thread_ids: set[str], request_id: str) -> _Request:
         request = self._requests.get(request_id)
         if request is None or request.view.thread_id not in thread_ids:
             raise HarnessUiError("MCP input request is unavailable.", code="mcp_input_not_found")
+        return request
+
+    def _require_pending(self, request: _Request, now: float) -> None:
+        if request.view.state == "pending" and now >= request.timing.deadline:
+            self._expire(request)
+        if request.view.state != "pending" or request.future.done():
+            raise HarnessUiError("MCP input is no longer pending.", code="mcp_input_stale")
+        request.require_active()
+
+    async def extend(self, thread_ids: set[str], request_id: str) -> McpInputRequestView:
+        request = self._scoped_request(thread_ids, request_id)
+        now = asyncio.get_running_loop().time()
+        self._require_pending(request, now)
+        if not request.extendable:
+            raise HarnessUiError("This input cannot be extended.", code="mcp_input_stale")
+        previous = request.timing.deadline
+        changed = request.timing.extend(now)
+        if changed:
+            deadline = request.timing.deadline
+            request.view = request.view.model_copy(
+                update={"expires_at": request.view.expires_at + timedelta(seconds=deadline - previous)}
+            )
+            if request.timer is not None:
+                request.timer.reschedule(deadline)
+        view = request.project()
+        if changed:
+            await self._changed(view.thread_id)
+        return view
+
+    async def respond(self, thread_ids: set[str], request_id: str, response: McpInputResponse) -> McpInputRequestView:
+        request = self._scoped_request(thread_ids, request_id)
         if request.response is not None:
             if request.response == response:
                 return request.view.model_copy(deep=True)
             raise HarnessUiError("MCP input was already answered differently.", code="mcp_input_conflict")
-        if request.view.state == "pending" and datetime.now(UTC) >= request.view.expires_at:
-            request.view = request.view.model_copy(update={"state": "expired"})
-            if not request.future.done():
-                request.future.set_result(McpInputResponse(action="cancel"))
-            await self._changed(request.view.thread_id)
-        if request.view.state != "pending" or request.future.done():
-            raise HarnessUiError("MCP input is no longer pending.", code="mcp_input_stale")
-        request.require_active()
+        self._require_pending(request, asyncio.get_running_loop().time())
         try:
             validated = request.validate(response)
         except ValueError as exc:

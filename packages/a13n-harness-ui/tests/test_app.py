@@ -2769,7 +2769,9 @@ async def test_summary_preserves_display_history_after_checkpoint_and_app_reopen
 
 
 async def test_real_webui_app_resumes_and_restart_does_not_rearm_saved_questions(tmp_path, monkeypatch):
+    import httpx
     from a13n_harness_ui.notification_origin import notification_origin
+    from a13n_harness_ui.webui import create_webui
 
     submitter = "browser_" + "a" * 32
     root = _write_configuration(tmp_path)
@@ -2806,7 +2808,23 @@ async def test_real_webui_app_resumes_and_restart_does_not_rearm_saved_questions
         retained = await reopened.thread_decisions(thread_id=pending_thread.thread_id)
         assert retained is not None
         assert retained.continuation_id == pending.continuation_id
-        assert retained.expires_at is None
+        assert retained.expires_at is None and not retained.can_extend
+
+        @asynccontextmanager
+        async def borrowed():
+            yield reopened
+
+        server = create_webui(borrowed, api_key="owner-test-key")
+        async with (
+            server.router.lifespan_context(server),
+            httpx.AsyncClient(transport=httpx.ASGITransport(app=server), base_url="http://localhost") as client,
+        ):
+            rejected = await client.post(
+                f"/api/threads/{pending_thread.thread_id}/decisions/extend",
+                headers={"Authorization": "Bearer owner-test-key"},
+                json={"continuation_id": retained.continuation_id},
+            )
+        assert rejected.status_code == 409 and rejected.json()["error"]["code"] == "thread_interaction_stale"
         assert await reopened.active_root_operation(pending_thread.thread_id) is None
         with notification_origin("browser_" + "b" * 32):
             admission = await reopened._root_runs._executor.capture(

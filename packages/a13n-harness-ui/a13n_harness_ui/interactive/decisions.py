@@ -7,6 +7,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Literal
 
+from a13n_harness_ui.interaction_deadline import InteractionDeadline
 from a13n_harness_ui.interaction_timeout import INTERACTION_TIMEOUT_MESSAGE, QUESTION_TIMEOUT_MESSAGE
 from a13n_harness_ui.surfaces import (
     ApprovalDecision,
@@ -29,8 +30,25 @@ class DecisionInteraction:
     responses: list[ApprovalDecision | ExternalToolResult] = field(default_factory=list)
     answers: dict[str, str | tuple[str, ...]] = field(default_factory=dict)
     timeout_seconds: float = 120.0
-    request_started: float = field(default_factory=time.monotonic)
+    timing: InteractionDeadline = field(init=False)
     editor: Literal["reason", "result", "arguments"] | None = None
+
+    def __post_init__(self) -> None:
+        self._start_step()
+
+    def _start_step(self) -> None:
+        self.timing = InteractionDeadline.start(time.monotonic(), self.timeout_seconds)
+
+    def extend(self) -> None:
+        self.timing.extend(time.monotonic())
+
+    @property
+    def can_extend(self) -> bool:
+        return self.timing.can_extend(time.monotonic())
+
+    @property
+    def remaining(self) -> float:
+        return max(0, self.timing.deadline - time.monotonic())
 
     def back(self) -> bool:
         """Leave an editor without resolving the request or restarting its timeout."""
@@ -41,7 +59,7 @@ class DecisionInteraction:
 
     @property
     def expired(self) -> bool:
-        return time.monotonic() - self.request_started >= self.timeout_seconds
+        return self.remaining == 0
 
     def expire(self) -> ThreadDeferredResponse | None:
         """Deny the current request on Host timeout; never manufacture approval or answers."""
@@ -148,7 +166,7 @@ class DecisionInteraction:
             self.answers[question.question] = answer
             self.question_index += 1
             if self.question_index < len(request.questions):
-                self.request_started = time.monotonic()
+                self._start_step()
                 return None
             self.responses.append(
                 ExternalToolResult(
@@ -230,7 +248,7 @@ class DecisionInteraction:
         self.question_index = 0
         self.editor = None
         self.answers.clear()
-        self.request_started = time.monotonic()
+        self._start_step()
         if self.index == len(self.batch.requests):
             return ThreadDeferredResponse(
                 expected_continuation_id=self.batch.continuation_id, responses=tuple(self.responses)

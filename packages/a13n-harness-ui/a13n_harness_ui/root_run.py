@@ -38,6 +38,7 @@ from a13n_harness_ui.diagnostics import exception_feedback
 from a13n_harness_ui.environment_bindings import EnvironmentSelectionPatch
 from a13n_harness_ui.errors import HarnessUiError, RunCoordinationError
 from a13n_harness_ui.goal import GoalView
+from a13n_harness_ui.interaction_deadline import InteractionDeadline
 from a13n_harness_ui.interaction_timeout import timeout_response
 from a13n_harness_ui.live import HarnessUiLiveHub, HarnessUiSummaryHub, RootOperationNotice
 from a13n_harness_ui.memory import MemoryOrganizationRun
@@ -55,6 +56,7 @@ from a13n_harness_ui.storage import ObjectRef, Thread, ThreadConfigurationMutati
 from a13n_harness_ui.storage.contracts import ThreadExecution, ThreadRunOutput
 from a13n_harness_ui.surfaces import (
     ContinuationSelectionView,
+    DecisionDeadlineView,
     EnvironmentOutcomeView,
     FailureView,
     RootActivityState,
@@ -124,8 +126,30 @@ class _RootOperation:
 class _InteractionWait:
     response: ThreadDeferredResponse
     expires_at: datetime
-    deadline: float
+    timing: InteractionDeadline
     cancelled: Event
+    changed: Event = field(default_factory=Event)
+
+    @property
+    def deadline(self) -> float:
+        return self.timing.deadline
+
+    def wake(self) -> None:
+        self.changed.set()
+        self.changed = Event()
+
+    def disarm(self) -> None:
+        self.cancelled.set()
+        self.wake()
+
+    def view(self) -> DecisionDeadlineView:
+        now = monotonic()
+        return DecisionDeadlineView(
+            continuation_id=self.response.expected_continuation_id,
+            expires_at=self.expires_at,
+            server_time=self.timing.server_time(self.expires_at, now),
+            can_extend=self.timing.can_extend(now),
+        )
 
 
 @dataclass(slots=True)
@@ -262,15 +286,39 @@ class RootRunCoordinator:
 
     def _cancel_interactions(self) -> None:
         for pending in self._interaction_waits.values():
-            pending.cancelled.set()
+            pending.disarm()
         self._interaction_waits.clear()
 
     async def interaction_expiry(self, thread_id: str, continuation_id: str) -> datetime | None:
         """Return only the current process's deadline for this exact continuation."""
+        view = self.interaction_deadline(thread_id, continuation_id)
+        return view.expires_at if view is not None else None
+
+    def interaction_deadline(self, thread_id: str, continuation_id: str) -> DecisionDeadlineView | None:
         pending = self._interaction_waits.get(thread_id)
         if pending is None or pending.response.expected_continuation_id != continuation_id:
             return None
-        return pending.expires_at
+        return pending.view()
+
+    async def extend_decisions(self, thread_id: str, continuation_id: str) -> DecisionDeadlineView:
+        async with self._thread_fence(thread_id):
+            pending = self._interaction_waits.get(thread_id)
+            if pending is None or pending.response.expected_continuation_id != continuation_id:
+                raise RunCoordinationError(
+                    "This decision batch has no active deadline.", code="thread_interaction_stale"
+                )
+            now = monotonic()
+            if now >= pending.deadline:
+                raise RunCoordinationError("The interaction deadline has elapsed.", code="thread_interaction_expired")
+            previous = pending.deadline
+            changed = pending.timing.extend(now)
+            if changed:
+                pending.expires_at += timedelta(seconds=pending.deadline - previous)
+                pending.wake()
+            view = pending.view()
+        if changed and self._summary_hub is not None:
+            await self._summary_hub.publish(kind="thread", root_thread_id=thread_id, thread_id=thread_id)
+        return view
 
     async def active_thread_ids(self) -> tuple[str, ...]:
         """Snapshot all preparing, running and cancelling roots in this App."""
@@ -354,7 +402,7 @@ class RootRunCoordinator:
                 )
             yield
             if clear_interaction and (pending := self._interaction_waits.pop(thread_id, None)) is not None:
-                pending.cancelled.set()
+                pending.disarm()
 
     async def acp_options(self, thread_id: str, change: AcpOptionChange | None) -> tuple[AcpOption, ...]:
         if change is None and thread_id in self._active_by_thread:
@@ -604,8 +652,13 @@ class RootRunCoordinator:
                     code="thread_run_active",
                 )
             pending = self._interaction_waits.get(thread_id)
-            if timeout is not None and pending is not timeout:
-                raise RunCoordinationError("The interaction is no longer pending.", code="thread_deferred_not_pending")
+            if timeout is not None:
+                if pending is not timeout:
+                    raise RunCoordinationError(
+                        "The interaction is no longer pending.", code="thread_deferred_not_pending"
+                    )
+                if monotonic() < timeout.deadline:
+                    raise RunCoordinationError("The interaction deadline moved.", code="thread_interaction_extended")
             matching = pending is not None and (
                 prompt is not None
                 or (
@@ -662,7 +715,7 @@ class RootRunCoordinator:
                     admission = replace(admission, thread=selected)
                     if pending is not None:
                         self._interaction_waits.pop(thread_id, None)
-                        pending.cancelled.set()
+                        pending.disarm()
                 operation.branch_source = admission.thread
                 operation.continuing_turn = admission.prompt is None or admission.response is not None
                 if human_input and admission.prompt is not None and not operation.continuing_turn:
@@ -674,7 +727,7 @@ class RootRunCoordinator:
                     and admission.response.expected_continuation_id == pending.response.expected_continuation_id
                 ):
                     self._interaction_waits.pop(thread_id)
-                    pending.cancelled.set()
+                    pending.disarm()
                 if self._restart is not None and self._restart.enabled and admission.restart_eligible:
                     self._restart.register(thread_id)
                 self._operations[receipt.receipt_id] = operation
@@ -1126,7 +1179,7 @@ class RootRunCoordinator:
                     and (pending.response.expected_continuation_id != reference.logical_digest)
                 ):
                     self._interaction_waits.pop(thread_id)
-                    pending.cancelled.set()
+                    pending.disarm()
             if operation.status is RootOperationStatus.suspended and outcome is not None:
                 self._start_interaction(operation, outcome)
             if self._restart is not None and self._restart.enabled and admission.restart_eligible:
@@ -1213,7 +1266,7 @@ class RootRunCoordinator:
         thread_id = operation.receipt.thread_id
         previous = self._interaction_waits.pop(thread_id, None)
         if previous is not None:
-            previous.cancelled.set()
+            previous.disarm()
         try:
             response = timeout_response(reference.logical_digest, requests)
         except ValueError:
@@ -1223,16 +1276,19 @@ class RootRunCoordinator:
         pending = _InteractionWait(
             response=response,
             expires_at=datetime.now(UTC) + timedelta(seconds=seconds),
-            deadline=monotonic() + seconds,
+            timing=InteractionDeadline.start(monotonic(), seconds),
             cancelled=Event(),
         )
         self._interaction_waits[thread_id] = pending
         self._task_group.start_soon(self._expire_interaction, thread_id, pending)
 
     async def _expire_interaction(self, thread_id: str, pending: _InteractionWait) -> None:
-        with move_on_after(max(0, pending.deadline - monotonic())):
-            await pending.cancelled.wait()
         while not pending.cancelled.is_set():
+            remaining = pending.deadline - monotonic()
+            if remaining > 0:
+                with move_on_after(remaining):
+                    await pending.changed.wait()
+                continue
             # An unrelated admission can still be preparing (and may fail). Wait
             # for it without retrying an admitted timeout response or holding a lock.
             if not self._accepting or self._interaction_waits.get(thread_id) is not pending:
@@ -1256,7 +1312,7 @@ class RootRunCoordinator:
                     timeout=pending,
                 )
             except RunCoordinationError as exc:
-                if exc.code == "thread_run_active":
+                if exc.code in {"thread_run_active", "thread_interaction_extended"}:
                     continue
                 return
             return

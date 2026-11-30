@@ -1,4 +1,4 @@
-import { useId, useState, type ReactNode } from "react";
+import { useEffect, useId, useState, type ReactNode } from "react";
 import {
   ArrowsLeftRightIcon,
   FileTextIcon,
@@ -34,6 +34,11 @@ import styles from "./decisions.module.css";
 import conversation from "./conversation.module.css";
 import { CopyCommand, record } from "./decision-evidence";
 import { QuestionInput } from "./question-input";
+import {
+  DeadlineControl,
+  isDeadlineNavigation,
+  useInteractionDeadline,
+} from "./interaction-deadline";
 import { SyntaxCode } from "./syntax-code";
 
 type Request = Schema<"McpInputRequestView">;
@@ -188,6 +193,7 @@ function PermissionCard({
   send,
   context,
   feedback,
+  activity,
 }: {
   request: Request;
   detail: PermissionDetail;
@@ -196,6 +202,7 @@ function PermissionCard({
   send: (response: Response) => void;
   context: ReactNode;
   feedback: ReactNode;
+  activity: () => void;
 }) {
   const { t } = useTranslation();
   const options = detail.options ?? [];
@@ -228,6 +235,9 @@ function PermissionCard({
     <section
       className={conversation.decision}
       aria-label={t("Permission requested")}
+      onClickCapture={(event) => {
+        if (isDeadlineNavigation(event.target)) activity();
+      }}
     >
       <div className={styles.request}>
         <div className={styles.header}>
@@ -341,7 +351,7 @@ export function McpInput({
   submitResponse?: (response: Response) => Promise<Request>;
 }) {
   const { t } = useTranslation();
-  const { client } = useTransport();
+  const { client, shareId } = useTransport();
   const queries = useQueryClient();
   const privateFormId = useId();
   const schema = record(request.schema);
@@ -386,12 +396,43 @@ export function McpInput({
     if (!request.private_form) setSubmitted(response);
     answer.mutate(response);
   }
-  const locked =
+  const answering =
     answer.isPending || answer.isSuccess || submitted !== undefined;
-  const context = request.thread_id !== threadId && (
-    <p className={styles.hint}>
-      {t("From child Thread {{id}}", { id: request.thread_id })}
-    </p>
+  const inThread = !submitResponse && !shareId;
+  const timer = useInteractionDeadline(
+    request.request_id,
+    inThread && request.server_time ? request : {},
+    async () => {
+      const view = await result(
+        client.POST("/api/threads/{thread_id}/mcp/inputs/{request_id}/extend", {
+          params: {
+            path: { thread_id: threadId, request_id: request.request_id },
+          },
+        }),
+      );
+      return view.request_id === request.request_id ? view : {};
+    },
+    reconcile,
+    inThread && !answering && request.state === "pending",
+  );
+  const expired = timer.remaining === 0;
+  useEffect(() => {
+    if (expired && inThread) {
+      void queries.invalidateQueries({
+        queryKey: ["thread", threadId, "mcp-inputs"],
+      });
+    }
+  }, [expired, inThread, queries, threadId]);
+  const locked = answering || expired;
+  const context = (
+    <>
+      {request.thread_id !== threadId && (
+        <p className={styles.hint}>
+          {t("From child Thread {{id}}", { id: request.thread_id })}
+        </p>
+      )}
+      <DeadlineControl timer={timer} />
+    </>
   );
   const feedback = (
     <>
@@ -416,7 +457,7 @@ export function McpInput({
               </Button>
               <Button
                 variant="ghost"
-                disabled={answer.isPending || !submitted}
+                disabled={answer.isPending || !submitted || expired}
                 onClick={() => submitted && answer.mutate(submitted)}
               >
                 {t("Retry response")}
@@ -440,6 +481,7 @@ export function McpInput({
         send={send}
         context={context}
         feedback={feedback}
+        activity={timer.activity}
       />
     );
   }
@@ -457,6 +499,7 @@ export function McpInput({
           t={t}
           context={context}
           feedback={feedback}
+          onActivity={inThread ? timer.activity : undefined}
         />
       </section>
     );
@@ -518,7 +561,8 @@ export function McpInput({
                             ? ""
                             : String(privateValues[name])
                         }
-                        onChange={(event) =>
+                        onChange={(event) => {
+                          timer.activity();
                           setPrivateValues((old) => {
                             const next = { ...old };
                             if (
@@ -528,8 +572,8 @@ export function McpInput({
                               delete next[name];
                             else next[name] = event.target.value;
                             return next;
-                          })
-                        }
+                          });
+                        }}
                       />
                     </FormField>
                   );
@@ -557,7 +601,8 @@ export function McpInput({
                     }),
                   ),
                 }}
-                onChange={(response) =>
+                onChange={(response) => {
+                  timer.activity();
                   setQuestionAnswer(
                     response && {
                       action: "accept",
@@ -566,8 +611,8 @@ export function McpInput({
                         response: response.response,
                       },
                     },
-                  )
-                }
+                  );
+                }}
               />
             </fieldset>
           </>

@@ -7,6 +7,7 @@ import time
 from collections import Counter
 from collections.abc import Awaitable, Callable, Coroutine, Generator
 from contextlib import suppress
+from math import ceil
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
@@ -326,6 +327,35 @@ class CliShell:
 
     def _draft_changed(self, buffer: object) -> None:
         self._last_interrupt = float("-inf")
+        self._interaction_activity()
+
+    def _interaction_activity(self, *, manual: bool = False) -> None:
+        if self.interaction is not None:
+            self.interaction.extend()
+            return
+        interaction, backend = self.mcp_input, self.backend
+        if interaction is None or backend is None or backend.thread_id is None:
+            return
+        if not interaction.begin_extend(manual=manual):
+            return
+        self.app.create_background_task(self._extend_mcp_input(interaction, backend.thread_id, manual=manual))
+
+    async def _extend_mcp_input(self, interaction: McpInteraction, thread_id: str, *, manual: bool) -> None:
+        from a13n_harness_ui.errors import HarnessUiError
+
+        assert self.backend is not None
+        try:
+            view = await self.backend.app.extend_mcp_input(thread_id, interaction.request.request_id)
+            if self.mcp_input is interaction:
+                interaction.update_deadline(view)
+        except HarnessUiError as exc:
+            if self.mcp_input is interaction:
+                if manual:
+                    self.emit(f"Could not extend MCP input: {exc}")
+                await self._activate_mcp_inputs()
+        finally:
+            interaction.extending = False
+            self.app.invalidate()
 
     def _paste_cursor_changed(self, buffer: Buffer) -> None:
         expanded = self.pastes.edit(buffer.text, buffer.cursor_position)
@@ -427,6 +457,8 @@ class CliShell:
             row = event.position.y - 1
             index = self.selection.start(count) + row
             if 0 <= row < count and 0 <= index < len(self.selection.choices):
+                if self.selection.cursor != index:
+                    self._interaction_activity()
                 self.selection.cursor = index
                 self.selector_focused = True
         self.app.invalidate()
@@ -539,7 +571,7 @@ class CliShell:
         return FormattedText(self.status.fragments(self.app.output.get_size().columns))
 
     def _composer_header(self) -> FormattedText:
-        label = "Answer required" if self.interaction else "Message"
+        label = "Answer required" if self.interaction or self.mcp_input else "Message"
         hint = "Enter to add guidance" if self.can_steer else "draft only · working" if self.busy else "Enter to send"
         if not self.ready:
             hint = "draft only · preparing"
@@ -548,7 +580,17 @@ class CliShell:
         width = max(1, self.app.output.get_size().columns)
         title = f" {label} "
         suffix = f" {hint} " if width >= 60 else ""
-        if not (self.selection or self.interaction or self.mcp_input) and self.async_questions:
+        interaction = self.interaction or self.mcp_input
+        if interaction is not None:
+            timer = f" {ceil(interaction.remaining)}s"
+            if interaction.can_extend:
+                timer += " · F6 extend"
+            if get_cwidth(title + timer + suffix) > width:
+                suffix = ""
+            suffix = (timer + " " + suffix.lstrip()).rstrip() + " "
+            if get_cwidth(title + suffix) > width:
+                suffix = ""
+        elif not self.selection and self.async_questions:
             count = len(self.async_questions)
             question_hint = f"Questions ({count}) · F3"
             if width >= 60:
@@ -818,12 +860,16 @@ class CliShell:
         backend = self.backend
         if backend is None or backend.thread_id is None or self.closing:
             return
-        requests = await backend.app.mcp_input_requests(backend.thread_id)
+        thread_id = backend.thread_id
+        requests = await backend.app.mcp_input_requests(thread_id)
+        if self.backend is not backend or backend.thread_id != thread_id or self.closing:
+            return
         pending = next((item for item in requests if item.state == "pending"), None)
         if self.mcp_input is not None:
-            if any(
-                item.request_id == self.mcp_input.request.request_id and item.state == "pending" for item in requests
-            ):
+            current = next((item for item in requests if item.request_id == self.mcp_input.request.request_id), None)
+            if current is not None and current.state == "pending":
+                self.mcp_input.update_deadline(current)
+                self.app.invalidate()
                 return
             self.mcp_input = None
             self._restore_draft()
@@ -852,6 +898,7 @@ class CliShell:
         try:
             response = interaction.answer(text)
             if response is None:
+                self._interaction_activity()
                 self.emit(interaction.prompt())
                 return
             await backend.app.respond_mcp_input(backend.thread_id, interaction.request.request_id, response)
@@ -863,7 +910,7 @@ class CliShell:
         except Exception as exc:
             self.emit(f"MCP response failed: {exc}. Check the pending request before explicitly retrying.")
             if self.mcp_input is interaction:
-                self.composer.buffer.document = Document(text, len(text))
+                self.composer.buffer.reset(document=Document(text, len(text)))
             await self._activate_mcp_inputs()
 
     def _emit_decision(self) -> None:
@@ -1171,11 +1218,17 @@ class CliShell:
                 self._finish_decision(self.interaction.expire())
             if self.renderer.transcript.dirty:
                 await self.flush()
-            if self.status.started is not None:
-                second = int(time.monotonic() - self.status.started)
-                if second != last_second:
-                    last_second = second
-                    self.app.invalidate()
+            interaction = self.interaction or self.mcp_input
+            second = (
+                ceil(interaction.remaining)
+                if interaction is not None
+                else int(time.monotonic() - self.status.started)
+                if self.status.started is not None
+                else -1
+            )
+            if second != last_second:
+                last_second = second
+                self.app.invalidate()
 
     def _bindings(self) -> KeyBindingsBase:
         keys = KeyBindings()
@@ -1294,16 +1347,19 @@ class CliShell:
         def select_previous(event: KeyPressEvent) -> None:
             assert self.selection is not None
             self.selection.move(-1)
+            self._interaction_activity()
 
         @keys.add("down", filter=selecting)
         def select_next(event: KeyPressEvent) -> None:
             assert self.selection is not None
             self.selection.move(1)
+            self._interaction_activity()
 
         @keys.add(" ", filter=selecting & Condition(lambda: self.selection is not None and self.selection.multiple))
         def select_multiple(event: KeyPressEvent) -> None:
             assert self.selection is not None
             self.selection.toggle()
+            self._interaction_activity()
 
         @keys.add("c-space")
         def focus_region(event: KeyPressEvent) -> None:
@@ -1401,6 +1457,15 @@ class CliShell:
                 self.emit("Files are still attached. /quit exits; Ctrl+C clears this draft.")
             else:
                 event.app.exit()
+
+        @keys.add(
+            "f6",
+            filter=Condition(
+                lambda: (self.interaction is not None or self.mcp_input is not None) and self.question_card is None
+            ),
+        )
+        def extend_interaction(event: KeyPressEvent) -> None:
+            self._interaction_activity(manual=True)
 
         @keys.add("f2")
         def toggle_tasks(event: KeyPressEvent) -> None:
@@ -2274,13 +2339,13 @@ class CliShell:
                 self.question_card.top = len(self.question_card.rows(self.app.output.get_size().columns))
             else:
                 self.emit(f"Answer not submitted: {exc}")
-                self.composer.buffer.document = Document(text, len(text))
+                self.composer.buffer.reset(document=Document(text, len(text)))
 
     def _finish_decision(self, response: ThreadDeferredResponse | None) -> None:
         assert self.backend is not None and self.interaction is not None
         if response is None:
             self.selection = self.interaction.selection()
-            self.composer.text = ""
+            self.composer.buffer.reset()
             self._emit_decision()
         else:
             self.interaction = None

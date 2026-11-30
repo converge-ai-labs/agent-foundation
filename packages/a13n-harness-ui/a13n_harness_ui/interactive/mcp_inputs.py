@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import json
+import time
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any
 
 from a13n_harness.mcp_inputs import McpInputResponse, validate_field
 
 from a13n_harness_ui.mcp_runtime.inputs import McpInputRequestView
+from a13n_harness_ui.surfaces import McpInputDeadlineView
 
 from .selection import resolve_choice
 
@@ -18,6 +21,43 @@ class McpInteraction:
     request: McpInputRequestView
     content: dict[str, Any] = field(default_factory=dict)
     position: int = 0
+    extending: bool = False
+    last_extend: float = float("-inf")
+    _deadline: float = field(init=False)
+    _extend_interval: float = field(init=False)
+
+    def __post_init__(self) -> None:
+        self._sample_deadline()
+        self._extend_interval = min(30.0, self.remaining / 2)
+        self.last_extend = time.monotonic()
+
+    def _sample_deadline(self) -> None:
+        remaining = self.request.expires_at - (self.request.server_time or datetime.now(UTC))
+        self._deadline = time.monotonic() + remaining.total_seconds()
+
+    @property
+    def remaining(self) -> float:
+        return max(0, self._deadline - time.monotonic())
+
+    @property
+    def can_extend(self) -> bool:
+        return self.request.can_extend and self.remaining > 0
+
+    def begin_extend(self, *, manual: bool) -> bool:
+        now = time.monotonic()
+        if not self.can_extend or self.extending or (not manual and now - self.last_extend < self._extend_interval):
+            return False
+        self.extending = True
+        self.last_extend = now
+        return True
+
+    def update_deadline(self, view: McpInputRequestView | McpInputDeadlineView) -> None:
+        if view.request_id != self.request.request_id or view.expires_at <= self.request.expires_at:
+            return
+        self.request = self.request.model_copy(
+            update={"expires_at": view.expires_at, "server_time": view.server_time, "can_extend": view.can_extend}
+        )
+        self._sample_deadline()
 
     @property
     def fields(self) -> tuple[tuple[str, dict[str, Any]], ...]:

@@ -213,7 +213,10 @@ from a13n_harness_ui.surfaces import (
     ChildExecutionPage,
     ContextUsageView,
     DecisionBatchView,
+    DecisionDeadlineView,
+    DecisionExtension,
     DecisionResponseBatch,
+    McpInputDeadlineView,
     MemoryFileEntry,
     MemoryFileText,
     MessageEditReceipt,
@@ -1198,6 +1201,10 @@ def create_webui(
     )
     async def respond_mcp_input(thread_id: str, request_id: str, request: Request) -> McpInputRequestView:
         return await app().respond_mcp_input(thread_id, request_id, await _document(request, McpInputResponse))
+
+    @server.post("/api/threads/{thread_id}/mcp/inputs/{request_id}/extend", response_model=McpInputDeadlineView)
+    async def extend_mcp_input(thread_id: str, request_id: str) -> McpInputDeadlineView:
+        return await app().extend_mcp_input(thread_id, request_id)
 
     @server.post("/api/threads/{thread_id}/apps/activate", response_model=AppView, openapi_extra=_body(AppReference))
     async def activate_mcp_app(thread_id: str, request: Request) -> AppView:
@@ -2401,6 +2408,15 @@ def create_webui(
         thread_id: str, expected_continuation_id: Annotated[str | None, Query(max_length=80)] = None
     ) -> DecisionBatchView | None:
         return await app().thread_decisions(thread_id=thread_id, expected_continuation_id=expected_continuation_id)
+
+    @server.post(
+        "/api/threads/{thread_id}/decisions/extend",
+        response_model=DecisionDeadlineView,
+        openapi_extra=_body(DecisionExtension),
+    )
+    async def extend_decisions(thread_id: str, request: Request) -> DecisionDeadlineView:
+        document = await _document(request, DecisionExtension)
+        return await app().extend_decisions(thread_id, document.continuation_id)
 
     @server.get("/api/selectors", response_model=ThreadSelectorCatalog)
     async def selectors() -> ThreadSelectorCatalog:

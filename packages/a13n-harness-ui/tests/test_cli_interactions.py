@@ -88,7 +88,7 @@ def test_question_timeout_is_per_question_and_never_approves_other_requests() ->
     interaction = DecisionInteraction(_batch(), timeout_seconds=30)
     assert interaction.accept("One") is None
     assert not interaction.expired
-    interaction.request_started -= 31
+    interaction.timing.deadline -= 31
     assert interaction.expire() is None
     assert interaction.responses == [
         ExternalToolResult(
@@ -581,7 +581,7 @@ def _shell_approval(**changes) -> DecisionInteraction:
 def test_approval_panel_puts_reason_before_command_and_keeps_explicit_choices(monkeypatch: pytest.MonkeyPatch) -> None:
     interaction = _shell_approval()
     now = 10.0
-    interaction.request_started = now
+    interaction.timing.deadline = now + interaction.timeout_seconds
     monkeypatch.setattr("a13n_harness_ui.interactive.decisions.time.monotonic", lambda: now)
     text = interaction.prompt()
     assert interaction.prompt_kind == "approval"
@@ -768,15 +768,15 @@ def test_approval_action_choices(choice, approved):
 
 def test_denial_reason_editor_never_interprets_reason_as_approval():
     interaction = _shell_approval()
-    started = interaction.request_started
+    started = interaction.timing.deadline
     assert interaction.accept("3") is None
     assert interaction.editor == "reason" and interaction.selection() is None
-    assert interaction.request_started == started
+    assert interaction.timing.deadline == started
     with pytest.raises(ValueError, match="denial reason"):
         interaction.accept(" ")
     assert interaction.back()
     assert interaction.selection().cursor == -1
-    assert interaction.request_started == started
+    assert interaction.timing.deadline == started
     assert interaction.accept("deny with reason") is None
     response = interaction.accept("approve")
     assert isinstance(response, ThreadDeferredResponse)
@@ -817,10 +817,10 @@ def test_external_action_opens_result_editor_without_inventing_execution():
 def test_timeout_while_editing_denies_without_resetting_clock(external, monkeypatch):
     interaction = _external_interaction() if external else _shell_approval()
     now = 10.0
-    interaction.request_started = now
+    interaction.timing.deadline = now + interaction.timeout_seconds
     monkeypatch.setattr("a13n_harness_ui.interactive.decisions.time.monotonic", lambda: now)
     assert interaction.accept("1" if external else "3") is None
-    assert interaction.request_started == now
+    assert interaction.timing.deadline == now + interaction.timeout_seconds
     now += interaction.timeout_seconds
     response = interaction.accept('{"ok": true}' if external else "too late")
     assert isinstance(response, ThreadDeferredResponse)
@@ -868,13 +868,13 @@ async def test_terminal_decision_editor_keyboard_back_validation_and_submit(tmp_
             assert shell.selection is None
             assert not shell.selector_focused
             assert interaction.editor == ("result" if external else "reason")
-            started = interaction.request_started
+            started = interaction.timing.deadline
             pipe.send_text("\x1b")
             async with asyncio.timeout(3):
                 while interaction.editor is not None:
                     await asyncio.sleep(0.01)
             assert shell.selection.cursor == -1
-            assert interaction.request_started == started
+            assert interaction.timing.deadline == started
             pipe.send_text(("1" if external else "3") + "\r")
             await _until(lambda: interaction.editor == ("result" if external else "reason"))
             if external:
@@ -951,7 +951,7 @@ def test_terminal_generic_approval_reads_presentation_without_shell_label() -> N
 
 def test_terminal_argument_override_validates_json_and_keeps_timeout() -> None:
     interaction = _shell_approval(metadata=None, override_allowed=True)
-    started = interaction.request_started
+    started = interaction.timing.deadline
     assert interaction.accept("4") is None
     assert interaction.editor == "arguments"
     for value in ("", "[]", "null", "broken"):
@@ -959,7 +959,7 @@ def test_terminal_argument_override_validates_json_and_keeps_timeout() -> None:
             interaction.accept(value)
     assert interaction.responses == []
     assert interaction.back()
-    assert interaction.request_started == started
+    assert interaction.timing.deadline == started
     interaction.accept("edit arguments")
     response = interaction.accept('{"command":"echo reviewed"}')
     assert isinstance(response, ThreadDeferredResponse)
@@ -1041,3 +1041,59 @@ def test_goal_status_remains_visible_with_question_and_narrow_terminal():
         assert len(bars) == 1 and bars[0].filter()
         assert "Goal suspended 2/10" in shell.status.line(40)
         assert len(shell.status.line(20)) <= 20
+
+
+def test_terminal_question_extension_caps_the_step_and_starts_a_fresh_window(monkeypatch):
+    from types import SimpleNamespace
+
+    now = 1000.0
+    monkeypatch.setattr("a13n_harness_ui.interactive.decisions.time", SimpleNamespace(monotonic=lambda: now))
+    interaction = DecisionInteraction(_batch(), timeout_seconds=30)
+    assert interaction.remaining == 30
+    for _ in range(24):
+        now += 25
+        interaction.extend()
+    assert interaction.timing.deadline == 1630
+    assert not interaction.can_extend
+    now += 25
+    interaction.extend()
+    assert interaction.remaining == 5
+    assert interaction.accept("One") is None
+    assert interaction.question_index == 1 and interaction.remaining == 30 and interaction.can_extend
+    now += 30
+    interaction.extend()
+    assert interaction.expired
+
+
+@pytest.mark.anyio
+async def test_terminal_question_f6_refreshes_without_consuming_free_text(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    now = 1000.0
+    monkeypatch.setattr("a13n_harness_ui.interactive.decisions.time", SimpleNamespace(monotonic=lambda: now))
+    with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()):
+        shell = CliShell(CliRequest(), directory=tmp_path)
+        shell.ready = True
+        interaction = DecisionInteraction(_batch(), timeout_seconds=30)
+        shell.interaction = interaction
+        shell.selection = interaction.selection()
+        shell._emit_decision()
+        task = asyncio.create_task(shell.app.run_async())
+        try:
+            await _until(lambda: shell.app.is_running)
+            now += 5
+            pipe.send_text("\x1b[17~")  # F6 while the choices have focus.
+            await _until(lambda: interaction.remaining == 30)
+            assert shell.question_card is not None and not shell.question_card.editor.text
+            now += 3
+            pipe.send_text("a")
+            await _until(lambda: shell.question_card.editor.text == "a")
+            assert interaction.remaining == 30
+            now += 5
+            pipe.send_text("\x1b[17~")  # F6 while the free-text editor has focus.
+            await _until(lambda: interaction.remaining == 30)
+            assert shell.question_card.editor.text == "a"
+        finally:
+            shell.app.exit()
+            await task
+            shell.renderer.transcript.close()
