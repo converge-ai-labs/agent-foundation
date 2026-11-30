@@ -5,6 +5,7 @@ from datetime import datetime
 from typing import Literal
 from uuid import uuid4
 
+from a13n_harness.acp import acp_host_tool_turn_id
 from a13n_logging import get_logger
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -84,14 +85,18 @@ class InboxController:
     async def thread_posts(self, thread_id: str) -> tuple[ThreadInboxPost, ...]:
         return tuple(
             ThreadInboxPost(
-                item_id=item_id,
-                tool_call_id=call_id,
-                has_transcript=not call_id.startswith(_MCP_CALL_PREFIX),
-                created_at=created_at,
-                read_at=read_at,
-                done_at=done_at,
+                item_id=item.item_id,
+                tool_call_id=item.tool_call_id,
+                has_transcript=not item.tool_call_id.startswith(_MCP_CALL_PREFIX),
+                turn_id=acp_host_tool_turn_id(item.tool_call_id),
+                kind=item.kind,
+                title=item.title,
+                message=item.message,
+                created_at=item.created_at,
+                read_at=item.read_at,
+                done_at=item.done_at,
             )
-            for item_id, call_id, created_at, read_at, done_at in await self._store.inbox.thread_posts(thread_id)
+            for item in await self._store.inbox.thread_items(thread_id)
         )
 
     async def mark_thread_read(self, thread_id: str, *, item_ids: tuple[str, ...]) -> None:
