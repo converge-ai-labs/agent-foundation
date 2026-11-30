@@ -766,7 +766,8 @@ class ThreadCollaborationCapability(AbstractModelContextCapability):
             instructions += (
                 "\nUse post_to_inbox as a cross-chat alert once per requested deliverable (result), major checkpoint "
                 "(milestone), or turn that pauses for a user decision (needs_human); skip routine chat and quick "
-                "back-and-forth. Inbox alerts do not collect answers—ask in chat or with ask_user_question as needed."
+                "back-and-forth. Write both title and message in the user's language. "
+                "Inbox alerts do not collect answers—ask in chat or with ask_user_question as needed."
             )
         if self._notes_available and self.source_thread_id != BOT_THREAD_ID:
             instructions += (
@@ -943,8 +944,9 @@ class ThreadCollaborationCapability(AbstractModelContextCapability):
         """Post one item to the user's Inbox, where they read outcomes without opening each chat.
 
         Use `result` for a requested deliverable, `milestone` for a major checkpoint, or `needs_human`
-        when pausing for a user decision. Write a standalone Markdown summary with the conclusion, key
-        evidence, and any action needed. Skip routine progress and short conversational replies.
+        when pausing for a user decision. Write both `title` and `message` in the user's language.
+        Make the message a standalone Markdown summary with the conclusion, key evidence, and any action
+        needed. Skip routine progress and short conversational replies.
         """
         self._require_context(ctx)
         assert self.controller.inbox is not None and ctx.tool_call_id is not None
@@ -952,6 +954,7 @@ class ThreadCollaborationCapability(AbstractModelContextCapability):
             item = await self.controller.inbox.post(
                 thread_id=self.source_thread_id,
                 tool_call_id=ctx.tool_call_id,
+                run_id=ctx.deps.run_id,
                 kind=kind,
                 title=title,
                 message=message,

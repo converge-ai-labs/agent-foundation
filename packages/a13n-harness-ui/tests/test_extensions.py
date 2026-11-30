@@ -204,6 +204,7 @@ def test_catalog_preserves_explicit_keyword_metadata() -> None:
 
 @pytest.mark.parametrize("explicit", [False, True])
 def test_native_tool_specs_materialize_typed_composable_tools(explicit: bool) -> None:
+    from a13n_harness.capabilities import NativeWebSearchOptions
     from a13n_harness_ui.configuration.models import AgentResource
     from pydantic_ai.capabilities import NativeTool
     from pydantic_ai.native_tools import ImageGenerationTool, WebSearchTool
@@ -224,12 +225,13 @@ def test_native_tool_specs_materialize_typed_composable_tools(explicit: bool) ->
     selected = HarnessUiExtensionCatalog().capabilities(
         tuple((item.capability, item.configuration) for item in agent.capabilities)
     )
-    search, images, web = (item.capability for item in selected)
-    assert isinstance(search, NativeTool) and isinstance(search.tool, WebSearchTool)
-    assert search.tool.external_web_access is False
+    images, web = (item.capability for item in selected)
     assert isinstance(images, NativeTool) and isinstance(images.tool, ImageGenerationTool)
     assert images.tool.quality == "low"
-    assert isinstance(web, WebCapability) and web.configuration.search.mode == "off"
+    assert isinstance(web, WebCapability)
+    assert web.configuration.search.backends == ("native",)
+    assert web.configuration.search.native == NativeWebSearchOptions(external_web_access=False)
+    assert any(isinstance(tool, WebSearchTool) and tool.external_web_access is False for tool in web.get_native_tools())
 
 
 def test_native_image_generation_constructs_tool_with_ui_saver() -> None:

@@ -268,7 +268,10 @@ def web_run_binding(
         client=client,
         policy=policy,
         search_backends=(WebSearchBackendBinding("default", DuckDuckGoSearchProvider(client, policy)), *search),
-        scrape_backends=(WebScrapeBackendBinding("default", HtmlScrapeProvider(client)), *scrape),
+        scrape_backends=(
+            WebScrapeBackendBinding("default", HtmlScrapeProvider(client), supports_domain_restrictions=True),
+            *scrape,
+        ),
     )
 
 

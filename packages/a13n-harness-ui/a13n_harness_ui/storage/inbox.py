@@ -3,7 +3,6 @@
 import json
 from collections.abc import Sequence
 from datetime import UTC, datetime
-from secrets import token_hex
 from typing import Literal
 
 from sqlalchemy import ColumnElement, CursorResult, func, or_, select, update
@@ -52,14 +51,14 @@ class InboxRepository:
         self._sessions = sessions
 
     async def post(
-        self, *, thread_id: str, tool_call_id: str, kind: InboxKind, title: str, message: str
+        self, *, item_id: str, thread_id: str, tool_call_id: str, kind: InboxKind, title: str, message: str
     ) -> tuple[InboxItem, bool]:
         """Insert once per tool call; a replayed call returns the original item."""
         async with transaction(self._sessions) as session:
             inserted = await session.scalar(
                 insert(InboxItemRecord)
                 .values(
-                    item_id=f"inbox_{token_hex(8)}",
+                    item_id=item_id,
                     thread_id=thread_id,
                     tool_call_id=tool_call_id,
                     kind=kind,
@@ -124,22 +123,12 @@ class InboxRepository:
             needs_you, updates = counts.one()
         return InboxUnreadCounts(needs_you=needs_you, updates=updates)
 
-    async def thread_posts(
-        self, thread_id: str
-    ) -> tuple[tuple[str, str, datetime, datetime | None, datetime | None], ...]:
+    async def thread_items(self, thread_id: str) -> tuple[InboxItem, ...]:
         async with short_session(self._sessions) as session:
             rows = await session.execute(
-                select(
-                    InboxItemRecord.item_id,
-                    InboxItemRecord.tool_call_id,
-                    InboxItemRecord.created_at,
-                    InboxItemRecord.read_at,
-                    InboxItemRecord.done_at,
-                )
-                .where(InboxItemRecord.thread_id == thread_id)
-                .order_by(InboxItemRecord.item_id)
+                _joined().where(InboxItemRecord.thread_id == thread_id).order_by(InboxItemRecord.item_id)
             )
-            return tuple((item_id, call_id, created, read, done) for item_id, call_id, created, read, done in rows)
+            return tuple(_item(row) for row in rows)
 
     async def mark_thread_read(self, thread_id: str, *, item_ids: tuple[str, ...]) -> bool:
         # One bound value avoids a SQL variable per item regardless of Inbox size.

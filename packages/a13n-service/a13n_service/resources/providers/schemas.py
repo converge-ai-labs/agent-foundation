@@ -115,6 +115,7 @@ class ProviderType(BaseModel):
     # Web types: the tool operations they serve.
     oauth_scheme: str | None = None
     operations: list[WebOperation] | None = None
+    supports_restricted_scrape: bool | None = None
     # Environment types: the template schema, and whether its instances can be stopped and destroyed.
     environment_schema: dict[str, JsonValue] | None = None
     # Browser types: per-allocation creation inputs.

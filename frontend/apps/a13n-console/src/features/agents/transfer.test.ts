@@ -175,7 +175,7 @@ it("remaps Web search and scrape independently while retaining complete toolset 
         ...config.toolsets.web.tools,
         scrape: {
           config: {
-            provider_id: "wprov_local",
+            backends: ["wprov_local"],
             allow_domains: ["example.com"],
           },
         },

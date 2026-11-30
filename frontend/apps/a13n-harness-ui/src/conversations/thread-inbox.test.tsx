@@ -16,6 +16,7 @@ import { createTransport, type Schema } from "../transport/client";
 import { TransportContext } from "../transport/context";
 import { scheduleRefresh } from "./refresh";
 import { useThreadInbox } from "./thread-inbox";
+import type { ToolView } from "./tool-presentation";
 
 const postedAt = "2026-11-27T10:00:00Z";
 const savedResult: Schema<"TranscriptEntry"> = {
@@ -41,12 +42,14 @@ function Transcript({
   autoMarkRead,
   displayedTool,
   entries,
+  turns,
 }: {
   threadId: string;
   atBottom: boolean;
   autoMarkRead: boolean;
-  displayedTool: typeof tool | Omit<typeof tool, "result">;
+  displayedTool: ToolView | null;
   entries: Schema<"TranscriptEntry">[];
+  turns: Schema<"TranscriptTurn">[];
 }) {
   const reader = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -68,11 +71,12 @@ function Transcript({
     reader,
     blocked: notBlocked,
     savedEntries: entries,
+    savedTurns: turns,
   });
   return (
     <div ref={reader} data-testid="reader">
       <ThreadInboxContext.Provider value={inbox}>
-        <InboxPost tool={displayedTool} />
+        {displayedTool && <InboxPost tool={displayedTool} />}
       </ThreadInboxContext.Provider>
     </div>
   );
@@ -85,20 +89,26 @@ function setup({
   displayedTool = tool,
   shareId,
   ids = ["call-1"],
+  turnIds = {},
+  postContent = { kind: "result", ...tool.input },
   entries = [savedResult],
 }: {
   threadId?: string;
   atBottom?: boolean;
   autoMarkRead?: boolean;
-  displayedTool?: typeof tool | Omit<typeof tool, "result">;
+  displayedTool?: ToolView | null;
   shareId?: string;
   ids?: string[];
+  turnIds?: Record<string, string>;
+  postContent?: Pick<Schema<"ThreadInboxPost">, "kind" | "title" | "message">;
   entries?: Schema<"TranscriptEntry">[];
 } = {}) {
   const posts = ids.map((id): Schema<"ThreadInboxPost"> => ({
     item_id: `inbox-${id}`,
     tool_call_id: id,
     has_transcript: !id.startsWith("mcp_"),
+    turn_id: turnIds[id] ?? null,
+    ...postContent,
     created_at: postedAt,
     read_at: null,
     done_at: null,
@@ -109,6 +119,7 @@ function setup({
   const patch = vi.fn();
   let patchGate: Promise<boolean> | undefined;
   let markGate: Promise<void> | undefined;
+  let failNextMark = false;
   const queries = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
@@ -119,6 +130,13 @@ function setup({
     if (path === `/api/inbox/threads/${threadId}/mark-read`) {
       const body = await request.json();
       mark(body);
+      if (failNextMark) {
+        failNextMark = false;
+        return Response.json(
+          { error: { message: "Try again" } },
+          { status: 503 },
+        );
+      }
       await markGate;
       posts
         .filter((post) => unread(post) && body.item_ids.includes(post.item_id))
@@ -146,7 +164,10 @@ function setup({
     throw new Error(`Unexpected request: ${path}`);
   });
   vi.stubGlobal("fetch", fetch);
-  const tree = (entries: Schema<"TranscriptEntry">[]) => (
+  const tree = (
+    entries: Schema<"TranscriptEntry">[],
+    turns: Schema<"TranscriptTurn">[] = [],
+  ) => (
     <MemoryRouter>
       <QueryClientProvider client={queries}>
         <TransportContext.Provider value={transport}>
@@ -157,6 +178,7 @@ function setup({
             autoMarkRead={autoMarkRead}
             displayedTool={displayedTool}
             entries={entries}
+            turns={turns}
           />
         </TransportContext.Provider>
       </QueryClientProvider>
@@ -167,6 +189,10 @@ function setup({
     mark,
     patch,
     fetch,
+    queries,
+    failMark: () => {
+      failNextMark = true;
+    },
     deferMark: () => {
       let finish!: () => void;
       markGate = new Promise((resolve) => {
@@ -189,8 +215,16 @@ function setup({
       autoMarkRead = enabled;
       rerender(tree(entries));
     },
-    saveTranscript: (entries: Schema<"TranscriptEntry">[]) =>
-      rerender(tree(entries)),
+    waitForPosts: () =>
+      waitFor(() =>
+        expect(queries.getQueryData(["inbox", "thread", threadId])).toEqual(
+          posts,
+        ),
+      ),
+    saveTranscript: (
+      entries: Schema<"TranscriptEntry">[],
+      turns?: Schema<"TranscriptTurn">[],
+    ) => rerender(tree(entries, turns)),
     changedInInbox: async (ids: string[]) => {
       posts.forEach((post) => {
         post.read_at = ids.includes(post.tool_call_id) ? null : postedAt;
@@ -245,6 +279,32 @@ it("reveals the unread dot but only clears at the focused, visible bottom", asyn
   expect(await screen.findByRole("link", { name: "Inbox" })).toBeTruthy();
 });
 
+it("retries a failed automatic read only after a successful Inbox refetch even if posts are unchanged", async () => {
+  vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  const { mark, queries, failMark } = setup();
+  await screen.findByRole("img", { name: "Unread" });
+  const queryKey = ["inbox", "thread", "thread-example"];
+  const posts = queries.getQueryData(queryKey);
+  const reader = screen.getByTestId("reader");
+  failMark();
+  reader.scrollTop = 500;
+  fireEvent.scroll(reader);
+  await waitFor(() =>
+    expect(queries.getMutationCache().getAll().at(-1)?.state.status).toBe(
+      "error",
+    ),
+  );
+  fireEvent.scroll(reader);
+  fireEvent.focus(window);
+  expect(mark).toHaveBeenCalledTimes(1);
+  await act(async () => {
+    await queries.refetchQueries({ queryKey });
+    expect(queries.getQueryData(queryKey)).toBe(posts);
+  });
+  await screen.findByRole("button", { name: "Mark as unread" });
+  expect(mark).toHaveBeenCalledTimes(2);
+});
+
 it("updates an open historical card after Inbox invalidation without clearing an explicit unread mark", async () => {
   vi.spyOn(document, "hasFocus").mockReturnValue(true);
   const { mark, changedInInbox } = setup();
@@ -283,6 +343,85 @@ it("keeps a live post unread until its saved result reaches the transcript", asy
   );
 });
 
+it("reads fallback-only ACP posts once their turn is saved, without later assistant text", async () => {
+  vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  const callId = "acp-host:run-current:abc123";
+  const { mark, waitForPosts, saveTranscript } = setup({
+    atBottom: true,
+    displayedTool: null,
+    ids: [callId, "run-legacy"],
+    turnIds: { [callId]: "run-current" },
+    entries: [],
+  });
+  await waitForPosts();
+  fireEvent.scroll(screen.getByTestId("reader"));
+  expect(mark).not.toHaveBeenCalled();
+
+  const entries: Schema<"TranscriptEntry">[] = [
+    {
+      position: 0,
+      message_kind: "request",
+      timestamp: "2026-11-27T09:58:00Z",
+      parts: [],
+    },
+    {
+      position: 1,
+      message_kind: "request",
+      timestamp: "2026-11-27T09:59:00Z",
+      parts: [],
+    },
+  ];
+  saveTranscript(entries, [
+    {
+      turn_id: "run-legacy",
+      input_position: 0,
+      end_position: 1,
+      preview: "Earlier prompt",
+    },
+    {
+      turn_id: "run-current",
+      input_position: 1,
+      end_position: 2,
+      preview: "Current prompt",
+    },
+  ]);
+  await waitFor(() =>
+    expect(mark).toHaveBeenCalledExactlyOnceWith({
+      item_ids: [`inbox-${callId}`, "inbox-run-legacy"],
+    }),
+  );
+});
+
+it("renders saved ACP Inbox content when the peer does not provide tool arguments", async () => {
+  setup({
+    displayedTool: { ...tool, input: undefined },
+    postContent: {
+      kind: "milestone",
+      title: "Review checkpoint",
+      message: "The review found **three actionable fixes**.",
+    },
+  });
+  expect(await screen.findByText("Review checkpoint")).toBeTruthy();
+  expect(screen.getByText("Milestone")).toBeTruthy();
+  expect(screen.getByText("three actionable fixes").tagName).toBe("STRONG");
+});
+
+it("preserves transcript arguments when an Inbox record has a reused peer call ID", async () => {
+  setup({
+    displayedTool: { ...tool, input: { ...tool.input, kind: "result" } },
+    postContent: {
+      kind: "milestone",
+      title: "Earlier post",
+      message: "Earlier body",
+    },
+  });
+  await screen.findByRole("button", { name: "Mark as read" });
+  expect(screen.getByText("Result")).toBeTruthy();
+  expect(screen.getByText("Ready")).toBeTruthy();
+  expect(screen.getByText("The draft is ready for review.")).toBeTruthy();
+  expect(screen.queryByText("Earlier post")).toBeNull();
+});
+
 it("clears Bot items even when a post has no transcript card", async () => {
   vi.spyOn(document, "hasFocus").mockReturnValue(true);
   const { mark } = setup({
@@ -302,6 +441,9 @@ it("keeps the shared transcript card as text without querying or opening Inbox",
   vi.spyOn(document, "hasFocus").mockReturnValue(true);
   const { fetch } = setup({ shareId: "shared", atBottom: true });
   expect(screen.getByText("Sent to Inbox")).toBeTruthy();
+  expect(screen.getByText("Ready")).toBeTruthy();
+  expect(screen.getByText("The draft is ready for review.")).toBeTruthy();
+  expect(screen.queryByText("Review checkpoint")).toBeNull();
   expect(screen.queryByRole("link", { name: "Sent to Inbox" })).toBeNull();
   expect(screen.queryByRole("img", { name: "Unread" })).toBeNull();
   expect(screen.queryByRole("button", { name: /Mark as/ })).toBeNull();

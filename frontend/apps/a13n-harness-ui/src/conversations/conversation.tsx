@@ -149,6 +149,12 @@ export function Conversation(
     </AppContextProvider>
   );
 }
+function findInboxPost(container: HTMLElement, callId: string) {
+  return container.querySelector<HTMLElement>(
+    `[data-inbox-call="${CSS.escape(callId)}"]`,
+  );
+}
+
 function atReaderBottom(element: HTMLDivElement) {
   return element.scrollHeight - element.scrollTop - element.clientHeight <= 1;
 }
@@ -263,6 +269,7 @@ function ConversationContent({
   const [messageEditPending, setMessageEditPending] = useState(false);
   const [composerPreparing, setComposerPreparing] = useState(false);
   const pendingJump = useRef<string | undefined>(undefined);
+  const pendingLivePost = useRef<{ runId: string; callId: string }>(undefined);
   const history = useHistory(
     threadId,
     detail.data?.continuation_id,
@@ -377,6 +384,7 @@ function ConversationContent({
   );
   useEffect(() => stopScrolling, [stopScrolling]);
   const interruptScroll = () => {
+    pendingLivePost.current = undefined;
     stopScrolling();
     follow.current = false;
     if (reader.current) rememberReadingPosition(reader.current);
@@ -385,6 +393,7 @@ function ConversationContent({
   const [newOutput, setNewOutput] = useState(false);
   const backToLatest = () => {
     pendingJump.current = undefined;
+    pendingLivePost.current = undefined;
     olderAnchor.current = null;
     readingAnchor.current = undefined;
     setSelectedTurn(undefined);
@@ -431,38 +440,41 @@ function ConversationContent({
   // An Inbox jump lands on its post inside the turn when that post is rendered.
   const pendingPost = useRef<string | undefined>(undefined);
   const landJump = useCallback(
-    (target: HTMLElement) => {
+    (anchor: HTMLElement, highlight: boolean) => {
       const element = reader.current!;
-      const post = pendingPost.current
-        ? target.querySelector<HTMLElement>(
-            `[data-inbox-call="${CSS.escape(pendingPost.current)}"]`,
-          )
-        : null;
-      const anchor = post ?? target;
       element.scrollTop +=
         anchor.getBoundingClientRect().top -
         element.getBoundingClientRect().top -
         16;
       anchor.focus({ preventScroll: true });
-      if (post) flashInboxPost(post);
+      if (highlight) flashInboxPost(anchor);
       rememberReadingPosition(element);
       pendingJump.current = undefined;
       pendingPost.current = undefined;
     },
     [rememberReadingPosition],
   );
+  const landSavedJump = useCallback(
+    (target: HTMLElement) => {
+      const post = pendingPost.current
+        ? findInboxPost(target, pendingPost.current)
+        : null;
+      landJump(post ?? target, !!post);
+    },
+    [landJump],
+  );
   const jumpToInput = (id: string) => {
     interruptScroll();
     const target = findTurn(id);
     pendingJump.current = id;
     if (!target) setSelectedTurn(id);
-    else landJump(target);
+    else landSavedJump(target);
   };
   useLayoutEffect(() => {
     if (!pendingJump.current || history.isPreviousHistory) return;
     const target = findTurn(pendingJump.current);
-    if (target && reader.current) landJump(target);
-  }, [entries, history.isPreviousHistory, findTurn, landJump]);
+    if (target && reader.current) landSavedJump(target);
+  }, [entries, history.isPreviousHistory, findTurn, landSavedJump]);
   const inboxItem = guest ? null : search.get("inbox");
   const [inboxProblem, setInboxProblem] = useState<unknown>();
   const [openingInboxItem, setOpeningInboxItem] = useState(false);
@@ -476,8 +488,9 @@ function ConversationContent({
       { replace: true },
     );
     setInboxProblem(undefined);
+    pendingLivePost.current = undefined;
     const path = { params: { path: { item_id: itemId } } };
-    // Opening the item reads it; its location names the turn in the selected history.
+    // Opening the item reads it and locates its posting Run or saved turn.
     void Promise.all([
       result(
         transport.client.PATCH("/api/inbox/{item_id}", {
@@ -490,6 +503,18 @@ function ConversationContent({
       .then(
         ([item, location]) => {
           void queries.invalidateQueries({ queryKey: ["inbox"] });
+          if (location.active_run_id) {
+            pendingPost.current = undefined;
+            restoreScroll.current = "";
+            backToLatest();
+            // A live turn anchor means there is no peer tool-call card to find.
+            if (!location.turn_id)
+              pendingLivePost.current = {
+                runId: location.active_run_id,
+                callId: item.tool_call_id,
+              };
+            return;
+          }
           if (!location.continuation_id) return; // This post links to the chat, not its transcript.
           if (!location.turn_id)
             return setInboxProblem(
@@ -558,6 +583,10 @@ function ConversationContent({
       : (history.data?.pages[0]?.completion_version ?? 0));
   const readState = results.threads.get(threadId)?.thread;
   const threadRole = detail.data?.thread.role ?? readState?.role;
+  useLayoutEffect(
+    () => tracker?.registerReadView(threadId),
+    [tracker, threadId],
+  );
   useEffect(() => {
     if (
       hasLater ||
@@ -614,6 +643,7 @@ function ConversationContent({
     reader,
     blocked: inboxReadBlocked,
     savedEntries: entries,
+    savedTurns: turns,
     publications: publication?.messages,
   });
   const operation = detail.data?.thread.root_activity;
@@ -779,6 +809,31 @@ function ConversationContent({
     scrollToLatest,
     rememberReadingPosition,
   ]);
+  // Replay or the terminal checkpoint can supply the card after we return to Latest.
+  useLayoutEffect(() => {
+    const pending = pendingLivePost.current;
+    const element = reader.current;
+    if (
+      !pending ||
+      !pageReady ||
+      !element ||
+      hasLater ||
+      history.isPreviousHistory
+    )
+      return;
+    const post = findInboxPost(element, pending.callId);
+    if (post) {
+      interruptScroll();
+      landJump(post, true);
+      setNewOutput(false);
+    } else if (
+      detail.data?.thread.last_execution?.run_id === pending.runId &&
+      detail.data.thread.root_activity?.run_id !== pending.runId &&
+      detail.data.continuation_id === continuation
+    ) {
+      pendingLivePost.current = undefined;
+    }
+  });
   useEffect(() => {
     const element = reader.current;
     const content = element?.firstElementChild;

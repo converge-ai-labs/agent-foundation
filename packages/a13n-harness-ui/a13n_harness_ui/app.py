@@ -786,12 +786,22 @@ class HarnessUiApp:
             model, recipe = await self._utility_model(source, model_id, thread_id)
         except ModelResolutionError as exc:
             raise HarnessUiError(str(exc), code=exc.code) from None
+        global_guidance = next(
+            (
+                item.content
+                for item in source.sources
+                if item.relative_path == "AGENTS.md" and item.resource_kind == "instructions"
+            ),
+            "",
+        )
         return await generate_title(
             messages,
             model,
             recipe,
             configuration=source.document.run_configuration,
             read_attachment=partial(self._thread_files.read, thread_id),
+            global_guidance=global_guidance,
+            custom_instructions=source.document.chat_title_instructions,
         )
 
     async def _title_new_chat(self, admission: RootRunAdmission) -> None:
@@ -5168,6 +5178,7 @@ async def open_harness_ui_app(
                 app._inbox = InboxController(
                     store=store,
                     projections=projections,
+                    root_runs=root_runs,
                     summaries=summary_hub,
                     auto_mark_read=app._inbox_auto_mark_read,
                     notify=web_push.enqueue if web_push is not None else None,

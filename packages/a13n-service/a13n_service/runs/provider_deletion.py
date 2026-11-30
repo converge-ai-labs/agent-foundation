@@ -1,6 +1,6 @@
 """Delete unused providers, including references retained by execution history."""
 
-from sqlalchemy import cast, delete, func, literal, select
+from sqlalchemy import cast, delete, func, literal, or_, select
 from sqlalchemy.dialects.postgresql import JSONB, JSONPATH
 
 from a13n_service.infra.db import Storage, transaction
@@ -46,21 +46,31 @@ async def delete_provider(
         ):
             raise conflict(row.KIND, row.id, "event_webhook_in_use")
         if row_type is WebProviderRow:
-            # Overrides can nest subagents. Match provider IDs at any depth, including disabled selections.
+            # Overrides can nest subagents. Match provider IDs at any depth across
+            # canonical ordered backend routes and legacy single-provider revisions,
+            # including disabled selections.
             for owner, config in (
                 (AgentRevisionRow, AgentRevisionRow.config),
                 (RunRow, RunRow.options),
                 (InboxEntryRow, InboxEntryRow.options),
                 (ScheduleRow, ScheduleRow.invocation),
             ):
+                provider_param = literal({"id": provider_id}, type_=JSONB)
                 referenced = await session.scalar(
                     select(owner.id)
                     .where(
                         owner.workspace_id == workspace_id,
-                        func.jsonb_path_exists(
-                            config,
-                            cast("$.**.provider_id ? (@ == $id)", JSONPATH),
-                            literal({"id": provider_id}, type_=JSONB),
+                        or_(
+                            func.jsonb_path_exists(
+                                config,
+                                cast("$.**.provider_id ? (@ == $id)", JSONPATH),
+                                provider_param,
+                            ),
+                            func.jsonb_path_exists(
+                                config,
+                                cast("$.**.backends[*] ? (@ == $id)", JSONPATH),
+                                provider_param,
+                            ),
                         ),
                     )
                     .limit(1)

@@ -536,6 +536,7 @@ def _describe(registry: Registry, definition: RegisteredProvider) -> ProviderTyp
         described.catalog_providers = list(definition.catalog_providers)
     elif isinstance(definition, WebProviderDefinition):
         described.operations = list(web_operations(definition))
+        described.supports_restricted_scrape = definition.supports_restricted_scrape
     elif isinstance(definition, EnvironmentManagementDefinition):
         if definition.type == "cloudflare":
             # Deployment owns these inputs; clients only need the Environment recipe.

@@ -50,6 +50,30 @@
   display: grid;
   gap: 2px;
 }
+.sidebarReadNotice {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  align-items: start;
+  column-gap: 8px;
+  padding: 4px 8px;
+  color: var(--a13n-secondary);
+  font-size: var(--harness-nav-font);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.sidebarReadNotice > svg {
+  inline-size: 16px;
+  block-size: 16px;
+  margin-block-start: 1px;
+}
+.sidebarRetry {
+  composes: textAction from "../shell/workbench.module.css";
+  grid-column: 2;
+  justify-self: start;
+}
+.sidebarReadNotice .sidebarRetry {
+  font-size: inherit;
+}
 .homeLink {
   composes: row from "../shell/navigation-row.module.css";
 }

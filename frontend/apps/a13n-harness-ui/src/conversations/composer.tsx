@@ -4,6 +4,7 @@ import { useInputPrediction } from "./input-prediction";
 import { Dictation } from "./dictation";
 import type { DictationTarget } from "./dictation-context";
 import { useTranslation } from "../i18n";
+import { errorMessage } from "../i18n/error-message";
 import { composerMessage, stopMessage } from "./composer-messages";
 import {
   createContext,
@@ -720,12 +721,26 @@ export function Composer({
     });
     return () => cancelAnimationFrame(frame);
   }, [referenceAdded]);
-  const [notice, setNotice] = useState<{
-    message: string;
-    values?: Record<string, string>;
-    raw?: boolean;
-  }>({ message: "" });
-  const error = notice.message;
+  const selections = attachmentSelections(draft.doc);
+  const [notice, setNotice] = useState<
+    | { message: string; values?: Record<string, string>; raw?: boolean }
+    | { attachmentKey: string; failure: unknown }
+  >({ message: "" });
+  let error = "";
+  if ("message" in notice) {
+    error = notice.raw
+      ? notice.message
+      : composerMessage(notice.message, t, notice.values);
+  } else if (
+    selections.some(
+      ({ key, id }) => key === notice.attachmentKey && id === "failed",
+    )
+  ) {
+    error =
+      notice.failure instanceof Error
+        ? errorMessage(notice.failure, t)
+        : t("Upload failed. Retry or remove the attachment.");
+  }
   const setError = (
     message: string,
     values?: Record<string, string>,
@@ -794,7 +809,6 @@ export function Composer({
   >(null);
   const [drawerPreview, setDrawerPreview] =
     useState<AttachmentPreviewTarget | null>(null);
-  const selections = attachmentSelections(draft.doc);
   const uploading = selections.some(
     ({ key, id }) =>
       id === "pending" && draft.uploads.get(key)?.status !== "staged",
@@ -1162,7 +1176,6 @@ export function Composer({
   const sendInput = () => void submit(busy ? "steer" : "send");
 
   async function uploadOne(key: string, file: File) {
-    setError("");
     const doc = draft.doc;
     const incarnation = draft.draftId;
     draft.uploads.set(key, { file, status: "pending" });
@@ -1198,13 +1211,7 @@ export function Composer({
         return;
       draft.uploads.set(key, { file, status: "failed" });
       doc.getMap("attachments").set(key, "failed");
-      setError(
-        failure instanceof Error
-          ? failure.message
-          : "Upload failed. Retry or remove the attachment.",
-        undefined,
-        failure instanceof Error,
-      );
+      setNotice({ attachmentKey: key, failure });
     }
   }
   async function uploadFiles(
@@ -1232,8 +1239,10 @@ export function Composer({
       const remaining = attachments.filter(
         (item) => item.to <= from || item.from >= to,
       );
-      if (remaining.length + files.length > 8)
-        throw new Error("Select up to eight attachments.");
+      if (remaining.length + files.length > 8) {
+        setError("Select up to eight attachments.");
+        return;
+      }
       const total =
         remaining.reduce((size, { key, id }) => {
           const retained = queries.getQueryData<Schema<"ThreadAttachment">>([
@@ -1246,8 +1255,10 @@ export function Composer({
             size + (retained?.size ?? draft.uploads.get(key)?.file.size ?? 0)
           );
         }, 0) + files.reduce((size, file) => size + file.size, 0);
-      if (total > 20 * 1024 * 1024)
-        throw new Error("Selected attachments exceed 20 MiB.");
+      if (total > 20 * 1024 * 1024) {
+        setError("Selected attachments exceed 20 MiB.");
+        return;
+      }
       for (const file of files)
         if (file.size > 10 * 1024 * 1024) {
           setError("{{name}} exceeds 10 MiB.", { name: file.name });
@@ -1443,13 +1454,10 @@ export function Composer({
           draft.submission.kind !== "rejected" &&
           !unknown && (
             <p role="alert" className={styles.warning}>
-              {(error ? notice.raw : draft.errorRaw)
-                ? error || draft.error
-                : composerMessage(
-                    error || draft.error,
-                    t,
-                    error ? notice.values : undefined,
-                  )}
+              {error ||
+                (draft.errorRaw
+                  ? draft.error
+                  : composerMessage(draft.error, t))}
             </p>
           )}
         {(draft.submission.kind === "rejected" || unknown) && (

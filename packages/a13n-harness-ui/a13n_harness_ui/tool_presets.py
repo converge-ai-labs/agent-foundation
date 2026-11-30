@@ -28,15 +28,6 @@ class ToolChoice:
 _CITATIONS = ToolChoice("citations", "Citations", "Ask the provider for reply citations.", True)
 
 _NATIVE_CHOICES = (
-    ToolChoice(
-        "web_search", "Web Search · native", "Provider search and citations; provider usage charges may apply.", True
-    ),
-    ToolChoice(
-        "web_fetch",
-        "Web Fetch · native",
-        "Provider reads URLs in model context; not a crawler or local download.",
-        True,
-    ),
     ToolChoice("x_search", "X Search · native", "Search X posts through xAI; separate from general web search."),
     ToolChoice(
         "image_generation",
@@ -65,10 +56,9 @@ _NATIVE_CHOICES = (
 )
 
 
-def tool_choices(
+def _supported_native_kinds(
     route: str, *, authentication: str | None = None, base_url: str | None = None
-) -> tuple[ToolChoice, ...]:
-    """Offer adapter candidates; preselect only reviewed coding-Agent connections."""
+) -> tuple[set[str], bool]:
     provider, _, model = route.partition(":")
     kinds: set[str] = set()
     known = authentication in {"codex_subscription", "grok_subscription"} or model in API_MODEL_SUGGESTIONS.get(
@@ -123,6 +113,15 @@ def tool_choices(
                 kinds.clear()
             # Gemini image-only models cannot use the starter's function tools.
             kinds.discard("image_generation")
+    return kinds, known
+
+
+def tool_choices(
+    route: str, *, authentication: str | None = None, base_url: str | None = None
+) -> tuple[ToolChoice, ...]:
+    """Offer adapter candidates; preselect only reviewed coding-Agent connections."""
+    provider, _, _model = route.partition(":")
+    kinds, known = _supported_native_kinds(route, authentication=authentication, base_url=base_url)
     choices = _NATIVE_CHOICES
     if provider in {"anthropic", "bedrock", "xai"} or authentication == "grok_subscription":
         choices = (*choices, _CITATIONS)
@@ -140,34 +139,38 @@ def tool_choices(
     )
 
 
+def starter_web_capability(
+    route: str, *, authentication: str | None = None, base_url: str | None = None
+) -> dict[str, JsonValue]:
+    kinds, known = _supported_native_kinds(route, authentication=authentication, base_url=base_url)
+    native_search = known and "web_search" in kinds
+    native_scrape = known and "web_fetch" in kinds
+    return {
+        "capability": "web",
+        "configuration": {
+            "search": {"backends": ["native", "default"] if native_search else ["default"]},
+            "scrape": {"backends": ["native", "default"] if native_scrape else ["default"]},
+        },
+    }
+
+
 def selected_tool_capabilities(
     selected: tuple[str, ...],
     *,
-    authentication: str | None = None,
     parameters: Mapping[str, Mapping[str, JsonValue]] | None = None,
 ) -> list[dict[str, JsonValue]]:
     """Materialize ordinary Capability selections; upstream validates native options."""
     from pydantic_ai.capabilities import NativeTool
 
     parameters = parameters or {}
-    # Keep HTTP fetch/download available independently of provider-native tools.
-    # Only search and scrape are replaced, each by its native counterpart.
-    capabilities: list[dict[str, JsonValue]] = [
-        {
-            "capability": "web",
-            "configuration": {
-                "search": {"mode": "off" if "web_search" in selected else "host"},
-                "scrape": {"mode": "off" if "web_fetch" in selected else "host"},
-            },
-        }
-    ]
+    capabilities: list[dict[str, JsonValue]] = []
     for key in selected:
         if key == _CITATIONS.key:
             capabilities.append({"capability": "Citations", "configuration": dict(parameters.get(key, {}))})
             continue
         options: dict[str, Any] = {"kind": key, **parameters.get(key, {})}
-        if key == "web_search" and authentication == "codex_subscription":
-            options.setdefault("external_web_access", True)
+        if key not in {choice.key for choice in _NATIVE_CHOICES}:
+            raise ValueError(f"Unknown model tool: {key}")
         NativeTool.from_spec(**options)
         capabilities.append(
             {

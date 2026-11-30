@@ -7,6 +7,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -158,6 +159,35 @@ it("configures server instructions and omits the default in an MCP resource", as
   expect(parse(screen.getByTestId("source").textContent!)).not.toHaveProperty(
     "authority",
   );
+});
+
+it("edits and clears title instructions in the Chat titles section", async () => {
+  renderFields(
+    'schema_version: "1"\nchat_title_model: model-alternate\n',
+    "chats",
+  );
+  const user = userEvent.setup();
+  const heading = screen.getByRole("heading", { name: "Chat titles" });
+  const group = within(heading.closest("section")!);
+  const instructions = group.getByRole("textbox", {
+    name: "Title instructions",
+  });
+  expect(
+    group.getByRole("switch", { name: "Automatically generate chat titles" }),
+  ).toBeTruthy();
+  expect(
+    group.getByRole("combobox", { name: "Title generation model" }).textContent,
+  ).toContain("Alternate");
+  fireEvent.change(instructions, {
+    target: { value: "Use English.\nPrefix with [Area]." },
+  });
+  const yaml = () => parse(screen.getByTestId("source").textContent!);
+  expect(yaml().chat_title_instructions).toBe(
+    "Use English.\nPrefix with [Area].",
+  );
+  await user.clear(instructions);
+  expect(yaml()).not.toHaveProperty("chat_title_instructions");
+  expect(yaml().chat_title_model).toBe("model-alternate");
 });
 
 it("edits the instance send shortcut without changing other WebUI settings", async () => {
@@ -593,19 +623,21 @@ it("allows typing multiple skill directories and preserves advanced options", as
 
 it("edits web options without replacing nested custom constraints", async () => {
   renderFields(
-    'schema_version: "1"\nkind: agent\nid: agent-one\nname: Helper\ncapabilities:\n  - capability: web\n    configuration:\n      search: {mode: auto, allowed_domains: [example.com]}\n      download: {max_bytes: 1234}\n',
+    'schema_version: "1"\nkind: agent\nid: agent-one\nname: Helper\ncapabilities:\n  - capability: web\n    configuration:\n      search: {backends: [native, default], allow_domains: [example.com]}\n      download: {max_bytes: 1234}\n',
   );
   const user = userEvent.setup();
   await user.click(screen.getByText("Capabilities", { exact: true }));
   await user.click(await screen.findByText("Web options"));
-  await user.click(screen.getByRole("combobox", { name: "Web search" }));
-  await user.click(await screen.findByRole("option", { name: "Host search" }));
-  await user.click(screen.getByRole("switch", { name: "Download files" }));
+  const search = within(screen.getByRole("region", { name: "Search" }));
+  await user.click(search.getByRole("switch", { name: "Native" }));
+  await user.click(
+    screen.getByRole("switch", { name: "Download web resources" }),
+  );
   expect(
     parse(screen.getByTestId("source").textContent!).capabilities[0]
       .configuration,
   ).toEqual({
-    search: { mode: "host", allowed_domains: ["example.com"] },
+    search: { backends: ["default"], allow_domains: ["example.com"] },
     download: { max_bytes: 1234, enabled: false },
   });
 });

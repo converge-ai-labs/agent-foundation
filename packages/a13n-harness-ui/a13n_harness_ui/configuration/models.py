@@ -614,13 +614,14 @@ class HarnessUiDocument(ConfigurationModel):
         exclude_if=lambda value: value == AutoPromptCacheConfiguration(),
     )
     auto_chat_title: bool = Field(default=True, exclude_if=lambda value: value)
+    chat_title_model: ResourceId | None = Field(default=None, exclude_if=lambda value: value is None)
+    chat_title_instructions: str = Field(default="", max_length=16 * 1024, exclude_if=lambda value: not value.strip())
     input_prediction: InputPredictionConfiguration = Field(
         default_factory=InputPredictionConfiguration, exclude_if=lambda value: not value.enabled
     )
     inbox: InboxConfiguration = Field(
         default_factory=InboxConfiguration, exclude_if=lambda value: value == InboxConfiguration()
     )
-    chat_title_model: ResourceId | None = Field(default=None, exclude_if=lambda value: value is None)
     dictation: DictationConfiguration = Field(
         default_factory=DictationConfiguration, exclude_if=lambda v: v == DictationConfiguration()
     )
@@ -1003,6 +1004,144 @@ class CapabilitySelection(ConfigurationModel):
     configuration: dict[str, JsonValue] = Field(default_factory=dict)
 
 
+_WEB_NATIVE_FIELDS = {
+    "search": {"external_web_access", "search_context_size", "user_location", "max_uses", "provider_settings"},
+    "scrape": {"max_uses", "provider_settings"},
+}
+
+
+def _legacy_native_web(key: str, config: dict[str, JsonValue]) -> tuple[str, dict[str, JsonValue]] | None:
+    options: dict[str, JsonValue]
+    if key == "NativeTool":
+        nested = config.get("tool", config)
+        if not isinstance(nested, dict):
+            return None
+        kind = nested.get("kind")
+        options = {k: v for k, v in nested.items() if k != "kind"}
+    elif key in {"WebSearch", "WebFetch"}:
+        if config.get("local") not in (None, False) or config.get("native") not in (None, True):
+            return None
+        kind = "web_search" if key == "WebSearch" else "web_fetch"
+        options = {k: v for k, v in config.items() if k not in {"local", "native"} and v is not None}
+    else:
+        return None
+    if kind not in ("web_search", "web_fetch"):
+        return None
+    operation = "search" if kind == "web_search" else "scrape"
+    if operation == "scrape" and {"enable_citations", "max_content_tokens"}.intersection(options):
+        settings = options.setdefault("provider_settings", {})
+        if not isinstance(settings, dict):
+            return None
+        anthropic = settings.get("anthropic", {})
+        if not isinstance(anthropic, dict):
+            return None
+        options["provider_settings"] = {
+            **settings,
+            "anthropic": {
+                **anthropic,
+                **{name: options.pop(name) for name in ("enable_citations", "max_content_tokens") if name in options},
+            },
+        }
+    return (operation, options) if options.keys() <= _WEB_NATIVE_FIELDS[operation] else None
+
+
+def _upgrade_web_operation(config: dict[str, JsonValue], operation: str, *, default_mode: str) -> dict[str, JsonValue]:
+    values = dict(config)
+    legacy_selector = {"mode", "backend", "backend_priority"}.intersection(values)
+    if "backends" in values and legacy_selector:
+        raise ValueError("backends cannot be combined with legacy Web backend selection")
+    mode = values.pop("mode", default_mode)
+    backend = values.pop("backend", None)
+    priority = values.pop("backend_priority", [])
+    if mode not in ("off", "host", "native", "auto"):
+        raise ValueError("Invalid legacy Web mode")
+    if (
+        not isinstance(priority, list)
+        or not all(isinstance(item, str) for item in priority)
+        or (backend is not None and not isinstance(backend, str))
+    ):
+        raise ValueError("Invalid legacy Web backend selection")
+    if backend is not None and priority:
+        raise ValueError("backend and backend_priority are mutually exclusive")
+    if mode in ("off", "native") and (backend is not None or priority):
+        raise ValueError("Host backend preferences require mode 'host' or 'auto'")
+    if "backends" not in values:
+        host: list[JsonValue] = [backend] if backend is not None else list(dict.fromkeys([*priority, "default"]))
+        values["backends"] = (
+            [] if mode == "off" else ["native"] if mode == "native" else ["native", *host] if mode == "auto" else host
+        )
+    options = {key: values.pop(key) for key in _WEB_NATIVE_FIELDS[operation] if key in values}
+    backends = values["backends"]
+    if options and isinstance(backends, list) and "native" in backends:
+        if "native" in values:
+            raise ValueError("native cannot be combined with legacy native options")
+        values["native"] = options
+    return values
+
+
+def upgrade_web_capabilities(
+    selections: tuple[CapabilitySelection, ...],
+) -> tuple[CapabilitySelection, ...]:
+    """Normalize historical Web recipes without modifying the retained YAML or capture."""
+    lifted: dict[str, dict[str, JsonValue]] = {}
+    current: CapabilitySelection | None = None
+    web_position: int | None = None
+    result: list[CapabilitySelection] = []
+    for selection in selections:
+        if selection.capability == "web":
+            if current is not None:
+                raise ValueError("Agent Capability selections must be unique")
+            current = selection
+            web_position = len(result)
+            continue
+        if legacy := _legacy_native_web(selection.capability, selection.configuration):
+            operation, options = legacy
+            if operation in lifted:
+                raise ValueError(f"Native Web {operation} is configured more than once")
+            lifted[operation] = options
+            if web_position is None:
+                web_position = len(result)
+            continue
+        result.append(selection)
+    if web_position is None:
+        return selections
+    config: dict[str, JsonValue] = (
+        dict(current.configuration)
+        if current is not None
+        else {
+            "fetch": {"enabled": False},
+            "download": {"enabled": False},
+        }
+    )
+    for operation in ("search", "scrape"):
+        settings = config.get(operation, {})
+        if not isinstance(settings, dict):
+            continue  # The Web configuration validator reports the invalid operation.
+        default_mode = "off" if current is None else "host" if operation == "scrape" else "auto"
+        upgraded = _upgrade_web_operation(settings, operation, default_mode=default_mode)
+        if operation in lifted:
+            backends = upgraded.get("backends")
+            if backends is None:
+                backends = ["default"]
+            if not isinstance(backends, list):
+                raise ValueError("Web backends must be a list")
+            if "native" not in backends:
+                upgraded["backends"] = ["native", *backends]
+            native = upgraded.get("native") or {}
+            if not isinstance(native, dict):
+                raise ValueError("Native Web options must be an object")
+            merged_native = {**native, **lifted[operation]}
+            if operation == "search" and merged_native.get("external_web_access") is True:
+                merged_native.pop("external_web_access", None)
+            if merged_native:
+                upgraded["native"] = merged_native
+            else:
+                upgraded.pop("native", None)
+        config[operation] = upgraded
+    result.insert(web_position, CapabilitySelection(capability="web", configuration=config))
+    return tuple(result)
+
+
 class MarkdownSubagentSelection(StrictModel):
     markdown: ResourceId
 
@@ -1183,6 +1322,11 @@ class AgentResource(ConfigurationModel):
     tools: tuple[ToolName, ...] | None = None
     tool_search: AgentToolSearch | None = Field(default=None, exclude_if=lambda value: value is None)
     subagents: tuple[SubagentSelection, ...] = Field(default=(), max_length=256)
+
+    @field_validator("capabilities", mode="after")
+    @classmethod
+    def _upgrade_web(cls, value: tuple[CapabilitySelection, ...]) -> tuple[CapabilitySelection, ...]:
+        return upgrade_web_capabilities(value)
 
     @model_validator(mode="after")
     def _valid_resource(self) -> Self:
@@ -1487,13 +1631,11 @@ class LoadedHarnessUiConfiguration(ConfigurationModel):
                     options = capability.configuration.get(operation)
                     if not isinstance(options, dict):
                         continue
-                    backend = options.get("backend")
-                    priority = options.get("backend_priority", [])
-                    references = (backend,) if isinstance(backend, str) else priority
-                    if isinstance(references, (list, tuple)):
-                        for reference in references:
-                            if isinstance(reference, str) and reference != "default":
-                                _require_reference(reference, self.web_providers, f"{agent.id}.web.{operation}")
+                    backends = options.get("backends")
+                    if isinstance(backends, list):
+                        for backend in backends:
+                            if isinstance(backend, str) and backend not in {"native", "default"}:
+                                _require_reference(backend, self.web_providers, f"{agent.id}.web.{operation}")
             if agent.model is not None and agent.model not in self.models:
                 path = next(
                     (item.relative_path for item in self.sources if agent.id in item.indexed_resource_ids),

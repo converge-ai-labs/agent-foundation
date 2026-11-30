@@ -5447,6 +5447,8 @@ export interface components {
             generation_digest: string;
             /** Content */
             content: string | null;
+            /** Upgraded Capabilities */
+            upgraded_capabilities?: components["schemas"]["CapabilitySelection"][] | null;
         };
         /** ConfigurationValidation */
         ConfigurationValidation: {
@@ -6916,7 +6918,7 @@ export interface components {
         };
         /**
          * InboxLocation
-         * @description Where the posting tool call sits in the Thread's currently selected history.
+         * @description The active posting Run or the location in the Thread's selected history.
          */
         InboxLocation: {
             /** Thread Id */
@@ -6925,6 +6927,8 @@ export interface components {
             continuation_id?: string | null;
             /** Turn Id */
             turn_id?: string | null;
+            /** Active Run Id */
+            active_run_id?: string | null;
         };
         /** InboxPage */
         InboxPage: {
@@ -7647,8 +7651,6 @@ export interface components {
             capability?: {
                 [key: string]: components["schemas"]["JsonValue"];
             } | null;
-            /** Replaces Host Operation */
-            replaces_host_operation?: ("search" | "scrape") | null;
         };
         /** ModelUsageGroup */
         ModelUsageGroup: {
@@ -9728,6 +9730,17 @@ export interface components {
             tool_call_id: string;
             /** Has Transcript */
             has_transcript: boolean;
+            /** Turn Id */
+            turn_id?: string | null;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "result" | "needs_human" | "milestone";
+            /** Title */
+            title: string;
+            /** Message */
+            message: string;
             /**
              * Created At
              * Format: date-time

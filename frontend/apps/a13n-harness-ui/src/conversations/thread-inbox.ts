@@ -13,6 +13,7 @@ export function useThreadInbox({
   reader,
   blocked,
   savedEntries,
+  savedTurns,
   publications,
 }: {
   threadId: string;
@@ -22,12 +23,13 @@ export function useThreadInbox({
   reader: RefObject<HTMLElement | null>;
   blocked: () => boolean;
   savedEntries: Schema<"TranscriptEntry">[];
+  savedTurns: Schema<"TranscriptTurn">[];
   publications?: PublishedMessage[];
 }) {
   const { client, shareId } = useTransport();
   const queries = useQueryClient();
   const path = { thread_id: threadId };
-  const { data } = useQuery({
+  const { data: posts, dataUpdatedAt } = useQuery({
     queryKey: ["inbox", "thread", threadId],
     enabled: enabled && !shareId,
     queryFn: ({ signal }) =>
@@ -47,7 +49,6 @@ export function useThreadInbox({
     retry: false,
     onSuccess: () => queries.invalidateQueries({ queryKey: ["inbox"] }),
   });
-  const posts = data;
   // Explicitly unread items stay unread for the lifetime of this chat view.
   // Consult the fence at dispatch so a refetch cannot race the card action.
   const manualUnread = useRef(new Set<string>());
@@ -84,6 +85,7 @@ export function useThreadInbox({
     }
     // The Inbox hint can beat the checkpoint. Older cards can be outside the
     // loaded transcript page; a later saved entry covers them too.
+    const savedTurnIds = new Set(savedTurns.map((turn) => turn.turn_id));
     return posts
       .filter(
         (post) =>
@@ -91,11 +93,16 @@ export function useThreadInbox({
           !post.done_at &&
           (!post.has_transcript ||
             savedCalls.has(post.tool_call_id) ||
+            // Older unanchored ACP calls used the turn ID as the call ID.
+            savedTurnIds.has(post.turn_id ?? post.tool_call_id) ||
             Date.parse(post.created_at) < savedThrough),
       )
       .map((post) => post.item_id);
-  }, [autoMarkRead, posts, savedEntries, publications]);
-  const attempted = useRef<{ posts: typeof posts; idsKey: string }>(undefined);
+  }, [autoMarkRead, posts, savedEntries, savedTurns, publications]);
+  // A successful refetch can retain the same structurally shared posts array.
+  const attempted = useRef<{ dataUpdatedAt: number; idsKey: string }>(
+    undefined,
+  );
   useEffect(() => {
     if (!autoMarkRead) {
       attempted.current = undefined;
@@ -118,11 +125,11 @@ export function useThreadInbox({
         !idsKey ||
         autoRead.current ||
         blocked() ||
-        (attempted.current?.posts === posts &&
+        (attempted.current?.dataUpdatedAt === dataUpdatedAt &&
           attempted.current?.idsKey === idsKey)
       )
         return;
-      attempted.current = { posts, idsKey };
+      attempted.current = { dataUpdatedAt, idsKey };
       const clear = () => {
         autoRead.current = undefined;
       };
@@ -136,7 +143,7 @@ export function useThreadInbox({
     canRead,
     blocked,
     isPending,
-    posts,
+    dataUpdatedAt,
     eligibleIds,
     mutateAsync,
   ]);

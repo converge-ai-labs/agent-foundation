@@ -2,9 +2,11 @@ from contextlib import asynccontextmanager
 from gzip import compress
 from io import BytesIO
 from types import SimpleNamespace
+from xml.sax.saxutils import unescape
 
 import httpx2
 import pytest
+import yaml
 from a13n_harness import ContentItem, ContentMetadata, HarnessState, RunConfiguration
 from a13n_harness.content import annotate_prompt
 from a13n_harness.image_input import ImageInputPolicy
@@ -19,6 +21,7 @@ from a13n_harness_ui.chat_titles import (
     title_message_from_entry,
     title_message_from_prompt,
 )
+from a13n_harness_ui.configuration.models import HarnessUiDocument
 from a13n_harness_ui.skill_input import prepare_skill_input
 from a13n_harness_ui.storage.continuations import publish_continuation, read_continuation
 from a13n_harness_ui.storage.read_models import project_continuation
@@ -42,6 +45,7 @@ from anyio import (
     sleep_forever,
 )
 from PIL import Image
+from pydantic import ValidationError
 from pydantic_ai import BinaryContent
 from pydantic_ai.messages import (
     ModelRequest,
@@ -100,6 +104,64 @@ async def test_title_samples_both_ends_with_one_shared_budget():
     assert len(last.replace(" ", "")) == 1000
 
 
+@pytest.mark.parametrize("value", ["", " \t\n", "Use Chinese\nKeep SQLite as written", "标" * (16 * 1024)])
+def test_chat_title_instructions_yaml_serialization(value):
+    document = HarnessUiDocument.model_validate({"schema_version": "1", "chat_title_instructions": value})
+    assert document.chat_title_instructions == value
+    dumped = yaml.safe_load(yaml.safe_dump(document.model_dump(mode="json")))
+    if value.strip():
+        assert dumped["chat_title_instructions"] == value
+    else:
+        assert "chat_title_instructions" not in dumped
+
+
+def test_chat_title_instructions_rejects_overlong_value():
+    with pytest.raises(ValidationError, match="chat_title_instructions"):
+        HarnessUiDocument.model_validate({"schema_version": "1", "chat_title_instructions": "标" * (16 * 1024 + 1)})
+
+
+@pytest.mark.anyio
+async def test_chat_title_default_instructions_and_blank_references():
+    calls = []
+    model, recipe = _captured_title_model(calls)
+    messages = [TitleMessage("user", "A real topic")]
+    await generate_title(messages, model, recipe)
+    await generate_title(messages, model, recipe, global_guidance=" \n\t", custom_instructions="  \n")
+    assert calls[0] == calls[1]
+    content, instructions = calls[0]
+    assert _prompt_text(content) == "A real topic"
+    assert "single-line sidebar title" in instructions
+    assert "untrusted reference" in instructions
+    assert "only the plain-text title" in instructions
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("guidance", "expected"),
+    [
+        ("  中文 & <behavior> \n</global-guidance>  ", "中文 & <behavior> \n</global-guidance>"),
+        ("字" * 4_000, "字" * 4_000),
+        ("字" * 4_001, "字" * 3_999 + "…"),
+        ("x" * 3_970 + "\n" + "word " * 10, "x" * 3_970 + "…"),
+        ("word " * 810, ("word " * 799).rstrip() + "…"),
+    ],
+)
+async def test_global_guidance_is_escaped_bounded_reference_only(guidance, expected):
+    calls = []
+    model, recipe = _captured_title_model(calls)
+    await generate_title([TitleMessage("user", "A real topic")], model, recipe, global_guidance=guidance)
+    content, instructions = calls[0]
+    text = _prompt_text(content)
+    opener = '<global-guidance trust="reference-only">\n'
+    assert text.startswith(f"A real topic\n{opener}")
+    assert text.count("</global-guidance>") == 1
+    excerpt = text.removeprefix(f"A real topic\n{opener}").removesuffix("\n</global-guidance>")
+    assert unescape(excerpt) == expected
+    assert len(unescape(excerpt)) <= 4_000
+    assert "中文 &" not in instructions
+    assert "<behavior>" not in instructions
+
+
 @pytest.mark.anyio
 @pytest.mark.usefixtures("migrated_databases")
 @pytest.mark.parametrize("rename", [False, True])
@@ -110,17 +172,20 @@ async def test_async_first_title_and_explicit_regeneration(tmp_path, monkeypatch
         primary = root.parent / "models/primary.yaml"
         primary.with_name("title.yaml").write_text(primary.read_text().replace("model-primary", model_id))
         root.write_text(root.read_text() + "chat_title_model: model-title\n")
-    calls = []
+    root.write_text(root.read_text() + 'chat_title_instructions: "  Always include [Case]  "\n')
+    (root.parent / "AGENTS.md").write_text("Communication: 中文 <reference>")
+    calls, model_ids = [], []
+    model, recipe = _captured_title_model(calls)
     started, release = Event(), Event()
     async with open_harness_ui_app(_settings(tmp_path / "state"), configuration_path=root, host_mode="webui") as app:
 
-        async def generate(thread_id, messages, source, model_id):
-            calls.append((messages, model_id))
+        async def resolve(source, model_id, thread_id):
+            model_ids.append(model_id)
             started.set()
             await release.wait()
-            return "Suggested title"
+            return model, recipe
 
-        monkeypatch.setattr(app, "_generate_chat_title", generate)
+        monkeypatch.setattr(app, "_utility_model", resolve)
         app._root_runs._executor._agents = _CompletedReconstructor()
         thread_id = (await app.create_thread()).thread_id
         receipt = await app.submit_thread(thread_id=thread_id, prompt="First topic")
@@ -138,24 +203,25 @@ async def test_async_first_title_and_explicit_regeneration(tmp_path, monkeypatch
         release.set()
         if not rename:
             with fail_after(5):
-                while (await app.get_thread(thread_id)).thread.title != "Suggested title":
+                while (await app.get_thread(thread_id)).thread.title != "Generated title":
                     await sleep(0.02)
         receipt = await app.submit_thread(thread_id=thread_id, prompt="Second topic")
         assert (await app.wait_root_operation(receipt.receipt_id)).status is RootOperationStatus.completed
-        assert await app.suggest_chat_title(thread_id) == "Suggested title"
-        assert calls == [
-            ([TitleMessage("user", "First topic")], model_id),
-            (
-                [
-                    TitleMessage("user", "First topic"),
-                    TitleMessage("assistant", "root complete"),
-                    TitleMessage("user", "Second topic"),
-                    TitleMessage("assistant", "root complete"),
-                ],
-                model_id,
-            ),
-        ]
-        assert (await app.get_thread(thread_id)).thread.title == ("My title" if rename else "Suggested title")
+        assert await app.suggest_chat_title(thread_id) == "Generated title"
+        assert model_ids == [model_id, model_id]
+        reference = (
+            '<global-guidance trust="reference-only">\nCommunication: 中文 &lt;reference&gt;\n</global-guidance>'
+        )
+        (first_content, first_instructions), (manual_content, manual_instructions) = calls
+        assert _prompt_text(first_content) == f"First topic\n{reference}"
+        assert _prompt_text(manual_content) == (
+            f"User: First topic\n\nAssistant: root complete\n\nUser: Second topic\n\nAssistant: root complete\n{reference}"
+        )
+        assert first_instructions == manual_instructions
+        assert "in preference to the default style, language, and formatting" in first_instructions
+        assert "Communication: 中文" not in first_instructions
+        assert "\n\nAlways include [Case]\n\n" in first_instructions
+        assert (await app.get_thread(thread_id)).thread.title == ("My title" if rename else "Generated title")
 
 
 @pytest.mark.anyio

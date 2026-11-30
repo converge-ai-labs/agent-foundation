@@ -814,6 +814,8 @@ export function ResourceFields({
                       }
                     />
                   </SettingsRow>
+                </SettingsSection>
+                <SettingsSection variant="grouped" title={t("Chat titles")}>
                   <SettingsRow
                     label={t("Automatically generate chat titles")}
                     controlId="auto-chat-title"
@@ -841,6 +843,24 @@ export function ResourceFields({
                       set(["chat_title_model"], value || undefined)
                     }
                   />
+                  <div className={styles.fieldGroup}>
+                    <FormField
+                      label={t("Title instructions")}
+                      description={t(
+                        "Set the language, style, or format for automatic and manual titles.",
+                      )}
+                    >
+                      <Textarea
+                        variant="soft"
+                        rows={3}
+                        value={text(["chat_title_instructions"])}
+                        onChange={(event) => {
+                          const value = event.currentTarget.value;
+                          set(["chat_title_instructions"], value || undefined);
+                        }}
+                      />
+                    </FormField>
+                  </div>
                 </SettingsSection>
                 <SettingsSection
                   variant="grouped"

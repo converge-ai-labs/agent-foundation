@@ -7,7 +7,7 @@ import json
 from collections import Counter, OrderedDict
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from time import monotonic
@@ -115,6 +115,7 @@ class _RootOperation:
     editable_input: EditableInput | None = None
     composition: ObjectRef | None = None
     run_id: str | None = None
+    inbox_items: set[str] = field(default_factory=set)
     started_at: datetime | None = None
     completed_at: datetime | None = None
     outcome: RootRunOutcomeView | None = None
@@ -699,12 +700,28 @@ class RootRunCoordinator:
             return operation.run_id
         return None
 
-    async def active(self, thread_id: str) -> RootOperationView | None:
+    def _active_operation(self, thread_id: str) -> _RootOperation | None:
         receipt_id = self._active_by_thread.get(thread_id)
-        if receipt_id is None:
-            return None
-        operation = self._operations.get(receipt_id)
+        return None if receipt_id is None else self._operations.get(receipt_id)
+
+    async def active(self, thread_id: str) -> RootOperationView | None:
+        operation = self._active_operation(thread_id)
         return None if operation is None else _view(operation)
+
+    def register_inbox_item(self, thread_id: str, run_id: str, item_id: str) -> None:
+        operation = self._active_operation(thread_id)
+        if operation is not None and operation.status is RootOperationStatus.running and operation.run_id == run_id:
+            operation.inbox_items.add(item_id)
+
+    def active_inbox_run(self, thread_id: str, item_id: str) -> str | None:
+        operation = self._active_operation(thread_id)
+        if (
+            operation is not None
+            and operation.status is RootOperationStatus.running
+            and item_id in operation.inbox_items
+        ):
+            return operation.run_id
+        return None
 
     async def activity(self, thread_id: str) -> RootActivityView:
         return (await self.activities((thread_id,)))[thread_id]
@@ -1052,6 +1069,7 @@ class RootRunCoordinator:
                 projected = _outcome(outcome)
                 operation.outcome = projected
                 operation.status = _terminal_status(outcome, projected)
+            operation.inbox_items.clear()
             if (
                 operation.goal is not None
                 and operation.goal.active
