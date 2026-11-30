@@ -79,7 +79,18 @@ vi.mock("./files", () => ({
   ),
 }));
 vi.mock("./file-view", () => ({
-  FileView: ({ path }: { path: string }) => <p>Editor {path}</p>,
+  FileView: ({
+    path,
+    lineJump,
+  }: {
+    path: string;
+    lineJump?: { line: number };
+  }) => (
+    <>
+      <p>Editor {path}</p>
+      {lineJump && <p>Jump to line {lineJump.line}</p>}
+    </>
+  ),
 }));
 vi.mock("./changes", () => ({
   DiffView: ({
@@ -339,6 +350,9 @@ function setup(
         <button onClick={() => navigate("/threads/other")}>Another chat</button>
         <button onClick={() => navigate("/threads/current")}>
           Current chat
+        </button>
+        <button onClick={() => navigate({ ...location, hash: "#L5" })}>
+          Change URL fragment to line five
         </button>
         <button
           onClick={() =>
@@ -806,6 +820,34 @@ it("opens an assistant Host file link in the current chat drawer", async () => {
   await screen.findByText("Editor /native/report.txt");
   expect(screen.getByTestId("chat").textContent).toContain("/threads/current");
 });
+
+it.each(["&line=3", "#l3-L8"])(
+  "opens a fresh file at a deep-linked line (%s) and jumps within the same tab",
+  async (target) => {
+    setup(
+      `/threads/current?native=files&native_path=%2Fnative%2Ffirst.txt${target}`,
+      true,
+      undefined,
+      "project-one",
+      "project-one",
+      ["/native"],
+      <MessageText text="[Next line](file:///native/first.txt#L8)" />,
+    );
+    await screen.findByText("Jump to line 3");
+    const tab = screen.getByRole("tab", { name: "first.txt", selected: true });
+    fireEvent.click(screen.getByRole("link", { name: "Next line" }));
+    await screen.findByText("Jump to line 8");
+    expect(screen.getByRole("tab", { name: "first.txt", selected: true })).toBe(
+      tab,
+    );
+    expect(screen.getAllByRole("tab")).toHaveLength(1);
+    fireEvent.click(
+      screen.getByRole("button", { name: "Change URL fragment to line five" }),
+    );
+    if (target.startsWith("#")) await screen.findByText("Jump to line 5");
+    else expect(screen.getByText("Jump to line 8")).toBeTruthy();
+  },
+);
 
 it("a native deep link cannot bypass disabled sharing or trigger metadata requests", async () => {
   const { get } = setup(

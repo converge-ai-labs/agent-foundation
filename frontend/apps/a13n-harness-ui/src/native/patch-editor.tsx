@@ -49,7 +49,9 @@ export function PatchEditor({
   const lines = useMemo(() => patchLines(text), [text]);
   const hunks = useMemo(
     () =>
-      lines.flatMap((line, index) => (line.kind === "hunk" ? [index + 1] : [])),
+      lines.flatMap((line, index) =>
+        line.kind === "hunk" ? [{ line: index + 1 }] : [],
+      ),
     [lines],
   );
   const [hunk, setHunk] = useState(-1);
@@ -159,7 +161,7 @@ export function PatchEditor({
       <div className={`${styles.editor} ${styles.patchEditor}`}>
         <SourceEditor
           value={text}
-          line={hunks[hunk]}
+          lineJump={hunks[hunk]}
           language="plain"
           fill
           readOnly

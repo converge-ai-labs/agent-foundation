@@ -36,11 +36,12 @@ function MarkdownLink({
   compact = false,
 }: ComponentPropsWithoutRef<"a"> & { compact?: boolean }) {
   const { t } = useTranslation();
+  if (!href) return <span>{children}</span>;
   const resource =
     typeof window === "undefined"
       ? null
       : markdownResourceLink(href, window.location.href);
-  if (!resource && (!compact || !href))
+  if (!resource && !compact)
     return (
       <a href={href} title={title} target="_blank" rel="noopener noreferrer">
         {children}

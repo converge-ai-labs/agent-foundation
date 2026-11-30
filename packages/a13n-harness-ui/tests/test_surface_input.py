@@ -56,7 +56,12 @@ def test_surface_hint_preserves_native_parts_and_uses_hidden_xml(surface):
     if surface == "webui":
         assert "static diagrams" in element.text
         assert "LaTeX math renders with KaTeX" in element.text
+        assert "file:///absolute/Host/path" in element.text
+        assert "`#L10`" in element.text
+        assert "`#L10-L20`" in element.text
         assert "/threads/{root_thread_id}?native=files&native_path=" in element.text
+        assert "/threads/{root_thread_id}?native=changes&native_path=" in element.text
+        assert "Do not use a bare Host path or an `/api/host/files/...` URL" in element.text
     else:
         assert "as source text rather than diagrams" in element.text
         assert "does not restrict formats written to files" in element.text

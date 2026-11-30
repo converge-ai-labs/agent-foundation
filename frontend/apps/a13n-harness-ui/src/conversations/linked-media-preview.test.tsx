@@ -90,7 +90,8 @@ function fixture(
 
 it("uses reviewed streaming access for inline images and the expanded viewer without collecting Blobs", async () => {
   const f = fixture();
-  const view = render(f.tree());
+  const text = "[Original](file:///tmp/photo.png#L3)";
+  const view = render(f.tree(text));
   const image = await screen.findByAltText("photo.png");
   Object.defineProperties(image, {
     naturalWidth: { value: 1408 },
@@ -124,10 +125,8 @@ it("uses reviewed streaming access for inline images and the expanded viewer wit
   ).toBe("/api/host/files/transfer?token=reviewed");
   fireEvent.click(screen.getByRole("button", { name: "Close image preview" }));
   fireEvent.click(screen.getByRole("link", { name: "Original" }));
-  expect(f.open).toHaveBeenCalledWith("/tmp/photo.png");
-  view.rerender(
-    f.tree(`[Original](${link("/tmp/photo.png")})\n\nMore streamed text`),
-  );
+  expect(f.open).toHaveBeenCalledWith("/tmp/photo.png", 3);
+  view.rerender(f.tree(`${text}\n\nMore streamed text`));
   expect(f.post).toHaveBeenCalledTimes(1);
   expect(f.fetch).not.toHaveBeenCalled();
   expect(f.create).not.toHaveBeenCalled();
@@ -153,7 +152,7 @@ it.each(["https://external.test/full", link("/tmp/notes.txt")])(
       expect(original.getAttribute("rel")).toBe("noopener noreferrer");
     } else {
       fireEvent.click(original);
-      expect(f.open).toHaveBeenCalledWith("/tmp/notes.txt");
+      expect(f.open).toHaveBeenCalledWith("/tmp/notes.txt", undefined);
     }
   },
 );
@@ -214,7 +213,7 @@ it.each([
     const original = screen.getByRole("link", { name: "Original" });
     expect(original.getAttribute("href")).toBe(link(path));
     fireEvent.click(original);
-    expect(f.open).toHaveBeenCalledWith(path);
+    expect(f.open).toHaveBeenCalledWith(path, undefined);
   },
 );
 

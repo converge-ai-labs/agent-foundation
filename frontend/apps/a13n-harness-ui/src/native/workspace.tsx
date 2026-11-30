@@ -286,7 +286,7 @@ export function NativeWorkspace({
     kind: ReturnType<typeof panelResize>["kind"];
   } | null>(null);
   const [resizing, setResizing] = useState(false);
-  const [fileLine, setFileLine] = useState<number>();
+  const [fileJump, setFileJump] = useState<{ line: number }>();
   const [terminalRequest, setTerminalRequest] = useState<TerminalRequest>();
   const [view, setView] = useState<"page" | "file" | "diff">("page");
   const [focusedArea, setFocusedArea] = useState<
@@ -437,18 +437,19 @@ export function NativeWorkspace({
     const restored = saved?.tabs ?? emptyTabs(nextTabId());
     dispatchTabs({ type: "restore", state: restored });
     applyTab(restored.items.find((tab) => tab.id === restored.active)!);
-    setFileLine(undefined);
+    setFileJump(undefined);
     setTerminalRequest(undefined);
     setTerminalId(saved?.terminalId ?? "");
   }, [projectId, projectRoot, projectLoading, botMode]);
+  const urlTarget = nativeLink(location.search, location.hash);
   useEffect(() => {
     setOpening(false);
     return () => openingRequest.current?.abort();
-  }, [location.pathname, location.search]);
+  }, [location.pathname, location.search, urlTarget.line]);
   const applyTab = (tab: TabContent) => {
     cancelOpening();
     setError(null);
-    setFileLine(undefined);
+    setFileJump(undefined);
     if (tab.kind === "new") {
       setPane(null);
       setSelected(null);
@@ -609,7 +610,8 @@ export function NativeWorkspace({
           { kind: "file", path: target, root: nextRoot, position },
           activeTab.kind === "new" || activeTab.kind === "files",
         );
-      setFileLine(line);
+      // A new request repeats the jump even when the tab and line are unchanged.
+      setFileJump(line === undefined ? undefined : { line });
     } catch (failure) {
       if (!controller.signal.aborted) setError(failure);
     } finally {
@@ -624,7 +626,7 @@ export function NativeWorkspace({
       appliedProject !== `${projectId ?? ""}:${projectRoot}`
     )
       return;
-    const link = nativeLink(location.search);
+    const link = urlTarget;
     if (link.pane && link.path && status.data?.features?.host_files) {
       setSidebarCollapsed(false);
       setNativeActive(true);
@@ -644,7 +646,7 @@ export function NativeWorkspace({
               : null,
           choices: [],
         });
-      } else void open(link.path);
+      } else void open(link.path, link.line);
     }
     if (
       link.background &&
@@ -675,16 +677,20 @@ export function NativeWorkspace({
     projectRoot,
     location.pathname,
     location.search,
+    urlTarget.line,
     status.data?.features?.host_files,
     status.data?.features?.host_terminal,
   ]);
   useEffect(() => {
-    const link = nativeLink(location.search);
-    if (!(link.pane && link.path) && !link.terminal) {
+    if (!(urlTarget.pane && urlTarget.path) && !urlTarget.terminal) {
       setNativeActive(false);
       setFocusedArea("page");
     }
   }, [location.pathname, location.search]);
+  const openHostFile =
+    status.data?.features?.host_files && !projectLoading
+      ? (target: string, line?: number) => void open(target, line)
+      : undefined;
   const nativeTarget = (): Schema<"PageTarget"> | null =>
     pane === "files" && directory
       ? { kind: "file", path: directory }
@@ -1470,17 +1476,7 @@ export function NativeWorkspace({
                 }}
                 className={`${styles.page} a13n-scrollbar ${isWorkspace ? styles.chatPage : location.pathname === "/memory" || /^\/(settings|setup|projects)(\/|$)/.test(location.pathname) ? styles.flushPage : !threadId && !memoryMode ? styles.documentPage : ""}`}
               >
-                <OpenHostFile
-                  value={
-                    status.data?.features?.host_files && !projectLoading
-                      ? (target) => {
-                          void open(target);
-                        }
-                      : undefined
-                  }
-                >
-                  {children}
-                </OpenHostFile>
+                <OpenHostFile value={openHostFile}>{children}</OpenHostFile>
               </div>
             </div>
             {isWorkspace && !pane && supportingExpanded && (
@@ -1772,12 +1768,12 @@ export function NativeWorkspace({
                       onPointerDown={() => setFocusedArea("native")}
                     >
                       {view === "file" && path && (
-                        <OpenHostFile value={(target) => void open(target)}>
+                        <OpenHostFile value={openHostFile}>
                           <FileView
                             toolbarHost={fileActionsHost}
                             key={path}
                             path={path}
-                            line={fileLine}
+                            lineJump={fileJump}
                             threadId={threadId}
                             open={(target) => void open(target)}
                           />

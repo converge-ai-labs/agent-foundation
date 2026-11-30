@@ -106,7 +106,10 @@ it("keeps selection and editor identity across wrapping, jumps to a line, and re
   expect(EditorView.findFromDOM(screen.getByLabelText("Source"))).toBe(editor);
   expect(editor.state.selection.main.from).toBe(4);
   expect(editor.contentDOM.classList.contains("cm-lineWrapping")).toBe(true);
-  rendered.rerender(<SourceEditor {...props} line={2} />);
+  rendered.rerender(<SourceEditor {...props} lineJump={{ line: 2 }} />);
+  expect(editor.state.selection.main.head).toBe(value.indexOf("    return"));
+  act(() => editor.dispatch({ selection: { anchor: 0 } }));
+  rendered.rerender(<SourceEditor {...props} lineJump={{ line: 2 }} />);
   expect(editor.state.selection.main.head).toBe(value.indexOf("    return"));
   rendered.unmount();
   expect(remember).toHaveBeenCalledWith(

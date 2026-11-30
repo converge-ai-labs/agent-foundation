@@ -12,12 +12,15 @@ it.each([false, true])(
       <MarkdownContent
         compactLinks={compactLinks}
         text={
-          "<script>alert(1)</script>\n\n[bad](javascript:alert%281%29)\n\n![report](https://example.com/tracker.png)\n\n**Result**"
+          "<script>alert(1)</script>\n\n[bad](javascript:alert%281%29) [file](file:///tmp/report.md) [IDE](vscode://editor/file) [empty]()\n\n![report](https://example.com/tracker.png)\n\n**Result**"
         }
       />,
     );
     expect(markup).not.toContain("<script");
     expect(markup).not.toContain("javascript:");
+    expect(markup).not.toContain('href=""');
+    for (const label of ["bad", "file", "IDE", "empty"])
+      expect(markup).toContain(`<span>${label}</span>`);
     expect(markup).not.toContain("<img");
     expect(markup).toContain("<strong>Result</strong>");
     expect(markup).toContain('rel="noopener noreferrer"');
