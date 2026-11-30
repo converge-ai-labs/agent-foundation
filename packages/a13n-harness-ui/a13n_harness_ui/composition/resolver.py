@@ -57,7 +57,7 @@ from a13n_harness_ui.errors import CompositionError
 from a13n_harness_ui.extensions import HarnessUiExtensionCatalog
 from a13n_harness_ui.guardian_credits import supports_guardian_credits
 from a13n_harness_ui.memory import ORGANIZATION_PROMPT
-from a13n_harness_ui.model_adapters import PydanticAiModelAdapter, service_tier_setting
+from a13n_harness_ui.model_adapters import PydanticAiModelAdapter, apply_anthropic_cache_default, service_tier_setting
 from a13n_harness_ui.model_controls import apply_model_controls
 from a13n_harness_ui.model_reasoning_mode import apply_reasoning_mode
 from a13n_harness_ui.prompts import BOT_INSTRUCTIONS, DEFAULT_SYSTEM_PROMPT
@@ -932,7 +932,11 @@ class AgentCompositionResolver:
             route=normalized.route,
             base_model=item.base_model,
             authentication=item.authentication,
-            settings=normalized.settings,
+            settings=(
+                apply_anthropic_cache_default(normalized.route, normalized.settings)
+                if source.document.anthropic_cache_default
+                else normalized.settings
+            ),
             model_configuration=normalized.model_cfg,
             model_characteristics=item.model_characteristics,
         )

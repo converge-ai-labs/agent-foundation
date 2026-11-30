@@ -94,7 +94,7 @@ authentication:
 
 使用 `settings` 传递提供方原生参数（`max_tokens`、`temperature`、`thinking`、`openai_reasoning_effort`、`anthropic_thinking`、`google_thinking_config`、`service_tier`、`openai_transport: websocket|http`、`extra_headers`、`extra_body`）。
 
-Anthropic 模型（`route: anthropic:<model-id>`，包括通过网关 `base_url` 访问的模型）默认启用提示缓存。当 `settings` 中没有 `cache`、`anthropic_cache`、`anthropic_cache_instructions`、`anthropic_cache_tool_definitions` 或 `anthropic_cache_messages` 时，Harness UI 会在运行时启用这三个 `anthropic_cache_*` 内容块设置，不会修改已保存的模型。要调整策略，请设置其中任一键（例如 `cache: false` 或 `anthropic_cache_messages: false`）。
+Anthropic 模型（`route: anthropic:<model-id>`，包括通过网关 `base_url` 访问的模型）默认启用提示缓存。当 `settings` 中没有 `cache`、`anthropic_cache`、`anthropic_cache_instructions`、`anthropic_cache_tool_definitions` 或 `anthropic_cache_messages` 时，Harness UI 会在运行时启用这三个 `anthropic_cache_*` 内容块设置，不会修改已保存的模型。要调整单个模型的策略，请设置其中任一键（例如 `cache: false` 或 `anthropic_cache_messages: false`）。要为所有模型关闭该默认行为，请在根 `a13n-harness-ui.yaml` 中设置 `anthropic_cache_default: false`；其默认值为 `true`。
 
 使用 `model_configuration.base_url` 配置自定义 HTTP/API 密钥端点或网关（例如 `route: google-cloud:<model-id>` 搭配 `base_url: https://gateway.example.com`）。订阅路由与原生 `xai:` gRPC 不支持自定义 `base_url`。
 

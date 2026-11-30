@@ -277,6 +277,10 @@ The optional root field `chat_title_model` references a configured Model for aut
 
 `auto_chat_title` defaults to `true`. Automatic naming uses an extra model request on the first human submission of an eligible new chat. Setting it to `false` leaves manual title generation available.
 
+## Anthropic prompt-cache default
+
+`anthropic_cache_default` defaults to `true`. While it is `true`, Model composition enables Anthropic block caching for `anthropic:` Models that author no cache setting, as [Agent composition](02-agent-composition-and-snapshots.md) defines. Setting it to `false` turns off that default for every Model in the configuration: Anthropic settings pass through unchanged, so no block markers are sent unless a Model authors them. Explicit per-Model cache settings apply in both states. Like other root settings, a change applies to compositions resolved from the accepted generation; already-captured compositions keep their recorded settings.
+
 ## Input predictions
 
 `input_prediction.enabled` is an opt-in boolean that defaults to `false`. Predictions use the settled chat's Model and provider request prefix; there is no separate Model selection. The [Workbench interaction contract](webui/04-workbench-interaction.md#composer-input-predictions) defines when the extra request is allowed and how its result is retained.

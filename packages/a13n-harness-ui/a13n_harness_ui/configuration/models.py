@@ -583,6 +583,7 @@ class HarnessUiDocument(ConfigurationModel):
         exclude_if=lambda value: not value.host_owned_servers and not value.protocol_overrides,
     )
     auto_chat_title: bool = Field(default=True, exclude_if=lambda value: value)
+    anthropic_cache_default: bool = Field(default=True, exclude_if=lambda value: value)
     input_prediction: InputPredictionConfiguration = Field(
         default_factory=InputPredictionConfiguration, exclude_if=lambda value: not value.enabled
     )

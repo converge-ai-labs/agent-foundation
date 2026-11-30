@@ -48,12 +48,13 @@ _ANTHROPIC_BLOCK_CACHE = (
 _ANTHROPIC_CACHE_POLICY = ("cache", "anthropic_cache", *_ANTHROPIC_BLOCK_CACHE)
 
 
-def _effective_settings(route: str, settings: Mapping[str, JsonValue]) -> dict[str, JsonValue]:
-    """Apply the Anthropic block-cache default to a recipe without rewriting the saved Model.
+def apply_anthropic_cache_default(route: str, settings: Mapping[str, JsonValue]) -> dict[str, JsonValue]:
+    """Apply the Anthropic block-cache default to recipe settings without rewriting the saved Model.
 
     A Model that authors any cache policy (including an explicit `false` or `null`) keeps it. Otherwise the
     three Anthropic block markers are enabled, which places cache markers on content blocks instead of
-    sending top-level `cache_control` that some gateways reject.
+    sending top-level `cache_control` that some gateways reject. The root `anthropic_cache_default`
+    switch decides whether composition calls this.
     """
     effective = dict(settings)
     if route.partition(":")[0] == "anthropic" and not any(key in effective for key in _ANTHROPIC_CACHE_POLICY):
@@ -93,10 +94,7 @@ class _ModelConfiguration(BaseModel):
 
 
 class PydanticAiModelAdapter:
-    """Validate Host-owned Model wiring and pass native request settings through.
-
-    The one default is Anthropic prompt caching: see `_effective_settings`.
-    """
+    """Validate Host-owned Model wiring and pass native request settings through."""
 
     key = _PYDANTIC_AI_ADAPTER_KEY
 
@@ -152,7 +150,7 @@ class PydanticAiModelAdapter:
             ) from exc
         return NormalizedModelConfiguration(
             route=route,
-            settings=_effective_settings(route, settings),
+            settings=dict(settings),
             model_cfg=configuration.model_dump(mode="json", exclude_none=True),
         )
 
@@ -192,6 +190,7 @@ __all__ = [
     "ModelAdapterRegistration",
     "NormalizedModelConfiguration",
     "PydanticAiModelAdapter",
+    "apply_anthropic_cache_default",
     "model_adapter_registration",
     "service_tier_setting",
 ]

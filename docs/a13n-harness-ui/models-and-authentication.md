@@ -94,7 +94,7 @@ Configure local budgets and media capabilities under `model_characteristics`:
 
 Use `settings` for provider parameters (`max_tokens`, `temperature`, `thinking`, `openai_reasoning_effort`, `anthropic_thinking`, `google_thinking_config`, `service_tier`, `openai_transport: websocket|http`, `extra_headers`, `extra_body`).
 
-Anthropic Models (`route: anthropic:<model-id>`, including those behind a gateway `base_url`) cache prompts by default. When `settings` contains none of `cache`, `anthropic_cache`, `anthropic_cache_instructions`, `anthropic_cache_tool_definitions` or `anthropic_cache_messages`, Harness UI enables the three `anthropic_cache_*` block settings at run time, without editing the saved Model. To change the policy, set any of those keys (for example `cache: false` or `anthropic_cache_messages: false`).
+Anthropic Models (`route: anthropic:<model-id>`, including those behind a gateway `base_url`) cache prompts by default. When `settings` contains none of `cache`, `anthropic_cache`, `anthropic_cache_instructions`, `anthropic_cache_tool_definitions` or `anthropic_cache_messages`, Harness UI enables the three `anthropic_cache_*` block settings at run time, without editing the saved Model. To change the policy for one Model, set any of those keys (for example `cache: false` or `anthropic_cache_messages: false`). To turn off the default for every Model, set `anthropic_cache_default: false` in the root `a13n-harness-ui.yaml`; it defaults to `true`.
 
 Use `model_configuration.base_url` for custom HTTP/API-key endpoints or gateways (for example, `route: google-cloud:<model-id>` with `base_url: https://gateway.example.com`). Subscription routes and native `xai:` gRPC do not accept custom `base_url`.
 

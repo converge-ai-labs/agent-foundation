@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from collections import deque
 from pathlib import Path
 from typing import cast
@@ -173,9 +174,7 @@ def test_model_settings_pass_through_without_host_semantic_validation(route) -> 
         "seed": None,
     }
     normalized = PydanticAiModelAdapter().validate(route=route, settings=settings, model_cfg={})
-    # Anthropic alone gains its documented block-cache default; every authored value is kept as is.
-    expected = {**settings, **(_ANTHROPIC_BLOCK_CACHE if route.startswith("anthropic:") else {})}
-    assert normalized.settings == expected
+    assert normalized.settings == settings
     normalized.settings["extra_body"]["new"] = True
     assert "new" not in settings["extra_body"]
 
@@ -185,52 +184,99 @@ _ANTHROPIC_BLOCK_CACHE = {
     "anthropic_cache_tool_definitions": True,
     "anthropic_cache_messages": True,
 }
+_AUTHORED_CACHE_POLICIES = [
+    {"anthropic_cache_messages": False},
+    {"anthropic_cache_instructions": None},
+    {"anthropic_cache_tool_definitions": True},
+    {"anthropic_cache": "1h"},
+    {"anthropic_cache": False},
+    {"cache": False},
+    {"cache": "1h"},
+    {"cache": {"retention": "1h", "messages": False}},
+    {"cache": None},
+]
+_OTHER_ROUTES = [
+    "openai-responses:gpt-5",
+    "openai-chat:test",
+    "google:gemini",
+    # Claude behind another calling API is out of scope here: no Anthropic block settings apply to it.
+    "openrouter:anthropic/claude-sonnet-4.6",
+    "vercel:anthropic/claude-sonnet-5.5",
+]
 
 
-@pytest.mark.parametrize("model_cfg", [{}, {"base_url": "https://gateway.example/anthropic"}])
-def test_anthropic_model_without_cache_settings_gets_block_cache_default(model_cfg) -> None:
-    saved = {"thinking": "low"}
-    normalized = PydanticAiModelAdapter().validate(
-        route="anthropic:claude-opus-5.5", settings=saved, model_cfg=model_cfg
+async def _model_recipe(
+    tmp_path: Path, route: str, settings: dict, *, root: str = "", model_cfg: dict | None = None
+) -> ResolvedModelRecipe:
+    from a13n_harness_ui.composition.resolver import AgentCompositionResolver
+    from a13n_harness_ui.configuration.loader import load_harness_ui_configuration
+
+    config = tmp_path / "config.yaml"
+    config.write_text('schema_version: "1"\n' + root)
+    (tmp_path / "models").mkdir()
+    (tmp_path / "models" / "model.yaml").write_text(
+        json.dumps(
+            {
+                "schema_version": "1",
+                "kind": "model",
+                "id": "model-test",
+                "name": "Test",
+                "route": route,
+                "authentication": {"kind": "api_key", "env": "TEST_PROVIDER_KEY"},
+                "settings": settings,
+                "model_configuration": model_cfg or {},
+            }
+        )
     )
-    assert normalized.settings == {"thinking": "low", **_ANTHROPIC_BLOCK_CACHE}
-    assert saved == {"thinking": "low"}
-    assert PydanticAiModelAdapter().validate(
-        route="anthropic:claude-opus-5.5", settings={}, model_cfg=model_cfg
-    ).settings == dict(_ANTHROPIC_BLOCK_CACHE)
+    source = await load_harness_ui_configuration(config)
+    return AgentCompositionResolver().model_recipe(source.models["model-test"], source)
 
 
-@pytest.mark.parametrize(
-    "authored",
-    [
-        {"anthropic_cache_messages": False},
-        {"anthropic_cache_instructions": None},
-        {"anthropic_cache_tool_definitions": True},
-        {"anthropic_cache": "1h"},
-        {"anthropic_cache": False},
-        {"cache": False},
-        {"cache": "1h"},
-        {"cache": {"retention": "1h", "messages": False}},
-        {"cache": None},
-    ],
-)
-def test_authored_anthropic_cache_policy_is_not_extended(authored) -> None:
-    normalized = PydanticAiModelAdapter().validate(route="anthropic:claude-opus-5.5", settings=authored, model_cfg={})
-    assert normalized.settings == authored
+@pytest.mark.anyio
+@pytest.mark.parametrize("model_cfg", [{}, {"base_url": "https://gateway.example/anthropic"}])
+async def test_anthropic_model_without_cache_settings_gets_block_cache_default(tmp_path, model_cfg) -> None:
+    recipe = await _model_recipe(tmp_path, "anthropic:claude-opus-5.5", {"thinking": "low"}, model_cfg=model_cfg)
+    assert recipe.settings == {"thinking": "low", **_ANTHROPIC_BLOCK_CACHE}
+    # The saved Model is not rewritten.
+    assert '"anthropic_cache' not in (tmp_path / "models" / "model.yaml").read_text()
 
 
-@pytest.mark.parametrize(
-    "route",
-    [
-        "openai-responses:gpt-5",
-        "openai-chat:test",
-        "google:gemini",
-        # Claude behind another calling API is out of scope here: no Anthropic block settings apply to it.
-        "openrouter:anthropic/claude-sonnet-4.6",
-        "vercel:anthropic/claude-sonnet-5.5",
-    ],
-)
-def test_non_anthropic_routes_do_not_get_anthropic_cache_settings(route) -> None:
+@pytest.mark.anyio
+@pytest.mark.parametrize("authored", _AUTHORED_CACHE_POLICIES)
+@pytest.mark.parametrize("root", ["", "anthropic_cache_default: false\n"])
+async def test_authored_anthropic_cache_policy_wins_with_switch_on_or_off(tmp_path, authored, root) -> None:
+    recipe = await _model_recipe(tmp_path, "anthropic:claude-opus-5.5", authored, root=root)
+    assert recipe.settings == authored
+
+
+@pytest.mark.anyio
+async def test_anthropic_cache_default_switch_off_passes_settings_through(tmp_path) -> None:
+    recipe = await _model_recipe(
+        tmp_path, "anthropic:claude-opus-5.5", {"thinking": "low"}, root="anthropic_cache_default: false\n"
+    )
+    assert recipe.settings == {"thinking": "low"}
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("route", _OTHER_ROUTES)
+@pytest.mark.parametrize("root", ["", "anthropic_cache_default: false\n"])
+async def test_non_anthropic_routes_do_not_get_anthropic_cache_settings(tmp_path, route, root) -> None:
+    assert (await _model_recipe(tmp_path, route, {}, root=root)).settings == {}
+
+
+def test_anthropic_cache_default_is_on_and_omitted_when_default() -> None:
+    from a13n_harness_ui.configuration.models import HarnessUiDocument
+
+    assert HarnessUiDocument().anthropic_cache_default is True
+    assert "anthropic_cache_default" not in HarnessUiDocument().model_dump()
+    assert (
+        HarnessUiDocument.model_validate({"anthropic_cache_default": False}).model_dump()["anthropic_cache_default"]
+        is False
+    )
+
+
+@pytest.mark.parametrize("route", ["anthropic:claude", *_OTHER_ROUTES])
+def test_model_adapter_validation_does_not_insert_cache_defaults(route) -> None:
     assert PydanticAiModelAdapter().validate(route=route, settings={}, model_cfg={}).settings == {}
 
 
