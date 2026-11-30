@@ -249,3 +249,123 @@ it("does not offer recovery for an unowned creation or label its failure as upda
   ).toBeNull();
   expect(screen.queryByText("Updating subscription…")).toBeNull();
 });
+
+it.each(["new_thread", "thread"] as const)(
+  "edits a %s target with an explicit destination",
+  async (mode) => {
+    const execution = {
+      mode,
+      agent_id: "agt_fixture",
+      agent_revision_id: "arev_fixture",
+      principal_id: "prn_fixture",
+      instruction: "Triage the issue",
+      ...(mode === "new_thread"
+        ? { session_id: "sess_original" }
+        : { thread_id: "thr_original" }),
+    };
+    mount([{ ...trigger, target: execution }]);
+    const original = http.GET.getMockImplementation()!;
+    http.GET.mockImplementation(async (path: string, options: unknown) => {
+      if (path === "/api/v1/connections/{connection_id}")
+        return { data: connection, response: new Response() };
+      if (path === "/api/v1/agents")
+        return {
+          data: {
+            items: [{ id: "agt_fixture", name: "Issue triage agent" }],
+            next_cursor: null,
+          },
+          response: new Response(),
+        };
+      if (path.endsWith("/service-accounts"))
+        return {
+          data: {
+            items: [
+              { id: "prn_fixture", name: "Event runner", status: "active" },
+            ],
+            next_cursor: null,
+          },
+          response: new Response(),
+        };
+      return original(path, options);
+    });
+    http.PATCH.mockResolvedValue({ data: trigger, response: new Response() });
+    const user = userEvent.setup();
+    await user.click(
+      await screen.findByRole("button", { name: /Issue triage/ }),
+    );
+    await user.click(await screen.findByRole("button", { name: "Edit" }));
+    const destination = await screen.findByLabelText(
+      mode === "new_thread" ? "Session ID" : "Thread ID",
+    );
+    await user.clear(destination);
+    expect(
+      screen.getByRole("button", { name: "Save" }).hasAttribute("disabled"),
+    ).toBe(true);
+    await user.type(
+      destination,
+      mode === "new_thread" ? "sess_changed" : "thr_changed",
+    );
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(http.PATCH).toHaveBeenCalledWith(
+        "/api/v1/connector-triggers/{trigger_id}",
+        expect.objectContaining({
+          body: {
+            name: trigger.name,
+            target: {
+              ...execution,
+              ...(mode === "new_thread"
+                ? { session_id: "sess_changed" }
+                : { thread_id: "thr_changed" }),
+            },
+          },
+        }),
+      ),
+    );
+  },
+);
+
+it("requires a Session when editing a legacy target and sends only the selected destination", async () => {
+  mount([
+    {
+      ...trigger,
+      target: {
+        mode: "new_thread",
+        agent_id: "agt_fixture",
+        principal_id: "prn_fixture",
+        agent_revision_id: "arev_fixture",
+      },
+    },
+  ]);
+  const original = http.GET.getMockImplementation()!;
+  http.GET.mockImplementation(async (path: string, options: unknown) =>
+    path === "/api/v1/connections/{connection_id}"
+      ? { data: connection, response: new Response() }
+      : original(path, options),
+  );
+  http.PATCH.mockResolvedValue({ data: trigger, response: new Response() });
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: /Issue triage/ }));
+  await user.click(await screen.findByRole("button", { name: "Edit" }));
+  await screen.findByLabelText("Session ID");
+  expect(
+    screen.getByRole("button", { name: "Save" }).hasAttribute("disabled"),
+  ).toBe(true);
+  await user.type(screen.getByLabelText("Session ID"), "sess_draft");
+  await user.click(
+    screen.getByRole("combobox", { name: "When an event arrives" }),
+  );
+  await user.click(
+    await screen.findByRole("option", { name: "Reuse one thread" }),
+  );
+  await user.type(screen.getByLabelText("Thread ID"), "thr_selected");
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(http.PATCH).toHaveBeenCalled());
+  expect(http.PATCH.mock.calls[0][1].body.target).toEqual({
+    mode: "thread",
+    thread_id: "thr_selected",
+    agent_id: "agt_fixture",
+    principal_id: "prn_fixture",
+    agent_revision_id: "arev_fixture",
+  });
+});

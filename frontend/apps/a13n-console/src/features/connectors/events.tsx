@@ -310,9 +310,15 @@ function TriggerForm({
   const [parameters, setParameters] = useState<Record<string, unknown>>({});
   const [mode, setMode] = useState(trigger?.target.mode ?? "store_only");
   const target =
-    trigger?.target.mode === "new_thread" ? trigger.target : undefined;
+    trigger?.target.mode !== "store_only" ? trigger?.target : undefined;
   const [agentId, setAgent] = useState(target?.agent_id ?? ""),
     [principalId, setPrincipal] = useState(target?.principal_id ?? "");
+  const [sessionId, setSession] = useState(
+    target?.mode === "new_thread" ? (target.session_id ?? "") : "",
+  );
+  const [threadId, setThread] = useState(
+    target?.mode === "thread" ? target.thread_id : "",
+  );
   const [instruction, setInstruction] = useState(target?.instruction ?? "");
   const definitions = useQuery({
     queryKey: [
@@ -337,7 +343,7 @@ function TriggerForm({
   });
   const agents = useQuery({
     queryKey: ["connector-event-agents", workspace.id],
-    enabled: mode === "new_thread" && can("admin"),
+    enabled: mode !== "store_only" && can("admin"),
     queryFn: ({ signal }) =>
       allPages((cursor) =>
         api
@@ -350,7 +356,7 @@ function TriggerForm({
   });
   const accounts = useQuery({
     queryKey: ["connector-event-accounts", workspace.id],
-    enabled: mode === "new_thread" && can("admin"),
+    enabled: mode !== "store_only" && can("admin"),
     queryFn: ({ signal }) =>
       allPages((cursor) =>
         api
@@ -370,9 +376,11 @@ function TriggerForm({
   const save = useMutation({
     mutationFn: async () => {
       const selectedTarget: Schema["TriggerCreate"]["target"] =
-        mode === "new_thread"
+        mode !== "store_only"
           ? {
-              mode: "new_thread",
+              ...(mode === "new_thread"
+                ? { mode, session_id: sessionId.trim() }
+                : { mode, thread_id: threadId.trim() }),
               agent_id: agentId,
               principal_id: principalId,
               ...(target?.agent_id === agentId
@@ -459,16 +467,48 @@ function TriggerForm({
       <ChoiceField
         label={t("When an event arrives")}
         value={mode}
-        onValueChange={(value) => setMode(value as "store_only" | "new_thread")}
+        onValueChange={(value) =>
+          setMode(value as "store_only" | "new_thread" | "thread")
+        }
         options={[
           { value: "store_only", label: t("Save event") },
           ...(can("admin")
-            ? [{ value: "new_thread", label: t("Start an agent") }]
+            ? [
+                { value: "new_thread", label: t("New thread each time") },
+                { value: "thread", label: t("Reuse one thread") },
+              ]
             : []),
         ]}
       />
-      {mode === "new_thread" && (
+      {mode !== "store_only" && (
         <>
+          {mode === "new_thread" ? (
+            <FormField
+              label={t("Session ID")}
+              description={t(
+                "Each event creates a new thread in this session.",
+              )}
+            >
+              <Input
+                required
+                value={sessionId}
+                onChange={(event) => setSession(event.target.value)}
+              />
+            </FormField>
+          ) : (
+            <FormField
+              label={t("Thread ID")}
+              description={t(
+                "Each event queues a message for a new run in this thread.",
+              )}
+            >
+              <Input
+                required
+                value={threadId}
+                onChange={(event) => setThread(event.target.value)}
+              />
+            </FormField>
+          )}
           {agents.error && <ErrorNotice error={agents.error} />}
           {accounts.error && <ErrorNotice error={accounts.error} />}
           <ChoiceField
@@ -496,7 +536,7 @@ function TriggerForm({
           </FormField>
           <p className={styles.note}>
             {t(
-              "The agent revision is fixed when you save. Each event starts a new conversation.",
+              "The agent revision is fixed when you save. Events already accepted keep their saved target.",
             )}
           </p>
         </>
@@ -508,7 +548,9 @@ function TriggerForm({
         label={t("Save")}
         disabled={
           (!trigger && !definition) ||
-          (mode === "new_thread" && (!agentId || !principalId))
+          (mode !== "store_only" && (!agentId || !principalId)) ||
+          (mode === "new_thread" && !sessionId.trim()) ||
+          (mode === "thread" && !threadId.trim())
         }
       />
     </form>

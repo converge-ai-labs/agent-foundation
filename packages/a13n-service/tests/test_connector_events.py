@@ -24,7 +24,7 @@ from a13n_service.runs.connector_events import dispatch, ingress, maintenance
 from a13n_service.runs.connector_events.tables import EventRow
 from a13n_service.runs.connector_events.triggers.operations import perform
 from a13n_service.runs.connector_events.triggers.tables import TriggerRow
-from a13n_service.runs.tables import InboxEntryRow, ThreadRow
+from a13n_service.runs.tables import InboxEntryRow, SessionRow, ThreadRow
 from pydantic import SecretStr
 from sqlalchemy import func, select
 
@@ -135,7 +135,15 @@ async def new_thread_target(source, runs_kit, scripted_model):
     agent = await runs_kit.create_agent(service, scripted_model)
     response = await service.client.post(service.workspace + "/service-accounts", json={"name": "Event runner"})
     assert response.status_code == 201, response.text
-    return {"mode": "new_thread", "principal_id": response.json()["id"], "agent_id": agent["id"]}
+    principal_id = response.json()["id"]
+    response = await service.client.post(service.api + "/sessions", json={"title": "Connector events"})
+    assert response.status_code == 201, response.text
+    return {
+        "mode": "new_thread",
+        "principal_id": principal_id,
+        "agent_id": agent["id"],
+        "session_id": response.json()["id"],
+    }
 
 
 async def test_duplicate_signed_acceptance_and_conflict(source):
@@ -912,3 +920,214 @@ async def test_error_after_acknowledged_creation_cannot_make_it_repeatable(sourc
         assert row.operation_kind == "create_unconfirmed"
         assert row.failure == "subscription_creation_unconfirmed" and row.operation_due_at is None
     assert ComposioEvents.upsert.await_count == 1
+
+
+async def existing_thread_target(source, runs_kit, scripted_model):
+    target = await new_thread_target(source, runs_kit, scripted_model)
+    receipt = await runs_kit.start_thread(
+        source.service, {"id": target["agent_id"]}, "Existing conversation", session_id=target.pop("session_id")
+    )
+    return {**target, "mode": "thread", "thread_id": receipt["thread"]["id"]}
+
+
+async def test_new_threads_share_explicit_session(source, runs_kit, scripted_model):
+    target = await new_thread_target(source, runs_kit, scripted_model)
+    trigger = await create(source, target=target)
+    await perform(source.service.runtime, trigger["id"])
+    ids = [await receive(source, event(source, f"msg_{i}")) for i in range(2)]
+    await asyncio.gather(*(dispatch.deliver(source.service.runtime, id) for id in ids))
+    async with short_session(source.service.runtime.storage) as db:
+        events = list(await db.scalars(select(EventRow).where(EventRow.id.in_(ids))))
+        assert all(row.state == "submitted" for row in events)
+        assert len({row.thread_id for row in events}) == 2
+        threads = list(await db.scalars(select(ThreadRow)))
+        assert {row.session_id for row in threads} == {target["session_id"]}
+        assert await db.scalar(select(func.count()).select_from(SessionRow)) == 1
+        entries = list(await db.scalars(select(InboxEntryRow)))
+        assert all(row.delivery == "next_run" for row in entries)
+
+
+async def test_existing_thread_queues_each_event_once_and_keeps_original_target(source, runs_kit, scripted_model):
+    target = await existing_thread_target(source, runs_kit, scripted_model)
+    trigger = await create(source, target=target)
+    await perform(source.service.runtime, trigger["id"])
+    ids = [await receive(source, event(source, f"msg_{i}")) for i in range(2)]
+    path = source.service.api + "/connector-triggers/" + trigger["id"]
+    current = await source.service.client.get(path)
+    changed = await source.service.client.patch(
+        path, headers={"If-Match": current.headers["etag"]}, json={"target": {"mode": "store_only"}}
+    )
+    assert changed.status_code == 200, changed.text
+    await asyncio.gather(*(dispatch.deliver(source.service.runtime, id) for id in ids * 3))
+    async with short_session(source.service.runtime.storage) as db:
+        events = list(await db.scalars(select(EventRow).where(EventRow.id.in_(ids))))
+        assert all(row.state == "submitted" and row.thread_id == target["thread_id"] for row in events)
+        assert len({row.inbox_id for row in events}) == 2
+        entries = list(
+            await db.scalars(select(InboxEntryRow).where(InboxEntryRow.id.in_([e.inbox_id for e in events])))
+        )
+        assert all(row.delivery == "next_run" and row.assigned_run_id is None for row in entries)
+        assert await db.scalar(select(func.count()).select_from(ThreadRow)) == 1
+        assert await db.scalar(select(func.count()).select_from(SessionRow)) == 1
+
+
+async def test_existing_thread_delivery_rollback_and_manual_retry(source, runs_kit, scripted_model, monkeypatch):
+    from a13n_service.runs import submit
+    from a13n_service.runs.connector_events import service as events
+
+    target = await existing_thread_target(source, runs_kit, scripted_model)
+    trigger = await create(source, target=target)
+    await perform(source.service.runtime, trigger["id"])
+    event_id = await receive(source)
+    original = submit.submit_message_in_transaction
+
+    async def fail(*args, **kwargs):
+        await original(*args, **kwargs)
+        raise RuntimeError("commit interrupted")
+
+    monkeypatch.setattr(submit, "submit_message_in_transaction", fail)
+    await dispatch.deliver(source.service.runtime, event_id)
+    async with transaction(source.service.runtime.storage) as db:
+        row = await db.get_one(EventRow, event_id)
+        assert row.state == "pending" and row.inbox_id is None
+        assert await db.scalar(select(func.count()).select_from(InboxEntryRow)) == 1
+        # Exhaustion remains manually recoverable for either execution mode.
+        row.state = "failed"
+        await db.flush()
+        assert events.retryable(row)
+        version = row.version
+    monkeypatch.setattr(submit, "submit_message_in_transaction", original)
+    result = await source.service.client.post(
+        source.service.api + f"/connector-events/{event_id}/retry",
+        headers={"If-Match": f'"{event_id}:{version}"'},
+    )
+    assert result.status_code == 200, result.text
+    await dispatch.deliver(source.service.runtime, event_id)
+    async with short_session(source.service.runtime.storage) as db:
+        row = await db.get_one(EventRow, event_id)
+        assert row.state == "submitted" and row.thread_id == target["thread_id"]
+        assert await db.scalar(select(func.count()).select_from(InboxEntryRow)) == 2
+
+
+@pytest.mark.parametrize("mode", ["new_thread", "thread"])
+async def test_execution_targets_require_explicit_existing_destination(source, runs_kit, scripted_model, mode):
+    target = await new_thread_target(source, runs_kit, scripted_model)
+    target.pop("session_id")
+    target["mode"] = mode
+    body = {
+        "name": "Invalid target",
+        "connection_id": source.connection_id,
+        "event_type": DEFINITION.key,
+        "parameters": {"repo": "example"},
+        "target": target,
+    }
+    client, path = source.service.client, source.service.api + "/connector-triggers"
+    response = await client.post(path, headers={"Idempotency-Key": "missing-target"}, json=body)
+    assert response.status_code == 400, response.text
+    field = "session_id" if mode == "new_thread" else "thread_id"
+    target[field] = "sess_missing" if mode == "new_thread" else "thr_missing"
+    response = await client.post(path, headers={"Idempotency-Key": "missing-destination"}, json=body)
+    assert response.status_code == 404, response.text
+    target["thread_id" if mode == "new_thread" else "session_id"] = "unexpected"
+    response = await client.post(path, headers={"Idempotency-Key": "conflicting-target"}, json=body)
+    assert response.status_code == 400, response.text
+
+
+async def test_archived_thread_rejected_at_save_and_delivery(source, runs_kit, scripted_model):
+    target = await existing_thread_target(source, runs_kit, scripted_model)
+    trigger = await create(source, target=target)
+    await perform(source.service.runtime, trigger["id"])
+    event_id = await receive(source)
+    async with transaction(source.service.runtime.storage) as db:
+        thread = await db.get_one(ThreadRow, target["thread_id"])
+        thread.archived_at = await now(db)
+    path = source.service.api + "/connector-triggers/" + trigger["id"]
+    current = await source.service.client.get(path)
+    response = await source.service.client.patch(
+        path, headers={"If-Match": current.headers["etag"]}, json={"target": target}
+    )
+    assert response.status_code == 409, response.text
+    await dispatch.deliver(source.service.runtime, event_id)
+    async with short_session(source.service.runtime.storage) as db:
+        row = await db.get_one(EventRow, event_id)
+        assert row.state == "failed" and row.inbox_id is None
+        assert await db.scalar(select(func.count()).select_from(InboxEntryRow)) == 1
+
+
+async def test_legacy_target_remains_readable_and_deliverable(source, runs_kit, scripted_model):
+    target = await new_thread_target(source, runs_kit, scripted_model)
+    trigger = await create(source, target=target)
+    await perform(source.service.runtime, trigger["id"])
+    async with transaction(source.service.runtime.storage) as db:
+        row = await db.get_one(TriggerRow, trigger["id"])
+        row.target = {key: value for key, value in row.target.items() if key != "session_id"}
+        row.initial_target = row.target
+    path = source.service.api + "/connector-triggers/" + trigger["id"]
+    response = await source.service.client.get(path)
+    assert response.status_code == 200, response.text
+    assert response.json()["target"]["session_id"] is None
+    event_id = await receive(source)
+    await dispatch.deliver(source.service.runtime, event_id)
+    async with short_session(source.service.runtime.storage) as db:
+        row = await db.get_one(EventRow, event_id)
+        assert row.state == "submitted", row.failure
+        assert "session_id" not in row.snapshot["target"]
+        thread = await db.get_one(ThreadRow, row.thread_id)
+        assert thread.session_id != target["session_id"]
+
+
+async def test_fixed_thread_capacity_retries_without_losing_event(source, runs_kit, scripted_model):
+    target = await existing_thread_target(source, runs_kit, scripted_model)
+    trigger = await create(source, target=target)
+    await perform(source.service.runtime, trigger["id"])
+    event_id = await receive(source)
+    original = source.service.runtime
+    control = original.settings.control.model_copy(update={"inbox_count": 1})
+    bounded = replace(original, settings=original.settings.model_copy(update={"control": control}))
+    await dispatch.deliver(bounded, event_id)
+    async with transaction(original.storage) as db:
+        row = await db.get_one(EventRow, event_id)
+        assert row.state == "pending" and row.failure == "rate_limited" and row.inbox_id is None
+        assert row.attempts == 1
+        row.due_at = await now(db)
+    await dispatch.deliver(original, event_id)
+    async with short_session(original.storage) as db:
+        row = await db.get_one(EventRow, event_id)
+        assert row.state == "submitted" and row.thread_id == target["thread_id"]
+
+
+@pytest.mark.parametrize("mode", ["new_thread", "thread"])
+async def test_target_cannot_cross_workspace(source, runs_kit, scripted_model, mode):
+    target = await new_thread_target(source, runs_kit, scripted_model)
+    service = source.service
+    workspace = await service.client.post(service.organization + "/workspaces", json={"name": "Other workspace"})
+    assert workspace.status_code == 201, workspace.text
+    other_id = workspace.json()["id"]
+    headers = {"x-workspace-id": other_id}
+    response = await service.client.post(service.api + "/sessions", headers=headers, json={"title": "Other"})
+    assert response.status_code == 201, response.text
+    other_session = response.json()["id"]
+    if mode == "new_thread":
+        target["session_id"] = other_session
+    else:
+        from a13n_service.runs.threads import new_thread
+
+        async with transaction(service.runtime.storage) as db:
+            owner = await db.get_one(SessionRow, other_session)
+            thread = new_thread(owner, mcp_headers={})
+            db.add(thread)
+            await db.flush()
+            target.pop("session_id")
+            target.update(mode="thread", thread_id=thread.id)
+    response = await service.client.post(
+        service.api + "/connector-triggers",
+        headers={"Idempotency-Key": "cross-workspace"},
+        json={
+            "name": "Scope check",
+            "connection_id": source.connection_id,
+            "event_type": DEFINITION.key,
+            "parameters": {"repo": "example"},
+            "target": target,
+        },
+    )
+    assert response.status_code == 404, response.text

@@ -4766,5 +4766,9 @@
   "retired": "retired",
   "stored": "stored",
   "submitted": "submitted",
-  "unmatched": "unmatched"
+  "unmatched": "unmatched",
+  "Each event creates a new thread in this session.": "Each event creates a new thread in this session.",
+  "Each event queues a message for a new run in this thread.": "Each event queues a message for a new run in this thread.",
+  "The agent revision is fixed when you save. Events already accepted keep their saved target.": "The agent revision is fixed when you save. Events already accepted keep their saved target.",
+  "Thread ID": "Thread ID"
 }

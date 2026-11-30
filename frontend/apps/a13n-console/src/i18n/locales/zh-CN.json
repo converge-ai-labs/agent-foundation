@@ -4766,5 +4766,9 @@
   "retired": "已退休",
   "stored": "已保存",
   "submitted": "已提交",
-  "unmatched": "待匹配"
+  "unmatched": "待匹配",
+  "Each event creates a new thread in this session.": "每条事件都会在此 Session 下创建一个新 Thread。",
+  "Each event queues a message for a new run in this thread.": "每条事件都会向此 Thread 排队发送消息，用于启动新的 Run。",
+  "The agent revision is fixed when you save. Events already accepted keep their saved target.": "保存时固定 Agent 版本。已接收的事件继续使用原目标。",
+  "Thread ID": "Thread ID"
 }
