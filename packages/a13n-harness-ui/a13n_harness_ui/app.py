@@ -3486,7 +3486,9 @@ class HarnessUiApp:
                 before_remote_offer=before_remote_offer if source == "tool_execution" else None,
                 restore_unoffered=restore_unoffered if source == "tool_execution" else None,
             )
-            return "unknown" if result.delivery == "unknown" else result.accepted
+            if isinstance(result, RootControlResult) and result.delivery == "unknown":
+                return "unknown"
+            return result.accepted
         # Repeated completion offers must not prepare a Run that is already
         # ineligible. The fenced authorize callback rechecks after capture waits.
         if not can_wake(detail.thread.last_execution):

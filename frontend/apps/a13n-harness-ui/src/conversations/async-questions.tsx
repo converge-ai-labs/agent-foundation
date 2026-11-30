@@ -153,8 +153,28 @@ export function AsyncQuestions({ threadId }: { threadId: string }) {
               <span className={styles.asyncQuestionHeading}>
                 {questions.length > 1 ? t("Questions") : t("Question")}
               </span>
-              {collapsed && preview && (
-                <span className={styles.asyncQuestionPreview}>{preview}</span>
+              {collapsed && (
+                <>
+                  <span
+                    className={styles.asyncQuestionCount}
+                    aria-hidden="true"
+                  >
+                    {questions.length}
+                  </span>
+                  {preview && (
+                    <>
+                      <span
+                        className={styles.asyncQuestionDivider}
+                        aria-hidden="true"
+                      >
+                        ·
+                      </span>
+                      <span className={styles.asyncQuestionPreview}>
+                        {preview}
+                      </span>
+                    </>
+                  )}
+                </>
               )}
             </Button>
             {questions.length > 1 && (

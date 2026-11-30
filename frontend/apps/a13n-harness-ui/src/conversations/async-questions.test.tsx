@@ -112,8 +112,12 @@ it("keeps drafts across paging and collapse and dismisses only the selected exec
   await user.click(screen.getByRole("checkbox", { name: /Browser/ }));
   await user.click(screen.getByRole("button", { name: "Minimize questions" }));
   expect(screen.queryByRole("checkbox")).toBeNull();
+  const expand = screen.getByRole("button", { name: "Expand questions" });
+  expect(expand.textContent).toContain("Which clients?");
   await user.click(screen.getByRole("button", { name: "Previous question" }));
-  await user.click(screen.getByRole("button", { name: "Expand questions" }));
+  expect(expand.textContent).toContain("Which surface?");
+  expect(screen.getByText("1 / 2")).toBeTruthy();
+  await user.click(expand);
   expect(
     screen.getByRole<HTMLInputElement>("textbox", {
       name: "Or write your own answer",

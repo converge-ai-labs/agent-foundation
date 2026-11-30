@@ -524,7 +524,7 @@ class RootControlResult(SurfaceModel):
     receipt_id: str = Field(min_length=1, max_length=128)
     accepted: bool
     enqueue_id: str | None = Field(default=None, min_length=1, max_length=256)
-    delivery: Literal["unknown"] | None = None
+    delivery: Literal["unknown"] | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ApprovalDecision(SurfaceModel):

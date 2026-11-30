@@ -686,6 +686,9 @@ class CliShell:
         assert self.backend is not None
         backend = self.backend
         from a13n_harness_ui.errors import LivePresentationError
+        from a13n_harness_ui.surfaces import ToolExecutionView
+
+        from .backend import SessionBackend
 
         noticed: dict[str, None] = {}
         pending: dict[str, str] = {}
@@ -696,8 +699,9 @@ class CliShell:
                 await changed.wait()
                 changed.clear()
                 thread_id = backend.thread_id
-                self.async_question_count = len(await backend.open_questions())
-                self.app.invalidate()
+                if isinstance(backend, SessionBackend):
+                    self.async_question_count = len(await backend.open_questions())
+                    self.app.invalidate()
                 # Drain the foreground reader without blocking summary delivery.
                 if self.busy and self.job is not None:
                     await asyncio.shield(asyncio.gather(self.job, return_exceptions=True))
@@ -710,7 +714,7 @@ class CliShell:
                     record
                     for record in records
                     if record.foreground_released
-                    and record.external_kind is None
+                    and not (isinstance(record, ToolExecutionView) and record.external_kind is not None)
                     and record.completed_at is not None
                     and record.execution_id not in noticed
                 ]
