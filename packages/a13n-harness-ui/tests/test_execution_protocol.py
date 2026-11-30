@@ -36,6 +36,7 @@ async def test_child_question_competing_response_history_and_restart(
     root = _write_configuration(tmp_path, allow_agent_creation=True)
     config = yaml.safe_load(root.read_text())
     config["inbox"] = {"auto_mark_read": auto_mark_read}
+    config["tools"] = {"ask_user_question_mode": "sync"}
     root.write_text(yaml.safe_dump(config))
     agent_path = tmp_path / "agents/assistant.yaml"
     parent = yaml.safe_load(agent_path.read_text())

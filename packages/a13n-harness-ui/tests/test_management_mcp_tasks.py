@@ -11,6 +11,7 @@ from typing import Any
 import a13n_harness_ui.model_accounts.codex_transport as codex
 import httpx
 import pytest
+import yaml
 from a13n_harness_ui.app import HarnessUiApp, open_harness_ui_app
 from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
 from a13n_harness_ui.webui import create_webui
@@ -222,6 +223,9 @@ async def test_tasks_cancel_only_the_matching_run_and_report_execution_failure(t
 
 async def test_task_finishes_with_webui_guidance_for_pending_approval(tmp_path, monkeypatch):
     config = await _seed(tmp_path, monkeypatch)
+    root = yaml.safe_load(config.read_text())
+    root["tools"]["ask_user_question_mode"] = "sync"
+    config.write_text(yaml.safe_dump(root))
 
     async def stream(messages, info):
         yield {

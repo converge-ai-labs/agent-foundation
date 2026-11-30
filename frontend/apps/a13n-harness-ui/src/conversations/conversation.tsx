@@ -111,6 +111,7 @@ import {
   restoreReadingAnchor,
   type ReadingAnchor,
 } from "./reading-anchor";
+import { AsyncQuestions } from "./async-questions";
 import styles from "./conversation.module.css";
 import layout from "../shell/workbench.module.css";
 import { useResults } from "./results";
@@ -1623,6 +1624,9 @@ function ConversationContent({
               />
             }
           />
+        )}
+        {showComposer && !guest && !readOnly && thread && !thread.archived && (
+          <AsyncQuestions key={thread.thread_id} threadId={thread.thread_id} />
         )}
         {showComposer && (
           <Composer

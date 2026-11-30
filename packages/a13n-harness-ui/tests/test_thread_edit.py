@@ -260,9 +260,10 @@ async def test_edit_recovers_suspended_turn_without_resolving_discarded_decision
             yield "Replacement answer"
 
     model(stream)
-    async with open_harness_ui_app(
-        settings(tmp_path), configuration_path=_write_configuration(tmp_path), host_mode="webui"
-    ) as app:
+    path = _write_configuration(tmp_path)
+    with path.open("a") as config:
+        config.write("tools: {ask_user_question_mode: sync}\n")
+    async with open_harness_ui_app(settings(tmp_path), configuration_path=path, host_mode="webui") as app:
         thread_id = (await app.create_thread()).thread_id
         await send(app, thread_id, "Pending question", RootOperationStatus.suspended)
         assert (await app.get_thread(thread_id)).deferred_requests

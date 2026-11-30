@@ -457,6 +457,7 @@ class AgentCompositionResolver:
             else source.document.background_compaction,
             run_configuration=run_configuration or source.document.run_configuration,
             tool_execution=ToolExecutionConfig.model_validate(source.document.tools.execution.model_dump()),
+            ask_user_question_mode=source.document.tools.question_mode,
             agent_creation=creation,
             subagents=source.document.subagents,
             role=selection.role,

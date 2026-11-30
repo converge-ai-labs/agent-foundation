@@ -32,7 +32,9 @@ Switch models, reasoning tiers, and runtime inspection on the fly (see the full 
 
 ## Approvals and questions
 
-When a sensitive tool call or `ask_user_question` prompt suspends execution, an interactive decision card opens:
+Async questions appear in the composer hint while the Agent keeps working. Use `/questions` to list open questions and copy the answer command. For example, `/questions answer exec-id ["Option label",["First choice","Second choice"]]` answers a single-select and a multi-select question. Use the labels shown by `/questions`, or enter custom text when offered. `/questions dismiss exec-id` closes a question without waking the Agent.
+
+Tool approvals and questions in `sync` mode pause execution and open a decision card:
 
 - **Tool approvals:** Review the tool name, arguments, and risk summary, then select **Approve once**, **Deny**, or **Deny with reason** (typing feedback so the model adjusts its plan).
 - **Structured questions:** Highlight choices with **Up/Down** (press **Space** to toggle multi-select options) and press **Enter**, or press **Tab** to enter custom free-text answers.
@@ -42,6 +44,7 @@ Customize built-in interaction switches in your root or Project YAML and verify 
 ```yaml
 tools:
   enable_ask_user_question: true
+  ask_user_question_mode: async
   interaction_timeout_seconds: 120
   enable_codeact: true
 ```

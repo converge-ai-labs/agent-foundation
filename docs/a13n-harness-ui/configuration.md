@@ -44,6 +44,7 @@ defaults:
 ```yaml title="a13n-harness-ui.yaml — tools, input, and subagents"
 tools:
   enable_ask_user_question: true
+  ask_user_question_mode: async
   enable_codeact: true
   interaction_timeout_seconds: 120
 input:
@@ -61,6 +62,7 @@ subagents:
 ```
 
 - `tools.enable_ask_user_question` / `enable_codeact`: Global switches that gate both automatic and explicit Agent selections.
+- `tools.ask_user_question_mode`: `async` (default) lets interactive Agents keep working while you answer in [WebUI](webui.md#pending-questions-approvals-and-external-results) or [the terminal](everyday-use.md#approvals-and-questions). Choose `sync` for questions that pause the Run. In WebUI, change the mode in **Settings → Chats**.
 - `input.steering_mode`: `immediate` (default) interrupts model generation or releases supported tool waits; `queued` delivers at the next safe boundary.
 - `agent_creation`: Governs allowed/default Agents and Models for agent-initiated creation; legacy `subagents.dynamic.{allowed_models, default_model}` keys continue to lift into `agent_creation` at load time (with conflict checking) and migrate automatically when saved in WebUI.
 

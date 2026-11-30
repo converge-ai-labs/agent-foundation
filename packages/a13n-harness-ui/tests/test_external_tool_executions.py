@@ -1,0 +1,660 @@
+"""Ownerless execution state, owner access, and model continuation through the UI App."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from contextlib import asynccontextmanager
+from dataclasses import replace
+
+import httpx
+import pytest
+from a13n_harness import ExternalExecutionState
+from a13n_harness.tool_execution import ToolExecutionAdmissionRejected
+from a13n_harness_ui.app import open_harness_ui_app
+from a13n_harness_ui.errors import ThreadError
+from a13n_harness_ui.live import RootStreamEvent
+from a13n_harness_ui.model_runtime import HarnessUiModelResolver
+from a13n_harness_ui.share_models import ShareCreate
+from a13n_harness_ui.sharing import GuestToolEvents
+from a13n_harness_ui.storage.database import short_session, transaction
+from a13n_harness_ui.storage.models import ThreadRecord, ToolExecutionHeadRecord
+from a13n_harness_ui.storage.tool_executions import MAX_OPEN_EXTERNAL
+from a13n_harness_ui.surfaces import (
+    ExternalToolResult,
+    RootOperationStatus,
+    ThreadDeferredResponse,
+    ThreadMetadataMutation,
+    ThreadMetadataPatch,
+    ToolExecutionResponse,
+)
+from a13n_harness_ui.thread_files import ComposerInput
+from a13n_harness_ui.webui import create_webui
+from anyio import Event, fail_after, sleep
+from pydantic_ai.models.function import DeltaToolCall, FunctionModel
+
+from .test_app import _settings, _write_configuration
+from .test_thread_edit import selection_for
+
+pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("migrated_databases")]
+
+QUESTION = "Which private setting should we choose?"
+QUERIES = {
+    "questions": [
+        {
+            "header": "Mode",
+            "question": QUESTION,
+            "options": [
+                {"label": "First", "description": "Private option one"},
+                {"label": "Second", "description": "Private option two"},
+            ],
+        }
+    ]
+}
+ANSWER = {"status": "succeeded", "value": {"answers": {QUESTION: "Private answer"}}}
+
+
+def settings(tmp_path):
+    return _settings(tmp_path / "data").model_copy(update={"pricing_auto_update": False})
+
+
+async def admit(app, thread_id, call_id="question-1"):
+    return await app._tool_executions.runtime.admit_external(
+        ExternalExecutionState(
+            kind="ask_user_question", tool_identity="interaction.ask_user_question_async", arguments=QUERIES
+        ),
+        thread_id=thread_id,
+        run_id="run-external",
+        tool_call_id=call_id,
+        tool_name="ask_user_question_async",
+        tool_call_id_verified=True,
+    )
+
+
+async def wait_until(check):
+    with fail_after(8):
+        while not (result := await check()):
+            await sleep(0.01)
+    return result
+
+
+async def delivery_finished(app, thread_id):
+    return thread_id not in app._tool_executions._scheduled
+
+
+def bind_model(monkeypatch, stream):
+    async def resolve(self, context, model_id):
+        return FunctionModel(stream_function=stream)
+
+    monkeypatch.setattr(HarnessUiModelResolver, "__call__", resolve)
+
+
+async def answer(app, thread_id, execution_id):
+    return await app.respond_tool_execution(thread_id, execution_id, ToolExecutionResponse.model_validate(ANSWER))
+
+
+async def test_open_requests_survive_app_restart_admission_retry_and_cap(tmp_path):
+    config = _write_configuration(tmp_path)
+    async with open_harness_ui_app(settings(tmp_path), configuration_path=config, instrumentation=None) as app:
+        thread_id = (await app.create_thread()).thread_id
+        first = await admit(app, thread_id)
+        stored = await app._store.tool_executions.get(thread_id, first.execution_id)
+        assert stored.external.arguments["questions"][0]["question"] == QUESTION
+        # Same identity cannot replace the original request, even with changed arguments.
+        changed = stored.external.model_copy(update={"arguments": {"questions": []}})
+        await app._store.tool_executions.save(replace(stored, external=changed))
+        assert (await app._store.tool_executions.get(thread_id, first.execution_id)).external == stored.external
+        assert await app._store.tool_executions.active() == ()
+    async with open_harness_ui_app(settings(tmp_path), configuration_path=config, instrumentation=None) as app:
+        assert (await app.tool_executions(thread_id, kind="external", active=True))[0].status == "running"
+        assert (await admit(app, thread_id)).execution_id == first.execution_id
+        results = await asyncio.gather(
+            *(admit(app, thread_id, f"other-{i}") for i in range(MAX_OPEN_EXTERNAL)), return_exceptions=True
+        )
+        rejected = [item for item in results if isinstance(item, Exception)]
+        assert len(rejected) == 1 and isinstance(rejected[0], ToolExecutionAdmissionRejected)
+        assert len(await app.tool_executions(thread_id, active=True)) == MAX_OPEN_EXTERNAL
+        cancelled = await app.cancel_tool_execution(thread_id, first.execution_id)
+        assert cancelled.status == "cancelled" and not cancelled.external.awaiting_response
+        assert await app._store.tool_executions.pending(thread_id) == ()
+        assert await app.active_root_operation(thread_id) is None
+        # Retrying a verified admission returns the existing cancelled outcome.
+        assert (await admit(app, thread_id)).status == "cancelled"
+        await admit(app, thread_id, "capacity-free")
+
+
+async def test_response_http_authority_concurrent_cas_and_archive(tmp_path):
+    config = _write_configuration(tmp_path)
+    opened = None
+
+    @asynccontextmanager
+    async def factory():
+        nonlocal opened
+        async with open_harness_ui_app(
+            settings(tmp_path), configuration_path=config, host_mode="webui", instrumentation=None
+        ) as app:
+            opened = app
+            yield app
+
+    server = create_webui(factory, api_key="test-owner-key", no_update_check=True)
+    async with server.router.lifespan_context(server):
+        app = opened
+        thread = await app.create_thread()
+        thread_id = thread.thread_id
+        grant = await app.sharing.create(ShareCreate(scope="thread", target_id=thread_id, permission="prompt"))
+        record = await admit(app, thread_id)
+        base = f"/api/threads/{thread_id}/tool-executions"
+        path = f"{base}/{record.execution_id}/respond"
+        owner = {"Authorization": "Bearer test-owner-key"}
+        guest = {"Authorization": f"Bearer {grant.key}"}
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=server), base_url="http://127.0.0.1") as client:
+            assert (await client.post(path, json=ANSWER, headers=guest)).status_code in {401, 403, 404}
+            assert (
+                await client.post(
+                    path.replace("/api/", f"/api/shared/{grant.grant.share_id}/"), json=ANSWER, headers=guest
+                )
+            ).status_code == 404
+            listed = await client.get(base, params={"kind": "external", "active": "true"}, headers=owner)
+            assert listed.json()[0]["external"]["arguments"]["questions"][0]["question"] == QUESTION
+            assert (
+                await client.post(path, json={"status": "succeeded", "value": {}}, headers=owner)
+            ).status_code == 422
+            winner, loser = await asyncio.gather(
+                client.post(path, json=ANSWER, headers=owner),
+                client.post(path, json={"status": "failed", "error": "User could not answer"}, headers=owner),
+            )
+            assert {winner.status_code, loser.status_code} == {200, 409}
+            replay = ANSWER if winner.status_code == 200 else {"status": "failed", "error": "User could not answer"}
+            assert (await client.post(path, json=replay, headers=owner)).status_code == 200
+            second = await admit(app, thread_id, "archived")
+            await app.update_thread_metadata(
+                thread_id=thread_id,
+                mutation=ThreadMetadataMutation(
+                    expected_version=thread.metadata_version,
+                    patch=ThreadMetadataPatch(archived=True),
+                ),
+            )
+            assert (
+                await client.post(f"{base}/{second.execution_id}/respond", json=ANSWER, headers=owner)
+            ).status_code == 409
+            assert (await app._store.tool_executions.get(thread_id, second.execution_id)).external.awaiting_response
+            assert await app.active_root_operation(thread_id) is None
+
+
+@pytest.mark.parametrize("status", ["completed", "failed", "cancelled"])
+async def test_external_response_wakes_idle_thread_and_delivers_once(tmp_path, monkeypatch, status):
+    seen = []
+    got_answer = Event()
+
+    async def stream(messages, info):
+        seen.append(str(messages[-1].parts))
+        if "<external_tool_completion>" in seen[-1]:
+            assert "Private answer" in seen[-1]
+            got_answer.set()
+        yield "Ready."
+
+    bind_model(monkeypatch, stream)
+    async with open_harness_ui_app(
+        settings(tmp_path), configuration_path=_write_configuration(tmp_path), instrumentation=None
+    ) as app:
+        thread_id = (await app.create_thread()).thread_id
+        receipt = await app.submit_thread(thread_id=thread_id, prompt="Start")
+        assert (await app.wait_root_operation(receipt.receipt_id)).status is RootOperationStatus.completed
+        thread = await app._threads.get(thread_id)
+        async with transaction(app._store.database.sessions) as session:
+            head = await session.get(ThreadRecord, thread_id)
+            head.last_execution_json = thread.last_execution.model_copy(update={"status": status}).model_dump_json()
+        record = await admit(app, thread_id)
+        await answer(app, thread_id, record.execution_id)
+        with fail_after(8):
+            await got_answer.wait()
+
+        async def consumed():
+            return not await app._store.tool_executions.pending(thread_id)
+
+        await wait_until(consumed)
+        await answer(app, thread_id, record.execution_id)
+        assert len(seen) == 2
+
+
+@pytest.mark.parametrize("action", ["clear", "rewind"])
+async def test_context_changes_supersede_open_and_undelivered_requests(tmp_path, monkeypatch, action):
+    async def stream(messages, info):
+        yield "Done."
+
+    bind_model(monkeypatch, stream)
+    async with open_harness_ui_app(
+        settings(tmp_path), configuration_path=_write_configuration(tmp_path), instrumentation=None
+    ) as app:
+        chat = await app.create_thread()
+        thread_id = chat.thread_id
+        receipt = await app.submit_thread(thread_id=thread_id, prompt="Initial prompt")
+        assert (await app.wait_root_operation(receipt.receipt_id)).status is RootOperationStatus.completed
+        app._tool_executions.deliver = None
+        pending = await admit(app, thread_id)
+        answered = await admit(app, thread_id, "answered")
+        await answer(app, thread_id, answered.execution_id)
+        fork = await app.fork_thread(thread_id)
+        assert await app.tool_executions(fork.thread_id, kind="external") == ()
+        if action == "clear":
+            detail = await app.get_thread(thread_id)
+            await app.clear_thread_context(thread_id=thread_id, expected_continuation_id=detail.continuation_id)
+        else:
+            await app.edit_thread_message(
+                thread_id=thread_id,
+                selection=await selection_for(app, thread_id, 0),
+                prompt=ComposerInput(("Replacement",)),
+            )
+        assert await app.tool_executions(thread_id, active=True, kind="external") == ()
+        assert await app._store.tool_executions.pending(thread_id) == ()
+        for item in (pending, answered):
+            with pytest.raises(ThreadError, match="superseded"):
+                await answer(app, thread_id, item.execution_id)
+
+
+@pytest.mark.parametrize("mode", ["default", "sync", "disabled"])
+async def test_native_question_mode_and_shared_transcript(tmp_path, monkeypatch, mode):
+    advertised = []
+
+    async def stream(messages, info):
+        advertised.append({tool.name for tool in info.function_tools})
+        if len(advertised) == 1 and mode == "default":
+            yield {
+                0: DeltaToolCall(
+                    name="ask_user_question_async", json_args=json.dumps(QUERIES), tool_call_id="open-question"
+                )
+            }
+        else:
+            yield "Ordinary response"
+
+    bind_model(monkeypatch, stream)
+    config = _write_configuration(tmp_path)
+    if mode != "default":
+        with config.open("a") as stream_file:
+            stream_file.write(
+                "tools: {ask_user_question_mode: sync}\n"
+                if mode == "sync"
+                else "tools: {enable_ask_user_question: false}\n"
+            )
+    opened = None
+
+    @asynccontextmanager
+    async def factory():
+        nonlocal opened
+        async with open_harness_ui_app(
+            settings(tmp_path), configuration_path=config, host_mode="webui", instrumentation=None
+        ) as app:
+            opened = app
+            yield app
+
+    server = create_webui(factory, api_key="test-owner-key", no_update_check=True)
+    async with server.router.lifespan_context(server):
+        app = opened
+        thread_id = (await app.create_thread()).thread_id
+        receipt = await app.submit_thread(thread_id=thread_id, prompt="Start")
+        assert (await app.wait_root_operation(receipt.receipt_id)).status is RootOperationStatus.completed
+        assert ("ask_user_question_async" in advertised[0]) is (mode == "default")
+        assert ("ask_user_question" in advertised[0]) is (mode == "sync")
+        if mode != "default":
+            assert await app.tool_executions(thread_id, kind="external") == ()
+            return
+        (record,) = await app.tool_executions(thread_id, kind="external", active=True)
+        assert record.tool_call_id == "open-question"
+        assert QUESTION in (await app.get_thread_transcript(thread_id=thread_id)).model_dump_json()
+        grant = await app.sharing.create(ShareCreate(scope="thread", target_id=thread_id, permission="view"))
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=server), base_url="http://127.0.0.1") as client:
+            response = await client.get(
+                f"/api/shared/{grant.grant.share_id}/threads/{thread_id}/transcript",
+                headers={"Authorization": f"Bearer {grant.key}"},
+            )
+            assert response.status_code == 200, response.text
+            assert QUESTION not in response.text and "Private option one" not in response.text
+            assert "ask_user_question_async" in response.text
+
+
+async def test_external_answer_is_delivered_to_the_active_run(tmp_path, monkeypatch):
+    opened = Event()
+    release = Event()
+    seen = []
+
+    async def stream(messages, info):
+        seen.append(str(messages[-1].parts))
+        if len(seen) == 1:
+            opened.set()
+            await release.wait()
+        yield "Continuing."
+
+    bind_model(monkeypatch, stream)
+    async with open_harness_ui_app(
+        settings(tmp_path), configuration_path=_write_configuration(tmp_path), instrumentation=None
+    ) as app:
+        thread_id = (await app.create_thread()).thread_id
+        record = await admit(app, thread_id)
+        receipt = await app.submit_thread(thread_id=thread_id, prompt="Start")
+        with fail_after(8):
+            await opened.wait()
+        await answer(app, thread_id, record.execution_id)
+
+        async def delivered_to_active():
+            return not await app._store.tool_executions.pending(thread_id)
+
+        # Queued steering arrives before the blocked provider request finishes.
+        async def offered():
+            return bool(app._tool_executions._offered)
+
+        try:
+            await wait_until(offered)
+        finally:
+            release.set()
+        assert (await app.wait_root_operation(receipt.receipt_id)).status is RootOperationStatus.completed
+        assert await wait_until(delivered_to_active)
+        assert len(seen) == 2
+        assert "Private answer" in seen[1]
+
+
+@pytest.mark.parametrize("grouped", [False, True])
+async def test_legacy_question_resumes_after_switch_and_holds_external_results(tmp_path, monkeypatch, grouped):
+    offered = []
+    history = []
+
+    async def stream(messages, info):
+        offered.append({tool.name for tool in info.function_tools})
+        history.append(str(messages))
+        if len(offered) == 1:
+            name, args = (
+                ("call_tool", {"group": "questions", "tool": "ask_user_question", "arguments": QUERIES})
+                if grouped
+                else ("ask_user_question", QUERIES)
+            )
+            yield {0: DeltaToolCall(name=name, json_args=json.dumps(args), tool_call_id="legacy")}
+        else:
+            yield "Continuing."
+
+    bind_model(monkeypatch, stream)
+    config = _write_configuration(tmp_path)
+    config.write_text(config.read_text() + "tools: {ask_user_question_mode: sync}\n")
+    if grouped:
+        path = tmp_path / "agents/assistant.yaml"
+        path.write_text(
+            path.read_text()
+            + "tool_search:\n  groups:\n    questions:\n      description: User questions\n      capabilities: [user_interaction]\n"
+        )
+    async with open_harness_ui_app(settings(tmp_path), configuration_path=config, instrumentation=None) as app:
+        thread_id = (await app.create_thread()).thread_id
+        receipt = await app.submit_thread(thread_id=thread_id, prompt="Start")
+        assert (await app.wait_root_operation(receipt.receipt_id)).status is RootOperationStatus.suspended
+        detail = await app.get_thread(thread_id)
+        assert detail.continuation_id is not None
+        (decision,) = detail.deferred_requests
+        external = await admit(app, thread_id)
+        await answer(app, thread_id, external.execution_id)
+        # The failed offer must stay pending, and must not create a successor
+        # while the legacy blocking result is still owed.
+        await wait_until(lambda: delivery_finished(app, thread_id))
+        assert (await app.get_thread(thread_id)).continuation_id == detail.continuation_id
+        assert await app.active_root_operation(thread_id) is None
+        assert await app._store.tool_executions.pending(thread_id)
+        assert len(offered) == 1
+
+        config.write_text(config.read_text().replace("ask_user_question_mode: sync", "ask_user_question_mode: async"))
+        await app.reload_configuration()
+        resumed = await app.respond_thread(
+            thread_id=thread_id,
+            response=ThreadDeferredResponse(
+                expected_continuation_id=detail.continuation_id,
+                responses=(
+                    ExternalToolResult(request_id=decision.request_id, result={"answers": {QUESTION: "First"}}),
+                ),
+            ),
+        )
+        result = await app.wait_root_operation(resumed.receipt_id)
+        assert result.status is RootOperationStatus.completed, result.failure
+        assert "deferred_surface_mismatch" not in history[1]
+        assert "'First'" in history[1]
+        assert "ask_user_question" not in offered[1]
+        assert ("call_tool" if grouped else "ask_user_question_async") in offered[1]
+
+
+async def test_unknown_delivery_is_durable_and_is_not_reoffered(tmp_path):
+    config = _write_configuration(tmp_path)
+    offered = []
+
+    async def unknown(*args):
+        offered.append(args)
+        return "unknown"
+
+    async with open_harness_ui_app(settings(tmp_path), configuration_path=config, instrumentation=None) as app:
+        thread_id = (await app.create_thread()).thread_id
+        app._tool_executions.deliver = unknown
+        record = await admit(app, thread_id)
+        await answer(app, thread_id, record.execution_id)
+
+        async def uncertain():
+            async with short_session(app._store.database.sessions) as session:
+                return (await session.get(ToolExecutionHeadRecord, record.execution_id)).completion_state == "uncertain"
+
+        await wait_until(uncertain)
+        await answer(app, thread_id, record.execution_id)
+        assert len(offered) == 1
+    async with open_harness_ui_app(settings(tmp_path), configuration_path=config, instrumentation=None) as app:
+        assert await app._store.tool_executions.pending(thread_id) == ()
+        assert (await app._store.tool_executions.get(thread_id, record.execution_id)).result == ANSWER["value"]
+
+
+def test_guest_event_redaction_covers_resumed_tool_chunks_and_host_notice():
+    projection = GuestToolEvents()
+
+    def event(kind, payload):
+        return projection.event(
+            "run-a", RootStreamEvent(index=0, event_type=kind, payload=payload, payload_omitted=False)
+        )
+
+    assert (
+        event("TOOL_CALL_START", {"toolCallName": "ask_user_question_async", "toolCallId": "private"}).payload
+        is not None
+    )
+    assert event("TOOL_CALL_ARGS", {"toolCallId": "private", "delta": QUESTION}).payload is None
+    assert event("TOOL_CALL_RESULT", {"toolCallId": "prefix-unavailable", "content": "Private answer"}).payload is None
+    assert (
+        event("CUSTOM", {"metadata": {"source_id": "tool_execution.completion"}, "value": "Private answer"}).payload
+        is None
+    )
+    assert event("TOOL_CALL_START", {"toolCallName": "public", "toolCallId": "public"}).payload is not None
+    assert event("TOOL_CALL_ARGS", {"toolCallId": "public", "delta": "public data"}).payload is not None
+
+
+@pytest.mark.parametrize("mode", ["async", "sync", "disabled"])
+async def test_acp_question_tool_catalog_respects_root_mode(tmp_path, monkeypatch, mode):
+    from a13n_harness_ui import acp_execution
+
+    from .test_acp_execution import _ui_peer_config
+
+    original = acp_execution._host_tool_hint
+    catalogs = []
+
+    def capture(tools):
+        catalogs.append(tools)
+        return original(tools)
+
+    monkeypatch.setattr(acp_execution, "_host_tool_hint", capture)
+    config = _ui_peer_config(tmp_path)
+    if mode == "sync":
+        config.write_text(config.read_text() + "tools: {ask_user_question_mode: sync}\n")
+    elif mode == "disabled":
+        config.write_text(config.read_text() + "tools: {enable_ask_user_question: false}\n")
+    async with open_harness_ui_app(settings(tmp_path), configuration_path=config, host_mode="webui") as app:
+        thread = await app.create_thread()
+        receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="hello")
+        result = await app.wait_root_operation(receipt.receipt_id)
+        assert result.status is RootOperationStatus.completed, result.failure
+    assert catalogs
+    assert ("ask_user_question_async" in catalogs[-1]) is (mode == "async")
+    assert ("ask_user_question" in catalogs[-1]) is (mode == "sync")
+
+
+@pytest.mark.parametrize("role", ["worker", "bot", "unattended", "subagent"])
+@pytest.mark.parametrize("mode", ["async", "sync"])
+async def test_questions_do_not_mount_outside_interactive_roots(tmp_path, monkeypatch, role, mode):
+    from a13n_harness import RunBindings
+    from a13n_harness_ui.bot_models import BotSubmit
+    from a13n_harness_ui.composition import ThreadCompositionSelection
+    from a13n_harness_ui.composition.reconstruction import AgentReconstructor
+
+    from .test_bot import _write_configuration as bot_configuration
+    from .test_bot import consumed, ready
+
+    catalogs = []
+
+    async def stream(messages, info):
+        catalogs.append({tool.name for tool in info.function_tools})
+        yield "Ready."
+
+    bind_model(monkeypatch, stream)
+    config = (bot_configuration if role == "bot" else _write_configuration)(tmp_path)
+    config.write_text(config.read_text() + f"tools: {{ask_user_question_mode: {mode}}}\n")
+    async with open_harness_ui_app(
+        settings(tmp_path), configuration_path=config, host_mode="webui", unattended=role == "unattended"
+    ) as app:
+        if role == "bot":
+            bot = await ready(app)
+            await bot.submit(BotSubmit(input_id="question-tools", text="Inspect the tools"))
+            assert (await consumed(app, "question-tools")).state == "completed"
+        elif role == "subagent":
+            thread = await app.create_thread()
+            selection = ThreadCompositionSelection.from_thread(await app._threads.get(thread.thread_id))
+            composition = app._mcp_app_owners.resolver.resolve_run(await app.current_configuration(), selection)
+            reconstructed = AgentReconstructor(configuration_root=tmp_path).reconstruct(
+                composition, subagent_operator=None, subagent=True
+            )
+            result = await reconstructed.executable.run(
+                "inspect tools", bindings=RunBindings.embedded(model_resolver=reconstructed.model_resolver)
+            )
+            assert result.status == "completed"
+        else:
+            coordinator_id = (await app.create_thread(coordinator=True)).thread_id if role == "worker" else None
+            thread = await app.create_thread(coordinator_thread_id=coordinator_id)
+            receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="Inspect the tools")
+            assert (await app.wait_root_operation(receipt.receipt_id)).status is RootOperationStatus.completed
+    assert catalogs
+    assert not ({"ask_user_question_async", "ask_user_question"} & catalogs[0])
+
+
+async def test_terminal_questions_command_lists_answers_and_dismisses(tmp_path):
+    from a13n_harness_ui.cli import CliRequest
+    from a13n_harness_ui.interactive.backend import SessionBackend
+    from a13n_harness_ui.interactive.rendering import Status
+
+    async with open_harness_ui_app(settings(tmp_path), configuration_path=_write_configuration(tmp_path)) as app:
+        thread_id = (await app.create_thread()).thread_id
+        backend = SessionBackend(app, CliRequest(thread_id=thread_id), tmp_path, Status())
+        first = await admit(app, thread_id, "one")
+        second = await admit(app, thread_id, "two")
+        listing = await backend.questions(())
+        assert QUESTION in listing and f'/questions answer {first.execution_id} ["First"]' in listing
+        assert await backend.questions(("answer", first.execution_id, '["Second"]')) == "Answer sent."
+        assert await backend.questions(("dismiss", second.execution_id)) == "Question dismissed."
+        assert await backend.questions(()) == "No open questions."
+        assert (await app._store.tool_executions.get(thread_id, first.execution_id)).result == {
+            "answers": {QUESTION: "Second"}
+        }
+
+
+def test_guest_replay_and_transcript_remove_forwarded_arguments_results_and_acp_metadata():
+    from datetime import UTC, datetime
+
+    from a13n_harness.content import ContentMetadata
+    from a13n_harness_ui.live import _RootStream
+    from a13n_harness_ui.sharing import guest_transcript
+    from a13n_harness_ui.surfaces import TranscriptEntry, TranscriptPage, TranscriptPart
+    from a13n_stream_protocol.display import Item
+
+    projection = GuestToolEvents()
+
+    def event(kind, payload):
+        return projection.event("r", RootStreamEvent(index=0, event_type=kind, payload=payload, payload_omitted=False))
+
+    call = "acp-question"
+    event("TOOL_CALL_START", {"toolCallName": "mcp__harness-host__ask_user_question_async", "toolCallId": call})
+    assert (
+        event("CUSTOM", {"name": "a13n.acp.tool", "value": {"toolCallId": call, "content": "private-acp"}}).payload
+        is None
+    )
+
+    result = TranscriptPart(
+        kind="tool_result", tool_name="other_proxy_name", tool_call_id="call", value={"secret": "private-answer"}
+    )
+    call_part = TranscriptPart(
+        kind="tool_call",
+        tool_name="other_proxy_name",
+        tool_call_id="call",
+        value={"tool": "tool_execution_result"},
+        metadata=ContentMetadata.model_validate({"acp": {"content": "private-acp"}}),
+    )
+    lines = tuple(
+        TranscriptEntry(position=i, message_kind="request", parts=(part,)) for i, part in enumerate((call_part, result))
+    )
+    for entries in (lines, lines[1:]):
+        projected = guest_transcript(TranscriptPage(entries=entries, total=2)).model_dump_json()
+        assert "private-answer" not in projected and "private-acp" not in projected
+
+    private = "private-fragment-" * 6_000
+    item = Item(
+        id="tool",
+        ordinal=1,
+        kind="tool_call",
+        state="completed",
+        first_stream_id="1",
+        last_stream_id="2",
+        started_at=datetime.now(UTC),
+        content={"toolCallName": "other_proxy_name", "arguments": '{"tool":"tool_execution_result"}', "value": private},
+    )
+    stream = _RootStream("t", "r", None, items={item.id: item})
+    assert any("private-fragment" in frame.model_dump_json() for batch in stream.capture().batches() for frame in batch)
+    assert not any(
+        "private-fragment" in frame.model_dump_json()
+        for batch in stream.capture(guest=True).batches()
+        for frame in batch
+    )
+
+
+async def test_stop_holds_preexisting_answers_but_allows_a_new_answer_to_wake(tmp_path, monkeypatch):
+    opened = Event()
+    never = Event()
+    seen = []
+
+    async def stream(messages, info):
+        seen.append(str(messages[-1].parts))
+        if len(seen) == 1:
+            opened.set()
+            await never.wait()
+        yield "Continuing."
+
+    bind_model(monkeypatch, stream)
+    async with open_harness_ui_app(settings(tmp_path), configuration_path=_write_configuration(tmp_path)) as app:
+        thread_id = (await app.create_thread()).thread_id
+        prior = await admit(app, thread_id, "prior")
+        next_question = await admit(app, thread_id, "after-stop")
+        started = await app.submit_thread(thread_id=thread_id, prompt="Start")
+        with fail_after(8):
+            await opened.wait()
+        await answer(app, thread_id, prior.execution_id)
+
+        async def offered():
+            return bool(app._tool_executions._offered.get(thread_id))
+
+        await wait_until(offered)
+        assert (await app.cancel_root_operation(started.receipt_id)).accepted
+        stopped = await app.wait_root_operation(started.receipt_id)
+        assert stopped.status is RootOperationStatus.cancelled
+        await wait_until(lambda: delivery_finished(app, thread_id))
+        assert await app.active_root_operation(thread_id) is None
+        assert [item.execution_id for item in await app._store.tool_executions.pending(thread_id)] == [
+            prior.execution_id
+        ]
+        await answer(app, thread_id, next_question.execution_id)
+
+        async def both_delivered():
+            return len(seen) == 2 and not await app._store.tool_executions.pending(thread_id)
+
+        assert await wait_until(both_delivered)
+        assert prior.execution_id in seen[-1] and next_question.execution_id in seen[-1]

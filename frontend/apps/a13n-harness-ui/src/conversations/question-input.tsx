@@ -5,23 +5,31 @@ import type { Schema } from "../transport/client";
 import type { DecisionResponse } from "./decision-inputs";
 import styles from "./conversation.module.css";
 
+export type QuestionDraft = Record<string, string | string[]>;
+
 export function QuestionInput({
   request,
   onChange,
+  draft,
+  onDraftChange,
 }: {
   request: Pick<
     Schema<"StructuredQuestionRequestView">,
     "request_id" | "questions"
   >;
-  onChange: (
+  draft?: QuestionDraft;
+  onDraftChange?: (next: QuestionDraft) => void;
+  onChange?: (
     response: Extract<DecisionResponse, { kind?: "question" }> | undefined,
   ) => void;
 }) {
   const { t } = useTranslation();
-  const [answers, setAnswers] = useState<Record<string, string | string[]>>({});
+  const [localAnswers, setAnswers] = useState<QuestionDraft>({});
+  const answers = draft ?? localAnswers;
   const answer = (question: string, value: string | string[]) => {
     const next = { ...answers, [question]: value };
-    setAnswers(next);
+    if (onDraftChange) onDraftChange(next);
+    else setAnswers(next);
     if (
       request.questions.every((item) =>
         typeof next[item.question] === "string"
@@ -29,12 +37,12 @@ export function QuestionInput({
           : (next[item.question] as string[] | undefined)?.length,
       )
     )
-      onChange({
+      onChange?.({
         kind: "question",
         request_id: request.request_id,
         answers: next,
       });
-    else onChange(undefined);
+    else onChange?.(undefined);
   };
   return (
     <div className={styles.form}>

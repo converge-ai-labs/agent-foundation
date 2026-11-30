@@ -12,7 +12,7 @@ from datetime import UTC, datetime
 from functools import partial
 from hashlib import sha256
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from uuid import uuid4
 from xml.sax.saxutils import escape, quoteattr
 
@@ -27,6 +27,7 @@ from a13n_harness.acp import (
     SteeringOutcome,
     acp_host_tool_turn_id,
 )
+from a13n_harness.capabilities import AsyncUserInteractionCapability
 from a13n_harness.capabilities.context import restored_history_summary
 from a13n_harness.capabilities.skills import BoundSkillCatalog, SkillManager
 from a13n_harness.content import ContentItem, content_items, input_request, request_input_content
@@ -177,6 +178,8 @@ def _format_acp_skills_index(catalog: BoundSkillCatalog | None) -> str | None:
 
 def _host_tool_hint(available_tools: frozenset[str]) -> str | None:
     hints: list[str] = []
+    if "ask_user_question_async" in available_tools:
+        hints.append("Use harness-host ask_user_question_async for structured choices the user can answer later.")
     if "ask_user_question" in available_tools:
         hints.append(
             "Use harness-host ask_user_question for structured choices or confirmations "
@@ -389,7 +392,7 @@ class AcpTurn(AbstractHarnessPlugin):
     toolsets: Sequence[AbstractToolset[AgentContext]] = ()
     inputs: Inputs | None = None
     interaction_timeout_seconds: float | None = None
-    ask_user_enabled: bool = True
+    ask_user_question_mode: Literal["async", "sync"] | None = "async"
     thread_files: Path | None = None
     shell_review: Callable[[str], Awaitable[ToolPermissionsCapability]] | None = None
     channel: AcpChannel | None = None
@@ -587,7 +590,14 @@ class AcpTurn(AbstractHarnessPlugin):
             return "not_delivered"
         return await self.runtime.steer(message)
 
-    async def steer(self, value: RunInputValue, *, immediate: bool = True) -> SteeringOutcome:
+    async def steer(
+        self,
+        value: RunInputValue,
+        *,
+        immediate: bool = True,
+        before_remote_offer: Callable[[], Awaitable[None]] | None = None,
+        restore_unoffered: Callable[[], Awaitable[None]] | None = None,
+    ) -> SteeringOutcome:
         runtime = self.runtime
         if runtime is None or not self.accepting_steer:
             return "not_delivered"
@@ -606,6 +616,8 @@ class AcpTurn(AbstractHarnessPlugin):
                 finished = self._native_steers[scope] = Event()
                 try:
                     with scope:
+                        if before_remote_offer is not None:
+                            await before_remote_offer()
                         delivery = await runtime.steer(blocks)
                     if delivery == "accepted" and self._record_steer is not None:
                         await self._record_steer(_AcpSteer(value, blocks, retained))
@@ -614,6 +626,8 @@ class AcpTurn(AbstractHarnessPlugin):
                     finished.set()
                 if delivery in {"accepted", "unknown"}:
                     return delivery
+                if restore_unoffered is not None:
+                    await restore_unoffered()
         if not self.accepting_steer:
             return "not_delivered"
         blocks, retained = self.build_prompt_blocks(value, prompt_capabilities=capabilities)
@@ -889,7 +903,7 @@ class AcpTurn(AbstractHarnessPlugin):
                 )
                 binding.permission = interactions.permission
                 binding.elicitation = interactions.elicitation
-                if self.ask_user_enabled:
+                if self.ask_user_question_mode == "sync" and not self.prewarm:
                     questions_toolset: FunctionToolset[AgentContext] = FunctionToolset()
 
                     @questions_toolset.tool
@@ -905,6 +919,8 @@ class AcpTurn(AbstractHarnessPlugin):
                         return {"action": result.action}
 
                     toolsets = (*toolsets, questions_toolset)
+            if self.ask_user_question_mode == "async" and not context.unattended and not self.prewarm:
+                capabilities = (*capabilities, AsyncUserInteractionCapability())
             async with bridge.prepare(run_context, capabilities=capabilities, toolsets=toolsets) as scope:
                 if self.shell_review is not None and not self.prewarm:
                     _bind_shell_review(binding, scope.context, interactions)

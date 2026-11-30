@@ -1138,6 +1138,7 @@ class ThreadRepository:
         activity_changed: bool = True,
         updated_at: datetime | None = None,
         clear_compaction: bool = False,
+        clear_external: bool = False,
         clear_acp_state: bool = False,
         acp_state_json: str | None = None,
         edit_source: Thread | None = None,
@@ -1176,9 +1177,11 @@ class ThreadRepository:
                         "Conversation history changed. Reopen the message.", code="thread_branch_stale"
                     )
             await settle_compaction(session, thread_id, settlement=compaction_settlement, clear=clear_compaction)
-            from .tool_executions import consume_completions
+            from .tool_executions import consume_completions, supersede_external
 
             await consume_completions(session, thread_id, tool_completions)
+            if clear_external:
+                await supersede_external(session, thread_id)
             if clear_acp_state:
                 record.acp_state_json = acp_state_json
             if edit_source is not None:

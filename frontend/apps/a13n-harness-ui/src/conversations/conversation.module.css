@@ -2606,3 +2606,80 @@ div:has(+ .execution) > .assistantMessage {
 .acpPlan li[data-status="in_progress"] {
   color: var(--foreground);
 }
+
+.asyncQuestions {
+  position: relative;
+  flex-shrink: 0;
+  width: min(var(--harness-reading-width), 100% - 84px);
+  margin: 4px auto 0;
+  background: var(--a13n-elevated);
+  border: 1px solid var(--a13n-border-soft);
+  box-shadow: 0 4px 16px color-mix(in oklab, var(--foreground) 10%, transparent);
+  border-radius: 16px;
+  min-width: 0;
+}
+.asyncQuestionHeader,
+.asyncQuestionFooter {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  font-size: var(--a13n-text-interface);
+}
+.asyncQuestionTitle {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 6px;
+  min-width: 0;
+  margin-right: auto;
+}
+.asyncQuestionTitle span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.asyncQuestionPager {
+  min-width: 3ch;
+  text-align: center;
+  color: var(--a13n-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.asyncQuestionBody {
+  min-height: 0;
+  max-height: min(272px, calc(var(--visible-height, 100dvh) * 0.36));
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 0 12px;
+}
+.asyncQuestionBody .question {
+  padding: 4px 0;
+}
+.asyncQuestionBody .answerOption {
+  padding: 4px 8px;
+  margin-block: 3px;
+}
+.asyncQuestionFooter {
+  justify-content: flex-end;
+  padding: 6px 12px 8px;
+}
+.asyncQuestionFooter [role="alert"] {
+  color: var(--destructive);
+  margin-right: auto;
+  overflow-wrap: anywhere;
+}
+@container conversation-page (max-width: 600px) {
+  .asyncQuestions {
+    width: 100%;
+  }
+}
+@media (pointer: coarse) {
+  .asyncQuestionHeader button,
+  .asyncQuestionFooter button,
+  .asyncQuestionBody .answerOption {
+    min-height: 44px;
+  }
+}
+:global([data-keyboard-open]) .asyncQuestionBody {
+  max-height: min(120px, calc(var(--visible-height, 100dvh) * 0.25));
+}

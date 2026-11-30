@@ -122,6 +122,7 @@ class CliShell:
         self.interaction: DecisionInteraction | None = None
         self.mcp_input: McpInteraction | None = None
         self.selection: Selection | None = None
+        self.async_question_count = 0
         self.question_card: QuestionCard | None = None
         self.selector_focused = True
         self.menu_title = ""
@@ -534,11 +535,19 @@ class CliShell:
             hint = "draft only · preparing"
         if self.selection or self.interaction:
             hint = "Enter to confirm · Esc to go back"
+        elif self.async_question_count:
+            hint = f"/questions ({self.async_question_count}) · {hint}"
         width = max(1, self.app.output.get_size().columns)
         title = f" {label} "
         suffix = f" {hint} " if width >= 60 else ""
         if width < 60 and not (self.selection or self.interaction):
-            mode = "Scroll" if self.mouse else "Select"
+            mode = (
+                f"/questions ({self.async_question_count})"
+                if self.async_question_count
+                else "Scroll"
+                if self.mouse
+                else "Select"
+            )
             if get_cwidth(title) + len(mode) + 2 <= width:
                 suffix = f" {mode} "
         return FormattedText(
@@ -687,6 +696,8 @@ class CliShell:
                 await changed.wait()
                 changed.clear()
                 thread_id = backend.thread_id
+                self.async_question_count = len(await backend.open_questions())
+                self.app.invalidate()
                 # Drain the foreground reader without blocking summary delivery.
                 if self.busy and self.job is not None:
                     await asyncio.shield(asyncio.gather(self.job, return_exceptions=True))
@@ -699,6 +710,7 @@ class CliShell:
                     record
                     for record in records
                     if record.foreground_released
+                    and record.external_kind is None
                     and record.completed_at is not None
                     and record.execution_id not in noticed
                 ]
@@ -1991,6 +2003,11 @@ class CliShell:
                 self.emit("Goal is unavailable while preparing.")
             elif argument is not None:
                 self.send_prompt(argument.strip(), goal=True)
+        elif name == "questions":
+            if self.backend is None:
+                self.emit("Questions are unavailable while preparing.")
+            else:
+                self.emit(await self.backend.questions(invocation.arguments), kind="questions")
         elif name == "executions":
             if self.backend is None:
                 self.emit("Tool execution inspection is unavailable while preparing.")

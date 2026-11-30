@@ -378,7 +378,8 @@ async def test_builtin_bot_policy_workspace_and_on_demand_project_tools(tmp_path
             names = {tool.name for tool in info.function_tools}
             if thread_id != BOT_THREAD_ID:
                 assert not {"create_project", "read_project_memory", "publish_bot_message"} & names
-                assert "ask_user_question" in names
+                assert "ask_user_question_async" in names
+                assert "ask_user_question" not in names
                 yield "Working Thread result"
                 return
             assert {

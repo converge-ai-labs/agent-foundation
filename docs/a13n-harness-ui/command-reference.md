@@ -313,6 +313,7 @@ The tables group commands by task. “Busy” means the parser allows the comman
 | `/status`                                                               | Yes  | Inspect Model, context, Environment, and subscription usage.                           |
 | `/ps`                                                                   | Yes  | Inspect observed processes and last reported status.                                   |
 | `/executions [offset\|cancel execution-id]`                             | Yes  | Page through retained tool executions or request cancellation.                         |
+| `/questions [answer execution-id answers-json\|dismiss execution-id]`   | Yes  | List, answer, or dismiss open async questions.                                         |
 | `/subagents [execution-id\|next]`                                       | Yes  | Inspect child executions and retained output.                                          |
 | `/usage [all\|root\|subagents\|details\|subscription\|accounts\|reset]` | Yes  | Inspect Thread usage, subscription limits, accounts, or confirmed Codex reset credits. |
 

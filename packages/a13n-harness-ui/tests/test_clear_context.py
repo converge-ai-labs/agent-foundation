@@ -206,6 +206,8 @@ async def test_clear_context_failure_preserves_selected_head(tmp_path: Path, mon
 
 async def test_clear_context_discards_deferred_requests_and_old_timeout(tmp_path: Path, monkeypatch) -> None:
     path = _write_configuration(tmp_path)
+    with path.open("a") as config:
+        config.write("tools: {ask_user_question_mode: sync}\n")
 
     async def resolve(self, context, model_id):
         async def model(messages, info):

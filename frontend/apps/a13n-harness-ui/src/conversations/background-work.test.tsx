@@ -101,6 +101,25 @@ it("deduplicates background Shell observations and leaves foreground executions 
     ),
   ).toHaveLength(0);
 });
+it("shows client tools but leaves asynchronous questions to the composer", () => {
+  const tools = ["ask_user_question", "client_tool"].map(
+    (kind) =>
+      ({
+        execution_id: kind,
+        tool_name: kind,
+        status: "running",
+        foreground_released: true,
+        external_kind: kind,
+        available_actions: ["cancel"],
+      }) as Schema<"ToolExecutionView">,
+  );
+  expect(
+    backgroundItems("root", [], tools, [], t).map(
+      (item) => item.tool?.execution_id,
+    ),
+  ).toEqual(["client_tool"]);
+});
+
 function setup(
   children: Schema<"ChildExecutionView">[],
   tools: Schema<"ToolExecutionView">[] = [],

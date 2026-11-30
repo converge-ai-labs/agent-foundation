@@ -67,6 +67,14 @@ COMMANDS = (
     Command("status", "Show Model, context, Environment, and subscription usage.", busy=True),
     Command("ps", "Inspect observed background processes and their last reported status.", busy=True),
     Command(
+        "questions",
+        "List open questions, answer with a JSON list, or dismiss a question.",
+        "[answer execution-id answers-json|dismiss execution-id]",
+        maximum=3,
+        raw_tail=True,
+        busy=True,
+    ),
+    Command(
         "executions",
         "Inspect retained tool executions; optionally cancel one.",
         "[offset|cancel execution-id]",

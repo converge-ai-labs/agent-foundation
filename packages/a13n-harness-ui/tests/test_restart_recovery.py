@@ -507,7 +507,7 @@ async def test_child_restores_with_active_or_completed_parent(
 
 async def test_questions_stay_waiting_without_timeout_or_automatic_answer(tmp_path, monkeypatch):
     root = _write_configuration(tmp_path)
-    root.write_text(root.read_text() + "tools:\n  interaction_timeout_seconds: 0.3\n")
+    root.write_text(root.read_text() + "tools:\n  interaction_timeout_seconds: 0.3\n  ask_user_question_mode: sync\n")
     settings = _settings(tmp_path / "state")
     requests = 0
 

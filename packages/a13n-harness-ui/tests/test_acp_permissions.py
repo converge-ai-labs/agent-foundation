@@ -431,6 +431,9 @@ async def _one_shot_shell_check(path, tmp_path):
 @pytest.mark.anyio
 async def test_unsupported_external_input_fails_tool(tmp_path, monkeypatch):
     path = await _seed(tmp_path, monkeypatch)
+    config = yaml.safe_load(path.read_text())
+    config["tools"]["ask_user_question_mode"] = "sync"
+    path.write_text(yaml.safe_dump(config))
 
     async def ask(messages, info):
         returns = [part for message in messages for part in message.parts if isinstance(part, ToolReturnPart)]

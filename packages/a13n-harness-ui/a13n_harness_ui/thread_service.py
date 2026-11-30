@@ -570,6 +570,7 @@ class ThreadService:
                 read_model=read_model,
                 excerpt=rewind.excerpt,
                 clear_compaction=True,
+                clear_external=True,
                 edit_source=rewind.thread,
                 clear_acp_state=True,
                 acp_state_json=rewind.acp_state.model_dump_json() if rewind.acp_state is not None else None,
@@ -846,6 +847,7 @@ class ThreadService:
                 read_model=read_model,
                 activity_changed=False,
                 clear_compaction=True,
+                clear_external=True,
                 clear_acp_state=True,
             )
             await self._store.publish_work(thread_id, published, state)

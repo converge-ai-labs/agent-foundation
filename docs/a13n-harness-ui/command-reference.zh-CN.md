@@ -313,6 +313,7 @@ ChatGPT 的默认流程使用粘贴回调 URL。本地浏览器回调支持 Code
 | `/status`                                                               | 是         | 查看 Model、上下文、Environment 和订阅用量。                |
 | `/ps`                                                                   | 是         | 查看观测到的进程及最后报告状态。                            |
 | `/executions [offset\|cancel execution-id]`                             | 是         | 分页查看保留的工具执行或请求取消。                          |
+| `/questions [answer execution-id answers-json\|dismiss execution-id]`   | 是         | 查看、回答或关闭待处理的异步问题。                          |
 | `/subagents [execution-id\|next]`                                       | 是         | 查看子级执行和保留输出。                                    |
 | `/usage [all\|root\|subagents\|details\|subscription\|accounts\|reset]` | 是         | 查看 Thread 用量、订阅限额、账户或需确认的 Codex 重置额度。 |
 

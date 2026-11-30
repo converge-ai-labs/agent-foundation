@@ -168,6 +168,7 @@ async def test_acp_turn_runs_in_harness_and_reuses_session(tmp_path: Path) -> No
             events.append,
             toolsets=(toolset,),
             inputs=inputs,
+            ask_user_question_mode="sync",
         )
 
     def executable(plugin: AcpTurn):
@@ -1915,6 +1916,7 @@ async def test_acp_active_steer_uses_one_resident_session(
                 allow_acp_interrupt=case not in {"queued", "stop"},
             )
             assert result.accepted is (case != "unknown")
+            assert result.delivery == ("unknown" if case == "unknown" else None)
             if case == "queued":
                 result = await app.steer_root_operation(
                     receipt_id=receipt.receipt_id,

@@ -3955,5 +3955,19 @@
   "Domain restrictions or tool permissions require a Host backend.": "域名限制或工具权限要求使用主机后端。",
   "Download web resources": "下载网页资源",
   "Recommended model tools & built-in subagents": "推荐的模型工具和内置子智能体",
-  "The starter Agent includes Web Search and Scrape with a route for the selected model.": "起步智能体包含网页搜索和抓取，其后端顺序根据所选模型设置。"
+  "The starter Agent includes Web Search and Scrape with a route for the selected model.": "起步智能体包含网页搜索和抓取，其后端顺序根据所选模型设置。",
+"Open questions": "待答问题",
+  "Open questions: {{total}}": "待答问题：{{total}}",
+  "Minimize questions": "收起问题",
+  "Expand questions": "展开问题",
+  "Previous question": "上一个问题",
+  "Next question": "下一个问题",
+  "Dismiss": "忽略",
+  "Send answer": "发送回答",
+  "This question changed. Refresh to see its current state.": "此问题已发生变化。刷新以查看当前状态。",
+  "Structured questions": "结构化问题",
+  "Allow agents to ask questions": "允许智能体提问",
+  "Question mode": "提问模式",
+  "Async (floating, non-blocking)": "异步（浮动卡片，不阻塞）",
+  "Sync (blocking)": "同步（阻塞）"
 }

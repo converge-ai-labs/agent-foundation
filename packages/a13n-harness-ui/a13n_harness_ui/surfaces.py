@@ -6,8 +6,10 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Annotated, Literal, Self
 
+from a13n_harness import ExternalExecutionKind
 from a13n_harness.context_breakdown import ContextBreakdown
 from a13n_harness.toolsets.file_media import NativeInputMediaKind
+from a13n_harness.toolsets.interaction import AskUserQuestionRequest
 from a13n_stream_protocol import ContentMetadata
 from a13n_stream_protocol.citations import Citation
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator, model_validator
@@ -522,6 +524,7 @@ class RootControlResult(SurfaceModel):
     receipt_id: str = Field(min_length=1, max_length=128)
     accepted: bool
     enqueue_id: str | None = Field(default=None, min_length=1, max_length=256)
+    delivery: Literal["unknown"] | None = None
 
 
 class ApprovalDecision(SurfaceModel):
@@ -718,6 +721,36 @@ class ThreadWork(SurfaceModel):
     children: ChildStatusCounts
 
 
+class ExternalQuestionView(SurfaceModel):
+    kind: Literal["ask_user_question"]
+    awaiting_response: bool
+    arguments: AskUserQuestionRequest
+
+
+class ExternalClientToolView(SurfaceModel):
+    kind: Literal["client_tool"]
+    awaiting_response: bool
+    arguments: dict[str, JsonValue]
+
+
+type ExternalToolExecutionView = Annotated[ExternalQuestionView | ExternalClientToolView, Field(discriminator="kind")]
+
+
+class ToolExecutionResponse(SurfaceModel):
+    status: Literal["succeeded", "failed"]
+    value: JsonValue = None
+    error: str | None = Field(default=None, min_length=1, max_length=4096)
+
+    @model_validator(mode="after")
+    def matching_outcome(self) -> Self:
+        fields = self.model_fields_set
+        if self.status == "succeeded" and "value" in fields and "error" not in fields:
+            return self
+        if self.status == "failed" and self.error and self.error.strip() and "value" not in fields:
+            return self
+        raise ValueError("Supply value on success or a nonempty error on failure.")
+
+
 class ToolExecutionView(SurfaceModel):
     """Detached execution status; output is read separately without acknowledgement."""
 
@@ -734,6 +767,8 @@ class ToolExecutionView(SurfaceModel):
     delivery_acknowledged: bool = False
     cancel_requested: bool = False
     available_actions: tuple[Literal["cancel"], ...] = ()
+    external_kind: ExternalExecutionKind | None = None
+    external: ExternalToolExecutionView | None = None
 
 
 class ToolExecutionOutputView(SurfaceModel):

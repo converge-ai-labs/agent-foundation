@@ -69,6 +69,29 @@ const liveCall: DisplayBlock = {
   done: true,
 };
 
+it("leaves historical async questions within collapsed tool activity", () => {
+  render(
+    <ConversationTranscript
+      threadId="one"
+      entries={[
+        input,
+        saved(1, [{ ...call(), tool_name: "ask_user_question_async" }]),
+        saved(2, [{ ...result(), tool_name: "ask_user_question_async" }]),
+      ]}
+      turns={[turn]}
+      localInputs={[]}
+      blocks={[]}
+    />,
+  );
+  expect(screen.queryByText("Which scope?")).toBeNull();
+  expect(screen.queryByRole("radio")).toBeNull();
+  expect(
+    screen
+      .getByRole("button", { name: /Work log/ })
+      .getAttribute("aria-expanded"),
+  ).toBe("false");
+});
+
 it("keeps question receipts between independently keyed execution stretches without adding an input or Turn", () => {
   const entries = [
     input,
