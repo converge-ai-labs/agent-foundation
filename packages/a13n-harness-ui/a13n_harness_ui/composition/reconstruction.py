@@ -20,6 +20,7 @@ from a13n_harness import (
     SubagentDefinition,
 )
 from a13n_harness.capabilities import (
+    AsyncUserInteractionCapability,
     CompactionCapability,
     SubagentCapability,
     ToolExecutionCapability,
@@ -51,11 +52,16 @@ from a13n_harness.tools.tool_search import grouped_tool_name
 from a13n_harness.toolsets.computer import ComputerToolset
 from a13n_harness.toolsets.file_media import NativeInputMediaKind
 from a13n_harness.toolsets.files import FileToolset
+from a13n_harness.toolsets.interaction import (
+    ASK_USER_QUESTION_ASYNC_TOOL_NAME,
+    ASK_USER_QUESTION_TOOL_NAME,
+    UserInteractionToolset,
+)
 from a13n_harness.toolsets.shell import ShellToolset
 from pydantic_ai import RunContext, ToolOutput
 from pydantic_ai.capabilities import AbstractCapability, CapabilityOrdering
 from pydantic_ai.messages import TextContent
-from pydantic_ai.toolsets import AbstractToolset, ToolsetTool, WrapperToolset
+from pydantic_ai.toolsets import AbstractToolset, CombinedToolset, DynamicToolset, ToolsetTool, WrapperToolset
 from pydantic_ai.usage import UsageLimits
 
 from a13n_harness_ui.compaction import BackgroundCompaction
@@ -137,6 +143,25 @@ class ReconstructedAgent:
 
 def _finish_bot_silently() -> None:
     """Finish this Bot turn without adding a final user-facing reply."""
+
+
+class _ResumingUserInteraction(AbstractCapability[AgentContext]):
+    """Keep the exact legacy deferred target mounted only during step-zero replay."""
+
+    id = "a13n-harness-ui.resuming-user-interaction"
+
+    def get_toolset(self) -> AbstractToolset[AgentContext]:
+        def legacy(ctx: RunContext[AgentContext]) -> AbstractToolset[AgentContext] | None:
+            if ctx.run_step == 0 and ctx.deps.deferred_tools_supported:
+                return UserInteractionToolset().get_toolset()
+            return None
+
+        return CombinedToolset(
+            (
+                AsyncUserInteractionCapability().get_toolset(),
+                DynamicToolset(legacy, per_run_step=True, id="a13n-user-interaction"),
+            )
+        )
 
 
 class _GlobalGuidanceCapability(AbstractModelContextCapability):
@@ -307,6 +332,8 @@ class AgentReconstructor:
         organization: MemoryOrganizationRun | None = None,
         background_compaction: BackgroundCompaction | None = None,
         acp_turn: AcpTurn | None = None,
+        unattended: bool = False,
+        resume_legacy_question: bool = False,
     ) -> ReconstructedAgent:
         if composition.memory_organization:
             if organization is None:
@@ -433,6 +460,16 @@ class AgentReconstructor:
                     and environment_profile.adapter_key == FULL_CONTROL_PROFILE.adapter_key
                 ),
                 coordinator_skills=composition.role == "coordinator",
+                question_mode=(
+                    composition.ask_user_question_mode
+                    if not subagent
+                    and not unattended
+                    and composition.coordinator_thread_id is None
+                    and node.source_kind not in {"bot", "memory"}
+                    and composition.role != "worker"
+                    else None
+                ),
+                resume_legacy_question=resume_legacy_question,
             )
             model_resolver = HarnessUiModelResolver(
                 model_recipes,
@@ -569,6 +606,8 @@ class AgentReconstructor:
         model_recipes: dict[str, ResolvedModelRecipe],
         native_default_tools: bool,
         coordinator_skills: bool = False,
+        question_mode: Literal["async", "sync"] | None = None,
+        resume_legacy_question: bool = False,
     ) -> AgentDefinition[str | None]:
         recipe_id = model_recipe_id(node.model)
         previous = model_recipes.setdefault(recipe_id, node.model)
@@ -586,6 +625,13 @@ class AgentReconstructor:
         local_sources: dict[str, AbstractCapability[Any]] = {}
         for recipe, item in zip(recipes, selected, strict=True):
             capability = item.capability
+            if recipe.capability == "user_interaction":
+                if question_mode is None:
+                    continue
+                if question_mode == "async":
+                    capability = (
+                        _ResumingUserInteraction() if resume_legacy_question else AsyncUserInteractionCapability()
+                    )
             if recipe.guardian_credits and isinstance(capability, ToolPermissionsCapability):
                 capability = ToolPermissionsCapability(
                     capability.permissions,
@@ -599,13 +645,16 @@ class AgentReconstructor:
             capabilities.append(_GlobalGuidanceCapability(node.global_guidance))
         mcp_sources = {item.server_id: self._mcp_capability(item) for item in node.mcp_servers}
         capabilities.extend(mcp_sources.values())
+        selected_tools = node.tools
+        if selected_tools is not None and question_mode == "async" and ASK_USER_QUESTION_TOOL_NAME in selected_tools:
+            selected_tools = tuple(dict.fromkeys((*selected_tools, ASK_USER_QUESTION_ASYNC_TOOL_NAME)))
         tool_search = (
             ToolSearchPlan(
                 groups={
                     name: ToolSearchSelection(
                         description=group.description,
                         capabilities=tuple(mcp_sources[source] for source in group.mcp_servers)
-                        + tuple(local_sources[source] for source in group.capabilities),
+                        + tuple(local_sources[source] for source in group.capabilities if source in local_sources),
                         plugins=group.harness_plugins,
                     )
                     for name, group in node.tool_search.groups.items()
@@ -618,7 +667,7 @@ class AgentReconstructor:
         eligible_children = _eligible_children(node, agent_creation)
         if subagent_capability is not None and (root or eligible_children):
             capabilities.append(subagent_capability)
-        if node.tools is not None:
+        if selected_tools is not None:
             # Controls are derived presentation, not authority for every member.
             # Filter the actual canonical target directory before generating them.
             controls = (
@@ -669,9 +718,26 @@ class AgentReconstructor:
                     controls |= FileToolset.available_names((FILE_EXECUTION_ACTIONS,))
                 if environment.get("shell_enabled") is False:
                     controls |= ShellToolset.available_names(FILE_EXECUTION_ACTIONS)
+            allowed = set(selected_tools)
+            # An explicit question selector follows the global mode, including
+            # its Tool Search group prefix. Legacy replay retains the old name
+            # at step zero without requiring it on later model steps.
+            for name in selected_tools:
+                prefix, separator, local_name = name.rpartition("__")
+                if local_name not in {"ask_user_question", "ask_user_question_async"}:
+                    continue
+                allowed.discard(name)
+                legacy = prefix + separator + "ask_user_question"
+                if question_mode == "sync":
+                    allowed.add(legacy)
+                elif question_mode == "async":
+                    allowed.add(legacy + "_async")
+                    if resume_legacy_question:
+                        allowed.add(legacy)
+                        controls |= {legacy}
             capabilities.append(
                 _ToolAllowlistCapability(
-                    names=frozenset(node.tools),
+                    names=frozenset(allowed),
                     optional_controls=controls,
                     mcp_groups={
                         source.id: name

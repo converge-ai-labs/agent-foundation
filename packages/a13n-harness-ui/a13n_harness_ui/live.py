@@ -38,6 +38,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, PrivateAttr, TypeA
 
 from a13n_harness_ui.display_history import DisplayPublication
 from a13n_harness_ui.errors import LivePresentationError
+from a13n_harness_ui.guest_tool_privacy import guest_item
 from a13n_harness_ui.mcp_apps.models import AppReference
 from a13n_harness_ui.notification_origin import BrowserId
 from a13n_harness_ui.retained_size import retained_size
@@ -158,10 +159,13 @@ class _RootStream:
     apps: dict[str, AppReference] = field(default_factory=dict)
     continuation: DisplayContinuation | None = None
 
-    def capture(self) -> RootStreamReplay:
+    def capture(self, guest: bool = False) -> RootStreamReplay:
         events = []
         checkpoints = set()
-        for item in self.items.values():
+        for original in self.items.values():
+            item = guest_item(original) if guest else original
+            if item is None:
+                continue
             value = item.content.get("value")
             source = value.get("event") if isinstance(value, dict) else None
             if item.content.get("name") == "a13n.harness_ui.checkpoint" and isinstance(source, dict):
@@ -181,13 +185,23 @@ class _RootStream:
                     identity=f"{self.run_id}:{item.id}:{item.last_stream_id}",
                 )
             )
+        continuation = self.continuation
+        if guest and continuation is not None:
+            # Connection-local parsers may retain partial owner tool arguments.
+            continuation = continuation.model_copy(
+                update={
+                    "arguments": None,
+                    "fragments": type(continuation.fragments)(),
+                    "observer": type(continuation.observer)(),
+                }
+            )
         events.extend(
             fragment_custom_event(
                 CustomEvent(
                     name="a13n.display.snapshot",
                     value={
                         "items": [],
-                        "continuation": self.continuation.model_dump(mode="json") if self.continuation else None,
+                        "continuation": continuation.model_dump(mode="json") if continuation else None,
                     },
                 ),
                 identity=f"{self.run_id}:snapshot:{self.continuation.position if self.continuation else '0-0'}",
@@ -312,9 +326,15 @@ class LiveSubscription:
     """One App-owned best-effort detailed stream with an explicit cutover."""
 
     def __init__(
-        self, subscriber: _LiveSubscriber, cursor: LiveCursor, root_stream: RootStreamReplay | None = None
+        self,
+        subscriber: _LiveSubscriber,
+        cursor: LiveCursor,
+        root_stream: RootStreamReplay | None = None,
+        *,
+        guest: bool = False,
     ) -> None:
         self._subscriber = subscriber
+        self._guest = guest
         self._cursor = cursor
         self.root_stream = root_stream
         self._interrupted_event: LiveEvent | None = None
@@ -336,7 +356,7 @@ class LiveSubscription:
         synchronous with publication on the owning event loop.
         """
         stream = self._subscriber.root_stream
-        return stream.capture() if stream is not None and stream.run_id == run_id else None
+        return stream.capture(self._guest) if stream is not None and stream.run_id == run_id else None
 
     def recover_root_stream(self, run_id: str | None) -> LiveRecovery | None:
         """Resume overflowed delivery at a compact cut, preserving queued events.
@@ -349,7 +369,7 @@ class LiveSubscription:
         stream = subscriber.root_stream
         if not subscriber.gap or stream is None or (run_id is not None and stream.run_id != run_id):
             return None
-        replay = stream.capture()
+        replay = stream.capture(self._guest)
         incomplete = subscriber.uncovered_gap
         subscriber.gap = False
         subscriber.uncovered_gap = False
@@ -629,6 +649,7 @@ class HarnessUiLiveHub:
         *,
         root_thread_id: str | None = None,
         after: LiveCursor | None = None,
+        guest: bool = False,
     ) -> AsyncGenerator[LiveSubscription]:
         """Install a subscriber atomically at the current or supplied sequence cutover."""
 
@@ -660,6 +681,7 @@ class HarnessUiLiveHub:
                 subscriber,
                 LiveCursor(epoch=self._epoch, sequence=start_sequence),
                 None,
+                guest=guest,
             )
             # Items and parser continuations are replaced on publication. Freeze
             # their membership at the same cut as the queue, then encode off-loop.
@@ -669,7 +691,7 @@ class HarnessUiLiveHub:
             del root_stream
         try:
             if baseline is not None:
-                subscription.root_stream = await to_thread.run_sync(baseline.capture)
+                subscription.root_stream = await to_thread.run_sync(baseline.capture, guest)
                 del baseline
             yield subscription
         finally:

@@ -8465,6 +8465,39 @@
               "default": 20,
               "title": "Limit"
             }
+          },
+          {
+            "name": "active",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Active"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "const": "external",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Kind"
+            }
           }
         ],
         "responses": {
@@ -8489,6 +8522,64 @@
                 "schema": {
                   "$ref": "#/components/schemas/HTTPValidationError"
                 }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/threads/{thread_id}/tool-executions/{execution_id}/respond": {
+      "post": {
+        "summary": "Respond Tool Execution",
+        "operationId": "respond_tool_execution_api_threads__thread_id__tool_executions__execution_id__respond_post",
+        "parameters": [
+          {
+            "name": "thread_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Thread Id"
+            }
+          },
+          {
+            "name": "execution_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Execution Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ToolExecutionView"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ToolExecutionResponse"
               }
             }
           }
@@ -12839,6 +12930,26 @@
           "tool_name"
         ],
         "title": "ApprovalRequestView"
+      },
+      "AskUserQuestionRequest": {
+        "additionalProperties": false,
+        "description": "Exact deferred request schema presented by the Host.",
+        "properties": {
+          "questions": {
+            "items": {
+              "$ref": "#/components/schemas/UserQuestion"
+            },
+            "maxItems": 4,
+            "minItems": 1,
+            "title": "Questions",
+            "type": "array"
+          }
+        },
+        "required": [
+          "questions"
+        ],
+        "title": "AskUserQuestionRequest",
+        "type": "object"
       },
       "Authentication": {
         "properties": {
@@ -18576,6 +18687,65 @@
         ],
         "title": "ExpiryStatus"
       },
+      "ExternalClientToolView": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "client_tool",
+            "title": "Kind",
+            "type": "string"
+          },
+          "awaiting_response": {
+            "title": "Awaiting Response",
+            "type": "boolean"
+          },
+          "arguments": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "title": "Arguments",
+            "type": "object"
+          }
+        },
+        "required": [
+          "kind",
+          "awaiting_response",
+          "arguments"
+        ],
+        "title": "ExternalClientToolView",
+        "type": "object"
+      },
+      "ExternalExecutionKind": {
+        "enum": [
+          "ask_user_question",
+          "client_tool"
+        ],
+        "type": "string"
+      },
+      "ExternalQuestionView": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "ask_user_question",
+            "title": "Kind",
+            "type": "string"
+          },
+          "awaiting_response": {
+            "title": "Awaiting Response",
+            "type": "boolean"
+          },
+          "arguments": {
+            "$ref": "#/components/schemas/AskUserQuestionRequest"
+          }
+        },
+        "required": [
+          "kind",
+          "awaiting_response",
+          "arguments"
+        ],
+        "title": "ExternalQuestionView",
+        "type": "object"
+      },
       "ExternalRequestView": {
         "properties": {
           "request_id": {
@@ -18637,6 +18807,23 @@
           "tool_name"
         ],
         "title": "ExternalRequestView"
+      },
+      "ExternalToolExecutionView": {
+        "discriminator": {
+          "mapping": {
+            "ask_user_question": "#/components/schemas/ExternalQuestionView",
+            "client_tool": "#/components/schemas/ExternalClientToolView"
+          },
+          "propertyName": "kind"
+        },
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/ExternalQuestionView"
+          },
+          {
+            "$ref": "#/components/schemas/ExternalClientToolView"
+          }
+        ]
       },
       "FailureView": {
         "additionalProperties": false,
@@ -24472,6 +24659,18 @@
               }
             ],
             "title": "Enqueue Id"
+          },
+          "delivery": {
+            "anyOf": [
+              {
+                "type": "string",
+                "const": "unknown"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Delivery"
           }
         },
         "additionalProperties": false,
@@ -28853,6 +29052,28 @@
             },
             "title": "Available Actions",
             "type": "array"
+          },
+          "external_kind": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExternalExecutionKind"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "external": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExternalToolExecutionView"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "required": [
@@ -35179,6 +35400,40 @@
           "prompt"
         ],
         "title": "SteerRequest",
+        "type": "object"
+      },
+      "ToolExecutionResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "status": {
+            "enum": [
+              "succeeded",
+              "failed"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "value": {
+            "$ref": "#/components/schemas/JsonValue"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "maxLength": 4096,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "title": "ToolExecutionResponse",
         "type": "object"
       },
       "CreateThreadRequest": {

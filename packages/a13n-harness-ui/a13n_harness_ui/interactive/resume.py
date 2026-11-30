@@ -265,7 +265,7 @@ class ResumeBrowser:
     def _bindings(self) -> KeyBindings:
         keys = KeyBindings()
 
-        @keys.add("escape", eager=True)
+        @keys.add("escape")
         @keys.add("c-c", eager=True)
         def back(event: KeyPressEvent) -> None:
             if self.saving:

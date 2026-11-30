@@ -707,6 +707,34 @@ export function ResourceFields({
                     ]}
                   />
                 </SettingsSection>
+                <SettingsSection title={t("Structured questions")}>
+                  <SettingsToggle
+                    label={t("Allow agents to ask questions")}
+                    checked={
+                      get(["tools", "enable_ask_user_question"]) !== false
+                    }
+                    onCheckedChange={(value) =>
+                      set(["tools", "enable_ask_user_question"], value)
+                    }
+                  />
+                  <ChoiceField
+                    label={t("Question mode")}
+                    value={text(["tools", "ask_user_question_mode"]) || "async"}
+                    disabled={
+                      get(["tools", "enable_ask_user_question"]) === false
+                    }
+                    onValueChange={(value) =>
+                      set(["tools", "ask_user_question_mode"], value)
+                    }
+                    options={[
+                      {
+                        value: "async",
+                        label: t("Async (floating, non-blocking)"),
+                      },
+                      { value: "sync", label: t("Sync (blocking)") },
+                    ]}
+                  />
+                </SettingsSection>
                 <SettingsSection
                   variant="grouped"
                   title={t("Keyboard shortcuts")}

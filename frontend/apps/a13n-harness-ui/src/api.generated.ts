@@ -3002,6 +3002,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/threads/{thread_id}/tool-executions/{execution_id}/respond": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Respond Tool Execution */
+        post: operations["respond_tool_execution_api_threads__thread_id__tool_executions__execution_id__respond_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/threads/{thread_id}/tool-executions/{execution_id}/output": {
         parameters: {
             query?: never;
@@ -4332,6 +4349,14 @@ export interface components {
              * @default true
              */
             override_allowed?: boolean;
+        };
+        /**
+         * AskUserQuestionRequest
+         * @description Exact deferred request schema presented by the Host.
+         */
+        AskUserQuestionRequest: {
+            /** Questions */
+            questions: components["schemas"]["UserQuestion"][];
         };
         /** Authentication */
         Authentication: {
@@ -6327,6 +6352,33 @@ export interface components {
          * @enum {string}
          */
         ExpiryStatus: "valid" | "expiring" | "expired" | "unknown" | "not_applicable";
+        /** ExternalClientToolView */
+        ExternalClientToolView: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "client_tool";
+            /** Awaiting Response */
+            awaiting_response: boolean;
+            /** Arguments */
+            arguments: {
+                [key: string]: components["schemas"]["JsonValue"];
+            };
+        };
+        /** @enum {string} */
+        ExternalExecutionKind: "ask_user_question" | "client_tool";
+        /** ExternalQuestionView */
+        ExternalQuestionView: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "ask_user_question";
+            /** Awaiting Response */
+            awaiting_response: boolean;
+            arguments: components["schemas"]["AskUserQuestionRequest"];
+        };
         /** ExternalRequestView */
         ExternalRequestView: {
             /** Request Id */
@@ -6354,6 +6406,7 @@ export interface components {
              */
             metadata_omitted?: boolean;
         };
+        ExternalToolExecutionView: components["schemas"]["ExternalQuestionView"] | components["schemas"]["ExternalClientToolView"];
         /** FailureView */
         FailureView: {
             /** Code */
@@ -8430,6 +8483,8 @@ export interface components {
             accepted: boolean;
             /** Enqueue Id */
             enqueue_id?: string | null;
+            /** Delivery */
+            delivery?: "unknown" | null;
         };
         /** RootExecutionView */
         RootExecutionView: {
@@ -10048,6 +10103,10 @@ export interface components {
              * @default []
              */
             available_actions?: "cancel"[];
+            /** @default null */
+            external_kind?: components["schemas"]["ExternalExecutionKind"] | null;
+            /** @default null */
+            external?: components["schemas"]["ExternalToolExecutionView"] | null;
         };
         /**
          * ToolImageView
@@ -12409,6 +12468,17 @@ export interface components {
         SteerRequest: {
             /** Prompt */
             prompt: string;
+        };
+        /** ToolExecutionResponse */
+        ToolExecutionResponse: {
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "succeeded" | "failed";
+            value?: components["schemas"]["JsonValue"];
+            /** Error */
+            error?: string | null;
         };
         /** CreateThreadRequest */
         CreateThreadRequest: {
@@ -18501,6 +18571,8 @@ export interface operations {
             query?: {
                 offset?: number;
                 limit?: number;
+                active?: boolean | null;
+                kind?: "external" | null;
             };
             header?: never;
             path: {
@@ -18517,6 +18589,42 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ToolExecutionView"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    respond_tool_execution_api_threads__thread_id__tool_executions__execution_id__respond_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                thread_id: string;
+                execution_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ToolExecutionResponse"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ToolExecutionView"];
                 };
             };
             /** @description Validation Error */

@@ -215,7 +215,10 @@ export function backgroundItems(
       call,
     };
   });
-  for (const tool of tools.filter((tool) => tool.foreground_released)) {
+  for (const tool of tools.filter(
+    (tool) =>
+      tool.foreground_released && tool.external_kind !== "ask_user_question",
+  )) {
     const call = calls.find(
       (call) =>
         (call.toolCallId ?? call.id) === tool.tool_call_id ||

@@ -3988,5 +3988,20 @@
   "Domain restrictions or tool permissions require a Host backend.": "Domain restrictions or tool permissions require a Host backend.",
   "Download web resources": "Download web resources",
   "Recommended model tools & built-in subagents": "Recommended model tools & built-in subagents",
-  "The starter Agent includes Web Search and Scrape with a route for the selected model.": "The starter Agent includes Web Search and Scrape with a route for the selected model."
+  "The starter Agent includes Web Search and Scrape with a route for the selected model.": "The starter Agent includes Web Search and Scrape with a route for the selected model.",
+"Open questions": "Open questions",
+  "Open questions: {{total}}": "Open questions: {{total}}",
+  "Minimize questions": "Minimize questions",
+  "Expand questions": "Expand questions",
+  "Previous question": "Previous question",
+  "Next question": "Next question",
+  "Dismiss": "Dismiss",
+  "Type another answer…": "Type another answer…",
+  "Select multiple": "Select multiple",
+  "This question changed. Refresh to see its current state.": "This question changed. Refresh to see its current state.",
+  "Structured questions": "Structured questions",
+  "Allow agents to ask questions": "Allow agents to ask questions",
+  "Question mode": "Question mode",
+  "Async (floating, non-blocking)": "Async (floating, non-blocking)",
+  "Sync (blocking)": "Sync (blocking)"
 }

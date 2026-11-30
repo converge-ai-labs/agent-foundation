@@ -11,6 +11,7 @@ from pathlib import Path
 import yaml
 from a13n_harness.input import RunInputValue
 from a13n_stream_protocol import CustomEventAssembler
+from pydantic import TypeAdapter, ValidationError
 
 from a13n_harness_ui.app import HarnessUiApp
 from a13n_harness_ui.cli import CliRequest
@@ -40,6 +41,7 @@ from a13n_harness_ui.storage import (
     ThreadConfigurationPatch,
 )
 from a13n_harness_ui.surfaces import (
+    ExternalQuestionView,
     NewThreadDefaults,
     RootOperationStatus,
     RunModelOverrides,
@@ -48,6 +50,8 @@ from a13n_harness_ui.surfaces import (
     ThreadDeferredResponse,
     ThreadPage,
     ThreadSummary,
+    ToolExecutionResponse,
+    ToolExecutionView,
     TranscriptPage,
 )
 from a13n_harness_ui.thread_files import ComposerInput
@@ -649,6 +653,76 @@ class SessionBackend:
         if review.truncated or review.omitted:
             lines.append("Review preview is incomplete; omitted content is not approval evidence.")
         return "\n".join(lines)
+
+    async def open_questions(self) -> tuple[ToolExecutionView, ...]:
+        if self.thread_id is None:
+            return ()
+        try:
+            records = await self.app.tool_executions(self.thread_id, active=True, kind="external")
+        except ThreadError as exc:
+            if exc.code == "thread_missing":
+                return ()
+            raise
+        return tuple(
+            record
+            for record in records
+            if isinstance(record.external, ExternalQuestionView) and record.external.awaiting_response
+        )
+
+    async def questions(self, arguments: tuple[str, ...]) -> str:
+        thread_id = self.thread_id
+        if thread_id is None:
+            return "No active conversation."
+        opened = await self.open_questions()
+        if arguments == ("list",):
+            if not opened:
+                return "No open questions."
+            lines = []
+            for record in opened:
+                external = record.external
+                assert isinstance(external, ExternalQuestionView)
+                lines.append(f"Question · {record.execution_id}")
+                example = []
+                for index, question in enumerate(external.arguments.questions, start=1):
+                    lines.append(f"  {index}. {question.question}")
+                    for option in question.options:
+                        lines.append(f"     {option.label} — {option.description}")
+                    first = question.options[0].label
+                    example.append([first] if question.multi_select else first)
+                lines.append(f"  /questions answer {record.execution_id} {json.dumps(example, ensure_ascii=False)}")
+                lines.append(f"  /questions dismiss {record.execution_id}")
+            return "\n".join(lines)
+        if not (
+            (len(arguments) == 2 and arguments[0] == "dismiss") or (len(arguments) == 3 and arguments[0] == "answer")
+        ):
+            raise ValueError("Usage: /questions [list|answer execution-id answers-json|dismiss execution-id]")
+        action, execution_id = arguments[:2]
+        question_view = next((item.external for item in opened if item.execution_id == execution_id), None)
+        if not isinstance(question_view, ExternalQuestionView):
+            raise ValueError("That question is no longer open. Use /questions list to refresh the list.")
+        if action == "dismiss":
+            await self.app.cancel_tool_execution(thread_id, execution_id)
+            return "Question dismissed."
+        try:
+            values = TypeAdapter(list[str | list[str]]).validate_json(arguments[-1], strict=True)
+        except ValidationError:
+            raise ValueError("Supply a JSON list with one string or list of strings per question.") from None
+        questions = question_view.arguments.questions
+        if len(values) != len(questions):
+            raise ValueError(f"Supply exactly {len(questions)} answers in question order.")
+        await self.app.respond_tool_execution(
+            thread_id,
+            execution_id,
+            ToolExecutionResponse.model_validate(
+                {
+                    "status": "succeeded",
+                    "value": {
+                        "answers": {question.question: value for question, value in zip(questions, values, strict=True)}
+                    },
+                }
+            ),
+        )
+        return "Answer sent."
 
     async def tool_executions(self, arguments: tuple[str, ...] = ()) -> str:
         thread_id = self.thread_id

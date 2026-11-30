@@ -44,6 +44,7 @@ defaults:
 ```yaml title="a13n-harness-ui.yaml — tools, input, and subagents"
 tools:
   enable_ask_user_question: true
+  ask_user_question_mode: async
   enable_codeact: true
   interaction_timeout_seconds: 120
 input:
@@ -61,6 +62,7 @@ subagents:
 ```
 
 - `tools.enable_ask_user_question` / `enable_codeact`：全局开关，同时约束自动启用与智能体显式声明。
+- `tools.ask_user_question_mode`：默认 `async`，智能体可继续工作，你可以在 [WebUI](webui.md#pending-questions-approvals-and-external-results) 或[终端](everyday-use.md#approvals-and-questions)回答。选择 `sync` 会在提问时暂停运行。WebUI 中可打开 **设置 → 对话** 切换模式。
 - `input.steering_mode`：`immediate`（默认）立即中断模型生成或释放受支持的工具等待；`queued` 在下一个安全边界送达。
 - `agent_creation`：统一控制智能体创建新对话、Worker 与子智能体时允许及默认使用的智能体和模型；旧版 `subagents.dynamic.{allowed_models, default_model}` 加载时会自动提升到 `agent_creation`（若与新字段冲突则报错），在 WebUI 保存时自动迁移。
 

@@ -32,7 +32,13 @@ a13n-harness-ui
 
 ## 审批与结构化提问
 
-当敏感工具调用或 `ask_user_question` 挂起执行时，界面会弹出交互式决策卡片：
+收到异步提问时，输入框会显示提示，智能体可以继续工作。按 **F3**、**Alt+Q**，或输入 `/questions` 打开提问卡片。有多条待处理请求时，先从列表中选择一条。
+
+- 用**上/下方向键**选择选项，多选题用 **Space** 勾选，也可按 **Tab** 输入自定义答案。按 **Enter** 确认并继续；确认最后一道题后立即发送，即使智能体仍在运行。
+- 在选项区，用**左/右方向键**切换同一请求中的题目，用 **Ctrl+P/Ctrl+N** 切换请求。编辑时按 **Esc** 先返回选项，再按一次收起卡片；也可按 **Ctrl+C** 直接收起。聊天草稿和未提交的答案都会保留。
+- 按 **Ctrl+X** 关闭当前请求，不会唤醒智能体。编写脚本时，可用 `/questions list` 查看待处理请求并复制答复命令。
+
+工具审批和 `sync` 模式下的提问会暂停运行并打开决策卡片：
 
 - **工具审批：** 核对工具名、参数与风险摘要，使用方向键选择 **Approve once**（批准一次）、**Deny**（拒绝）或 **Deny with reason**（附理由拒绝，引导模型调整方案）。
 - **结构化提问：** 使用 **Up/Down** 选择选项（多选题按 **Space** 勾选）并按 **Enter** 确认；或按 **Tab** 切入自由文本输入框填写自定义回答。
@@ -42,6 +48,7 @@ a13n-harness-ui
 ```yaml
 tools:
   enable_ask_user_question: true
+  ask_user_question_mode: async
   interaction_timeout_seconds: 120
   enable_codeact: true
 ```

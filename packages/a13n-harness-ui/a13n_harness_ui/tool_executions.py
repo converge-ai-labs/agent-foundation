@@ -7,7 +7,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from datetime import UTC, datetime
 from functools import partial
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from a13n_harness import (
     AgentIdentityRef,
@@ -15,12 +15,14 @@ from a13n_harness import (
     CodeActStateOwner,
     ToolExecutionRecord,
     ToolExecutionRuntime,
+    format_external_completion_notice,
 )
 from a13n_harness.environment.errors import EnvironmentProviderError, EnvironmentProviderErrorCategory
 from a13n_harness.environment.models import EnvironmentError
 from a13n_harness.environment.providers import EnvironmentRuntime
 from a13n_harness.execution_identity import format_execution_header
-from a13n_harness.tool_execution import StoredToolExecution
+from a13n_harness.tool_execution import ExternalExecutionState, StoredToolExecution
+from a13n_harness.toolsets.interaction import AskUserQuestionRequest
 from a13n_harness.toolsets.process_manager import recover_shell
 from a13n_logging import get_logger
 from anyio import CancelScope, Lock, sleep
@@ -33,13 +35,33 @@ from a13n_harness_ui.storage.tool_executions import ToolExecutionRepository
 
 if TYPE_CHECKING:
     from a13n_harness_ui.environment_runtime import EnvironmentRunService
-from a13n_harness_ui.surfaces import ToolExecutionView
+from a13n_harness_ui.surfaces import (
+    ExternalClientToolView,
+    ExternalQuestionView,
+    ExternalToolExecutionView,
+    ToolExecutionView,
+)
 
 
-def execution_view(record: ToolExecutionRecord) -> ToolExecutionView:
+def execution_view(record: ToolExecutionRecord, external: ExternalExecutionState | None = None) -> ToolExecutionView:
+    details: ExternalToolExecutionView | None = None
+    if external is not None:
+        if external.kind == "ask_user_question":
+            details = ExternalQuestionView(
+                kind=external.kind,
+                awaiting_response=external.awaiting_response,
+                arguments=AskUserQuestionRequest.model_validate(external.arguments),
+            )
+        else:
+            details = ExternalClientToolView(
+                kind=external.kind,
+                awaiting_response=external.awaiting_response,
+                arguments=external.arguments,
+            )
     return ToolExecutionView(
         **record.model_dump(exclude={"error", "sequential"}),
         available_actions=() if record.terminal else ("cancel",),
+        external=details,
     )
 
 
@@ -68,7 +90,9 @@ class ToolExecutions:
         self._retry: set[str] = set()
         self._deliveries: dict[str, CancelScope] = {}
         self._group: TaskGroup | None = None
-        self.deliver: Callable[[str, str, tuple[str, ...]], Awaitable[bool]] | None = None
+        self.deliver: Callable[[str, str, tuple[str, ...]], Awaitable[bool | Literal["unknown"]]] | None = None
+        if store is not None:
+            store.external_admitted = self.external_admitted
         self.changed: Callable[[str], Awaitable[None]] | None = None
         self.settled: Callable[[str], None] | None = None
         self._accepting = True
@@ -255,6 +279,10 @@ class ToolExecutions:
         for scope in self._deliveries.values():
             scope.cancel()
 
+    def external_admitted(self, thread_id: str) -> None:
+        self._changed.add(thread_id)
+        self.retry(thread_id, refresh=True)
+
     def _completed(self, record: ToolExecutionRecord) -> None:
         if not self._accepting or not record.foreground_released:
             self._notify_settled(record.thread_id)
@@ -336,19 +364,32 @@ class ToolExecutions:
                 completed = [record for record in records if record is not None and not record.delivery_acknowledged]
                 if not completed:
                     return
-                prompt = "Tool executions completed. Inspect or retrieve their retained results:\n" + "\n".join(
-                    format_execution_header(
-                        "Tool notification",
-                        record.tool_name,
-                        record.execution_id,
-                        "finished" if record.status == "succeeded" else record.status,
-                    )
-                    for record in completed
-                )
-                self._offered.setdefault(thread_id, set()).update(execution_ids)
-                if not await self.deliver(thread_id, prompt, tuple(record.execution_id for record in completed)):
-                    self._offered.get(thread_id, set()).difference_update(execution_ids)
-                    self._pending.setdefault(thread_id, set()).update(execution_ids)
+                notices = []
+                for record in completed:
+                    if record.external_kind is not None:
+                        execution = await self.runtime.result(thread_id, record.execution_id)
+                        if execution is not None and execution.external is not None:
+                            notices.append(format_external_completion_notice(execution))
+                    else:
+                        notices.append(
+                            format_execution_header(
+                                "Tool notification",
+                                record.tool_name,
+                                record.execution_id,
+                                "finished" if record.status == "succeeded" else record.status,
+                            )
+                        )
+                prompt = "Tool executions completed. Inspect or retrieve their retained results:\n" + "\n".join(notices)
+                ids = tuple(record.execution_id for record in completed)
+                self._offered.setdefault(thread_id, set()).update(ids)
+                delivery = await self.deliver(thread_id, prompt, ids)
+                if delivery == "unknown":
+                    if self.store is not None:
+                        with CancelScope(shield=True):
+                            await self.store.mark_uncertain(thread_id, ids)
+                elif not delivery:
+                    self._offered.get(thread_id, set()).difference_update(ids)
+                    self._pending.setdefault(thread_id, set()).update(ids)
                 elif self.store is not None:
                     self.retry(thread_id, refresh=True)
         except Exception:

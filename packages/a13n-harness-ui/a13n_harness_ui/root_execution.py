@@ -336,7 +336,11 @@ class RootRunExecutor:
             thread_files=thread_files,
             inputs=self._acp_inputs,
             interaction_timeout_seconds=source.document.tools.interaction_timeout_seconds,
-            ask_user_enabled=source.document.tools.enable_ask_user_question,
+            ask_user_question_mode=(
+                composition.ask_user_question_mode
+                if composition.coordinator_thread_id is None and composition.role != "worker"
+                else None
+            ),
             goal=goal,
             restart=restart,
             resume_from_restart=resume_from_restart,
@@ -839,6 +843,13 @@ class RootRunExecutor:
                 memory_positions=admission.memory_positions,
                 organization=admission.organization,
                 subagent_operator=self._subagent_operator,
+                unattended=self._unattended,
+                resume_legacy_question=deferred_resume is not None
+                and any(
+                    item.target_call.tool_name == "ask_user_question"
+                    or item.target_call.tool_name.endswith("__ask_user_question")
+                    for item in deferred_resume.requests.calls
+                ),
                 root_capabilities=(
                     *((MainAccountCapability(node.model.model_id, on_main_account),) if node.model is not None else ()),
                     *(
