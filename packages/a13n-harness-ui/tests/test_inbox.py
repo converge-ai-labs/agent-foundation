@@ -312,7 +312,15 @@ async def test_thread_mark_read_is_owner_only_scoped_and_bounded(tmp_path: Path)
                 mcp.item_id: False,
                 done.item_id: True,
             }
-            assert snapshot[call.item_id]["tool_call_id"] == call.tool_call_id
+            for item in (call, mcp, done):
+                post = snapshot[item.item_id]
+                assert (post["tool_call_id"], post["kind"], post["title"], post["message"]) == (
+                    item.tool_call_id,
+                    item.kind,
+                    item.title,
+                    item.message,
+                )
+                assert post["turn_id"] is None
             assert snapshot[call.item_id]["created_at"] == call.model_dump(mode="json")["created_at"]
             assert snapshot[call.item_id]["read_at"] is snapshot[call.item_id]["done_at"] is None
             assert snapshot[done.item_id]["done_at"] == done.model_dump(mode="json")["done_at"]

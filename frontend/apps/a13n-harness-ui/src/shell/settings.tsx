@@ -1,4 +1,4 @@
-import { useId, type ComponentProps } from "react";
+import { useId, type ComponentProps, type ReactNode } from "react";
 import {
   ChoiceField,
   Input,
@@ -102,7 +102,7 @@ export function SettingsToggle({
   description,
   ...props
 }: Omit<ComponentProps<typeof Switch>, "id"> & {
-  label: string;
+  label: ReactNode;
   description?: string;
 }) {
   const id = useId();

@@ -111,27 +111,27 @@ def validate_web_account(account: WebProviderResource) -> None:
 def selected_web_accounts(
     configuration: WebConfiguration, accounts: Iterable[WebProviderResource]
 ) -> tuple[tuple[WebProviderResource, bool, bool], ...]:
-    """Bind only explicitly named accounts; priority is an order, not an allowlist."""
-
-    def references(operation: Any) -> set[str]:
-        if operation.mode in {"off", "native"}:
-            return set()
-        return {operation.backend} if operation.backend else set(operation.backend_priority)
-
-    search = references(configuration.search)
-    scrape = references(configuration.scrape)
+    """Bind only accounts named in an operation's ordered backend list."""
+    search = set(configuration.search.backends or ()) - {"native", "default"}
+    scrape = set(configuration.scrape.backends or ()) - {"native", "default"}
     selected = []
     catalog = web_provider_catalog()
     available = {item.id: item for item in accounts}
     for account_id in search | scrape:
-        if account_id != "default" and account_id not in available:
+        if account_id not in available:
             raise CompositionError("A selected Web account is unavailable.", code="web_provider_missing")
     for account in available.values():
         if account.id not in search | scrape:
             continue
         definition = catalog.require(account.type)
         wants_search, wants_scrape = account.id in search, account.id in scrape
-        if (wants_search and not definition.supports_search) or (wants_scrape and not definition.supports_scrape):
+        if (wants_search and not definition.supports_search) or (
+            wants_scrape
+            and (
+                not definition.supports_scrape
+                or (configuration.scrape.restricted and not definition.supports_restricted_scrape)
+            )
+        ):
             raise CompositionError(
                 "The Web account does not support the selected operation.", code="web_provider_operation_unavailable"
             )

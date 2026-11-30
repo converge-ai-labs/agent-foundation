@@ -1237,7 +1237,7 @@ it("preserves Sandbox when switching an ACP default choice back to a native engi
   );
   expect(
     screen.queryByRole("switch", {
-      name: "Recommended tools & built-in subagents",
+      name: "Recommended model tools & built-in subagents",
     }),
   ).toBeNull();
   fireEvent.click(screen.getByRole("switch", { name: "Set as default agent" }));

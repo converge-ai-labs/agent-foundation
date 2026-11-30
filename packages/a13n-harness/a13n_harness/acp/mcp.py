@@ -42,6 +42,7 @@ from .transport import AcpError
 _MCP_VERSIONS = {"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"}
 _SERVER_NAME = "harness-host"
 _SERVER_PREFIXES = (f"mcp__{_SERVER_NAME}__", f"mcp_{_SERVER_NAME}_", f"{_SERVER_NAME}/", f"{_SERVER_NAME}.")
+_UNANCHORED_CALL_PREFIX = "acp-host:"
 _STDIO_URL = "A13N_ACP_MCP_URL"
 _STDIO_TOKEN = "A13N_ACP_MCP_TOKEN"
 _STDIO_SCRIPT = Path(__file__).with_name("_stdio.py")
@@ -53,6 +54,14 @@ def acp_host_tool_name(name: str) -> str:
         if name.startswith(prefix) and len(name) > len(prefix):
             return name[len(prefix) :]
     return name
+
+
+def acp_host_tool_turn_id(tool_call_id: str | None) -> str | None:
+    """Return the Run's input identity for a host call without a peer anchor."""
+    if tool_call_id is None or not tool_call_id.startswith(_UNANCHORED_CALL_PREFIX):
+        return None
+    run_id, _, _ = tool_call_id.removeprefix(_UNANCHORED_CALL_PREFIX).rpartition(":")
+    return run_id or None
 
 
 @dataclass(frozen=True)
@@ -143,11 +152,10 @@ class AcpHostToolScope:
         if not any(tool.name == name and tool.kind == "function" for tool in manager.tool_defs):
             raise RequestError.invalid_params({"code": "acp_tool_unavailable"})
         self._bridge._tool_call_started = True
+        # Each unanchored invocation has its own identity but links to the same turn.
+        call_id = anchor or f"{_UNANCHORED_CALL_PREFIX}{self.context.deps.run_id}:{secrets.token_hex(8)}"
         try:
-            # The fallback ID identifies the turn, not a fabricated tool card.
-            result = await manager.handle_call(
-                ToolCallPart(name, arguments, tool_call_id=anchor or self.context.deps.run_id)
-            )
+            result = await manager.handle_call(ToolCallPart(name, arguments, tool_call_id=call_id))
         except (ModelRetry, ValidationError) as exc:
             return _tool_result(str(exc), error=True)
         except (ApprovalRequired, CallDeferred):

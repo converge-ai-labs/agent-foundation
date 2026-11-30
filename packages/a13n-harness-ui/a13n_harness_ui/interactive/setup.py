@@ -83,7 +83,9 @@ _QUESTIONS = (
         "balanced",
     ),
     Question("thinking", "Reasoning effort", "high", ("low", "medium", "high", "xhigh")),
-    Question("tools", "Choose native Agent tools (Space toggles; Enter confirms; none keeps Host web only)", ""),
+    Question(
+        "tools", "Choose native Agent tools (Space toggles; Enter confirms; none keeps the starter Web capability)", ""
+    ),
     Question(
         "file_stores",
         "Provider file/vector store IDs (comma-separated; upload and index files with the provider first)",
@@ -440,7 +442,7 @@ class SetupWizard:
             return (
                 f"Tools for {route} ({authentication}). Recommendations are editable, not an account entitlement check.\n"
                 "Host web is always included: public HTTP fetch/download, keyless search and HTML-to-Markdown.\n"
-                "Native Search replaces Host search; native Web Fetch replaces Host scrape. No extra web keys needed.\n"
+                "Starter Web prefers model-native search or scrape where reviewed, with local fallback.\n"
                 "Memory requires a Host memory handler and is not available in this wizard. "
                 "Listed native tools follow adapter support; provider/model restrictions still apply.\n"
                 "Custom endpoints and unreviewed model IDs are not preselected: verify their native-tool support before enabling.\n"
@@ -733,7 +735,7 @@ class SetupWizard:
             route = self.tool_connection()[0] if question.key == "tools" else ""
             if route.startswith("google:") and "file_search" in keys and any(key != "file_search" for key in keys):
                 raise ValueError(
-                    "Google File Search cannot combine with other native tools. Deselect native search/fetch/code; Host web remains available."
+                    "Google File Search cannot combine with other native tools. Deselect other native tools."
                 )
             selected = ",".join(keys) or "none"
         elif question.choices:
@@ -963,7 +965,6 @@ class SetupWizard:
             result["primary_acp_agent"] = self.acp_candidate(name=self.values.get("name")).model_dump(mode="json")
             return result
         if not self.add_model and "tools" in self.values:
-            _route, authentication, _base_url = self.tool_connection()
             selected = tuple(key for key in self.values["tools"].split(",") if key != "none")
             stores: list[JsonValue] = list(self.values.get("file_stores", "").split(","))
             parameters: dict[str, dict[str, JsonValue]] = {
@@ -971,9 +972,7 @@ class SetupWizard:
                 "mcp_server": {"id": self.values.get("mcp_id", "remote"), "url": self.values.get("mcp_url", "")},
                 "advisor": {"model": self.values.get("advisor_model", "")},
             }
-            result["tool_capabilities"] = selected_tool_capabilities(
-                selected, authentication=authentication, parameters=parameters
-            )
+            result["tool_capabilities"] = selected_tool_capabilities(selected, parameters=parameters)
         if self.existing_model_id is not None:
             result["existing_model_id"] = self.existing_model_id
             return result

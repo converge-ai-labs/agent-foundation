@@ -12,7 +12,7 @@ from pydantic_ai import RunContext
 from pydantic_ai.capabilities import AbstractCapability, CapabilityOrdering, ToolSearch
 from pydantic_ai.capabilities._deferred_capability_loader import DeferredCapabilityLoader
 from pydantic_ai.models import ModelRequestContext, ModelResolutionContext
-from pydantic_ai.native_tools import WebSearchTool
+from pydantic_ai.native_tools import WebFetchTool, WebSearchTool
 from pydantic_ai.toolsets import AbstractToolset, ToolsetTool, WrapperToolset
 
 from a13n_harness._tool_selectors import match_selector as match_selector
@@ -130,13 +130,13 @@ class ToolPermissionsCapability(AbstractCapability[AgentContext]):
     async def before_model_request(
         self, ctx: RunContext[AgentContext], request_context: ModelRequestContext
     ) -> ModelRequestContext:
-        if self.permissions.resolve(ToolIdentity("web.search", "allow")) != "allow" and any(
-            isinstance(tool, WebSearchTool) for tool in request_context.model_request_parameters.native_tools
-        ):
-            raise DefinitionError(
-                "web.search permissions require Host search, not provider-native search.",
-                code="tool_permission_unsupported",
-            )
+        for operation, native_type in (("web.search", WebSearchTool), ("web.scrape", WebFetchTool)):
+            if self.permissions.resolve(ToolIdentity(operation, "allow")) != "allow" and any(
+                isinstance(tool, native_type) for tool in request_context.model_request_parameters.native_tools
+            ):
+                raise DefinitionError(
+                    f"{operation} permissions require Host execution.", code="tool_permission_unsupported"
+                )
         return request_context
 
     @classmethod

@@ -219,7 +219,16 @@ export function AgentFields({
               value=""
               onValueChange={(capability) => {
                 if (capability)
-                  add("capabilities", { capability, configuration: {} });
+                  add("capabilities", {
+                    capability,
+                    configuration:
+                      capability === "web"
+                        ? {
+                            search: { backends: ["default"] },
+                            scrape: { backends: ["default"] },
+                          }
+                        : {},
+                  });
               }}
               options={[
                 { value: "", label: t("Choose capability") },
@@ -228,11 +237,9 @@ export function AgentFields({
                     (item) =>
                       item.kind === "capability" &&
                       item.configurable &&
-                      ![
-                        "NativeTool",
-                        "native_image_generation",
-                        "working_state",
-                      ].includes(item.key) &&
+                      !["native_image_generation", "working_state"].includes(
+                        item.key,
+                      ) &&
                       !capabilities.some(
                         (selected) => selected.capability === item.key,
                       ),

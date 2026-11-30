@@ -26,7 +26,7 @@ def test_controls_are_opt_in_and_writes_require_review():
     group = default_toolsets()["execution_control"]
     assert not group.enabled
     assert set(group.tools) == {"create_thread", "send_thread_message", "interrupt_run"}
-    definition = next(item for item in catalog(frozenset()).items if item.key == "execution_control")
+    definition = next(item for item in catalog().items if item.key == "execution_control")
     assert all(tool.default_permission == "ask" for tool in definition.tools)
     assert not composer.configuration("model").toolsets["execution_control"].enabled
     for tool in TOOLS[:2]:

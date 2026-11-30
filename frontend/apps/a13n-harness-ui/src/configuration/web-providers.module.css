@@ -169,6 +169,109 @@
   justify-self: start;
   margin-top: 4px;
 }
+.webOptions {
+  display: grid;
+  gap: 0;
+}
+.webOperation {
+  display: grid;
+  gap: 4px;
+}
+.webOperation > :first-child :global([data-slot="settings-row-label"]) {
+  font-weight: 500;
+}
+.webOperation + .webOperation {
+  border-top: 1px solid var(--a13n-border-soft);
+}
+.operationLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.operationLabel > svg {
+  flex-shrink: 0;
+  color: var(--a13n-secondary);
+}
+.priorityBadge {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--a13n-selected);
+  color: var(--a13n-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+}
+.operationBranch {
+  display: grid;
+  gap: 8px;
+  margin: 0 0 12px 7px;
+  padding: 4px 0 4px 16px;
+  border-inline-start: 2px solid var(--a13n-border-soft);
+}
+.operationBranch :global([data-slot="settings-row"]) {
+  min-height: 36px;
+  padding-block: 6px;
+}
+.nativeOptions {
+  display: grid;
+  gap: 6px;
+}
+.nativeOptions > summary {
+  width: fit-content;
+  color: var(--a13n-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.nativeOptionsBody {
+  display: grid;
+  gap: 4px;
+  padding-inline-start: 12px;
+  border-inline-start: 1px solid var(--a13n-border-soft);
+}
+.hostSection {
+  display: grid;
+  gap: 6px;
+  padding-top: 4px;
+}
+.subLabel {
+  margin: 0;
+  color: var(--a13n-secondary);
+  font-size: 12px;
+  font-weight: 500;
+}
+.mutedHint {
+  margin: 0;
+  color: var(--a13n-tertiary, var(--a13n-secondary));
+  font-size: 12px;
+  line-height: 1.5;
+}
+.backendActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding-top: 2px;
+}
+.backendActions > :first-child {
+  flex: 0 1 auto;
+  width: auto;
+}
+.manageLink {
+  color: var(--a13n-secondary);
+  font-size: 12px;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.manageLink:hover {
+  color: var(--a13n-text);
+}
 @media (pointer: coarse) {
   .catalogItem {
     min-height: 44px;

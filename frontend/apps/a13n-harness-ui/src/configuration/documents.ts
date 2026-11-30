@@ -1,5 +1,6 @@
-import { isMap, parseDocument, stringify } from "yaml";
+import { isMap, isSeq, parseDocument, stringify } from "yaml";
 import { isCodexRoute } from "../model-route";
+import type { Schema } from "../transport/client";
 
 export type ResourceKind =
   | "model"
@@ -127,5 +128,35 @@ export function normalizeModelSourceForSave(source: string): string {
     !document.deleteIn(["settings", "openai_reasoning_mode"])
   )
     return source;
+  return document.toString();
+}
+
+/** Replace only upgraded capability nodes so unrelated YAML comments survive. */
+export function applyAgentCapabilityUpgrade(
+  source: string,
+  capabilities: Schema<"CapabilitySelection">[],
+): string {
+  const document = readDocument(source);
+  const existing = document?.get("capabilities", true);
+  if (!document || !isSeq(existing)) return source;
+  const old = document.toJS().capabilities as Schema<"CapabilitySelection">[];
+  const available = new Set(old.map((_, index) => index));
+  existing.items = capabilities.map((item) => {
+    const index = old.findIndex(
+      (value, index) =>
+        available.has(index) &&
+        value.capability === item.capability &&
+        (item.capability === "web" ||
+          JSON.stringify(value.configuration ?? {}) ===
+            JSON.stringify(item.configuration ?? {})),
+    );
+    if (index < 0) return document.createNode(item);
+    available.delete(index);
+    const node = existing.items[index];
+    if (isMap(node) && item.capability === "web") {
+      node.set("configuration", document.createNode(item.configuration ?? {}));
+    }
+    return node;
+  });
   return document.toString();
 }

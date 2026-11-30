@@ -29,7 +29,12 @@ import {
 import { ConversationTranscript } from "./transcript";
 import { ThreadDraft, encode, values } from "./draft";
 import { TransportContext } from "../transport/context";
-import { ApiError, type Schema, type Transport } from "../transport/client";
+import {
+  ApiError,
+  NetworkError,
+  type Schema,
+  type Transport,
+} from "../transport/client";
 
 function MessageStream() {
   const draft = useDraft("thread-one");
@@ -1805,9 +1810,7 @@ it("keeps history subscribers quiet during typing and acknowledgements, but obse
   expect(screen.getByText("accepted:accepted")).toBeTruthy();
 });
 
-it("preserves an upload error from the server even when it matches application copy", async () => {
-  const { i18n } = await import("../i18n");
-  await i18n.changeLanguage("zh-CN");
+function renderAttachmentComposer(fetch: Transport["fetch"]) {
   const draft = new ThreadDraft();
   vi.spyOn(draft, "connect").mockReturnValue({
     presence: () => {},
@@ -1819,36 +1822,112 @@ it("preserves an upload error from the server even when it matches application c
     participants: {},
     update_base64: encode(Y.encodeStateAsUpdate(draft.doc)),
   });
-  const message = "Upload failed. Retry or remove the attachment.";
-  const transport = {
-    fetch: vi.fn().mockRejectedValue(new Error(message)),
-  } as unknown as Transport;
   const query = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
+  const view = render(
+    <QueryClientProvider client={query}>
+      <TransportContext value={{ fetch } as Transport}>
+        <ComposerDrafts value={new Map([["thread-one", draft]])}>
+          <Composer
+            threadId="thread-one"
+            activity={{ state: "inactive" } as Schema<"RootActivityView">}
+            profile={{ display_name: "Alice", color: "#2563eb" }}
+            unauthorized={() => {}}
+            reconcile={() => {}}
+          />
+        </ComposerDrafts>
+      </TransportContext>
+    </QueryClientProvider>,
+  );
+  return {
+    selectFiles: (files: File[]) =>
+      fireEvent.change(view.container.querySelector('input[type="file"]')!, {
+        target: { files },
+      }),
+    dispose: () => {
+      view.unmount();
+      query.clear();
+    },
+  };
+}
+
+it.each([
+  ["count", 9, 1, "最多可选择八个附件。"],
+  ["total size", 3, 7 * 1024 * 1024, "所选附件总大小超过 20 MiB。"],
+])(
+  "localizes the attachment %s limit",
+  async (_limit, count, size, message) => {
+    const { i18n } = await import("../i18n");
+    await i18n.changeLanguage("zh-CN");
+    const fetch = vi.fn();
+    const { selectFiles, dispose } = renderAttachmentComposer(fetch);
+    try {
+      const content = new Uint8Array(size);
+      selectFiles(
+        Array.from(
+          { length: count },
+          (_, i) => new File([content], `${i}.txt`),
+        ),
+      );
+      expect(screen.getByRole("alert").textContent).toBe(message);
+      expect(fetch).not.toHaveBeenCalled();
+    } finally {
+      dispose();
+      await i18n.changeLanguage("en");
+    }
+  },
+);
+
+it.each(["remove", "retry"])(
+  "localizes a network upload failure and clears it on %s",
+  async (action) => {
+    const { i18n } = await import("../i18n");
+    await i18n.changeLanguage("zh-CN");
+    const fetch = vi
+      .fn()
+      .mockRejectedValueOnce(new NetworkError(new TypeError("Failed to fetch")))
+      .mockResolvedValueOnce(
+        Response.json({ attachment_id: "attachment-one", name: "notes.txt" }),
+      );
+    const { selectFiles, dispose } = renderAttachmentComposer(fetch);
+    try {
+      selectFiles([new File(["x"], "notes.txt", { type: "text/plain" })]);
+      expect((await screen.findByRole("alert")).textContent).toBe(
+        "无法连接服务器。请检查网络连接后重试。",
+      );
+      if (action === "remove") {
+        fireEvent.click(
+          screen.getByRole("button", { name: /^移除 notes\.txt/ }),
+        );
+        expect(
+          screen.queryByRole("button", { name: /^移除 notes\.txt/ }),
+        ).toBeNull();
+      } else {
+        fireEvent.click(screen.getByRole("button", { name: /^notes\.txt - / }));
+        await screen.findByRole("button", { name: "notes.txt" });
+        expect(fetch).toHaveBeenCalledTimes(2);
+      }
+      expect(screen.queryByRole("alert")).toBeNull();
+    } finally {
+      dispose();
+      await i18n.changeLanguage("en");
+    }
+  },
+);
+
+it("preserves an upload error from the server even when it matches application copy", async () => {
+  const { i18n } = await import("../i18n");
+  await i18n.changeLanguage("zh-CN");
+  const message = "Upload failed. Retry or remove the attachment.";
+  const { selectFiles, dispose } = renderAttachmentComposer(
+    vi.fn().mockRejectedValue(new ApiError(message, 413)),
+  );
   try {
-    const view = render(
-      <QueryClientProvider client={query}>
-        <TransportContext value={transport}>
-          <ComposerDrafts value={new Map([["thread-one", draft]])}>
-            <Composer
-              threadId="thread-one"
-              activity={{ state: "inactive" } as Schema<"RootActivityView">}
-              profile={{ display_name: "Alice", color: "#2563eb" }}
-              unauthorized={() => {}}
-              reconcile={() => {}}
-            />
-          </ComposerDrafts>
-        </TransportContext>
-      </QueryClientProvider>,
-    );
-    fireEvent.change(view.container.querySelector('input[type="file"]')!, {
-      target: { files: [new File(["x"], "notes.txt", { type: "text/plain" })] },
-    });
-    expect((await screen.findByRole("alert")).textContent).toContain(message);
+    selectFiles([new File(["x"], "notes.txt", { type: "text/plain" })]);
+    expect((await screen.findByRole("alert")).textContent).toBe(message);
   } finally {
-    cleanup();
-    query.clear();
+    dispose();
     await i18n.changeLanguage("en");
   }
 });

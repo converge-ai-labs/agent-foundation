@@ -14,7 +14,7 @@ Inspect available toolsets and schemas via `GET /api/v1/toolsets`, and enable th
 | `files`    | Inspect, search, read, and edit workspace files                | Mounted [Environment](environments.md) (default on) |
 | `shell`    | Run commands and manage processes                              | Mounted [Environment](environments.md) (default on) |
 | `computer` | Desktop screenshot, pointer/keyboard, and accessibility        | Desktop-enabled sandbox template                    |
-| `web`      | `search`, `scrape`, `fetch`, and `download`                    | Web provider for search/scrape                      |
+| `web`      | `search`, `scrape`, `fetch`, and `download`                    | Model-native or Web provider for search/scrape      |
 | `memory`   | Read and update attached Memory Spaces                         | Attached [Memory](memory.md)                        |
 | `assets`   | Publish environment files to the workspace asset store         | Enabled on the agent revision                       |
 | `browser`  | Automate a managed or attached Chromium [Browser](browsers.md) | Thread browser binding                              |
@@ -25,7 +25,7 @@ Enable granular platform groups under **Advanced / Platform Features** (`agents`
 
 ## Web search and scrape
 
-Add a search or scrape provider (Tavily, Brave Search, Firecrawl, Exa, etc.) under **Providers → Add provider**, then attach its ID in the agent's `web` toolset:
+Configure an ordered `backends` list for `search` and `scrape` in the agent's `web` toolset. Put `"native"` first to prefer the model provider (live web access defaults to `true`; set `native.external_web_access: false` to restrict to cached results), and add Web provider IDs registered under **Providers → Add provider** (Tavily, Brave Search, Firecrawl, Exa, etc.) for Host execution or fallback:
 
 ```json
 {
@@ -33,7 +33,10 @@ Add a search or scrape provider (Tavily, Brave Search, Firecrawl, Exa, etc.) und
     "web": {
       "enabled": true,
       "tools": {
-        "search": {"enabled": true, "config": {"provider_id": "wprov_search_123", "max_results": 5}},
+        "search": {
+          "enabled": true,
+          "config": {"backends": ["native", "wprov_search_123"], "max_results": 5}
+        },
         "fetch": {"enabled": true}
       }
     }

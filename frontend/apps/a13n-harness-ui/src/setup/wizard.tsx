@@ -736,7 +736,9 @@ export function SetupWizard({
                         <SetupToggle
                           label={
                             configureDefaults
-                              ? t("Recommended tools & built-in subagents")
+                              ? t(
+                                  "Recommended model tools & built-in subagents",
+                                )
                               : t("Recommended model tools")
                           }
                           checked={selection.tool_capabilities == null}
@@ -747,6 +749,11 @@ export function SetupWizard({
                             })
                           }
                         />
+                        <p className="text-sm text-muted-foreground">
+                          {t(
+                            "The starter Agent includes Web Search and Scrape with a route for the selected model.",
+                          )}
+                        </p>
                         {configureDefaults ? (
                           <>
                             {codex && (

@@ -44,7 +44,7 @@ Harness UI enumerates the declarative Capability authoring catalog. `ToolPermiss
 
 The remaining catalog includes:
 
-- native Pydantic AI declarative Capability types;
+- the explicitly exposed upstream `DetectLoops` Capability;
 - the closed Harness first-party declarative set;
 - Harness UI-owned selectable Capabilities;
 - exact custom types admitted through the Harness UI Host capability catalog.
@@ -55,7 +55,7 @@ An unavailable, ambiguous, unloadable, or configuration-invalid Agent Capability
 
 Only effective Capability selections enter a newly captured Run composition and its dependency provenance. Skipping an explicitly configured default Capability does not reintroduce it with default settings. Global tool switches and mandatory Host/runtime authority remain enforced. This tolerance applies to source selection, not reconstruction of immutable captures, runtime hook failures, unsupported native model requests, or incompatible stored Capability state; those failures retain their existing semantics.
 
-`NativeTool` configuration uses the upstream `from_spec` reconstruction so both a flat `{kind: web_search, ...}` mapping and an explicit `{tool: {kind: web_search, ...}}` mapping produce typed native tools, not dictionaries. An Agent and its captured composition may contain multiple `NativeTool` entries to compose different tools. Other Capability keys retain their unique-selection rule; native tool merging and support remain upstream semantics.
+Explicit YAML can still resolve upstream Pydantic AI types, including `NativeTool` and `Citations`. `NativeTool` configuration uses upstream `from_spec` reconstruction so both a flat `{kind: x_search, ...}` mapping and an explicit `{tool: {kind: x_search, ...}}` mapping produce typed native tools, not dictionaries. An Agent and its captured composition may contain multiple `NativeTool` entries to compose different tools. Other Capability keys retain their unique-selection rule; effective selections reject duplicate native tool IDs and managed Web conflicts at configuration validation. Compatible legacy native Web entries are lifted into `web` as described in [Agent composition](02-agent-composition-and-snapshots.md#web-provider-accounts).
 
 The selectable `native_image_generation` key constructs Harness `NativeImageGenerationCapability`, validating its configuration as native `ImageGenerationTool` options and injecting Harness UI's Thread-file saver. The saver is never authored or persisted as a configuration value. This is native generation with saving, not Pydantic AI's separate image API/fallback Capability. [Native Image Generation](../a13n-harness/16-input-model-and-output.md#native-image-generation) owns its result semantics; [Thread file mounts](04-projects-threads-and-environments.md#thread-file-mount) owns the UI destination.
 

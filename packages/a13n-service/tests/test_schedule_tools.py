@@ -65,7 +65,7 @@ async def test_schedule_discovery_selection_and_group_scope(service, scripted_mo
         del http.headers["x-workspace-id"]
         assert (await http.post(f"/api/v1/runs/{lease.run_id}/interrupt")).status_code == 403
 
-    group = next(item for item in catalog(frozenset()).items if item.key == "schedules")
+    group = next(item for item in catalog().items if item.key == "schedules")
     assert group.platform and not group.default_enabled
     assert {tool.key: tool.default_permission for tool in group.tools} == {
         **dict.fromkeys(READS, "allow"),

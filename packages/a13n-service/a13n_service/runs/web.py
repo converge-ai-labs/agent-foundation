@@ -9,7 +9,7 @@ checks every address a host resolves to when it connects.
 
 from collections.abc import AsyncGenerator, AsyncIterator, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from urllib.parse import urljoin
 
 import httpx2
@@ -37,7 +37,7 @@ from a13n_harness.providers.web.options import ScrapeOptions, SearchOptions
 from a13n_harness.tools import current_invocation_scope
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from a13n_service.infra.errors import ServiceError, invalid
+from a13n_service.infra.errors import ServiceError
 from a13n_service.infra.outbound import open_http
 from a13n_service.resources.agents.toolsets import WebTools
 from a13n_service.resources.providers.service import ResolvedProvider, resolve_provider
@@ -52,10 +52,12 @@ _REDIRECTS = frozenset({301, 302, 303, 307, 308})
 
 @dataclass(frozen=True, slots=True)
 class ResolvedWeb:
-    """The provider serving each of the agent's search and scrape tools, with its operation bounds."""
+    """The ordered Host backends and shared operation bounds for one Run."""
 
-    search: tuple[ResolvedProvider, SearchOptions] | None
-    scrape: tuple[ResolvedProvider, ScrapeOptions] | None
+    search: tuple[ResolvedProvider, ...] = ()
+    scrape: tuple[ResolvedProvider, ...] = ()
+    search_options: SearchOptions = field(default_factory=SearchOptions)
+    scrape_options: ScrapeOptions = field(default_factory=ScrapeOptions)
 
 
 async def resolve_web(
@@ -66,42 +68,36 @@ async def resolve_web(
     *,
     authority: ExecutionAuthority,
 ) -> ResolvedWeb | None:
-    """The selected web providers, enabled and usable under the run's authority; no external I/O."""
+    """Resolve selected Host providers in route order; native execution needs no provider row."""
     if tools is None:
         return None
-    search, scrape = None, None
-    if (selected := tools.search) is not None:
-        search = (
-            await _provider(session, actor, scope, selected.provider_id, authority),
-            SearchOptions(
-                max_results=selected.max_results,
-                allow_domains=selected.allow_domains,
-                deny_domains=selected.deny_domains,
-            ),
-        )
-    if (selected := tools.scrape) is not None:
-        scrape = (
-            await _provider(session, actor, scope, selected.provider_id, authority),
-            ScrapeOptions(
-                max_content_bytes=selected.max_content_bytes,
-                allow_domains=selected.allow_domains,
-                deny_domains=selected.deny_domains,
-            ),
-        )
-    return ResolvedWeb(search, scrape)
 
+    async def providers(backends: tuple[str, ...]) -> tuple[ResolvedProvider, ...]:
+        return tuple(
+            [
+                await resolve_provider(session, actor, WebProviderRow, scope, provider_id, authority=authority)
+                for provider_id in backends
+                if provider_id != "native"
+            ]
+        )
 
-async def _provider(
-    session: AsyncSession,
-    actor: Principal,
-    scope: WorkspaceScope,
-    provider_id: str | None,
-    authority: ExecutionAuthority,
-) -> ResolvedProvider:
-    # Revision validation requires the provider; a stored selection without one is refused, never guessed.
-    if provider_id is None:
-        raise invalid("toolsets", "web search and scrape need a web provider")
-    return await resolve_provider(session, actor, WebProviderRow, scope, provider_id, authority=authority)
+    search, scrape = tools.search, tools.scrape
+    return ResolvedWeb(
+        search=() if search is None else await providers(search.backends),
+        scrape=() if scrape is None else await providers(scrape.backends),
+        search_options=SearchOptions()
+        if search is None
+        else SearchOptions(
+            max_results=search.max_results, allow_domains=search.allow_domains, deny_domains=search.deny_domains
+        ),
+        scrape_options=ScrapeOptions()
+        if scrape is None
+        else ScrapeOptions(
+            max_content_bytes=scrape.max_content_bytes,
+            allow_domains=scrape.allow_domains,
+            deny_domains=scrape.deny_domains,
+        ),
+    )
 
 
 @asynccontextmanager
@@ -111,28 +107,30 @@ async def open_web(
     """The run's `RunBindings.web`; provider handles stay open until the context exits."""
     policy = runtime.endpoint_policy.for_run(configuration)
     async with AsyncExitStack() as stack:
-        searches: tuple[WebSearchBackendBinding, ...] = ()
-        scrapes: tuple[WebScrapeBackendBinding, ...] = ()
-        if web.search is not None:
-            provider, options = web.search
+        searches: list[WebSearchBackendBinding] = []
+        scrapes: list[WebScrapeBackendBinding] = []
+        for provider in web.search:
             opened = await stack.enter_async_context(
-                open_search_backend(provider, options, registry=runtime.registry, keys=runtime.keys, policy=policy)
+                open_search_backend(
+                    provider, web.search_options, registry=runtime.registry, keys=runtime.keys, policy=policy
+                )
             )
-            searches = (
-                WebSearchBackendBinding(opened.backend_id, _CheckedSearch(opened.provider, provider.id, check)),
+            searches.append(
+                WebSearchBackendBinding(opened.backend_id, _CheckedSearch(opened.provider, provider.id, check))
             )
-        if web.scrape is not None:
-            provider, options = web.scrape
+        for provider in web.scrape:
             opened = await stack.enter_async_context(
-                open_scrape_backend(provider, options, registry=runtime.registry, keys=runtime.keys, policy=policy)
+                open_scrape_backend(
+                    provider, web.scrape_options, registry=runtime.registry, keys=runtime.keys, policy=policy
+                )
             )
             checked = _CheckedScrape(opened.provider, provider.id, check)
-            scrapes = (WebScrapeBackendBinding(opened.backend_id, checked, opened.supports_domain_restrictions),)
+            scrapes.append(WebScrapeBackendBinding(opened.backend_id, checked, opened.supports_domain_restrictions))
         yield WebBinding(
             client=_HostTransport(policy, runtime.settings.providers.response_bytes),
             policy=_EndpointGuard(policy),
-            search_backends=searches,
-            scrape_backends=scrapes,
+            search_backends=tuple(searches),
+            scrape_backends=tuple(scrapes),
         )
 
 

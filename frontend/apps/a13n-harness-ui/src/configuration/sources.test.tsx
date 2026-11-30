@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
+import { parse } from "yaml";
 import {
   act,
   cleanup,
@@ -79,9 +80,21 @@ it("retains unsaved configuration on cancel and navigates only after confirmed d
   expect(drafts.has(path)).toBe(false);
 });
 
-function mountEditor(kind: string, isNew = true) {
+function mountEditor(
+  kind: string,
+  isNew = true,
+  upgrade?: {
+    content: string;
+    capabilities: {
+      capability: string;
+      configuration: Record<string, unknown>;
+    }[];
+  },
+) {
   const path = `${kind}s/${kind}-one.yaml`;
-  const content = `kind: ${kind}\nid: ${kind}-one\nname: Example\ncustom: keep\n`;
+  const content =
+    upgrade?.content ??
+    `kind: ${kind}\nid: ${kind}-one\nname: Example\ncustom: keep\n`;
   const drafts = new Map<string, SourceDraft>([
     [
       path,
@@ -93,6 +106,7 @@ function mountEditor(kind: string, isNew = true) {
       },
     ],
   ]);
+  if (upgrade) drafts.clear();
   const client = {
     GET: vi.fn(async () => ({
       data: {
@@ -101,6 +115,7 @@ function mountEditor(kind: string, isNew = true) {
         content_available: true,
         source_digest: "original",
         resource_kind: kind,
+        upgraded_capabilities: upgrade?.capabilities,
       },
     })),
     POST: vi.fn(async () => ({ data: {} })),
@@ -248,4 +263,46 @@ it("localizes known source types while keeping paths and search across language 
     });
     queries.clear();
   }
+});
+
+it("opens upgraded legacy Web YAML clean, discards edits, and writes the canonical route on save", async () => {
+  const capabilities = [
+    {
+      capability: "web",
+      configuration: {
+        search: { backends: ["native", "default"] },
+        scrape: { backends: ["default"] },
+      },
+    },
+  ];
+  const { client, drafts, path, user } = mountEditor("agent", false, {
+    content:
+      "kind: agent\nid: agent-one\nname: Example\ncapabilities:\n  - capability: web\n    configuration: {search: {mode: auto}}\n",
+    capabilities,
+  });
+  await screen.findByRole("heading", { name: "Example" });
+  expect(screen.queryByText("Unsaved changes")).toBeNull();
+  expect(drafts.get(path)?.digest).toBe("original");
+  await user.click(screen.getByText("Advanced configuration"));
+  await user.type(screen.getByRole("textbox", { name: "ID" }), "-discarded");
+  expect(screen.getByText("Unsaved changes")).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: "Cancel" }));
+  await user.click(
+    within(await screen.findByRole("dialog")).getByRole("button", {
+      name: "Reload saved",
+    }),
+  );
+  expect(screen.queryByText("Unsaved changes")).toBeNull();
+  expect(client.PUT).not.toHaveBeenCalled();
+  await user.type(screen.getByRole("textbox", { name: "ID" }), "-saved");
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(drafts.get(path)?.digest).toBe("saved"));
+  const request = client.PUT.mock.calls[0] as unknown as [
+    string,
+    { body: { content: string } },
+  ];
+  expect(parse(request[1].body.content)).toMatchObject({
+    id: "agent-one-saved",
+    capabilities,
+  });
 });

@@ -30,6 +30,7 @@ import { AcpAuth } from "./acp-auth";
 import { ResourceFields, type RootSettingsGroup } from "./fields";
 import { BrowserConfigurationFields } from "./browser-runtime";
 import {
+  applyAgentCapabilityUpgrade,
   normalizeModelSourceForSave,
   readDocument,
   resourceKinds,
@@ -466,6 +467,20 @@ export function SourcesPage({
   );
 }
 
+function acceptedDraft(source: Schema<"ConfigurationSourceView">): SourceDraft {
+  const raw = source.content ?? null;
+  const text =
+    source.upgraded_capabilities && raw
+      ? applyAgentCapabilityUpgrade(raw, source.upgraded_capabilities)
+      : (raw ?? "");
+  return {
+    content: text,
+    base: raw === null ? null : text,
+    digest: source.source_digest,
+    replacement: false,
+  };
+}
+
 export function SourcePage() {
   const [params] = useSearchParams();
   const path = params.get("path") ?? "";
@@ -568,12 +583,7 @@ export function SourceDocument({
   };
   useEffect(() => {
     if (source.data && !draft) {
-      const next = {
-        content: source.data.content ?? "",
-        base: source.data.content,
-        digest: source.data.source_digest,
-        replacement: false,
-      };
+      const next = acceptedDraft(source.data);
       drafts.set(path, next);
       setDraft(next);
     }
@@ -966,13 +976,7 @@ export function SourceDocument({
             </Button>
             <Button
               onClick={() => {
-                const accepted = source.data!;
-                update({
-                  content: accepted.content ?? "",
-                  base: accepted.content,
-                  digest: accepted.source_digest,
-                  replacement: false,
-                });
+                update(acceptedDraft(source.data!));
                 setReplacing(false);
               }}
             >
