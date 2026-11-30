@@ -113,8 +113,7 @@ function FileContent({
         unavailablePreview(info.resolved_path) ||
         documentKind(info.resolved_path) ||
         (mediaKind(info.media_type) &&
-          !isAmbiguousTsMedia(info.resolved_path, info.media_type) &&
-          !isAmbiguousTsMedia(path, info.media_type))
+          !isAmbiguousTsMedia(info.resolved_path, info.media_type))
           ? info
           : {
               ...(await result(

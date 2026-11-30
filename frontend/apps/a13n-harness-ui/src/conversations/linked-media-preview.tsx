@@ -73,12 +73,9 @@ export function LinkedMediaPreview({ path }: { path: string }) {
     read?.path === path && read.attempt === attempt ? read : undefined;
   const file = current?.file;
   const error = current?.error;
-  // .ts is both TypeScript and an MPEG transport stream (video/mp2t) suffix;
-  // keep linked .ts files as ordinary Files links instead of inline video embeds.
+  // Keep ambiguous .ts links as ordinary Files links instead of inline videos.
   const kind =
-    file &&
-    (isAmbiguousTsMedia(file.resolved_path, file.media_type) ||
-      isAmbiguousTsMedia(path, file.media_type))
+    file && isAmbiguousTsMedia(file.resolved_path, file.media_type)
       ? null
       : mediaKind(file?.media_type);
   if (

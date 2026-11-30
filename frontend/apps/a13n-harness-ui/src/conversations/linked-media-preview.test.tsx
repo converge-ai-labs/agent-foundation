@@ -179,13 +179,14 @@ it("keeps SVG files as original links without inline content requests", async ()
 });
 
 it.each([
-  ["direct .ts path", "/tmp/checkout.ts", "/tmp/checkout.ts"],
-  ["symlink resolving to .ts", "/tmp/latest", "/tmp/checkout.ts"],
-] as const)(
-  "keeps %s with video/mp2t as original links without inline video embeds",
-  async (_label, path, resolvedPath) => {
-    const f = fixture(path, 2048, "video/mp2t");
-    f.file.resolved_path = resolvedPath;
+  ["/tmp/checkout.ts", "video/mp2t"],
+  ["/tmp/latest", "video/mp2t"],
+  ["/tmp/latest", "video/vnd.dlna.mpeg-tts"],
+])(
+  "keeps %s resolving to .ts with %s as an original link without an inline video embed",
+  async (path, mediaType) => {
+    const f = fixture(path, 2048, mediaType);
+    f.file.resolved_path = "/tmp/checkout.ts";
     const view = render(f.tree());
     await waitFor(() =>
       expect(view.container.querySelector("figure")).toBeNull(),

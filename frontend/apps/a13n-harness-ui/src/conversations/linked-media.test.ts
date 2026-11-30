@@ -43,9 +43,12 @@ it("selects renderers by MIME family, not a filename or format allowlist", () =>
     expect(mediaKind(mime)).toBeNull();
 });
 
-it("identifies ambiguous .ts video/mp2t hints without affecting other videos", () => {
+it("identifies ambiguous .ts transport stream hints without affecting other videos", () => {
   expect(isAmbiguousTsMedia("/code/app.ts", "video/mp2t")).toBe(true);
-  expect(isAmbiguousTsMedia("INDEX.TS", "video/mp2t")).toBe(true);
+  expect(isAmbiguousTsMedia("INDEX.TS", " VIDEO/MP2T; codecs=avc1")).toBe(true);
+  expect(isAmbiguousTsMedia("/code/app.ts", "video/vnd.dlna.mpeg-tts")).toBe(
+    true,
+  );
   expect(isAmbiguousTsMedia("/code/app.ts", "video/mp4")).toBe(false);
   expect(isAmbiguousTsMedia("/code/stream.m2ts", "video/mp2t")).toBe(false);
   expect(isAmbiguousTsMedia("/code/app.tsx", "video/mp2t")).toBe(false);

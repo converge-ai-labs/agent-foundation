@@ -65,7 +65,7 @@ it("classifies documents within and above the 16 MiB preview limit", () => {
   });
 });
 
-it("classifies audio and video within and above the 10 MiB limit while keeping TypeScript as text", () => {
+it("classifies audio and video within and above the 10 MiB limit", () => {
   expect(
     classifyAttachmentPreview({
       name: "clip.mp3",
@@ -84,14 +84,16 @@ it("classifies audio and video within and above the 10 MiB limit while keeping T
     category: "video",
     limitBytes: MAX_MEDIA_BYTES,
   });
-  expect(
-    classifyAttachmentPreview({
-      name: "index.ts",
-      mediaType: "video/mp2t",
-      size: 2048,
-    }),
-  ).toEqual({ kind: "text", markdown: false, svg: false });
 });
+
+it.each(["video/mp2t", "video/vnd.dlna.mpeg-tts"])(
+  "classifies TypeScript attachments with the %s hint as text",
+  (mediaType) => {
+    expect(
+      classifyAttachmentPreview({ name: "index.ts", mediaType, size: 2048 }),
+    ).toEqual({ kind: "text", markdown: false, svg: false });
+  },
+);
 
 it("classifies text, Markdown, SVG, and oversized text attachments", () => {
   expect(

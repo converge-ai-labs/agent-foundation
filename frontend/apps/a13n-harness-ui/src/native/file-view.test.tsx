@@ -79,15 +79,22 @@ function file(
     },
   };
 }
-it.each(["text", "binary"] as const)(
-  "inspects ambiguous .ts bytes before selecting the %s view",
-  async (presentation) => {
-    const path = "/code/checkout.ts";
-    const value = file("export const ready = true;", "one", path);
+it.each([
+  ["/code/checkout.ts", "video/mp2t", "text"],
+  ["/code/checkout.ts", "video/mp2t", "binary"],
+  ["/code/latest", "video/vnd.dlna.mpeg-tts", "text"],
+] as const)(
+  "inspects bytes at %s resolving to .ts with %s before selecting the %s view",
+  async (path, mediaType, presentation) => {
+    const value = file(
+      "export const ready = true;",
+      "one",
+      "/code/checkout.ts",
+    );
     const info = {
       entry: value.entry,
-      resolved_path: path,
-      media_type: "video/mp2t",
+      resolved_path: value.resolved_path,
+      media_type: mediaType,
     };
     const GET = vi.fn(async (url: string) => ({
       data:
