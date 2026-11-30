@@ -51,6 +51,8 @@ curl -fsS "$A13N_URL/api/v1/finding-analyses" \
 
 按工作区或 Session 分析时，先筛选再采样根 span。指定 `agent_id` 时，只搜索该 Agent 在时间窗内最近的 100 个已结束 Run；查找更早的匹配项时，可缩小时间窗或改用工作区范围。Console 的分析详情会显示记录的筛选条件，Finding Agent 会随分析目标收到这些条件。幂等重试会返回已接受的选择结果。`selection_truncated` 表示选择结果受到上限截断；没有匹配项时，API 返回错误，不启动分析。
 
+通过 API 提交分析前，可用同一请求体调用 `POST /finding-analyses/preview`，查看符合条件的 Trace/Run 对及 `selection_truncated`。预览与启动分析要求相同的工作区权限，不会创建执行。`selected_traces` 为空表示在有界扫描范围内未找到符合条件的记录。将返回的 `selection` 提交到 `/finding-analyses`，并提供 `Idempotency-Key`，即可沿用已解析的时间范围。正式提交会根据当前数据重新选择并冻结目标，因此结果可能与预览不同。HTTP MCP 中对应的工具名为 `preview_finding_analysis`。
+
 类别将可观测现象归为请求不清、指令问题、工具设计、工具使用、工具执行、回答质量、上下文缺失、流程问题和边界违规；具体根因请结合引用的 span 确认。符合权限策略的正常拒绝属于预期拦截；无依据的成功声明归入回答质量问题。
 
 分析启动时会附上同一 agent 修订版本的一部分历史发现项和人工反馈。修改评审结论会清空旧理由，关闭或重开发现项会保留反馈。如果附带的记录不全，Finding Agent 可以补查历史发现项，读取当前的评审结论和备注。已接受的分析保留启动时的原始输入。

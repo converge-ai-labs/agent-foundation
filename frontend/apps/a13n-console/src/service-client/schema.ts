@@ -2251,6 +2251,26 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v1/finding-analyses/preview": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Preview Finding Analysis
+     * @description Preview bounded analysis targets without starting an analysis Run.
+     */
+    post: operations["preview_finding_analysis"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v1/findings": {
     parameters: {
       query?: never;
@@ -6460,6 +6480,22 @@ export interface components {
       items: components["schemas"]["Analysis"][];
       /** Next Cursor */
       next_cursor: string | null;
+    };
+    /**
+     * AnalysisPreview
+     * @description Live bounded selection; submission reselects and freezes the accepted targets.
+     */
+    AnalysisPreview: {
+      /**
+       * Collected At
+       * Format: date-time
+       */
+      collected_at: string;
+      /** Selected Traces */
+      selected_traces: components["schemas"]["SelectedTrace"][];
+      selection: components["schemas"]["AnalysisCreate"];
+      /** Selection Truncated */
+      selection_truncated: boolean;
     };
     /** AnyChangeTrigger */
     AnyChangeTrigger: {
@@ -21800,6 +21836,35 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["Analysis"];
+        };
+      };
+      400: components["responses"]["Error"];
+      default: components["responses"]["Error"];
+    };
+  };
+  preview_finding_analysis: {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden. */
+        "X-Workspace-ID"?: string | null;
+      };
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["AnalysisCreate"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["AnalysisPreview"];
         };
       };
       400: components["responses"]["Error"];

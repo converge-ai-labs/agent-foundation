@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 from collections import deque
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import distinct, func, select, true, type_coerce
@@ -25,7 +26,7 @@ from a13n_service.runs.accept import Source, accept
 from a13n_service.runs.findings import preset
 from a13n_service.runs.findings import service as findings
 from a13n_service.runs.findings.inputs import AnalysisInput, Target
-from a13n_service.runs.findings.schemas import Analysis, AnalysisCreate, AnalysisPage, SelectedTrace
+from a13n_service.runs.findings.schemas import Analysis, AnalysisCreate, AnalysisPage, AnalysisPreview, SelectedTrace
 from a13n_service.runs.findings.tables import AnalysisRow, FindingRow
 from a13n_service.runs.inbox import Request, append_message, find_request
 from a13n_service.runs.runtime import Runtime
@@ -173,24 +174,17 @@ async def _candidate_roots(
     return roots, capped or bool(streams)
 
 
-async def start(
-    runtime: Runtime, actor: Principal, workspace_id: str, body: AnalysisCreate, *, request_key: str
-) -> tuple[Analysis, bool]:
-    digest = hashlib.sha256(canonical_json(body.model_dump(mode="json"))).hexdigest()
+@dataclass
+class _Selection:
+    preview: AnalysisPreview
+    targets: dict[str, dict[str, str]]
+    agent_id: str | None
+
+
+async def _select(runtime: Runtime, actor: Principal, workspace_id: str, body: AnalysisCreate) -> _Selection:
     async with short_session(runtime.storage) as session:
         scope = await workspace_scope(session, actor, workspace_id, "run")
         await workspace_scope(session, actor, workspace_id, "write")
-        existing = await session.scalar(
-            select(AnalysisRow).where(
-                AnalysisRow.workspace_id == scope.workspace_id,
-                AnalysisRow.created_by_id == actor.id,
-                AnalysisRow.request_key == request_key,
-            )
-        )
-        if existing is not None:
-            if existing.request_digest != digest:
-                raise conflict("request", request_key, "idempotency_key_reused")
-            return await _view(session, existing), False
         if body.agent_id is not None:
             target = await agents.resolve_agent(session, scope.workspace_id, body.agent_id)
             if target.preset_kind == "finding":
@@ -273,6 +267,47 @@ async def start(
         selected.sort(key=lambda item: item.trace_id not in first.values())
     truncated |= len(selected) > body.max_traces
     selected = selected[: body.max_traces]
+    return _Selection(
+        preview=AnalysisPreview(
+            selection=body.model_copy(
+                update={"started_after": after, "started_before": before} if body.trace_id is None else {}
+            ),
+            selected_traces=selected,
+            selection_truncated=truncated,
+            collected_at=datetime.now(UTC),
+        ),
+        targets=targets,
+        agent_id=target_id,
+    )
+
+
+async def preview(runtime: Runtime, actor: Principal, workspace_id: str, body: AnalysisCreate) -> AnalysisPreview:
+    return (await _select(runtime, actor, workspace_id, body)).preview
+
+
+async def start(
+    runtime: Runtime, actor: Principal, workspace_id: str, body: AnalysisCreate, *, request_key: str
+) -> tuple[Analysis, bool]:
+    digest = hashlib.sha256(canonical_json(body.model_dump(mode="json"))).hexdigest()
+    async with short_session(runtime.storage) as session:
+        scope = await workspace_scope(session, actor, workspace_id, "run")
+        await workspace_scope(session, actor, workspace_id, "write")
+        existing = await session.scalar(
+            select(AnalysisRow).where(
+                AnalysisRow.workspace_id == scope.workspace_id,
+                AnalysisRow.created_by_id == actor.id,
+                AnalysisRow.request_key == request_key,
+            )
+        )
+        if existing is not None:
+            if existing.request_digest != digest:
+                raise conflict("request", request_key, "idempotency_key_reused")
+            return await _view(session, existing), False
+    selection = await _select(runtime, actor, workspace_id, body)
+    selected = selection.preview.selected_traces
+    truncated = selection.preview.selection_truncated
+    targets = selection.targets
+    target_id = selection.agent_id
     if not selected:
         raise invalid(
             "trace_id" if body.trace_id else "selection",
@@ -374,9 +409,7 @@ async def start(
                 run_id=entry.assigned_run_id,
                 request_key=request_key,
                 request_digest=digest,
-                selection=body.model_copy(
-                    update={"started_after": after, "started_before": before} if body.trace_id is None else {}
-                ).model_dump(mode="json"),
+                selection=selection.preview.selection.model_dump(mode="json"),
                 selected_traces=[item.model_dump(mode="json") for item in selected],
                 selection_truncated=truncated,
                 read_trace_ids=[],

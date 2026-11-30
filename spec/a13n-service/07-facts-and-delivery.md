@@ -441,6 +441,14 @@ Severity describes potential impact: `critical` for material harm or broad task 
 
 - **Trace reads, citations, and inline execution:** The analysis Run inspects Runs/traces under workspace authority and may read additional traces beyond the initial selection; Service records successful reads in `read_trace_ids`, and Finding submission validates that every cited trace was read and matches the cited Run/Agent/revision (`analysis_id` derives from the source Run). Managed Finding Agent uses inline tool execution; worker takeover restores retained native tool results without creating inbox tool-result successors. Native and external findings share one contract and dashboard.
 
+### Selection preview
+
+`POST /finding-analyses/preview` accepts `AnalysisCreate` and requires the same workspace `run` and `write` authority as submission. HTTP MCP exposes it as `preview_finding_analysis`, with read effect. It uses the submission selector, including metadata validation, ended-Run eligibility, Finding Agent exclusion, error prioritization, Session representation and all scan/selection limits.
+
+The response contains `selection` (with the resolved time window for multi-trace queries), `selected_traces`, `selection_truncated` and `collected_at`. It returns an empty list when no eligible trace matches; an unknown explicit trace retains the ordinary trace-read error. Invalid selectors, unavailable providers and unauthorized scope retain submission's validation and error rules. Candidate collection uses short database sessions and performs provider I/O outside them.
+
+A preview creates no Finding Agent, analysis, Session, Thread or Run and calls no model. It provides a bounded live selection, without a complete match count, continuation or reservation. A caller can submit the returned `selection` to preserve the resolved window. Submission reauthorizes and reselects against current Run and telemetry data, then freezes the accepted targets; later idempotent retries return that accepted selection. Ingestion, retention or state changes can change the selected targets between preview and submission.
+
 ### Metadata selection
 
 Multi-trace analysis (workspace, Agent or Session scope) accepts optional `attribute` selectors with the [trace listing](#trace-query) syntax, bounds and redaction rules. All selectors match recorded non-`a13n.` root-span attributes with AND, including attributes added by a deployment's OpenTelemetry collector. Service does not export Session/Run labels as custom root attributes. A single `trace_id` cannot be combined with nonempty selectors. Unsupported or invalid selectors are rejected even when the selected Agent has no candidate Runs.

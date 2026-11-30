@@ -1043,6 +1043,12 @@ async def test_analysis_filters_root_metadata_before_sampling_and_freezes_select
         body["agent_id"] = agent["id"]
     elif scope == "session":
         body["session_ids"] = [run["session_id"]]
+    preview = await service.client.post("/api/v1/finding-analyses/preview", json=body)
+    assert preview.status_code == 200, preview.text
+    snapshot = preview.json()
+    assert len(backend.requests) == 2
+    backend.requests.clear()
+    body = snapshot["selection"]
     headers = {"Idempotency-Key": "metadata"}
     result = await service.client.post("/api/v1/finding-analyses", json=body, headers=headers)
     assert result.status_code == 201, result.text
@@ -1055,6 +1061,9 @@ async def test_analysis_filters_root_metadata_before_sampling_and_freezes_select
         expected["session_id"] = run["session_id"]
     assert accepted["selected_traces"] == [expected]
     assert accepted["selection_truncated"]
+    assert snapshot["selected_traces"] == accepted["selected_traces"]
+    assert snapshot["selection"] == accepted["selection"]
+    assert snapshot["selection_truncated"] == accepted["selection_truncated"]
     assert len(backend.requests) == 2
     if scope == "agent":
         assert all(
@@ -1081,8 +1090,9 @@ async def test_analysis_filters_root_metadata_before_sampling_and_freezes_select
     assert backend.requests == []
 
 
+@pytest.mark.parametrize("endpoint", ["/finding-analyses", "/finding-analyses/preview"])
 async def test_analysis_metadata_rejects_invalid_selectors_even_without_candidate_runs(
-    service, scripted_model, runs_kit
+    service, scripted_model, runs_kit, endpoint
 ):
     agent = await runs_kit.create_agent(service, scripted_model)
     backend = Backend(service, "unused")
@@ -1100,20 +1110,20 @@ async def test_analysis_metadata_rejects_invalid_selectors_even_without_candidat
     ]
     for selectors in refused:
         result = await service.client.post(
-            "/api/v1/finding-analyses",
+            f"/api/v1{endpoint}",
             json={"agent_id": agent["id"], "attribute": selectors},
             headers={"Idempotency-Key": "invalid-metadata"},
         )
         assert result.status_code == 400, result.text
         assert result.json()["error"]["details"]["field"] == "attribute"
     too_many = await service.client.post(
-        "/api/v1/finding-analyses",
+        f"/api/v1{endpoint}",
         json={"attribute": [f"key{index}:value" for index in range(9)]},
         headers={"Idempotency-Key": "too-many-metadata"},
     )
     assert too_many.status_code == 400, too_many.text
     mixed = await service.client.post(
-        "/api/v1/finding-analyses",
+        f"/api/v1{endpoint}",
         json={"trace_id": TRACE, "attribute": ["order.id:123"]},
         headers={"Idempotency-Key": "mixed-metadata"},
     )
@@ -1189,6 +1199,12 @@ async def test_agent_metadata_selection_retains_the_documented_unfiltered_run_ca
     )
     service.app.state.runtime = replace(service.runtime, traces=backend)
     body = {"attribute": ["deployment:production"]}
+    preview = await service.client.post("/api/v1/finding-analyses/preview", json={**body, "agent_id": agent["id"]})
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["selected_traces"] == []
+    assert preview.json()["selection_truncated"]
+    assert len(backend.requests) == 100
+    backend.requests.clear()
     scoped = await service.client.post(
         "/api/v1/finding-analyses",
         json={**body, "agent_id": agent["id"]},

@@ -1932,6 +1932,39 @@
         "title": "AnalysisPage",
         "type": "object"
       },
+      "AnalysisPreview": {
+        "description": "Live bounded selection; submission reselects and freezes the accepted targets.",
+        "properties": {
+          "collected_at": {
+            "format": "date-time",
+            "title": "Collected At",
+            "type": "string"
+          },
+          "selected_traces": {
+            "items": {
+              "$ref": "#/components/schemas/SelectedTrace"
+            },
+            "maxItems": 20,
+            "title": "Selected Traces",
+            "type": "array"
+          },
+          "selection": {
+            "$ref": "#/components/schemas/AnalysisCreate"
+          },
+          "selection_truncated": {
+            "title": "Selection Truncated",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "selection",
+          "selected_traces",
+          "selection_truncated",
+          "collected_at"
+        ],
+        "title": "AnalysisPreview",
+        "type": "object"
+      },
       "AnyChangeTrigger": {
         "additionalProperties": false,
         "properties": {
@@ -45308,6 +45341,80 @@
         "tags": [
           "findings"
         ]
+      }
+    },
+    "/api/v1/finding-analyses/preview": {
+      "post": {
+        "description": "Preview bounded analysis targets without starting an analysis Run.",
+        "operationId": "preview_finding_analysis",
+        "parameters": [
+          {
+            "description": "The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden.",
+            "in": "header",
+            "name": "X-Workspace-ID",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 41,
+                  "pattern": "^[a-z][a-z0-9]{1,7}_[0-9a-f]{20,32}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden.",
+              "title": "X-Workspace-Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AnalysisCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnalysisPreview"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "apiKey": []
+          },
+          {
+            "csrf": [],
+            "loginSession": []
+          }
+        ],
+        "summary": "Preview Finding Analysis",
+        "tags": [
+          "findings"
+        ],
+        "x-a13n-mcp": true,
+        "x-a13n-platform": {
+          "effect": "read",
+          "group": "execution"
+        }
       }
     },
     "/api/v1/findings": {

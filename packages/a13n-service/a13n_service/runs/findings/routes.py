@@ -11,6 +11,7 @@ from a13n_service.runs.findings.schemas import (
     Analysis,
     AnalysisCreate,
     AnalysisPage,
+    AnalysisPreview,
     Assessment,
     Category,
     Finding,
@@ -42,6 +43,18 @@ async def prepare_finding_agent(
         plugins=runtime.plugins,
     )
     return tagged(response, result)
+
+
+@router.post(
+    "/finding-analyses/preview",
+    response_model=AnalysisPreview,
+    openapi_extra=platform_operation("execution", "read"),
+)
+async def preview_finding_analysis(
+    runtime: CurrentRuntime, workspace_id: WorkspaceId, actor: Actor, body: AnalysisCreate
+) -> AnalysisPreview:
+    """Preview bounded analysis targets without starting an analysis Run."""
+    return await analysis.preview(runtime, actor, workspace_id, body)
 
 
 @router.post("/finding-analyses", response_model=Analysis, status_code=201)

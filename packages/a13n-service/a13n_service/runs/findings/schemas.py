@@ -134,6 +134,15 @@ class SelectedTrace(_Input):
     run_id: ObjectId
 
 
+class AnalysisPreview(BaseModel):
+    """Live bounded selection; submission reselects and freezes the accepted targets."""
+
+    selection: AnalysisCreate
+    selected_traces: list[SelectedTrace] = Field(max_length=20)
+    selection_truncated: bool
+    collected_at: datetime
+
+
 class Analysis(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: str

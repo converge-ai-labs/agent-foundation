@@ -1,4 +1,8 @@
 {
+  "Preview bounded analysis targets without starting an analysis Run.": "预览有界分析目标，不启动分析 Run。",
+  "Live bounded selection; submission reselects and freezes the accepted targets.": "实时有界选择；提交时重新选择并冻结接受的目标。",
+  "Preview Finding Analysis": "预览发现项分析",
+  "AnalysisPreview": "分析预览",
   "Root-span key:value selectors matching the trace listing rules, combined with AND. With agent_id, searches the Agent's newest 100 ended Runs in the window.": "沿用 Trace 列表的 key:value 规则筛选根 span，所有条件须同时满足。指定 agent_id 时，筛选范围为该 Agent 在时间窗内最近的 100 个已结束 Run。",
   "App Id": "App ID",
   "Trigger App Id": "触发 App ID",
