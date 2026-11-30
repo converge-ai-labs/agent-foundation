@@ -3467,7 +3467,6 @@
   "Security advisory": "安全公告",
   "Release notes": "发布说明",
   "Dismiss update notice": "关闭更新提示",
-  "Dismiss": "忽略",
   "v{{version}} available": "v{{version}} 已发布",
   "Upgrade": "升级",
   "Stop Harness UI, then run this command.": "退出 Harness UI 后运行此命令。",

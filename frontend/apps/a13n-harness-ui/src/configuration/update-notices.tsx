@@ -15,7 +15,6 @@ import {
   PopoverTrigger,
 } from "a13n-ui";
 import { useState } from "react";
-import { Link } from "react-router";
 import { useTranslation } from "../i18n";
 import { copyText } from "../platform";
 import { readPreference, writePreference } from "../shell/preferences";
@@ -108,7 +107,6 @@ export function UpdateNoticeStrip({
   installedVersion: string;
 }) {
   const { t } = useTranslation();
-  const [open, setOpen] = useState(false);
   const { indicator, latest, visibleAdvisories } = notices;
   if (!indicator) return null;
 
@@ -122,7 +120,7 @@ export function UpdateNoticeStrip({
 
   return (
     <div className={styles.strip} data-tone={indicator.tone}>
-      <Popover open={open} onOpenChange={setOpen}>
+      <Popover>
         <PopoverTrigger
           className={styles.stripTrigger}
           aria-description={indicator.description}
@@ -195,27 +193,6 @@ export function UpdateNoticeStrip({
                 {notices.installMethod === "uv_tool" && <UpgradeCommand />}
               </div>
             )}
-            <div className={styles.popoverFooter}>
-              <Link
-                to="/settings/diagnostics"
-                className={styles.popoverDiagnosticsLink}
-                onClick={() => setOpen(false)}
-              >
-                {t("Diagnostics")}
-              </Link>
-              {notices.hasUnreadUpdate && (
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => {
-                    notices.dismissUpdate();
-                    setOpen(false);
-                  }}
-                >
-                  {t("Dismiss")}
-                </Button>
-              )}
-            </div>
           </div>
         </PopoverPopup>
       </Popover>

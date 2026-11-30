@@ -2138,17 +2138,18 @@ it("shows the sidebar update notice strip, popover, and collapsed-nav indicator 
   expect(
     screen.getByText("Update with the original package manager."),
   ).toBeTruthy();
-  await user.click(screen.getByRole("link", { name: "Diagnostics" }));
+  await user.click(menu);
+  const settings = await screen.findByRole("menuitem", { name: "Settings" });
+  expect(settings.getAttribute("aria-description")).toBe(description);
+  await user.click(settings);
+  const diagnostics = await screen.findByRole("link", { name: "Diagnostics" });
+  expect(diagnostics.getAttribute("aria-description")).toBe(description);
+  await user.click(diagnostics);
 
   const about = await screen.findByRole("region", { name: "About" });
   expect(
     within(about).getByRole("link", { name: "v1.10.0 available" }),
   ).toBeTruthy();
-  expect(
-    screen
-      .getByRole("link", { name: "Diagnostics" })
-      .getAttribute("aria-description"),
-  ).toBe(description);
   await user.click(within(about).getByRole("button", { name: "Hide badge" }));
   expect(
     screen.queryByRole("button", { name: "v1.10.0 available" }),

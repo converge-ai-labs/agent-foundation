@@ -8,7 +8,6 @@ import {
   screen,
 } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { MemoryRouter } from "react-router";
 import { createTransport, type Schema } from "../transport/client";
 import { TransportContext, useUpdateNotices } from "../transport/context";
 import {
@@ -174,13 +173,11 @@ function showStrip(data: Schema<"UpdateNotices">) {
   return {
     query,
     ...render(
-      <MemoryRouter>
-        <QueryClientProvider client={query}>
-          <TransportContext.Provider value={createTransport("test", vi.fn())}>
-            <StripHarness />
-          </TransportContext.Provider>
-        </QueryClientProvider>
-      </MemoryRouter>,
+      <QueryClientProvider client={query}>
+        <TransportContext.Provider value={createTransport("test", vi.fn())}>
+          <StripHarness />
+        </TransportContext.Provider>
+      </QueryClientProvider>,
     ),
   };
 }
@@ -200,9 +197,6 @@ it("shows a compact sidebar update strip with an in-place popover and inline dis
   expect(screen.getByText("v1.9.0 → v1.10.0")).toBeTruthy();
   const release = screen.getByRole("link", { name: "Release notes" });
   expect(release.getAttribute("href")).toBe(snapshot.latest_stable?.url);
-  expect(
-    screen.getByRole("link", { name: "Diagnostics" }).getAttribute("href"),
-  ).toBe("/settings/diagnostics");
 
   fireEvent.click(screen.getByRole("button", { name: "Copy command" }));
   await screen.findByText("Copied");
