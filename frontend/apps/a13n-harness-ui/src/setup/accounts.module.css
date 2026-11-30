@@ -63,7 +63,8 @@
   gap: 16px;
   min-width: 0;
   padding: 16px;
-  border-radius: 8px;
+  border: 1px solid var(--a13n-border-soft);
+  border-radius: var(--a13n-radius-group);
   background: var(--a13n-surface);
 }
 .loginHeader {
@@ -75,12 +76,13 @@
 }
 .loginHeader h3 {
   margin: 0;
-  font-size: var(--a13n-text-body);
-  font-weight: 500;
+  font-size: var(--a13n-text-lg);
+  font-weight: 600;
+  letter-spacing: var(--a13n-tracking-heading);
 }
 .loginStatus {
   color: var(--a13n-secondary);
-  font-size: var(--a13n-text-body);
+  font-size: var(--a13n-text-xs);
 }
 .loginSteps {
   display: grid;

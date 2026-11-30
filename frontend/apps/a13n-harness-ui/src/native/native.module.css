@@ -1,5 +1,5 @@
 .workarea {
-  --work-header-height: 36px;
+  --work-header-height: 44px;
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -11,11 +11,11 @@
   min-width: 0;
   display: flex;
   align-items: center;
-  gap: 4px;
-  padding: 1px 8px;
+  gap: 6px;
+  padding: 0 12px;
   min-height: var(--work-header-height);
   flex-shrink: 0;
-  border-bottom: 0;
+  border-bottom: 1px solid var(--a13n-border-soft);
 }
 /* Toolbar controls share one 32px height; touch devices keep
    a centered 44px hit area from Button. */
@@ -26,14 +26,14 @@
   width: 32px;
 }
 .workToolbar [aria-pressed="true"] {
-  background: var(--a13n-surface);
+  background: var(--a13n-selected);
 }
 .workToolbar .workspaceTitle {
   flex: 0 1 auto;
   min-width: 0;
   max-width: 56ch;
   margin: 0;
-  font-size: var(--a13n-text-body);
+  font-size: var(--a13n-text-sm);
   font-weight: 500;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -68,7 +68,7 @@
   max-width: 180px;
   min-width: 0;
   color: var(--a13n-secondary);
-  font-size: var(--a13n-text-body);
+  font-size: var(--a13n-text-xs);
   white-space: nowrap;
 }
 .projectBreadcrumb > span {
@@ -198,13 +198,14 @@
 }
 .newTabChoices h2 {
   margin: 0 0 8px;
-  font-size: calc(var(--a13n-text-body) * 20 / 14);
-  font-weight: 500;
+  font-size: var(--a13n-text-xl);
+  font-weight: 600;
+  letter-spacing: var(--a13n-tracking-heading);
 }
 .newTabChoices > p {
   margin: 0 0 24px;
   color: var(--a13n-secondary);
-  font-size: calc(var(--a13n-text-body) * 13 / 14);
+  font-size: var(--a13n-text-sm);
 }
 .newTabChoices > button {
   display: flex;

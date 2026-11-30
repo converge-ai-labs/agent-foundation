@@ -82,7 +82,7 @@ export class AppearanceStore {
     // Mobile browser chrome and installed-app status bars follow the canvas.
     this.host.document
       .querySelector('meta[name="theme-color"]')
-      ?.setAttribute("content", this.snapshot.dark ? "#1c1c1c" : "#fbfbfd");
+      ?.setAttribute("content", this.snapshot.dark ? "#111214" : "#ffffff");
     for (const region of Object.keys(variables) as SizeRegion[]) {
       root.style.setProperty(
         variables[region],

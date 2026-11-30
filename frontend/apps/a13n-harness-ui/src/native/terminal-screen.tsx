@@ -46,18 +46,18 @@ const searchOptions = {
 };
 
 const darkTerminalTheme = {
-  background: "#141416",
-  foreground: "#e4e4e7",
-  cursor: "#e4e4e7",
-  cursorAccent: "#141416",
+  background: "#111214",
+  foreground: "#ececee",
+  cursor: "#ececee",
+  cursorAccent: "#111214",
   selectionBackground: "#3f3f4680",
 };
 
 const lightTerminalTheme = {
-  background: "#fefefe",
-  foreground: "#27272a",
-  cursor: "#27272a",
-  cursorAccent: "#fefefe",
+  background: "#ffffff",
+  foreground: "#16171a",
+  cursor: "#16171a",
+  cursorAccent: "#ffffff",
   selectionBackground: "#a1a1aa60",
 };
 

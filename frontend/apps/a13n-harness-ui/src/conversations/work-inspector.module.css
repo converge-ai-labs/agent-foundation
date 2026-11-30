@@ -75,8 +75,9 @@
   border-bottom: 1px solid var(--a13n-border-soft);
 }
 .heading h2 {
-  font-size: calc(var(--a13n-text-body) * 20 / 14);
-  font-weight: 500;
+  font-size: var(--a13n-text-xl);
+  font-weight: 600;
+  letter-spacing: var(--a13n-tracking-heading);
 }
 .tabs {
   display: flex;

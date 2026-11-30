@@ -35,7 +35,7 @@
 }
 .empty {
   padding: 24px 16px;
-  border-radius: 16px;
+  border-radius: var(--a13n-radius-group);
   background: var(--a13n-surface);
   color: var(--a13n-secondary);
   margin: 0;
@@ -164,11 +164,12 @@
 .offer {
   display: grid;
   gap: 12px;
-  border-radius: 16px;
+  border: 1px solid var(--a13n-border-soft);
+  border-radius: var(--a13n-radius-group);
   background: var(--a13n-surface);
   padding: 16px;
   margin-block: 16px;
-  font-size: var(--a13n-font-interface, 14px);
+  font-size: var(--a13n-text-sm);
 }
 .accountPicker {
   border: 0;

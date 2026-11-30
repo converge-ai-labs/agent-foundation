@@ -7,6 +7,7 @@
   flex-direction: column;
   padding: 8px 8px 12px;
   background: var(--sidebar);
+  border-right: 1px solid var(--sidebar-border);
 }
 
 .sidebar[hidden] {

@@ -12,15 +12,15 @@
 .inputArea > .welcome {
   margin: 0 0 8px;
   text-align: center;
-  font-size: calc(var(--a13n-text-body) * 20 / 14);
-  font-weight: 500;
+  font-size: var(--a13n-text-2xl);
+  font-weight: 600;
   line-height: 1.25;
-  letter-spacing: -0.025em;
+  letter-spacing: var(--a13n-tracking-title);
 }
 .inputArea {
-  --composer-inset: 4px;
+  --composer-inset: 6px;
   flex-shrink: 0;
-  width: min(100%, 800px);
+  width: min(100%, var(--harness-reading-width));
   margin: 0 auto;
 }
 .inputArea > section {
@@ -84,8 +84,8 @@
   height: 32px;
   padding-inline: 8px;
   color: var(--a13n-secondary);
-  font-size: var(--a13n-text-body);
-  font-weight: 400;
+  font-size: var(--a13n-text-sm);
+  font-weight: 500;
   box-shadow: none;
 }
 .mode[data-full-control="true"] > button {

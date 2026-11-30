@@ -47,10 +47,10 @@
   color: var(--a13n-text);
   text-decoration: none;
   white-space: nowrap;
-  font-size: var(--a13n-text-body);
-  font-weight: 500;
-  letter-spacing: -0.01em;
-  border-radius: 8px;
+  font-size: var(--a13n-text-md);
+  font-weight: 600;
+  letter-spacing: var(--a13n-tracking-heading);
+  border-radius: var(--a13n-radius-row);
 }
 .brand:focus-visible {
   outline: 2px solid var(--ring);
@@ -100,7 +100,8 @@
   flex-shrink: 0;
   border-radius: 50%;
   color: white;
-  font-size: var(--a13n-text-body);
+  font-size: var(--a13n-text-xs);
+  font-weight: 600;
 }
 .profileName {
   overflow: hidden;
@@ -199,16 +200,17 @@
   overflow: hidden;
 }
 .main :where(h1) {
-  font-size: calc(var(--a13n-text-body) * 20 / 14);
-  font-weight: 500;
+  font-size: var(--a13n-text-2xl);
+  font-weight: 600;
   line-height: 1.25;
-  letter-spacing: -0.015em;
+  letter-spacing: var(--a13n-tracking-title);
   margin: 0 0 8px;
   overflow-wrap: anywhere;
 }
 .main :where(h2) {
-  font-size: calc(var(--a13n-text-body) * 16 / 14);
-  font-weight: 500;
+  font-size: var(--a13n-text-lg);
+  font-weight: 600;
+  letter-spacing: var(--a13n-tracking-heading);
   line-height: 1.4;
   margin: 0 0 16px;
 }
@@ -250,7 +252,7 @@
   grid-row: 2;
   max-width: 660px;
   color: var(--a13n-secondary);
-  font-size: var(--a13n-text-body);
+  font-size: var(--a13n-text-sm);
   line-height: 20px;
 }
 .pageHeader > .actions {
@@ -287,7 +289,8 @@
   min-width: 0;
   background: var(--a13n-surface);
   padding: 24px;
-  border-radius: var(--harness-radius-panel);
+  border: 1px solid var(--a13n-border-soft);
+  border-radius: var(--a13n-radius-group);
   display: flex;
   flex-direction: column;
   gap: 16px;
@@ -316,7 +319,7 @@
 }
 .hero {
   border: 1px solid var(--a13n-border);
-  border-radius: 14px;
+  border-radius: var(--a13n-radius-group);
   padding: 24px;
   display: flex;
   justify-content: space-between;
@@ -324,15 +327,16 @@
   background: var(--a13n-surface);
 }
 .hero h2 {
-  font-size: calc(var(--a13n-text-body) * 20 / 14);
-  letter-spacing: -0.015em;
+  font-size: var(--a13n-text-xl);
+  font-weight: 600;
+  letter-spacing: var(--a13n-tracking-heading);
   margin: 12px 0;
 }
 .hero p {
   max-width: 480px;
 }
 .eyebrow {
-  font-size: var(--a13n-text-body);
+  font-size: var(--a13n-text-xs);
   font-weight: 500;
   color: var(--a13n-secondary);
 }
@@ -345,20 +349,21 @@
   align-items: baseline;
 }
 .heroStats strong {
-  font-size: calc(var(--a13n-text-body) * 20 / 14);
-  font-weight: 500;
+  font-size: var(--a13n-text-xl);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 .heroStats span {
   color: var(--a13n-secondary);
-  font-size: var(--a13n-text-body);
+  font-size: var(--a13n-text-xs);
 }
 .resourceList {
   display: flex;
   flex-direction: column;
   background: var(--a13n-surface);
   padding: 4px;
-  border: 0;
-  border-radius: var(--harness-radius-panel);
+  border: 1px solid var(--a13n-border-soft);
+  border-radius: var(--a13n-radius-group);
   overflow: hidden;
 }
 .resourceList:empty {
@@ -370,10 +375,10 @@
   align-items: center;
   min-height: 48px;
   padding: 8px 12px;
-  border-radius: calc(var(--harness-radius-panel) - 4px);
+  border-radius: var(--a13n-radius-row);
   text-decoration: none;
   border-bottom: 1px solid var(--a13n-border);
-  font-size: var(--a13n-text-body);
+  font-size: var(--a13n-text-md);
   line-height: 20px;
   overflow-wrap: anywhere;
 }
@@ -387,9 +392,9 @@
 .resourceRow small {
   color: var(--a13n-secondary);
   display: block;
-  margin-top: 4px;
-  font-size: var(--a13n-text-body);
-  line-height: 20px;
+  margin-top: 2px;
+  font-size: var(--a13n-text-xs);
+  line-height: 18px;
 }
 .resourceRow small:empty {
   display: none;
@@ -401,7 +406,7 @@
 .kind {
   flex-shrink: 0;
   color: var(--a13n-secondary);
-  font-size: var(--a13n-text-body);
+  font-size: var(--a13n-text-xs);
   white-space: nowrap;
 }
 .tag {
@@ -414,7 +419,7 @@
   border-radius: 999px;
   background: var(--a13n-canvas);
   color: var(--a13n-secondary);
-  font-size: var(--a13n-text-body);
+  font-size: var(--a13n-text-xs);
   line-height: 1;
   white-space: nowrap;
 }
@@ -712,19 +717,20 @@
   width: min(100%, 400px);
   background: var(--a13n-elevated);
   border: 1px solid var(--a13n-border);
-  border-radius: var(--harness-radius-panel);
+  border-radius: var(--a13n-radius-group);
+  box-shadow: var(--a13n-shadow-floating);
   padding: 32px;
   display: grid;
   gap: 24px;
 }
 .accessCard h1 {
-  font-size: calc(var(--a13n-text-body) * 20 / 14);
-  font-weight: 500;
-  letter-spacing: -0.03em;
+  font-size: var(--a13n-text-xl);
+  font-weight: 600;
+  letter-spacing: var(--a13n-tracking-heading);
 }
 .accessCard p {
   color: var(--a13n-secondary);
-  font-size: var(--a13n-text-body);
+  font-size: var(--a13n-text-sm);
 }
 .accessCard .accessError {
   color: var(--a13n-danger);
@@ -925,16 +931,20 @@ body:has(.settingsContent) [data-slot="select-list"] {
 }
 .settingsContent .pageHeader > div > h1 {
   min-height: var(--harness-control-height);
-  font-size: calc(var(--a13n-text-body) * 20 / 14);
-  line-height: 24px;
+  font-size: var(--a13n-text-2xl);
+  font-weight: 600;
+  letter-spacing: var(--a13n-tracking-title);
+  line-height: 1.25;
 }
 .settingsContent .pageHeader > div > h2 {
   min-height: 24px;
-  font-size: calc(var(--a13n-text-body) * 16 / 14);
+  font-size: var(--a13n-text-lg);
+  font-weight: 600;
+  letter-spacing: var(--a13n-tracking-heading);
   line-height: 20px;
 }
 .settingsContent .pageHeader p {
-  font-size: var(--a13n-text-body);
+  font-size: var(--a13n-text-sm);
 }
 .settingsContent:has(.editorActions) {
   padding-bottom: 0;
@@ -1161,11 +1171,11 @@ body:has(.settingsContent) [data-slot="select-list"] {
 .workspaceMenu {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   width: 100%;
-  padding: 8px 8px;
+  padding: 6px 8px;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--a13n-radius-row);
   background: transparent;
   color: var(--a13n-text);
   text-align: left;
@@ -1189,18 +1199,20 @@ body:has(.settingsContent) [data-slot="select-list"] {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: var(--a13n-text-body);
-  line-height: 20px;
+  font-size: var(--a13n-text-sm);
+  line-height: 18px;
   font-weight: 500;
 }
 .workspaceMenu .profileAvatar {
-  width: 20px;
-  height: 20px;
-  font-size: var(--a13n-text-body);
+  width: 30px;
+  height: 30px;
+  font-size: var(--a13n-text-sm);
+  font-weight: 600;
 }
 .sidebarFooter .workspacePerson small {
   padding: 0;
-  font-size: var(--a13n-text-body);
+  font-size: var(--a13n-text-xs);
+  line-height: 16px;
   color: var(--a13n-secondary);
 }
 .workspacePopup {
@@ -1210,27 +1222,29 @@ body:has(.settingsContent) [data-slot="select-list"] {
   display: block;
   padding: 12px 8px 4px;
   color: var(--a13n-tertiary);
-  font-size: var(--a13n-text-body);
+  font-size: var(--a13n-text-xs);
 }
 .debugMenuLabel,
 .debugIndicator {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
 }
 .debugIndicator {
   background: var(--a13n-surface);
   color: var(--a13n-secondary);
   padding: 4px 8px;
-  border: 0;
-  border-radius: 6px;
-  font-size: var(--a13n-text-body);
+  border: 1px solid var(--a13n-border-soft);
+  border-radius: var(--a13n-radius-chip);
+  font-size: var(--a13n-text-xs);
+  font-weight: 500;
   cursor: pointer;
 }
 
 .pageHeader > div > h1 {
-  font-size: calc(var(--a13n-text-body) * 20 / 14);
-  font-weight: 500;
+  font-size: var(--a13n-text-2xl);
+  font-weight: 600;
+  letter-spacing: var(--a13n-tracking-title);
 }
 
 .configurationFields {

@@ -73,7 +73,8 @@
 .markdown h4,
 .markdown h5,
 .markdown h6 {
-  font-weight: 500;
+  font-weight: 600;
+  letter-spacing: var(--a13n-tracking-heading);
   line-height: 1.4;
   margin: 16px 0 8px;
   color: var(--a13n-text);
@@ -97,8 +98,9 @@
   font-size: 0.86em;
 }
 .markdown :not(pre) > code {
-  padding: 4px 4px;
-  border-radius: 4px;
+  padding: 2px 5px;
+  border: 1px solid var(--a13n-border-soft);
+  border-radius: var(--a13n-radius-chip);
   background: var(--a13n-surface);
 }
 .markdown :global(.katex-display) {
@@ -148,7 +150,7 @@
   overflow: hidden;
   background: var(--a13n-surface);
   border: 1px solid var(--a13n-border);
-  border-radius: 10px;
+  border-radius: var(--a13n-radius-group);
 }
 .codeHeader {
   display: flex;
@@ -159,15 +161,15 @@
   padding: 4px 8px 4px 16px;
   border-bottom: 1px solid var(--a13n-border);
   color: var(--a13n-secondary);
-  font-size: var(--a13n-text-body);
+  font-size: var(--a13n-text-xs);
 }
 /* Header controls share the compact 32px height; coarse pointers
    keep the shared 44px hit area. */
 .codeHeader button {
-  height: 32px;
+  height: 28px;
   color: var(--a13n-secondary);
-  font-size: var(--a13n-text-body);
-  font-weight: 400;
+  font-size: var(--a13n-text-xs);
+  font-weight: 500;
 }
 .codeHeader button:hover {
   color: var(--a13n-text);
@@ -210,7 +212,7 @@
   margin: 0;
   padding: 12px 16px;
   color: var(--a13n-secondary);
-  font-size: var(--a13n-text-body);
+  font-size: var(--a13n-text-sm);
 }
 .tableScroll {
   max-width: 100%;
@@ -218,7 +220,7 @@
   overscroll-behavior-x: contain;
   margin: 16px 0;
   border: 1px solid var(--a13n-border);
-  border-radius: 10px;
+  border-radius: var(--a13n-radius-group);
 }
 .tableScroll:focus-visible {
   outline: 2px solid var(--ring);

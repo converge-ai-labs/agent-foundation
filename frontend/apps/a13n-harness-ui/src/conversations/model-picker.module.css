@@ -6,10 +6,10 @@
   min-height: var(--harness-menu-row);
   justify-content: space-between;
   text-align: left;
-  padding: 4px 8px;
+  padding: 6px 8px;
   gap: 8px;
-  font-size: var(--a13n-text-body);
-  font-weight: 400;
+  font-size: var(--a13n-text-sm);
+  font-weight: 500;
   white-space: normal;
 }
 .modelOption > span {
@@ -19,13 +19,14 @@
 .modelOption small {
   display: block;
   color: var(--a13n-secondary);
-  font-size: var(--a13n-text-body);
-  margin-top: 4px;
+  font-size: var(--a13n-text-xs);
+  font-weight: 400;
+  margin-top: 2px;
 }
 .hint {
   margin: 8px 0 0;
   color: var(--a13n-secondary);
-  font-size: var(--a13n-text-body);
+  font-size: var(--a13n-text-xs);
   line-height: 1.5;
   overflow-wrap: anywhere;
 }

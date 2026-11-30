@@ -23,8 +23,8 @@
 }
 .title {
   flex: 1;
-  font-size: var(--a13n-text-body);
-  font-weight: 500;
+  font-size: var(--a13n-text-sm);
+  font-weight: 600;
 }
 .header > button {
   width: 28px;
@@ -89,8 +89,8 @@
 }
 .choice small {
   display: block;
-  margin-top: 1px;
-  font-size: var(--a13n-text-body);
+  margin-top: 2px;
+  font-size: var(--a13n-text-xs);
   color: var(--a13n-secondary);
 }
 .group {
@@ -143,9 +143,9 @@
   max-width: min(360px, 100%);
   min-width: 0;
   color: var(--a13n-secondary);
-  font-size: var(--a13n-text-body);
-  font-weight: 400;
-  gap: 8px;
+  font-size: var(--a13n-text-xs);
+  font-weight: 500;
+  gap: 6px;
 }
 .readOnlyModel {
   max-width: min(360px, 100%);
@@ -228,8 +228,8 @@
   gap: 8px;
 }
 .optionCopy small {
-  font-size: var(--a13n-text-body);
-  line-height: 20px;
+  font-size: var(--a13n-text-xs);
+  line-height: 18px;
   font-weight: 400;
   color: var(--a13n-secondary);
   white-space: normal;
@@ -250,8 +250,8 @@
 .optionHint {
   margin: 4px 8px 8px;
   color: var(--a13n-secondary);
-  font-size: var(--a13n-text-body);
-  line-height: 20px;
+  font-size: var(--a13n-text-xs);
+  line-height: 18px;
 }
 .optionRow:has([data-disabled]) {
   cursor: default;

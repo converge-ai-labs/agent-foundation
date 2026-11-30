@@ -34,14 +34,15 @@
 }
 .status h1 {
   margin: 0;
-  font-size: var(--a13n-text-lg);
-  font-weight: 500;
-  line-height: 22px;
+  font-size: var(--a13n-text-xl);
+  font-weight: 600;
+  letter-spacing: var(--a13n-tracking-heading);
+  line-height: 24px;
 }
 .status p {
   margin: 0;
   color: var(--a13n-secondary);
-  font-size: var(--a13n-text-body);
+  font-size: var(--a13n-text-sm);
   line-height: 20px;
 }
 .status button {

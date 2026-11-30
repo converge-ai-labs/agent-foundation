@@ -39,10 +39,10 @@
   display: flex;
   flex-direction: column;
   border: 1px solid var(--a13n-border-soft);
-  border-radius: 16px;
+  border-radius: var(--a13n-radius-group);
   background: var(--a13n-elevated);
   box-shadow: var(--a13n-shadow);
-  font-size: var(--a13n-text-body);
+  font-size: var(--a13n-text-sm);
   color: var(--a13n-text);
 }
 .card > header {
@@ -52,8 +52,8 @@
   padding: 8px 12px 4px 16px;
 }
 .card h2 {
-  font-size: inherit;
-  font-weight: 500;
+  font-size: var(--a13n-text-sm);
+  font-weight: 600;
   margin: 0;
 }
 .cardBody {

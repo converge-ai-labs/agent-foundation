@@ -116,10 +116,10 @@
 .modelList {
   display: flex;
   flex-direction: column;
-  border-radius: 8px;
+  border-radius: var(--a13n-radius-group);
   padding: 4px;
   background: var(--a13n-surface);
-  border: 0;
+  border: 1px solid var(--a13n-border-soft);
   overflow: hidden;
 }
 .modelList:empty {
@@ -131,7 +131,7 @@
   flex-wrap: nowrap;
   align-items: center;
   padding: 8px 12px;
-  border-radius: 4px;
+  border-radius: var(--a13n-radius-row);
 }
 .modelLink::after {
   content: "";

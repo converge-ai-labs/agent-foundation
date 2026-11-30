@@ -6,7 +6,7 @@
   --tool-inset: 8px;
   min-width: 0;
   margin: 0;
-  font-size: var(--a13n-text-body);
+  font-size: var(--a13n-text-sm);
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: start;
@@ -21,29 +21,29 @@
   max-width: 100%;
   height: auto;
   margin: 0;
+  margin-inline-start: -8px;
   padding: var(--execution-row-padding, 4px) 8px;
-  padding-inline-start: 0;
   border: 0;
-  border-radius: 8px;
+  border-radius: var(--a13n-radius-row);
   line-height: 20px;
   gap: 8px;
-  font-size: var(--a13n-text-body);
+  font-size: var(--a13n-text-sm);
   font-weight: 400;
-  color: var(--harness-log-text);
+  color: var(--a13n-secondary);
   transition:
-    background-color 120ms ease,
-    color 120ms ease;
+    background-color 120ms var(--a13n-ease),
+    color 120ms var(--a13n-ease);
 }
 .tool
   [data-slot="disclosure-surface"]
   [data-slot="collapsible-trigger"]:is(:hover, :focus-visible) {
   color: var(--foreground);
-  background: transparent;
+  background: var(--a13n-hover);
 }
 .tool
   [data-slot="disclosure-surface"]
   [data-slot="collapsible-trigger"]:active {
-  background: transparent;
+  background: var(--a13n-hover);
 }
 .tool
   [data-slot="disclosure-surface"]
@@ -54,10 +54,10 @@
   width: 12px;
   height: 12px;
   margin: 0;
-  opacity: 0;
+  opacity: 0.55;
   transition:
-    transform 150ms ease-out,
-    opacity 120ms ease;
+    transform 150ms var(--a13n-ease),
+    opacity 120ms var(--a13n-ease);
 }
 .tool
   [data-slot="disclosure-surface"]
@@ -105,7 +105,7 @@
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  font-size: var(--a13n-text-body);
+  font-size: var(--a13n-text-xs);
   white-space: nowrap;
   color: var(--muted-foreground);
   font-variant-numeric: tabular-nums;
@@ -193,8 +193,8 @@
 .diff,
 .shellResult {
   min-width: 0;
-  border: 0;
-  border-radius: 8px;
+  border: 1px solid var(--a13n-border-soft);
+  border-radius: var(--a13n-radius-row);
   overflow: hidden;
   background: var(--a13n-surface, var(--muted));
 }
@@ -222,10 +222,10 @@
   justify-content: space-between;
   gap: 1rem;
   min-height: 32px;
-  padding: 0 4px 0 12px;
+  padding: 0 6px 0 12px;
   color: var(--muted-foreground);
-  font-size: var(--a13n-text-body);
-  border-bottom: 0;
+  font-size: var(--a13n-text-xs);
+  border-bottom: 1px solid var(--a13n-border-soft);
   background: transparent;
 }
 .content pre,
@@ -451,13 +451,13 @@
   min-width: 0;
   margin: 0.5rem 0;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: var(--a13n-radius-group);
   overflow: hidden;
-  background: color-mix(in srgb, var(--muted) 16%, transparent);
+  background: var(--a13n-surface);
 }
 .questionStatus {
   padding: 12px 12px 0;
-  font-size: var(--a13n-text-body);
+  font-size: var(--a13n-text-xs);
   font-weight: 500;
   color: var(--muted-foreground);
 }
