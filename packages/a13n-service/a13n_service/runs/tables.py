@@ -312,7 +312,7 @@ class CompactionRow(Base):
 
 
 class ToolExecutionRow(Base):
-    """One original invocation; its worker lease and result outlive the originating Run."""
+    """One retained invocation with either worker or external settlement authority."""
 
     __tablename__ = "tool_executions"
     __table_args__ = (
@@ -323,6 +323,12 @@ class ToolExecutionRow(Base):
         CheckConstraint("status IN ('queued', 'running', 'succeeded', 'failed', 'cancelled', 'lost')", name="status"),
         CheckConstraint("(status IN ('queued', 'running')) = (completed_at IS NULL)", name="completed"),
         CheckConstraint("(completed_at IS NULL) = (expires_at IS NULL)", name="expiry"),
+        CheckConstraint(
+            "(external IS NULL AND worker_id IS NOT NULL AND lease_token_hash IS NOT NULL AND lease_expires_at IS NOT NULL)"
+            " OR (external IS NOT NULL AND worker_id IS NULL AND lease_token_hash IS NULL AND lease_expires_at IS NULL"
+            " AND shell IS NULL AND mcp_task IS NULL AND mcp_poll_at IS NULL)",
+            name="authority",
+        ),
         Index("ix_tool_executions_thread_created", "thread_id", "created_at", "id"),
         Index(
             "ix_tool_executions_owner", "worker_id", "lease_expires_at", postgresql_where=text("completed_at IS NULL")
@@ -340,9 +346,9 @@ class ToolExecutionRow(Base):
     thread_id: Mapped[str]
     run_id: Mapped[str]
     attempt_id: Mapped[str]
-    worker_id: Mapped[str]
-    lease_token_hash: Mapped[str]
-    lease_expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    worker_id: Mapped[str | None]
+    lease_token_hash: Mapped[str | None]
+    lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     status: Mapped[str]
     sequential: Mapped[bool] = mapped_column(default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
@@ -357,6 +363,7 @@ class ToolExecutionRow(Base):
     # Native start evidence is committed before dispatch, independently of result objects.
     shell: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     mcp_task: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
+    external: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     mcp_poll_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     environment_mounts: Mapped[list] = mapped_column(JSONB)
 

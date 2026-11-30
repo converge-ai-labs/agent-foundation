@@ -28,6 +28,7 @@ type ConfigSection = Literal[
     "builtin_skills",
     "client_tools",
     "user_questions",
+    "async_user_questions",
     "subagents",
     "reviewer",
     "media_understanding",

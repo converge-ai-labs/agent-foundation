@@ -56,6 +56,8 @@ description: 在 Service 中管理不可变智能体版本、配置工具权限�
 
 两者触发后均进入 `pending.calls` 并使运行处于 `waiting` 状态；在应用侧执行或收集回答后[恢复等待中的运行](agents-and-runs.md#resume-a-waiting-run)。
 
+设置 `async_user_questions: true` 启用 `ask_user_question_async`。运行可以继续，Console 会在输入框上方显示待回答的问题。若要异步执行应用工具，在对应的 `client_tools` 项中设置 `"mode": "async"`，再通过[工具执行响应接口](execution-options.md#retained-tool-executions)提交结果。异步提问和异步工具均需显式启用；客户端工具默认采用阻塞模式，`output.kind: "client_tool"` 始终采用阻塞模式。
+
 ## 子智能体
 
 将工作区内的智能体挂载为 `async`（默认，在同一会话下创建独立子线程并使用[异步委派工具](../a13n-harness/delegation-and-codeact.md#asynchronous-children)）或 `inline` 子智能体，并可按需开启 `spawn_subagent` 动态创建：

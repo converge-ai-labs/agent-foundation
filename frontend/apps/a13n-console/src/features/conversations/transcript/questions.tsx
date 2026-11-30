@@ -53,9 +53,11 @@ export function readQuestions(
 
 export function QuestionResponse({
   questions,
+  allowSkip = true,
   onChange,
 }: {
   questions: Question[];
+  allowSkip?: boolean;
   onChange: (answer: {
     action: string;
     value: string;
@@ -169,23 +171,27 @@ export function QuestionResponse({
           </fieldset>
         );
       })}
-      <Button
-        type="button"
-        variant="ghost"
-        size="sm"
-        className={styles.skip}
-        aria-pressed={skipped}
-        onClick={() => {
-          setSkipped(true);
-          onChange({ action: "omit", value: "", structured: true });
-        }}
-      >
-        {t("Continue without a response")}
-      </Button>
-      {skipped && (
-        <p role="status" className={styles.hint}>
-          {t("These questions will be skipped when you submit responses.")}
-        </p>
+      {allowSkip && (
+        <>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className={styles.skip}
+            aria-pressed={skipped}
+            onClick={() => {
+              setSkipped(true);
+              onChange({ action: "omit", value: "", structured: true });
+            }}
+          >
+            {t("Continue without a response")}
+          </Button>
+          {skipped && (
+            <p role="status" className={styles.hint}>
+              {t("These questions will be skipped when you submit responses.")}
+            </p>
+          )}
+        </>
       )}
     </div>
   );

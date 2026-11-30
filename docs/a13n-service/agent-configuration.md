@@ -56,6 +56,8 @@ Declare application-executed tools in `client_tools` and enable `user_questions:
 
 Both pause the run in `pending.calls`; execute or answer them in your app and [resume the waiting run](agents-and-runs.md#resume-a-waiting-run).
 
+Set `async_user_questions: true` to offer `ask_user_question_async`; Console shows open questions above the composer while the Run continues. For application tools, set `"mode": "async"` on the relevant `client_tools` item. Submit their results through the [tool execution response endpoint](execution-options.md#retained-tool-executions). Both features are opt-in; the default client-tool mode and terminal `output.kind: "client_tool"` are blocking.
+
 ## Subagents
 
 Attach workspace agents as `async` (default—creates child threads in the same session using [async delegation tools](../a13n-harness/delegation-and-codeact.md#asynchronous-children)) or `inline` subagents, and optionally enable on-demand `spawn_subagent`:

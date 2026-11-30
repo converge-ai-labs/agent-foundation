@@ -6,7 +6,7 @@ from a13n_service.infra import reads
 from a13n_service.infra.http import PageLimit
 from a13n_service.infra.platform import platform_operation
 from a13n_service.runs.requests import CurrentRuntime
-from a13n_service.runs.tool_executions import views
+from a13n_service.runs.tool_executions import settlement, views
 from a13n_service.tenancy.requests import Actor, WorkspaceId
 
 router = APIRouter(prefix="/api/v1/threads/{thread_id}/tool-executions", tags=["runs"])
@@ -22,9 +22,10 @@ async def list_tool_executions(
     active: bool | None = None,
     limit: PageLimit = 50,
     cursor: str | None = None,
+    kind: views.ExecutionKind | None = None,
 ) -> views.ExecutionPage:
     return await views.list_executions(
-        runtime, actor, workspace_id, thread_id, run_id=run_id, active=active, limit=limit, cursor=cursor
+        runtime, actor, workspace_id, thread_id, run_id=run_id, active=active, limit=limit, cursor=cursor, kind=kind
     )
 
 
@@ -80,4 +81,17 @@ async def cancel_tool_execution(
     thread_id: str,
     execution_id: str,
 ) -> views.ExecutionView:
-    return await views.cancel(runtime, actor, workspace_id, thread_id, execution_id)
+    return await settlement.cancel(runtime, actor, workspace_id, thread_id, execution_id)
+
+
+@router.post("/{execution_id}/respond", response_model=views.ExecutionView)
+async def respond_to_tool_execution(
+    runtime: CurrentRuntime,
+    actor: Actor,
+    workspace_id: WorkspaceId,
+    thread_id: str,
+    execution_id: str,
+    response: settlement.Response,
+) -> views.ExecutionView:
+    """Settle an external tool execution and queue its result for the conversation."""
+    return await settlement.respond(runtime, actor, workspace_id, thread_id, execution_id, response)

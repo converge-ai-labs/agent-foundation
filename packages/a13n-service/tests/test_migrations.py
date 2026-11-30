@@ -130,6 +130,37 @@ def test_child_message_upgrade_retries_after_conflicting_lock(empty_database: Da
     check(empty_database, OSS)
 
 
+def test_external_execution_upgrade_retries_after_conflicting_lock(empty_database: Database) -> None:
+    previous = "7b456cc87182"
+    with migration_connection(empty_database, OSS) as config:
+        command.upgrade(config, previous)
+    columns = (
+        "SELECT column_name, is_nullable FROM information_schema.columns "
+        "WHERE table_name = 'tool_executions' AND column_name IN "
+        "('external', 'lease_expires_at', 'lease_token_hash', 'worker_id') ORDER BY column_name"
+    )
+    worker_columns = ["lease_expires_at", "lease_token_hash", "worker_id"]
+    engine = create_engine(empty_database.url.get_secret_value())
+    try:
+        with engine.begin() as writer:
+            writer.execute(text("LOCK TABLE tool_executions IN ROW EXCLUSIVE MODE"))
+            with pytest.raises(DBAPIError) as busy:
+                upgrade(empty_database, OSS)
+            assert getattr(busy.value.orig, "sqlstate", None) == "55P03"
+            assert rows(empty_database, "SELECT version_num FROM alembic_version") == [(previous,)]
+            assert rows(empty_database, columns) == [(name, "NO") for name in worker_columns]
+    finally:
+        engine.dispose()
+    upgrade(empty_database, OSS)
+    assert rows(empty_database, columns) == [(name, "YES") for name in ["external", *worker_columns]]
+    assert rows(
+        empty_database,
+        "SELECT convalidated FROM pg_constraint WHERE conname = 'ck_tool_executions_authority'",
+    ) == [(False,)]
+    assert rows(empty_database, "SELECT version_num FROM alembic_version") == [(head,) for head in heads(OSS)]
+    check(empty_database, OSS)
+
+
 def test_run_usage_index_build_allows_run_writers(empty_database: Database) -> None:
     with migration_connection(empty_database, OSS) as config:
         command.upgrade(config, "a9a9c6399e27")

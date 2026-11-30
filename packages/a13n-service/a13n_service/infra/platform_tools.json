@@ -603,7 +603,7 @@
     "effect": "read",
     "group": "execution",
     "key": "list_tool_executions",
-    "summary": "List durable tool executions in a thread, optionally restricted to one run or active state."
+    "summary": "List durable tool executions in a thread, optionally filtered by run, kind or active state."
   },
   {
     "effect": "read",

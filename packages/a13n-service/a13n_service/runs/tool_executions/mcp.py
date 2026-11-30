@@ -89,7 +89,7 @@ async def _take_lease(
             row.organization_id,
             row.workspace_id,
             attempt.number,
-            row.worker_id,
+            worker_id,
             token,
         ),
         StoredToolExecution(record, mcp_task=McpTaskExecutionState.model_validate(row.mcp_task)),
@@ -465,6 +465,7 @@ async def respond(
             or not observation(row).foreground_released
         ):
             raise conflict("mcp_input", request_id, "not_pending")
+        assert row.lease_expires_at is not None
         if row.lease_expires_at > current:
             raise conflict("mcp_input", request_id, "execution_busy")
         selected = next(
