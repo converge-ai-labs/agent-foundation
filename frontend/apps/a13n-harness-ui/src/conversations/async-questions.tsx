@@ -99,10 +99,11 @@ export function AsyncQuestions({ threadId }: { threadId: string }) {
   };
   const busy = settle.isPending;
   const toggle = collapsed ? t("Expand questions") : t("Minimize questions");
+  const preview = current?.questions[0]?.question;
   const conflict =
     settle.error instanceof ApiError && settle.error.status === 409;
   const failure = settle.error && (
-    <>
+    <div className={styles.asyncQuestionError}>
       <span role="alert">
         {conflict
           ? t("This question changed. Refresh to see its current state.")
@@ -121,7 +122,7 @@ export function AsyncQuestions({ threadId }: { threadId: string }) {
           {t("Refresh")}
         </Button>
       )}
-    </>
+    </div>
   );
   return (
     <>
@@ -135,8 +136,12 @@ export function AsyncQuestions({ threadId }: { threadId: string }) {
           className={styles.asyncQuestions}
           aria-label={t("Open questions")}
         >
-          <div className={styles.asyncQuestionHeader}>
+          <div
+            className={styles.asyncQuestionHeader}
+            data-collapsed={collapsed || undefined}
+          >
             <Button
+              type="button"
               variant="ghost"
               className={styles.asyncQuestionTitle}
               aria-label={toggle}
@@ -144,44 +149,41 @@ export function AsyncQuestions({ threadId }: { threadId: string }) {
               aria-controls={bodyId}
               onClick={() => collapse(!collapsed)}
             >
-              {collapsed ? <CaretUp /> : <CaretDown />}
-              <span>
+              {collapsed ? <CaretUp size={12} /> : <CaretDown size={12} />}
+              <span className={styles.asyncQuestionHeading}>
                 {questions.length > 1 ? t("Questions") : t("Question")}
               </span>
+              {collapsed && preview && (
+                <span className={styles.asyncQuestionPreview}>{preview}</span>
+              )}
             </Button>
             {questions.length > 1 && (
-              <>
+              <div className={styles.asyncQuestionPagerGroup}>
                 <Button
+                  type="button"
                   variant="ghost"
                   size="icon-sm"
                   aria-label={t("Previous question")}
                   disabled={busy || index === 0}
                   onClick={() => page(index - 1)}
                 >
-                  <CaretLeft />
+                  <CaretLeft size={14} />
                 </Button>
                 <span className={styles.asyncQuestionPager}>
                   {index + 1} / {questions.length}
                 </span>
                 <Button
+                  type="button"
                   variant="ghost"
                   size="icon-sm"
                   aria-label={t("Next question")}
                   disabled={busy || index === questions.length - 1}
                   onClick={() => page(index + 1)}
                 >
-                  <CaretRight />
+                  <CaretRight size={14} />
                 </Button>
-              </>
+              </div>
             )}
-            <Button
-              variant="ghost"
-              size="sm"
-              disabled={busy}
-              onClick={() => settle.mutate({ id: current.id })}
-            >
-              {t("Dismiss")}
-            </Button>
           </div>
           <div id={bodyId} hidden={collapsed}>
             <form
@@ -189,6 +191,13 @@ export function AsyncQuestions({ threadId }: { threadId: string }) {
                 event.preventDefault();
                 if (complete && !busy)
                   settle.mutate({ id: current.id, answers: draft });
+              }}
+              onKeyDown={(event) => {
+                if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+                  event.preventDefault();
+                  if (complete && !busy)
+                    settle.mutate({ id: current.id, answers: draft });
+                }
               }}
             >
               <div className={styles.asyncQuestionBody}>
@@ -213,6 +222,16 @@ export function AsyncQuestions({ threadId }: { threadId: string }) {
                 />
               </div>
               <div className={styles.asyncQuestionFooter}>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className={styles.asyncQuestionDismiss}
+                  disabled={busy}
+                  onClick={() => settle.mutate({ id: current.id })}
+                >
+                  {t("Dismiss")}
+                </Button>
                 {failure}
                 <Button
                   type="submit"

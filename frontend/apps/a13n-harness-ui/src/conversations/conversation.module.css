@@ -2611,20 +2611,24 @@ div:has(+ .execution) > .assistantMessage {
   position: relative;
   flex-shrink: 0;
   width: min(var(--harness-reading-width), 100% - 84px);
-  margin: 4px auto 0;
+  margin: 6px auto 2px;
   background: var(--a13n-elevated);
   border: 1px solid var(--a13n-border-soft);
-  box-shadow: 0 4px 16px color-mix(in oklab, var(--foreground) 10%, transparent);
-  border-radius: 16px;
+  box-shadow: var(--elevation-overlay);
+  border-radius: var(--harness-radius-panel);
+  overflow: hidden;
   min-width: 0;
 }
 .asyncQuestionHeader,
 .asyncQuestionFooter {
   display: flex;
   align-items: center;
-  gap: 4px;
-  padding: 4px 8px;
+  gap: 6px;
+  padding: 5px 10px;
   font-size: var(--a13n-text-interface);
+}
+.asyncQuestionHeader:not([data-collapsed]) {
+  border-bottom: 1px solid var(--a13n-border-soft);
 }
 .asyncQuestionTitle {
   display: flex;
@@ -2632,40 +2636,98 @@ div:has(+ .execution) > .assistantMessage {
   justify-content: flex-start;
   gap: 6px;
   min-width: 0;
-  margin-right: auto;
+  flex: 1 1 auto;
+  padding-inline: 6px;
+  color: var(--foreground);
 }
-.asyncQuestionTitle span {
+.asyncQuestionHeading {
+  font-weight: 500;
+  flex-shrink: 0;
+}
+.asyncQuestionPreview {
+  color: var(--a13n-secondary);
+  font-weight: 400;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.asyncQuestionPagerGroup {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
 .asyncQuestionPager {
-  min-width: 3ch;
+  min-width: 3.5ch;
   text-align: center;
+  font-size: 12px;
   color: var(--a13n-secondary);
   font-variant-numeric: tabular-nums;
 }
 .asyncQuestionBody {
   min-height: 0;
-  max-height: min(272px, calc(var(--visible-height, 100dvh) * 0.36));
+  max-height: min(340px, calc(var(--visible-height, 100dvh) * 0.44));
   overflow: auto;
   overscroll-behavior: contain;
-  padding: 0 12px;
+  padding: 10px 14px 12px;
+}
+.asyncQuestionBody .form {
+  gap: 12px;
 }
 .asyncQuestionBody .question {
-  padding: 4px 0;
+  padding: 0;
+}
+.asyncQuestionBody .question legend {
+  font-size: 12px;
+  font-weight: 500;
+  margin-bottom: 2px;
+}
+.asyncQuestionBody .question > p {
+  margin: 0 0 8px;
+  font-size: var(--a13n-text-interface);
+  font-weight: 500;
+  line-height: 1.4;
 }
 .asyncQuestionBody .answerOption {
-  padding: 4px 8px;
-  margin-block: 3px;
+  gap: 10px;
+  padding: 7px 10px;
+  margin: 4px 0;
+  border-radius: 10px;
+}
+.asyncQuestionBody .answerOption input {
+  margin-top: 2px;
+}
+.asyncQuestionBody .answerOption small {
+  margin-top: 2px;
+  font-size: 13px;
+  line-height: 1.35;
+}
+.asyncQuestionBody .question > div:last-child {
+  margin-top: 8px;
 }
 .asyncQuestionFooter {
   justify-content: flex-end;
-  padding: 6px 12px 8px;
+  gap: 8px;
+  padding: 6px 10px;
+  border-top: 1px solid var(--a13n-border-soft);
 }
-.asyncQuestionFooter [role="alert"] {
-  color: var(--destructive);
+.asyncQuestionDismiss {
   margin-right: auto;
+  color: var(--a13n-secondary);
+}
+.asyncQuestionDismiss:hover {
+  color: var(--foreground);
+}
+.asyncQuestionError {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  margin-right: auto;
+}
+.asyncQuestionError [role="alert"] {
+  color: var(--destructive);
+  font-size: 13px;
   overflow-wrap: anywhere;
 }
 @container conversation-page (max-width: 600px) {
@@ -2681,5 +2743,5 @@ div:has(+ .execution) > .assistantMessage {
   }
 }
 :global([data-keyboard-open]) .asyncQuestionBody {
-  max-height: min(120px, calc(var(--visible-height, 100dvh) * 0.25));
+  max-height: min(148px, calc(var(--visible-height, 100dvh) * 0.28));
 }
