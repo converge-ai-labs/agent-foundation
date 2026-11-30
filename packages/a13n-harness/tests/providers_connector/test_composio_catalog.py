@@ -87,6 +87,7 @@ async def test_managed_configuration_creation_reuses_a_configuration_accepted_wi
 
     def respond(request):
         if request.method == "GET":
+            assert request.url.params["toolkit_slug"] == "github"
             return httpx2.Response(200, json={"items": configs})
         posts.append(json.loads(request.content))
         configs.append(
@@ -104,10 +105,14 @@ async def test_managed_configuration_creation_reuses_a_configuration_accepted_wi
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(respond)) as http:
         catalog = ComposioCatalog(ConnectorHttpClient(http, AllowEndpoint(), response_max_bytes=65536), "secret")
         with pytest.raises(ConnectorProviderError):
-            await catalog.resolve_auth_config("github", "create:OAUTH2", configurations=await catalog.configurations())
+            await catalog.resolve_auth_config(
+                "github", "create:OAUTH2", configurations=await catalog.configurations("github")
+            )
         # Upstream accepted the POST despite a lost response; reuse its result.
         assert (
-            await catalog.resolve_auth_config("github", "create:OAUTH2", configurations=await catalog.configurations())
+            await catalog.resolve_auth_config(
+                "github", "create:OAUTH2", configurations=await catalog.configurations("github")
+            )
         ).id == "ac_created"
     assert len(posts) == 1
     assert posts[0]["auth_config"]["type"] == "use_composio_managed_auth"
@@ -212,13 +217,16 @@ async def test_catalog_projects_scopes_without_app_or_account_credentials():
             "refresh_token": "also-secret",
         },
     }
-    async with httpx2.AsyncClient(
-        transport=httpx2.MockTransport(lambda _: httpx2.Response(200, json={"items": [config]}))
-    ) as http:
+
+    def respond(request):
+        assert request.url.params["toolkit_slug"] == "github"
+        return httpx2.Response(200, json={"items": [config]})
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(respond)) as http:
         catalog = ComposioCatalog(
             ConnectorHttpClient(http, AllowEndpoint(), response_max_bytes=65536), "provider-secret"
         )
-        values = await catalog.configurations()
+        values = await catalog.configurations("github")
         encoded = connector_metadata(toolkit(), values).model_dump_json()
     assert "read:user, repo" in encoded
     assert not any(secret in encoded for secret in ("must-not-escape", "also-secret", "provider-secret"))

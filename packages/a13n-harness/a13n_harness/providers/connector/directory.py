@@ -37,12 +37,13 @@ async def directory_items(
     path: str,
     budget: DirectoryBudget,
     page_size: int = 100,
+    filters: dict[str, str] | None = None,
 ) -> tuple[JsonObject, ...]:
     items: list[JsonObject] = []
     seen_cursors: set[str] = set()
     cursor: str | None = None
     for _ in range(DISCOVERY_MAX_PAGES):
-        params = {"limit": str(page_size)}
+        params = {**(filters or {}), "limit": str(page_size)}
         if cursor is not None:
             params["cursor"] = cursor
         try:

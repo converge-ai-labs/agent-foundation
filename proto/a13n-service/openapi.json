@@ -5797,8 +5797,8 @@
           "name",
           "description",
           "logo_url",
-          "unavailable_reason",
           "authentication_methods",
+          "unavailable_reason",
           "setup_schema"
         ],
         "title": "ConnectorApp",
@@ -5808,7 +5808,7 @@
         "properties": {
           "items": {
             "items": {
-              "$ref": "#/components/schemas/ConnectorApp"
+              "$ref": "#/components/schemas/ConnectorAppSummary"
             },
             "title": "Items",
             "type": "array"
@@ -5830,6 +5830,56 @@
           "next_cursor"
         ],
         "title": "ConnectorAppPage",
+        "type": "object"
+      },
+      "ConnectorAppSummary": {
+        "properties": {
+          "authentication_methods": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Authentication Methods",
+            "type": "array"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "logo_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Logo Url"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "name",
+          "description",
+          "logo_url",
+          "authentication_methods"
+        ],
+        "title": "ConnectorAppSummary",
         "type": "object"
       },
       "ConnectorConfig": {

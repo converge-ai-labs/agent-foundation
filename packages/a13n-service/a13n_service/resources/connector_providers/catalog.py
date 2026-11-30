@@ -17,7 +17,12 @@ from a13n_service.providers.registry import Registry
 from a13n_service.providers.tools import ToolInfo
 from a13n_service.providers.tools.connectors import list_connector_tools, open_connector
 from a13n_service.providers.tools.discovery import cache, cached, unavailable
-from a13n_service.resources.connector_providers.schemas import ConnectorActionPage, ConnectorApp, ConnectorAppPage
+from a13n_service.resources.connector_providers.schemas import (
+    ConnectorActionPage,
+    ConnectorApp,
+    ConnectorAppPage,
+    ConnectorAppSummary,
+)
 from a13n_service.resources.providers.service import ResolvedProvider, resolve_provider
 from a13n_service.resources.providers.tables import ConnectorProviderRow
 from a13n_service.settings import Providers
@@ -26,7 +31,7 @@ from a13n_service.tenancy.authorize import Principal
 
 logger = get_logger(__name__)
 
-_APPS = TypeAdapter(list[ConnectorApp])
+_APPS = TypeAdapter(ConnectorAppPage)
 _ACTIONS = TypeAdapter(list[ToolInfo])
 
 
@@ -68,24 +73,25 @@ async def list_apps(
     policy: EndpointPolicy,
     settings: Providers,
 ) -> ConnectorAppPage:
-    """Apps in key order whose key or name contains `query`, which a cursor stays bound to; `refresh` reads anew."""
+    """One provider-ordered page; authority is checked even on a cache hit."""
     provider = await _resolve(storage, actor, workspace_id, provider_id)
-    key = f"provider:{provider.type}:apps:{provider.id}:{provider.version}"
-    apps = None if refresh else await cached(redis, key, _APPS)
-    if apps is None:
-        apps = await _read(provider, _apps, keys=keys, registry=registry, policy=policy, settings=settings)
-        await cache(redis, key, _APPS, apps, ttl=settings.discovery_ttl)
-    needle = (query or "").casefold()
-    matching = [app for app in apps if needle in app.key.casefold() or needle in app.name.casefold()]
-    items, next_cursor = cursors.key_page(
-        matching,
-        lambda app: app.key,
-        kind="connector_apps",
-        owner=cursors.query_owner(provider.id, needle),
-        cursor=cursor,
-        limit=limit,
-    )
-    return ConnectorAppPage(items=items, next_cursor=next_cursor)
+    query = (query or "").strip()
+    owner = cursors.query_owner(provider.id, provider.version, query, limit)
+    position = cursors.id_position(cursor, "connector_apps", owner, max_length=1024) if cursor else None
+    key = f"provider:{provider.type}:app-pages:{owner}:{cursors.query_owner(position)}"
+    page = None if refresh else await cached(redis, key, _APPS)
+    if page is None:
+
+        async def read(runtime: ConnectorProviderRuntime) -> ConnectorAppPage:
+            result = await runtime.discover_connectors(query=query or None, cursor=position, limit=limit)
+            return ConnectorAppPage(
+                items=[ConnectorAppSummary(**item.model_dump()) for item in result.items],
+                next_cursor=cursors.encode("connector_apps", owner, result.next_cursor) if result.next_cursor else None,
+            )
+
+        page = await _read(provider, read, keys=keys, registry=registry, policy=policy, settings=settings)
+        await cache(redis, key, _APPS, page, ttl=settings.discovery_ttl)
+    return page
 
 
 async def get_app(
@@ -181,10 +187,6 @@ async def _read[T](
             extra={"provider_id": provider.id, "exception_details": exception_details(error)},
         )
         raise unavailable(f"connector:{provider.type}", error) from None
-
-
-async def _apps(runtime: ConnectorProviderRuntime) -> list[ConnectorApp]:
-    return sorted((_app(found) for found in await runtime.discover_connectors()), key=lambda app: app.key)
 
 
 async def _resolve(storage: Storage, actor: Principal, workspace_id: str, provider_id: str) -> ResolvedProvider:

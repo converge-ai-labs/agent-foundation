@@ -7871,9 +7871,22 @@ export interface components {
     /** ConnectorAppPage */
     ConnectorAppPage: {
       /** Items */
-      items: components["schemas"]["ConnectorApp"][];
+      items: components["schemas"]["ConnectorAppSummary"][];
       /** Next Cursor */
       next_cursor: string | null;
+    };
+    /** ConnectorAppSummary */
+    ConnectorAppSummary: {
+      /** Authentication Methods */
+      authentication_methods: string[];
+      /** Description */
+      description: string | null;
+      /** Key */
+      key: string;
+      /** Logo Url */
+      logo_url: string | null;
+      /** Name */
+      name: string;
     };
     /**
      * ConnectorConfig

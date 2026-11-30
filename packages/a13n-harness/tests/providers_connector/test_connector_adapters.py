@@ -304,11 +304,13 @@ async def test_same_type_accounts_have_independent_directories_and_bindings() ->
         async with AsyncExitStack() as stack:
             first = await stack.enter_async_context(definition.open({}, {"api_key": "first"}, http=transport))
             second = await stack.enter_async_context(definition.open({}, {"api_key": "second"}, http=transport))
-            first_items = await first.discover_connectors()
-            second_items = await second.discover_connectors()
-            assert first_items[0].setup_schema != second_items[0].setup_schema
-            assert first_items[1].authentication_methods == ()
-            assert len(second_items) == 2
+            first_items = await first.discover_connectors(query=None, cursor=None, limit=50)
+            second_items = await second.discover_connectors(query=None, cursor=None, limit=50)
+            assert (await first.discover_connector("github")).setup_schema != (
+                await second.discover_connector("github")
+            ).setup_schema
+            assert first_items.items[1].authentication_methods == ()
+            assert len(second_items.items) == 2
             assert "must not leak" not in repr(first_items)
             with pytest.raises(ConnectorProviderError, match="invalid_setup_options"):
                 await second.start_setup(
@@ -600,3 +602,75 @@ async def test_connector_http_wall_deadline_preserves_unknown_write():
                 "POST", endpoint="https://provider.example", path="/effect", api_key="secret", write=True
             )
         assert failure.value.outcome_unknown and failure.value.retryable
+
+
+@pytest.mark.anyio
+async def test_application_pages_forward_search_and_do_not_load_the_directory():
+    requests = []
+
+    def respond(request):
+        requests.append(request)
+        assert request.url.path == "/api/v3.1/toolkits"
+        assert request.url.params["sort_by"] == "alphabetically"
+        assert request.url.params["search"] == "code hosting"
+        assert request.url.params["limit"] == "1"
+        second = request.url.params.get("cursor") == "next"
+        return httpx2.Response(
+            200,
+            json={
+                "items": [
+                    {
+                        "slug": "gitlab" if second else "github",
+                        "name": "Code",
+                        "meta": {},
+                        "credentials": "do not expose",
+                    }
+                ],
+                "next_cursor": None if second else "next",
+                "total_items": 2077,
+            },
+        )
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(respond)) as http:
+        provider = _composio(http)
+        first = await provider.discover_connectors(query="code hosting", cursor=None, limit=1)
+        assert len(requests) == 1
+        assert first.items[0].key == "github" and first.next_cursor == "next"
+        assert "setup_schema" not in first.items[0].model_dump()
+        assert "do not expose" not in repr(first)
+        second = await provider.discover_connectors(query="code hosting", cursor=first.next_cursor, limit=1)
+        assert second.items[0].key == "gitlab" and second.next_cursor is None
+        assert len(requests) == 2
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"items": [], "next_cursor": "next"},
+        {"items": [{"slug": "github", "name": "GitHub", "meta": {}}], "next_cursor": "current"},
+        {"items": [{}, {}]},
+    ],
+)
+async def test_application_pages_reject_invalid_continuations(body):
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(lambda _: httpx2.Response(200, json=body))) as http:
+        with pytest.raises(ConnectorProviderError):
+            await _composio(http).discover_connectors(query=None, cursor="current", limit=1)
+
+
+@pytest.mark.anyio
+async def test_selected_application_only_reads_its_auth_configs():
+    paths = []
+
+    def respond(request):
+        paths.append(request.url.path)
+        if request.url.path.endswith("/toolkits/github"):
+            return httpx2.Response(200, json={"slug": "github", "name": "GitHub", "meta": {"version": "20260903_01"}})
+        assert request.url.path == "/api/v3.1/auth_configs"
+        assert request.url.params["toolkit_slug"] == "github"
+        return httpx2.Response(200, json={"items": []})
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(respond)) as http:
+        app = await _composio(http).discover_connector("github")
+        assert app.key == "github" and app.setup_schema is not None
+        assert paths == ["/api/v3.1/toolkits/github", "/api/v3.1/auth_configs"]

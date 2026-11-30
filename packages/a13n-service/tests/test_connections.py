@@ -1297,10 +1297,18 @@ class Composio:
             return JSONResponse({"error": "unauthorized"}, status_code=401)
         return await call_next(request)
 
-    def _toolkits(self) -> dict:
+    def _toolkits(self, limit: int = 50, cursor: str | None = None, search: str = "", sort_by: str = "") -> dict:
         self.listed += 1
+        assert sort_by == "alphabetically"
         slack = {**self._toolkit(), "slug": "slack", "name": "Slack"}
-        return {"items": [self._toolkit(), slack]}
+        items = [item for item in [self._toolkit(), slack] if search.casefold() in item["name"].casefold()]
+        offset = int(cursor or 0)
+        page = items[offset : offset + limit]
+        return {
+            "items": page,
+            "next_cursor": str(offset + limit) if offset + limit < len(items) else None,
+            "total_items": len(items),
+        }
 
     def _toolkit(self) -> dict:
         return {
@@ -1516,7 +1524,11 @@ async def test_composio_account_is_set_up_through_hosted_flow_and_runs_its_pinne
         assert apps["items"][0]["authentication_methods"] == ["OAUTH2"]
         # The catalogue is cached briefly; `refresh` reads it anew. A cursor stays bound to its query.
         first = (await service.client.get(service.api + provider + "/apps", params={"limit": 1})).json()
-        assert [app["key"] for app in first["items"]] == ["github"] and composio.listed == 1
+        assert [app["key"] for app in first["items"]] == ["github"] and composio.listed == 2
+        assert "setup_schema" not in first["items"][0]
+        assert composio.auth_config_reads == 0
+        repeated = await service.client.get(service.api + provider + "/apps", params={"limit": 1})
+        assert repeated.json() == first and composio.listed == 2
         rest = {"limit": 1, "cursor": first["next_cursor"]}
         assert [
             app["key"]
@@ -1525,7 +1537,18 @@ async def test_composio_account_is_set_up_through_hosted_flow_and_runs_its_pinne
         response = await service.client.get(service.api + provider + "/apps", params={**rest, "query": "s"})
         assert response.status_code == 400 and response.json()["error"]["code"] == "invalid_cursor"
         await service.client.get(service.api + provider + "/apps", params={"refresh": True})
-        assert composio.listed == 2
+        assert composio.listed == 4
+        for changed in ({"limit": 2}, {"query": "github"}):
+            invalid = await service.client.get(service.api + provider + "/apps", params={**rest, **changed})
+            assert invalid.status_code == 400
+        other = await post(
+            service,
+            "/connector-providers",
+            {"type": "composio", "name": "Other", "credential": {"api_key": COMPOSIO_KEY}},
+            status=201,
+        )
+        invalid = await service.client.get(service.api + f"/connector-providers/{other['id']}/apps", params=rest)
+        assert invalid.status_code == 400
         app = (await service.client.get(service.api + provider + "/apps/github")).json()
         assert app["setup_schema"]["properties"]["toolkit_version"]["const"] == VERSION
         actions = (await service.client.get(service.api + provider + "/apps/github/actions")).json()

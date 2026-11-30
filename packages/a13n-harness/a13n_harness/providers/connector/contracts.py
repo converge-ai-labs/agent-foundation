@@ -139,7 +139,7 @@ class ToolCatalog(Protocol):
 class ConnectorProviderRuntime(Protocol):
     async def test(self) -> None: ...
 
-    async def discover_connectors(self) -> tuple[DiscoveredConnector, ...]: ...
+    async def discover_connectors(self, *, query: str | None, cursor: str | None, limit: int) -> ConnectorPage: ...
 
     async def discover_connector(self, connector_key: str) -> DiscoveredConnector: ...
 
@@ -156,11 +156,19 @@ class ConnectorProviderRuntime(Protocol):
     def connect(self, binding: ConnectionBinding) -> ConnectorConnectionRuntime: ...
 
 
-class DiscoveredConnector(StrictModel):
+class ConnectorSummary(StrictModel):
     key: ConnectorKey
     name: str = Field(min_length=1, max_length=128)
     description: str | None = Field(default=None, max_length=16_384)
     logo_url: str | None = Field(default=None, max_length=2048)
+    authentication_methods: tuple[str, ...] = Field(max_length=32)
+
+
+class DiscoveredConnector(ConnectorSummary):
     unavailable_reason: str | None = Field(default=None, max_length=512)
     setup_schema: JsonObject
-    authentication_methods: tuple[str, ...] = Field(max_length=32)
+
+
+class ConnectorPage(StrictModel):
+    items: tuple[ConnectorSummary, ...]
+    next_cursor: str | None = Field(default=None, min_length=1, max_length=1024)

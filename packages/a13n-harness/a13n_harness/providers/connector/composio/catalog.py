@@ -11,7 +11,14 @@ from pydantic import JsonValue
 
 from a13n_harness.providers.connector.contracts import JsonObject
 
-from ..contracts import ConnectorProviderError, ConnectorTool, ConnectorToolPage, DiscoveredConnector
+from ..contracts import (
+    ConnectorPage,
+    ConnectorProviderError,
+    ConnectorSummary,
+    ConnectorTool,
+    ConnectorToolPage,
+    DiscoveredConnector,
+)
 from ..directory import DirectoryBudget, directory_items, is_credential_field
 from ..http import ConnectorHttpClient
 from ..validation import optional_string, path_segment, required_object, required_string
@@ -43,7 +50,7 @@ class ComposioCatalog:
         self._http = http
         self._api_key = api_key
 
-    async def configurations(self) -> tuple[AuthConfiguration, ...]:
+    async def configurations(self, toolkit: str) -> tuple[AuthConfiguration, ...]:
         items = await directory_items(
             self._http,
             endpoint=COMPOSIO_ENDPOINT,
@@ -51,6 +58,7 @@ class ComposioCatalog:
             path="/api/v3.1/auth_configs",
             budget=DirectoryBudget(),
             page_size=50,
+            filters={"toolkit_slug": toolkit},
         )
         return tuple(
             AuthConfiguration(
@@ -65,23 +73,39 @@ class ComposioCatalog:
             if item.get("status") == "ENABLED" and item.get("auth_scheme") in SUPPORTED_SCHEMES
         )
 
-    async def directory(self) -> tuple[DiscoveredConnector, ...]:
-        toolkits = await directory_items(
-            self._http,
-            endpoint=COMPOSIO_ENDPOINT,
-            api_key=self._api_key,
-            path="/api/v3.1/toolkits",
-            budget=DirectoryBudget(),
+    async def directory(self, *, query: str | None, cursor: str | None, limit: int) -> ConnectorPage:
+        if not 1 <= limit <= 1000 or (cursor is not None and not 1 <= len(cursor) <= 1024):
+            raise ConnectorProviderError("invalid_directory_request")
+        params = {"limit": str(limit), "sort_by": "alphabetically"}
+        if query:
+            params["search"] = query
+        if cursor is not None:
+            params["cursor"] = cursor
+        value = required_object(
+            await self._http.request(
+                "GET",
+                endpoint=COMPOSIO_ENDPOINT,
+                api_key=self._api_key,
+                path="/api/v3.1/toolkits",
+                params=params,
+            )
         )
-        configurations = await self.configurations()
-        return tuple(connector_metadata(item, configurations) for item in toolkits)
+        items = value.get("items")
+        if not isinstance(items, list) or len(items) > limit:
+            raise ConnectorProviderError("invalid_provider_response")
+        next_cursor = optional_string(value.get("next_cursor"), max_length=1024)
+        if next_cursor is not None and (not next_cursor or next_cursor == cursor or not items):
+            raise ConnectorProviderError("invalid_provider_response")
+        return ConnectorPage(
+            items=tuple(connector_summary(required_object(item)) for item in items), next_cursor=next_cursor
+        )
 
     async def connector(self, key: str) -> DiscoveredConnector:
-        return connector_metadata(await self._toolkit(key), await self.configurations())
+        return connector_metadata(await self._toolkit(key), await self.configurations(key))
 
     async def prepare_setup(self, key: str, setup: JsonObject) -> AuthConfiguration:
         item = await self._toolkit(key)
-        configurations = await self.configurations()
+        configurations = await self.configurations(key)
         configured = await self._validate_setup(key, setup, item, configurations)
         return await self.resolve_auth_config(key, configured.auth_config_id, configurations=configurations)
 
@@ -175,6 +199,19 @@ class ComposioCatalog:
             )
         except ValueError as error:
             raise ConnectorProviderError("invalid_provider_response", outcome_unknown=True) from error
+
+
+def connector_summary(item: JsonObject) -> ConnectorSummary:
+    meta = required_object(item.get("meta"))
+    return ConnectorSummary(
+        key=required_string(item, "slug", max_length=128),
+        name=required_string(item, "name", max_length=128),
+        description=optional_string(meta.get("description"), max_length=16_384),
+        logo_url=optional_string(meta.get("logo"), max_length=2048),
+        authentication_methods=tuple(
+            scheme for scheme in SUPPORTED_SCHEMES if scheme in _auth_schemes(item, "auth_schemes")
+        ),
+    )
 
 
 def connector_metadata(item: JsonObject, configurations: tuple[AuthConfiguration, ...]) -> DiscoveredConnector:
