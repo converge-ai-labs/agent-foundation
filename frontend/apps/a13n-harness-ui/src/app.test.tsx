@@ -2099,7 +2099,7 @@ it("replaces chat navigation in Settings and returns to the same chat route", as
   expect(window.location.pathname + window.location.search).toBe(chatRoute);
 });
 
-it("routes the owner from the workspace badge through Settings to Diagnostics", async () => {
+it("shows the sidebar update notice strip, popover, and collapsed-nav indicator before Settings and Diagnostics", async () => {
   localStorage.setItem("a13n-harness-ui.api-key", "test-key");
   vi.stubGlobal(
     "fetch",
@@ -2121,23 +2121,43 @@ it("routes the owner from the workspace badge through Settings to Diagnostics", 
   render(<BrowserApp />);
   const user = userEvent.setup();
   const description = "Harness UI update available";
-  const menu = await screen.findByRole("button", { name: "Workspace menu" });
-  await waitFor(() =>
-    expect(menu.getAttribute("aria-description")).toBe(description),
-  );
-  await user.click(menu);
-  const settings = await screen.findByRole("menuitem", { name: "Settings" });
-  expect(settings.getAttribute("aria-description")).toBe(description);
-  await user.click(settings);
-  const diagnostics = await screen.findByRole("link", { name: "Diagnostics" });
-  expect(diagnostics.getAttribute("aria-description")).toBe(description);
-  await user.click(diagnostics);
+  const strip = await screen.findByRole("button", {
+    name: "v1.10.0 available",
+  });
+  expect(strip.getAttribute("aria-description")).toBe(description);
+  const menu = screen.getByRole("button", { name: "Workspace menu" });
+  expect(menu.getAttribute("aria-description")).toBeNull();
+  expect(
+    screen
+      .getByRole("button", { name: "Open navigation" })
+      .getAttribute("aria-description"),
+  ).toBe(description);
+
+  await user.click(strip);
+  expect(await screen.findByText("Update available")).toBeTruthy();
+  expect(
+    screen.getByText("Update with the original package manager."),
+  ).toBeTruthy();
+  await user.click(screen.getByRole("link", { name: "Diagnostics" }));
+
   const about = await screen.findByRole("region", { name: "About" });
   expect(
     within(about).getByRole("link", { name: "v1.10.0 available" }),
   ).toBeTruthy();
+  expect(
+    screen
+      .getByRole("link", { name: "Diagnostics" })
+      .getAttribute("aria-description"),
+  ).toBe(description);
   await user.click(within(about).getByRole("button", { name: "Hide badge" }));
-  expect(menu.getAttribute("aria-description")).toBeNull();
+  expect(
+    screen.queryByRole("button", { name: "v1.10.0 available" }),
+  ).toBeNull();
+  expect(
+    screen
+      .getByRole("button", { name: "Open navigation" })
+      .getAttribute("aria-description"),
+  ).toBeNull();
   expect(
     screen
       .getByRole("link", { name: "Diagnostics" })
