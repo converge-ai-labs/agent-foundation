@@ -76,6 +76,14 @@ fi
 - **取消运行：** `POST /api/operations/{receipt_id}/cancel`。
 - **工具执行管理：** `GET /api/threads/{thread_id}/tool-executions` 查询状态，`POST /api/threads/{thread_id}/tool-executions/{execution_id}/cancel` 取消驻留执行。
 
+### 响应外部工具执行
+
+通过所有者 API 查询待回应的外部执行：`GET /api/threads/{thread_id}/tool-executions?kind=external&active=true`。每条外部执行记录都包含 `external.kind`、`external.awaiting_response` 和 `external.arguments`。
+
+调用 `POST /api/threads/{thread_id}/tool-executions/{execution_id}/respond`。回答问题时发送 `{"status":"succeeded","value":{"answers":{"选哪个？":"选项名称"}}}`，报告失败时发送 `{"status":"failed","error":"原因"}`。响应会排入当前运行的输入队列、等待阻塞式决策处理完毕，或在空闲会话中启动一次新运行。重复提交规范化后相同的响应会返回 `200`；已经结算或忽略的执行收到不同响应时返回 `409`。已归档的会话拒绝响应。
+
+`POST /api/threads/{thread_id}/tool-executions/{execution_id}/cancel` 会立即忽略待处理的外部执行，不会唤醒智能体。共享访客无法查看或结算外部执行。
+
 ## 单次运行环境覆盖
 
 在 `/submit` 中传入 `environment` 仅覆盖本次运行的环境，不修改线程保存的配置：

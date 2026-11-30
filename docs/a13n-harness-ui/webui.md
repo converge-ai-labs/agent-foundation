@@ -96,6 +96,10 @@ Click the current Model in the composer footer to change the **Agent**, **Model*
 
 ## Pending questions, approvals, and external results
 
+When the Agent asks an async question, a card appears above the composer. Select options or enter a custom answer, then click **Send answer**. You can keep chatting, page through multiple questions, collapse the card without losing your draft, or click **Dismiss** to close it without waking the Agent. Async questions survive a restart and are visible only to the owner.
+
+In **Settings → Chats**, choose **Sync (blocking)** to pause the Run for each question.
+
 Respond to pending decisions and ACP/MCP input requests in the cards in the latest conversation window. If you are reading earlier messages, click **Response needed** to return to the bottom and review the request. Submit your answer from the card itself.
 
 | Request           | What to do                                                            |
@@ -107,7 +111,7 @@ Respond to pending decisions and ACP/MCP input requests in the cards in the late
 
 ### Questions and approval timeouts
 
-Each decision batch shares one server-side countdown (`tools.interaction_timeout_seconds`, default 120 seconds). If the timer expires, approvals are denied and unanswered questions instruct the Agent to proceed with reasonable assumptions.
+Each blocking decision batch shares one server-side countdown (`tools.interaction_timeout_seconds`, default 120 seconds). If the timer expires, approvals are denied and unanswered questions instruct the Agent to proceed with reasonable assumptions.
 
 ## Read and capture Host files and Git changes
 

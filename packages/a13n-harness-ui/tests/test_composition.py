@@ -534,7 +534,8 @@ async def test_builtin_tool_switches_are_captured_and_reconstructed(
         assert names.count("user_interaction") == int(enable_ask_user_question)
         assert names.count("codeact") == int(enable_codeact)
     rebuilt = AgentReconstructor(catalog).reconstruct(composition, subagent_operator=_UnusedOperator())
-    assert ("a13n.user-interaction" in rebuilt.definition_capability_ids) is enable_ask_user_question
+    assert ("a13n.async-user-interaction" in rebuilt.definition_capability_ids) is enable_ask_user_question
+    assert "a13n.user-interaction" not in rebuilt.definition_capability_ids
     assert ("a13n.codeact" in rebuilt.definition_capability_ids) is enable_codeact
     if enable_codeact:
         recipe = next(item for item in composition.root.capabilities if item.capability == "codeact")

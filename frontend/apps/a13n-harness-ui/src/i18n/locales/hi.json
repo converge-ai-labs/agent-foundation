@@ -3994,5 +3994,20 @@
   "Shared coordinator": "साझा Coordinator",
   "Back to shared chat": "साझा चैट पर वापस जाएँ",
   "Back to shared project": "साझा प्रोजेक्ट पर वापस जाएँ",
-  "Coordinator worker": "Coordinator वर्कर"
+  "Coordinator worker": "Coordinator वर्कर",
+  "Open questions": "लंबित प्रश्न",
+  "Open questions: {{total}}": "लंबित प्रश्न: {{total}}",
+  "Minimize questions": "प्रश्न समेटें",
+  "Expand questions": "प्रश्न दिखाएँ",
+  "Previous question": "पिछला प्रश्न",
+  "Next question": "अगला प्रश्न",
+  "Dismiss": "खारिज करें",
+  "Type another answer…": "कोई और उत्तर लिखें…",
+  "Select multiple": "एक से अधिक चुनें",
+  "This question changed. Refresh to see its current state.": "यह प्रश्न बदल गया है। मौजूदा स्थिति देखने के लिए रीफ़्रेश करें।",
+  "Structured questions": "संरचित प्रश्न",
+  "Allow agents to ask questions": "एजेंटों को प्रश्न पूछने दें",
+  "Question mode": "प्रश्न मोड",
+  "Async (floating, non-blocking)": "असिंक्रोनस (फ़्लोटिंग, बिना रुके)",
+  "Sync (blocking)": "सिंक्रोनस (प्रतीक्षा के साथ)"
 }

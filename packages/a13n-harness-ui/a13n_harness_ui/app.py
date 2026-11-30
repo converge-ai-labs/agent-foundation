@@ -354,6 +354,7 @@ from a13n_harness_ui.storage import (
 from a13n_harness_ui.storage import (
     ThreadConfigurationPatch as StoredThreadConfigurationPatch,
 )
+from a13n_harness_ui.storage.contracts import ThreadExecution
 from a13n_harness_ui.storage.shares import ShareRepository
 from a13n_harness_ui.storage.usage import ThreadUsageView
 from a13n_harness_ui.storage.usage_analytics import UsageAnalyticsView, UsageQuery
@@ -407,6 +408,7 @@ from a13n_harness_ui.surfaces import (
     ThreadSummary,
     ThreadWork,
     ToolExecutionOutputView,
+    ToolExecutionResponse,
     ToolExecutionView,
     TranscriptInputPage,
     TranscriptPage,
@@ -3275,12 +3277,45 @@ class HarnessUiApp:
         )
 
     async def tool_executions(
-        self, thread_id: str, *, offset: int = 0, limit: int = 20
+        self,
+        thread_id: str,
+        *,
+        offset: int = 0,
+        limit: int = 20,
+        active: bool | None = None,
+        kind: Literal["external"] | None = None,
     ) -> tuple[ToolExecutionView, ...]:
         async with self._operation():
             await self._threads.get(thread_id)
-            records = await self._tool_executions.runtime.summarize(thread_id, offset=offset, limit=limit)
-            return tuple(execution_view(record) for record in records)
+            runtime = self._tool_executions.runtime
+            if active is None and kind is None:
+                records = await runtime.summarize(thread_id, offset=offset, limit=limit)
+            else:
+                records = await self._store.tool_executions.list(
+                    thread_id, offset=offset, limit=limit, active=active, external=kind == "external"
+                )
+            views = []
+            for record in records:
+                if record.external_kind is not None:
+                    saved = await runtime.result(thread_id, record.execution_id)
+                    if saved is None or (active is not None and active == saved.record.terminal):
+                        continue
+                    views.append(execution_view(saved.record, saved.external))
+                else:
+                    views.append(execution_view(record))
+            return tuple(views)
+
+    async def respond_tool_execution(
+        self, thread_id: str, execution_id: str, response: ToolExecutionResponse
+    ) -> ToolExecutionView:
+        async with self._operation():
+            await self._threads.require_interactive(thread_id)
+            settled = await self._store.tool_executions.settle_external(
+                thread_id, execution_id, status=response.status, value=response.value, error=response.error
+            )
+            self._tool_executions.retry(thread_id, refresh=True)
+            await self._tool_execution_changed(thread_id)
+            return execution_view(settled.record, settled.external)
 
     async def tool_execution_output(self, thread_id: str, execution_id: str) -> ToolExecutionOutputView:
         """Read the original result/tail without consuming model delivery or changing execution."""
@@ -3304,7 +3339,7 @@ class HarnessUiApp:
             if value is None and not (record.terminal and record.result_available):
                 expired = await self._store.tool_executions.output_expired(thread_id, execution_id)
                 return ToolExecutionOutputView(
-                    execution=execution_view(record),
+                    execution=execution_view(record, saved.external),
                     input=input_text,
                     input_truncated=input_truncated,
                     state="expired" if expired else "unavailable" if record.terminal else "pending",
@@ -3321,7 +3356,7 @@ class HarnessUiApp:
                 value = value["result"]
             text = value if isinstance(value, str) else dump_json_bytes(value).decode()
             return ToolExecutionOutputView(
-                execution=execution_view(record),
+                execution=execution_view(record, saved.external),
                 input=input_text,
                 input_truncated=input_truncated,
                 text=text[:65536],
@@ -3333,7 +3368,13 @@ class HarnessUiApp:
     async def cancel_tool_execution(self, thread_id: str, execution_id: str) -> ToolExecutionView:
         async with self._operation():
             await self._threads.require_interactive(thread_id)
-            record = await self._tool_executions.runtime.cancel(thread_id, execution_id)
+            runtime = self._tool_executions.runtime
+            existing = await runtime.info(thread_id, execution_id)
+            if existing is not None and existing.external_kind is not None:
+                settled = await self._store.tool_executions.settle_external(thread_id, execution_id, status="cancelled")
+                await self._tool_execution_changed(thread_id)
+                return execution_view(settled.record, settled.external)
+            record = await runtime.cancel(thread_id, execution_id)
             if record is None:
                 raise RunCoordinationError(
                     "The tool execution is unavailable in this Thread.", code="tool_execution_unavailable"
@@ -3348,11 +3389,15 @@ class HarnessUiApp:
                 kind="thread", thread_id=thread_id, root_thread_id=await self._subagent_operator._root_thread_id(thread)
             )
 
-    async def _deliver_tool_completion(self, thread_id: str, prompt: str, execution_ids: tuple[str, ...]) -> bool:
+    async def _deliver_tool_completion(
+        self, thread_id: str, prompt: str, execution_ids: tuple[str, ...]
+    ) -> bool | Literal["unknown"]:
         return await self._deliver_background_input(thread_id, prompt, execution_ids, source="tool_execution")
 
     async def _deliver_subagent_input(self, thread_id: str, prompt: str, execution_ids: tuple[str, ...]) -> bool:
-        return await self._deliver_background_input(thread_id, prompt, execution_ids, source="async_subagent")
+        return (
+            await self._deliver_background_input(thread_id, prompt, execution_ids, source="async_subagent")
+        ) is not False
 
     async def _deliver_background_input(
         self,
@@ -3361,7 +3406,7 @@ class HarnessUiApp:
         execution_ids: tuple[str, ...],
         *,
         source: Literal["async_subagent", "tool_execution"],
-    ) -> bool:
+    ) -> bool | Literal["unknown"]:
         if self._state is not AppState.ready:
             return False
         operation = await self._root_runs.active(thread_id)
@@ -3372,6 +3417,34 @@ class HarnessUiApp:
         if detail.thread.archived or detail.thread.memory_scope is not None or detail.deferred_requests:
             return False
 
+        external_completions: list[datetime] = []
+        if source == "tool_execution":
+            for execution_id in execution_ids:
+                record = await self._tool_executions.runtime.info(thread_id, execution_id)
+                if record is not None and record.external_kind is not None and record.completed_at is not None:
+                    external_completions.append(record.completed_at)
+
+        async def require_pending_external() -> None:
+            if external_completions:
+                pending = await self._store.tool_executions.pending(thread_id)
+                if not set(execution_ids).issubset(record.execution_id for record in pending):
+                    raise RunCoordinationError("A tool result was superseded.", code="tool_completion_not_eligible")
+
+        def can_wake(last: ThreadExecution | None) -> bool:
+            if last is None:
+                return False
+            if last.status == "completed":
+                return True
+            if not external_completions:
+                return False
+            latest_answer = max(external_completions)
+            if last.status == "failed":
+                # A failed successor may not reuse the answer that started it.
+                return latest_answer > last.submitted_at
+            # Stop pauses completion wake. A new explicit response can wake a
+            # cancelled Thread; an answer that was queued before Stop cannot.
+            return last.status == "cancelled" and last.completed_at is not None and latest_answer > last.completed_at
+
         def before_accept() -> None:
             if self._state is not AppState.ready:
                 raise RunCoordinationError("The App is stopping.", code="app_stopping")
@@ -3380,32 +3453,45 @@ class HarnessUiApp:
             # Called under root admission fencing after capture. A retained result
             # cannot authorize a new attempt after cancellation or process loss.
             thread = await self._store.threads.get(thread_id)
-            if (
-                thread is None
-                or thread.archived
-                or thread.last_execution is None
-                or thread.last_execution.status != "completed"
-            ):
+            if thread is None or thread.archived or not can_wake(thread.last_execution):
                 raise RunCoordinationError(
                     "The last root execution cannot continue automatically.", code="tool_completion_not_eligible"
                 )
+            await require_pending_external()
             before_accept()
 
         # Lifecycle hints are model context, not human-authored messages. Keep
         # the annotation through active steering and idle continuation alike.
-        content = background_input(prompt, execution_ids, source=source)
+        content = background_input(prompt, execution_ids, source=source, private=bool(external_completions))
         if detail.thread.parent_thread_id is not None:
             return await self._subagent_operator.deliver_tool_completion(
                 thread_id, content, before_accept=before_accept
             )
         if operation is not None:
+
+            async def before_remote_offer() -> None:
+                # Persist before crossing the ACP wire, including when shutdown
+                # interrupts the request before the peer answers.
+                await self._store.tool_executions.mark_uncertain(thread_id, execution_ids)
+
+            async def restore_unoffered() -> None:
+                await self._store.tool_executions.restore_unoffered(thread_id, execution_ids)
+
             result = await self._root_runs.steer(
-                receipt_id=operation.receipt.receipt_id, message=content, immediate=False, before_accept=before_accept
+                receipt_id=operation.receipt.receipt_id,
+                message=content,
+                immediate=False,
+                before_accept=before_accept,
+                authorize=require_pending_external,
+                before_remote_offer=before_remote_offer if source == "tool_execution" else None,
+                restore_unoffered=restore_unoffered if source == "tool_execution" else None,
             )
+            if isinstance(result, RootControlResult) and result.delivery == "unknown":
+                return "unknown"
             return result.accepted
         # Repeated completion offers must not prepare a Run that is already
         # ineligible. The fenced authorize callback rechecks after capture waits.
-        if detail.thread.last_execution is None or detail.thread.last_execution.status != "completed":
+        if not can_wake(detail.thread.last_execution):
             return False
         try:
             await self._root_runs.submit_prompt(
@@ -4154,12 +4240,13 @@ class HarnessUiApp:
         self,
         *,
         root_thread_id: str,
+        guest: bool = False,
     ) -> AsyncGenerator[ThreadWatch]:
         self._require_ready()
         async with self._operation():
             selected = await self._threads.get(root_thread_id)
             base_continuation_id = selected.continuation.logical_digest if selected.continuation is not None else None
-        async with self._live_hub.subscribe(root_thread_id=root_thread_id) as subscription:
+        async with self._live_hub.subscribe(root_thread_id=root_thread_id, guest=guest) as subscription:
             # The bootstrap belongs to the consumer, not this long-lived generator.
             yield await self._capture_thread_watch(root_thread_id, base_continuation_id, subscription)
 

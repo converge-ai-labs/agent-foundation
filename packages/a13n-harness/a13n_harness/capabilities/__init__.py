@@ -34,6 +34,7 @@ if TYPE_CHECKING:
     )
     from .interaction import (
         AskUserQuestionRequest,
+        AsyncUserInteractionCapability,
         UserInteractionCapability,
         UserQuestion,
         UserQuestionAnswers,
@@ -203,6 +204,7 @@ _EXPORTS = {
     ),
     "a13n_harness.capabilities.interaction": (
         "AskUserQuestionRequest",
+        "AsyncUserInteractionCapability",
         "UserInteractionCapability",
         "UserQuestion",
         "UserQuestionAnswers",

@@ -361,8 +361,18 @@ def auto_startable():
     )
 
 
+def external_response():
+    return and_(InboxEntryRow.kind == "tool_result", InboxEntryRow.payload["external_notice"].as_string().is_not(None))
+
+
 async def pending_entries(
-    session: AsyncSession, thread_id: str, *, limit: int, kinds: frozenset[str] | None = None, auto_start: bool = False
+    session: AsyncSession,
+    thread_id: str,
+    *,
+    limit: int,
+    kinds: frozenset[str] | None = None,
+    auto_start: bool = False,
+    external_only: bool = False,
 ) -> Sequence[InboxEntryRow]:
     """The first `limit` eligible pending entries in position order."""
     query = select(InboxEntryRow).where(InboxEntryRow.thread_id == thread_id, InboxEntryRow.status == "pending")
@@ -370,6 +380,8 @@ async def pending_entries(
         query = query.where(auto_startable())
     if kinds is not None:
         query = query.where(InboxEntryRow.kind.in_(kinds))
+    if external_only:
+        query = query.where(external_response())
     return (await session.scalars(query.order_by(InboxEntryRow.position).limit(limit).with_for_update())).all()
 
 

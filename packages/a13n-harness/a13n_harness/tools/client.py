@@ -1,4 +1,4 @@
-"""Code-first client-side tools composed as native Pydantic AI ExternalToolsets."""
+"""Code-first declarations for blocking and asynchronous client tools."""
 
 from __future__ import annotations
 
@@ -48,6 +48,7 @@ class ClientToolDefinition(BaseModel):
     instruction: str | None = Field(default=None, min_length=1, max_length=MAX_CLIENT_TEXT_LENGTH)
     metadata: dict[str, JsonValue] = Field(default_factory=dict)
     permission: Literal["inherit", "allow", "deny"] = "inherit"
+    mode: Literal["blocking", "async"] = Field(default="blocking", exclude_if=lambda value: value == "blocking")
 
     @field_validator("parameters_json_schema")
     @classmethod

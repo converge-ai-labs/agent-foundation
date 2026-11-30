@@ -15,6 +15,7 @@ from a13n_harness.plugin_factories import HarnessPluginFactoryCatalog, HarnessPl
 from a13n_harness.tools import ToolPermissions, ToolPermissionSetting, source_tool_id, source_tool_prefix
 from a13n_harness.tools.client import ClientToolsetDefinition
 from a13n_harness.tools.client_output import client_output_tool
+from a13n_harness.toolsets.interaction import ASK_USER_QUESTION_ASYNC_TOOL_NAME
 from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.output import ToolOutput
 from referencing import Registry, Resource
@@ -67,6 +68,8 @@ def agent_output_type(
     function_tools = toolsets.model_names(config.toolsets) | {tool.name for tool in config.client_tools}
     if config.user_questions:
         function_tools |= {QUESTION_TOOL}
+    if config.async_user_questions:
+        function_tools |= {ASK_USER_QUESTION_ASYNC_TOOL_NAME}
     return output_type(config.output_spec, server_tool=server_tool, function_tools=function_tools)
 
 

@@ -147,12 +147,14 @@ function ExecutionRow({ execution }: { execution: Execution }) {
                   <CopyableId value={execution.attempt_id} />
                 </dd>
               </div>
-              <div>
-                <dt>{t("Worker")}</dt>
-                <dd>
-                  <CopyableId value={execution.worker_id} />
-                </dd>
-              </div>
+              {execution.worker_id && (
+                <div>
+                  <dt>{t("Worker")}</dt>
+                  <dd>
+                    <CopyableId value={execution.worker_id} />
+                  </dd>
+                </div>
+              )}
               {execution.completed_at && (
                 <div>
                   <dt>{t("Completed")}</dt>

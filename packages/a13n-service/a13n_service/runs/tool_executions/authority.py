@@ -46,8 +46,10 @@ async def lock_execution(
         or row.attempt_id != lease.attempt_id
         or row.thread_id != lease.thread_id
         or row.worker_id != lease.worker_id
+        or row.lease_token_hash is None
         or not hmac.compare_digest(row.lease_token_hash, secret_hash(lease.token))
         or (row.completed_at is not None and not cleanup)
+        or row.lease_expires_at is None
         or row.lease_expires_at <= current
         or (not cleanup and (row.cancel_requested_at is not None or run.cancel_requested_at is not None))
     ):
@@ -205,6 +207,7 @@ class ControlSnapshot:
                 or execution.worker_id != caller.worker_id
                 or (execution.completed_at is not None and not cleanup)
                 or (execution.cancel_requested_at is not None and not cleanup)
+                or execution.lease_expires_at is None
                 or execution.lease_expires_at <= current
             ):
                 raise LeaseLost()
@@ -242,7 +245,7 @@ async def heartbeat(runtime: Runtime, worker_id: str) -> tuple[tuple[tuple[str, 
         renewed: set[str] = set()
         for row in rows:
             run = runs[row.run_id]
-            if row.lease_expires_at <= current:
+            if row.lease_expires_at is None or row.lease_expires_at <= current:
                 # Missing renewal is owner loss, not an explicit native cancellation.
                 # The worker yields recoverable Shells and cancels only other tools.
                 continue

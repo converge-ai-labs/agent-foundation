@@ -504,6 +504,8 @@ Pending completion hints survive restart until result expiry; expired hints no l
 
 The retained Tool Execution payload also stores SEP-2663 task handles. On App restart the existing execution owner recovers polling under the original Thread and saved MCP connection recipe. It does not run the original tool again.
 
+External executions share the retained execution table and immutable payload store. Admission is atomic create-if-absent and allows at most eight open external executions per Thread. The first response or dismissal atomically publishes one terminal state; an exact authorized response retry observes that state. Open rows have no process owner or interaction expiry and survive shutdown and orphan recovery. Clear context and rewind cancel open rows and supersede undelivered or uncertain hints in the same continuation-selection fence. Fork creates no external rows. Archived Threads reject response settlement.
+
 ## Recovery
 
 Startup validates retained values lazily and reloads the file configuration together with current Content Plugin directories. It recovers eligible native Shell supervision and pending completion hints from their durable records. A single-use [restart handoff](#graceful-restart-handoff) separately permits continuation from an exact safe checkpoint. Root receipts, unsaved input and Python call stacks remain process-local; display and execution summaries do not grant replay authority.

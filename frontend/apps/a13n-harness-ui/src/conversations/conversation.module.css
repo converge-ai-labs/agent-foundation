@@ -2606,3 +2606,266 @@ div:has(+ .execution) > .assistantMessage {
 .acpPlan li[data-status="in_progress"] {
   color: var(--foreground);
 }
+
+.asyncQuestions {
+  position: relative;
+  flex-shrink: 0;
+  width: min(var(--harness-reading-width), 100% - 84px);
+  margin: 8px auto 6px;
+  background: var(--a13n-elevated);
+  border: 1px solid var(--a13n-border-soft);
+  box-shadow: var(--elevation-overlay);
+  border-radius: var(--harness-radius-panel);
+  overflow: hidden;
+  min-width: 0;
+}
+.asyncQuestionHeader,
+.asyncQuestionFooter {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  font-size: var(--a13n-text-interface);
+}
+.asyncQuestionHeader:not([data-collapsed]) {
+  border-bottom: 1px solid var(--a13n-border-soft);
+}
+.asyncQuestionTitle {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+  padding-inline: 6px;
+  color: var(--foreground);
+}
+.asyncQuestionHeading {
+  font-weight: 500;
+  flex-shrink: 0;
+}
+.asyncQuestionCount {
+  min-width: 18px;
+  padding: 1px 4px;
+  border-radius: 999px;
+  background: var(--a13n-surface);
+  color: var(--a13n-secondary);
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 16px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+.asyncQuestionDivider {
+  color: var(--a13n-secondary);
+  flex-shrink: 0;
+}
+.asyncQuestionPreview {
+  min-width: 0;
+  color: var(--a13n-secondary);
+  font-weight: 400;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.asyncRequestPills {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  min-width: 0;
+}
+.asyncRequestPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 9px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--a13n-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease,
+    border-color 120ms ease;
+}
+.asyncRequestPill:hover {
+  background: var(--a13n-hover);
+  color: var(--foreground);
+}
+.asyncRequestPill[aria-selected="true"] {
+  background: var(--a13n-selected);
+  border-color: var(--a13n-border-soft);
+  color: var(--foreground);
+}
+.asyncRequestPill:focus-visible,
+.asyncQuestionStep:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+.asyncQuestionPagerGroup {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+.asyncQuestionPagerGroup[data-pills-visible] {
+  display: none;
+}
+.asyncQuestionPager {
+  min-width: 3.5ch;
+  text-align: center;
+  font-size: 12px;
+  color: var(--a13n-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.asyncQuestionSteps {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 14px 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.asyncQuestionSteps::-webkit-scrollbar {
+  display: none;
+}
+.asyncQuestionStep {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--a13n-border-soft);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--a13n-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease,
+    border-color 120ms ease;
+}
+.asyncQuestionStep:hover {
+  background: var(--a13n-hover);
+  color: var(--foreground);
+}
+.asyncQuestionStep[aria-selected="true"] {
+  background: var(--a13n-selected);
+  border-color: var(--a13n-input-border);
+  color: var(--foreground);
+}
+.asyncQuestionStep[data-answered]:not([aria-selected="true"]) {
+  color: var(--foreground);
+}
+.asyncQuestionStepIndex {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.7;
+}
+.asyncQuestionBody {
+  min-height: 0;
+  max-height: min(340px, calc(var(--visible-height, 100dvh) * 0.44));
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 10px 14px 12px;
+}
+.asyncQuestionBody .form {
+  gap: 0;
+}
+.asyncQuestionBody .question legend {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--a13n-secondary);
+  margin-bottom: 3px;
+}
+.asyncQuestionBody .question > p {
+  margin: 0 0 8px;
+  font-size: var(--a13n-text-interface);
+  font-weight: 500;
+  line-height: 1.45;
+}
+.asyncQuestionBody .answerOption {
+  gap: 10px;
+  padding: 8px 10px;
+  margin: 5px 0;
+  border-radius: 10px;
+}
+.asyncQuestionBody .answerOption input {
+  margin-top: 2px;
+}
+.asyncQuestionBody .answerOption small {
+  margin-top: 2px;
+  font-size: 13px;
+  line-height: 1.35;
+}
+.customAnswer {
+  margin-top: 6px;
+}
+.customAnswer [data-slot="input-control"],
+.customAnswer input {
+  border-radius: var(--harness-radius-control);
+}
+.asyncQuestionFooter {
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 6px 10px;
+  border-top: 1px solid var(--a13n-border-soft);
+}
+.asyncQuestionDismiss {
+  margin-right: auto;
+  color: var(--a13n-secondary);
+}
+.asyncQuestionDismiss:hover {
+  color: var(--foreground);
+}
+.asyncQuestionProgress {
+  font-size: 12px;
+  color: var(--a13n-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.asyncQuestionError {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  margin-right: auto;
+}
+.asyncQuestionError [role="alert"] {
+  color: var(--destructive);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+@container conversation-page (max-width: 600px) {
+  .asyncQuestions {
+    width: 100%;
+  }
+  .asyncRequestPills {
+    display: none;
+  }
+  .asyncQuestionPagerGroup[data-pills-visible] {
+    display: flex;
+  }
+}
+@media (pointer: coarse) {
+  .asyncQuestionHeader button,
+  .asyncQuestionFooter button,
+  .asyncQuestionStep,
+  .asyncQuestionBody .answerOption {
+    min-height: 44px;
+  }
+}
+:global([data-keyboard-open]) .asyncQuestionBody {
+  max-height: min(148px, calc(var(--visible-height, 100dvh) * 0.28));
+}

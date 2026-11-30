@@ -4,13 +4,25 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from a13n_harness.content import ContentMetadata
+
 from a13n_harness_ui.acp_sessions import AcpSessionState
 from a13n_harness_ui.errors import HarnessUiError
+from a13n_harness_ui.guest_tool_privacy import private_tool_name, private_tool_payload, uncorrelated_tool_observation
+from a13n_harness_ui.live import LiveEvent, RootStreamEvent
 from a13n_harness_ui.model_fast import FastState, fast_state
 from a13n_harness_ui.model_thinking import summarize_thinking
 from a13n_harness_ui.share_models import ShareAccess, ShareCreate, ShareCreated, ShareGrant, SharePermission, ShareScope
 from a13n_harness_ui.storage.shares import ShareRepository, unavailable
-from a13n_harness_ui.surfaces import NewThreadDefaults, ThreadDetail, ThreadModelDisplay, ThreadRole, ThreadSummary
+from a13n_harness_ui.surfaces import (
+    NewThreadDefaults,
+    ThreadDetail,
+    ThreadModelDisplay,
+    ThreadRole,
+    ThreadSummary,
+    TranscriptEntry,
+    TranscriptPage,
+)
 
 if TYPE_CHECKING:
     from a13n_harness_ui.app import HarnessUiApp
@@ -18,6 +30,104 @@ if TYPE_CHECKING:
 
 def forbidden() -> HarnessUiError:
     return HarnessUiError("This action is not included in the sharing link.", code="share_forbidden")
+
+
+def guest_transcript(page: TranscriptPage) -> TranscriptPage:
+    calls = {
+        (part.tool_name, part.tool_call_id): private_tool_name(part.tool_name)
+        or private_tool_payload(part.value)
+        or part.value_omitted
+        for entry in (*page.entries, *page.boundary_entries)
+        for part in entry.parts
+        if part.kind == "tool_call"
+    }
+
+    def scrub(entry: TranscriptEntry) -> TranscriptEntry:
+        parts = []
+        for part in entry.parts:
+            if part.metadata.source_id == "tool_execution.completion":
+                continue
+            if part.kind in {"tool_call", "tool_result", "retry"} and (
+                calls.get((part.tool_name, part.tool_call_id), True) or private_tool_payload(part.value)
+            ):
+                part = part.model_copy(
+                    update={
+                        "value": None,
+                        "value_omitted": True,
+                        "metadata": ContentMetadata(),
+                        "text": None,
+                        "content_parts": (),
+                        "mcp_apps": (),
+                        "tool_images": (),
+                        "applied_edit": None,
+                    }
+                )
+            parts.append(part)
+        return entry.model_copy(update={"parts": tuple(parts)})
+
+    return page.model_copy(
+        update={
+            "entries": tuple(map(scrub, page.entries)),
+            "boundary_entries": tuple(map(scrub, page.boundary_entries)),
+        }
+    )
+
+
+class GuestToolEvents:
+    """Project a guest channel without serializing private tool arguments or results."""
+
+    def __init__(self) -> None:
+        self._public_calls: set[tuple[str, str]] = set()
+        self._private_messages: set[tuple[str, str]] = set()
+
+    def event[T: (LiveEvent, RootStreamEvent)](self, run_id: str, event: T) -> T:
+        payload = event.payload
+
+        def omit(*, strip_item: bool = False) -> T:
+            update = {"payload": None, "payload_omitted": True}
+            if strip_item and isinstance(event, LiveEvent):
+                update["item"] = None
+            return event.model_copy(update=update)
+
+        if payload is None:
+            if event.event_type == "TOOL_CALL_ARGS":
+                # An oversized invocation can conceal a forwarded target.
+                self._public_calls = {key for key in self._public_calls if key[0] != run_id}
+            return omit(strip_item=True)
+        if (message_id := payload.get("messageId")) and isinstance(message_id, str):
+            message = (run_id, message_id)
+            if event.event_type == "TEXT_MESSAGE_START" and private_tool_payload(payload.get("metadata")):
+                self._private_messages.add(message)
+            if message in self._private_messages:
+                if event.event_type == "TEXT_MESSAGE_END":
+                    self._private_messages.discard(message)
+                return omit(strip_item=True)
+        value = payload.get("value")
+        call_id = payload.get("toolCallId")
+        if not isinstance(call_id, str) and isinstance(value, dict):
+            part = value.get("part")
+            call_id = part.get("tool_call_id") if isinstance(part, dict) else value.get("toolCallId")
+        if isinstance(call_id, str):
+            key = (run_id, call_id)
+            if event.event_type == "TOOL_CALL_START":
+                if not private_tool_name(payload.get("toolCallName")):
+                    self._public_calls.add(key)
+                else:
+                    self._public_calls.discard(key)
+            if event.event_type in {"TOOL_CALL_ARGS", "TOOL_CALL_RESULT"}:
+                private = key not in self._public_calls or private_tool_payload(payload)
+                if private or event.event_type == "TOOL_CALL_RESULT":
+                    self._public_calls.discard(key)
+                if private:
+                    return omit(strip_item=True)
+            if event.event_type == "CUSTOM" and key not in self._public_calls:
+                return omit(strip_item=True)
+        if event.event_type == "CUSTOM" and (private_tool_payload(payload) or uncorrelated_tool_observation(payload)):
+            return omit(strip_item=True)
+        if isinstance(event, LiveEvent) and event.item is not None and event.item.failure is not None:
+            if not isinstance(call_id, str) or (run_id, call_id) not in self._public_calls:
+                return event.model_copy(update={"item": event.item.model_copy(update={"failure": None})})
+        return event
 
 
 class Sharing:

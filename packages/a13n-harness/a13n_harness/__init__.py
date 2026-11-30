@@ -84,6 +84,8 @@ if TYPE_CHECKING:
     )
     from a13n_harness.state import HarnessState, StateStore, StoredRef
     from a13n_harness.tool_execution import (
+        ExternalExecutionKind,
+        ExternalExecutionState,
         MemoryToolExecutionStore,
         StoredToolExecution,
         ToolExecutionArtifact,
@@ -91,6 +93,8 @@ if TYPE_CHECKING:
         ToolExecutionRecord,
         ToolExecutionRuntime,
         ToolExecutionStore,
+        format_external_completion_notice,
+        validate_external_result,
     )
     from a13n_harness.tools.deferred import (
         DeferredToolCall,
@@ -102,6 +106,8 @@ if TYPE_CHECKING:
 _EXPORTS = {
     "a13n_harness.codeact.state": ("CodeActStateOwner",),
     "a13n_harness.tool_execution": (
+        "ExternalExecutionKind",
+        "ExternalExecutionState",
         "MemoryToolExecutionStore",
         "StoredToolExecution",
         "ToolExecutionArtifact",
@@ -109,6 +115,8 @@ _EXPORTS = {
         "ToolExecutionRecord",
         "ToolExecutionRuntime",
         "ToolExecutionStore",
+        "format_external_completion_notice",
+        "validate_external_result",
     ),
     "a13n_harness.configuration": ("RunConfiguration",),
     "a13n_harness.context": (

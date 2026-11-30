@@ -76,6 +76,14 @@ Inspect `GET /api/threads/{thread_id}/configuration` to verify the resolved work
 - **Cancel:** `POST /api/operations/{receipt_id}/cancel`.
 - **Tool executions:** List via `GET /api/threads/{thread_id}/tool-executions` and cancel via `POST /api/threads/{thread_id}/tool-executions/{execution_id}/cancel`.
 
+### Respond to external tool executions
+
+Use the owner API to list open external executions: `GET /api/threads/{thread_id}/tool-executions?kind=external&active=true`. Each external entry includes `external.kind`, `external.awaiting_response`, and `external.arguments`.
+
+Send `POST /api/threads/{thread_id}/tool-executions/{execution_id}/respond` with `{"status":"succeeded","value":{"answers":{"Which option?":"Option label"}}}` for a question, or `{"status":"failed","error":"Reason"}` to report a failure. A successful response queues input for the active Run, waits behind a blocking decision, or starts a new Run on an idle Thread. Repeating the same normalized response returns `200`; a different response to a settled execution or one you dismissed returns `409`. Archived Threads reject responses.
+
+`POST /api/threads/{thread_id}/tool-executions/{execution_id}/cancel` dismisses an open external execution immediately without waking the Agent. Shared guests cannot inspect or settle external executions.
+
 ## Run-only execution environment
 
 Override the environment, model, or reasoning settings for a single `/submit` call without modifying the Thread's saved configuration:

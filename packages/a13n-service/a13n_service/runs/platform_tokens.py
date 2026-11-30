@@ -144,7 +144,9 @@ async def _live_run(session: AsyncSession, claims: Claims) -> RunRow:
             or execution.attempt_id != claims.attempt_id
             or execution.completed_at is not None
             or execution.cancel_requested_at is not None
+            or execution.lease_expires_at is None
             or execution.lease_expires_at <= current
+            or execution.lease_token_hash is None
             or not hmac.compare_digest(execution.lease_token_hash, claims.lease_hash)
         ):
             raise unauthenticated()

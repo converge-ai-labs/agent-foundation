@@ -202,7 +202,7 @@ from a13n_harness_ui.share_models import (
     ShareUpdate,
 )
 from a13n_harness_ui.shared_drafts import DraftCapture, DraftCommand, DraftFrame, DraftSummary
-from a13n_harness_ui.sharing import forbidden
+from a13n_harness_ui.sharing import GuestToolEvents, forbidden, guest_transcript
 from a13n_harness_ui.storage.shares import unavailable
 from a13n_harness_ui.storage.usage import ThreadUsageView
 from a13n_harness_ui.storage.usage_analytics import UsageAnalyticsView, UsageQuery
@@ -244,6 +244,7 @@ from a13n_harness_ui.surfaces import (
     ThreadSummary,
     ThreadWork,
     ToolExecutionOutputView,
+    ToolExecutionResponse,
     ToolExecutionView,
     TranscriptInputPage,
     TranscriptPage,
@@ -800,6 +801,7 @@ def create_webui(
         elif code in {
             "host_files_partial_failure",
             "thread_run_active",
+            "thread_archived",
             "thread_exists",
             "thread_interaction_expired",
             "thread_edit_stop_timeout",
@@ -829,11 +831,13 @@ def create_webui(
             status = 429
         elif code in {"app_not_ready", "app_stopping", "host_git_unavailable", "host_terminal_unavailable"}:
             status = 503
-        elif code == "model_provider_unavailable":
+        elif code in {"model_provider_unavailable", "external_response_invalid"}:
             status = 422
         elif code == "host_git_timeout":
             status = 504
-        elif code in {"connector_missing", "connector_setup_missing"} or code.endswith("not_found"):
+        elif code in {"connector_missing", "connector_setup_missing", "tool_execution_unavailable"} or code.endswith(
+            "not_found"
+        ):
             status = 404
         return _error(code, str(exc), status)
 
@@ -2477,9 +2481,23 @@ def create_webui(
 
     @server.get("/api/threads/{thread_id}/tool-executions", response_model=tuple[ToolExecutionView, ...])
     async def tool_executions(
-        thread_id: str, offset: int = Query(0, ge=0), limit: int = Query(20, ge=1, le=100)
+        thread_id: str,
+        offset: int = Query(0, ge=0),
+        limit: int = Query(20, ge=1, le=100),
+        active: bool | None = None,
+        kind: Literal["external"] | None = None,
     ) -> tuple[ToolExecutionView, ...]:
-        return await app().tool_executions(thread_id, offset=offset, limit=limit)
+        return await app().tool_executions(thread_id, offset=offset, limit=limit, active=active, kind=kind)
+
+    @server.post(
+        "/api/threads/{thread_id}/tool-executions/{execution_id}/respond",
+        response_model=ToolExecutionView,
+        openapi_extra=_body(ToolExecutionResponse),
+    )
+    async def respond_tool_execution(thread_id: str, execution_id: str, request: Request) -> ToolExecutionView:
+        return await app().respond_tool_execution(
+            thread_id, execution_id, await _document(request, ToolExecutionResponse)
+        )
 
     @server.get(
         "/api/threads/{thread_id}/tool-executions/{execution_id}/output", response_model=ToolExecutionOutputView
@@ -2557,19 +2575,21 @@ def create_webui(
 
     @server.get("/api/threads/{thread_id}/transcript", response_model=TranscriptPage)
     async def transcript(
+        request: Request,
         thread_id: str,
         expected_continuation_id: str | None = None,
         cursor: str | None = None,
         limit: Annotated[int, Query(ge=1, le=100)] = 50,
         turn_id: str | None = None,
     ) -> TranscriptPage:
-        return await app().get_thread_transcript(
+        page = await app().get_thread_transcript(
             thread_id=thread_id,
             expected_continuation_id=expected_continuation_id,
             cursor=cursor,
             limit=limit,
             turn_id=turn_id,
         )
+        return guest_transcript(page) if "share_id" in request.path_params else page
 
     @server.get("/api/threads/{thread_id}/inputs", response_model=TranscriptInputPage)
     async def transcript_inputs(
@@ -2710,7 +2730,7 @@ def create_webui(
         return await app().cancel_root_operation(receipt_id)
 
     async def focus_frames(
-        thread_id: str, after: str | None
+        thread_id: str, after: str | None, *, guest: bool = False
     ) -> AsyncGenerator[FocusSnapshotFrame | FocusReplayFrame | FocusReadyFrame | FocusEventFrame | ResetFrame]:
         try:
             if after is not None:
@@ -2723,7 +2743,7 @@ def create_webui(
                             event=event, resume_cursor=_cursor("focus", thread_id, event.epoch, event.sequence)
                         )
             else:
-                async with app().watch_thread(root_thread_id=thread_id) as watch:
+                async with app().watch_thread(root_thread_id=thread_id, guest=guest) as watch:
                     yield FocusSnapshotFrame(
                         snapshot=watch.snapshot,
                         resume_cursor=(
@@ -2787,15 +2807,19 @@ def create_webui(
                     with CancelScope() as scope:
                         channels[command.channel] = (scope, command.root_thread_id)
                         task_status.started()
+                        share_id = socket.path_params.get("share_id")
+                        projection = GuestToolEvents() if isinstance(share_id, str) else None
                         frames = (
-                            focus_frames(command.root_thread_id, command.after)
+                            focus_frames(command.root_thread_id, command.after, guest=projection is not None)
                             if command.root_thread_id is not None
                             else summary_frames(command.after)
                         )
                         try:
                             async for frame in frames:
-                                if isinstance(frame, FocusSnapshotFrame) and isinstance(
-                                    share_id := socket.path_params.get("share_id"), str
+                                if (
+                                    isinstance(frame, FocusSnapshotFrame)
+                                    and isinstance(share_id, str)
+                                    and projection is not None
                                 ):
                                     thread = await app().sharing.thread(
                                         share_id, frame.snapshot.thread.thread.thread_id, include_display=True
@@ -2815,11 +2839,28 @@ def create_webui(
                                     frame = frame.model_copy(
                                         update={
                                             "snapshot": frame.snapshot.model_copy(
-                                                update={"thread": thread, "root_operation": operation, "mcp_inputs": ()}
+                                                update={
+                                                    "thread": thread,
+                                                    "root_operation": operation,
+                                                    "mcp_inputs": (),
+                                                    "tool_executions": tuple(
+                                                        item
+                                                        for item in frame.snapshot.tool_executions
+                                                        if item.external_kind is None
+                                                    ),
+                                                    "recent_events": tuple(
+                                                        projection.event(event.run_id, event)
+                                                        for event in frame.snapshot.recent_events
+                                                    ),
+                                                }
                                             )
                                         }
                                     )
                                     del thread, operation
+                                elif projection is not None and isinstance(frame, FocusEventFrame):
+                                    frame = frame.model_copy(
+                                        update={"event": projection.event(frame.event.run_id, frame.event)}
+                                    )
                                 await send(RealtimeFrame(channel=command.channel, frame=frame))
                                 del frame
                         except HarnessUiError:
@@ -3081,6 +3122,12 @@ def create_webui(
         response_model=ThreadAttachment,
         dependencies=[Depends(require_prompt)],
     )
+
+    @guest.post("/threads/{thread_id}/tool-executions/{execution_id}/respond", include_in_schema=False)
+    @guest.post("/threads/{thread_id}/tool-executions/{execution_id}/cancel", include_in_schema=False)
+    async def guest_tool_execution_mutation() -> JSONResponse:
+        return _error("not_found", "Tool execution not found.", 404)
+
     server.include_router(guest)
 
     @server.get("/api/openapi.json", include_in_schema=False)

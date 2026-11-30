@@ -538,7 +538,7 @@ class ToolExecutionBoundaryToolset(WrapperToolset[AgentContext]):
         call_id = ctx.tool_call_id or name
         mode = tool_handoff_mode(tool.tool_def, tool_args)
         unsupported = not _OWNED_TOOL_EXECUTION.get() and (
-            mode is None or (mode in {"owned", "owned_auto"} and self._scope is None)
+            mode in {None, "external"} or (mode in {"owned", "owned_auto"} and self._scope is None)
         )
         if unsupported:
             ctx.deps._tool_executions.block_handoff(call_id)
@@ -760,7 +760,7 @@ class ToolExecutionBoundaryToolset(WrapperToolset[AgentContext]):
             or _OWNED_TOOL_EXECUTION.get()
             or runtime is None
             or not state.enabled
-            or mode == "control"
+            or mode in {"control", "external"}
         ):
             return await operation()
         if self._scope is None or mode not in {"owned", "owned_auto"}:

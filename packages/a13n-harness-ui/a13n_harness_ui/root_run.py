@@ -810,6 +810,8 @@ class RootRunCoordinator:
         touch: bool = False,
         authorize: Callable[[], Awaitable[None]] | None = None,
         before_accept: Callable[[], None] | None = None,
+        before_remote_offer: Callable[[], Awaitable[None]] | None = None,
+        restore_unoffered: Callable[[], Awaitable[None]] | None = None,
     ) -> RootControlResult:
         message = detach_input(message)
         operation = self._operations.get(receipt_id)
@@ -835,9 +837,16 @@ class RootRunCoordinator:
                 await authorize()
             if acp_turn is not None:
                 check_active()
-                delivery = await acp_turn.steer(prepared, immediate=immediate and allow_acp_interrupt)
+                delivery = await acp_turn.steer(
+                    prepared,
+                    immediate=immediate and allow_acp_interrupt,
+                    before_remote_offer=before_remote_offer,
+                    restore_unoffered=restore_unoffered,
+                )
                 if delivery != "accepted":
-                    return RootControlResult(receipt_id=receipt_id, accepted=False)
+                    return RootControlResult(
+                        receipt_id=receipt_id, accepted=False, delivery="unknown" if delivery == "unknown" else None
+                    )
                 enqueue_id = None
             else:
                 enqueue_id = await stream.steer(

@@ -1964,6 +1964,8 @@ class _CompletedReconstructor:
         memory_positions=None,
         organization=None,
         background_compaction=None,
+        unattended=False,
+        resume_legacy_question=False,
     ):
         del composition, subagent_operator, subscription_sources
 
@@ -1987,6 +1989,8 @@ class _DeferredReconstructor:
         memory_positions=None,
         organization=None,
         background_compaction=None,
+        unattended=False,
+        resume_legacy_question=False,
     ):
         del composition, subagent_operator, subscription_sources
 
@@ -2063,6 +2067,8 @@ class _SlowReconstructor:
         memory_positions=None,
         organization=None,
         background_compaction=None,
+        unattended=False,
+        resume_legacy_question=False,
     ):
         del composition, subagent_operator, subscription_sources
 

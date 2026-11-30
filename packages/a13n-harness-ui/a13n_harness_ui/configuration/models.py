@@ -161,6 +161,7 @@ class ToolsConfiguration(ConfigurationModel):
     """Application-owned tool switches and uniform interactive waiting policy."""
 
     enable_ask_user_question: bool = True
+    ask_user_question_mode: Literal["async", "sync"] = "async"
     interaction_timeout_seconds: float = Field(
         default=120.0,
         gt=0,
@@ -169,6 +170,10 @@ class ToolsConfiguration(ConfigurationModel):
     )
     enable_codeact: bool = True
     execution: ToolExecutionConfiguration = Field(default_factory=ToolExecutionConfiguration)
+
+    @property
+    def question_mode(self) -> Literal["async", "sync"] | None:
+        return self.ask_user_question_mode if self.enable_ask_user_question else None
 
     @model_validator(mode="before")
     @classmethod

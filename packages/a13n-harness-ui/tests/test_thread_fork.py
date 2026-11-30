@@ -183,6 +183,8 @@ async def test_fork_copy_failure_publishes_no_thread(tmp_path: Path, monkeypatch
 
 async def test_fork_retains_pending_decision_without_copying_its_live_timeout(tmp_path: Path, monkeypatch):
     path = _write_configuration(tmp_path)
+    with path.open("a") as config:
+        config.write("tools: {ask_user_question_mode: sync}\n")
 
     async def resolve(self, context, model_id):
         async def model(messages, info):

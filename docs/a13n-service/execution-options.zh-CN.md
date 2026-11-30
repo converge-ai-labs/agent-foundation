@@ -113,12 +113,15 @@ Console 在 agent 配置及线程的**会话操作**中提供**执行策略**。
 
 从 Console 会话菜单或运行详情打开**工具执行**。用**检查**查看元数据，用**读取结果**获取有界结果片段。API 位于 `/threads/{thread_id}` 下：
 
-| 端点                                          | 操作                                       |
-| --------------------------------------------- | ------------------------------------------ |
-| `GET /tool-executions`                        | 列出调用，可按 `run_id` 或 `active` 筛选。 |
-| `GET /tool-executions/{execution_id}`         | 查看状态。                                 |
-| `GET /tool-executions/{execution_id}/result`  | 使用 `offset`、`limit` 和 `version` 读取。 |
-| `POST /tool-executions/{execution_id}/cancel` | 请求取消。                                 |
+| 端点                                           | 操作                                               |
+| ---------------------------------------------- | -------------------------------------------------- |
+| `GET /tool-executions`                         | 列出调用，可按 `run_id`、`active` 或 `kind` 筛选。 |
+| `GET /tool-executions/{execution_id}`          | 查看状态。                                         |
+| `GET /tool-executions/{execution_id}/result`   | 使用 `offset`、`limit` 和 `version` 读取。         |
+| `POST /tool-executions/{execution_id}/cancel`  | 请求取消。                                         |
+| `POST /tool-executions/{execution_id}/respond` | 提交异步请求的结果。                               |
+
+在 Console 中，可直接在输入框上方回答或关闭异步问题。如果使用自己的应用，请使用 `?active=true&kind=external` 查找待处理请求，再发送 `{"status":"succeeded","value":…}` 或 `{"status":"failed","error":"…"}`。工作区运行权限允许提交结果，异步提问还需由用户回答。重试时使用同一份结果；若结果已变更或请求已取消，接口返回 `409`。关闭请求不会启动新运行。
 
 引用属于确切的一个线程。Agent 获取结果或首次邮箱投递会开始已交付结果的保留窗口，默认一小时，且不超过完成后 24 小时。Console 和 HTTP 检查（包括读取结果）不改变交付状态或保留期。重复读取不延长保留期，过期记录返回 404。
 

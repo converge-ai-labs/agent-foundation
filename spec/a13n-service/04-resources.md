@@ -78,7 +78,7 @@ agent_revisions   revision columns; config: AgentConfig
 - `builtin_skills`: independently selected instance-local instructions; currently `platform-operations`, default empty. Neither platform toolsets nor builtin Skills grant tenant permissions.
 - `connection_tools`: `{connection_id, tools, permission, permissions}` selections ([Connections](#connections)).
 - `tool_search`: optional ungrouped native discovery or grouped proxy discovery ([Tool discovery](#tool-discovery)).
-- `client_tools`, whose results a client supplies through resume, and `user_questions`, which offers `ask_user_question`.
+- `client_tools` and `user_questions` for blocking application tools and `ask_user_question`; `client_tools[].mode: "async"` and `async_user_questions` opt into [external requests](05-runs.md#external-requests).
 - `subagents`: one policy `{mode: "async", named: {}, dynamic: {enabled: false}}`. Named entries contain `{agent_id, revision_id, description, context, usage_limits, environment}`. `environment.mode` is `none`, `shared` or `dedicated`; dedicated entries name a `template_id`. Named-only policies may use `mode: "inline"`. Dynamic delegation requires async mode.
 - `reviewer`: a model key and its settings for the `review` tool permission.
 - `media_understanding`: image, video and audio model keys.

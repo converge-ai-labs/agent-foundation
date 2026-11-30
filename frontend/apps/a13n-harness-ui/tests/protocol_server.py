@@ -82,7 +82,7 @@ async def main() -> None:
             timeout = 120 if "--hitl" in sys.argv else 30 if "--slow" in sys.argv else 2
             configuration.write_text(
                 'schema_version: "1"\ndefaults:\n  agent: agent-fixture\nbrowser:\n  mode: disabled\n'
-                f"tools:\n  interaction_timeout_seconds: {timeout}\n",
+                f"tools:\n  ask_user_question_mode: sync\n  interaction_timeout_seconds: {timeout}\n",
                 encoding="utf-8",
             )
         sources = (

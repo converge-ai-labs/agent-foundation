@@ -354,14 +354,14 @@ def gate_tool(tool: ToolsetTool[AgentContext]) -> ToolsetTool[AgentContext]:
     """Prepend the permission gate to the native post-schema argument validator."""
     original_validator = tool.args_validator_func
 
-    async def validate(ctx: RunContext[AgentContext], **args: Any) -> None:
+    async def validate(ctx: RunContext[AgentContext], /, **args: Any) -> None:
         from a13n_harness._tool_execution import tool_handoff_mode
         from a13n_harness.tool_execution import _OWNED_TOOL_EXECUTION
 
         unsupported = (
             tool.tool_def.kind != "external"
             and not _OWNED_TOOL_EXECUTION.get()
-            and tool_handoff_mode(tool.tool_def, args) is None
+            and tool_handoff_mode(tool.tool_def, args) in {None, "external"}
         )
         call_id = ctx.tool_call_id or tool.tool_def.name
         if unsupported:
@@ -372,7 +372,7 @@ def gate_tool(tool: ToolsetTool[AgentContext]) -> ToolsetTool[AgentContext]:
             if unsupported:
                 ctx.deps._tool_executions.unblock_handoff(call_id)
 
-    async def validate_authorized(ctx: RunContext[AgentContext], **args: Any) -> None:
+    async def validate_authorized(ctx: RunContext[AgentContext], /, **args: Any) -> None:
         check = await check_permission(ctx, tool.tool_def, args)
         ctx = replace(ctx, tool_call_approved=check.approval.approved)
         with tool_approval_scope(ctx.deps, check.approval), tool_call_source_scope(ctx):

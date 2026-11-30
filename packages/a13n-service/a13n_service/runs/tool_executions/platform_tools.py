@@ -25,10 +25,19 @@ async def list_tool_executions(
     active: bool | None = None,
     limit: PageLimit = 50,
     cursor: str | None = None,
+    kind: views.ExecutionKind | None = None,
 ) -> views.ExecutionPage:
-    """List durable tool executions in a thread, optionally restricted to one run or active state."""
+    """List durable tool executions in a thread, optionally filtered by run, kind or active state."""
     return await views.list_executions(
-        ctx.runtime, ctx.actor, ctx.workspace_id, thread_id, run_id=run_id, active=active, limit=limit, cursor=cursor
+        ctx.runtime,
+        ctx.actor,
+        ctx.workspace_id,
+        thread_id,
+        run_id=run_id,
+        active=active,
+        limit=limit,
+        cursor=cursor,
+        kind=kind,
     )
 
 

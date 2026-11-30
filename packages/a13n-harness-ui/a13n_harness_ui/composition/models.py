@@ -314,6 +314,10 @@ class ResolvedRunComposition(CompositionModel):
         default_factory=RunConfiguration, exclude_if=lambda value: value == RunConfiguration()
     )
     tool_execution: ToolExecutionConfig = Field(default_factory=ToolExecutionConfig)
+    # Old captures retain their legacy blocking surface.
+    ask_user_question_mode: Literal["async", "sync"] | None = Field(
+        default="sync", exclude_if=lambda value: value == "sync"
+    )
     agent_creation: AgentCreationConfiguration = Field(
         default_factory=AgentCreationConfiguration,
         exclude_if=lambda value: value == AgentCreationConfiguration(),

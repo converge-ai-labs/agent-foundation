@@ -160,6 +160,11 @@
       "AgentConfig-Input": {
         "additionalProperties": false,
         "properties": {
+          "async_user_questions": {
+            "default": false,
+            "title": "Async User Questions",
+            "type": "boolean"
+          },
           "background_compaction": {
             "$ref": "#/components/schemas/BackgroundCompactionPolicy"
           },
@@ -407,6 +412,11 @@
       "AgentConfig-Output": {
         "additionalProperties": false,
         "properties": {
+          "async_user_questions": {
+            "default": false,
+            "title": "Async User Questions",
+            "type": "boolean"
+          },
           "background_compaction": {
             "$ref": "#/components/schemas/BackgroundCompactionPolicy"
           },
@@ -4669,6 +4679,12 @@
             "title": "Kind",
             "type": "string"
           },
+          "mode": {
+            "const": "blocking",
+            "default": "blocking",
+            "title": "Mode",
+            "type": "string"
+          },
           "name": {
             "pattern": "^[A-Za-z_][A-Za-z0-9_.:-]{0,127}$",
             "title": "Name",
@@ -4732,6 +4748,15 @@
             },
             "title": "Metadata",
             "type": "object"
+          },
+          "mode": {
+            "default": "blocking",
+            "enum": [
+              "blocking",
+              "async"
+            ],
+            "title": "Mode",
+            "type": "string"
           },
           "name": {
             "maxLength": 256,
@@ -4920,6 +4945,7 @@
           "builtin_skills",
           "client_tools",
           "user_questions",
+          "async_user_questions",
           "subagents",
           "reviewer",
           "media_understanding",
@@ -10247,6 +10273,14 @@
         "title": "Evidence",
         "type": "object"
       },
+      "ExecutionKind": {
+        "enum": [
+          "shell",
+          "mcp_task",
+          "external"
+        ],
+        "type": "string"
+      },
       "ExecutionObservation": {
         "properties": {
           "execution": {
@@ -10346,7 +10380,7 @@
         "type": "object"
       },
       "ExecutionView": {
-        "description": "Run identity is the Service Run; attempt and worker identify the retained owner.",
+        "description": "Attempt identifies the origin. Worker identifies the owner of a worker-backed execution.",
         "properties": {
           "attempt_id": {
             "title": "Attempt Id",
@@ -10418,6 +10452,26 @@
             ],
             "title": "Expires At"
           },
+          "external": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExternalExecutionView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "external_kind": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExternalExecutionKind"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "first_delivered_at": {
             "anyOf": [
               {
@@ -10470,8 +10524,15 @@
             "type": "string"
           },
           "worker_id": {
-            "title": "Worker Id",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Worker Id"
           }
         },
         "required": [
@@ -10481,7 +10542,6 @@
           "tool_call_id",
           "tool_name",
           "attempt_id",
-          "worker_id",
           "cancel_requested_at",
           "first_delivered_at",
           "expires_at"
@@ -10791,6 +10851,38 @@
         "title": "ExportHealth",
         "type": "object"
       },
+      "ExternalExecutionKind": {
+        "enum": [
+          "ask_user_question",
+          "client_tool"
+        ],
+        "type": "string"
+      },
+      "ExternalExecutionView": {
+        "properties": {
+          "arguments": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "title": "Arguments",
+            "type": "object"
+          },
+          "awaiting_response": {
+            "title": "Awaiting Response",
+            "type": "boolean"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ExternalExecutionKind"
+          }
+        },
+        "required": [
+          "kind",
+          "awaiting_response",
+          "arguments"
+        ],
+        "title": "ExternalExecutionView",
+        "type": "object"
+      },
       "ExternalTargetCreate": {
         "additionalProperties": false,
         "description": "An envd daemon someone runs, registered by its endpoint and the token it accepts.",
@@ -10879,6 +10971,28 @@
           "message"
         ],
         "title": "Failed",
+        "type": "object"
+      },
+      "FailedResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "error": {
+            "maxLength": 2048,
+            "minLength": 1,
+            "title": "Error",
+            "type": "string"
+          },
+          "status": {
+            "const": "failed",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "error"
+        ],
+        "title": "FailedResponse",
         "type": "object"
       },
       "Failure": {
@@ -28206,6 +28320,25 @@
         "title": "SubscriptionUpdate",
         "type": "object"
       },
+      "SuccessfulResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "status": {
+            "const": "succeeded",
+            "title": "Status",
+            "type": "string"
+          },
+          "value": {
+            "$ref": "#/components/schemas/JsonValue"
+          }
+        },
+        "required": [
+          "status",
+          "value"
+        ],
+        "title": "SuccessfulResponse",
+        "type": "object"
+      },
       "SystemInfo": {
         "additionalProperties": false,
         "properties": {
@@ -33539,6 +33672,7 @@
                 "builtin_skills",
                 "client_tools",
                 "user_questions",
+                "async_user_questions",
                 "subagents",
                 "reviewer",
                 "media_understanding",
@@ -54647,6 +54781,7 @@
                 "builtin_skills",
                 "client_tools",
                 "user_questions",
+                "async_user_questions",
                 "subagents",
                 "reviewer",
                 "media_understanding",
@@ -63360,6 +63495,22 @@
             }
           },
           {
+            "in": "query",
+            "name": "kind",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/ExecutionKind"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Kind"
+            }
+          },
+          {
             "description": "The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden.",
             "in": "header",
             "name": "X-Workspace-ID",
@@ -63643,6 +63794,108 @@
           }
         ],
         "summary": "Observe Tool Execution",
+        "tags": [
+          "runs"
+        ]
+      }
+    },
+    "/api/v1/threads/{thread_id}/tool-executions/{execution_id}/respond": {
+      "post": {
+        "description": "Settle an external tool execution and queue its result for the conversation.",
+        "operationId": "respond_to_tool_execution",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "thread_id",
+            "required": true,
+            "schema": {
+              "title": "Thread Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "execution_id",
+            "required": true,
+            "schema": {
+              "title": "Execution Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden.",
+            "in": "header",
+            "name": "X-Workspace-ID",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 41,
+                  "pattern": "^[a-z][a-z0-9]{1,7}_[0-9a-f]{20,32}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden.",
+              "title": "X-Workspace-Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "discriminator": {
+                  "mapping": {
+                    "failed": "#/components/schemas/FailedResponse",
+                    "succeeded": "#/components/schemas/SuccessfulResponse"
+                  },
+                  "propertyName": "status"
+                },
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/SuccessfulResponse"
+                  },
+                  {
+                    "$ref": "#/components/schemas/FailedResponse"
+                  }
+                ],
+                "title": "Response"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExecutionView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "apiKey": []
+          },
+          {
+            "csrf": [],
+            "loginSession": []
+          }
+        ],
+        "summary": "Respond To Tool Execution",
         "tags": [
           "runs"
         ]

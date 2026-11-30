@@ -268,6 +268,7 @@ class Executions(ToolExecutionRuntime):
                         ToolExecutionRow.thread_id == thread_id,
                         AttemptRow.created_at < origin_created,
                         ToolExecutionRow.completed_at.is_(None),
+                        ToolExecutionRow.external.is_(None),
                     )
                 )
                 if not sequential:
@@ -290,6 +291,8 @@ class Executions(ToolExecutionRuntime):
             if row is None or row.thread_id != thread_id or row.completed_at is not None:
                 return None
             worker_id = row.worker_id
+            if worker_id is None:
+                return None
         current = current_execution()
         envelope = Request(
             thread_id=thread_id,
@@ -332,9 +335,7 @@ class Executions(ToolExecutionRuntime):
                     raise LeaseLost()
                 for caller, actions in (
                     (
-                        Caller(
-                            run_id=row.run_id, attempt_id=row.attempt_id, worker_id=row.worker_id, execution_id=row.id
-                        ),
+                        Caller(run_id=row.run_id, attempt_id=row.attempt_id, worker_id=worker_id, execution_id=row.id),
                         frozenset(),
                     ),
                     (request.caller, request.control.actions),

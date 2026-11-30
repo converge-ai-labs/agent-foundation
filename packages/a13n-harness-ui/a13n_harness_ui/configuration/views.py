@@ -172,7 +172,7 @@ def agent_tool_search_view(
     enabled_capabilities = capabilities | set(DEFAULT_CAPABILITY_KEYS)
     if not source.document.tools.enable_codeact:
         enabled_capabilities.discard("codeact")
-    if not source.document.tools.enable_ask_user_question:
+    if source.document.tools.question_mode is None:
         enabled_capabilities.discard("user_interaction")
     for name in sorted(capabilities | {item for group in proxy.groups.values() for item in group.capabilities}):
         group = owners.get(name)

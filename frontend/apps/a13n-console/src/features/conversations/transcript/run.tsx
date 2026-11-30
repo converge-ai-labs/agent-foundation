@@ -19,6 +19,7 @@ import { DebugPendingRun } from "./debug/run-section";
 import { useViewLevel } from "./debug/view";
 import { HistoryTranscript } from "./history";
 import { RunEntry } from "./run-entry";
+import { AsyncQuestions } from "./async-questions";
 import { McpInputs } from "./mcp-inputs";
 import { RunDock, ThreadDock, type PendingMessage } from "./run-dock";
 import { useInteractiveThread } from "./run-actions";
@@ -348,6 +349,16 @@ function RunBody({
         </div>
       </div>
       <ThreadDock thread={thread} hidden={replacing}>
+        {interactive &&
+          can("run") &&
+          !thread.archived_at &&
+          !run.finding_analysis_id && (
+            <AsyncQuestions
+              key={thread.id}
+              threadId={thread.id}
+              inert={switching}
+            />
+          )}
         <div inert={switching} className={styles.dockRun}>
           {interactive && can("run") && <McpInputs threadId={thread.id} />}
 

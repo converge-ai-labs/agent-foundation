@@ -37,6 +37,7 @@ from a13n_harness import (
     SubagentDefinition,
 )
 from a13n_harness.capabilities import (
+    AsyncUserInteractionCapability,
     CompactionCapability,
     FileContextCapability,
     HandoffCapability,
@@ -440,6 +441,8 @@ class _Host:
             features.append(HandoffCapability())
         if config.user_questions:
             features.append(UserInteractionCapability())
+        if config.async_user_questions:
+            features.append(AsyncUserInteractionCapability())
         if (client := definition.client_toolset(config)) is not None:
             features.append(ClientToolsCapability(spec=ClientToolsSpec(default_toolsets=(client,))))
         if agent.revision_id is not None and (

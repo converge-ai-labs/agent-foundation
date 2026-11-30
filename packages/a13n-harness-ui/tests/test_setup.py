@@ -43,6 +43,7 @@ async def test_setup_previews_without_publication_and_seeds_selected_connection(
     assert "dynamic" not in root.get("subagents", {})
     assert root["tools"] == {
         "enable_ask_user_question": True,
+        "ask_user_question_mode": "async",
         "interaction_timeout_seconds": 120,
         "enable_codeact": True,
         "execution": {"mode": "inline", "foreground_wait_seconds": 5.0},
@@ -112,6 +113,7 @@ async def test_setup_writes_native_codex_service_tier(tmp_path: Path, tier: str 
     [
         {},
         {"enable_codeact": False},
+        {"ask_user_question_mode": "sync"},
         {"enable_ask_user_question": False, "interaction_timeout_seconds": 45},
         {"enable_ask_user_question": False, "interaction_timeout_seconds": 30, "enable_codeact": False},
         {"execution": {"mode": "auto", "foreground_wait_seconds": 0.25}},
@@ -124,6 +126,7 @@ async def test_setup_materializes_missing_tool_defaults_and_preserves_authored_v
     path.write_text(yaml.safe_dump({"schema_version": "1", "tools": authored_tools}))
     expected = {
         "enable_ask_user_question": True,
+        "ask_user_question_mode": "async",
         "interaction_timeout_seconds": 120,
         "enable_codeact": True,
         "execution": {"mode": "inline", "foreground_wait_seconds": 5.0},

@@ -158,7 +158,7 @@ async def test_pending_shell_decision_is_reviewed_and_resumed_through_app(
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(("timeout", "mode"), [(False, "goal"), (True, "normal")])
-async def test_default_tasks_and_questions_suspend_resume_through_native_ui(
+async def test_default_tasks_and_sync_questions_suspend_resume_through_native_ui(
     tmp_path: Path, monkeypatch, timeout: bool, mode
 ) -> None:
     import a13n_harness_ui.model_accounts.codex_transport as runtime
@@ -169,6 +169,7 @@ async def test_default_tasks_and_questions_suspend_resume_through_native_ui(
     path = await _seed(tmp_path, monkeypatch)
     root = yaml.safe_load(path.read_text())
     root["tools"]["interaction_timeout_seconds"] = 30
+    root["tools"]["ask_user_question_mode"] = "sync"
     path.write_text(yaml.safe_dump(root))
 
     async def stream(messages, info):

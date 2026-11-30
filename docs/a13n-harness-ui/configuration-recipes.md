@@ -101,6 +101,7 @@ display:
   max_tool_argument_chars: 8192
 tools:
   enable_ask_user_question: true
+  ask_user_question_mode: async
   interaction_timeout_seconds: 300
   enable_codeact: true
 ```

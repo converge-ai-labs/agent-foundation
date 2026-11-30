@@ -168,6 +168,7 @@ class StructuredOutputAlternative(OutputVariant):
 
 class ClientOutputAlternative(OutputVariant):
     kind: Literal["client_tool"]
+    mode: Literal["blocking"] = Field(default="blocking", exclude_if=lambda value: value == "blocking")
 
 
 type OutputReference = Annotated[
@@ -306,6 +307,7 @@ class AgentConfig(_Frozen):
     client_tools: tuple[ClientToolDefinition, ...] = Field(default=(), max_length=128)
     # Offers `ask_user_question`; a question makes the run wait for the next message.
     user_questions: bool = False
+    async_user_questions: bool = Field(default=False, exclude_if=lambda value: not value)
     # Inline children run inside the parent's run; async children run as child runs of their own.
     subagents: Subagents = Field(default_factory=Subagents)
     reviewer: AgentReviewer | None = None
@@ -386,6 +388,7 @@ class AgentConfigurationChanges(_Frozen):
     builtin_skills: frozenset[BuiltinSkillName] | MISSING = Field(default=MISSING)
     client_tools: tuple[ClientToolDefinition, ...] | MISSING = Field(default=MISSING, max_length=128)
     user_questions: bool | MISSING = Field(default=MISSING)
+    async_user_questions: bool | MISSING = Field(default=MISSING)
     subagents: Subagents | MISSING = Field(default=MISSING)
     reviewer: AgentReviewer | MISSING | None = Field(default=MISSING)
     media_understanding: MediaUnderstandingSelection | MISSING = Field(default=MISSING)

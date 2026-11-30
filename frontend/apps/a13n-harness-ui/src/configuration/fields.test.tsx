@@ -963,6 +963,26 @@ it("keeps predictions opt-in and automatic titles independently enabled by defau
   ).toBeTruthy();
 });
 
+it("selects sync question mode and preserves it when questions are disabled", async () => {
+  const user = userEvent.setup();
+  renderFields('schema_version: "1"\n');
+  const mode = screen.getByRole<HTMLButtonElement>("combobox", {
+    name: "Question mode",
+  });
+  expect(mode.textContent).toContain("Async (floating, non-blocking)");
+  await user.click(mode);
+  await user.click(
+    await screen.findByRole("option", { name: "Sync (blocking)" }),
+  );
+  await user.click(
+    screen.getByRole("switch", { name: "Allow agents to ask questions" }),
+  );
+  expect(mode.disabled).toBe(true);
+  expect(parse(screen.getByTestId("source").textContent!)).toMatchObject({
+    tools: { ask_user_question_mode: "sync", enable_ask_user_question: false },
+  });
+});
+
 it("keeps Inbox posting enabled by default and writes the opt-out", () => {
   renderFields('schema_version: "1"\n');
   const inbox = screen.getByRole("switch", {

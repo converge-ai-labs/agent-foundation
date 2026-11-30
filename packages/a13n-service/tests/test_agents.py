@@ -776,6 +776,50 @@ async def test_a_locked_head_is_read_fresh(service) -> None:  # type: ignore[no-
         assert locked is stale and (locked.name, locked.version) == ("Renamed", agent["version"] + 1)
 
 
+async def test_external_requests_are_an_explicit_agent_revision_opt_in(service) -> None:  # type: ignore[no-untyped-def]
+    model = await create_model(service)
+    question_name = "ask_user_question_async"
+    declaration = {"name": question_name, "description": "A client tool", "parameters_json_schema": {"type": "object"}}
+    agent = await create_agent(service, "Default", model, client_tools=[declaration])
+    config = await revision_config(service, agent)
+    assert not config.get("async_user_questions", False)
+    assert config["client_tools"][0].get("mode", "blocking") == "blocking"
+
+    route = f"{service.api}/agents/{agent['id']}/revisions"
+    response = await service.client.post(
+        route,
+        headers={"if-match": etag(agent)},
+        json={"config": {"model": model, "async_user_questions": True, "client_tools": [declaration]}},
+    )
+    assert response.status_code == 400, response.text
+    assert response.json()["error"]["details"]["field"] == "client_tools.0.name"
+
+    declaration.update(name="submit_job", mode="async")
+    async_config = {"model": model, "async_user_questions": True, "client_tools": [declaration]}
+    response = await service.client.post(route, headers={"if-match": etag(agent)}, json={"config": async_config})
+    assert response.status_code == 201, response.text
+    config = await revision_config(service, {**agent, "default_revision_id": response.json()["id"]})
+    assert config["async_user_questions"] is True and config["client_tools"][0]["mode"] == "async"
+    refused = await service.client.post(
+        f"{service.api}/agents/validate",
+        json={
+            "config": {
+                **async_config,
+                "output_spec": {
+                    "alternatives": [
+                        {"kind": "client_tool", "mode": "async", "name": "submit_output", "schema": {"type": "object"}},
+                    ]
+                },
+            }
+        },
+    )
+    assert refused.status_code == 400, refused.text
+    assert any(
+        field["field"].endswith(".client_tool.mode") and field["reason"] == "literal_error"
+        for field in refused.json()["error"]["details"]["fields"]
+    )
+
+
 async def test_revisions_pin_skills_and_subagents(service) -> None:  # type: ignore[no-untyped-def]
     model = await create_model(service)
     skill = await create_skill(service)
