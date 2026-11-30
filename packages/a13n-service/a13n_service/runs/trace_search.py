@@ -27,6 +27,7 @@ class TraceSearch(BaseModel):
     session_id: ObjectId | None = Field(default=None, description="Scope a comparison across Threads to this Session.")
     thread_id: ObjectId | None = None
     run_id: ObjectId | None = None
+    agent_id: ObjectId | None = Field(default=None, description=traces.AGENT_FILTER_DESCRIPTION)
     attribute: list[str] = Field(default_factory=list, max_length=8)
     started_after: datetime
     started_before: datetime
@@ -66,6 +67,7 @@ async def search(runtime: Runtime, actor: Principal, workspace_id: str, query: T
         session_id=query.session_id,
         thread_id=query.thread_id,
         run_id=query.run_id,
+        agent_id=query.agent_id,
     )
     roots = SpanQuery(
         {**selected, **correlation},

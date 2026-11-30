@@ -12,6 +12,7 @@ import httpx2
 import pytest
 from a13n_service.infra import cursors
 from a13n_service.infra.errors import ServiceError
+from a13n_service.infra.ids import new_object_id
 from a13n_service.infra.telemetry import correlation_attributes
 from a13n_service.providers.traces import SpanQuery, langfuse
 from a13n_service.providers.traces.logfire import _search_sql
@@ -241,31 +242,61 @@ async def test_incomplete_collection_never_returns_rank(
     assert "items" not in result.json()
 
 
-async def test_root_metadata_and_mcp_share_scoped_query(service: SimpleNamespace, backend: Backend) -> None:
+@pytest.mark.parametrize("transport", ["http", "mcp", "native"])
+async def test_root_metadata_and_mcp_share_scoped_query(
+    service: SimpleNamespace, backend: Backend, transport: str
+) -> None:
+    from a13n_service.runs import trace_tools
+
     configure(service, backend)
-    backend.answer(roots_page(root(service, 1, stage="prod")), metrics_page(metric(1, "0.000000000000001")))
-    async with client(service, await key(service)) as http:
-        tools = (await rpc(http, "tools/list")).json()["result"]["tools"]
-        assert any(tool["name"] == "search_traces" for tool in tools)
-        result = await call(
-            http,
-            service,
-            "GET",
-            "/traces/search",
-            **PARAMS,
-            attribute=["stage:prod"],
-            min_cost_usd="0.000000000000001",
-            order_by="cost",
+    agent_id = new_object_id("ap")
+    agent_key = "a13n.observation.metadata.agent_id"
+    backend.answer(
+        roots_page(
+            root(service, 1, stage="prod", **{agent_key: agent_id}),
+            root(service, 2, stage="prod"),
+            root(service, 3, stage="prod", **{agent_key: new_object_id("ap")}),
+        ),
+        metrics_page(metric(1, "0.000000000000001")),
+    )
+    params = {
+        **PARAMS,
+        "agent_id": agent_id,
+        "attribute": ["stage:prod"],
+        "min_cost_usd": "0.000000000000001",
+        "order_by": "cost",
+    }
+    if transport == "mcp":
+        async with client(service, await key(service)) as http:
+            tools = (await rpc(http, "tools/list")).json()["result"]["tools"]
+            tool = next(tool for tool in tools if tool["name"] == "search_traces")
+            assert "agent_id" in tool["inputSchema"]["properties"]
+            result = await call(http, service, "GET", "/traces/search", **params)
+        assert result["status"] == 200, result
+        body = result["body"]
+    elif transport == "native":
+        context = SimpleNamespace(
+            runtime=service.app.state.runtime,
+            actor=test_traces.admin(service),
+            workspace_id=service.tenant.workspace_id,
         )
-    assert result["status"] == 200, result
-    assert Decimal(result["body"]["items"][0]["cost_usd"]) == Decimal("0.000000000000001")
+        body = (await trace_tools.search_traces(context, filters=trace_search.TraceSearch(**params))).model_dump(
+            mode="json"
+        )
+    else:
+        result = await service.client.get(f"{service.api}/traces/search", params=params)
+        assert result.status_code == 200, result.text
+        body = result.json()
+    assert body["total"] == 1
+    assert Decimal(body["items"][0]["cost_usd"]) == Decimal("0.000000000000001")
     root_filters = json.loads(backend.requests[0].url.params["filter"])
     assert any(f.get("key") == "attributes.stage" for f in root_filters)
+    assert any(f.get("key") == f"attributes.{agent_key}" and f["value"] == agent_id for f in root_filters)
     cost_filters = json.loads(backend.requests[-1].url.params["query"])["filters"]
     assert not any(f.get("key") == "attributes.stage" for f in cost_filters)
     assert all(
         any(f.get("key") == f"attributes.{k}" and f["value"] == v for f in cost_filters)
-        for k, v in scope(service).items()
+        for k, v in {**scope(service), agent_key: agent_id}.items()
     )
 
 
@@ -317,9 +348,11 @@ async def test_logfire_pushes_aggregate_filter_sort_and_paging_without_cache(
 ) -> None:
     direction = "desc"
     configure(service, backend, "logfire")
+    agent_id = new_object_id("ap")
+    agent_key = "a13n.observation.metadata.agent_id"
 
     def row(number: int, cost: str, remaining: int) -> dict:
-        value = logfire_row(f"{number:016x}", {**scope(service), "stage": "o'reilly"})
+        value = logfire_row(f"{number:016x}", {**scope(service), agent_key: agent_id, "stage": "o'reilly"})
         value.update(
             trace_id=f"{number:032x}", duration_seconds_text="10", trace_cost_text=cost, total=2, remaining=remaining
         )
@@ -334,6 +367,7 @@ async def test_logfire_pushes_aggregate_filter_sort_and_paging_without_cache(
         "attribute": "stage:o'reilly",
         "min_cost_usd": "0.000000000000001",
         "max_duration_seconds": "30",
+        "agent_id": agent_id,
     }
     first = await service.client.get(f"{service.api}/traces/search", params=params)
     assert first.status_code == 200, first.text
@@ -365,11 +399,22 @@ async def test_logfire_pushes_aggregate_filter_sort_and_paging_without_cache(
         )
         assert datetime.fromisoformat(body["max_timestamp"]) > START + timedelta(hours=2)
         assert body["limit"] == 1
+        assert f"attributes->>'{agent_key}' = '{agent_id}'" in sql.split("root_candidates AS")[0]
+        assert f"attributes->>'{agent_key}' = '{agent_id}'" in sql.split("root_candidates AS")[1]
     invalid = await service.client.get(
         f"{service.api}/traces/search",
         params={**params, "direction": "desc" if direction == "asc" else "asc", "cursor": first.json()["next_cursor"]},
     )
     assert invalid.status_code == 400
+    for selected_agent in (None, new_object_id("ap")):
+        changed = {**params, "cursor": first.json()["next_cursor"]}
+        if selected_agent is None:
+            changed.pop("agent_id")
+        else:
+            changed["agent_id"] = selected_agent
+        refused = await service.client.get(f"{service.api}/traces/search", params=changed)
+        assert (refused.status_code, refused.json()["error"]["code"]) == (400, "invalid_cursor")
+    assert len(backend.requests) == 2
 
 
 async def test_logfire_empty_result_keeps_total(service: SimpleNamespace, backend: Backend) -> None:

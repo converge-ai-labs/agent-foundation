@@ -633,7 +633,7 @@
     "effect": "read",
     "group": "execution",
     "key": "search_traces",
-    "summary": "Rank traces in a time window. Scope filters intersect: use session_id across Threads, thread_id across Runs,\nor run_id across attempts. Apply the requested metric bounds and order_by (duration or cost) before paging.\nKeep filters fixed with the cursor. Costs sum reported span costs."
+    "summary": "Rank traces in a time window. Scope filters intersect: use session_id across Threads, thread_id across Runs,\nrun_id across attempts, or agent_id for the recorded Agent identity. Apply the requested metric bounds and\norder_by (duration or cost) before paging. Keep filters fixed with the cursor. Costs sum reported span costs."
   },
   {
     "effect": "write",

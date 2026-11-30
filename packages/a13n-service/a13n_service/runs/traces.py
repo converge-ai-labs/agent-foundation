@@ -33,6 +33,10 @@ DEFAULT_WINDOW = timedelta(days=1)
 # An attempt's spans start while it runs; the margin absorbs clock skew between workers and the database.
 CLOCK_SKEW = timedelta(minutes=1)
 MAX_ATTRIBUTE_SELECTORS = 8
+AGENT_FILTER_DESCRIPTION = (
+    "Match the owning Service Run's recorded Agent ID. Traces without Agent correlation are excluded; "
+    "omit this filter to retain historical lookup behavior."
+)
 # The Service and Harness stamp tenant correlation in this attribute namespace; a caller's selector never names it.
 _RESERVED_ATTRIBUTES = "a13n."
 
@@ -129,6 +133,7 @@ async def list_traces(
     session_id: str | None,
     thread_id: str | None,
     run_id: str | None,
+    agent_id: str | None = None,
     attributes: Sequence[str],
     started_after: datetime | None,
     started_before: datetime | None,
@@ -148,6 +153,7 @@ async def list_traces(
     session_id: str | None,
     thread_id: str | None,
     run_id: str | None,
+    agent_id: str | None = None,
     attributes: Sequence[str],
     started_after: datetime | None,
     started_before: datetime | None,
@@ -167,6 +173,7 @@ async def list_traces(
     session_id: str | None,
     thread_id: str | None,
     run_id: str | None,
+    agent_id: str | None = None,
     attributes: Sequence[str],
     started_after: datetime | None,
     started_before: datetime | None,
@@ -185,6 +192,7 @@ async def list_traces(
     session_id: str | None,
     thread_id: str | None,
     run_id: str | None,
+    agent_id: str | None = None,
     attributes: Sequence[str],
     started_after: datetime | None,
     started_before: datetime | None,
@@ -203,7 +211,12 @@ async def list_traces(
         raise invalid("started_after", "the window must end after it starts and span at most 31 days")
     selected = parse_attribute_selectors(attributes)
     correlation = correlation_attributes(
-        scope.organization_id, scope.workspace_id, session_id=session_id, thread_id=thread_id, run_id=run_id
+        scope.organization_id,
+        scope.workspace_id,
+        session_id=session_id,
+        thread_id=thread_id,
+        run_id=run_id,
+        agent_id=agent_id,
     )
     query = SpanQuery({**selected, **correlation}, after, before, limit, roots=True)
     return await _read(
@@ -355,7 +368,7 @@ def parse_attribute_selectors(selectors: Sequence[str]) -> dict[str, str]:
         if not separator or not key or len(key) > 128 or len(value) > 256:
             raise invalid("attribute", "selectors are key:value")
         if key.startswith(_RESERVED_ATTRIBUTES):
-            raise invalid("attribute", "a13n. attributes are selected by session_id, thread_id and run_id")
+            raise invalid("attribute", "a13n. attributes are selected by session_id, thread_id, run_id and agent_id")
         # Results would otherwise confirm a credential that returned spans redact.
         if redact_json({key: value}) != {key: value}:
             raise invalid("attribute", "credentials are not selectable")
