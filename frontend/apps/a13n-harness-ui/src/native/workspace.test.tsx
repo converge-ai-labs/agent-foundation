@@ -389,9 +389,9 @@ function setup(
   return { focus, get, queries, removeLink };
 }
 
-it("shows worktree and link icons on Activity, lists Tasks-Notes-Worktrees-Links in order, opens View all tabs, and updates on unlink", async () => {
+it("shows every linked resource and closes Activity when opening a split-panel tab", async () => {
   const url = "https://github.com/example/repo/pull/42";
-  const worktreePath = "/tmp/wt-feature";
+  const worktreePath = "/tmp/wt-feature-3";
   const { removeLink } = setup(
     "/threads/current",
     true,
@@ -403,16 +403,14 @@ it("shows worktree and link icons on Activity, lists Tasks-Notes-Worktrees-Links
     undefined,
     undefined,
     {
-      worktrees: [
-        {
-          label: null,
-          path: worktreePath,
-          implicit: false,
-          state: "ready",
-          branch: "feat/activity-links",
-          head_oid: "1234567890",
-        },
-      ],
+      worktrees: Array.from({ length: 4 }, (_, index) => ({
+        label: null,
+        path: `/tmp/wt-feature-${index}`,
+        implicit: false,
+        state: "ready",
+        branch: "feat/activity-links",
+        head_oid: "1234567890",
+      })),
       worktree_mode_available: true,
       urls: [
         {
@@ -428,6 +426,13 @@ it("shows worktree and link icons on Activity, lists Tasks-Notes-Worktrees-Links
             title: "Improve retries",
           },
         },
+        ...Array.from({ length: 4 }, (_, index) => ({
+          kind: "url" as const,
+          label: `Reference ${index}`,
+          url: `https://example.test/${index}`,
+          created_at: "2026-11-27",
+          updated_at: "2026-11-27",
+        })),
       ],
     },
   );
@@ -435,32 +440,50 @@ it("shows worktree and link icons on Activity, lists Tasks-Notes-Worktrees-Links
   await waitFor(() => {
     expect(
       trigger.querySelector('[data-link-kind="worktrees"]')?.textContent,
-    ).toBe("1");
+    ).toBe("4");
     expect(trigger.querySelector('[data-link-kind="links"]')?.textContent).toBe(
-      "1",
+      "5",
     );
   });
   fireEvent.click(trigger);
-  const card = await screen.findByRole("region", { name: "Activity" });
-  const headings = Array.from(card.querySelectorAll("h3")).map(
-    (heading) => heading.textContent,
-  );
-  expect(headings).toEqual(["Tasks", "Notes", "Worktrees", "Links"]);
-  expect(card.textContent).toContain("feat/activity-links");
+  const card = within(screen.getByRole("region", { name: "Activity" }));
+  const worktrees = within(card.getByRole("region", { name: "Worktrees" }));
+  const links = within(card.getByRole("region", { name: "Links" }));
+  expect(worktrees.getByRole("heading", { name: "Worktrees 4" })).toBeTruthy();
+  expect(worktrees.getAllByRole("listitem")).toHaveLength(4);
+  expect(links.getByRole("heading", { name: "Links 5" })).toBeTruthy();
+  expect(links.getAllByRole("link")).toHaveLength(5);
   const link = await screen.findByRole("link", { name: /Improve retries/ });
   expect(link.getAttribute("href")).toBe(url);
   expect(link.textContent).toContain("example/repo");
   expect(link.textContent).toContain("#42");
   expect(link.textContent).toContain("Merged");
-  fireEvent.click(screen.getByRole("button", { name: "View all · Worktrees" }));
+  fireEvent.click(links.getByRole("button", { name: "Open in side panel" }));
   expect(
-    await screen.findByRole("tab", { name: "Worktrees", selected: true }),
+    await screen.findByRole("tab", { name: "Links", selected: true }),
   ).toBeTruthy();
+  expect(screen.queryByRole("region", { name: "Activity" })).toBeNull();
+  expect(screen.getByTestId("chat")).toBeTruthy();
+
+  for (const [action, panelText] of [
+    ["Changes", `Repository ${worktreePath} - Diff`],
+    ["Files", `Folder ${worktreePath}`],
+    ["Terminal", `New terminal request project-one - ${worktreePath}`],
+  ]) {
+    fireEvent.click(trigger);
+    const reopened = within(screen.getByRole("region", { name: "Activity" }));
+    const lastWorktree = reopened.getByText("wt-feature-3").closest("li")!;
+    fireEvent.click(within(lastWorktree).getByRole("button", { name: action }));
+    expect(await screen.findByText(panelText)).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "Activity" })).toBeNull();
+  }
+
+  fireEvent.click(trigger);
+  const reopenedLink = within(
+    screen.getByRole("region", { name: "Activity" }),
+  ).getByRole("link", { name: /Improve retries/ });
   fireEvent.click(
-    within(within(card).getByRole("region", { name: "Links" })).getByRole(
-      "button",
-      { name: "Unlink" },
-    ),
+    within(reopenedLink.closest("li")!).getByRole("button", { name: "Unlink" }),
   );
   await waitFor(() =>
     expect(removeLink).toHaveBeenCalledWith("/api/threads/{thread_id}/links", {
@@ -473,7 +496,8 @@ it("shows worktree and link icons on Activity, lists Tasks-Notes-Worktrees-Links
   );
   expect(
     trigger.querySelector('[data-link-kind="worktrees"]')?.textContent,
-  ).toBe("1");
+  ).toBe("4");
+  expect(screen.getByRole("region", { name: "Activity" })).toBeTruthy();
 });
 
 it("keeps the full chat title available while bounding the document title", async () => {

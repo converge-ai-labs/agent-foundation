@@ -1,7 +1,8 @@
-import { WorkPreview } from "./work-activity";
+import { WorkPreview, useWorkPreview } from "./work-activity";
+import { ActivitySectionHeading } from "./activity-section-heading";
 import { ThreadLinksPreview } from "../native/thread-links";
 import { BackgroundStateIcon } from "./background-state-icon";
-import { useEffect, useState, type CSSProperties } from "react";
+import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import { Button, ScrollArea } from "a13n-ui";
 import {
   CaretRight,
@@ -162,6 +163,14 @@ export function BackgroundCard({ showWork = true }: { showWork?: boolean }) {
   const { t } = useTranslation();
   const bg = useBackground();
   if (!bg.cardOpen) return null;
+  const hasBackground =
+    bg.items.length > 0 ||
+    bg.loading ||
+    !!bg.error ||
+    !!bg.display?.processes.omitted;
+  const empty = !hasBackground && (
+    <p className={styles.empty}>{t("No activity yet.")}</p>
+  );
   return (
     <section
       id="background-work-card"
@@ -182,16 +191,36 @@ export function BackgroundCard({ showWork = true }: { showWork?: boolean }) {
           <X />
         </Button>
       </header>
-      <BackgroundList showWork={showWork} />
+      <BackgroundList>
+        {showWork ? <ActivityResources fallback={empty} /> : empty}
+      </BackgroundList>
     </section>
   );
 }
+function ActivityResources({ fallback }: { fallback: ReactNode }) {
+  const { threadId, threadLinks } = useBackground();
+  const workSections = useWorkPreview(threadId);
+  const hasLinks =
+    threadLinks.enabled &&
+    (threadLinks.isPending ||
+      !!threadLinks.error ||
+      threadLinks.worktrees.length > 0 ||
+      threadLinks.urls.length > 0);
+  if (!workSections.length && !hasLinks) return fallback;
+  return (
+    <>
+      <WorkPreview sections={workSections} />
+      <ThreadLinksPreview />
+    </>
+  );
+}
+
 export function BackgroundList({
   section,
-  showWork = true,
+  children,
 }: {
   section?: BackgroundSection;
-  showWork?: boolean;
+  children?: ReactNode;
 }) {
   const { t } = useTranslation();
   const bg = useBackground();
@@ -209,6 +238,7 @@ export function BackgroundList({
     <ScrollArea
       autoHeight={compact}
       scrollFade
+      overscrollContain={compact}
       className={compact ? styles.cardBody : styles.historyBody}
       viewportProps={{ "aria-label": t("Background items"), role: "region" }}
     >
@@ -224,9 +254,7 @@ export function BackgroundList({
         </p>
       )}
       {!bg.loading && !bg.error && !compact && !groups.length && (
-        <p className={styles.empty}>
-          {t(compact ? "Nothing is running." : "Nothing has run yet.")}
-        </p>
+        <p className={styles.empty}>{t("Nothing has run yet.")}</p>
       )}
       {groups.map((group) => (
         <section
@@ -234,21 +262,25 @@ export function BackgroundList({
           aria-label={t(SECTION_LABELS[group.section])}
         >
           {compact && (
-            <div className={styles.groupHeader}>
-              <h3>{t(SECTION_LABELS[group.section])}</h3>
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() =>
-                  bg.open(sectionTarget(group.section, bg.threadId, t))
-                }
-              >
-                {t("View all")}
-              </Button>
-            </div>
+            <ActivitySectionHeading
+              title={t(SECTION_LABELS[group.section])}
+              count={group.items.length}
+              onOpen={() =>
+                bg.open(sectionTarget(group.section, bg.threadId, t))
+              }
+            />
           )}
           {compact ? (
-            <BackgroundRows items={group.items.slice(0, 3)} now={now} />
+            <BackgroundRows
+              items={group.items.slice(
+                0,
+                Math.max(
+                  3,
+                  group.items.findLastIndex((item) => item.running) + 1,
+                ),
+              )}
+              now={now}
+            />
           ) : (
             <BackgroundHistory
               items={group.items}
@@ -258,12 +290,7 @@ export function BackgroundList({
           )}
         </section>
       ))}
-      {compact && showWork && (
-        <>
-          <WorkPreview />
-          <ThreadLinksPreview />
-        </>
-      )}
+      {children}
     </ScrollArea>
   );
 }

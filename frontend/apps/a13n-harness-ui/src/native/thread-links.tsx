@@ -18,6 +18,7 @@ import { useTranslation } from "../i18n";
 import { ErrorNotice } from "../shell/ui";
 import { scheduleRefresh } from "../conversations/refresh";
 import { useBackground } from "../conversations/background-context";
+import { ActivitySectionHeading } from "../conversations/activity-section-heading";
 import {
   sectionTarget,
   SECTION_LABELS,
@@ -331,64 +332,45 @@ export function ThreadLinksPreview() {
   return (
     <>
       {unlink.error && <ErrorNotice inline error={unlink.error} />}
+      <ErrorNotice
+        inline
+        error={threadLinks.error}
+        retry={threadLinks.refetch}
+      />
+      {threadLinks.isPending && (
+        <p role="status" className={backgroundStyles.previewNotice}>
+          {t("Loading links")}
+        </p>
+      )}
       {sections.map((section) => {
         const target = sectionTarget(section, bg.threadId, t);
-        const worktrees = threadLinks.worktrees.slice(0, 3);
-        const urls = threadLinks.urls.slice(0, 3);
-        const hasItems =
-          section === "worktrees" ? worktrees.length > 0 : urls.length > 0;
+        const count =
+          section === "worktrees"
+            ? threadLinks.worktrees.length
+            : threadLinks.urls.length;
+        if (!count) return null;
         return (
           <section key={section} aria-label={target.title}>
-            <div className={backgroundStyles.groupHeader}>
-              <h3>{target.title}</h3>
-              <Button
-                variant="ghost"
-                size="sm"
-                aria-label={t("View all") + " · " + target.title}
-                onClick={() => bg.open(target)}
-              >
-                {t("View all")}
-              </Button>
-            </div>
-            {hasItems ? (
-              section === "worktrees" ? (
-                <WorktreeItems
-                  items={worktrees}
-                  actions={threadLinks.actions}
-                  unlinkPending={unlink.isPending}
-                  onUnlink={(path) =>
-                    unlink.mutate({ kind: "worktree", target: path })
-                  }
-                />
-              ) : (
-                <UrlItems
-                  items={urls}
-                  unlinkPending={unlink.isPending}
-                  onUnlink={(url) =>
-                    unlink.mutate({ kind: "url", target: url })
-                  }
-                />
-              )
+            <ActivitySectionHeading
+              title={target.title}
+              count={count}
+              onOpen={() => bg.open(target)}
+            />
+            {section === "worktrees" ? (
+              <WorktreeItems
+                items={threadLinks.worktrees}
+                actions={threadLinks.actions}
+                unlinkPending={unlink.isPending}
+                onUnlink={(path) =>
+                  unlink.mutate({ kind: "worktree", target: path })
+                }
+              />
             ) : (
-              <p className={backgroundStyles.previewEmpty}>
-                {threadLinks.isPending
-                  ? t(
-                      section === "worktrees"
-                        ? "Loading worktrees"
-                        : "Loading links",
-                    )
-                  : threadLinks.error
-                    ? t(
-                        section === "worktrees"
-                          ? "Worktrees unavailable."
-                          : "Links unavailable.",
-                      )
-                    : t(
-                        section === "worktrees"
-                          ? "No worktrees yet."
-                          : "No links yet.",
-                      )}
-              </p>
+              <UrlItems
+                items={threadLinks.urls}
+                unlinkPending={unlink.isPending}
+                onUnlink={(url) => unlink.mutate({ kind: "url", target: url })}
+              />
             )}
           </section>
         );

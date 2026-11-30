@@ -14,52 +14,85 @@ import {
   type WorkSection,
 } from "./background-work";
 import { TaskIcon, orderedTasks } from "./work-lists";
+import { ActivitySectionHeading } from "./activity-section-heading";
 import { useThreadWork, workCaption } from "./work";
 import { MessageText } from "./message-text";
 import { DebugId } from "../shell/debug";
 import panel from "./work-tab.module.css";
 import styles from "./background.module.css";
 
-export function WorkPreview() {
-  const { t } = useTranslation();
-  const bg = useBackground();
-  const work = useThreadWork(bg.threadId, { tasks: true, notes: true });
-  return (["tasks", "notes"] as const).map((section) => {
-    const target = sectionTarget(section, bg.threadId, t);
-    const data = work[section].data;
-    const tasks = data?.tasks.page?.tasks ?? [];
-    const notes = data?.notes.page?.notes ?? [];
+function omittedWork(
+  t: ReturnType<typeof useTranslation>["t"],
+  section: WorkSection,
+  count: number,
+) {
+  return t(
+    section === "tasks"
+      ? "{{count}} tasks outside this bounded view."
+      : "{{count}} notes omitted by the server.",
+    { count },
+  );
+}
+
+export function useWorkPreview(threadId: string) {
+  const work = useThreadWork(threadId, { tasks: true, notes: true });
+  return (["tasks", "notes"] as const).flatMap((section) => {
+    const query = work[section];
+    const data = query.data;
+    const tasks =
+      data?.tasks.available && data.tasks.page?.available !== false
+        ? data.tasks.page
+        : null;
+    const notes = data?.notes.available ? data.notes.page : null;
+    const omitted = section === "tasks" ? tasks?.omitted : notes?.omitted;
     const rows =
       section === "tasks"
-        ? orderedTasks(tasks)
-            .slice(0, 3)
-            .map((task) => ({
-              id: task.task_id,
-              label:
-                task.status === "in_progress"
-                  ? task.active_form || task.subject
-                  : task.subject,
-              icon: <TaskIcon status={task.status} />,
-            }))
-        : notes.slice(0, 3).map((note) => ({
+        ? orderedTasks(tasks?.tasks ?? []).map((task) => ({
+            id: task.task_id,
+            label:
+              task.status === "in_progress"
+                ? task.active_form || task.subject
+                : task.subject,
+            icon: <TaskIcon status={task.status} />,
+          }))
+        : (notes?.notes ?? []).map((note) => ({
             id: note.key,
             label: note.key,
             icon: <Notebook />,
           }));
+    return rows.length || omitted || query.isPending || query.error
+      ? [{ section, rows, omitted, query }]
+      : [];
+  });
+}
+
+export function WorkPreview({
+  sections,
+}: {
+  sections: ReturnType<typeof useWorkPreview>;
+}) {
+  const { t } = useTranslation();
+  const bg = useBackground();
+  return sections.map(({ section, rows, omitted, query }) => {
+    const target = sectionTarget(section, bg.threadId, t);
     return (
       <section key={section} aria-label={target.title}>
-        <div className={styles.groupHeader}>
-          <h3>{target.title}</h3>
-          <Button
-            variant="ghost"
-            size="sm"
-            aria-label={t("View all") + " · " + target.title}
-            onClick={() => bg.open(target)}
-          >
-            {t("View all")}
-          </Button>
-        </div>
-        {rows.length ? (
+        <ActivitySectionHeading
+          title={target.title}
+          count={rows.length}
+          onOpen={() => bg.open(target)}
+        />
+        <ErrorNotice
+          inline
+          error={query.error}
+          retry={() => void query.refetch()}
+        />
+        {query.isPending && (
+          <p role="status" className={styles.previewNotice}>
+            {t(section === "tasks" ? "Loading tasks" : "Loading notes")}
+          </p>
+        )}
+        {rows.length > 0 && (
           <ul>
             {rows.map((row) => (
               <li className={styles.row} key={row.id}>
@@ -73,17 +106,10 @@ export function WorkPreview() {
               </li>
             ))}
           </ul>
-        ) : (
-          <p className={styles.previewEmpty}>
-            {work[section].isPending
-              ? t(section === "tasks" ? "Loading tasks" : "Loading notes")
-              : !data?.[section]?.available || work[section].error
-                ? t(
-                    section === "tasks"
-                      ? "Task state unavailable."
-                      : "Notes unavailable.",
-                  )
-                : t(section === "tasks" ? "No tasks yet." : "No notes yet.")}
+        )}
+        {!!omitted && (
+          <p className={styles.previewNotice}>
+            {omittedWork(t, section, omitted)}
           </p>
         )}
       </section>
@@ -281,12 +307,7 @@ export function WorkPanel({
             )}
             {!!data?.page?.omitted && (
               <p className={panel.muted}>
-                {t(
-                  section === "tasks"
-                    ? "{{count}} tasks outside this bounded view."
-                    : "{{count}} notes omitted by the server.",
-                  { count: data.page.omitted },
-                )}
+                {omittedWork(t, section, data.page.omitted)}
               </p>
             )}
             {section === "notes" && !guest && (
