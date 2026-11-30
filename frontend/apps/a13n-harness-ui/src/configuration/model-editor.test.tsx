@@ -399,7 +399,7 @@ it.each([false, true])(
 it("edits context thresholds as percentages and clears overrides independently", async () => {
   const initial = original.replace(
     "context_window: 128000",
-    "context_window_tokens: 128000\n  compact_threshold: 0.875 # Keep threshold comment\n  proactive_context_management_threshold: null",
+    "context_window_tokens: 128000\n  compact_threshold: 0.8 # Keep threshold comment\n  proactive_context_management_threshold: null",
   );
   mount(initial);
   const user = userEvent.setup();
@@ -411,24 +411,28 @@ it("edits context thresholds as percentages and clears overrides independently",
   const reminder = screen.getByRole<HTMLInputElement>("spinbutton", {
     name: "Context reminder threshold (%)",
   });
-  expect(compact.value).toBe("87.5");
+  expect(compact.value).toBe("80");
   expect(reminder.placeholder).toBe("Off");
-  expect(screen.getByText(/About 112,000 tokens/)).toBeTruthy();
+  expect(screen.getByText(/About 102,400 tokens/)).toBeTruthy();
 
-  fireEvent.change(compact, { target: { value: "80.5" } });
+  await user.type(compact, ".05");
+  expect(compact.value).toBe("80.05");
   expect(parse(source()).model_characteristics).toMatchObject({
     context_window_tokens: 128000,
-    compact_threshold: 0.805,
+    compact_threshold: 0.8005,
     proactive_context_management_threshold: null,
   });
   expect(source()).toContain("# Keep threshold comment");
-  expect(screen.getByText(/About 103,040 tokens/)).toBeTruthy();
+  expect(
+    screen.getByText(/Default: 90%\. About 102,464 tokens\./),
+  ).toBeTruthy();
 
-  await user.type(reminder, "72.5");
-  expect(parse(source()).model_characteristics).toMatchObject({
-    compact_threshold: 0.805,
-    proactive_context_management_threshold: 0.725,
-  });
+  await user.type(reminder, "72.05");
+  expect(reminder.value).toBe("72.05");
+  expect(
+    parse(source()).model_characteristics
+      .proactive_context_management_threshold,
+  ).toBeCloseTo(0.7205, 12);
   await user.clear(compact);
   expect(parse(source()).model_characteristics).not.toHaveProperty(
     "compact_threshold",
@@ -440,6 +444,88 @@ it("edits context thresholds as percentages and clears overrides independently",
   );
   expect(screen.getByText(/About 83,200 tokens/)).toBeTruthy();
   expect(parse(source()).settings).toEqual(parse(initial).settings);
+});
+
+it("distinguishes zero compaction from a zero reminder threshold", async () => {
+  mount(
+    `${original}  compact_threshold: 0\n  proactive_context_management_threshold: 0\n`,
+  );
+  await openDefaults(userEvent.setup());
+
+  const compact = screen.getByRole<HTMLInputElement>("spinbutton", {
+    name: "Auto-compaction threshold (%)",
+  });
+  const reminder = screen.getByRole<HTMLInputElement>("spinbutton", {
+    name: "Context reminder threshold (%)",
+  });
+  expect(compact.validity.rangeUnderflow).toBe(true);
+  expect(reminder.validity.valid).toBe(true);
+  expect(
+    screen.getByText(
+      "Automatically compacts context at this threshold. Default: 90%.",
+    ),
+  ).toBeTruthy();
+  expect(
+    screen.getByText(
+      "Reminds the Agent to manage context. Default: 65%. About 0 tokens.",
+    ),
+  ).toBeTruthy();
+  fireEvent.change(compact, { target: { value: "0.1" } });
+  expect(compact.validity.valid).toBe(true);
+  expect(screen.getByText(/About 128 tokens\./)).toBeTruthy();
+});
+
+it("renders complete localized descriptions for the active context thresholds", async () => {
+  mount(`${original}  compact_threshold: 0.805\n`);
+  await openDefaults(userEvent.setup());
+  expect(
+    screen.getByText("Token budget Harness uses for context management."),
+  ).toBeTruthy();
+
+  await act(async () => {
+    await i18n.changeLanguage("zh-CN");
+  });
+  expect(
+    screen.getByText("Harness 用于管理上下文的 token 预算。"),
+  ).toBeTruthy();
+  expect(
+    screen.getByText(
+      "达到此阈值时自动压缩上下文。默认：90%。约 103,040 tokens。",
+    ),
+  ).toBeTruthy();
+  expect(
+    screen.getByText(
+      "达到此阈值时提醒 Agent 管理上下文。默认：65%。约 83,200 tokens。",
+    ),
+  ).toBeTruthy();
+});
+
+it("resyncs threshold drafts after external source edits and ignores malformed values", async () => {
+  const initial = `${original}  compact_threshold: 0.8\n`;
+  mount(initial);
+  const user = userEvent.setup();
+  await openDefaults(user);
+  const compact = screen.getByRole<HTMLInputElement>("spinbutton", {
+    name: "Auto-compaction threshold (%)",
+  });
+  const reminder = screen.getByRole<HTMLInputElement>("spinbutton", {
+    name: "Context reminder threshold (%)",
+  });
+  fireEvent.change(compact, { target: { value: "80.0" } });
+  expect(compact.value).toBe("80.0");
+  expect(parse(source()).model_characteristics.compact_threshold).toBe(0.8);
+
+  const malformed = `${original}  compact_threshold: "abc"\n  proactive_context_management_threshold: .inf\n`;
+  const advanced = screen.getByLabelText("Advanced source");
+  fireEvent.change(advanced, { target: { value: malformed } });
+  expect(compact.value).toBe("");
+  expect(reminder.value).toBe("");
+  expect(screen.queryByText(/About .* tokens\./)).toBeNull();
+  expect(source()).toBe(malformed);
+
+  fireEvent.change(advanced, { target: { value: initial } });
+  expect(compact.value).toBe("80");
+  expect(screen.getByText(/About 102,400 tokens\./)).toBeTruthy();
 });
 
 it("provider defaults remove preset-owned fields without removing custom native settings", async () => {

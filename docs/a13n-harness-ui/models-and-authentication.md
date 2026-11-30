@@ -18,7 +18,7 @@ a13n-harness-ui add model
 3. Select a suggested model or enter a provider model ID, review defaults (reasoning, speed tier, context budget), and save.
 4. Select the Model in a conversation (`/model` in TUI or the composer footer in WebUI) and send a short prompt to verify connectivity.
 
-To tune context in WebUI, open a Model and select **Model defaults → Context**. Set **Context budget** to choose the working token budget for Harness. The provider limit stays the same. Set the **Auto-compaction threshold** to choose when Harness compacts context. Set the **Context reminder threshold** to choose when Harness reminds the Agent to manage context. Clear a threshold to use its default: 90% for compaction or 65% for reminders. The editor shows approximate token counts when the window size is known.
+In WebUI, open a Model and select **Model defaults → Context** to set **Context budget** (the working token budget Harness uses for context management), **Auto-compaction threshold** (default 90%), and **Context reminder threshold** (default 65%). Clear either threshold to restore its default; the editor shows approximate token counts whenever the context window is known.
 
 In the TUI:
 

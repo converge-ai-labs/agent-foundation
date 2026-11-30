@@ -77,7 +77,7 @@ export function SettingsTextField({
   label: string;
   description?: string;
   value: string;
-  onChange: (value: string) => void;
+  onChange: (value: string, badInput: boolean) => void;
   type?: string;
   disabled?: boolean;
 } & Pick<
@@ -92,7 +92,12 @@ export function SettingsTextField({
         id={id}
         className={styles.textInput}
         value={value}
-        onChange={(event) => onChange(event.target.value)}
+        onChange={(event) =>
+          onChange(
+            event.currentTarget.value,
+            event.currentTarget.validity.badInput,
+          )
+        }
         type={type}
         disabled={disabled}
         autoComplete="off"

@@ -41,9 +41,70 @@ import styles from "../shell/workbench.module.css";
 type Recipe = Schema<"ModelRecipe">;
 type Connection = Schema<"ModelConnection">;
 
-function thresholdPercent(value: number | null | undefined) {
-  return value == null ? "" : String(Number((value * 100).toPrecision(15)));
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
 }
+
+function thresholdPercent(value: number | null | undefined) {
+  return isFiniteNumber(value)
+    ? String(Number((value * 100).toPrecision(15)))
+    : "";
+}
+
+function ThresholdField({
+  value,
+  onChange,
+  ...props
+}: {
+  label: string;
+  description: string;
+  placeholder: string;
+  min: number;
+  value: number | null | undefined;
+  onChange: (ratio: number | undefined) => void;
+}) {
+  const [draft, setDraft] = useState<{
+    text: string;
+    ratio: number | undefined;
+  }>();
+  const currentDraft = draft?.ratio === value ? draft : undefined;
+  // Keep partial decimal text for our own edits; discard it when the recipe changes.
+  if (draft && !currentDraft) setDraft(undefined);
+
+  return (
+    <TextField
+      {...props}
+      type="number"
+      max={100}
+      step="any"
+      value={currentDraft?.text ?? thresholdPercent(value)}
+      onChange={(text, badInput) => {
+        if (badInput) return;
+        const parsed = Number(text);
+        if (!Number.isFinite(parsed)) return;
+        const ratio = text === "" ? undefined : parsed / 100;
+        setDraft({ text, ratio });
+        onChange(ratio);
+      }}
+    />
+  );
+}
+
+function estimateThresholdTokens(
+  window: unknown,
+  ratio: unknown,
+  allowZero = false,
+) {
+  if (
+    isFiniteNumber(window) &&
+    window > 0 &&
+    isFiniteNumber(ratio) &&
+    ratio <= 1 &&
+    (ratio > 0 || (allowZero && ratio === 0))
+  )
+    return Math.round(window * ratio);
+}
+
 export type ModelEditorDraft = {
   connection: string;
   modelId: string;
@@ -310,14 +371,15 @@ function LoadedModelEditor({
   const contextWindow = contextBudget ?? knownContextWindow;
   const compaction = characteristics?.compact_threshold;
   const reminder = characteristics?.proactive_context_management_threshold;
-  const thresholdEstimate = (ratio: number | null) =>
-    contextWindow &&
-    contextWindow > 0 &&
-    ratio != null &&
-    ratio >= 0 &&
-    ratio <= 1
-      ? ` ${t("About {{count, number}} tokens.", { count: Math.round(contextWindow * ratio) })}`
-      : "";
+  const compactionTokens = estimateThresholdTokens(
+    contextWindow,
+    compaction === undefined ? 0.9 : compaction,
+  );
+  const reminderTokens = estimateThresholdTokens(
+    contextWindow,
+    reminder === undefined ? 0.65 : reminder,
+    true,
+  );
   const affinityHeader = String(
     value?.model_configuration?.session_affinity_header ?? "",
   );
@@ -791,9 +853,7 @@ function LoadedModelEditor({
       <SettingsSection title={t("Context")}>
         <ChoiceField
           label={t("Context budget")}
-          description={t(
-            "Working token budget for Harness. This does not change the provider limit.",
-          )}
+          description={t("Token budget Harness uses for context management.")}
           value={
             customContext ||
             (contextBudget != null &&
@@ -853,49 +913,50 @@ function LoadedModelEditor({
             }
           />
         )}
-        <TextField
+        <ThresholdField
           label={t("Auto-compaction threshold (%)")}
-          type="number"
-          min={0}
-          max={100}
-          step="any"
+          min={0.01}
           placeholder="90"
-          value={thresholdPercent(compaction)}
-          onChange={(input) =>
+          value={compaction}
+          onChange={(ratio) =>
             update({
               model_characteristics: {
                 ...characteristics,
-                compact_threshold:
-                  input === "" ? undefined : Number(input) / 100,
+                compact_threshold: ratio,
               },
             })
           }
           description={
-            t(
-              "Automatically compacts context at this threshold. Default: 90%.",
-            ) + thresholdEstimate(compaction ?? 0.9)
+            compactionTokens === undefined
+              ? t(
+                  "Automatically compacts context at this threshold. Default: 90%.",
+                )
+              : t(
+                  "Automatically compacts context at this threshold. Default: 90%. About {{count, number}} tokens.",
+                  { count: compactionTokens },
+                )
           }
         />
-        <TextField
+        <ThresholdField
           label={t("Context reminder threshold (%)")}
-          type="number"
           min={0}
-          max={100}
-          step="any"
           placeholder={reminder === null ? t("Off") : "65"}
-          value={thresholdPercent(reminder)}
-          onChange={(input) =>
+          value={reminder}
+          onChange={(ratio) =>
             update({
               model_characteristics: {
                 ...characteristics,
-                proactive_context_management_threshold:
-                  input === "" ? undefined : Number(input) / 100,
+                proactive_context_management_threshold: ratio,
               },
             })
           }
           description={
-            t("Reminds the Agent to manage context. Default: 65%.") +
-            thresholdEstimate(reminder === undefined ? 0.65 : reminder)
+            reminderTokens === undefined
+              ? t("Reminds the Agent to manage context. Default: 65%.")
+              : t(
+                  "Reminds the Agent to manage context. Default: 65%. About {{count, number}} tokens.",
+                  { count: reminderTokens },
+                )
           }
         />
       </SettingsSection>
