@@ -9,10 +9,10 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal
 from functools import cache
-from sys import getsizeof
+from hashlib import sha256
 from threading import Lock
 from time import monotonic
-from typing import TYPE_CHECKING, Annotated, Literal
+from typing import TYPE_CHECKING, Annotated, Literal, NamedTuple
 
 from a13n_harness import HarnessRunResultEvent, HarnessState
 from a13n_harness.events import HarnessEvent, HarnessExtensionEvent, UsageReportPayload
@@ -168,6 +168,31 @@ def unknown_acp_cache_counts(record: ModelUsageRecord) -> tuple[bool, bool]:
     )
 
 
+class _ModelContribution(NamedTuple):
+    record_id: str
+    run_id: str
+    agent_instance_id: str
+    source: str
+    recipe_id: str | None
+    reported_name: str | None
+    fallback_name: str
+    tokens: tuple[int, ...]
+    cost: Decimal | None
+    unknown_cache_reads: bool
+    unknown_cache_writes: bool
+
+
+class _ReceiptContribution(NamedTuple):
+    record_id: str
+    run_id: str
+    agent_instance_id: str
+    cost: Decimal | None
+    currency: str | None
+
+
+type _Contribution = _ModelContribution | _ReceiptContribution
+
+
 @dataclass
 class _Totals:
     requests: int = 0
@@ -181,31 +206,23 @@ class _Totals:
     unknown_provider: int = 0
     omitted_currency: int = 0
 
-    def add(self, record: UsageRecord) -> None:
-        if isinstance(record, ModelUsageRecord):
+    def add(self, record: _Contribution) -> None:
+        if isinstance(record, _ModelContribution):
             self.requests += 1
-            usage = record.request_usage
-            self.tokens["input_tokens"] += usage.input_tokens
-            self.tokens["output_tokens"] += usage.output_tokens
-            self.tokens["cache_read_tokens"] += usage.cache_read_tokens
-            self.tokens["cache_write_tokens"] += usage.cache_write_tokens
-            unknown_read, unknown_write = unknown_acp_cache_counts(record)
-            self.unknown_cache_reads += unknown_read
-            self.unknown_cache_writes += unknown_write
-            self.tokens["input_audio_tokens"] += usage.input_audio_tokens
-            self.tokens["output_audio_tokens"] += usage.output_audio_tokens
-            self.tokens["cache_audio_read_tokens"] += usage.cache_audio_read_tokens
-            if usage.cost is None:
+            for key, count in zip(_COUNTERS, record.tokens, strict=True):
+                self.tokens[key] += count
+            self.unknown_cache_reads += record.unknown_cache_reads
+            self.unknown_cache_writes += record.unknown_cache_writes
+            if record.cost is None:
                 self.unknown += 1
             else:
-                self.cost += usage.cost
+                self.cost += record.cost
         else:
             self.receipts += 1
-            receipt = record.usage
-            if receipt.cost is None or receipt.currency is None:
+            if record.cost is None or record.currency is None:
                 self.unknown_provider += 1
-            elif receipt.currency in self.currencies or len(self.currencies) < _GROUPS:
-                self.currencies[receipt.currency] = self.currencies.get(receipt.currency, Decimal(0)) + receipt.cost
+            elif record.currency in self.currencies or len(self.currencies) < _GROUPS:
+                self.currencies[record.currency] = self.currencies.get(record.currency, Decimal(0)) + record.cost
             else:
                 self.omitted_currency += 1
 
@@ -256,13 +273,12 @@ class _Aggregation:
         self,
         sequence: int,
         descendant: bool,
-        payload: str | UsageRecord,
+        record: _Contribution,
         observed: datetime,
         observed_through: datetime,
         recent_sequence: int | None,
         configured: str | None = None,
     ) -> None:
-        record = _RECORD.validate_json(payload) if isinstance(payload, str) else payload
         observed = observed.replace(tzinfo=UTC)
         observed_through = observed_through.replace(tzinfo=UTC)
         self.first = observed if self.first is None else min(self.first, observed)
@@ -275,8 +291,8 @@ class _Aggregation:
         else:
             self.other_runs.add(record)
         (self.children if descendant else self.root).add(record)
-        if isinstance(record, ModelUsageRecord):
-            _, name = usage_model(record, configured)
+        if isinstance(record, _ModelContribution):
+            name = (configured or record.recipe_id) if record.recipe_id else record.fallback_name
             if name in self.models or len(self.models) < _GROUPS:
                 self.models[name].add(record)
             else:
@@ -286,8 +302,8 @@ class _Aggregation:
             key = (name, record.agent_instance_id, descendant, record.source)
             if key in self.groups or len(self.groups) < _GROUPS * 4:
                 self.groups[key].add(record)
-                if record.model_id and record.model_name and len(self.reported_names[key]) < _GROUPS:
-                    self.reported_names[key].add(record.model_name)
+                if record.recipe_id and record.reported_name and len(self.reported_names[key]) < _GROUPS:
+                    self.reported_names[key].add(record.reported_name)
             else:
                 self.other_groups.add(record)
         self.cursor = sequence
@@ -340,55 +356,158 @@ class _Aggregation:
         )
 
 
+class _LatestCandidate(NamedTuple):
+    record_id: str
+    payload: str
+
+
 @dataclass(frozen=True, slots=True)
 class _DecodedUsageRow:
-    payload_json: str
+    digest: bytes
     revision: int
     observed_through: datetime | None
-    records: tuple[UsageRecord, ...]
+    records: tuple[_Contribution, ...]
+    latest: Mapping[str | None, _LatestCandidate]
     retained_bytes: int
 
 
-class _UsageRowCache:
-    """Share immutable decoded rows within a budget for JSON and their Python object graph."""
+def _qualifies_for_context(record: ModelUsageRecord, run_id: str | None = None) -> bool:
+    return (
+        record.source == "agent"
+        and record.usage_status != "unavailable"
+        and (run_id is None or record.run_id == run_id)
+    )
 
-    def __init__(self, max_bytes: int = 96 * 1024 * 1024) -> None:
-        self._rows: OrderedDict[int, _DecodedUsageRow] = OrderedDict()
+
+def _pack_usage_row(digest: bytes, payload_json: str) -> _DecodedUsageRow:
+    revision, observed_through, records = unpack_usage_row(payload_json)
+    contributions: list[_Contribution] = []
+    latest: dict[str | None, ModelUsageRecord] = {}
+    seen: set[str] = set()
+    for record in records:
+        if record.record_id in seen:
+            continue
+        seen.add(record.record_id)
+        if isinstance(record, ModelUsageRecord):
+            if _qualifies_for_context(record):
+                latest[record.run_id] = latest[None] = record
+            usage = record.request_usage
+            unknown_read, unknown_write = unknown_acp_cache_counts(record)
+            contributions.append(
+                _ModelContribution(
+                    record.record_id,
+                    record.run_id,
+                    record.agent_instance_id,
+                    record.source,
+                    record.model_id,
+                    record.model_name,
+                    record.model_id or usage_model(record, None)[1],
+                    (
+                        usage.input_tokens,
+                        usage.output_tokens,
+                        usage.cache_read_tokens,
+                        usage.cache_write_tokens,
+                        usage.input_audio_tokens,
+                        usage.output_audio_tokens,
+                        usage.cache_audio_read_tokens,
+                    ),
+                    usage.cost,
+                    unknown_read,
+                    unknown_write,
+                )
+            )
+        else:
+            contributions.append(
+                _ReceiptContribution(
+                    record.record_id, record.run_id, record.agent_instance_id, record.usage.cost, record.usage.currency
+                )
+            )
+
+    # Preserve complete latest responses without retaining mutable Pydantic graphs.
+    candidates: dict[str | None, _LatestCandidate] = {
+        run_id: _LatestCandidate(record.record_id, record.model_dump_json())
+        for run_id, record in latest.items()
+        if run_id is not None
+    }
+    unscoped = latest.get(None)
+    if unscoped is not None:
+        candidates[None] = candidates[unscoped.run_id]
+    packed = tuple(contributions)
+    # Charge shared objects once within a row, independently of all other rows.
+    # The fixed overhead covers the row object, ledger key and LRU bookkeeping.
+    size = retained_size((digest, revision, observed_through, packed, candidates), count_once=True) + 256
+    return _DecodedUsageRow(digest, revision, observed_through, packed, candidates, size)
+
+
+@dataclass(slots=True)
+class _CachedUsageRow:
+    read_generation: int
+    value: _DecodedUsageRow
+
+
+class _UsageRowCache:
+    """Retain packed read contributions for the exact content of each ledger row."""
+
+    def __init__(self, max_bytes: int = 16 * 1024 * 1024) -> None:
+        self._rows: OrderedDict[int, _CachedUsageRow] = OrderedDict()
+        self._pending: dict[int, int] = {}
+        self._generation = 0
         self._bytes = 0
         self._max_bytes = max_bytes
         self._lock = Lock()
 
-    def decode(self, sequence: int, payload_json: str) -> _DecodedUsageRow:
-        # SQLite replaces a scope in place. Its row sequence identifies it within
-        # this database, but only matching content can satisfy a pinned read.
+    def start_read(self) -> int:
+        # Take the generation at SQL read admission, not when a worker happens
+        # to reach an individual row. Legacy in-place updates have no revision.
         with self._lock:
-            cached = self._rows.get(sequence)
-            if cached is not None and cached.payload_json == payload_json:
-                self._rows.move_to_end(sequence)
-                return cached
+            self._generation += 1
+            return self._generation
 
-        revision, observed_through, records = unpack_usage_row(payload_json)
-        # Include the row and LRU entry overhead in addition to the retained values.
-        size = getsizeof(payload_json) + retained_size(records) + getsizeof(observed_through) + 192
-        row = _DecodedUsageRow(payload_json, revision, observed_through, records, size)
+    def decode(self, sequence: int, payload_json: str, read_generation: int | None = None) -> _DecodedUsageRow:
+        generation = self.start_read() if read_generation is None else read_generation
         with self._lock:
-            cached = self._rows.get(sequence)
-            if cached is not None:
-                if cached.payload_json == payload_json:
-                    self._rows.move_to_end(sequence)
+            if generation > self._pending.get(sequence, 0):
+                self._pending[sequence] = generation
+        try:
+            digest = sha256(payload_json.encode()).digest()
+            with self._lock:
+                cached = self._hit(sequence, digest, generation)
+                if cached is not None:
                     return cached
-                # An older read can finish decoding after a newer revision.
-                if row.revision < cached.revision:
+
+            row = _pack_usage_row(digest, payload_json)
+            with self._lock:
+                cached = self._hit(sequence, digest, generation)
+                if cached is not None:
+                    return cached
+                entry = self._rows.get(sequence)
+                if self._pending.get(sequence) != generation or (
+                    entry is not None and (generation < entry.read_generation or row.revision < entry.value.revision)
+                ):
                     return row
-                del self._rows[sequence]
-                self._bytes -= cached.retained_bytes
-            if size <= self._max_bytes:
-                self._rows[sequence] = row
-                self._bytes += size
-                while self._bytes > self._max_bytes or len(self._rows) > 4096:
-                    _, evicted = self._rows.popitem(last=False)
-                    self._bytes -= evicted.retained_bytes
-        return row
+                if entry is not None:
+                    del self._rows[sequence]
+                    self._bytes -= entry.value.retained_bytes
+                if row.retained_bytes <= self._max_bytes:
+                    self._rows[sequence] = _CachedUsageRow(generation, row)
+                    self._bytes += row.retained_bytes
+                    while self._bytes > self._max_bytes or len(self._rows) > 4096:
+                        _, evicted = self._rows.popitem(last=False)
+                        self._bytes -= evicted.value.retained_bytes
+            return row
+        finally:
+            with self._lock:
+                if self._pending.get(sequence) == generation:
+                    del self._pending[sequence]
+
+    def _hit(self, sequence: int, digest: bytes, generation: int) -> _DecodedUsageRow | None:
+        entry = self._rows.get(sequence)
+        if entry is None or entry.value.digest != digest:
+            return None
+        if generation >= entry.read_generation:
+            entry.read_generation = generation
+            self._rows.move_to_end(sequence)
+        return entry.value
 
 
 def _latest_root_from_rows(
@@ -396,22 +515,29 @@ def _latest_root_from_rows(
     *,
     run_id: str | None,
     row_cache: _UsageRowCache,
+    read_generation: int | None = None,
 ) -> ModelUsageRecord | None:
+    generation = row_cache.start_read() if read_generation is None else read_generation
     seen: set[str] = set()
-    latest: ModelUsageRecord | None = None
+    latest: str | ModelUsageRecord | None = None
     for sequence, payload_json in raw_rows:
-        for record in row_cache.decode(sequence, payload_json).records:
-            if record.record_id in seen:
+        row = row_cache.decode(sequence, payload_json, generation)
+        candidate = row.latest.get(run_id)
+        if candidate is not None:
+            if candidate.record_id in seen:
+                # An earlier row owns this ID. Replay just this row so another
+                # qualifying contribution can win without changing ledger order.
+                _, _, records = unpack_usage_row(payload_json)
+                for record in records:
+                    if record.record_id in seen:
+                        continue
+                    seen.add(record.record_id)
+                    if isinstance(record, ModelUsageRecord) and _qualifies_for_context(record, run_id):
+                        latest = record
                 continue
-            seen.add(record.record_id)
-            if (
-                isinstance(record, ModelUsageRecord)
-                and record.source == "agent"
-                and record.usage_status != "unavailable"
-                and (run_id is None or record.run_id == run_id)
-            ):
-                latest = record
-    return latest
+            latest = candidate.payload
+        seen.update(record.record_id for record in row.records)
+    return ModelUsageRecord.model_validate_json(latest) if isinstance(latest, str) else latest
 
 
 def _build_usage_snapshot(
@@ -420,7 +546,9 @@ def _build_usage_snapshot(
     recipe_rows: Sequence[tuple[str, str | None, str | None]],
     model_identities: Mapping[str, tuple[str, str]] | None,
     row_cache: _UsageRowCache,
+    read_generation: int | None = None,
 ) -> ThreadUsageView:
+    generation = row_cache.start_read() if read_generation is None else read_generation
     catalog = get_current_pricing_catalog()
 
     @cache
@@ -429,11 +557,11 @@ def _build_usage_snapshot(
         return (entry.key if entry else route).replace(":", "/", 1)
 
     recipes = {recipe_id: (model_id, route) for recipe_id, model_id, route in recipe_rows}
-    deduped: list[tuple[int, bool, UsageRecord, datetime, datetime]] = []
+    deduped: list[tuple[int, bool, _Contribution, datetime, datetime]] = []
     seen: set[str] = set()
     run_last_seq: dict[str, int] = {}
     for sequence, descendant, payload_json, observed_at in raw_rows:
-        row = row_cache.decode(sequence, payload_json)
+        row = row_cache.decode(sequence, payload_json, generation)
         effective_through = row.observed_through or observed_at
         for record in row.records:
             if record.record_id in seen:
@@ -449,8 +577,8 @@ def _build_usage_snapshot(
     aggregate = _Aggregation()
     for sequence, descendant, record, observed_at, effective_through in deduped:
         configured_id: str | None = None
-        if isinstance(record, ModelUsageRecord) and record.model_id is not None:
-            model_id, route = recipes.get(record.model_id, (None, None))
+        if isinstance(record, _ModelContribution) and record.recipe_id is not None:
+            model_id, route = recipes.get(record.recipe_id, (None, None))
             configured_id = model_id
             if model_id and route and model_id not in models:
                 models[model_id] = (display_name(route), route)
@@ -795,6 +923,7 @@ class ThreadUsageRepository:
     async def latest_root_request(self, *, thread_id: str, run_id: str | None = None) -> ModelUsageRecord | None:
         """Return the latest primary root request with reported usage for context occupancy."""
         async with short_session(self._sessions) as session:
+            generation = self._row_cache.start_read()
             raw_rows = (
                 (
                     await session.execute(
@@ -812,7 +941,9 @@ class ThreadUsageRepository:
         if not raw_rows:
             return None
         return await to_thread.run_sync(
-            lambda: _latest_root_from_rows(raw_rows, run_id=run_id, row_cache=self._row_cache)
+            lambda: _latest_root_from_rows(
+                raw_rows, run_id=run_id, row_cache=self._row_cache, read_generation=generation
+            )
         )
 
     async def snapshot(
@@ -822,6 +953,7 @@ class ThreadUsageRepository:
         async with short_session(self._sessions) as session:
             # aiosqlite's legacy transaction mode does not BEGIN for SELECT statements.
             await session.execute(text("BEGIN"))
+            generation = self._row_cache.start_read()
             root_id = await self._root_id(session, thread_id)
             if root_id != thread_id:
                 raise ValueError("Thread usage is available for root Threads.")
@@ -859,6 +991,7 @@ class ThreadUsageRepository:
             recipe_rows,
             model_identities,
             self._row_cache,
+            generation,
         )
 
     @staticmethod
