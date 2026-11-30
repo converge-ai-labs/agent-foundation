@@ -28,15 +28,6 @@ class ToolChoice:
 _CITATIONS = ToolChoice("citations", "Citations", "Ask the provider for reply citations.", True)
 
 _NATIVE_CHOICES = (
-    ToolChoice(
-        "web_search", "Web Search · native", "Provider search and citations; provider usage charges may apply.", True
-    ),
-    ToolChoice(
-        "web_fetch",
-        "Web Fetch · native",
-        "Provider reads URLs in model context; not a crawler or local download.",
-        True,
-    ),
     ToolChoice("x_search", "X Search · native", "Search X posts through xAI; separate from general web search."),
     ToolChoice(
         "image_generation",
@@ -75,9 +66,9 @@ def tool_choices(
         provider, ()
     )
     if authentication == "codex_subscription":
-        kinds = {"web_search", "image_generation"}
+        kinds = {"image_generation"}
     elif authentication == "grok_subscription":
-        kinds = {"web_search"}
+        kinds = set()
     else:
         preset = API_PROVIDER_BY_ROUTE.get(provider)
         official = preset is not None and (base_url is None or base_url.rstrip("/") == preset.base_url.rstrip("/"))
@@ -140,34 +131,47 @@ def tool_choices(
     )
 
 
+def starter_web_capability(
+    route: str, *, authentication: str | None = None, base_url: str | None = None
+) -> dict[str, JsonValue]:
+    provider, _, model = route.partition(":")
+    preset = API_PROVIDER_BY_ROUTE.get(provider)
+    official = preset is not None and (not base_url or base_url.rstrip("/") == preset.base_url.rstrip("/"))
+    reviewed = official and model in API_MODEL_SUGGESTIONS.get(provider, ())
+    codex = authentication == "codex_subscription"
+    native_scrape = reviewed and provider in {"anthropic", "google"}
+    native_search = (
+        codex or authentication == "grok_subscription" or native_scrape or (reviewed and provider == "openai-responses")
+    )
+    search: dict[str, JsonValue] = {"backends": ["native", "default"] if native_search else ["default"]}
+    if codex:
+        search["native"] = {"external_web_access": True}
+    return {
+        "capability": "web",
+        "configuration": {
+            "search": search,
+            "scrape": {"backends": ["native", "default"] if native_scrape else ["default"]},
+        },
+    }
+
+
 def selected_tool_capabilities(
     selected: tuple[str, ...],
     *,
-    authentication: str | None = None,
     parameters: Mapping[str, Mapping[str, JsonValue]] | None = None,
 ) -> list[dict[str, JsonValue]]:
     """Materialize ordinary Capability selections; upstream validates native options."""
     from pydantic_ai.capabilities import NativeTool
 
     parameters = parameters or {}
-    # Keep HTTP fetch/download available independently of provider-native tools.
-    # Only search and scrape are replaced, each by its native counterpart.
-    capabilities: list[dict[str, JsonValue]] = [
-        {
-            "capability": "web",
-            "configuration": {
-                "search": {"mode": "off" if "web_search" in selected else "host"},
-                "scrape": {"mode": "off" if "web_fetch" in selected else "host"},
-            },
-        }
-    ]
+    capabilities: list[dict[str, JsonValue]] = []
     for key in selected:
         if key == _CITATIONS.key:
             capabilities.append({"capability": "Citations", "configuration": dict(parameters.get(key, {}))})
             continue
         options: dict[str, Any] = {"kind": key, **parameters.get(key, {})}
-        if key == "web_search" and authentication == "codex_subscription":
-            options.setdefault("external_web_access", True)
+        if key not in {choice.key for choice in _NATIVE_CHOICES}:
+            raise ValueError(f"Unknown model tool: {key}")
         NativeTool.from_spec(**options)
         capabilities.append(
             {

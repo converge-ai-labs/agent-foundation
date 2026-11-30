@@ -14,7 +14,7 @@ from uuid import uuid4
 from pydantic import Field, JsonValue
 from pydantic_ai import RunContext
 from pydantic_ai.models import Model
-from pydantic_ai.native_tools import SUPPORTED_NATIVE_TOOLS, WebSearchTool
+from pydantic_ai.native_tools import SUPPORTED_NATIVE_TOOLS, WebFetchTool, WebSearchTool
 from pydantic_ai.tools import ToolDefinition
 from pydantic_ai.toolsets import FunctionToolset
 
@@ -42,6 +42,8 @@ from .web_contracts import (
     WEB_SEARCH_BACKEND_PRIORITY_ENV,
     WEB_SEARCH_CONTEXT_SIZE_ENV,
     WEB_SEARCH_MODE_ENV,
+    NativeWebFetchOptions,
+    NativeWebSearchOptions,
     WebClient,
     WebConfiguration,
     WebDomainPolicy,
@@ -76,8 +78,7 @@ from .web_contracts import (
     WebTextSuccess,
     WebToolBinding,
     _FallbackBlockingWebPolicy,
-    _select_scrape_backend_bindings,
-    _select_search_backend_bindings,
+    _select_backend_bindings,
     _validate_scrape_backend_bindings,
     _validate_search_backend_bindings,
     _WebPolicyFailure,
@@ -102,22 +103,32 @@ def _prefer_native_web_search(
     return replace(tool_def, unless_native=WebSearchTool.kind)
 
 
+def _prefer_native_web_fetch(
+    _ctx: RunContext[AgentContext],
+    tool_def: ToolDefinition,
+) -> ToolDefinition:
+    return replace(tool_def, unless_native=WebFetchTool.kind)
+
+
 class _WebFunctionToolset(InstructionFunctionToolset):
-    def __init__(self, tools: Sequence[HarnessTool], native_search: WebSearchTool | None) -> None:
+    def __init__(self, tools: Sequence[HarnessTool], native_tools: Sequence[WebSearchTool | WebFetchTool]) -> None:
         super().__init__(tools=tools, id="a13n-web-tool-functions", guidance=_WEB_GUIDANCE)
-        self._native_search = native_search
+        self._native_tools = native_tools
 
     def _instruction_names(self, ctx: RunContext[AgentContext]) -> frozenset[str]:
         names = super()._instruction_names(ctx)
         # Native tools are resolved by the Model, outside the function inventory.
-        if self._native_search is not None and isinstance(model := ctx.model, Model):
+        if self._native_tools and isinstance(model := ctx.model, Model):
             try:
                 supported = model.profile.get("supported_native_tools", SUPPORTED_NATIVE_TOOLS)
             except NotImplementedError:
                 # Fallback models resolve the profile separately for each provider attempt.
                 return names
-            if WebSearchTool in supported and not model.unsupported_native_tool_settings(self._native_search):
-                return names | {"search"}
+            names |= {
+                "search" if isinstance(tool, WebSearchTool) else "scrape"
+                for tool in self._native_tools
+                if type(tool) in supported and not model.unsupported_native_tool_settings(tool)
+            }
         return names
 
 
@@ -138,13 +149,22 @@ class WebToolset:
         self.configuration = (configuration or WebConfiguration()).model_copy(deep=True)
         validated_search_backends = _validate_search_backend_bindings(tuple(search_backends))
         validated_scrape_backends = _validate_scrape_backend_bindings(tuple(scrape_backends))
+        selected_search_backends = _select_backend_bindings(
+            validated_search_backends,
+            self.configuration.search.backends,
+            operation="search",
+        )
+        selected_scrape_backends = _select_backend_bindings(
+            validated_scrape_backends,
+            self.configuration.scrape.backends,
+            operation="scrape",
+        )
         if (
             self.configuration.search.restricted
-            and self.configuration.search.mode != "off"
-            and not validated_search_backends
+            and self.configuration.search.backends != ()
+            and not selected_search_backends
         ):
             raise ValueError("Domain-restricted search requires a Host search backend")
-        selected_scrape_backends = _select_scrape_backend_bindings(validated_scrape_backends, self.configuration.scrape)
         if self.configuration.scrape.restricted and any(
             not backend.supports_domain_restrictions for backend in selected_scrape_backends
         ):
@@ -155,34 +175,33 @@ class WebToolset:
         self._binding = WebToolBinding(
             client,
             policy,
-            _select_search_backend_bindings(validated_search_backends, self.configuration.search),
+            selected_search_backends,
             selected_scrape_backends,
         )
         self._file_access = ScopedFileAccess(files, file_scopes)
 
-    def get_toolset(self, *, native_search: WebSearchTool | None = None) -> FunctionToolset[AgentContext]:
+    def get_toolset(
+        self, *, native_tools: Sequence[WebSearchTool | WebFetchTool] = ()
+    ) -> FunctionToolset[AgentContext]:
         tools: list[HarnessTool] = []
-        search_mode = self.configuration.search.mode
-        host_search = search_mode in {"host", "auto"} and bool(self._binding.search_backends)
-        if host_search:
+        if self._binding.search_backends:
             tools.append(
                 self._tool(
                     self.search,
                     tool_id="web.search",
                     name="search",
                     effects=frozenset({"read", "external_communication"}),
-                    prepare=_prefer_native_web_search
-                    if search_mode == "auto" and not self.configuration.search.restricted
-                    else None,
+                    prepare=_prefer_native_web_search if self.configuration.search.has_native else None,
                 )
             )
-        if self.configuration.scrape.mode == "host" and self._binding.scrape_backends:
+        if self._binding.scrape_backends:
             tools.append(
                 self._tool(
                     self.scrape,
                     tool_id="web.scrape",
                     name="scrape",
                     effects=frozenset({"read", "external_communication"}),
+                    prepare=_prefer_native_web_fetch if self.configuration.scrape.has_native else None,
                 )
             )
         if self.configuration.fetch.enabled:
@@ -203,7 +222,7 @@ class WebToolset:
                     effects=frozenset({"read", "write", "external_communication"}),
                 )
             )
-        return _WebFunctionToolset(tools, native_search)
+        return _WebFunctionToolset(tools, native_tools)
 
     def _tool(
         self,
@@ -807,6 +826,8 @@ __all__ = [
     "WEB_SEARCH_BACKEND_PRIORITY_ENV",
     "WEB_SEARCH_CONTEXT_SIZE_ENV",
     "WEB_SEARCH_MODE_ENV",
+    "NativeWebFetchOptions",
+    "NativeWebSearchOptions",
     "WebClient",
     "WebConfiguration",
     "WebDomainPolicy",

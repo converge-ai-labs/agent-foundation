@@ -5447,6 +5447,8 @@ export interface components {
             generation_digest: string;
             /** Content */
             content: string | null;
+            /** Upgraded Capabilities */
+            upgraded_capabilities?: components["schemas"]["CapabilitySelection"][] | null;
         };
         /** ConfigurationValidation */
         ConfigurationValidation: {
@@ -7647,8 +7649,6 @@ export interface components {
             capability?: {
                 [key: string]: components["schemas"]["JsonValue"];
             } | null;
-            /** Replaces Host Operation */
-            replaces_host_operation?: ("search" | "scrape") | null;
         };
         /** ModelUsageGroup */
         ModelUsageGroup: {

@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from typing import Annotated, Literal, NotRequired, TypedDict
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from pydantic_ai.native_tools import WebSearchProviderSettings
+from pydantic_ai.native_tools import WebFetchProviderSettings, WebSearchProviderSettings, WebSearchUserLocation
 
 from a13n_harness.errors import DefinitionError
 from a13n_harness.providers.web.contracts import (
@@ -44,8 +44,6 @@ WEB_SCRAPE_BACKEND_ENV = "A13N_HARNESS_WEB_SCRAPE_BACKEND"
 WEB_SCRAPE_BACKEND_PRIORITY_ENV = "A13N_HARNESS_WEB_SCRAPE_BACKEND_PRIORITY"
 
 
-type WebSearchMode = Literal["off", "host", "native", "auto"]
-type WebScrapeMode = Literal["off", "host"]
 type WebSearchContextSize = Literal["low", "medium", "high"]
 
 
@@ -68,49 +66,104 @@ class _FallbackBlockingWebPolicy:
             raise _WebPolicyFailure(exc) from exc
 
 
-def _validate_backend_preference(backend: str | None, priority: tuple[str, ...]) -> None:
-    if backend is not None and priority:
-        raise ValueError("backend and backend_priority are mutually exclusive")
-    if len(set(priority)) != len(priority):
-        raise ValueError("backend_priority entries must be unique")
+class NativeWebSearchOptions(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
-
-class WebSearchConfiguration(DomainRestrictions):
-    """Definition-owned native/Host mode and Host backend preference."""
-
-    model_config = ConfigDict(frozen=True, extra="forbid", str_strip_whitespace=True)
-
-    mode: WebSearchMode = "auto"
-    backend: str | None = Field(default=None, min_length=1)
-    backend_priority: tuple[Annotated[str, Field(min_length=1)], ...] = ()
     search_context_size: WebSearchContextSize = "medium"
+    external_web_access: bool | None = None
+    user_location: WebSearchUserLocation | None = None
+    max_uses: int | None = Field(default=None, ge=1)
     provider_settings: WebSearchProviderSettings | None = None
 
-    @model_validator(mode="after")
-    def _validate_backend_selection(self) -> WebSearchConfiguration:
-        _validate_backend_preference(self.backend, self.backend_priority)
-        if self.restricted and self.mode == "native":
-            raise ValueError("Domain-restricted search requires Host execution")
-        if self.mode in {"off", "native"} and (self.backend is not None or self.backend_priority):
-            raise ValueError("Host backend preferences require search mode 'host' or 'auto'")
-        return self
+
+class NativeWebFetchOptions(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    max_uses: int | None = Field(default=None, ge=1)
+    provider_settings: WebFetchProviderSettings | None = None
 
 
-class WebScrapeConfiguration(DomainRestrictions):
-    """Definition-owned Host scrape mode and backend preference."""
+def validate_web_backends(backends: tuple[str, ...], *, has_native_options: bool) -> None:
+    if len(set(backends)) != len(backends):
+        raise ValueError("Web backends must be unique")
+    if "native" in backends[1:]:
+        raise ValueError("The native Web backend must be first")
+    if has_native_options and "native" not in backends:
+        raise ValueError("Native options require the native Web backend")
 
+
+class _WebBackendConfiguration[NativeOptionsT](DomainRestrictions):
     model_config = ConfigDict(frozen=True, extra="forbid", str_strip_whitespace=True)
 
-    mode: WebScrapeMode = "host"
-    backend: str | None = Field(default=None, min_length=1)
-    backend_priority: tuple[Annotated[str, Field(min_length=1)], ...] = ()
+    backends: tuple[Annotated[str, Field(min_length=1)], ...] | None = None
+    native: NativeOptionsT | None = None
+
+    @property
+    def has_native(self) -> bool:
+        return not self.restricted and (self.backends is None or self.backends[:1] == ("native",))
 
     @model_validator(mode="after")
-    def _validate_backend_selection(self) -> WebScrapeConfiguration:
-        _validate_backend_preference(self.backend, self.backend_priority)
-        if self.mode == "off" and (self.backend is not None or self.backend_priority):
-            raise ValueError("Host backend preferences require scrape mode 'host'")
+    def _validate_backend_selection(self):
+        if self.backends is not None:
+            validate_web_backends(self.backends, has_native_options=self.native is not None)
+        if self.restricted and self.backends == ("native",):
+            raise ValueError("Domain-restricted Web operations require Host execution")
         return self
+
+
+def _normalize_legacy_web_operation(data: object, *, default_mode: str, native_fields: tuple[str, ...]) -> object:
+    if not isinstance(data, Mapping) or not {"mode", "backend", "backend_priority", *native_fields}.intersection(data):
+        return data
+    values = dict(data)
+    if "backends" in values and {"mode", "backend", "backend_priority"}.intersection(values):
+        raise ValueError("backends cannot be combined with legacy Web backend selection")
+    mode = values.pop("mode", default_mode)
+    backend = values.pop("backend", None)
+    priority = values.pop("backend_priority", ())
+    if not isinstance(priority, (tuple, list)):
+        raise ValueError("backend_priority must be a sequence of backend IDs")
+    if mode not in ("off", "host", "native", "auto"):
+        raise ValueError("Invalid legacy Web mode")
+    if backend is not None and priority:
+        raise ValueError("backend and backend_priority are mutually exclusive")
+    if mode in ("off", "native") and (backend is not None or priority):
+        raise ValueError("Host backend preferences require mode 'host' or 'auto'")
+    # Explicit legacy preferences become exact routes, just like new selections.
+    if "backends" not in values:
+        if mode == "off":
+            values["backends"] = ()
+        elif mode == "native":
+            values["backends"] = ("native",)
+        elif mode == "host":
+            values["backends"] = (backend,) if backend is not None else priority or ("default",)
+        elif backend is not None or priority:
+            values["backends"] = ("native", backend) if backend is not None else ("native", *priority)
+    options = {key: values.pop(key) for key in native_fields if key in values}
+    if options and mode in ("native", "auto"):
+        if values.get("native") is not None:
+            raise ValueError("native cannot be combined with legacy native options")
+        values["native"] = options
+    return values
+
+
+class WebSearchConfiguration(_WebBackendConfiguration[NativeWebSearchOptions]):
+    """Ordered native and Host Web search backends."""
+
+    @model_validator(mode="before")
+    @classmethod
+    def _read_legacy_selection(cls, data: object) -> object:
+        return _normalize_legacy_web_operation(
+            data, default_mode="auto", native_fields=("search_context_size", "provider_settings")
+        )
+
+
+class WebScrapeConfiguration(_WebBackendConfiguration[NativeWebFetchOptions]):
+    """Ordered native and Host Web scrape backends."""
+
+    @model_validator(mode="before")
+    @classmethod
+    def _read_legacy_selection(cls, data: object) -> object:
+        return _normalize_legacy_web_operation(data, default_mode="host", native_fields=("provider_settings",))
 
 
 class WebFetchConfiguration(DomainRestrictions):
@@ -150,33 +203,30 @@ class WebConfiguration(BaseModel):
     def from_environment(cls, environ: Mapping[str, str] | None = None) -> WebConfiguration:
         """Build default search and scrape selection from process environment values."""
         source = os.environ if environ is None else environ
-        search_backend = _optional_env_value(source, WEB_SEARCH_BACKEND_ENV)
-        scrape_backend = _optional_env_value(source, WEB_SCRAPE_BACKEND_ENV)
-        return cls(
-            search=WebSearchConfiguration.model_validate(
-                {
-                    "mode": _optional_env_value(source, WEB_SEARCH_MODE_ENV) or "auto",
-                    "backend": search_backend,
-                    "backend_priority": (
-                        ()
-                        if search_backend is not None
-                        else _backend_priority_from_environment(source, WEB_SEARCH_BACKEND_PRIORITY_ENV)
-                    ),
-                    "search_context_size": _optional_env_value(source, WEB_SEARCH_CONTEXT_SIZE_ENV) or "medium",
-                }
-            ),
-            scrape=WebScrapeConfiguration.model_validate(
-                {
-                    "mode": _optional_env_value(source, WEB_SCRAPE_MODE_ENV) or "host",
-                    "backend": scrape_backend,
-                    "backend_priority": (
-                        ()
-                        if scrape_backend is not None
-                        else _backend_priority_from_environment(source, WEB_SCRAPE_BACKEND_PRIORITY_ENV)
-                    ),
-                }
-            ),
+        search = _legacy_environment_selection(
+            source, WEB_SEARCH_MODE_ENV, WEB_SEARCH_BACKEND_ENV, WEB_SEARCH_BACKEND_PRIORITY_ENV
         )
+        scrape = _legacy_environment_selection(
+            source, WEB_SCRAPE_MODE_ENV, WEB_SCRAPE_BACKEND_ENV, WEB_SCRAPE_BACKEND_PRIORITY_ENV
+        )
+        if (size := _optional_env_value(source, WEB_SEARCH_CONTEXT_SIZE_ENV)) is not None:
+            search["search_context_size"] = size
+        return cls(
+            search=WebSearchConfiguration.model_validate(search), scrape=WebScrapeConfiguration.model_validate(scrape)
+        )
+
+
+def _legacy_environment_selection(
+    source: Mapping[str, str], mode_key: str, backend_key: str, priority_key: str
+) -> dict[str, object]:
+    selection: dict[str, object] = {}
+    if (mode := _optional_env_value(source, mode_key)) is not None:
+        selection["mode"] = mode
+    if (backend := _optional_env_value(source, backend_key)) is not None:
+        selection["backend"] = backend
+    elif priority := _backend_priority_from_environment(source, priority_key):
+        selection["backend_priority"] = priority
+    return selection
 
 
 def _optional_env_value(environ: Mapping[str, str], name: str) -> str | None:
@@ -305,6 +355,8 @@ class WebToolBinding:
 def _validate_backend_id(backend_id: str) -> None:
     if not isinstance(backend_id, str) or backend_id != backend_id.strip() or not backend_id:
         raise ValueError("backend_id must be a non-blank normalized string")
+    if backend_id == "native":
+        raise ValueError("The native backend ID is reserved")
 
 
 def _validate_search_backend_bindings(
@@ -329,46 +381,23 @@ def _validate_scrape_backend_bindings(
     return values
 
 
-def _select_search_backend_bindings(
-    backends: tuple[WebSearchBackendBinding, ...],
-    configuration: WebSearchConfiguration,
-) -> tuple[WebSearchBackendBinding, ...]:
-    if configuration.mode not in {"host", "auto"}:
-        return ()
-    if configuration.backend is not None:
-        for backend in backends:
-            if backend.backend_id == configuration.backend:
-                return (backend,)
-        raise DefinitionError(
-            "The selected Web search backend is not bound for this run.",
-            code="web_search_backend_missing",
-            details={"backend_id": configuration.backend},
-        )
+def _select_backend_bindings[BackendT: (WebSearchBackendBinding, WebScrapeBackendBinding)](
+    backends: tuple[BackendT, ...],
+    selected: tuple[str, ...] | None,
+    *,
+    operation: Literal["search", "scrape"],
+) -> tuple[BackendT, ...]:
+    if selected is None:
+        return backends
     by_id = {backend.backend_id: backend for backend in backends}
-    prioritized = [by_id[backend_id] for backend_id in configuration.backend_priority if backend_id in by_id]
-    selected = {backend.backend_id for backend in prioritized}
-    return (*prioritized, *(backend for backend in backends if backend.backend_id not in selected))
-
-
-def _select_scrape_backend_bindings(
-    backends: tuple[WebScrapeBackendBinding, ...],
-    configuration: WebScrapeConfiguration,
-) -> tuple[WebScrapeBackendBinding, ...]:
-    if configuration.mode == "off":
-        return ()
-    if configuration.backend is not None:
-        for backend in backends:
-            if backend.backend_id == configuration.backend:
-                return (backend,)
+    try:
+        return tuple(by_id[backend_id] for backend_id in selected if backend_id != "native")
+    except KeyError as exc:
         raise DefinitionError(
-            "The selected Web scrape backend is not bound for this run.",
-            code="web_scrape_backend_missing",
-            details={"backend_id": configuration.backend},
-        )
-    by_id = {backend.backend_id: backend for backend in backends}
-    prioritized = [by_id[backend_id] for backend_id in configuration.backend_priority if backend_id in by_id]
-    selected = {backend.backend_id for backend in prioritized}
-    return (*prioritized, *(backend for backend in backends if backend.backend_id not in selected))
+            f"The selected Web {operation} backend is not bound for this run.",
+            code=f"web_{operation}_backend_missing",
+            details={"backend_id": exc.args[0]},
+        ) from None
 
 
 __all__ = [

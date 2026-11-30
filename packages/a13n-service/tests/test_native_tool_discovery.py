@@ -128,7 +128,7 @@ async def test_native_search_direct_call_resume_and_permissions(permission: str,
 @pytest.mark.parametrize("empty", [False, True])
 async def test_native_source_selection_preserves_direct_tools_and_capability_instructions(empty: bool) -> None:
     excluded = new_object_id("con")
-    catalogue = toolsets.catalog(frozenset())
+    catalogue = toolsets.catalog()
     computer_id = next(group.tools[0].execution_id for group in catalogue.items if group.key == "computer")
     file_id = next(group.tools[0].execution_id for group in catalogue.items if group.key == "files")
     platform_id = next(group.tools[0].execution_id for group in catalogue.items if group.platform)

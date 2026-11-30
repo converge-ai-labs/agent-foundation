@@ -9,11 +9,12 @@ from types import FunctionType, MethodType
 from typing import Literal
 
 from a13n_harness import RunConfiguration, ToolExecutionConfig
+from a13n_harness.capabilities.web import validate_native_tool_ids, validate_web_tool_conflicts
 from a13n_harness.environment import (
     EnvironmentRunExtensionFactoryContext,
     EnvironmentRunExtensionFactoryRegistration,
 )
-from a13n_harness.errors import PluginError
+from a13n_harness.errors import DefinitionError, PluginError
 from a13n_harness.plugin_factories import (
     HarnessPluginFactoryCatalog,
     HarnessPluginFactoryRegistration,
@@ -946,6 +947,7 @@ class AgentCompositionResolver:
         warnings: list[str] | None = None,
     ) -> tuple[ResolvedCapabilityRecipe, ...]:
         recipes: list[ResolvedCapabilityRecipe] = []
+        resolved = []
         tools = source.document.tools
         disabled = {
             name
@@ -1001,7 +1003,10 @@ class AgentCompositionResolver:
                 validated = self.catalog.capabilities(((item.capability, configuration),))
             except CompositionError as exc:
                 # Never drop authorization rules because optional review is misconfigured.
-                if exc.code not in _SKIPPABLE_CAPABILITY_ERRORS or item.capability == "ToolPermissionsCapability":
+                if exc.code not in _SKIPPABLE_CAPABILITY_ERRORS or item.capability in {
+                    "web",
+                    "ToolPermissionsCapability",
+                }:
                     raise
                 warning = f"Agent {agent.id}: skipped Capability {item.capability}: {exc} ({exc.code})"
                 if warnings is not None:
@@ -1017,6 +1022,7 @@ class AgentCompositionResolver:
                 selected_web_accounts(WebConfiguration.model_validate(configuration), source.web_providers.values())
             guardian_credits = False
             capability = validated[0].capability
+            resolved.append(capability)
             if (
                 source.document.security.shell_review.guardian_credits
                 and isinstance(capability, ToolPermissionsCapability)
@@ -1046,6 +1052,11 @@ class AgentCompositionResolver:
                     guardian_credits=guardian_credits,
                 )
             )
+        try:
+            validate_web_tool_conflicts(resolved)
+            validate_native_tool_ids(resolved)
+        except DefinitionError as exc:
+            raise CompositionError(str(exc), code=exc.code, details={"agent_id": agent.id}) from exc
         for default in DEFAULT_CAPABILITY_KEYS:
             # An invalid explicit selection is skipped, never replaced with broader defaults.
             if default not in disabled and not any(item.capability == default for item in agent.capabilities):

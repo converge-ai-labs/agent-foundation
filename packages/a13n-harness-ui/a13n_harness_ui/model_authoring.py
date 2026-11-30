@@ -349,7 +349,6 @@ class ModelToolChoice(StrictModel):
     description: str
     recommended: bool
     capability: dict[str, JsonValue] | None = None
-    replaces_host_operation: Literal["search", "scrape"] | None = None
 
 
 def model_tool_choices(route: str, authentication: str, base_url: str) -> tuple[ModelToolChoice, ...]:
@@ -362,15 +361,10 @@ def model_tool_choices(route: str, authentication: str, base_url: str) -> tuple[
             description=choice.description,
             recommended=choice.recommended,
             capability=(
-                selected_tool_capabilities((choice.key,), authentication=authentication)[-1]
+                selected_tool_capabilities((choice.key,))[0]
                 if choice.key not in {"mcp_server", "file_search", "advisor"}
                 else None
             ),
-            replaces_host_operation="search"
-            if choice.key == "web_search"
-            else "scrape"
-            if choice.key == "web_fetch"
-            else None,
         )
         for choice in tool_choices(route, authentication=authentication, base_url=base_url or None)
     )

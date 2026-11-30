@@ -37,7 +37,7 @@ from a13n_service.infra.errors import ServiceError
 from a13n_service.infra.ids import new_object_id
 from a13n_service.infra.platform import PLATFORM_GROUPS
 from a13n_service.resources.agents import composer as builtin_composer
-from a13n_service.resources.agents import definition, toolsets
+from a13n_service.resources.agents import definition, stored, toolsets
 from a13n_service.resources.agents.schemas import (
     AgentConfig,
     AgentConfigurationChanges,
@@ -89,7 +89,7 @@ def config(**fields: object) -> AgentConfig:
 
 
 def test_the_toolset_catalogue_names_each_tool_once() -> None:
-    catalogue = toolsets.catalog(frozenset({"search"}))
+    catalogue = toolsets.catalog()
     tools = [tool for toolset in catalogue.items for tool in toolset.tools]
 
     assert set(catalogue.discovery_defaults.capabilities) == {"computer", "browser"}
@@ -98,7 +98,7 @@ def test_the_toolset_catalogue_names_each_tool_once() -> None:
     assert catalogue.discovery_defaults == config(tool_search={"automatic": {}}).tool_search.automatic
     assert len({tool.execution_id for tool in tools}) == len({tool.model_name for tool in tools}) == len(tools)
     supported = {tool.execution_id: tool.deployment_supported for tool in tools}
-    assert supported["web.search"] and not supported["web.scrape"] and supported["web.fetch"]
+    assert supported["web.search"] and supported["web.scrape"] and supported["web.fetch"]
     # A platform group is an opt-in toolset of its operations; a read runs, a write asks.
     execution = next(toolset for toolset in catalogue.items if toolset.key == "execution")
     assert execution.platform and not execution.default_enabled
@@ -110,7 +110,7 @@ def test_toolsets_normalize_to_the_whole_catalogue() -> None:
     provider = new_object_id("wp")
     selected = config(toolsets={"web": {"tools": {"search": {"config": {"provider_id": provider}}}}})
 
-    assert set(selected.toolsets) == {toolset.key for toolset in toolsets.catalog(frozenset()).items}
+    assert set(selected.toolsets) == {toolset.key for toolset in toolsets.catalog().items}
     assert not any(selected.toolsets[group].enabled for group in PLATFORM_GROUPS)
     assert not selected.toolsets["assets"].enabled
     assert not selected.toolsets["browser"].enabled
@@ -119,7 +119,7 @@ def test_toolsets_normalize_to_the_whole_catalogue() -> None:
     reading = config(toolsets={"memory": {"tools": {"file_delete": {"enabled": False}}}})
     assert "delete" not in toolsets.memory_file_tools(reading.toolsets)
     assert toolsets.memory_file_tools(config(toolsets={"memory": {"enabled": False}}).toolsets) == frozenset()
-    assert selected.toolsets["web"].tools["search"].config == {"provider_id": provider, "max_results": 5}
+    assert selected.toolsets["web"].tools["search"].config == {"backends": [provider], "max_results": 5}
     web = toolsets.web_tools(selected.toolsets)
     assert web is not None and web.search is not None and web.scrape is None and web.fetch is None
     assert toolsets.web_tools(config().toolsets) is None
@@ -718,10 +718,10 @@ async def test_references_are_checked_at_their_field_path(service) -> None:  # t
         ({"skills": [{"skill_id": new_object_id("sk")}]}, "skills.0"),
         ({"subagents": {"mode": "inline", "named": {"helper": {"agent_id": missing["ap"]}}}}, "subagents.named.helper"),
         ({"connection_tools": [{"connection_id": missing["con"]}]}, "connection_tools.0"),
-        ({"toolsets": {"web": {"tools": {"search": {}}}}}, "toolsets.web.tools.search.config.provider_id"),
+        ({"toolsets": {"web": {"tools": {"search": {}}}}}, "toolsets.web.tools.search.config.backends"),
         (
             {"toolsets": {"web": {"tools": {"scrape": {"config": {"provider_id": missing["wp"]}}}}}},
-            "toolsets.web.tools.scrape.config.provider_id",
+            "toolsets.web.tools.scrape.config.backends.0",
         ),
         ({"toolsets": {"shell": {"tools": {"exec": {"permission": "review"}}}}}, "reviewer"),
         (
@@ -749,7 +749,7 @@ async def test_references_are_checked_at_their_field_path(service) -> None:  # t
     )
     assert response.status_code == 400, response.text
     assert response.json()["error"]["details"] == {
-        "field": "toolsets.web.tools.scrape.config.provider_id",
+        "field": "toolsets.web.tools.scrape.config.backends.0",
         "reason": "brave does not support scrape",
     }
 
@@ -1331,7 +1331,7 @@ def test_computer_tools_require_explicit_enablement_and_preserve_per_tool_choice
     denied = config(toolsets={"computer": {"enabled": True, "tools": {"notify": {"permission": "deny"}}}})
     notify = next(
         tool
-        for group in toolsets.catalog(frozenset()).items
+        for group in toolsets.catalog().items
         if group.key == "computer"
         for tool in group.tools
         if tool.key == "notify"
@@ -1350,7 +1350,7 @@ def test_computer_coordinate_space_is_explicit_validated_and_preserved_in_overri
     assert toolsets.environment_configuration(selected.toolsets).computer_coordinate_space == "normalized_1000"
     overrides = toolsets.normalize_toolset_overrides({"computer": selected.toolsets["computer"]})
     assert overrides["computer"].config == selected.toolsets["computer"].config
-    schema = next(t.config_schema for t in toolsets.catalog(frozenset()).items if t.key == "computer")
+    schema = next(t.config_schema for t in toolsets.catalog().items if t.key == "computer")
     assert schema["$defs"]["ComputerCoordinateSpace"]["enum"] == ["pixels", "normalized_1000"]
     with pytest.raises(ValidationError):
         config(toolsets={"computer": {"config": {"coordinate_space": "auto"}}})
@@ -1466,3 +1466,28 @@ def test_mcp_annotation_permissions_from_agent_configuration(enabled) -> None:
     changes = AgentConfigurationChanges.model_validate({"respect_mcp_annotations": not enabled})
     assert apply_configuration_changes(parsed, changes).respect_mcp_annotations is (not enabled)
     assert AgentConfig.model_validate({"model": parsed.model}).respect_mcp_annotations is False
+
+
+def test_frozen_web_provider_ids_are_read_as_routes_without_reauthoring():
+    search = new_object_id("wprov")
+    scrape = new_object_id("wprov")
+    raw = {
+        "model": MODEL,
+        "toolsets": {
+            "web": {
+                "tools": {
+                    "search": {"config": {"provider_id": search, "max_results": 7}},
+                    "scrape": {"config": {"provider_id": scrape, "deny_domains": ["example.com"]}},
+                }
+            }
+        },
+    }
+    recovered = stored.read(AgentConfig, raw, kind="agent_revision", id=new_object_id("apr"))
+    assert recovered.toolsets["web"].tools["search"].config == {"backends": [search], "max_results": 7}
+    assert recovered.toolsets["web"].tools["scrape"].config["backends"] == [scrape]
+    assert raw["toolsets"]["web"]["tools"]["search"]["config"]["provider_id"] == search
+    rerun = stored.require(AgentConfig, raw, kind="agent_revision", id=new_object_id("apr"))
+    selected = toolsets.web_tools(rerun.toolsets)
+    assert selected is not None
+    assert toolsets.web_configuration(selected).search.backends == (search,)
+    assert toolsets.web_configuration(selected).scrape.backends == (scrape,)

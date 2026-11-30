@@ -408,11 +408,12 @@ class _Host:
         sources = dict(self.tool_sources(agent) if self.tool_sources else {})
         environment = DynamicEnvironmentCapability(toolsets.environment_configuration(config.toolsets))
         sources["environment"] = environment
+        permissions = self._permissions(agent)
         features: list[AbstractCapability[AgentContext]] = [
             *self.capabilities(agent),
             environment,
             FileContextCapability(),
-            self._permissions(agent),
+            permissions,
             # Compacts at the agent's threshold of the model's context window.
             CompactionCapability(
                 background=config.background_compaction if compaction is not None else False,

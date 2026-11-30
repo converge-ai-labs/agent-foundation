@@ -48,7 +48,7 @@
   "Configure Harness agents and external ACP agents.": "配置 Harness 智能体和外部 ACP 智能体。",
   "Use a command on the Host PATH or an absolute path. Leave blank to use the preset executable.": "输入宿主 PATH 中的命令或绝对路径。留空时使用预设的可执行文件。",
   "Save a new credential": "保存新凭据",
-  "Local default": "本地默认服务",
+  "Local default": "本地默认",
   "web provider": "Web 服务商",
   "Add Web provider": "添加 Web 服务商",
   "Choose a Web provider": "选择 Web 服务商",
@@ -3917,5 +3917,18 @@
   "Shared coordinator": "共享协调者",
   "Back to shared chat": "返回共享对话",
   "Back to shared project": "返回共享项目",
-  "Coordinator worker": "协调者工作聊天"
+  "Coordinator worker": "协调者工作聊天",
+  "Native": "原生",
+  "Backends": "后端顺序",
+  "Add backend": "添加后端",
+  "Native options": "原生选项",
+  "Search context size": "搜索上下文大小",
+  "Live web access": "实时网页访问",
+  "Cached": "缓存",
+  "Maximum uses": "最多调用次数",
+  "Model provider built-in. Used first when supported and unrestricted; otherwise falls back to Host backends below.": "由模型提供商直接执行。模型支持且无域名限制时优先使用，否则按下方主机后端顺序回退。",
+  "Domain restrictions or tool permissions require a Host backend.": "域名限制或工具权限要求使用主机后端。",
+  "Download web resources": "下载网页资源",
+  "Recommended model tools & built-in subagents": "推荐的模型工具和内置子智能体",
+  "The starter Agent includes Web Search and Scrape with a route for the selected model.": "起步智能体包含网页搜索和抓取，其后端顺序根据所选模型设置。"
 }

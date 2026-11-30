@@ -108,7 +108,7 @@ def test_automatic_groups_follow_selections_and_preserve_exclusions() -> None:
     assert after is not None and set(after.groups) == {"computer", "browser", "platform"}
     assert after.groups["computer"].tools["environment"] == frozenset(
         tool.model_name
-        for group in toolsets.catalog(frozenset()).items
+        for group in toolsets.catalog().items
         if group.key == "computer"
         for tool in group.tools
         if tool.execution_id != toolsets.COMPUTER_NOTIFY_TOOL_ID

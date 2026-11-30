@@ -13273,6 +13273,8 @@ export interface components {
        * @default false
        */
       supports_model_discovery?: boolean;
+      /** Supports Restricted Scrape */
+      supports_restricted_scrape?: boolean | null;
       /** Supports Stop */
       supports_stop?: boolean | null;
       /** Supports Test */

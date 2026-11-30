@@ -176,10 +176,14 @@ it("keeps disabled child settings, edits permissions, and validates the candidat
         .getByRole("checkbox", { name: "search" })
         .getAttribute("aria-describedby")!,
     )?.textContent,
-  ).toBe("Add an enabled, configured Web Provider to enable this tool.");
+  ).toBe("Add an eligible Host backend to enable this tool.");
   await user.click(screen.getByRole("button", { name: "Configure search" }));
-  expect(screen.getByText("Web Provider")).toBeTruthy();
-  expect(screen.queryByRole("combobox", { name: "Web Provider" })).toBeNull();
+  expect(screen.getByText("Backends")).toBeTruthy();
+  expect(
+    screen
+      .getByRole("combobox", { name: "Add backend" })
+      .hasAttribute("data-disabled"),
+  ).toBe(true);
   await user.hover(
     screen.getByRole("button", { name: "Include domains help" }),
   );
@@ -225,7 +229,7 @@ it("keeps disabled child settings, edits permissions, and validates the candidat
   expect(
     ["fetch", "download"].every((tool) => draft().web.tools[tool].enabled),
   ).toBe(true);
-  expect(draft().web.tools.search.enabled).toBe(false);
+  expect(draft().web.tools.search.config.backends).toEqual(["native"]);
   expect(draft().web.tools.scrape.enabled).toBe(false);
   await user.click(screen.getByRole("checkbox", { name: "Enable Web tools" }));
   expect(
@@ -257,7 +261,7 @@ it("shows why the Service would refuse the configuration, with its setup link", 
       ? { items: [web] }
       : { items: [], next_cursor: null },
   }));
-  const field = "toolsets.web.tools.search.config.provider_id";
+  const field = "toolsets.web.tools.search.config.backends";
   http.POST.mockRejectedValue(
     new ApiError(
       400,
@@ -328,38 +332,27 @@ it("defaults to the first compatible Web Provider and shows its logo in the sele
   const { user, draft } = renderDraft(initial);
   await user.click((await screen.findByText("Web")).closest("button")!);
   await user.click(screen.getByRole("button", { name: "Configure search" }));
-  const provider = screen.getByRole("combobox", { name: "Web Provider" });
-  await waitFor(() =>
-    expect(provider.querySelector("img")?.getAttribute("src")).toContain(
-      "brave-color.svg",
-    ),
-  );
-  expect(draft().web.tools.search.config.provider_id).toBeUndefined();
-  expect(provider.querySelector("img")?.getAttribute("src")).toContain(
-    "brave-color.svg",
-  );
-  expect(
-    screen
-      .getByRole("checkbox", { name: "search" })
-      .hasAttribute("data-disabled"),
-  ).toBe(true);
-  expect(
-    screen
-      .getByRole("checkbox", { name: "scrape" })
-      .hasAttribute("data-disabled"),
-  ).toBe(true);
-  await user.click(provider);
-  expect(screen.queryByRole("option", { name: "No provider" })).toBeNull();
-  expect(
-    (await screen.findByRole("option", { name: /Exa account/ }))
-      .querySelector("img")
-      ?.getAttribute("src"),
-  ).toContain("exa-color.svg");
   await user.click(screen.getByRole("checkbox", { name: "Enable Web tools" }));
-  expect(draft().web.tools.search.config.provider_id).toBe("wprov_brave");
-  expect(draft().web.tools.scrape.config.provider_id).toBe("wprov_exa");
-  expect(draft().web.tools.search.enabled).toBe(true);
-  expect(draft().web.tools.scrape.enabled).toBe(true);
+  expect(draft().web.tools.search.config.backends).toEqual(["wprov_brave"]);
+  expect(draft().web.tools.scrape.config.backends).toEqual(["wprov_exa"]);
+  const selector = screen.getByRole("combobox", { name: "Add backend" });
+  await user.click(selector);
+  const exa = await screen.findByRole("option", { name: /Exa account/ });
+  expect(exa.querySelector("img")?.getAttribute("src")).toContain(
+    "exa-color.svg",
+  );
+  await user.click(exa);
+  await user.click(screen.getByRole("button", { name: "Move Exa account up" }));
+  expect(draft().web.tools.search.config.backends).toEqual([
+    "wprov_exa",
+    "wprov_brave",
+  ]);
+  expect(screen.getByText("Exa account → Brave account")).toBeTruthy();
+  expect(
+    screen
+      .getByRole("checkbox", { name: "Native" })
+      .getAttribute("aria-checked"),
+  ).toBe("false");
 });
 
 it("shows only effective child access when a group is off and bulk toggles its children", async () => {
@@ -456,21 +449,21 @@ it("does not replace an unavailable saved Web Provider when enabling the group",
   await waitFor(() => expect(group.hasAttribute("data-disabled")).toBe(false));
   await user.click(group);
   const search = screen.getByRole("checkbox", { name: "search" });
-  expect(search.getAttribute("aria-checked")).toBe("false");
-  expect(search.hasAttribute("data-disabled")).toBe(true);
-  expect(screen.getByText("2 of 4 on")).toBeTruthy();
+  expect(search.getAttribute("aria-checked")).toBe("true");
+  expect(search.hasAttribute("data-disabled")).toBe(false);
+  expect(screen.getByText("4 of 4 on")).toBeTruthy();
   expect(draft().web.tools.search.config.provider_id).toBe("wprov_removed");
-  expect(draft().web.tools.search.enabled).toBe(false);
+  expect(draft().web.tools.search.enabled).toBe(true);
   await user.click(screen.getByRole("button", { name: "Configure search" }));
   expect(
     screen.getByText(
-      "This provider is unavailable or does not support the selected operation.",
+      "A selected backend is unavailable or does not support this operation and its restrictions.",
     ),
   ).toBeTruthy();
   expect(draft().web.tools.search.config.provider_id).toBe("wprov_removed");
 });
 
-it("does not show an enabled provider-backed tool without a saved provider reference", async () => {
+it("keeps an enabled tool checked while its backend list is empty", async () => {
   const starting: NonNullable<AgentConfig["toolsets"]> = {
     web: {
       enabled: true,
@@ -509,11 +502,18 @@ it("does not show an enabled provider-backed tool without a saved provider refer
   await user.click((await screen.findByText("Web")).closest("button")!);
   const search = screen.getByRole("checkbox", { name: "search" });
   await waitFor(() => expect(search.hasAttribute("data-disabled")).toBe(false));
-  expect(search.getAttribute("aria-checked")).toBe("false");
-  expect(screen.getByText("0 of 4 on")).toBeTruthy();
-  await user.click(search);
   expect(search.getAttribute("aria-checked")).toBe("true");
-  expect(draft().web.tools.search.config.provider_id).toBe("wprov_brave");
+  expect(screen.getByText("1 of 4 on")).toBeTruthy();
+  await user.click(search);
+  expect(draft().web.tools.search).toMatchObject({
+    enabled: false,
+    config: { backends: [] },
+  });
+  await user.click(search);
+  expect(draft().web.tools.search).toMatchObject({
+    enabled: true,
+    config: { backends: ["native"] },
+  });
 });
 
 it("enables local Web tools while Provider discovery is still pending", async () => {
@@ -564,7 +564,7 @@ it("enables local Web tools while Provider discovery is still pending", async ()
   const search = screen.getByRole("checkbox", { name: "search" });
   await waitFor(() => expect(search.hasAttribute("data-disabled")).toBe(false));
   await user.click(search);
-  expect(draft().web.tools.search.config.provider_id).toBe("wprov_brave");
+  expect(draft().web.tools.search.config.backends).toEqual(["wprov_brave"]);
 });
 
 it("selects platform tools one by one, with writes asking by default", async () => {
@@ -659,4 +659,59 @@ it("selects automatic review and opens a rule for the catalogue execution identi
     selector: "web.fetch",
     label: "fetch",
   });
+});
+
+it("leaves Web activation to the operation checkbox and clears the last native option", async () => {
+  http.GET.mockImplementation(async (path: string) => ({
+    data: path.endsWith("/toolsets")
+      ? { items: [web] }
+      : { items: [], next_cursor: null },
+  }));
+  const { user, draft } = renderDraft({
+    web: {
+      enabled: true,
+      tools: {
+        search: {
+          enabled: false,
+          permission: "allow",
+          config: {
+            backends: ["native"],
+            native: { external_web_access: true },
+          },
+        },
+        scrape: {
+          enabled: true,
+          permission: "ask",
+          config: { backends: ["wprov_host"] },
+        },
+      },
+    },
+  });
+  await user.click((await screen.findByText("Web")).closest("button")!);
+  await user.click(screen.getByRole("button", { name: "Configure search" }));
+  await user.click(screen.getByText("Native options"));
+  await user.click(screen.getByRole("combobox", { name: "Live web access" }));
+  await user.click(await screen.findByRole("option", { name: "Default" }));
+  expect(draft().web.tools.search).toMatchObject({
+    enabled: false,
+    config: { backends: ["native"] },
+  });
+  expect(draft().web.tools.search.config).not.toHaveProperty("native");
+  await user.click(screen.getByRole("button", { name: "Configure search" }));
+  await user.click(screen.getByRole("button", { name: "Configure scrape" }));
+  expect(
+    screen
+      .getByRole("checkbox", { name: "Native" })
+      .hasAttribute("data-disabled"),
+  ).toBe(true);
+  await user.click(screen.getByRole("button", { name: "Remove wprov_host" }));
+  expect(draft().web.tools.scrape).toMatchObject({
+    enabled: true,
+    config: { backends: [] },
+  });
+  expect(
+    screen
+      .getByRole("checkbox", { name: "scrape" })
+      .getAttribute("aria-checked"),
+  ).toBe("true");
 });

@@ -55,7 +55,8 @@ def provider_tool() -> ClientToolDefinition:
             "provider first and supply its original ETag and complete desired configuration. Do not include API keys, "
             "tokens, client secrets or header values. The Console saves with the user's permission and returns only "
             "a status and provider ID. Cancelled means no save was attempted; unknown means a save could not be "
-            "confirmed. Never automatically repeat an uncertain create."
+            "confirmed. Never automatically repeat an uncertain create. For an Agent Web route, add the resulting "
+            "Web Provider ID to the operation's ordered backends, after native if selected."
         ),
     )
 

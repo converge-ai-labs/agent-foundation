@@ -504,11 +504,35 @@
   border-radius: 8px;
   background: color-mix(in srgb, var(--a13n-elevated) 75%, var(--a13n-surface));
 }
-.webProviderField {
+.webBackendEditor {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: 12px;
   min-width: 0;
 }
-.webProviderField [data-slot="read-only-label"] {
+.webBackendHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
   justify-content: space-between;
+  gap: 4px 12px;
+}
+.webBackendHint {
+  margin: 4px 0 0;
+  color: var(--a13n-secondary);
+  font-size: var(--a13n-text-2xs);
+}
+.webNativeOptions > summary {
+  width: fit-content;
+  color: var(--a13n-secondary);
+  font-size: var(--a13n-text-xs);
+  cursor: pointer;
+}
+.webNativeFields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(12rem, 100%), 1fr));
+  gap: 8px 18px;
+  padding-top: 8px;
 }
 .webProviderLink {
   color: var(--a13n-secondary);

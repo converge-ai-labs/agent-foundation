@@ -78,7 +78,7 @@ from a13n_harness_ui.model_runtime import HarnessUiModelResolver, SubscriptionSo
 if TYPE_CHECKING:
     from a13n_harness_ui.subagent_operator import HarnessUiSubagentOperator
 
-from a13n_harness.capabilities.web import WebBinding
+from a13n_harness.capabilities.web import WebBinding, WebCapability
 from a13n_harness.toolsets.web import WebConfiguration
 
 from a13n_harness_ui.acp_execution import AcpTurn
@@ -478,11 +478,7 @@ class AgentReconstructor:
             run_configuration=composition.run_configuration,
             web_providers=composition.web_providers,
             web_configuration=next(
-                (
-                    WebConfiguration.model_validate(item.configuration)
-                    for item in node.capabilities
-                    if item.capability == "web"
-                ),
+                (item.configuration for item in definition.capabilities if isinstance(item, WebCapability)),
                 None,
             ),
             api_keys=self._api_keys,
@@ -579,7 +575,8 @@ class AgentReconstructor:
         if previous != node.model:
             raise CompositionError("Model recipe identity collision.", code="model_recipe_collision")
 
-        selections = [(item.capability, capability_configuration(item, model_recipes)) for item in node.capabilities]
+        recipes = node.runtime_capabilities()
+        selections = [(item.capability, capability_configuration(item, model_recipes)) for item in recipes]
         selected = self._catalog.capabilities(
             tuple(selections),
             path_layout=path_layout,
@@ -587,7 +584,7 @@ class AgentReconstructor:
         )
         capabilities: list[AbstractCapability[Any]] = [CurrentAgentContextCapability()]
         local_sources: dict[str, AbstractCapability[Any]] = {}
-        for recipe, item in zip(node.capabilities, selected, strict=True):
+        for recipe, item in zip(recipes, selected, strict=True):
             capability = item.capability
             if recipe.guardian_credits and isinstance(capability, ToolPermissionsCapability):
                 capability = ToolPermissionsCapability(

@@ -19,7 +19,7 @@ from a13n_harness.environment.models import (
 )
 from a13n_harness.providers.environment.direct_local.provider import DIRECT_LOCAL
 
-from a13n_service.providers.registry import Registry, web_operations
+from a13n_service.providers.registry import Registry
 from a13n_service.resources.agents.toolsets import catalog
 from a13n_service.resources.builtin_skills import BuiltinPackage, BuiltinSkillName
 from a13n_service.resources.providers.service import list_provider_types
@@ -85,9 +85,7 @@ async def open_platform_files(registry: Registry, settings: Settings) -> AsyncGe
             kind: list_provider_types(registry, kind).model_dump(mode="json")
             for kind in ("model", "environment", "connector", "web")
         },
-        "toolsets": catalog(
-            frozenset(operation for definition in registry.web.values() for operation in web_operations(definition))
-        ).model_dump(mode="json"),
+        "toolsets": catalog().model_dump(mode="json"),
         "plugins": list(settings.plugins.keys),
     }
     catalog_bytes = json.dumps(instance, indent=2).encode()

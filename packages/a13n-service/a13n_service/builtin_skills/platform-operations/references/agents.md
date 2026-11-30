@@ -51,6 +51,8 @@ The `browser` toolset is disabled by default. It selects `observe`, `read`, `nav
 
 ## Configure desktop coordinates
 
+Web search and scrape use `toolsets.web.tools.<operation>.config.backends`. Use an ordered list of Web Provider IDs and optionally `"native"` first. For native-only, use `["native"]` with permission `allow` and no domain restrictions. For Host backends, read their supported operations and `supports_restricted_scrape` from the provider catalog. Configure model-provider options under `native`; `provider_id` is used to manage a provider resource, not to author an Agent route.
+
 The Computer toolset requires explicit enablement and an authorized desktop Environment. `toolsets.computer.config.coordinate_space` defaults to `pixels`. Select `normalized_1000` only when the chosen model supplies relative positions on a 0–1000 scale for each axis. The tool converts pointer positions using the referenced screenshot; model instructions must not ask the model to multiply by image dimensions. Scroll distances retain their declared units. Do not infer or change this setting from the Environment Provider or template. Check the deployed toolset catalog for supported configuration before creating a Revision.
 
 ## Execution policy

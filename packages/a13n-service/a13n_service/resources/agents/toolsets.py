@@ -13,6 +13,8 @@ from typing import Annotated, Literal, TypedDict, cast
 from a13n_harness.capabilities import FILE_TOOL_KEYS, RECORD_TOOL_KEYS, FileToolKey, RecordToolKey
 from a13n_harness.capabilities.object_store import ObjectStoreConfiguration
 from a13n_harness.capabilities.web import (
+    NativeWebFetchOptions,
+    NativeWebSearchOptions,
     WebConfiguration,
     WebDownloadConfiguration,
     WebFetchConfiguration,
@@ -24,7 +26,17 @@ from a13n_harness.environment.configuration import ComputerConfiguration
 from a13n_harness.providers.web.domains import DomainRestrictions
 from a13n_harness.providers.web.options import MAX_SCRAPE_CONTENT_BYTES
 from a13n_harness.tools import ToolIdentity, ToolPermissionMode, ToolPermissionSetting, source_tool_id
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, JsonValue, StringConstraints, ValidationInfo
+from a13n_harness.toolsets.web_contracts import validate_web_backends
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    JsonValue,
+    StringConstraints,
+    ValidationInfo,
+    model_validator,
+)
 
 from a13n_service.infra.ids import ObjectId
 from a13n_service.infra.platform import PLATFORM_TOOLS, PlatformGroup
@@ -51,17 +63,32 @@ class EmptyConfiguration(_Frozen):
     pass
 
 
-class SearchConfiguration(DomainRestrictions):
-    """An enabled search requires `provider_id`; revision validation enforces it."""
+class _WebBackendConfiguration[NativeOptionsT](DomainRestrictions):
+    backends: tuple[Literal["native"] | ObjectId, ...] = ()
+    native: NativeOptionsT | None = None
 
-    provider_id: ObjectId | None = None
+    @model_validator(mode="before")
+    @classmethod
+    def _read_legacy_provider(cls, value: object) -> object:
+        if not isinstance(value, Mapping) or "provider_id" not in value:
+            return value
+        config = dict(value)
+        provider_id = config.pop("provider_id")
+        if "backends" in config:
+            raise ValueError("backends cannot be combined with provider_id")
+        return {**config, "backends": () if provider_id is None else (provider_id,)}
+
+    @model_validator(mode="after")
+    def _validate_backend_selection(self):
+        validate_web_backends(self.backends, has_native_options=self.native is not None)
+        return self
+
+
+class SearchConfiguration(_WebBackendConfiguration[NativeWebSearchOptions]):
     max_results: int = Field(default=5, ge=1, le=10)
 
 
-class ScrapeConfiguration(DomainRestrictions):
-    """An enabled scrape requires `provider_id`; revision validation enforces it."""
-
-    provider_id: ObjectId | None = None
+class ScrapeConfiguration(_WebBackendConfiguration[NativeWebFetchOptions]):
     max_content_bytes: int = Field(default=512 * 1024, ge=1, le=MAX_SCRAPE_CONTENT_BYTES)
 
 
@@ -104,7 +131,7 @@ class ToolDefinition(_Frozen):
     config_schema: dict[str, JsonValue]
     supported_permissions: tuple[SupportedPermission, ...]
     resource_selector: ToolResourceSelector | None
-    # False when no registered web provider type serves the tool's operation.
+    # Whether the deployment offers this tool independently of workspace resources.
     deployment_supported: bool
 
 
@@ -134,7 +161,7 @@ class _Tool:
     # The Harness default an `inherit` selection takes.
     default_permission: ToolPermissionMode = "allow"
 
-    def definition(self, supported_operations: frozenset[str]) -> ToolDefinition:
+    def definition(self) -> ToolDefinition:
         return ToolDefinition(
             key=self.key,
             display_name=self.display_name,
@@ -149,7 +176,7 @@ class _Tool:
             resource_selector=None
             if self.operation is None
             else ToolResourceSelector(kind="web_provider", operation=self.operation),
-            deployment_supported=self.operation is None or self.operation in supported_operations,
+            deployment_supported=True,
         )
 
 
@@ -166,7 +193,7 @@ class _Toolset:
     source: str | None = None
     discover_by_default: bool = False
 
-    def definition(self, supported_operations: frozenset[str]) -> ToolsetDefinition:
+    def definition(self) -> ToolsetDefinition:
         return ToolsetDefinition(
             key=self.key,
             display_name=self.display_name,
@@ -174,7 +201,7 @@ class _Toolset:
             default_enabled=self.default_enabled,
             platform=self.platform,
             config_schema=model_schema(self.config),
-            tools=tuple(tool.definition(supported_operations) for tool in self.tools),
+            tools=tuple(tool.definition() for tool in self.tools),
         )
 
 
@@ -700,11 +727,9 @@ class ToolsetCatalog(_Frozen):
     discovery_sources: tuple[DiscoverySource, ...]
 
 
-def catalog(
-    supported_web_operations: frozenset[str], *, connections: Mapping[str, ConnectionInfo] | None = None
-) -> ToolsetCatalog:
+def catalog(*, connections: Mapping[str, ConnectionInfo] | None = None) -> ToolsetCatalog:
     return ToolsetCatalog(
-        items=tuple(toolset.definition(supported_web_operations) for toolset in _TOOLSETS),
+        items=tuple(toolset.definition() for toolset in _TOOLSETS),
         discovery_defaults=AutomaticToolSearch(),
         discovery_sources=discovery_sources(connections or {}),
     )
@@ -715,7 +740,7 @@ def normalize_toolsets(
 ) -> dict[ToolsetKey, ToolsetSelection]:
     """Every toolset of the catalogue with its defaults materialized and its typed config validated."""
     if info is not None and info.context and info.context.get("preserve_toolsets"):
-        return value
+        return _read_legacy_web(value)
     return {toolset.key: _normalize(toolset, value.get(toolset.key)) for toolset in _TOOLSETS}
 
 
@@ -724,8 +749,21 @@ def normalize_toolset_overrides(
 ) -> dict[ToolsetKey, ToolsetSelection]:
     """Only the submitted toolsets, each a whole replacement; omitted toolsets keep the revision's."""
     if info is not None and info.context and info.context.get("preserve_toolsets"):
-        return value
+        return _read_legacy_web(value)
     return {key: _normalize(_BY_KEY[key], selected) for key, selected in value.items()}
+
+
+def _read_legacy_web(value: dict[ToolsetKey, ToolsetSelection]) -> dict[ToolsetKey, ToolsetSelection]:
+    web = value.get("web")
+    if web is None:
+        return value
+    updated = {}
+    for key, model in (("search", SearchConfiguration), ("scrape", ScrapeConfiguration)):
+        if (tool := web.tools.get(key)) is not None and "provider_id" in tool.config:
+            updated[key] = tool.model_copy(
+                update={"config": model.model_validate(tool.config).model_dump(mode="json", exclude_none=True)}
+            )
+    return {**value, "web": web.model_copy(update={"tools": {**web.tools, **updated}})} if updated else value
 
 
 def _normalize(toolset: _Toolset, selected: ToolsetSelection | None) -> ToolsetSelection:
@@ -867,7 +905,7 @@ def environment_configuration(toolsets: dict[ToolsetKey, ToolsetSelection]) -> D
 
 @dataclass(frozen=True, slots=True)
 class WebTools:
-    """The enabled web tools; search and scrape name the web provider serving them."""
+    """The enabled Web operations and their ordered backend selections."""
 
     search: SearchConfiguration | None
     scrape: ScrapeConfiguration | None
@@ -892,15 +930,23 @@ def web_tools(toolsets: dict[ToolsetKey, ToolsetSelection]) -> WebTools | None:
 
 
 def web_configuration(tools: WebTools) -> WebConfiguration:
-    """Search and scrape run on the host, through the backend whose ID is the selected provider's ID."""
+    """Project the selected routes and bounds into the Harness Web capability."""
     search, scrape, fetch, download = tools.search, tools.scrape, tools.fetch, tools.download
     return WebConfiguration(
-        search=WebSearchConfiguration(mode="off")
+        search=WebSearchConfiguration(backends=())
         if search is None
-        else WebSearchConfiguration(mode="host", backend=search.provider_id, **_domains(search)),
-        scrape=WebScrapeConfiguration(mode="off")
+        else WebSearchConfiguration(
+            backends=search.backends,
+            native=search.native,
+            **_domains(search),
+        ),
+        scrape=WebScrapeConfiguration(backends=())
         if scrape is None
-        else WebScrapeConfiguration(mode="host", backend=scrape.provider_id, **_domains(scrape)),
+        else WebScrapeConfiguration(
+            backends=scrape.backends,
+            native=scrape.native,
+            **_domains(scrape),
+        ),
         fetch=WebFetchConfiguration(enabled=fetch is not None, **_domains(fetch)),
         download=WebDownloadConfiguration(enabled=download is not None, **_domains(download)),
         max_search_results=10 if search is None else search.max_results,
