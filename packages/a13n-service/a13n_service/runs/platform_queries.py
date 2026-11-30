@@ -29,10 +29,10 @@ from a13n_service.runs.schemas import (
     SessionPage,
     SessionQuery,
     SessionView,
+    ThreadDetail,
     ThreadNavigationPage,
     ThreadPage,
     ThreadRunPage,
-    ThreadView,
     context_response,
 )
 
@@ -116,8 +116,8 @@ async def list_threads(
     )
 
 
-async def get_thread(ctx: ToolContext, *, thread_id: str) -> ThreadView:
-    """Read one thread and its current execution and lineage metadata."""
+async def get_thread(ctx: ToolContext, *, thread_id: str) -> ThreadDetail:
+    """Read thread metadata, desired environment mounts and their version; get_run reads accepted Run mounts."""
     return await threads.get(ctx.runtime.storage, ctx.actor, ctx.workspace_id, thread_id)
 
 

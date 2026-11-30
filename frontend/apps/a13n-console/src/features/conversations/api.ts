@@ -205,7 +205,9 @@ export function conversationQueries(client: Client, workspaceId: string) {
               params: { path: { thread_id } },
               signal,
             })
-            .then(data),
+            .then(data)
+            // This cache also accepts list and stream metadata; mounts have their own query.
+            .then(({ environment_mounts, ...thread }) => thread),
       }),
     items: (run_id: string) =>
       queryOptions({

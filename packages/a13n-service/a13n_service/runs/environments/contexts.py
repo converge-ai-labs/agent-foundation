@@ -12,7 +12,6 @@ from typing import TYPE_CHECKING
 from weakref import WeakValueDictionary
 
 from a13n_harness.environment.process_recovery import ShellExecutionState
-from a13n_harness.environment.session_recovery import EnvdSessionBorrower
 from sqlalchemy import SQLColumnExpression, case, exists, func, or_, select, true, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -144,7 +143,7 @@ class Contexts:
         mount_name: str,
         *,
         execution_id: str | None = None,
-    ) -> EnvdSessionBorrower:
+    ) -> AdmittedSession:
         """Use the same frozen binding after Control has authorized its caller."""
         async with transaction(self.runtime.storage) as session:
             run = await session.get(RunRow, run_id)

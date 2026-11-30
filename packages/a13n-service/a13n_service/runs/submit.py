@@ -16,9 +16,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from a13n_service.app_provenance import AppProvenance
 from a13n_service.execution_policy import matches
+from a13n_service.infra.audit import record
 from a13n_service.infra.db import transaction
 from a13n_service.infra.errors import ServiceError, conflict, invalid
-from a13n_service.infra.http import IdempotencyKey
+from a13n_service.infra.http import IdempotencyValue
 from a13n_service.providers.realtime import PROTOCOLS
 from a13n_service.resources.agents import stored
 from a13n_service.resources.agents.schemas import AgentOverride
@@ -240,6 +241,15 @@ async def _submit(
             thread, source = await create(session, scope, request)
             await accept(session, runtime, thread, explicit=source)
             assert source.entry is not None
+            record(
+                session,
+                scope,
+                actor_id=actor.id,
+                action=f"thread.{'create' if request.kind == 'thread' else request.kind}",
+                target_kind="thread",
+                target_id=thread.id,
+                details={"session_id": thread.session_id, "entry_id": source.entry.id},
+            )
             return await receipt(session, thread, source.entry), True
     except (IntegrityError, ServiceError):
         # A concurrent request with the same key may have committed first. This one then lost the unique request
@@ -261,7 +271,7 @@ async def _lookup(
     return scope, request, await find_request(session, scope.workspace_id, actor.id, request.key)
 
 
-_MESSAGE_KEY = TypeAdapter(IdempotencyKey)
+_MESSAGE_KEY = TypeAdapter(IdempotencyValue)
 
 
 def _message_key(request_key: str) -> None:

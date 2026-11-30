@@ -618,6 +618,7 @@ _TOOLSETS: tuple[_Toolset, ...] = (
     _platform(
         "execution", "Execution", "Sessions, threads, runs, traces and findings; its only write submits a finding."
     ),
+    _platform("execution_control", "Execution control", "Create threads, submit messages and interrupt runs."),
     _platform("schedules", "Schedules", "One-time and recurring Agent schedules, manual dispatch and trigger history."),
     _platform("usage", "Usage", "Recorded model costs, consumption and context usage."),
     _platform("subscriptions", "Webhooks", "Lifecycle subscriptions and delivery diagnostics; requires admin."),

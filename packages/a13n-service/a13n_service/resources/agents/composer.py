@@ -72,7 +72,7 @@ def configuration(model: str) -> AgentConfig:
             ),
             "shell": ToolsetSelection(enabled=False),
             "memory": ToolsetSelection(enabled=False),
-            **{group: ToolsetSelection() for group in PLATFORM_GROUPS},
+            **{group: ToolsetSelection(enabled=group != "execution_control") for group in PLATFORM_GROUPS},
         },
         builtin_skills=frozenset({"platform-operations"}),
         user_questions=True,

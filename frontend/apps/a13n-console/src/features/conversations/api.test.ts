@@ -15,6 +15,44 @@ import {
   fixtureThread,
 } from "./transcript/fixture";
 
+it("shares thread metadata across detail reads and stream updates without caching detail-only mounts", async () => {
+  const cache = new QueryClient();
+  const thread = fixtureThread({ version: 2 });
+  const client = createClient({
+    baseUrl: "https://test.invalid",
+    auth: { type: "session" },
+    fetch: async () =>
+      Response.json({
+        ...thread,
+        environment_mounts: [
+          {
+            name: "workspace",
+            environment_id: "env_1",
+            session_binding: "default",
+            working_directory: "/work",
+            desktop_enabled: false,
+          },
+        ],
+      }),
+  });
+  const query = conversationQueries(client, "ws_1").thread(thread.id);
+  expect(await cache.fetchQuery(query)).toEqual(thread);
+  const updated = { ...thread, version: 3 };
+  applyThreadState(cache, "ws_1", {
+    thread: updated,
+    current_run: null,
+    last_run: null,
+    entries: [],
+  });
+  await cache.fetchQuery(query);
+  expect(cache.getQueryData(query.queryKey)).toEqual(updated);
+  expect(cache.getQueryData(query.queryKey)).not.toHaveProperty(
+    "environment_mounts",
+  );
+  cache.clear();
+  client.close();
+});
+
 it("updates loaded summaries without refetching history and never regresses a streamed version", async () => {
   const cache = new QueryClient({
     defaultOptions: { queries: { retry: false } },

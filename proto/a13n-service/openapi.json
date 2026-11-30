@@ -19820,6 +19820,7 @@
           "environments",
           "providers",
           "execution",
+          "execution_control",
           "schedules",
           "usage",
           "subscriptions",
@@ -28977,6 +28978,210 @@
           "has_more"
         ],
         "title": "TextRead",
+        "type": "object"
+      },
+      "ThreadDetail": {
+        "properties": {
+          "app_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "readOnly": true,
+            "title": "App Id"
+          },
+          "archived_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Archived At"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "current_run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Current Run Id"
+          },
+          "environment_mounts": {
+            "items": {
+              "$ref": "#/components/schemas/MountView"
+            },
+            "title": "Environment Mounts",
+            "type": "array"
+          },
+          "execution": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExecutionOverride"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "labels": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Labels",
+            "type": "object"
+          },
+          "last_run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Run Id"
+          },
+          "mcp_headers": {
+            "additionalProperties": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            "title": "Mcp Headers",
+            "type": "object"
+          },
+          "origin": {
+            "enum": [
+              "new",
+              "fork",
+              "child"
+            ],
+            "title": "Origin",
+            "type": "string"
+          },
+          "origin_run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Origin Run Id"
+          },
+          "origin_thread_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Origin Thread Id"
+          },
+          "origin_tool_call_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Origin Tool Call Id"
+          },
+          "purpose": {
+            "default": "conversation",
+            "enum": [
+              "conversation",
+              "memory_organization"
+            ],
+            "title": "Purpose",
+            "type": "string"
+          },
+          "schedule_occurrence_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Schedule Occurrence Id"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "subagent": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Subagent"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          },
+          "workspace_id": {
+            "title": "Workspace Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "workspace_id",
+          "session_id",
+          "origin",
+          "origin_thread_id",
+          "origin_run_id",
+          "origin_tool_call_id",
+          "subagent",
+          "current_run_id",
+          "last_run_id",
+          "mcp_headers",
+          "labels",
+          "archived_at",
+          "version",
+          "created_at",
+          "updated_at",
+          "environment_mounts"
+        ],
+        "title": "ThreadDetail",
         "type": "object"
       },
       "ThreadNavigation": {
@@ -60745,7 +60950,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ThreadView"
+                  "$ref": "#/components/schemas/ThreadDetail"
                 }
               }
             },
