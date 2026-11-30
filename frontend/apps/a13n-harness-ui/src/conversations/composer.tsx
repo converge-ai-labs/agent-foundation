@@ -289,6 +289,17 @@ export async function submitDraft(
   draft.submission = { kind: "pending", action };
   draft.notify();
   let localRejection = false;
+  const unconfirmed = () => {
+    input.state = "unknown";
+    draft.submission = {
+      kind: "unknown",
+      action,
+      receipt,
+      message:
+        "Couldn't confirm delivery. Your message may already be sent and removed from the shared draft. Check the chat before sending again.",
+    };
+    return false;
+  };
   try {
     let acceptedReceipt: string;
     if (action === "send") {
@@ -320,6 +331,8 @@ export async function submitDraft(
       if (!accepted.receipt_id || accepted.thread_id !== threadId)
         throw new Error("Submission acknowledgement was incomplete.");
       acceptedReceipt = accepted.receipt_id;
+      if (accepted.consume_draft_on_checkpoint)
+        input.preparingReceipt = acceptedReceipt;
     } else {
       if (!receipt) {
         localRejection = true;
@@ -343,6 +356,7 @@ export async function submitDraft(
         throw new Error(
           "Instruction acknowledgement did not match this operation.",
         );
+      if (accepted.delivery === "unknown") return unconfirmed();
       if (!accepted.accepted) {
         localRejection = true;
         throw new ApiError(
@@ -353,7 +367,8 @@ export async function submitDraft(
       acceptedReceipt = receipt;
     }
     input.state = "accepted";
-    if (captured && !retryParts) draft.clear(captured, action === "send");
+    if (!input.preparingReceipt && !retryParts)
+      draft.clear(captured, action === "send");
     if (annotations.length)
       draft.setAnnotations(
         draft.annotations.filter((note) => !annotations.includes(note)),
@@ -377,14 +392,7 @@ export async function submitDraft(
         raw: !localRejection,
       };
     } else {
-      input.state = "unknown";
-      draft.submission = {
-        kind: "unknown",
-        action,
-        receipt,
-        message:
-          "Couldn't confirm delivery. Your message may already be sent and removed from the shared draft. Check the chat before sending again.",
-      };
+      return unconfirmed();
     }
   } finally {
     captured?.doc.destroy();
@@ -894,7 +902,13 @@ export function Composer({
     valid &&
     !!activity.available_actions?.includes("steer");
   const stopAction =
-    !transport.shareId && busy && (!hasInput || cancellation.retryable);
+    !transport.shareId &&
+    busy &&
+    ((!externalAgent &&
+      activity.available_actions?.includes("cancel") &&
+      !activity.available_actions.includes("steer")) ||
+      !hasInput ||
+      cancellation.retryable);
   const canSend =
     canRun &&
     !queuedInput?.locked &&

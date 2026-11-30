@@ -8522,6 +8522,25 @@ export interface components {
              * Format: date-time
              */
             submitted_at: string;
+            /**
+             * Consume Draft On Checkpoint
+             * @default false
+             */
+            consume_draft_on_checkpoint?: boolean;
+        };
+        /** RootSteerResult */
+        RootSteerResult: {
+            /** Receipt Id */
+            receipt_id: string;
+            /** Accepted */
+            accepted: boolean;
+            /** Enqueue Id */
+            enqueue_id?: string | null;
+            /**
+             * Delivery
+             * @enum {string}
+             */
+            delivery: "accepted" | "not_delivered" | "unknown";
         };
         /** RunUsageView */
         RunUsageView: {
@@ -19147,7 +19166,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["RootControlResult"];
+                    "application/json": components["schemas"]["RootSteerResult"];
                 };
             };
             /** @description Validation Error */
@@ -19455,7 +19474,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["RootControlResult"];
+                    "application/json": components["schemas"]["RootSteerResult"];
                 };
             };
             /** @description Validation Error */

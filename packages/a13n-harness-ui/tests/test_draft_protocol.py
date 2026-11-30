@@ -444,6 +444,26 @@ async def test_accepted_input_clears_peer_draft_without_the_submitting_editor(
                 async with connect(path, proxy=None, origin=http) as observer:
                     current = await join(observer)
                     assert composer_values(document(current)) == ("NEXT ", ())
+                next_draft = "NEXT "
+                if action == "send":
+                    steer = f"/api/operations/{receipt}/steer"
+                    with fail_after(10):
+                        await started.wait()
+                    # The activity update can arrive before the draft deletion frame.
+                    stale = await api.post(steer, json=body)
+                    assert stale.status_code == 200 and stale.json()["delivery"] == "not_delivered"
+                    fresh = await api.post(
+                        steer,
+                        json={
+                            "parts": [next_draft],
+                            "draft": {key: current[key] for key in ("draft_id", "update_base64")},
+                        },
+                    )
+                    assert fresh.status_code == 200 and fresh.json()["delivery"] == "accepted"
+                    next_draft = ""
+                    async with connect(path, proxy=None, origin=http) as observer:
+                        current = await join(observer)
+                        assert composer_values(document(current)) == (next_draft, ())
                 release.set()
                 with fail_after(10):
                     while (await api.get(f"/api/operations/{receipt}")).json()["status"] in {"preparing", "running"}:
@@ -457,4 +477,74 @@ async def test_accepted_input_clears_peer_draft_without_the_submitting_editor(
                 )
                 assert rejected.status_code == 200 and not rejected.json()["accepted"]
                 async with connect(path, proxy=None, origin=http) as observer:
-                    assert composer_values(document(await join(observer))) == ("NEXT ", ())
+                    assert composer_values(document(await join(observer))) == (next_draft, ())
+
+
+@pytest.mark.parametrize("has_stream", [False, True], ids=["preparing", "before-first-input"])
+async def test_stopping_native_preparation_preserves_the_shared_draft(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, has_stream: bool
+):
+    from a13n_harness_ui.root_execution import RootRunExecutor
+    from a13n_harness_ui.root_run import RootRunCoordinator
+    from anyio import sleep_forever
+
+    blocked = Event()
+    persist_execution = RootRunCoordinator._persist_execution
+
+    async def prepare(self, admission, **kwargs):
+        blocked.set()
+        await sleep_forever()
+
+    async def before_first_input(self, operation):
+        if operation.status == "running":
+            blocked.set()
+            await sleep_forever()
+        await persist_execution(self, operation)
+
+    if has_stream:
+        monkeypatch.setattr(RootRunCoordinator, "_persist_execution", before_first_input)
+    else:
+        monkeypatch.setattr(RootRunExecutor, "execute", prepare)
+    root = _write_configuration(tmp_path)
+    async with listener_with_app(tmp_path, configuration_path=root, sharing=False) as (http, ws, app):
+        async with httpx.AsyncClient(
+            base_url=http, headers={"Authorization": "Bearer test-only-key"}, trust_env=False
+        ) as api:
+            thread_id = (await api.post("/api/threads", json={})).json()["thread_id"]
+            prefix = f"/api/threads/{thread_id}"
+            async with connect(ws + prefix + "/draft/connect", proxy=None, origin=http) as editor:
+                initial = await join(editor)
+                authored = document(initial)
+                authored.get("text", type=Text).insert(0, "Keep this prompt")
+                await send(editor, initial["draft_id"], authored)
+                captured = await containing(editor, "Keep this prompt")
+                response = await api.post(
+                    prefix + "/submit",
+                    json={
+                        "parts": ["Keep this prompt"],
+                        "source_id": "input_" + "1" * 32,
+                        "draft": {key: captured[key] for key in ("draft_id", "update_base64")},
+                    },
+                )
+                assert response.status_code == 200, response.text
+                assert response.json()["consume_draft_on_checkpoint"]
+                receipt = response.json()["receipt_id"]
+                with fail_after(5):
+                    await blocked.wait()
+                assert (await app.get_root_operation(receipt)).status == ("running" if has_stream else "preparing")
+
+                authored.get("text", type=Text).insert(0, "A newer edit. ")
+                await send(editor, initial["draft_id"], authored)
+                await containing(editor, "A newer edit.")
+                stopped = await api.post(f"/api/operations/{receipt}/cancel")
+                assert stopped.json()["accepted"]
+                outcome = await app.wait_root_operation(receipt, timeout_seconds=5)
+                assert outcome.status == "cancelled"
+                assert (outcome.run_id is not None) == has_stream
+            transcript = (await api.get(prefix + "/transcript")).json()
+            assert transcript["entries"] == []
+
+    # A new browser connection to a new App loads the original draft and later edit.
+    async with listener(tmp_path, configuration_path=root, sharing=False) as (http, ws):
+        async with connect(ws + prefix + "/draft/connect", proxy=None, origin=http) as editor:
+            assert composer_values(document(await join(editor))) == ("A newer edit. Keep this prompt", ())

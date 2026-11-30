@@ -90,6 +90,15 @@ def composer_document() -> Doc:
     return Doc({"text": Text(), "attachments": Map[str]()})
 
 
+def includes_consumed_text(capture: DraftCapture, text_clear: bytes) -> bool:
+    """Detect a steer captured before the room published the original send's deletion."""
+    captured = composer_document()
+    captured.apply_update(base64.b64decode(capture.update_base64, validate=True))
+    before = str(captured.get("text", type=Text))
+    captured.apply_update(text_clear)
+    return str(captured.get("text", type=Text)) != before
+
+
 # Keep Host prediction writes distinguishable from participant run-choice history.
 PREDICTION_CLIENT_ID = 1
 

@@ -2040,3 +2040,38 @@ async def test_acp_permission_projection_redacts_env_validates_options_and_suppo
         assert cancelled.result() is None
     finally:
         await inputs.close()
+
+
+async def test_webui_steer_distinguishes_unknown_delivery_from_rejection(tmp_path: Path) -> None:
+    import httpx
+
+    from .test_interactive_protocol import listener_with_app
+
+    gate = tmp_path / "settle"
+    config = _ui_peer_config(tmp_path, "standard-steer", "steer-unknown", f"steer-gate={gate}")
+    async with listener_with_app(tmp_path, configuration_path=config, sharing=False) as (http, _, app):
+        thread = await app.create_thread()
+        async with asyncio.timeout(20), app.live_events(root_thread_id=thread.thread_id) as live:
+            receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="wait-steer")
+            ready = waiting = False
+            while not (ready and waiting):
+                event = (await live.receive()).payload or {}
+                ready |= event.get("name") == "a13n.harness_ui.root_ready"
+                waiting |= event.get("delta") == "waiting"
+            async with httpx.AsyncClient(
+                base_url=http, headers={"Authorization": "Bearer test-only-key"}, trust_env=False
+            ) as api:
+                endpoint = f"/api/operations/{receipt.receipt_id}/steer"
+                unknown = await api.post(endpoint, json={"parts": ["An uncertain delivery"]})
+                assert unknown.status_code == 200
+                assert unknown.json() == {
+                    "receipt_id": receipt.receipt_id,
+                    "accepted": False,
+                    "enqueue_id": None,
+                    "delivery": "unknown",
+                }
+                gate.touch()
+                await app.wait_root_operation(receipt.receipt_id)
+                rejected = await api.post(endpoint, json={"parts": ["A rejected delivery"]})
+                assert rejected.status_code == 200
+                assert rejected.json() == {**unknown.json(), "delivery": "not_delivered"}

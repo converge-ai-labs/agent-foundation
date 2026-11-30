@@ -225,6 +225,7 @@ from a13n_harness_ui.surfaces import (
     RootControlResult,
     RootOperationView,
     RootRunReceipt,
+    RootSteerResult,
     RunModelOverrides,
     SkillCatalogView,
     SkillReference,
@@ -2690,9 +2691,9 @@ def create_webui(
         return await app().get_root_operation(receipt_id)
 
     @server.post(
-        "/api/operations/{receipt_id}/steer", response_model=RootControlResult, openapi_extra=_body(RootSteerRequest)
+        "/api/operations/{receipt_id}/steer", response_model=RootSteerResult, openapi_extra=_body(RootSteerRequest)
     )
-    async def steer(receipt_id: str, request: Request) -> RootControlResult:
+    async def steer(receipt_id: str, request: Request) -> RootSteerResult:
         document = await _document(request, RootSteerRequest, max_bytes=2 * _MAX_BODY)
         try:
             return await app().steer_root_operation(
@@ -3026,11 +3027,11 @@ def create_webui(
 
     @guest.post(
         "/operations/{receipt_id}/steer",
-        response_model=RootControlResult,
+        response_model=RootSteerResult,
         openapi_extra=_body(RootSteerRequest),
         dependencies=[Depends(require_prompt)],
     )
-    async def shared_steer(share_id: str, receipt_id: str, request: Request) -> RootControlResult:
+    async def shared_steer(share_id: str, receipt_id: str, request: Request) -> RootSteerResult:
         document = await _document(request, RootSteerRequest, max_bytes=2 * _MAX_BODY)
         if document.skill_references or (
             document.draft is not None and document.draft.options_update_base64 is not None

@@ -630,6 +630,7 @@ class RootRunExecutor:
         on_main_account: Callable[[MainAccountSelection], Awaitable[None]] | None = None,
         on_skill_catalog: Callable[[BoundSkillCatalog], None] | None = None,
         on_checkpoint: Callable[[RootContinuationSelection], None] | None = None,
+        draft_checkpoint: tuple[str, Callable[[], Awaitable[None]]] | None = None,
     ) -> RootRunOutcome:
         async with self._compaction.use(admission.thread.thread_id) if self._compaction is not None else nullcontext():
             return await self._execute(
@@ -640,6 +641,7 @@ class RootRunExecutor:
                 on_main_account=on_main_account,
                 on_skill_catalog=on_skill_catalog,
                 on_checkpoint=on_checkpoint,
+                draft_checkpoint=draft_checkpoint,
             )
 
     async def _execute(
@@ -653,6 +655,7 @@ class RootRunExecutor:
         on_main_account: Callable[[MainAccountSelection], Awaitable[None]] | None = None,
         on_skill_catalog: Callable[[BoundSkillCatalog], None] | None = None,
         on_checkpoint: Callable[[RootContinuationSelection], None] | None = None,
+        draft_checkpoint: tuple[str, Callable[[], Awaitable[None]]] | None = None,
     ) -> RootRunOutcome:
         thread = admission.thread
         thread_id = thread.thread_id
@@ -661,6 +664,22 @@ class RootRunExecutor:
         source, published = admission.source, admission.published
         previous_state, deferred_resume = admission.previous_state, admission.deferred_resume
         prompt = admission.prompt
+
+        async def consume_saved_draft(selected: RootContinuationSelection, history: DisplayHistory | None) -> None:
+            nonlocal draft_checkpoint
+            if draft_checkpoint is None or selected.status != "selected" or history is None:
+                return
+            source_id, consume = draft_checkpoint
+            if any(
+                item.content.get("role") == "user"
+                and isinstance(metadata := item.content.get("metadata"), dict)
+                and metadata.get("source_id") == source_id
+                and metadata.get("display") is not False
+                for item in reversed(history.items)
+            ):
+                draft_checkpoint = None
+                await consume()
+
         with phase("prepare") as preparation_span:
             record_span_metadata(
                 preparation_span,
@@ -747,6 +766,7 @@ class RootRunExecutor:
                     raise selected.error
                 run_checkpoint = selected.reference
                 thread = thread.model_copy(update={"continuation": selected.reference, "excerpt": excerpt})
+                await consume_saved_draft(selected, frozen)
                 if strict_inputs is not None:
                     strict_inputs.commit(state, steers)
                 if self._restart is not None and admission.restart_eligible and acp_turn is None:
@@ -1165,6 +1185,7 @@ class RootRunExecutor:
                         activity_changed=True,
                         tool_completions=paused_completions,
                     )
+                    await consume_saved_draft(continuation, paused_display)
                 elif interrupted is not None:
                     # The old model request joined without a response. Reuse its
                     # exact selected checkpoint, including saved display and
@@ -1256,6 +1277,7 @@ class RootRunExecutor:
                         activity_changed=excerpts is not None and excerpts.changed,
                         tool_completions=result_completions,
                     )
+                    await consume_saved_draft(continuation, result_display)
                 elif stream is not None and stream_entry_attempted:
                     try:
                         state = acp_turn.failed_state if acp_turn is not None else None
@@ -1303,6 +1325,7 @@ class RootRunExecutor:
                             activity_changed=excerpts is not None and excerpts.changed,
                             tool_completions=exported_completions,
                         )
+                        await consume_saved_draft(continuation, exported_display)
                 else:
                     continuation = RootContinuationSelection(status="not_available")
                 if on_checkpoint is not None:

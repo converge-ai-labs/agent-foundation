@@ -34,6 +34,7 @@ from a13n_harness_ui.acp_execution import AcpTurn
 from a13n_harness_ui.acp_sessions import AcpOption, AcpOptionChange
 from a13n_harness_ui.bot_models import BOT_THREAD_ID
 from a13n_harness_ui.browser_handback import BrowserHandback
+from a13n_harness_ui.composition.models import ResolvedAgentNode
 from a13n_harness_ui.diagnostics import exception_feedback
 from a13n_harness_ui.environment_bindings import EnvironmentSelectionPatch
 from a13n_harness_ui.errors import HarnessUiError, RunCoordinationError
@@ -50,6 +51,7 @@ from a13n_harness_ui.restart_models import RestartItem
 from a13n_harness_ui.root_execution import RootContinuationSelection, RootRunAdmission, RootRunExecutor, RootRunOutcome
 from a13n_harness_ui.root_input import RootInputFiles, detach_input
 from a13n_harness_ui.root_inputs import InputDelivery, StrictRootInputs
+from a13n_harness_ui.shared_drafts import DraftCapture, includes_consumed_text
 from a13n_harness_ui.shutdown import Shutdown
 from a13n_harness_ui.storage import ObjectRef, Thread, ThreadConfigurationMutation
 from a13n_harness_ui.storage.contracts import ThreadExecution, ThreadRunOutput
@@ -65,6 +67,7 @@ from a13n_harness_ui.surfaces import (
     RootOperationView,
     RootRunOutcomeView,
     RootRunReceipt,
+    RootSteerResult,
     RunModelOverrides,
     ThreadDeferredResponse,
 )
@@ -86,6 +89,13 @@ _TERMINAL = frozenset(
         RootOperationStatus.cancelled,
     }
 )
+
+
+@dataclass(frozen=True, slots=True)
+class DraftCheckpoint:
+    source_id: str
+    consume: Callable[[], Awaitable[None]]
+    text_clear: bytes
 
 
 @dataclass(slots=True)
@@ -117,6 +127,8 @@ class _RootOperation:
     main_account: MainAccountSelection | None = None
     skill_catalog: BoundSkillCatalog | None = None
     strict_inputs: StrictRootInputs | None = None
+    draft_checkpoint: DraftCheckpoint | None = None
+    consumed_draft_text: bytes | None = None
 
 
 @dataclass(slots=True)
@@ -445,6 +457,7 @@ class RootRunCoordinator:
         strict_inputs: StrictRootInputs | None = None,
         run_capabilities: tuple[AbstractCapability[AgentContext], ...] = (),
         on_admitted: Callable[[RootRunReceipt], None] | None = None,
+        draft_checkpoint: DraftCheckpoint | None = None,
         retain_run: bool = False,
         edit: MessageEditAdmission | None = None,
     ) -> RootRunReceipt:
@@ -466,6 +479,7 @@ class RootRunCoordinator:
             strict_inputs=strict_inputs,
             run_capabilities=run_capabilities,
             on_admitted=on_admitted,
+            draft_checkpoint=draft_checkpoint,
             retain_run=retain_run,
             edit=edit,
         )
@@ -531,6 +545,7 @@ class RootRunCoordinator:
         strict_inputs: StrictRootInputs | None = None,
         run_capabilities: tuple[AbstractCapability[AgentContext], ...] = (),
         on_admitted: Callable[[RootRunReceipt], None] | None = None,
+        draft_checkpoint: DraftCheckpoint | None = None,
         retain_run: bool = False,
         edit: MessageEditAdmission | None = None,
     ) -> RootRunReceipt:
@@ -627,6 +642,9 @@ class RootRunCoordinator:
                 if human_input and admission.prompt is not None and not operation.continuing_turn:
                     operation.editable_input = editable_input(content_items(admission.prompt))
                 operation.composition = admission.published.reference
+                if draft_checkpoint is not None and isinstance(admission.published.value.root, ResolvedAgentNode):
+                    operation.draft_checkpoint = draft_checkpoint
+                    receipt = operation.receipt = receipt.model_copy(update={"consume_draft_on_checkpoint": True})
                 if (
                     pending is not None
                     and admission.response is not None
@@ -753,15 +771,16 @@ class RootRunCoordinator:
         touch: bool = False,
         authorize: Callable[[], Awaitable[None]] | None = None,
         before_accept: Callable[[], None] | None = None,
-    ) -> RootControlResult:
+        draft: DraftCapture | None = None,
+    ) -> RootSteerResult:
         message = detach_input(message)
         operation = self._operations.get(receipt_id)
         if operation is None:
             raise RunCoordinationError("Root receipt does not exist in this App.", code="root_receipt_missing")
         stream = operation.stream if operation.status is RootOperationStatus.running else None
         input_files = operation.input_files
-        if stream is None or operation.cancel_requested:
-            return RootControlResult(receipt_id=receipt_id, accepted=False)
+        if stream is None or operation.cancel_requested or operation.draft_checkpoint is not None:
+            return RootSteerResult(receipt_id=receipt_id, accepted=False, delivery="not_delivered")
 
         def check_active() -> None:
             if operation.cancel_requested or operation.status is not RootOperationStatus.running:
@@ -770,6 +789,9 @@ class RootRunCoordinator:
                 before_accept()
 
         try:
+            if draft is not None and (text_clear := operation.consumed_draft_text) is not None:
+                if await to_thread.run_sync(includes_consumed_text, draft, text_clear):
+                    return RootSteerResult(receipt_id=receipt_id, accepted=False, delivery="not_delivered")
             acp_turn = operation.acp_turn
             prepared = await input_files.prepare(message, stream.context.environment) if input_files else message
             if self._restart is not None:
@@ -780,14 +802,18 @@ class RootRunCoordinator:
                 check_active()
                 delivery = await acp_turn.steer(prepared, immediate=immediate and allow_acp_interrupt)
                 if delivery != "accepted":
-                    return RootControlResult(receipt_id=receipt_id, accepted=False)
+                    return RootSteerResult(
+                        receipt_id=receipt_id,
+                        accepted=False,
+                        delivery="unknown" if delivery == "unknown" else "not_delivered",
+                    )
                 enqueue_id = None
             else:
                 enqueue_id = await stream.steer(
                     prepared, immediate=immediate, best_effort=True, before_accept=check_active
                 )
         except Exception:
-            return RootControlResult(receipt_id=receipt_id, accepted=False)
+            return RootSteerResult(receipt_id=receipt_id, accepted=False, delivery="not_delivered")
         if touch and self._touch_thread is not None:
             # Input is already enqueued: a recency failure must not report rejection
             # and invite the caller to submit the same steering twice.
@@ -799,7 +825,7 @@ class RootRunCoordinator:
                         "Could not update Thread recency after accepted steering", exc_info=True
                     )
             await self._publish_change(operation)
-        return RootControlResult(receipt_id=receipt_id, accepted=True, enqueue_id=enqueue_id)
+        return RootSteerResult(receipt_id=receipt_id, accepted=True, enqueue_id=enqueue_id, delivery="accepted")
 
     async def steer_strict(self, receipt_id: str, *, input_id: str, message: str) -> InputDelivery:
         operation = self._operations.get(receipt_id)
@@ -947,6 +973,18 @@ class RootRunCoordinator:
             elif selection.status == "failed":
                 operation.checkpoint_selection_failed = True
 
+        draft_checkpoint = None
+        if (pending_draft := operation.draft_checkpoint) is not None:
+
+            async def consume_draft() -> None:
+                await pending_draft.consume()
+                operation.consumed_draft_text = pending_draft.text_clear
+                operation.draft_checkpoint = None
+                if not operation.cancel_requested:
+                    await self._publish_change(operation, ready=True)
+
+            draft_checkpoint = (pending_draft.source_id, consume_draft)
+
         try:
             # Registration is the admission boundary (including source authority).
             # Save even a pre-start cancellation, before any execution effects.
@@ -964,6 +1002,7 @@ class RootRunCoordinator:
                         on_skill_catalog=lambda value: self._skill_catalog_resolved(operation, value),
                         on_stream=on_stream,
                         on_checkpoint=on_checkpoint,
+                        draft_checkpoint=draft_checkpoint,
                     )
             if outcome is None:
                 cancelled = True
@@ -993,6 +1032,8 @@ class RootRunCoordinator:
                         )
                     )
         operation.settling = True
+        operation.draft_checkpoint = None
+        operation.consumed_draft_text = None
         with CancelScope(shield=True):
             # Completion is navigation-worthy, unlike streamed progress. Persist it
             # before releasing waiters/publishing the terminal view, outside the lock.
@@ -1334,7 +1375,9 @@ class RootRunCoordinator:
 def _running_actions(operation: _RootOperation) -> tuple[Literal["wait", "steer", "cancel"], ...]:
     if operation.observation_only:
         return ("wait",)
-    if operation.acp_turn is not None and not operation.acp_turn.accepting_steer:
+    if operation.draft_checkpoint is not None or (
+        operation.acp_turn is not None and not operation.acp_turn.accepting_steer
+    ):
         return ("wait", "cancel")
     return ("wait", "steer", "cancel")
 

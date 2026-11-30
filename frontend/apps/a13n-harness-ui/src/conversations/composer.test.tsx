@@ -2229,3 +2229,60 @@ it("attaches skill_references for direct leading /skill-name submits while prese
   expect(loadSkills).toHaveBeenCalledTimes(1);
   expect(post.mock.calls[1][1].body.skill_references).toBeUndefined();
 });
+
+it.each([
+  ["unknown", "unknown", /Couldn't confirm delivery/],
+  ["not_delivered", "rejected", /The run didn't accept your message/],
+] as const)(
+  "preserves the draft when steering returns %s",
+  async (delivery, state, message) => {
+    const draft = new ThreadDraft();
+    draft.doc.getText("text").insert(0, "Change direction");
+    draft.status = "Connected";
+    draft.receive({
+      draft_id: "draft-one",
+      participant_id: "participant-one",
+      participants: {},
+      update_base64: encode(Y.encodeStateAsUpdate(draft.doc)),
+    });
+    vi.spyOn(draft, "connect").mockReturnValue({ presence() {}, close() {} });
+    const POST = vi.fn().mockResolvedValue({
+      data: { receipt_id: "receipt", accepted: false, delivery },
+    });
+    const query = new QueryClient();
+    const view = render(
+      <QueryClientProvider client={query}>
+        <TransportContext value={{ client: { POST } } as unknown as Transport}>
+          <ComposerDrafts value={new Map([["thread-one", draft]])}>
+            <MessageStream />
+            <Composer
+              threadId="thread-one"
+              activity={{
+                state: "running",
+                receipt_id: "receipt",
+                available_actions: ["steer", "cancel"],
+              }}
+              profile={{ display_name: "Alice", color: "#2563eb" }}
+              unauthorized={() => {}}
+              reconcile={() => {}}
+            />
+          </ComposerDrafts>
+        </TransportContext>
+      </QueryClientProvider>,
+    );
+    try {
+      fireEvent.click(screen.getByRole("button", { name: "Steer" }));
+      expect((await screen.findByRole("alert")).textContent).toMatch(message);
+      expect(draft.submission.kind).toBe(state);
+      expect(values(draft.doc).prompt).toBe("Change direction");
+      expect(
+        screen.getByRole("region", { name: "Message stream" }).textContent,
+      ).toBe("");
+      expect(POST).toHaveBeenCalledTimes(1);
+    } finally {
+      view.unmount();
+      query.clear();
+      draft.doc.destroy();
+    }
+  },
+);

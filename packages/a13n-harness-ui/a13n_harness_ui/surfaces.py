@@ -24,6 +24,7 @@ from a13n_harness_ui.model_controls import ModelControlSelection
 from a13n_harness_ui.model_fast import FastControl, FastState
 from a13n_harness_ui.model_reasoning_mode import ReasoningModeControl
 from a13n_harness_ui.model_thinking import ThinkingControl
+from a13n_harness_ui.root_inputs import InputDelivery
 from a13n_harness_ui.storage import ThreadConfiguration
 from a13n_harness_ui.storage import ThreadConfigurationPatch as StoredThreadConfigurationPatch
 from a13n_harness_ui.storage.contracts import AgentSource, ThreadCompletion, ThreadExecution, ThreadReadReceipt
@@ -482,6 +483,7 @@ class RootRunReceipt(SurfaceModel):
     receipt_id: str = Field(min_length=1, max_length=128)
     thread_id: str = Field(min_length=1, max_length=80)
     submitted_at: datetime
+    consume_draft_on_checkpoint: bool = False
 
     @field_validator("submitted_at")
     @classmethod
@@ -522,6 +524,10 @@ class RootControlResult(SurfaceModel):
     receipt_id: str = Field(min_length=1, max_length=128)
     accepted: bool
     enqueue_id: str | None = Field(default=None, min_length=1, max_length=256)
+
+
+class RootSteerResult(RootControlResult):
+    delivery: InputDelivery
 
 
 class ApprovalDecision(SurfaceModel):
@@ -1110,6 +1116,7 @@ __all__ = [
     "RootOperationView",
     "RootRunOutcomeView",
     "RootRunReceipt",
+    "RootSteerResult",
     "SelectableResourceSummary",
     "SkillCatalogItemView",
     "SkillCatalogView",

@@ -330,7 +330,7 @@ from a13n_harness_ui.restart_recovery import recover_restart
 from a13n_harness_ui.root_execution import RootRunAdmission, RootRunExecutor
 from a13n_harness_ui.root_input import detach_input
 from a13n_harness_ui.root_inputs import InputDelivery, StrictRootInputs
-from a13n_harness_ui.root_run import MessageEditAdmission, RootRunCoordinator
+from a13n_harness_ui.root_run import DraftCheckpoint, MessageEditAdmission, RootRunCoordinator
 from a13n_harness_ui.saved_output_models import SavedChildOutputPage, SavedOutputTarget, SavedOutputView
 from a13n_harness_ui.saved_outputs import SavedOutputs
 from a13n_harness_ui.settings import HarnessUiSettings
@@ -388,6 +388,7 @@ from a13n_harness_ui.surfaces import (
     RootOperationStatus,
     RootOperationView,
     RootRunReceipt,
+    RootSteerResult,
     RunModelOverrides,
     SkillCatalogView,
     SkillReference,
@@ -3106,6 +3107,10 @@ class HarnessUiApp:
                     default_environment,
                 )
             draft_clear = await self._prepare_draft_clear(thread_id, draft, reset_mode=True)
+            draft_source_id = None
+            if draft_clear is not None and isinstance(prompt, ComposerInput):
+                draft_source_id = prompt.source_id or f"input_{uuid4().hex}"
+                prompt = replace(prompt, source_id=draft_source_id)
             selected_context = await self._apps().capture_context(thread_id, app_context) if app_context else ()
             goal = None
             if mode == "goal":
@@ -3180,9 +3185,17 @@ class HarnessUiApp:
                 strict_inputs=strict_inputs,
                 run_capabilities=run_capabilities,
                 on_admitted=on_admitted,
+                draft_checkpoint=DraftCheckpoint(
+                    draft_source_id,
+                    partial(self._clear_submitted_draft, thread_id, draft_clear),
+                    draft_clear[1][0],
+                )
+                if draft_source_id is not None and draft_clear is not None
+                else None,
             )
             self._tool_executions.retry(thread_id, refresh=True)
-            await self._clear_submitted_draft(thread_id, draft_clear)
+            if not receipt.consume_draft_on_checkpoint:
+                await self._clear_submitted_draft(thread_id, draft_clear)
             return receipt
 
     async def respond_thread(
@@ -3474,7 +3487,7 @@ class HarnessUiApp:
         draft: DraftCapture | None = None,
         allow_acp_interrupt: bool = True,
         acknowledge_inbox: bool = False,
-    ) -> RootControlResult:
+    ) -> RootSteerResult:
         through = datetime.now(UTC) if acknowledge_inbox else None
         async with self._operation():
             operation = await self._root_runs.get(receipt_id)
@@ -3506,6 +3519,7 @@ class HarnessUiApp:
                 immediate=source is None or source.document.input.steering_mode == "immediate",
                 allow_acp_interrupt=allow_acp_interrupt,
                 touch=True,
+                draft=draft,
             )
             if result.accepted:
                 self._tool_executions.retry(operation.receipt.thread_id, refresh=True)

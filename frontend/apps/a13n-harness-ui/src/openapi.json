@@ -9577,7 +9577,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/RootControlResult"
+                  "$ref": "#/components/schemas/RootSteerResult"
                 }
               }
             }
@@ -10101,7 +10101,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/RootControlResult"
+                  "$ref": "#/components/schemas/RootSteerResult"
                 }
               }
             }
@@ -24719,6 +24719,11 @@
             "format": "date-time",
             "title": "Submitted At",
             "type": "string"
+          },
+          "consume_draft_on_checkpoint": {
+            "default": false,
+            "title": "Consume Draft On Checkpoint",
+            "type": "boolean"
           }
         },
         "required": [
@@ -24728,6 +24733,50 @@
         ],
         "title": "RootRunReceipt",
         "type": "object"
+      },
+      "RootSteerResult": {
+        "properties": {
+          "receipt_id": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Receipt Id"
+          },
+          "accepted": {
+            "type": "boolean",
+            "title": "Accepted"
+          },
+          "enqueue_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 256,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enqueue Id"
+          },
+          "delivery": {
+            "type": "string",
+            "enum": [
+              "accepted",
+              "not_delivered",
+              "unknown"
+            ],
+            "title": "Delivery"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "receipt_id",
+          "accepted",
+          "delivery"
+        ],
+        "title": "RootSteerResult"
       },
       "RunUsageView": {
         "properties": {

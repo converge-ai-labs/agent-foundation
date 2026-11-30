@@ -12,8 +12,9 @@ import { MemoryRouter } from "react-router";
 import { ApiError, NetworkError, type Transport } from "../transport/client";
 import { TransportContext } from "../transport/context";
 import { Conversation } from "./conversation";
-import { ComposerDrafts } from "./composer";
-import { ThreadDraft } from "./draft";
+import { ComposerDrafts, submitDraft } from "./composer";
+import { ThreadDraft, encode, values } from "./draft";
+import * as Y from "yjs";
 import { previewInput } from "./local-input";
 
 vi.mock("./live-threads", async () => {
@@ -346,4 +347,126 @@ it("classifies ACP loading, refreshing, missing-agent, auth, and generic errors 
   expect(authWithoutPath?.secondaryAction).toBeUndefined();
 
   expect(acpRunBlock({ ...base, hasData: true })).toBeNull();
+});
+
+it("removes the unsaved preview after Stop during native preparation and keeps subsequent edits", async () => {
+  vi.stubGlobal("matchMedia", () => ({
+    matches: false,
+    addEventListener() {},
+    removeEventListener() {},
+  }));
+  const draft = new ThreadDraft();
+  draft.doc.getText("text").insert(0, "Keep this prompt");
+  draft.status = "Connected";
+  draft.receive({
+    draft_id: "draft-one",
+    participant_id: "participant-one",
+    participants: {},
+    update_base64: encode(Y.encodeStateAsUpdate(draft.doc)),
+  });
+  vi.spyOn(draft, "connect").mockReturnValue({ presence() {}, close() {} });
+  let stopped = false;
+  const submitted_at = new Date().toISOString();
+  const receipt = { receipt_id: "receipt", thread_id: "created", submitted_at };
+  const POST = vi.fn(async (path: string) => {
+    if (path === "/api/threads/{thread_id}/submit")
+      return { data: { ...receipt, consume_draft_on_checkpoint: true } };
+    if (path === "/api/threads/activity/lookup") return { data: [] };
+    expect(path).toBe("/api/operations/{receipt_id}/cancel");
+    stopped = true;
+    return { data: { receipt_id: receipt.receipt_id, accepted: true } };
+  });
+  const GET = vi.fn(async (path: string) => {
+    if (path === "/api/operations/{receipt_id}")
+      return { data: { receipt, status: stopped ? "cancelled" : "preparing" } };
+    if (path === "/api/threads/{thread_id}")
+      return {
+        data: {
+          thread: {
+            thread_id: "created",
+            title: "Native chat",
+            role: "ordinary",
+            archived: false,
+            metadata_version: 1,
+            root_activity: stopped
+              ? { state: "inactive" }
+              : {
+                  state: "preparing",
+                  receipt_id: receipt.receipt_id,
+                  available_actions: ["cancel", "wait"],
+                },
+            last_execution: {
+              execution_id: stopped ? receipt.receipt_id : "older-receipt",
+              status: "cancelled",
+              submitted_at,
+            },
+            configuration: {
+              version: 1,
+              agent_source: { kind: "agent", id: "agent" },
+              local_roots: [],
+            },
+          },
+          continuation_id: null,
+          available_actions: ["run"],
+        },
+      };
+    if (path === "/api/threads/{thread_id}/transcript")
+      return { data: { entries: [], turns: [], next_cursor: null } };
+    if (path === "/api/selectors") return { data: { agents: [], models: [] } };
+    if (path === "/api/threads/{thread_id}/mcp-inputs") return { data: [] };
+    if (path === "/api/threads/{thread_id}/work")
+      return {
+        data: { tasks: { completed: 0, total: 0 }, notes: { total: 0 } },
+      };
+    throw new Error(`Unexpected endpoint: ${path}`);
+  });
+  const transport = { client: { GET, POST } } as unknown as Transport;
+  const query = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  expect(await submitDraft(draft, transport, "created", "send")).toBe(true);
+  expect(values(draft.doc).prompt).toBe("Keep this prompt");
+  draft.doc.getText("text").insert(0, "A newer edit. ");
+  const view = render(
+    <QueryClientProvider client={query}>
+      <TransportContext value={transport}>
+        <ComposerDrafts value={new Map([["created", draft]])}>
+          <MemoryRouter>
+            <Conversation
+              threadId="created"
+              profile={{ display_name: "Tester", color: "#666666" }}
+              unauthorized={() => {}}
+            />
+          </MemoryRouter>
+        </ComposerDrafts>
+      </TransportContext>
+    </QueryClientProvider>,
+  );
+  try {
+    const stop = await screen.findByRole("button", { name: "Stop" });
+    expect(screen.getByText("Keep this prompt")).toBeTruthy();
+    fireEvent.click(stop);
+    await waitFor(() => expect(draft.localInputs).toEqual([]));
+    expect(screen.queryByText("Keep this prompt")).toBeNull();
+    expect(
+      screen.getByRole("textbox", { name: "Shared prompt" }).textContent,
+    ).toBe("A newer edit. Keep this prompt");
+    expect(
+      POST.mock.calls.filter(
+        ([path]) => path !== "/api/threads/activity/lookup",
+      ),
+    ).toEqual([
+      ["/api/threads/{thread_id}/submit", expect.anything()],
+      [
+        "/api/operations/{receipt_id}/cancel",
+        expect.objectContaining({
+          params: { path: { receipt_id: receipt.receipt_id } },
+        }),
+      ],
+    ]);
+  } finally {
+    view.unmount();
+    query.clear();
+    draft.doc.destroy();
+  }
 });

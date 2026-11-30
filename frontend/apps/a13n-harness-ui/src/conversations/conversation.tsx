@@ -104,7 +104,12 @@ import {
 import { LiveConnectionStatus } from "./live-connection";
 import { ConversationTranscript, type PublishedMessage } from "./transcript";
 import { PauseConversationFollowing } from "./execution-details";
-import { inputSource, conversationTitle, type LocalInput } from "./local-input";
+import {
+  inputEndedWithoutHistory,
+  inputSource,
+  conversationTitle,
+  type LocalInput,
+} from "./local-input";
 import { InputNavigation } from "./input-navigation";
 import {
   captureReadingAnchor,
@@ -502,24 +507,34 @@ function ConversationContent({
   useEffect(() => {
     if (inboxItem) openInboxItem(inboxItem);
   }, [inboxItem]);
+  const lastExecution = detail.data?.thread.last_execution;
+  const localInputs = draft.getHistorySnapshot().inputs;
+  const canCheckMissingInput =
+    !lastExecution?.run_id ||
+    (history.isSuccess && !history.isPreviousHistory && !hasLater);
   const reconcileSavedInputs = useCallback(
     (savedEntries: Schema<"TranscriptEntry">[]) => {
       const saved = new Set(
         savedEntries.flatMap((entry) => entry.parts.map(inputSource)),
       );
       const retained = draft.localInputs.filter(
-        (input) => !saved.has(input.id),
+        (input) =>
+          !saved.has(input.id) &&
+          !(
+            canCheckMissingInput &&
+            inputEndedWithoutHistory(input, lastExecution)
+          ),
       );
       if (retained.length !== draft.localInputs.length) {
         draft.localInputs = retained;
         draft.notify();
       }
     },
-    [draft],
+    [draft, lastExecution, canCheckMissingInput],
   );
   useEffect(
     () => reconcileSavedInputs(entries),
-    [entries, reconcileSavedInputs],
+    [entries, localInputs, reconcileSavedInputs],
   );
   const latestLocalInput = draft.localInputs.at(-1)?.id;
   const previousLocalInput = useRef(latestLocalInput);

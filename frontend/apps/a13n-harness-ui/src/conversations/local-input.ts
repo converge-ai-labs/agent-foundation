@@ -5,6 +5,7 @@ import { skillSpans, type SkillCatalog } from "./skill-references";
 
 export type LocalInput = {
   id: string;
+  preparingReceipt?: string;
   action: "send" | "steer";
   parts: InputPart[];
   state: "preparing" | "pending" | "accepted" | "rejected" | "unknown";
@@ -22,6 +23,17 @@ export function inputSource(part: InputPart): string | undefined {
     SUBMISSION_SOURCE.test(source)
     ? source
     : undefined;
+}
+
+export function inputEndedWithoutHistory(
+  input: LocalInput,
+  execution: Schema<"ThreadExecution"> | null | undefined,
+) {
+  return (
+    input.state === "accepted" &&
+    execution?.execution_id === input.preparingReceipt &&
+    (execution?.status === "cancelled" || execution?.status === "failed")
+  );
 }
 
 export function previewInput(
