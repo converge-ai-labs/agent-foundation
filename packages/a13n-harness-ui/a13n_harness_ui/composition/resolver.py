@@ -59,6 +59,7 @@ from a13n_harness_ui.guardian_credits import supports_guardian_credits
 from a13n_harness_ui.memory import ORGANIZATION_PROMPT
 from a13n_harness_ui.model_adapters import PydanticAiModelAdapter, service_tier_setting
 from a13n_harness_ui.model_controls import apply_model_controls
+from a13n_harness_ui.model_prompt_cache import apply_prompt_cache_defaults
 from a13n_harness_ui.model_reasoning_mode import apply_reasoning_mode
 from a13n_harness_ui.prompts import BOT_INSTRUCTIONS, DEFAULT_SYSTEM_PROMPT
 from a13n_harness_ui.storage.contracts import Thread, ThreadConfiguration
@@ -926,13 +927,15 @@ class AgentCompositionResolver:
                     provider=provider,
                     accounts=(),
                 )
+        settings = apply_prompt_cache_defaults(normalized.route, normalized.settings, source.document.auto_prompt_cache)
         return ResolvedModelRecipe(
             model_id=item.id,
             subscription_group=group,
             route=normalized.route,
             base_model=item.base_model,
             authentication=item.authentication,
-            settings=normalized.settings,
+            settings=settings,
+            automatic_cache_keys=tuple(key for key in settings if key not in normalized.settings),
             model_configuration=normalized.model_cfg,
             model_characteristics=item.model_characteristics,
         )
@@ -995,7 +998,7 @@ class AgentCompositionResolver:
                     if not isinstance(model.authentication, PluginSubscriptionAuthentication):
                         self._model_adapter.validate(
                             route=model.route,
-                            settings={**model.settings, **overrides},
+                            settings=model.settings_with_overrides(overrides),
                             model_cfg=model.model_configuration,
                         )
                 validated = self.catalog.capabilities(((item.capability, configuration),))

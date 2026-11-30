@@ -92,6 +92,18 @@ authentication:
 
 ## 原生请求参数与连接配置
 
+打开 **设置 → 模型 → 提示词缓存**，可设置实例默认值，也可分别为 Anthropic 和 OpenAI 设置保留时长。选择 **跟随默认值** 可继承实例设置；选择 **关闭** 则不再为该提供方添加默认缓存设置。对应的 `a13n-harness-ui.yaml` 配置如下：
+
+```yaml
+auto_prompt_cache:
+  anthropic: 5m
+  openai: 12h
+```
+
+实例默认使用 **提供商默认**（`true`）。设置 `auto_prompt_cache: false` 可停止为所有模型添加默认缓存设置。Anthropic 选项适用于 Anthropic Messages 和 OpenRouter 的 Claude 路由；OpenAI 选项适用于 OpenAI Responses 和 Chat Completions API。可用的保留时长因模型和 API 而异。
+
+打开单个模型的 **模型默认设置 → 提示词缓存** 可以覆盖实例策略。**自动选择** 继承实例设置，**禁用** 写入 `cache: false`。可选的保留时长由路由决定。已有 YAML 策略不在选项范围内时，编辑器会显示 **自定义**；切换模式只会替换该模型的缓存设置。Anthropic 分块缓存优先采用显式配置的分块值；提供方适配器可能延长前面断点的保留时长，以匹配后面的断点。
+
 使用 `settings` 传递提供方原生参数（`max_tokens`、`temperature`、`thinking`、`openai_reasoning_effort`、`anthropic_thinking`、`google_thinking_config`、`service_tier`、`openai_transport: websocket|http`、`extra_headers`、`extra_body`）。
 
 使用 `model_configuration.base_url` 配置自定义 HTTP/API 密钥端点或网关（例如 `route: google-cloud:<model-id>` 搭配 `base_url: https://gateway.example.com`）。订阅路由与原生 `xai:` gRPC 不支持自定义 `base_url`。

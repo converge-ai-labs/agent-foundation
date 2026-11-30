@@ -289,7 +289,15 @@ def model_settings(
         )
     _check_api(definition, config)
     effective = registry.check_model_settings(
-        config.model_api, effective_settings(config.model_api, config.defaults(), settings), field=field
+        config.model_api,
+        effective_settings(
+            config.model_api,
+            config.defaults(),
+            settings,
+            auto_prompt_cache=registry.auto_prompt_cache,
+            model_name=config.model_name,
+        ),
+        field=field,
     )
     if "extra_headers" in effective:
         check_request_headers(

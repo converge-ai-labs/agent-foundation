@@ -7,6 +7,7 @@ members that would let settings escape what the model and its provider resource 
 
 import json
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from functools import cache
 from typing import Annotated, Any, Literal, get_type_hints
 
@@ -140,19 +141,66 @@ def check_request_headers(
         raise invalid(field, "contains a header managed by the Provider or HTTP transport") from None
 
 
+type DefaultCacheRetention = bool | Literal["5m", "30m", "1h", "12h"]
+type AnthropicCacheRetention = bool | Literal["5m", "1h"]
+type OpenAICacheRetention = bool | Literal["30m", "12h"]
+
+
+@dataclass(frozen=True, slots=True)
+class AutoPromptCachePolicy:
+    default: DefaultCacheRetention = True
+    anthropic: AnthropicCacheRetention | None = None
+    openai: OpenAICacheRetention | None = None
+
+
+DEFAULT_AUTO_PROMPT_CACHE = AutoPromptCachePolicy()
+
+
+def _anthropic_route(model_api: str, model_name: str) -> bool:
+    if model_api == "anthropic.messages":
+        return True
+    if model_api == "openrouter.chat_completions":
+        return model_name.startswith("anthropic/")
+    if model_api == "bedrock.converse":
+        # An ARN can carry the same upstream model ID as a plain Converse route.
+        if model_name.startswith("arn:"):
+            model_name = model_name.partition("/")[2]
+        return model_name.startswith("anthropic.") or ".anthropic." in model_name
+    return False
+
+
 def effective_settings(
-    model_api: str, defaults: Mapping[str, JsonValue], overrides: Mapping[str, JsonValue]
+    model_api: str,
+    defaults: Mapping[str, JsonValue],
+    overrides: Mapping[str, JsonValue],
+    *,
+    auto_prompt_cache: AutoPromptCachePolicy = DEFAULT_AUTO_PROMPT_CACHE,
+    model_name: str | None = None,
 ) -> dict[str, JsonValue]:
     """One shallow composition for validation and every primary or auxiliary model call."""
     baseline: dict[str, JsonValue] = {}
     if model_api == "openai.responses":
         baseline["openai_store"] = False
     settings = {**baseline, **defaults, **overrides}
-    if "cache" not in settings:
-        settings["cache"] = True
-        block_keys = ("anthropic_cache_instructions", "anthropic_cache_tool_definitions", "anthropic_cache_messages")
-        if model_api == "anthropic.messages" and not any(key in settings for key in ("anthropic_cache", *block_keys)):
-            settings.update(dict.fromkeys(block_keys, True))
+    anthropic = model_api == "anthropic.messages"
+    if "cache" in settings or (anthropic and "anthropic_cache" in settings):
+        return settings
+    name = model_name or ""
+    override = None
+    if _anthropic_route(model_api, name):
+        override = auto_prompt_cache.anthropic
+    elif model_api in {"openai.responses", "openai.chat_completions"}:
+        override = auto_prompt_cache.openai
+    resolved = auto_prompt_cache.default if override is None else override
+    if resolved is False:
+        return settings
+    settings["cache"] = resolved
+    if anthropic or (model_api == "openrouter.chat_completions" and name.startswith("anthropic/")):
+        ttl = True if resolved is True else "5m" if resolved in {"5m", "30m"} else "1h"
+        settings["cache"] = ttl
+        prefix = "anthropic" if anthropic else "openrouter"
+        for suffix in ("instructions", "tool_definitions", "messages"):
+            settings.setdefault(f"{prefix}_cache_{suffix}", ttl)
     return settings
 
 

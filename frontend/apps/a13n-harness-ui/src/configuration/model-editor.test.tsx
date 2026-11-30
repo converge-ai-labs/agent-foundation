@@ -97,9 +97,34 @@ const mocks = vi.hoisted(() => ({
                 default_model: "grok-reviewed",
               },
               {
+                id: "anthropic",
+                label: "Anthropic API",
+                provider: "anthropic",
+                authentication: "api_key",
+                default_model: "claude-sonnet-4-6",
+                models: [],
+              },
+              {
+                id: "openrouter",
+                label: "OpenRouter API",
+                provider: "openrouter",
+                authentication: "api_key",
+                default_model: "anthropic/claude-sonnet-4.6",
+                models: [],
+              },
+              {
                 id: "openai-responses",
                 label: "API",
                 provider: "openai-responses",
+                authentication: "api_key",
+                models: [],
+                default_model: "reviewed",
+                supports_base_url: true,
+              },
+              {
+                id: "openai-chat",
+                label: "Chat API",
+                provider: "openai-chat",
                 authentication: "api_key",
                 models: [],
                 default_model: "reviewed",
@@ -854,4 +879,150 @@ model_configuration: {workspace: demo}
   await waitFor(() => expect(source()).toContain("workspace: research"));
   expect(source()).toContain("kind: plugin_subscription");
   expect(mocks.prepare).not.toHaveBeenCalled();
+});
+
+it("edits Anthropic caching independently of the native settings preset", async () => {
+  const user = userEvent.setup();
+  mount(
+    original
+      .replace("openai-responses:old-custom", "anthropic:claude-sonnet-4-6")
+      .replace("  thinking: high", "  anthropic_cache: 1h\n  thinking: high"),
+  );
+  await openDefaults(user);
+  const cache = screen.getByRole("combobox", { name: "Prompt caching" });
+  await waitFor(() => expect(cache.textContent).toBe("Custom"));
+  expect(parse(source()).settings.anthropic_cache).toBe("1h");
+  const preset = screen.getByRole("combobox", { name: "Settings preset" });
+  await waitFor(() => expect(preset.textContent).toContain("High reasoning"));
+  const selectCache = async (label: string) => {
+    await user.click(cache);
+    await user.click(await screen.findByRole("option", { name: label }));
+  };
+  await selectCache("Block caching (1 hour)");
+  expect(parse(source()).settings).toEqual({
+    temperature: 0.3,
+    thinking: "high",
+    max_tokens: 4000,
+    anthropic_cache_instructions: "1h",
+    anthropic_cache_tool_definitions: "1h",
+    anthropic_cache_messages: "1h",
+  });
+  await selectCache("Block caching (5 min)");
+  expect(parse(source()).settings.anthropic_cache_messages).toBe("5m");
+  await user.click(preset);
+  await user.click(
+    await screen.findByRole("option", { name: "Provider defaults" }),
+  );
+  expect(parse(source()).settings.anthropic_cache_messages).toBe("5m");
+  await selectCache("Disabled");
+  expect(parse(source()).settings).toEqual({ temperature: 0.3, cache: false });
+  await selectCache("Automatic");
+  expect(parse(source()).settings).toEqual({ temperature: 0.3 });
+  expect(source()).toContain("# Keep custom setting");
+});
+
+it.each([
+  [
+    "openrouter:anthropic/claude-sonnet-4.6",
+    "  openrouter_cache_instructions: 1h\n  openrouter_cache_messages: 5m\n  openrouter_cache_tool_definitions: false\n",
+  ],
+  ["openai-responses:old-custom", "  openai_cache_instructions: false\n"],
+  ["openai-responses:old-custom", "  openai_prompt_cache_options: {}\n"],
+])(
+  "clears explicit cache overrides when disabling caching for %s (%s)",
+  async (route, overrides) => {
+    const user = userEvent.setup();
+    mount(
+      original
+        .replace("openai-responses:old-custom", route)
+        .replace("  thinking: high", `${overrides}  thinking: high`),
+    );
+    await openDefaults(user);
+    const cache = screen.getByRole("combobox", { name: "Prompt caching" });
+    expect(cache.textContent).toBe("Custom");
+    await user.click(cache);
+    await user.click(await screen.findByRole("option", { name: "Disabled" }));
+    expect(parse(source()).settings).toEqual({
+      temperature: 0.3,
+      thinking: "high",
+      max_tokens: 4000,
+      cache: false,
+    });
+  },
+);
+
+it.each([
+  [
+    "openrouter:anthropic/claude-sonnet-4.6",
+    "1h",
+    "1 hour",
+    ["Automatic", "5 min", "1 hour", "Disabled"],
+  ],
+  [
+    "openai-responses:old-custom",
+    "12h",
+    "12 hours",
+    ["Automatic", "30 min", "12 hours", "Disabled"],
+  ],
+  [
+    "openai:old-custom",
+    "30m",
+    "30 min",
+    ["Automatic", "30 min", "12 hours", "Disabled"],
+  ],
+  [
+    "openai-chat:old-custom",
+    "30m",
+    "30 min",
+    ["Automatic", "30 min", "Disabled"],
+  ],
+  [
+    "openrouter:google/gemini-2.5-pro",
+    "1h",
+    "Custom",
+    ["Automatic", "Disabled", "Custom"],
+  ],
+])(
+  "offers retention for the exact API route %s",
+  async (route, ttl, label, options) => {
+    const user = userEvent.setup();
+    mount(
+      original
+        .replace("openai-responses:old-custom", route)
+        .replace("  thinking: high", `  cache: ${ttl}\n  thinking: high`),
+    );
+    await openDefaults(user);
+    const cache = screen.getByRole("combobox", { name: "Prompt caching" });
+    expect(cache.textContent).toBe(label);
+    expect(parse(source()).settings.cache).toBe(ttl);
+    await user.click(cache);
+    expect(
+      (await screen.findAllByRole("option")).map(
+        (option) => option.textContent,
+      ),
+    ).toEqual(options);
+  },
+);
+
+it("hides the cache control on unsupported routes until cache settings are authored", async () => {
+  const user = userEvent.setup();
+  const initial = original.replace(
+    "openai-responses:old-custom",
+    "google-cloud:gemini-2.5-pro",
+  );
+  mount(initial);
+  await screen.findByRole("tab", { name: "Model defaults" });
+  expect(screen.queryByRole("combobox", { name: "Prompt caching" })).toBeNull();
+  fireEvent.change(screen.getByLabelText("Advanced source"), {
+    target: {
+      value: initial.replace(
+        "  thinking: high",
+        "  cache: 5m\n  thinking: high",
+      ),
+    },
+  });
+  await openDefaults(user);
+  expect(
+    screen.getByRole("combobox", { name: "Prompt caching" }).textContent,
+  ).toBe("Custom");
 });

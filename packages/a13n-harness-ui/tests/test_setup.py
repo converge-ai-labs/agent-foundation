@@ -1169,23 +1169,22 @@ async def test_terminal_anthropic_defaults_survive_preview_publication_and_reloa
     preview = await preview_setup(path, selection, validate_candidate=_validate())
     model_path, content = next((name, content) for name, content in preview.files.items() if name.startswith("models/"))
     document = yaml.safe_load(content)
-    settings = document["settings"]
-    assert settings["anthropic_cache_instructions"] is True
-    assert settings["anthropic_cache_tool_definitions"] is True
-    assert settings["anthropic_cache_messages"] is True
-    assert "cache" not in settings and "anthropic_cache" not in settings
+    settings = document.get("settings", {})
+    assert not any(key == "cache" or key.startswith("anthropic_cache") for key in settings)
     assert (await publish_setup(path, selection, validate_candidate=_validate())).completed
     saved = path.parent / model_path
+    source = await load_harness_ui_configuration(path)
+    model = source.models[document["id"]]
+    assert model.settings == settings
+    recipe = AgentCompositionResolver().model_recipe(model, source)
+    assert recipe.settings == {
+        **settings,
+        "cache": True,
+        "anthropic_cache_instructions": True,
+        "anthropic_cache_tool_definitions": True,
+        "anthropic_cache_messages": True,
+    }
     assert saved.read_text() == content
-    source = await load_harness_ui_configuration(path)
-    assert source.models[document["id"]].settings == settings
-    # Existing files remain authoritative, including an explicitly empty mapping.
-    document["settings"] = {}
-    saved.write_text(yaml.safe_dump(document))
-    original = saved.read_bytes()
-    source = await load_harness_ui_configuration(path)
-    assert source.models[document["id"]].settings == {}
-    assert saved.read_bytes() == original
 
 
 @pytest.mark.anyio

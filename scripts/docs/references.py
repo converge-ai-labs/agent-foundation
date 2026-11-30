@@ -119,21 +119,25 @@ def render_configuration() -> str:
     groups: dict[str, list[str]] = defaultdict(list)
 
     def nested(field: dict[str, Any]) -> dict[str, Any] | None:
-        """The definition of a field that is itself a section, such as `auth.mail`."""
-        definition = definitions.get(field.get("$ref", "").rsplit("/", 1)[-1], {})
-        return definition if "properties" in definition else None
+        """Find the single section in a field, including a section with scalar shorthands."""
+        alternatives = field.get("anyOf", [field])
+        if any(item.get("type") == "null" for item in alternatives):
+            return None
+        objects = [definitions.get(item.get("$ref", "").rsplit("/", 1)[-1], {}) for item in alternatives]
+        sections = [item for item in objects if "properties" in item]
+        return sections[0] if len(sections) == 1 else None
 
     def add(section: str, path: str, variable: str, properties: dict[str, Any]) -> None:
         for name, field in properties.items():
             inner = nested(field)
+            if inner is None or "$ref" not in field:
+                is_nested = path.count(".") > 0
+                env = f"`{variable}` (JSON field `{name}`)" if is_nested else f"`{variable}__{name.upper()}`"
+                row = (f"`{path}.{name}`", env, schema_label(field, definitions), constraints(field))
+                groups[section].append("| " + " | ".join(cell(value) for value in row) + " |")
             if inner is not None:
                 # An environment variable carries a whole nested section as JSON.
                 add(section, f"{path}.{name}", f"{variable}__{name.upper()}", inner["properties"])
-                continue
-            is_nested = path.count(".") > 0
-            env = f"`{variable}` (JSON field `{name}`)" if is_nested else f"`{variable}__{name.upper()}`"
-            row = (f"`{path}.{name}`", env, schema_label(field, definitions), constraints(field))
-            groups[section].append("| " + " | ".join(cell(value) for value in row) + " |")
 
     for section, definition in schema["properties"].items():
         if "$ref" not in definition:

@@ -85,7 +85,8 @@ async def test_media_defaults_capture_complete_recipes_and_preserve_old_serializ
     source = await load_harness_ui_configuration(path)
     captured = AgentCompositionResolver().resolve_run(source, selection())
     recipe = captured.media_understanding["image"]
-    assert recipe.settings == {"temperature": 0.7, "max_tokens": 111}
+    assert recipe.settings == {"temperature": 0.7, "max_tokens": 111, "cache": True}
+    assert source.models["model-vision"].settings == {"temperature": 0.7, "max_tokens": 111}
     assert recipe.authentication.env == "TEST_MEDIA_KEY"
     reconstructed = AgentReconstructor(instrumentation=None).reconstruct(captured, subagent_operator=None)
     assert isinstance(reconstructed.file_media_understanding("harness-thread"), FileMediaUnderstanding)
