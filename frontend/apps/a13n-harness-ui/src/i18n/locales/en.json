@@ -3989,7 +3989,7 @@
   "Download web resources": "Download web resources",
   "Recommended model tools & built-in subagents": "Recommended model tools & built-in subagents",
   "The starter Agent includes Web Search and Scrape with a route for the selected model.": "The starter Agent includes Web Search and Scrape with a route for the selected model.",
-"Open questions": "Open questions",
+  "Open questions": "Open questions",
   "Open questions: {{total}}": "Open questions: {{total}}",
   "Minimize questions": "Minimize questions",
   "Expand questions": "Expand questions",
