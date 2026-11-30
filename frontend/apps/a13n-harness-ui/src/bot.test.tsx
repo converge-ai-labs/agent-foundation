@@ -45,6 +45,8 @@ const tracker = vi.hoisted(() => ({
   observe: vi.fn(),
   acknowledge: vi.fn(async () => {}),
   invalidate: vi.fn(),
+  registerReadView: vi.fn(() => () => {}),
+  fenceManualUnread: vi.fn(),
 }));
 vi.mock("./conversations/results", () => ({
   useResults: () => ({

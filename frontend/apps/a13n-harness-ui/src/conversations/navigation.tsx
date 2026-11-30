@@ -36,6 +36,7 @@ import {
   PencilSimpleIcon,
   Check,
   ChatCircle,
+  WarningCircleIcon,
 } from "@phosphor-icons/react";
 import { useProjects, useTransport } from "../transport/context";
 import { result, type Schema } from "../transport/client";
@@ -80,6 +81,25 @@ type Group = {
   roots?: string[];
   scope?: "projectless" | "unavailable";
 };
+
+function SidebarReadNotice({
+  message,
+  retry,
+}: {
+  message: string;
+  retry: () => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <div role="alert" className={styles.sidebarReadNotice}>
+      <WarningCircleIcon aria-hidden="true" />
+      <span>{message}</span>
+      <button type="button" className={styles.sidebarRetry} onClick={retry}>
+        {t("Retry")}
+      </button>
+    </div>
+  );
+}
 
 export function ConversationNavigation() {
   const { t } = useTranslation();
@@ -253,14 +273,14 @@ export function ConversationNavigation() {
           <InboxNavigation />
           <BotNavigation />
         </nav>
-        <ErrorNotice
-          inline
-          error={!disconnected && lookupFailed}
-          message={t(
-            "New results couldn't be refreshed. Existing reminders are kept.",
-          )}
-          retry={() => void tracker?.refresh()}
-        />
+        {!disconnected && lookupFailed && (
+          <SidebarReadNotice
+            message={t(
+              "New results couldn't be refreshed. Existing reminders are kept.",
+            )}
+            retry={() => void tracker?.refresh()}
+          />
+        )}
         <div className={styles.navigationHeading}>
           <span>{view === "recent" ? t("Recent") : t("Projects")}</span>
           <div className={styles.navigationHeadingActions}>
@@ -725,12 +745,12 @@ function ProjectGroup({
           )}
         </div>
       </div>
-      <ErrorNotice
-        inline
-        error={markReadFailed && unreadCount > 0}
-        message={t("Some chats couldn't be marked as read.")}
-        retry={() => void markAllRead()}
-      />
+      {markReadFailed && unreadCount > 0 && (
+        <SidebarReadNotice
+          message={t("Some chats couldn't be marked as read.")}
+          retry={() => void markAllRead()}
+        />
+      )}
       {group.projectId && (
         <SharePanel
           open={sharing}
