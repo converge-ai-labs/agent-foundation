@@ -4799,5 +4799,8 @@
   "Model provider built-in. Used first when supported and unrestricted; otherwise falls back to Host backends below.": "मॉडल प्रदाता का बिल्ट-इन टूल। समर्थन होने और कोई पाबंदी न होने पर यह पहले इस्तेमाल होता है। अन्यथा नीचे दिए गए होस्ट बैकएंड इस्तेमाल होते हैं।",
   "Domain restrictions or tool permissions require a Host backend.": "डोमेन की पाबंदियों या टूल की अनुमतियों की वजह से होस्ट बैकएंड ज़रूरी है।",
   "Add an eligible Host backend to enable this tool.": "इस टूल को चालू करने के लिए एक योग्य होस्ट बैकएंड जोड़ें।",
-  "A selected backend is unavailable or does not support this operation and its restrictions.": "चुना गया कोई बैकएंड उपलब्ध नहीं है या इस ऑपरेशन और इसकी पाबंदियों का समर्थन नहीं करता।"
+  "A selected backend is unavailable or does not support this operation and its restrictions.": "चुना गया कोई बैकएंड उपलब्ध नहीं है या इस ऑपरेशन और इसकी पाबंदियों का समर्थन नहीं करता।",
+  "Authentication configuration": "प्रमाणीकरण कॉन्फ़िगरेशन",
+  "Choose the application and permissions to use. Account credentials and instance details are entered securely on Composio.": "इस्तेमाल करने के लिए ऐप्लिकेशन और अनुमतियाँ चुनें। खाते के क्रेडेंशियल और इंस्टेंस की जानकारी Composio पर सुरक्षित रूप से दर्ज की जाती है।",
+  "Composio managed OAuth 2.0": "Composio द्वारा प्रबंधित OAuth 2.0"
 }

@@ -4799,5 +4799,8 @@
   "Model provider built-in. Used first when supported and unrestricted; otherwise falls back to Host backends below.": "由模型提供商直接执行。模型支持且无域名限制时优先使用，否则按下方主机后端顺序回退。",
   "Domain restrictions or tool permissions require a Host backend.": "域名限制或工具权限要求使用主机后端。",
   "Add an eligible Host backend to enable this tool.": "添加可用的主机后端即可启用此工具。",
-  "A selected backend is unavailable or does not support this operation and its restrictions.": "所选后端中有不可用或不支持此操作及其限制的后端。"
+  "A selected backend is unavailable or does not support this operation and its restrictions.": "所选后端中有不可用或不支持此操作及其限制的后端。",
+  "Authentication configuration": "身份验证配置",
+  "Choose the application and permissions to use. Account credentials and instance details are entered securely on Composio.": "选择应用及其权限。账号凭据和实例信息将在 Composio 页面安全填写。",
+  "Composio managed OAuth 2.0": "Composio 托管 OAuth 2.0"
 }
