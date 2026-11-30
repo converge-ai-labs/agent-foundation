@@ -179,6 +179,29 @@ it("keeps SVG files as original links without inline content requests", async ()
 });
 
 it.each([
+  ["/tmp/checkout.ts", "video/mp2t"],
+  ["/tmp/latest", "video/mp2t"],
+  ["/tmp/latest", "video/vnd.dlna.mpeg-tts"],
+])(
+  "keeps %s resolving to .ts with %s as an original link without an inline video embed",
+  async (path, mediaType) => {
+    const f = fixture(path, 2048, mediaType);
+    f.file.resolved_path = "/tmp/checkout.ts";
+    const view = render(f.tree());
+    await waitFor(() =>
+      expect(view.container.querySelector("figure")).toBeNull(),
+    );
+    expect(view.container.querySelector("video")).toBeNull();
+    const original = screen.getByRole("link", { name: "Original" });
+    expect(original.getAttribute("href")).toBe(link(path));
+    fireEvent.click(original);
+    expect(f.open).toHaveBeenCalledWith(path, undefined);
+    expect(f.post).not.toHaveBeenCalled();
+    expect(f.fetch).not.toHaveBeenCalled();
+  },
+);
+
+it.each([
   [
     400,
     "host_files_type_invalid",

@@ -4,7 +4,11 @@ import { ApiError, result, type Schema } from "../transport/client";
 import { useTransport } from "../transport/context";
 import { ErrorNotice } from "../shell/ui";
 import { FileMedia } from "../native/file-media";
-import { mediaKind, MAX_MEDIA_BYTES } from "../native/media-kind";
+import {
+  isAmbiguousTsMedia,
+  mediaKind,
+  MAX_MEDIA_BYTES,
+} from "../native/media-kind";
 import styles from "./markdown.module.css";
 
 // A speculative probe can miss without making the original Files link unusable.
@@ -69,7 +73,11 @@ export function LinkedMediaPreview({ path }: { path: string }) {
     read?.path === path && read.attempt === attempt ? read : undefined;
   const file = current?.file;
   const error = current?.error;
-  const kind = mediaKind(file?.media_type);
+  // Keep ambiguous .ts links as ordinary Files links instead of inline videos.
+  const kind =
+    file && isAmbiguousTsMedia(file.resolved_path, file.media_type)
+      ? null
+      : mediaKind(file?.media_type);
   if (
     (file && !kind) ||
     (error instanceof ApiError &&

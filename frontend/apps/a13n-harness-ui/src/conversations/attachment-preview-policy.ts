@@ -5,6 +5,7 @@ import {
   type DocumentKind,
 } from "../native/document-kind";
 import {
+  isAmbiguousTsMedia,
   MAX_MEDIA_BYTES,
   mediaKind,
   type MediaKind,
@@ -47,10 +48,9 @@ export function classifyAttachmentPreview(input: {
     return { kind: "document", documentKind: doc };
   }
   // .ts is both TypeScript and an MPEG transport stream suffix; let text decode decide.
-  const media =
-    /\.ts$/i.test(name) && mediaType === "video/mp2t"
-      ? null
-      : mediaKind(mediaType);
+  const media = isAmbiguousTsMedia(name, mediaType)
+    ? null
+    : mediaKind(mediaType);
   if (media) {
     if (size !== undefined && size > MAX_MEDIA_BYTES)
       return {

@@ -28,6 +28,7 @@ import { SourceEditor } from "../configuration/editor";
 import type { SourceEditorHandle } from "../configuration/editor-view";
 import { DocumentPreview } from "../native/document-preview";
 import {
+  isAmbiguousTsMedia,
   MAX_MEDIA_BYTES,
   mediaKind,
   type MediaKind,
@@ -480,7 +481,7 @@ function AttachmentPreviewBody({
         const effectiveMedia =
           plan.kind === "media"
             ? plan.mediaKind
-            : !initialMediaType && !/\.ts$/i.test(name)
+            : !initialMediaType && !isAmbiguousTsMedia(name, entry.blob.type)
               ? mediaKind(entry.blob.type)
               : null;
         if (effectiveMedia) {
@@ -524,7 +525,7 @@ function AttachmentPreviewBody({
       const effectiveMedia =
         plan.kind === "media"
           ? plan.mediaKind
-          : !initialMediaType && !/\.ts$/i.test(name)
+          : !initialMediaType && !isAmbiguousTsMedia(name, blob.type)
             ? mediaKind(blob.type)
             : null;
       if (effectiveMedia) {
