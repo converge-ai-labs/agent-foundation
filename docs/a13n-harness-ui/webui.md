@@ -76,7 +76,7 @@ To require `Ctrl+Enter` (`⌘+Enter` on Apple devices), go to **Settings → Cha
 
 To customize workbench keys, open **Settings → Chats → Keyboard shortcuts**, choose a binding for each action, and save changes. By default, `Ctrl+F` (`⌘F` on Apple devices) opens chat search, and the terminal uses `` Ctrl+` `` to open or close and `` Ctrl+Shift+` `` to create a session. The other actions start off. Choose **Off** to disable a shortcut without hiding its control. The owner workbench reads these choices from `webui.shortcuts` in the instance configuration. If you edit the YAML directly, quote the value `"off"`.
 
-New chat offers `Ctrl+Shift+O` (`⌘⇧O`) for browser tabs. Browsers normally reserve `Ctrl+N` (`⌘N`) for a new window; choose it for an installed app window or desktop shell. Similarly, use an installed app window or desktop shell for `⌘,` on macOS, where browsers use the chord for their own settings. Editors keep local find, and the Host Browser and terminal retain their own keyboard input.
+New chat offers `Ctrl+Shift+O` (`⌘⇧O`) for browser tabs. When you're viewing a chat in a Project, the shortcut opens New chat with the same Project selected. Browsers normally reserve `Ctrl+N` (`⌘N`) for a new window; choose it for an installed app window or desktop shell. Similarly, use an installed app window or desktop shell for `⌘,` on macOS, where browsers use the chord for their own settings. Editors keep local find, and the Host Browser and terminal retain their own keyboard input.
 
 Messages and Markdown previews render LaTeX math (`$inline$` and `$$display$$`). Shared drafts persist across reloads and show a pencil indicator on the sidebar row until sent or cleared.
 

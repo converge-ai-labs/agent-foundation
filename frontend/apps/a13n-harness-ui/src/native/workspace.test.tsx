@@ -203,6 +203,7 @@ function setup(
     urls: [],
     worktree_mode_available: false,
   },
+  threadRole?: Schema<"ThreadSummary">["role"],
 ) {
   vi.stubGlobal("matchMedia", () => ({
     matches: false,
@@ -281,6 +282,11 @@ function setup(
                               ? {
                                   thread: {
                                     title: "Current chat",
+                                    role: threadRole,
+                                    coordinator_thread_id:
+                                      threadRole === "worker"
+                                        ? "owner"
+                                        : undefined,
                                     configuration: {
                                       agent_source: {
                                         kind: "agent",
@@ -334,7 +340,12 @@ function setup(
     return (
       <>
         <NativeWorkspace onFocus={focus} unauthorized={vi.fn()}>
-          <p data-testid="chat">Chat remains mounted {location.pathname}</p>
+          <p
+            data-testid="chat"
+            data-location={location.pathname + location.search}
+          >
+            Chat remains mounted {location.pathname}
+          </p>
           {content}
         </NativeWorkspace>
         <button
@@ -1980,32 +1991,115 @@ it("keeps Terminal chords disabled and only handles eligible native view actions
   await screen.findByRole("tabpanel", { name: "Changes" });
 });
 
-it("returns to the current new-chat composer when a separate Files tab is active", async () => {
-  localStorage.setItem("a13n-harness-ui.native-layout", "tabs");
-  setup(
-    "/new",
-    true,
+const newChatChord = { key: "o", ctrlKey: true, shiftKey: true };
+
+function setupNewChatShortcut(
+  initial: string,
+  projectId: string | null = "project-one",
+  role?: Schema<"ThreadSummary">["role"],
+) {
+  return setup(
+    initial,
+    false,
+    undefined,
+    projectId,
     undefined,
     undefined,
     undefined,
     undefined,
-    <textarea aria-label="Draft message" data-composer-editor />,
+    { new_chat: "mod-shift-o" },
     undefined,
-    { new_chat: "mod-shift-o", open_files: "mod-shift-e" },
+    role,
   );
-  await screen.findByRole("button", { name: "Open supporting panel" });
-  expect(
-    fireEvent.keyDown(window, { key: "e", ctrlKey: true, shiftKey: true }),
-  ).toBe(false);
-  const files = await screen.findByRole("tabpanel", { name: "Files" });
-  expect(screen.queryByRole("textbox", { name: "Draft message" })).toBeNull();
-  expect(
-    fireEvent.keyDown(files, { key: "o", ctrlKey: true, shiftKey: true }),
-  ).toBe(false);
-  const draft = await screen.findByRole("textbox", { name: "Draft message" });
-  await waitFor(() => expect(document.activeElement).toBe(draft));
-  expect(screen.getByTestId("chat").textContent).toContain("/new");
+}
+
+it.each(["ordinary", "coordinator", "worker"] as const)(
+  "opens an independent New chat in the current Project from a %s chat",
+  async (role) => {
+    setupNewChatShortcut("/threads/current?native=files", "project-one", role);
+    await screen.findByRole("heading", { name: "Current chat" });
+
+    expect(fireEvent.keyDown(window, newChatChord)).toBe(false);
+    expect(screen.getByTestId("chat").getAttribute("data-location")).toBe(
+      "/new?project=project-one",
+    );
+  },
+);
+
+it.each([
+  [null, "/"],
+  ["project-removed", "/new?project=project-removed"],
+])(
+  "uses the current chat's Project ID (%s)",
+  async (projectId, destination) => {
+    setupNewChatShortcut("/threads/current", projectId);
+    await screen.findByRole("heading", { name: "Current chat" });
+
+    fireEvent.keyDown(window, newChatChord);
+    expect(screen.getByTestId("chat").getAttribute("data-location")).toBe(
+      destination,
+    );
+  },
+);
+
+it("opens New chat at Home while the current chat's Project is unknown", () => {
+  const { queries } = setupNewChatShortcut("/threads/current");
+  expect(queries.getQueryState(["thread", "current", "detail"])?.status).toBe(
+    "pending",
+  );
+
+  fireEvent.keyDown(window, newChatChord);
+  expect(screen.getByTestId("chat").getAttribute("data-location")).toBe("/");
 });
+
+it.each(["/bot", "/memory?project=project-two", "/inbox", "/archived"])(
+  "opens New chat at Home from %s",
+  (initial) => {
+    setupNewChatShortcut(initial);
+
+    fireEvent.keyDown(window, newChatChord);
+    expect(screen.getByTestId("chat").getAttribute("data-location")).toBe("/");
+  },
+);
+
+it("opens New chat at Home from Settings without using the retained Project", async () => {
+  setupNewChatShortcut("/threads/current");
+  await screen.findByTitle("Current project");
+  fireEvent.click(screen.getByRole("button", { name: "Open peer resource" }));
+
+  fireEvent.keyDown(window, newChatChord);
+  expect(screen.getByTestId("chat").getAttribute("data-location")).toBe("/");
+});
+
+it.each(["/", "/new", "/new?project=project-one", "/?project="])(
+  "returns to the current composer on %s when a separate Files tab is active",
+  async (initial) => {
+    localStorage.setItem("a13n-harness-ui.native-layout", "tabs");
+    setup(
+      initial,
+      true,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      <textarea aria-label="Draft message" data-composer-editor />,
+      undefined,
+      { new_chat: "mod-shift-o", open_files: "mod-shift-e" },
+    );
+    await screen.findByRole("button", { name: "Open supporting panel" });
+    expect(
+      fireEvent.keyDown(window, { key: "e", ctrlKey: true, shiftKey: true }),
+    ).toBe(false);
+    const files = await screen.findByRole("tabpanel", { name: "Files" });
+    expect(screen.queryByRole("textbox", { name: "Draft message" })).toBeNull();
+    expect(fireEvent.keyDown(files, newChatChord)).toBe(false);
+    const draft = await screen.findByRole("textbox", { name: "Draft message" });
+    await waitFor(() => expect(document.activeElement).toBe(draft));
+    expect(screen.getByTestId("chat").getAttribute("data-location")).toBe(
+      initial,
+    );
+  },
+);
 
 it.each([false, true])(
   "terminal creation shortcut respects sharing=%s and missing Project context",

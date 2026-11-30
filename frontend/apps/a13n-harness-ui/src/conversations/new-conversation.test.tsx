@@ -896,6 +896,30 @@ it("uses one composer across project plus actions, Home and settings without cre
   expect(screen.getByLabelText("Location").textContent).toBe("/new");
 });
 
+it.each([null, "project-two"])(
+  "adopts the explicit Project while keeping an editable saved draft (previous Project: %s)",
+  async (projectId) => {
+    const draft = creations.current!;
+    draft.defaults = { project_id: projectId };
+    if (projectId) draft.coordinatorThreadId = ownerId;
+    draft.composer.doc.getText("text").insert(0, "Keep my draft");
+    draft.save();
+
+    reload(path);
+    await waitFor(() =>
+      expect(
+        screen.getByRole("combobox", { name: "Project" }).textContent,
+      ).toBe("Example project"),
+    );
+    expect(screen.getByRole("textbox", { name: "Message" }).textContent).toBe(
+      "Keep my draft",
+    );
+    expect(creations.current?.threadId).toBe(id);
+    expect(creations.current?.coordinatorThreadId).toBeUndefined();
+    expect(writes).toHaveLength(0);
+  },
+);
+
 it("explains a frozen project from sidebar plus and unlocks it only after a missing-identity check", async () => {
   failure = "create";
   mount(path, true);
