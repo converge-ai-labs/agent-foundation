@@ -236,8 +236,16 @@ export function FileHeader({
             <Button
               variant="ghost"
               size="icon-xs"
-              aria-label={t(view === "preview" ? "Source" : "Preview")}
-              title={t(view === "preview" ? "Source" : "Preview")}
+              aria-label={
+                view === "preview"
+                  ? t("Source", { context: "code" })
+                  : t("Preview")
+              }
+              title={
+                view === "preview"
+                  ? t("Source", { context: "code" })
+                  : t("Preview")
+              }
               onClick={() =>
                 onViewChange(view === "source" ? "preview" : "source")
               }

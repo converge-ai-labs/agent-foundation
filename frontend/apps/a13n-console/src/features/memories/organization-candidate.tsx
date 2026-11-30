@@ -587,7 +587,7 @@ function CandidateFile({ file }: { file: Schema["CandidateFile"] }) {
                 value={view}
                 onValueChange={setView}
                 options={[
-                  { value: "source", label: t("Source") },
+                  { value: "source", label: t("Source", { context: "code" }) },
                   { value: "preview", label: t("Preview") },
                 ]}
               />

@@ -60,7 +60,7 @@ export function RawDialog({
           className={styles.rawTrigger}
           type="button"
         >
-          {label ?? t("Raw")}
+          {label ?? t("Raw", { context: "json" })}
         </Button>
       }
       size="lg"

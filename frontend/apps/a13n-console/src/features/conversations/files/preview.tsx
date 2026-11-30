@@ -58,7 +58,7 @@ export function FilePreview({
             onValueChange={setMode}
             options={[
               { value: "preview", label: t("Preview") },
-              { value: "source", label: t("Source") },
+              { value: "source", label: t("Source", { context: "code" }) },
             ]}
           />
         )}
