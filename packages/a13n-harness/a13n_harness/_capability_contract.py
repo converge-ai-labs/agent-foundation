@@ -29,7 +29,12 @@ from a13n_harness.capabilities.context import (
 from a13n_harness.capabilities.context_recovery import CONTEXT_RECOVERY_CAPABILITY_ID, ContextRecoveryCapability
 from a13n_harness.capabilities.documents import DOCUMENTS_CAPABILITY_ID, DocumentsCapability
 from a13n_harness.capabilities.input import INPUT_CAPABILITY_ID, InputCapability
-from a13n_harness.capabilities.interaction import USER_INTERACTION_CAPABILITY_ID, UserInteractionCapability
+from a13n_harness.capabilities.interaction import (
+    ASYNC_USER_INTERACTION_CAPABILITY_ID,
+    USER_INTERACTION_CAPABILITY_ID,
+    AsyncUserInteractionCapability,
+    UserInteractionCapability,
+)
 from a13n_harness.capabilities.lifecycle import (
     LIFECYCLE_EVENT_CAPABILITY_ID,
     LifecycleEventCapability,
@@ -99,6 +104,7 @@ _DEFINITION_OWNERS: dict[str, tuple[type[AbstractCapability[AgentContext]], ...]
     HANDOFF_CAPABILITY_ID: (HandoffCapability,),
     COMPACTION_CAPABILITY_ID: (CompactionCapability,),
     USER_INTERACTION_CAPABILITY_ID: (UserInteractionCapability,),
+    ASYNC_USER_INTERACTION_CAPABILITY_ID: (AsyncUserInteractionCapability,),
     SKILLS_CAPABILITY_ID: (SkillsCapability, _SkillsRunCapability),
     DOCUMENTS_CAPABILITY_ID: (DocumentsCapability,),
     OBJECT_STORE_CAPABILITY_ID: (ObjectStoreCapability,),
