@@ -3782,6 +3782,8 @@
   "Generate title": "Generate title",
   "Chat titles": "Chat titles",
   "Title generation model": "Title generation model",
+  "Title instructions": "Title instructions",
+  "Set the language, style, or format for automatic and manual titles.": "Set the language, style, or format for automatic and manual titles.",
   "Current chat model": "Current chat model",
   "About": "About",
   "Diagnostics": "Diagnostics",

@@ -281,6 +281,10 @@ The optional root field `chat_title_model` references a configured Model for aut
 
 `auto_chat_title` defaults to `true`. Automatic naming uses an extra model request on the first human submission of an eligible new chat. Setting it to `false` leaves manual title generation available.
 
+`chat_title_instructions` is an optional root string of up to 16,384 characters. Empty and whitespace-only values use the defaults and are omitted from canonical serialization. Nonblank instructions override the default style, language, and formatting for both title paths. The model still returns only a title and treats conversation inputs as reference data.
+
+Both title paths include at most 4,000 characters of the selected configuration's global `AGENTS.md` as escaped, reference-only user-prompt content. Blank or missing guidance is omitted. The default instructions use this excerpt for terminology and conventions, including the communication language when the user's messages have no clear language. Project guidance is excluded.
+
 ## Input predictions
 
 `input_prediction.enabled` is an opt-in boolean that defaults to `false`. Predictions use the settled chat's Model and provider request prefix; there is no separate Model selection. The [Workbench interaction contract](webui/04-workbench-interaction.md#composer-input-predictions) defines when the extra request is allowed and how its result is retained.
