@@ -263,9 +263,9 @@ class ConnectorRepository:
         async with transaction(self._sessions) as session:
             return await enqueue_inputs(session, connector_id, inputs)
 
-    async def offer(self, offer: SetupOffer) -> SetupOffer:
+    async def offer(self, offer: SetupOffer) -> tuple[SetupOffer, bool]:
         async with transaction(self._sessions) as session:
-            await session.execute(
+            created = await session.scalar(
                 insert(ConnectorSetupOfferRecord)
                 .values(
                     offer_id=offer.offer_id,
@@ -274,10 +274,11 @@ class ConnectorRepository:
                     created_at=offer.created_at,
                 )
                 .on_conflict_do_nothing()
+                .returning(ConnectorSetupOfferRecord.offer_id)
             )
             row = await session.get(ConnectorSetupOfferRecord, offer.offer_id)
             assert row is not None
-            return SetupOffer.model_validate_json(row.payload)
+            return SetupOffer.model_validate_json(row.payload), created is not None
 
     async def offers(self, thread_id: str) -> tuple[SetupOffer, ...]:
         async with short_session(self._sessions) as session:

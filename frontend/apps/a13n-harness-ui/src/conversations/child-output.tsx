@@ -23,7 +23,7 @@ export function ChildSavedOutputs({
 }) {
   const { client } = useTransport();
   const output = useQuery({
-    queryKey: ["child-saved-output", threadId, executionId],
+    queryKey: ["child-saved-output", threadId, executionId, rootThreadId],
     retry: (count, error) =>
       !(error instanceof ApiError && error.status < 500) && count < 2,
     queryFn: ({ signal }) =>

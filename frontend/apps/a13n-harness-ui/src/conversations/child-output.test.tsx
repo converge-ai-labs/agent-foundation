@@ -90,7 +90,7 @@ it("keeps observed output until a saved child result becomes available", async (
   expect(screen.getByText("Observed answer")).toBeTruthy();
   expect(screen.queryByRole("alert")).toBeNull();
   await queries.invalidateQueries({
-    queryKey: ["child-saved-output", "root", "exec-one"],
+    queryKey: ["child-saved-output", "root", "exec-one", "root"],
   });
   await waitFor(() => expect(GET).toHaveBeenCalledTimes(2));
   expect(screen.getByText("Observed answer")).toBeTruthy();

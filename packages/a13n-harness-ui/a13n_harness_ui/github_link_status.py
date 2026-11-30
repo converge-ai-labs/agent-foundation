@@ -13,7 +13,7 @@ from typing import Literal
 from urllib.parse import urlsplit
 
 import httpx2
-from anyio import CapacityLimiter, Lock, fail_after, run_process
+from anyio import CapacityLimiter, Event, Lock, fail_after, run_process
 
 from a13n_harness_ui.thread_link_models import GitHubLinkView
 
@@ -79,6 +79,13 @@ async def _host_token(host: str) -> str | None:
         return None
 
 
+@dataclass(slots=True)
+class _Refresh:
+    ready: Event
+    completed: bool = False
+    result: GitHubLinkView | None = None
+
+
 class GitHubLinkStatus:
     def __init__(self, *, share_computer: bool) -> None:
         self._share_computer = share_computer
@@ -86,6 +93,7 @@ class GitHubLinkStatus:
         self._statuses: OrderedDict[_Resource, tuple[float, GitHubLinkView | None]] = OrderedDict()
         self._token_lock = Lock()
         self._requests = CapacityLimiter(6)
+        self._refreshes: dict[_Resource, _Refresh] = {}
 
     async def _token(self, host: str) -> str | None:
         if host == "github.com" and (token := os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")):
@@ -103,28 +111,53 @@ class GitHubLinkStatus:
                 self._tokens.popitem(last=False)
             return token
 
+    def cached_status(self, url: str) -> GitHubLinkView | None:
+        resource = _Resource.parse(url)
+        if resource is None:
+            return None
+        if (cached := self._statuses.get(resource)) is not None:
+            self._statuses.move_to_end(resource)
+            return cached[1]
+        if resource.host == "github.com":
+            return GitHubLinkView(kind=resource.kind, number=resource.number)
+        return None
+
     async def status(self, client: httpx2.AsyncClient, url: str) -> GitHubLinkView | None:
         resource = _Resource.parse(url)
         if resource is None:
             return None
-        async with self._requests:
+        while True:
             cached = self._statuses.get(resource)
             if cached is not None and monotonic() < cached[0]:
+                self._statuses.move_to_end(resource)
                 return cached[1]
-            token = await self._token(resource.host)
-            public = resource.host == "github.com"
-            result = None
-            if token or (public and resource.kind != "discussion"):
-                result = await self._fetch(client, resource, token)
-            if result is None and (latest := self._statuses.get(resource)) is not None:
-                result = latest[1]
-            if result is None and (public or token):
-                result = GitHubLinkView(kind=resource.kind, number=resource.number)
-            self._statuses[resource] = (monotonic() + _TTL, result)
-            self._statuses.move_to_end(resource)
-            if len(self._statuses) > 512:
-                self._statuses.popitem(last=False)
-            return result
+            if (refresh := self._refreshes.get(resource)) is not None:
+                await refresh.ready.wait()
+                if refresh.completed:
+                    return refresh.result
+                # A cancelled owner closes its request client. Re-elect with a live caller.
+                continue
+            refresh = self._refreshes[resource] = _Refresh(Event())
+            try:
+                async with self._requests:
+                    token = await self._token(resource.host)
+                    public = resource.host == "github.com"
+                    result = None
+                    if token or (public and resource.kind != "discussion"):
+                        result = await self._fetch(client, resource, token)
+                    if result is None:
+                        result = cached[1] if cached is not None else None
+                    if result is None and (public or token):
+                        result = GitHubLinkView(kind=resource.kind, number=resource.number)
+                    self._statuses[resource] = (monotonic() + _TTL, result)
+                    self._statuses.move_to_end(resource)
+                    if len(self._statuses) > 512:
+                        self._statuses.popitem(last=False)
+                    refresh.result, refresh.completed = result, True
+                    return result
+            finally:
+                del self._refreshes[resource]
+                refresh.ready.set()
 
     async def _fetch(self, client: httpx2.AsyncClient, resource: _Resource, token: str | None) -> GitHubLinkView | None:
         headers = {"Accept": "application/vnd.github+json"}

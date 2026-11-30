@@ -68,6 +68,7 @@ export function refreshThread(
   client: QueryClient,
   threadId: string,
   reason: ThreadRefresh,
+  executionId?: string | null,
 ) {
   const sections: Record<ThreadRefresh, readonly string[]> = {
     reconcile: [],
@@ -79,6 +80,8 @@ export function refreshThread(
       "configuration",
       "skills",
       "operation",
+      "status",
+      "acp-commands",
       "usage",
       "context-usage",
       "mcp-inputs",
@@ -100,11 +103,16 @@ export function refreshThread(
   scheduleRefresh(
     client,
     (query) => {
-      const [kind, id, section] = query.queryKey;
+      const [kind, id, section, root] = query.queryKey;
       // Collection changes are coalesced into scoped activity lookups by summary.
       if (kind === "threads") return false;
       if (kind === "child-saved-output")
-        return reason === "children" || reason === "reconcile";
+        return (
+          root === threadId &&
+          (reason === "reconcile" ||
+            (reason === "children" &&
+              (!executionId || section === executionId)))
+        );
       return (
         kind === "thread" &&
         id === threadId &&

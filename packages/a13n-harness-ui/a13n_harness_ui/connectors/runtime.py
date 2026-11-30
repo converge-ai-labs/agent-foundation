@@ -66,11 +66,13 @@ class Connectors:
         owned: bool,
         signal: Callable[[], None],
         changed: Callable[[], Any],
+        offer_changed: Callable[[str], None],
         oauth: McpOAuth | None = None,
     ) -> None:
         self.store, self.catalog, self.owned = store, catalog, owned
         self.oauth = oauth
         self._signal, self._changed = signal, changed
+        self.offer_changed = offer_changed
         self._controllers: dict[str, Controller] = {}
         self._workers: dict[str, _Worker] = {}
         self._diagnostics: dict[str, str] = {}

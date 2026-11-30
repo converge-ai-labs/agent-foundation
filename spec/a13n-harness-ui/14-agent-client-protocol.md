@@ -63,6 +63,8 @@ WebUI shows the peer's effective model, thinking level, and mode when offered. S
 
 The Thread stores the matching session identity and effective option values separately from its continuation. Discovery preserves saved choices for options missing from the current snapshot. When a resident connection is lost before the first prompt, or the peer explicitly rejects that first prompt before any turn activity, recovery opens a new session with `session/new`. A completed prompt, observed turn activity, or an interrupted prompt with an unknown outcome keeps the session eligible for `session/resume` or `session/load` to preserve peer history. Both paths reapply supported saved options with the model first. Clear context retires the resident and clears its recoverable identity.
 
+The Host bounds idle, recoverable residents by recency and idle age. Retirement requires a settled or prewarmed session, matching saved identity and options, and peer support for load or resume. Active leases, pending or unknown outcomes, and prewarmed sessions with explicit choices that would need to be re-established on `session/new` stay resident.
+
 ### Active prompts and transcript
 
 Peers can negotiate `_meta.steering.supported` at initialization. `_session/steering` sends the active `sessionId` and multimodal `prompt` blocks (sharing the turn prompt-block builder for images, attachments, and Skill selections); `injected` confirms delivery and `promptRequired` does not. Text-only `_a13n/steer` gracefully converts retained file attachments to readable Host paths and rejects unretained unsupported binaries. An accepted native steer is recorded in the active transcript. An unknown outcome is not replayed.

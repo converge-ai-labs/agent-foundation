@@ -133,8 +133,12 @@ async def test_github_cli_aliases_never_receive_credentials(monkeypatch, host):
         assert await statuses.status(client, f"https://{host}/org/repo/issues/3") is None
 
 
-async def test_late_failure_preserves_concurrent_status():
+@pytest.mark.parametrize("response_code", [200, 429])
+async def test_concurrent_refresh_shares_request_and_preserves_cached_status_on_failure(monkeypatch, response_code):
+    now = 0.0
+    monkeypatch.setattr(github, "monotonic", lambda: now)
     started = asyncio.Event()
+    joined = asyncio.Event()
     release = asyncio.Event()
     requests = 0
 
@@ -142,22 +146,34 @@ async def test_late_failure_preserves_concurrent_status():
         nonlocal requests
         requests += 1
         if requests == 1:
-            started.set()
-            await release.wait()
-            return httpx2.Response(429)
-        return httpx2.Response(200, json={"title": "Merged now", "state": "closed", "merged": True})
+            return httpx2.Response(200, json={"title": "Still open", "state": "open"})
+        started.set()
+        await release.wait()
+        return httpx2.Response(response_code, json={"title": "Merged now", "state": "closed", "merged": True})
 
     statuses = github.GitHubLinkStatus(share_computer=False)
     url = "https://github.com/org/repo/pull/3"
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(handle)) as client:
-        slow = asyncio.create_task(statuses.status(client, url))
-        try:
+        cached = await statuses.status(client, url)
+        assert cached is not None and cached.status == "open"
+        now = 61.0
+
+        async def follow_refresh():
+            joined.set()
+            return await statuses.status(client, f"{url}/files")
+
+        async with asyncio.TaskGroup() as tasks:
+            owner = tasks.create_task(statuses.status(client, url))
             await asyncio.wait_for(started.wait(), timeout=5)
-            fresh = await statuses.status(client, url)
-            assert fresh is not None and fresh.status == "merged"
-        finally:
+            follower = tasks.create_task(follow_refresh())
+            await asyncio.wait_for(joined.wait(), timeout=5)
+            assert not follower.done()
             release.set()
-            late = await slow
-        assert late == fresh
+        fresh = owner.result()
+        assert follower.result() == fresh
         assert await statuses.status(client, url) == fresh
         assert requests == 2
+        if response_code == 200:
+            assert fresh is not None and fresh.status == "merged"
+        else:
+            assert fresh == cached

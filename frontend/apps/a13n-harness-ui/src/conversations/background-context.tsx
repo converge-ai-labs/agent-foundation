@@ -110,7 +110,8 @@ function ThreadBackgroundScope({
     threadId !== BOT_THREAD_ID &&
     !guest &&
     !shareId &&
-    !detail.data?.thread.memory_scope;
+    !!detail.data &&
+    !detail.data.thread.memory_scope;
   const linksQuery = useThreadLinks(linksEnabled ? threadId : undefined);
   const { worktrees, urls } = threadLinksLists(linksQuery.data);
   const history = useHistory(

@@ -9738,6 +9738,11 @@ export interface components {
             urls: components["schemas"]["UrlLinkView"][];
             /** Worktree Mode Available */
             worktree_mode_available: boolean;
+            /**
+             * Refresh Deferred
+             * @default false
+             */
+            refresh_deferred?: boolean;
         };
         /**
          * ThreadModelDisplay
@@ -11244,7 +11249,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "configuration" | "catalog" | "project" | "thread" | "root_operation" | "child_execution" | "thread_work" | "thread_links" | "draft" | "inbox";
+            kind: "configuration" | "catalog" | "project" | "thread" | "root_operation" | "child_execution" | "thread_work" | "thread_links" | "acp_commands" | "connector_offers" | "draft" | "inbox";
             /**
              * Root Thread Id
              * @default null
@@ -15357,7 +15362,9 @@ export interface operations {
     };
     thread_links_api_threads__thread_id__links_get: {
         parameters: {
-            query?: never;
+            query?: {
+                refresh?: "sync" | "background";
+            };
             header?: never;
             path: {
                 thread_id: string;

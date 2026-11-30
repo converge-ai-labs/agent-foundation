@@ -423,7 +423,7 @@ from a13n_harness_ui.thread_files import (
     ThreadFiles,
 )
 from a13n_harness_ui.thread_link_models import ThreadLinkKind, ThreadLinksView
-from a13n_harness_ui.thread_links import WORKTREE_PRESET, ThreadLinks
+from a13n_harness_ui.thread_links import WORKTREE_PRESET, LinkRefresh, ThreadLinks
 from a13n_harness_ui.thread_projection import ThreadProjectionService
 from a13n_harness_ui.thread_service import (
     MessageRewind,
@@ -1697,9 +1697,9 @@ class HarnessUiApp:
                 await self._summary_hub.publish(kind="thread", thread_id=coordinator_thread_id)
             return await self._projections.get_thread(thread.thread_id)
 
-    async def thread_links(self, thread_id: str) -> ThreadLinksView:
+    async def thread_links(self, thread_id: str, *, refresh: LinkRefresh = "sync") -> ThreadLinksView:
         async with self._operation():
-            return await self._thread_links.view(thread_id)
+            return await self._thread_links.view(thread_id, refresh=refresh)
 
     async def unlink_thread_resource(self, thread_id: str, kind: ThreadLinkKind, target: str) -> None:
         async with self._operation():
@@ -5138,6 +5138,9 @@ async def open_harness_ui_app(
                     owned=automation_owned,
                     signal=app._bot.signal_inputs,
                     changed=connector_changed,
+                    offer_changed=lambda thread_id: summary_hub.publish_nowait(
+                        kind="connector_offers", thread_id=thread_id
+                    ),
                     oauth=mcp_oauth,
                 )
                 compositions.connector_capture = app._connectors.capture
@@ -5217,6 +5220,7 @@ async def open_harness_ui_app(
                 await root_runs.start()
                 app._state = AppState.ready
                 async with create_task_group() as background:
+                    app._thread_links.start(background)
                     background.start_soon(browsers.prepare)
                     background.start_soon(run_official_model_updates)
                     memory_organizer.start(background)
@@ -5232,6 +5236,7 @@ async def open_harness_ui_app(
                     background.start_soon(app.subscription_usage.poll)
                     background.start_soon(app._prune_storage_periodically)
                     background.start_soon(app._maintain_read_models)
+                    background.start_soon(root_runs.maintain_acp_sessions)
                     if host_mode == "webui":
                         background.start_soon(environment_monitoring.run)
                     await recover_restart(restart_coordinator, root_runs, operator)

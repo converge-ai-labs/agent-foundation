@@ -9,7 +9,20 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Literal, TypedDict, cast
 
-from sqlalchemy import ColumnElement, Select, and_, case, delete, exists, func, or_, select, true, update
+from sqlalchemy import (
+    ColumnElement,
+    Select,
+    and_,
+    case,
+    delete,
+    exists,
+    func,
+    literal_column,
+    or_,
+    select,
+    true,
+    update,
+)
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.orm import aliased
 
@@ -247,7 +260,28 @@ class ThreadRepository:
                 raise StoreIntegrityError("Thread does not exist.", code="thread_missing")
             return record.acp_state_json
 
-    async def save_acp_state(self, thread_id: str, value: str) -> None:
+    async def idle_acp_state(self, thread_id: str) -> str | None:
+        async with short_session(self._sessions) as session:
+            row = (
+                await session.execute(
+                    select(ThreadRecord.acp_state_json, ThreadRecord.last_execution_json).where(
+                        ThreadRecord.thread_id == thread_id
+                    )
+                )
+            ).one_or_none()
+        if row is None:
+            return None
+        state, execution = row
+        if execution is not None and ThreadExecution.model_validate_json(execution).status in {
+            "preparing",
+            "running",
+            "suspended",
+            "unknown",
+        }:
+            return None
+        return state
+
+    async def save_acp_state(self, thread_id: str, value: str) -> bool:
         async with transaction(self._sessions) as session:
             record = await session.get(ThreadRecord, thread_id)
             if record is None:
@@ -257,6 +291,7 @@ class ThreadRepository:
             # Title ownership belongs to the metadata transaction, not a Run snapshot.
             state["peer_title"] = previous.get("peer_title")
             record.acp_state_json = json.dumps(state)
+            return state.get("commands", []) != previous.get("commands", [])
 
     async def external_context(self, thread_id: str) -> ExternalContext:
         """Read a detached latest value without loading or changing a checkpoint."""
@@ -810,6 +845,7 @@ class ThreadRepository:
         independent_only: bool = False,
         before: tuple[datetime, str] | None = None,
         limit: int = 20,
+        count: Literal["filtered", "unpartitioned", "none"] = "filtered",
     ) -> tuple[tuple[Thread, ...], int]:
         if not 1 <= limit <= 101:
             raise ValueError("Thread page is outside supported bounds")
@@ -822,48 +858,40 @@ class ThreadRepository:
             "activity": func.coalesce(ThreadRecord.activity_at, ThreadRecord.created_at),
             "touched": func.coalesce(ThreadRecord.touched_at, ThreadRecord.created_at),
         }[sort]
+        ordered_roots = sort == "touched" and not memory and not include_children and thread_ids is None and not unread
         async with short_session(self._sessions) as session:
-            statement = select(ThreadRecord)
+            by_project = project_id is not None or project_ids is not None or projectless
+            configuration_join = ThreadConfigurationRecord.thread_id == ThreadRecord.thread_id
+            statement = select(ThreadRecord, ThreadConfigurationRecord).join(
+                ThreadConfigurationRecord, configuration_join, isouter=not by_project
+            )
             count_statement = select(func.count()).select_from(ThreadRecord)
-            if project_id is not None or project_ids is not None or projectless:
-                statement = statement.join(
-                    ThreadConfigurationRecord,
-                    ThreadConfigurationRecord.thread_id == ThreadRecord.thread_id,
-                )
-                count_statement = count_statement.join(
-                    ThreadConfigurationRecord,
-                    ThreadConfigurationRecord.thread_id == ThreadRecord.thread_id,
-                )
-            predicates: list[ColumnElement[bool]] = [
-                ThreadRecord.memory_scope.is_not(None) if memory else ThreadRecord.memory_scope.is_(None)
-            ]
+            if by_project:
+                count_statement = count_statement.join(ThreadConfigurationRecord, configuration_join)
+            scope = [ThreadRecord.memory_scope.is_not(None) if memory else ThreadRecord.memory_scope.is_(None)]
+            if not include_children:
+                scope.append(ThreadRecord.parent_thread_id.is_(None))
+            predicates: list[ColumnElement[bool]] = []
             workers = select(CoordinatorWorkerRecord.worker_thread_id)
-            if coordinator_thread_id is not None:
-                predicates.append(
-                    ThreadRecord.thread_id.in_(
-                        workers.where(CoordinatorWorkerRecord.coordinator_thread_id == coordinator_thread_id)
-                    )
-                )
+            coordinator_workers = (
+                workers.where(CoordinatorWorkerRecord.coordinator_thread_id == coordinator_thread_id)
+                if coordinator_thread_id is not None
+                else None
+            )
             if independent_only:
                 predicates.extend((ThreadRecord.thread_id.not_in(workers),))
             if thread_ids is not None:
                 predicates.append(ThreadRecord.thread_id.in_(thread_ids))
-            if exclude_thread_ids:
-                predicates.append(ThreadRecord.thread_id.not_in(exclude_thread_ids))
             if project_id is not None:
                 predicates.append(ThreadConfigurationRecord.project_id == project_id)
             if project_ids is not None:
                 predicates.append(ThreadConfigurationRecord.project_id.in_(project_ids))
             if projectless:
                 predicates.append(ThreadConfigurationRecord.project_id.is_(None))
-            if not include_children:
-                predicates.append(ThreadRecord.parent_thread_id.is_(None))
             if archived_only:
                 predicates.append(ThreadRecord.archived.is_(True))
             elif not include_archived:
                 predicates.append(ThreadRecord.archived.is_(False))
-            if starred is not None:
-                predicates.append(ThreadRecord.starred.is_(starred))
             if unread is True:
                 predicates.append(ThreadRecord.unread == True)  # noqa: E712 - literal matches the partial index
                 predicates.append(ThreadRecord.thread_id.not_in(workers))
@@ -873,48 +901,54 @@ class ThreadRepository:
             if normalized:
                 pattern = f"%{_escape_like(normalized)}%"
                 predicates.append(ThreadRecord.search_text.like(pattern, escape="\\"))
-            if predicates:
-                statement = statement.where(*predicates)
-                count_statement = count_statement.where(*predicates)
+            # Activity partitions are exhaustive: its recent page counts the common scope once.
+            partition = []
+            if starred is not None:
+                partition.append(ThreadRecord.starred.is_(starred))
+            if exclude_thread_ids:
+                partition.append(ThreadRecord.thread_id.not_in(exclude_thread_ids))
+            # Unary + leaves IS NULL unchanged and keeps SQLite from preferring the
+            # single-column indexes over the matching touch-order partial index.
+            ordered_scope = (
+                [literal_column("+thread.memory_scope").is_(None), literal_column("+thread.parent_thread_id").is_(None)]
+                if ordered_roots
+                else scope
+            )
+            statement = statement.where(*ordered_scope, *predicates, *partition)
+            count_statement = count_statement.where(*scope, *predicates, *(partition if count == "filtered" else ()))
+            if coordinator_workers is not None:
+                membership = ThreadRecord.thread_id.in_(coordinator_workers)
+                count_statement = count_statement.where(membership)
+                statement = statement.where(
+                    coordinator_workers.where(
+                        CoordinatorWorkerRecord.worker_thread_id == ThreadRecord.thread_id
+                    ).exists()
+                    if ordered_roots
+                    else membership
+                )
             if before is not None:
                 before_updated_at, before_thread_id = before
                 statement = statement.where(
+                    # Expose the timestamp range to the expression index. The
+                    # second predicate resolves the equal-time tie by Thread ID.
+                    order_time <= before_updated_at,
                     or_(
                         order_time < before_updated_at,
                         and_(
                             order_time == before_updated_at,
                             ThreadRecord.thread_id < before_thread_id,
                         ),
-                    )
+                    ),
                 )
-            records = tuple(
-                (
-                    await session.execute(
-                        statement.order_by(order_time.desc(), ThreadRecord.thread_id.desc()).limit(limit)
-                    )
-                ).scalars()
+            records = await session.execute(
+                statement.order_by(order_time.desc(), ThreadRecord.thread_id.desc()).limit(limit)
             )
-            configuration_rows = (
-                ()
-                if not records
-                else tuple(
-                    (
-                        await session.execute(
-                            select(ThreadConfigurationRecord).where(
-                                ThreadConfigurationRecord.thread_id.in_(tuple(record.thread_id for record in records))
-                            )
-                        )
-                    ).scalars()
-                )
-            )
-            configurations = {row.thread_id: row for row in configuration_rows}
             values: list[Thread] = []
-            for record in records:
-                configuration = configurations.get(record.thread_id)
+            for record, configuration in records:
                 if configuration is None:
                     raise StoreIntegrityError("Thread configuration is missing.", code="thread_configuration_missing")
                 values.append(_thread_value(record, _configuration_value(configuration)))
-            total = int((await session.execute(count_statement)).scalar_one())
+            total = 0 if count == "none" else int((await session.execute(count_statement)).scalar_one())
             return tuple(values), total
 
     async def update_configuration(
@@ -1535,11 +1569,14 @@ class ChildExecutionRepository:
         ).join(roots, ThreadRecord.parent_thread_id == roots.c.thread_id)
         lineage = roots.union_all(descendants)
         async with short_session(self._sessions) as session:
-            count_rows = await session.execute(
+            rows = await session.execute(
                 select(
                     lineage.c.root_thread_id,
                     ChildExecutionRecord.status,
                     func.count(),
+                    func.json_group_array(ChildExecutionRecord.execution_id).filter(
+                        ChildExecutionRecord.status == "running"
+                    ),
                 )
                 .select_from(lineage)
                 .join(
@@ -1548,23 +1585,13 @@ class ChildExecutionRepository:
                 )
                 .group_by(lineage.c.root_thread_id, ChildExecutionRecord.status)
             )
-            running_rows = await session.execute(
-                select(lineage.c.root_thread_id, ChildExecutionRecord.execution_id)
-                .select_from(lineage)
-                .join(
-                    ChildExecutionRecord,
-                    ChildExecutionRecord.parent_thread_id == lineage.c.thread_id,
-                )
-                .where(ChildExecutionRecord.status == "running")
-                .order_by(lineage.c.root_thread_id, ChildExecutionRecord.execution_id)
-            )
         counts: dict[str, dict[ExecutionStatus, int]] = {thread_id: {} for thread_id in root_thread_ids}
-        for root_thread_id, status, count in count_rows:
+        running: dict[str, tuple[str, ...]] = {thread_id: () for thread_id in root_thread_ids}
+        for root_thread_id, status, count, ids in rows:
             counts[root_thread_id][cast(ExecutionStatus, status)] = int(count)
-        running: dict[str, list[str]] = {thread_id: [] for thread_id in root_thread_ids}
-        for root_thread_id, execution_id in running_rows:
-            running[root_thread_id].append(execution_id)
-        return counts, {key: tuple(value) for key, value in running.items()}
+            if status == "running":
+                running[root_thread_id] = tuple(sorted(json.loads(ids)))
+        return counts, running
 
     async def latest_for_child(self, child_thread_id: str) -> ChildExecutionHead | None:
         async with short_session(self._sessions) as session:

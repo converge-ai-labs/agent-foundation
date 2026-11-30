@@ -1451,6 +1451,25 @@ export function focusRefresh(frame: FocusFrame): ThreadRefresh | undefined {
   if (payload.type === "usage_report") return "usage";
 }
 
+export function matchingThreadSnapshot(
+  before: Schema<"ThreadDetail">,
+  after: Schema<"ThreadDetail">,
+) {
+  const left = before.thread;
+  const right = after.thread;
+  return (
+    (before.continuation_id ?? null) === (after.continuation_id ?? null) &&
+    left.metadata_version === right.metadata_version &&
+    left.configuration.version === right.configuration.version &&
+    (left.read_state_version ?? 0) === (right.read_state_version ?? 0) &&
+    left.completion?.version === right.completion?.version &&
+    left.root_activity?.receipt_id === right.root_activity?.receipt_id &&
+    left.root_activity?.state === right.root_activity?.state &&
+    left.last_execution?.execution_id === right.last_execution?.execution_id &&
+    left.last_execution?.status === right.last_execution?.status
+  );
+}
+
 export function watchThread(
   transport: Transport,
   threadId: string,
@@ -1458,19 +1477,24 @@ export function watchThread(
   changed: () => void,
   connection: (value: string) => void,
   invalidate: (reason: ThreadRefresh) => void,
-  snapshotReceived?: (snapshot: Schema<"ThreadFocusSnapshot">) => void,
+  snapshotReceived?: (
+    snapshot: Schema<"ThreadFocusSnapshot">,
+    requestedAt: number,
+  ) => boolean | void,
 ) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let failures = 0;
   let snapshotRetryAvailable = true;
   let cursorUsed = false;
   let replacement: FocusDisplay | undefined;
-  let reconcileReplacement = false;
+  let reconcileAfterReset = false;
+  let snapshotRequestedAt = Date.now();
   let restarting = false;
   const subscription = transport.realtime.subscribe({
     stream: "focus",
     root: threadId,
     cursor: () => {
+      snapshotRequestedAt = Date.now();
       const value = display.cursor;
       cursorUsed = value !== undefined;
       return value;
@@ -1506,9 +1530,7 @@ export function watchThread(
         }
         if (frame.kind === "snapshot") {
           display.cursor = undefined;
-          reconcileReplacement = !!display.snapshot;
           replacement = new FocusDisplay();
-          snapshotReceived?.(frame.snapshot);
         }
         (replacement ?? display).accept(frame);
         if (replacement) {
@@ -1521,12 +1543,19 @@ export function watchThread(
             (display.runId && display.blocks.size
               ? Object.assign(new FocusDisplay(), display)
               : undefined);
+          const next = replacement.snapshot!;
+          const previous = display.snapshot;
+          const reconcile =
+            reconcileAfterReset ||
+            (previous &&
+              (previous.epoch !== next.epoch ||
+                !matchingThreadSnapshot(previous.thread, next.thread)));
+          const cachedChanged = snapshotReceived?.(next, snapshotRequestedAt);
           Object.assign(display, replacement);
           display.retainedPresentation = retained;
           replacement = undefined;
-          // The prefix seeds cold state. Only a replacement needs HTTP
-          // reconciliation; do not refetch a just-started initial history read.
-          if (reconcileReplacement) invalidate("reconcile");
+          reconcileAfterReset = false;
+          if (reconcile || cachedChanged) invalidate("reconcile");
         }
         const reason = focusRefresh(frame);
         if (reason) invalidate(reason);
@@ -1539,6 +1568,7 @@ export function watchThread(
         // and normal Run transitions never reconnect the physical socket.
         display.cursor = undefined;
         display.processes.end();
+        reconcileAfterReset ||= !!display.snapshot;
         replacement = undefined;
         restarting = true;
         if (!display.ready) display.reset();
@@ -1568,7 +1598,7 @@ export function watchThread(
       restarting = false;
       replacement = undefined;
       snapshotRetryAvailable = true;
-      reconcileReplacement = false;
+      reconcileAfterReset = false;
       display.reset();
       connection("Loading current output");
       subscription.restart();

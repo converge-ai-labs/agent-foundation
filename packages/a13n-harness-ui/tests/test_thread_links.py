@@ -219,3 +219,57 @@ async def test_guest_cannot_read_unlink_or_probe_owner_status(tmp_path, monkeypa
         assert probes == [url]
         assert (await client.request("DELETE", owner_route, json=body, headers=owner)).status_code == 204
         assert await app._store.threads.links(thread_id) == ()
+
+
+async def test_background_links_return_cached_targets_and_signal_only_changes(tmp_path, monkeypatch):
+    from a13n_harness_ui import thread_links
+    from a13n_harness_ui.github_link_status import GitHubLinkStatus
+    from a13n_harness_ui.thread_link_models import GitHubLinkView
+    from anyio import Event, fail_after, move_on_after
+
+    monkeypatch.setattr(thread_links, "_MAX_REFRESHES", 2)
+    started, release = Event(), Event()
+    calls = []
+
+    async def fetch(self, client, resource, token):
+        calls.append(resource)
+        started.set()
+        await release.wait()
+        return GitHubLinkView(kind="pr", number=8, status="open", title="Ready")
+
+    async def no_token(self, host):
+        return None
+
+    monkeypatch.setattr(GitHubLinkStatus, "_fetch", fetch)
+    monkeypatch.setattr(GitHubLinkStatus, "_token", no_token)
+    async with shared_server(tmp_path, share_computer=True) as (_, app, client):
+        first, other, deferred = [(await app.create_thread()).thread_id for _ in range(3)]
+        target = "https://github.com/example/project/pull/8"
+        params = {"refresh": "background"}
+        headers = {"Authorization": "Bearer owner-test-key"}
+        for thread_id in (first, other, deferred):
+            await app._thread_links.link(thread_id, "url", target, None, allow_host_git=False)
+        async with app._summary_hub.subscribe() as summary:
+            with fail_after(5):
+                for thread_id in (first, first, other):
+                    response = await client.get(f"/api/threads/{thread_id}/links", params=params, headers=headers)
+                    assert response.status_code == 200, response.text
+                    assert response.json()["urls"][0]["github"]["title"] is None
+                await started.wait()
+                waiting = await client.get(f"/api/threads/{deferred}/links", params=params, headers=headers)
+                assert waiting.json()["refresh_deferred"] is True
+                release.set()
+                observed = set()
+                while len(observed) < 2:
+                    event = await summary.receive()
+                    if event.kind == "thread_links":
+                        observed.add(event.thread_id)
+                assert observed == {first, other}
+                updated = await client.get(f"/api/threads/{deferred}/links", params=params, headers=headers)
+                assert updated.json()["refresh_deferred"] is False
+                assert updated.json()["urls"][0]["github"]["title"] == "Ready"
+            with move_on_after(0.1) as unchanged:
+                while (await summary.receive()).kind != "thread_links":
+                    pass
+            assert unchanged.cancel_called
+            assert len(calls) == 1

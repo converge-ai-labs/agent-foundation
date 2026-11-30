@@ -24,14 +24,14 @@ from a13n_harness.input import RunInputValue
 from a13n_harness.usage import RunUsageSummary
 from a13n_logging import get_logger
 from ag_ui.core import CustomEvent
-from anyio import CancelScope, Event, Lock, create_task_group, get_cancelled_exc_class, move_on_after, to_thread
+from anyio import CancelScope, Event, Lock, create_task_group, get_cancelled_exc_class, move_on_after, sleep, to_thread
 from anyio.abc import TaskGroup
 from pydantic import JsonValue, TypeAdapter, ValidationError
 from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.messages import TextContent
 
 from a13n_harness_ui.acp_execution import AcpTurn
-from a13n_harness_ui.acp_sessions import AcpOption, AcpOptionChange
+from a13n_harness_ui.acp_sessions import IDLE_SESSION_LIMIT, AcpOption, AcpOptionChange
 from a13n_harness_ui.bot_models import BOT_THREAD_ID
 from a13n_harness_ui.browser_handback import BrowserHandback
 from a13n_harness_ui.diagnostics import exception_feedback
@@ -174,6 +174,7 @@ class RootRunCoordinator:
         self._observation = observation or UiObservation()
         self._restart = restart_coordinator
         self._executor = executor
+        self._acp_prune_lock = Lock()
         self._predictions: dict[str, CancelScope] = {}
         self._touch_thread = touch_thread
         self._save_execution = save_execution
@@ -359,11 +360,50 @@ class RootRunCoordinator:
             return self._executor.acp_sessions.options(thread_id)
         try:
             async with self.require_inactive(thread_id, clear_interaction=False):
-                return await self._executor.prepare_acp_options(thread_id, change)
+                options = await self._executor.prepare_acp_options(thread_id, change)
         except RunCoordinationError as exc:
             if change is None and exc.code == "thread_run_active":
                 return self._executor.acp_sessions.options(thread_id)
             raise
+        if options:
+            await self._prune_idle_acp(keep=thread_id)
+        return options
+
+    async def maintain_acp_sessions(self) -> None:
+        while self._accepting:
+            await sleep(15)
+            await self._prune_idle_acp()
+
+    async def _prune_idle_acp(self, *, keep: str | None = None) -> None:
+        if not self._accepting or self._acp_prune_lock.locked():
+            return
+        async with self._acp_prune_lock:
+            sessions = self._executor.acp_sessions
+            candidates = sessions.idle_candidates()
+            remaining = len(candidates)
+            for thread_id in candidates:
+                if not self._accepting:
+                    return
+                if thread_id == keep:
+                    continue
+                if remaining <= IDLE_SESSION_LIMIT and not sessions.idle_expired(thread_id):
+                    break
+                if (
+                    thread_id in self._thread_fences
+                    or thread_id in self._active_by_thread
+                    or thread_id in self._message_edits
+                    or thread_id in self._interaction_waits
+                ):
+                    remaining -= 1
+                    continue
+                # The fence pins admission, option writes and clear-context while
+                # checking the durable state and retiring this idle resident.
+                try:
+                    async with self._thread_fence(thread_id):
+                        await self._executor.retire_idle_acp(thread_id)
+                except Exception:
+                    get_logger(__name__).warning("Could not retire idle ACP session: %s", thread_id, exc_info=True)
+                remaining -= 1
 
     @asynccontextmanager
     async def message_branch_source(self, thread_id: str) -> AsyncGenerator[MessageBranchSource | None]:

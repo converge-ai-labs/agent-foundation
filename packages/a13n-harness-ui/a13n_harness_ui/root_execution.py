@@ -282,7 +282,15 @@ class RootRunExecutor:
         return AcpSessionState.model_validate_json(value) if value is not None else None
 
     async def _save_acp_state(self, thread_id: str, state: AcpSessionState) -> None:
-        await self._store.threads.save_acp_state(thread_id, state.model_dump_json())
+        commands_changed = await self._store.threads.save_acp_state(thread_id, state.model_dump_json())
+        if commands_changed and self._summary_hub is not None:
+            await self._summary_hub.publish(kind="acp_commands", thread_id=thread_id)
+
+    async def retire_idle_acp(self, thread_id: str) -> bool:
+        saved = await self._store.threads.idle_acp_state(thread_id)
+        return saved is not None and await self.acp_sessions.retire_idle(
+            thread_id, AcpSessionState.model_validate_json(saved)
+        )
 
     def _acp_turn(
         self,
@@ -446,6 +454,7 @@ class RootRunExecutor:
             except (RequestError, ConnectionError, TimeoutError) as exc:
                 raise ThreadError("Could not open the external ACP session.", code="acp_session_unavailable") from exc
         if change is None:
+            self.acp_sessions.touch(thread_id)
             return self.acp_sessions.options(thread_id)
         previous_option = next((item for item in self.acp_sessions.options(thread_id) if item.id == change.id), None)
         options, unrestored = await self.acp_sessions.set_option(thread_id, change)

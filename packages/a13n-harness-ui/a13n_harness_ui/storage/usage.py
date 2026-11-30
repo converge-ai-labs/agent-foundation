@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 from collections import OrderedDict, defaultdict
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -27,7 +27,7 @@ from a13n_harness.usage import (
 from a13n_logging import get_logger
 from anyio import sleep, to_thread
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
-from sqlalchemy import DateTime, func, literal, select, text, true, type_coerce, union_all
+from sqlalchemy import DateTime, func, literal, or_, select, text, true, type_coerce, union_all
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -35,10 +35,11 @@ from sqlalchemy.sql import Select
 
 from a13n_harness_ui.errors import StoreIntegrityError
 from a13n_harness_ui.model_presets import configured_price_entry
+from a13n_harness_ui.retained_size import retained_size
 
 from .database import DatabaseSessions, short_session, transaction
-from .models import ThreadRecord, ThreadUsageRecord, UsageModelRecord
-from .usage_index import fact, index_facts, usage_model
+from .models import ThreadRecord, ThreadUsageRecord, UsageFactRecord, UsageModelRecord
+from .usage_index import fact, index_facts, unpack_usage_row, usage_model
 
 if TYPE_CHECKING:
     from a13n_harness_ui.composition.models import ResolvedModelRecipe
@@ -85,6 +86,16 @@ def _prepare_snapshot_write(
     now = datetime.now(UTC)
     payload = _StoredSnapshot(snapshot=snapshot, observed_through=now).model_dump_json()
     return payload, now, receipts, tuple(r for r in snapshot.records if known.get(r.record_id) != r)
+
+
+def _prepare_snapshot_facts(
+    snapshot: UsageSnapshot, previous_payload: str | None, index_all: bool
+) -> tuple[str, datetime, dict[str, ProviderUsageRecord], list[dict[str, object]]] | None:
+    prepared = _prepare_snapshot_write(snapshot, previous_payload)
+    if prepared is None:
+        return None
+    payload, now, receipts, changed = prepared
+    return payload, now, receipts, [fact(record) for record in (snapshot.records if index_all else changed)]
 
 
 @dataclass(frozen=True, slots=True)
@@ -329,24 +340,22 @@ class _Aggregation:
         )
 
 
-_USAGE_ROW = TypeAdapter(Annotated[_StoredSnapshot | UsageRecord, Field(discriminator="kind")])
-
-
 @dataclass(frozen=True, slots=True)
 class _DecodedUsageRow:
     payload_json: str
     revision: int
     observed_through: datetime | None
     records: tuple[UsageRecord, ...]
+    retained_bytes: int
 
 
 class _UsageRowCache:
-    """Share decoded rows between a repository's usage readers, within a source JSON budget."""
+    """Share immutable decoded rows within a budget for JSON and their Python object graph."""
 
-    def __init__(self, max_payload_bytes: int = 96 * 1024 * 1024) -> None:
+    def __init__(self, max_bytes: int = 96 * 1024 * 1024) -> None:
         self._rows: OrderedDict[int, _DecodedUsageRow] = OrderedDict()
-        self._payload_bytes = 0
-        self._max_payload_bytes = max_payload_bytes
+        self._bytes = 0
+        self._max_bytes = max_bytes
         self._lock = Lock()
 
     def decode(self, sequence: int, payload_json: str) -> _DecodedUsageRow:
@@ -358,34 +367,32 @@ class _UsageRowCache:
                 self._rows.move_to_end(sequence)
                 return cached
 
-        stored = _USAGE_ROW.validate_json(payload_json)
-        if isinstance(stored, _StoredSnapshot):
-            row = _DecodedUsageRow(
-                payload_json, stored.snapshot.sequence, stored.observed_through, stored.snapshot.records
-            )
-        else:
-            row = _DecodedUsageRow(payload_json, 0, None, (stored,))
-
-        size = getsizeof(payload_json)
+        revision, observed_through, records = unpack_usage_row(payload_json)
+        # Include the row and LRU entry overhead in addition to the retained values.
+        size = getsizeof(payload_json) + retained_size(records) + getsizeof(observed_through) + 192
+        row = _DecodedUsageRow(payload_json, revision, observed_through, records, size)
         with self._lock:
             cached = self._rows.get(sequence)
             if cached is not None:
+                if cached.payload_json == payload_json:
+                    self._rows.move_to_end(sequence)
+                    return cached
                 # An older read can finish decoding after a newer revision.
                 if row.revision < cached.revision:
                     return row
                 del self._rows[sequence]
-                self._payload_bytes -= getsizeof(cached.payload_json)
-            if size <= self._max_payload_bytes:
+                self._bytes -= cached.retained_bytes
+            if size <= self._max_bytes:
                 self._rows[sequence] = row
-                self._payload_bytes += size
-                while self._payload_bytes > self._max_payload_bytes or len(self._rows) > 4096:
+                self._bytes += size
+                while self._bytes > self._max_bytes or len(self._rows) > 4096:
                     _, evicted = self._rows.popitem(last=False)
-                    self._payload_bytes -= getsizeof(evicted.payload_json)
+                    self._bytes -= evicted.retained_bytes
         return row
 
 
 def _latest_root_from_rows(
-    raw_rows: list[tuple[int, str]],
+    raw_rows: Sequence[tuple[int, str]],
     *,
     run_id: str | None,
     row_cache: _UsageRowCache,
@@ -409,8 +416,8 @@ def _latest_root_from_rows(
 
 def _build_usage_snapshot(
     thread_id: str,
-    raw_rows: list[tuple[int, bool, str, datetime, datetime | None]],
-    recipe_rows: list[tuple[str, str | None, str | None]],
+    raw_rows: Sequence[tuple[int, bool, str, datetime]],
+    recipe_rows: Sequence[tuple[str, str | None, str | None]],
     model_identities: Mapping[str, tuple[str, str]] | None,
     row_cache: _UsageRowCache,
 ) -> ThreadUsageView:
@@ -425,10 +432,9 @@ def _build_usage_snapshot(
     deduped: list[tuple[int, bool, UsageRecord, datetime, datetime]] = []
     seen: set[str] = set()
     run_last_seq: dict[str, int] = {}
-    for sequence, descendant, payload_json, observed_at, extracted_through in raw_rows:
+    for sequence, descendant, payload_json, observed_at in raw_rows:
         row = row_cache.decode(sequence, payload_json)
-        observed_through = extracted_through if extracted_through is not None else row.observed_through
-        effective_through = observed_through if observed_through is not None else observed_at
+        effective_through = row.observed_through or observed_at
         for record in row.records:
             if record.record_id in seen:
                 continue
@@ -460,11 +466,30 @@ def _build_usage_snapshot(
     return aggregate.view(thread_id, models)
 
 
-def _contributions(root_id: str | Select[tuple[str]], *, root_only: bool = False):
+def _contributions(root_id: str | Select[tuple[str]], *, root_only: bool = False, record_ids: tuple[str, ...] = ()):
     """Flatten current scopes and legacy facts, retaining the first receipt attribution."""
     # Extract envelope metadata once per scope, not once per contribution.
     # Without materialization SQLite flattens the CTE and reparses a complete
     # growing snapshot for each record, making these reads quadratic.
+    scope_predicates = [
+        ThreadUsageRecord.root_thread_id == root_id
+        if isinstance(root_id, str)
+        else ThreadUsageRecord.root_thread_id.in_(root_id),
+    ]
+    if root_only:
+        scope_predicates.append(ThreadUsageRecord.descendant.is_(False))
+    if record_ids:
+        known_winner = select(UsageFactRecord.sequence).where(
+            UsageFactRecord.root_thread_id == root_id
+            if isinstance(root_id, str)
+            else UsageFactRecord.root_thread_id.in_(root_id),
+            UsageFactRecord.record_id.in_(record_ids),
+        )
+        # The migration trigger invalidates coverage when an older App replaces
+        # payload_json. Such scopes can introduce an earlier winner than the index.
+        scope_predicates.append(
+            or_(ThreadUsageRecord.indexed_through.is_(None), ThreadUsageRecord.sequence.in_(known_winner))
+        )
     scopes = (
         select(
             ThreadUsageRecord.sequence,
@@ -477,12 +502,7 @@ def _contributions(root_id: str | Select[tuple[str]], *, root_only: bool = False
                 func.json_extract(ThreadUsageRecord.payload_json, "$.observed_through"), DateTime(timezone=True)
             ).label("observed_through"),
         )
-        .where(
-            ThreadUsageRecord.root_thread_id == root_id
-            if isinstance(root_id, str)
-            else ThreadUsageRecord.root_thread_id.in_(root_id),
-            ThreadUsageRecord.descendant.is_(False) if root_only else true(),
-        )
+        .where(*scope_predicates)
         .cte("usage_scopes")
         .prefix_with("MATERIALIZED")
     )
@@ -512,15 +532,16 @@ def _contributions(root_id: str | Select[tuple[str]], *, root_only: bool = False
         .where(table.kind == "snapshot")
     )
     facts = union_all(legacy, current).cte("usage_contributions")
-    ranked = select(
+    identity = func.json_extract(facts.c.payload, "$.record_id")
+    rank = select(
         facts,
         func.row_number()
-        .over(
-            partition_by=(facts.c.root_thread_id, func.json_extract(facts.c.payload, "$.record_id")),
-            order_by=(facts.c.sequence, facts.c.ordinal),
-        )
+        .over(partition_by=(facts.c.root_thread_id, identity), order_by=(facts.c.sequence, facts.c.ordinal))
         .label("position"),
-    ).cte("distinct_usage")
+    )
+    if record_ids:
+        rank = rank.where(identity.in_(record_ids))
+    ranked = rank.cte("distinct_usage")
     return select(ranked).where(ranked.c.position == 1).subquery()
 
 
@@ -626,12 +647,15 @@ class ThreadUsageRepository:
                 previous_payload = None if previous is None else previous.payload_json
             # Validation and serialization grow with the ledger. Neither a connection
             # nor SQLite's single writer may be held while that worker runs.
-            prepared = await to_thread.run_sync(_prepare_snapshot_write, snapshot, previous_payload)
+            prepared = await to_thread.run_sync(
+                _prepare_snapshot_facts,
+                snapshot,
+                previous_payload,
+                previous is None or previous.indexed_through is None,
+            )
             if prepared is None:
                 return
-            payload, now, receipts, changed = prepared
-            records = snapshot.records if previous is None or previous.indexed_through is None else changed
-            facts_to_publish = [fact(r) for r in records]
+            payload, now, receipts, facts_to_publish = prepared
             async with transaction(self._sessions) as session:
                 row = await session.scalar(query)
                 if row is not None and row.origin_thread_id != thread_id:
@@ -643,14 +667,10 @@ class ThreadUsageRepository:
                 # A provider receipt may be returned by several independent scopes.
                 # Check new IDs under the writer lock and charge their first owner only.
                 if receipts:
-                    facts = _contributions(root_id)
-                    for start in range(0, len(receipts), _BATCH):
-                        ids = tuple(receipts)[start : start + _BATCH]
-                        payloads = await session.scalars(
-                            select(facts.c.payload).where(
-                                func.json_extract(facts.c.payload, "$.record_id").in_(ids),
-                            )
-                        )
+                    ids = tuple(receipts)
+                    for start in range(0, len(ids), _BATCH):
+                        facts = _contributions(root_id, record_ids=ids[start : start + _BATCH])
+                        payloads = await session.scalars(select(facts.c.payload))
                         for prior_payload in payloads:
                             prior = _RECORD.validate_json(prior_payload)
                             if (
@@ -728,12 +748,8 @@ class ThreadUsageRepository:
                 payload = existing.payload_json if existing is not None else None
                 if payload is None:
                     # A no-state terminal may repeat a fact already delivered in a scope.
-                    facts = _contributions(root_id)
-                    payload = await session.scalar(
-                        select(facts.c.payload).where(
-                            func.json_extract(facts.c.payload, "$.record_id") == record.record_id,
-                        )
-                    )
+                    facts = _contributions(root_id, record_ids=(record.record_id,))
+                    payload = await session.scalar(select(facts.c.payload))
                 if payload is not None:
                     prior = _RECORD.validate_json(payload)
                     # Provider receipt identity is global to a family; attribution is first-observed.
@@ -779,26 +795,20 @@ class ThreadUsageRepository:
     async def latest_root_request(self, *, thread_id: str, run_id: str | None = None) -> ModelUsageRecord | None:
         """Return the latest primary root request with reported usage for context occupancy."""
         async with short_session(self._sessions) as session:
-            raw_rows = [
-                (int(seq), str(payload))
-                for seq, payload, _ in (
+            raw_rows = (
+                (
                     await session.execute(
-                        select(
-                            ThreadUsageRecord.sequence,
-                            ThreadUsageRecord.payload_json,
-                            type_coerce(
-                                func.json_extract(ThreadUsageRecord.payload_json, "$.observed_through"),
-                                DateTime(timezone=True),
-                            ).label("observed_through"),
-                        )
+                        select(ThreadUsageRecord.sequence, ThreadUsageRecord.payload_json)
                         .where(
                             ThreadUsageRecord.root_thread_id == thread_id,
                             ThreadUsageRecord.descendant.is_(False),
                         )
                         .order_by(ThreadUsageRecord.sequence)
                     )
-                ).all()
-            ]
+                )
+                .tuples()
+                .all()
+            )
         if not raw_rows:
             return None
         return await to_thread.run_sync(
@@ -815,33 +825,33 @@ class ThreadUsageRepository:
             root_id = await self._root_id(session, thread_id)
             if root_id != thread_id:
                 raise ValueError("Thread usage is available for root Threads.")
-            raw_rows = [
-                (int(seq), bool(desc), str(payload), obs, obs_through)
-                for seq, desc, payload, obs, obs_through in (
+            raw_rows = (
+                (
                     await session.execute(
                         select(
                             ThreadUsageRecord.sequence,
                             ThreadUsageRecord.descendant,
                             ThreadUsageRecord.payload_json,
                             ThreadUsageRecord.observed_at,
-                            type_coerce(
-                                func.json_extract(ThreadUsageRecord.payload_json, "$.observed_through"),
-                                DateTime(timezone=True),
-                            ).label("observed_through"),
                         )
                         .where(ThreadUsageRecord.root_thread_id == root_id)
                         .order_by(ThreadUsageRecord.sequence)
                     )
-                ).all()
-            ]
-            recipe_rows = [
-                (str(recipe_id), model_id, route)
-                for recipe_id, model_id, route in (
+                )
+                .tuples()
+                .all()
+            )
+            recipe_rows = (
+                (
                     await session.execute(
                         select(UsageModelRecord.recipe_id, UsageModelRecord.model_id, UsageModelRecord.route)
                     )
-                ).all()
-            ]
+                )
+                .tuples()
+                .all()
+                if raw_rows
+                else ()
+            )
         return await to_thread.run_sync(
             _build_usage_snapshot,
             thread_id,

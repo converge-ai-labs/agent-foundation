@@ -12,7 +12,7 @@ import {
   PopoverTitle,
   ScrollArea,
 } from "a13n-ui";
-import { useOperation, useThreads } from "./queries";
+import { useOperation } from "./queries";
 import { HelpTip } from "../shell/help-tip";
 import { ErrorNotice } from "../shell/ui";
 import { useTranslation } from "../i18n";
@@ -52,13 +52,23 @@ export function ComposerStatus({
   const { t, i18n } = useTranslation();
   const { enabled: debug } = useDebug();
   const guest = useGuestAccess();
-  const activity = useThreads(threadId, undefined, true, {
-    enabled: !receipt && !guest,
+  const { client } = useTransport();
+  const [detail, setDetail] = useState<string | null>(null);
+  const activity = useQuery({
+    queryKey: ["thread", threadId, "status"],
+    enabled: !!threadId && !receipt && !guest && debug,
+    queryFn: async ({ signal }) => {
+      const rows = await result(
+        client.POST("/api/threads/activity/lookup", {
+          body: { thread_ids: [threadId] },
+          signal,
+        }),
+      );
+      return rows.find((row) => row.thread.thread_id === threadId) ?? null;
+    },
   });
   const observed = useOperation(threadId, receipt);
-  const row = activity.data?.pages
-    .flatMap((page) => page.rows)
-    .find((row) => row.thread.thread_id === threadId);
+  const row = activity.data;
   const operation = observed.data ?? row?.latest_operation;
   const mainAccount = operation
     ? operation.main_account
@@ -67,9 +77,9 @@ export function ComposerStatus({
     busy ||
     operation?.status === "running" ||
     operation?.status === "preparing";
-  const { client } = useTransport();
+  const inspectionEnabled = !guest && (debug || detail !== null);
   const inspection = useQuery({
-    enabled: !guest,
+    enabled: inspectionEnabled,
     queryKey: ["thread", threadId, "configuration"],
     queryFn: ({ signal }) =>
       result(
@@ -90,7 +100,6 @@ export function ComposerStatus({
   const context = useContextUsage(threadId);
   const contextBody = useRef<HTMLDivElement>(null);
   const [now, setNow] = useState(Date.now);
-  const [detail, setDetail] = useState<string | null>(null);
   useEffect(() => {
     if (!active) return;
     setNow(Date.now());
@@ -138,10 +147,10 @@ export function ComposerStatus({
   const contextLabel = percent == null ? "—" : `${Math.round(percent)}%`;
   const stale = !!(
     usage.error ||
-    inspection.error ||
+    (inspectionEnabled && inspection.error) ||
     context.error ||
     observed.error ||
-    activity.error
+    (debug && activity.error)
   );
   return (
     <div className={styles.bar}>
@@ -270,9 +279,9 @@ export function ComposerStatus({
                     onClick={() => {
                       void usage.refetch();
                       void context.refetch();
-                      if (!guest) void inspection.refetch();
+                      if (inspectionEnabled) void inspection.refetch();
                       if (receipt) void observed.refetch();
-                      else if (!guest) void activity.refetch();
+                      else if (debug && !guest) void activity.refetch();
                     }}
                   >
                     <ArrowClockwise />
@@ -319,9 +328,9 @@ export function ComposerStatus({
                       error={
                         usage.error ||
                         context.error ||
-                        inspection.error ||
+                        (inspectionEnabled && inspection.error) ||
                         observed.error ||
-                        activity.error
+                        (debug && activity.error)
                       }
                     />
                   </div>

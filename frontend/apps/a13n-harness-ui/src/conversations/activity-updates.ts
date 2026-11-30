@@ -2,6 +2,7 @@ import type { InfiniteData, Query, QueryClient } from "@tanstack/react-query";
 import { result, type Schema, type Transport } from "../transport/client";
 import { scheduleRefresh } from "./refresh";
 import { retainThreadSelections } from "./thread-updates";
+import type { ResultTracker } from "./results";
 
 type ObservedRow = Row & { observedAt?: number };
 type Page = Schema<"ThreadActivityPage"> & {
@@ -12,7 +13,7 @@ type Page = Schema<"ThreadActivityPage"> & {
 };
 type Row = Schema<"ThreadActivityView">;
 type Pending = {
-  ids: Set<string>;
+  ids: Map<string, ResultTracker | undefined>;
   timer?: ReturnType<typeof setTimeout>;
   running: boolean;
 };
@@ -20,7 +21,11 @@ const pending = new WeakMap<QueryClient, Pending>();
 
 function belongs(query: Query, row: Row, client: QueryClient) {
   const [, , projectId, archived, scope, , archivedOnly] = query.queryKey;
+  const [, , , , , , , , , coordinatorId, independentOnly] = query.queryKey;
   const thread = row.thread;
+  if (coordinatorId && thread.coordinator_thread_id !== coordinatorId)
+    return false;
+  if (independentOnly && thread.role === "worker") return false;
   if (archivedOnly ? !thread.archived : !archived && thread.archived)
     return false;
   const project = thread.configuration.project_id;
@@ -96,7 +101,14 @@ export function applyActivityUpdates(
         !old ||
         !next ||
         !belongs(query, next, client) ||
-        query.queryKey[1] ||
+        (query.queryKey[1] &&
+          (old.thread.title !== next.thread.title ||
+            old.thread.excerpt?.first_input !==
+              next.thread.excerpt?.first_input ||
+            old.thread.excerpt?.latest_input !==
+              next.thread.excerpt?.latest_input ||
+            old.thread.excerpt?.latest_reply !==
+              next.thread.excerpt?.latest_reply)) ||
         old.thread.touched_at !== next.thread.touched_at ||
         old.thread.archived !== next.thread.archived ||
         old.thread.starred !== next.thread.starred ||
@@ -148,6 +160,7 @@ export function refreshActivity(
   client: QueryClient,
   transport: Transport,
   threadId: string,
+  results?: ResultTracker | null,
 ) {
   if (transport.shareId) {
     void client.invalidateQueries({ queryKey: ["shared-threads"] });
@@ -155,10 +168,10 @@ export function refreshActivity(
   }
   let work = pending.get(client);
   if (!work) {
-    work = { ids: new Set(), running: false };
+    work = { ids: new Map(), running: false };
     pending.set(client, work);
   }
-  work.ids.add(threadId);
+  work.ids.set(threadId, results ?? work.ids.get(threadId));
   if (work.timer || work.running) return;
   const batch = work;
   batch.timer = setTimeout(() => {
@@ -166,17 +179,25 @@ export function refreshActivity(
     batch.running = true;
     void (async () => {
       while (batch.ids.size) {
-        const ids = [...batch.ids].slice(0, 100);
+        const entries = [...batch.ids].slice(0, 100);
+        const ids = entries.map(([id]) => id);
         ids.forEach((id) => batch.ids.delete(id));
+        const fallback = () => {
+          for (const [id, tracker] of entries) tracker?.invalidate(id);
+        };
         const queries = client
           .getQueryCache()
           .findAll({ queryKey: ["threads"] });
-        if (!queries.length) continue;
+        if (!queries.length) {
+          fallback();
+          continue;
+        }
         // Do not wait for unrelated pagination before looking up this Thread.
         // applyActivityUpdates reconciles affected lists whose reads overlap.
         const observed = new Map(
           queries.map((query) => [query, query.state.data]),
         );
+        const observedAt = Date.now();
         try {
           const rows = await result(
             transport.client.POST("/api/threads/activity/lookup", {
@@ -184,16 +205,34 @@ export function refreshActivity(
             }),
           );
           if (
-            !queries.some(
+            queries.some(
               (query) => client.getQueryCache().get(query.queryHash) === query,
             )
           )
-            return;
-          applyActivityUpdates(client, rows, ids, observed);
+            applyActivityUpdates(client, rows, ids, observed);
+          const trackers = new Map<ResultTracker, string[]>();
+          for (const [id, tracker] of entries) {
+            if (tracker) {
+              const requested = trackers.get(tracker) ?? [];
+              requested.push(id);
+              trackers.set(tracker, requested);
+            }
+          }
+          for (const [tracker, requested] of trackers) {
+            const matching = new Set(requested);
+            tracker.observeLookup(
+              requested,
+              rows.flatMap(({ thread }) =>
+                matching.has(thread.thread_id) ? [thread] : [],
+              ),
+              observedAt,
+            );
+          }
         } catch {
           // A failed lookup cannot establish membership: the hint may introduce
           // a new row. Reconcile captured collections once, without spinning or
           // relying on valid resume (which deliberately skips full refreshes).
+          fallback();
           scheduleRefresh(client, (query) => queries.includes(query));
         }
       }

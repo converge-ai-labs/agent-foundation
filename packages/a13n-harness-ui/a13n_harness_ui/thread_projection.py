@@ -6,11 +6,11 @@ import base64
 import hashlib
 import json
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import datetime
 from functools import partial
 from time import monotonic
-from typing import Literal
+from typing import Literal, TypedDict, Unpack
 from weakref import WeakValueDictionary
 
 from a13n_harness import DeferredToolRequests
@@ -104,6 +104,33 @@ type RootActivityLookup = Callable[[str], Awaitable[RootActivityView]]
 type RootActivityBatchLookup = Callable[[tuple[str, ...]], Awaitable[Mapping[str, RootActivityView]]]
 
 
+class _ThreadFilters(TypedDict, total=False):
+    memory: bool
+    query: str | None
+    project_id: str | None
+    include_archived: bool
+    archived_only: bool
+    starred: bool | None
+    unread: bool | None
+    project_ids: tuple[str, ...] | None
+    projectless: bool
+    coordinator_thread_id: str | None
+    independent_only: bool
+    visible_thread_ids: tuple[str, ...] | None
+    sort: Literal["updated", "activity", "touched"]
+    active_only: bool | None
+    active_thread_ids: tuple[str, ...]
+    cursor: str | None
+    limit: int
+
+
+@dataclass(frozen=True, slots=True)
+class _ThreadRecordPage:
+    threads: tuple[Thread, ...]
+    total: int
+    next_cursor: str | None
+
+
 class _ThreadCursor(SurfaceModel):
     memory: bool = False
     version: Literal["1"] = "1"
@@ -178,7 +205,13 @@ class ThreadProjectionService:
         thread, owner, coordinator, worker_count = await self._required_thread_with_roles(thread_id)
         return await self._summary(thread, owner=owner, coordinator=coordinator, worker_count=worker_count)
 
-    async def list_threads(
+    async def list_threads(self, **filters: Unpack[_ThreadFilters]) -> ThreadPage:
+        page = await self.list_thread_records(**filters)
+        return ThreadPage(
+            threads=await self.summarize_records(page.threads), total=page.total, next_cursor=page.next_cursor
+        )
+
+    async def list_thread_records(
         self,
         *,
         memory: bool = False,
@@ -198,7 +231,8 @@ class ThreadProjectionService:
         active_thread_ids: tuple[str, ...] = (),
         cursor: str | None = None,
         limit: int = 20,
-    ) -> ThreadPage:
+        count: Literal["filtered", "unpartitioned", "none"] = "filtered",
+    ) -> _ThreadRecordPage:
         normalized_query = _normalize_query(query)
         if coordinator_thread_id is not None and independent_only:
             raise ThreadError("Choose workers or independent Threads, not both.", code="thread_page_invalid")
@@ -257,25 +291,9 @@ class ThreadProjectionService:
             exclude_thread_ids=active_thread_ids if active_only is False else (),
             before=before,
             limit=limit + 1,
+            count=count,
         )
         visible = stored[:limit]
-        visible_ids = tuple(item.thread_id for item in visible)
-        activities: Mapping[str, RootActivityView] = {}
-        if visible and self._root_activities is not None:
-            activities = await self._root_activities(visible_ids)
-        owners, coordinators, worker_counts = await self._store.threads.roles(visible_ids)
-        summaries = tuple(
-            [
-                await self._summary(
-                    item,
-                    activity=activities.get(item.thread_id),
-                    owner=owners.get(item.thread_id),
-                    coordinator=coordinators.get(item.thread_id),
-                    worker_count=worker_counts.get(item.thread_id, 0),
-                )
-                for item in visible
-            ]
-        )
         next_cursor = None
         if len(stored) > limit:
             last = visible[-1]
@@ -304,31 +322,38 @@ class ThreadProjectionService:
                     thread_id=last.thread_id,
                 )
             )
-        return ThreadPage(threads=summaries, total=total, next_cursor=next_cursor)
+        return _ThreadRecordPage(threads=visible, total=total, next_cursor=next_cursor)
 
-    async def lookup_threads(self, thread_ids: tuple[str, ...], *, memory: bool = False) -> ThreadPage:
+    async def lookup_thread_records(self, thread_ids: tuple[str, ...], *, memory: bool = False) -> tuple[Thread, ...]:
         """Bounded root lookup, including archived and off-page conversations; no history hydration."""
         if not 1 <= len(thread_ids) <= 100 or any(not item or len(item) > 80 for item in thread_ids):
             raise ThreadError("Thread lookup is outside supported bounds.", code="thread_page_invalid")
-        stored, total = await self._store.threads.list(
-            memory=memory, thread_ids=tuple(set(thread_ids)), include_archived=True, limit=100
+        stored, _ = await self._store.threads.list(
+            memory=memory, thread_ids=tuple(set(thread_ids)), include_archived=True, limit=100, count="none"
         )
+        return stored
+
+    async def lookup_threads(self, thread_ids: tuple[str, ...], *, memory: bool = False) -> ThreadPage:
+        stored = await self.lookup_thread_records(thread_ids, memory=memory)
+        return ThreadPage(threads=await self.summarize_records(stored), total=len(stored))
+
+    async def summarize_records(self, records: Sequence[Thread]) -> tuple[ThreadSummary, ...]:
+        if not records:
+            return ()
+        thread_ids = tuple(item.thread_id for item in records)
         activities = {} if self._root_activities is None else await self._root_activities(thread_ids)
         owners, coordinators, worker_counts = await self._store.threads.roles(thread_ids)
-        return ThreadPage(
-            threads=tuple(
-                [
-                    await self._summary(
-                        item,
-                        activity=activities.get(item.thread_id),
-                        owner=owners.get(item.thread_id),
-                        coordinator=coordinators.get(item.thread_id),
-                        worker_count=worker_counts.get(item.thread_id, 0),
-                    )
-                    for item in stored
-                ]
-            ),
-            total=total,
+        return tuple(
+            [
+                await self._summary(
+                    item,
+                    activity=activities.get(item.thread_id),
+                    owner=owners.get(item.thread_id),
+                    coordinator=coordinators.get(item.thread_id),
+                    worker_count=worker_counts.get(item.thread_id, 0),
+                )
+                for item in records
+            ]
         )
 
     async def detail(self, thread_id: str) -> ThreadDetail:

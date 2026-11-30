@@ -12,6 +12,75 @@ def _text_event(value: str) -> TextMessageContentEvent:
     return TextMessageContentEvent(timestamp=1, message_id="message-1", delta=value)
 
 
+async def test_idle_root_byte_budget_keeps_subscribed_roots_until_unsubscribe() -> None:
+    hub = HarnessUiLiveHub(epoch="live-test", idle_root_bytes=3000)
+    cursor = LiveCursor(epoch="live-test", sequence=0)
+    async with hub.subscribe(root_thread_id="root", after=cursor) as subscriber:
+        await hub.publish(
+            run_kind="root",
+            root_thread_id="root",
+            parent_thread_id=None,
+            thread_id="root",
+            run_id="run",
+            events=(_text_event("x" * 6000),),
+        )
+        assert (await subscriber.receive()).payload is not None
+        assert await hub.snapshot(root_thread_id="root")
+    assert await hub.snapshot(root_thread_id="root") == ()
+    with pytest.raises(LivePresentationError) as error:
+        async with hub.subscribe(root_thread_id="root", after=cursor):
+            pytest.fail("An evicted idle suffix must request fallback")
+    assert error.value.code == "live_cursor_expired"
+
+
+async def test_terminal_byte_budget_expires_replay_without_unpinning_an_active_run() -> None:
+    from datetime import UTC, datetime
+
+    from a13n_harness import HarnessEvent
+    from a13n_harness_ui.display_history import DisplayHistoryCollector
+    from pydantic_ai.messages import PartStartEvent, TextPart
+
+    hub = HarnessUiLiveHub(epoch="live-test", terminal_stream_bytes=3000)
+
+    async def publish(thread: str) -> None:
+        collector = DisplayHistoryCollector(())
+        collector.observe(
+            HarnessEvent(
+                thread_id=thread,
+                run_id=f"run-{thread}",
+                sequence=1,
+                occurred_at=datetime.now(UTC),
+                event=PartStartEvent(index=0, part=TextPart(content="x" * 6000)),
+            )
+        )
+        await hub.publish(
+            run_kind="root",
+            root_thread_id=thread,
+            parent_thread_id=None,
+            thread_id=thread,
+            run_id=f"run-{thread}",
+            events=(),
+            display=collector.drain(),
+        )
+
+    await publish("terminal")
+    await publish("active")
+    await hub.finish_root(thread_id="terminal", run_id="run-terminal", saved_continuation_id=None)
+    with pytest.raises(LivePresentationError) as error:
+        async with hub.subscribe(root_thread_id="terminal", after=LiveCursor(epoch="live-test", sequence=0)):
+            pytest.fail("An evicted terminal prefix must request fallback")
+    assert error.value.code == "live_cursor_expired"
+    async with hub.subscribe(root_thread_id="terminal") as subscriber:
+        assert subscriber.take_root_stream() is None
+    async with hub.subscribe(root_thread_id="active") as subscriber:
+        assert subscriber.take_root_stream() is not None
+        cursor = subscriber.cursor
+        await hub.finish_root(thread_id="active", run_id="run-active", saved_continuation_id=None)
+        assert subscriber.capture_root_stream("run-active") is not None
+        async with hub.subscribe(root_thread_id="active", after=cursor) as resumed:
+            assert resumed.cursor == cursor
+
+
 async def test_live_hub_cutover_follows_complete_root_lineage_and_detaches_events() -> None:
     hub = HarnessUiLiveHub(epoch="live-test", ring_size=4, subscriber_buffer_size=2)
     await hub.publish(

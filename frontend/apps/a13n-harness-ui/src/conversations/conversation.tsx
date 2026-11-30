@@ -90,7 +90,7 @@ import {
   useOperation,
   useThread,
 } from "./queries";
-import { refreshThread } from "./refresh";
+import { refreshThread, scheduleRefresh } from "./refresh";
 import { refreshActivity } from "./activity-updates";
 import { applyThreadMutation } from "./thread-updates";
 import { showFocusedOutput } from "./stream";
@@ -877,6 +877,8 @@ function ConversationContent({
     acpAgent,
     detail.data?.continuation_id,
   );
+  const acpCommandsEnabled =
+    !!acpAgent && !guest && !readOnly && !thread?.archived;
   const acpCommands = useQuery({
     queryKey: [
       "thread",
@@ -885,9 +887,9 @@ function ConversationContent({
       acpAgent,
       detail.data?.continuation_id,
     ],
-    enabled: !!acpAgent && !guest && !readOnly && !thread?.archived,
+    enabled: acpCommandsEnabled,
     retry: false,
-    refetchInterval: acpActive || acpOptions.isFetching ? 2000 : false,
+    refetchInterval: acpActive ? 30_000 : false,
     queryFn: ({ signal }) =>
       result(
         transport.client.GET("/api/threads/{thread_id}/acp-commands", {
@@ -896,14 +898,41 @@ function ConversationContent({
         }),
       ),
   });
+  const acpOptionsScope = JSON.stringify([
+    threadId,
+    acpAgent,
+    detail.data?.continuation_id,
+  ]);
+  const lastAcpOptions = useRef({
+    scope: acpOptionsScope,
+    updatedAt: acpOptions.dataUpdatedAt,
+  });
   useEffect(() => {
-    if (acpOptions.isSuccess) {
-      void acpCommands.refetch();
-      void queries.invalidateQueries({
-        queryKey: ["thread", threadId, "context-usage"],
+    const previous = lastAcpOptions.current;
+    lastAcpOptions.current = {
+      scope: acpOptionsScope,
+      updatedAt: acpOptions.dataUpdatedAt,
+    };
+    if (
+      acpCommandsEnabled &&
+      previous.scope === acpOptionsScope &&
+      acpOptions.dataUpdatedAt > previous.updatedAt
+    )
+      scheduleRefresh(queries, (query) => {
+        const [kind, id, section] = query.queryKey;
+        return (
+          kind === "thread" &&
+          id === threadId &&
+          (section === "acp-commands" || section === "context-usage")
+        );
       });
-    }
-  }, [acpOptions.dataUpdatedAt]);
+  }, [
+    acpOptions.dataUpdatedAt,
+    acpOptionsScope,
+    acpCommandsEnabled,
+    queries,
+    threadId,
+  ]);
   const sources = useSources(!!acpAgent);
   const acpSource =
     acpAgent &&

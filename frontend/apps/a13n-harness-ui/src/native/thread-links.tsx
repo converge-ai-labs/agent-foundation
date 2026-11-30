@@ -52,11 +52,16 @@ export function useThreadLinks(threadId?: string) {
     queryFn: ({ signal }) =>
       result(
         client.GET("/api/threads/{thread_id}/links", {
-          params: { path: { thread_id: threadId! } },
+          params: {
+            path: { thread_id: threadId! },
+            query: { refresh: "background" },
+          },
           signal,
         }),
       ),
     enabled: !!threadId && !shareId,
+    refetchInterval: (query) =>
+      query.state.data?.refresh_deferred ? 5_000 : false,
     refetchOnWindowFocus: false,
     retry: false,
   });

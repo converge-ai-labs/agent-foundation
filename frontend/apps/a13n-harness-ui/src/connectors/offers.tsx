@@ -25,7 +25,7 @@ export function useConnectorOffers(threadId: string, enabled = true) {
           signal,
         }),
       ),
-    refetchInterval: 5000,
+    refetchInterval: 60_000,
   });
 }
 

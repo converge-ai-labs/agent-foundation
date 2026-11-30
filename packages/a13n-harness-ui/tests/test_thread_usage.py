@@ -562,7 +562,10 @@ def test_usage_cache_evicts_cold_rows_and_skips_oversized_replacements():
         return _StoredSnapshot(snapshot=snapshot, observed_through=_NOW).model_dump_json()
 
     first_json, second_json, third_json = (payload(f"scope-{i}", _model(i)) for i in range(3))
-    cache = _UsageRowCache(max_payload_bytes=getsizeof(first_json) + getsizeof(second_json))
+    sizing = _UsageRowCache()
+    decoded_budget = sum(sizing.decode(i, raw).retained_bytes for i, raw in enumerate((first_json, second_json)))
+    assert decoded_budget > getsizeof(first_json) + getsizeof(second_json)
+    cache = _UsageRowCache(max_bytes=decoded_budget)
     first = cache.decode(1, first_json)
     cold = ref(cache.decode(2, second_json).records[0])
     assert cache.decode(1, first_json) is first
@@ -913,7 +916,7 @@ async def test_projection_pins_one_read_snapshot_during_concurrent_replacement(t
         assert (await reader.snapshot(thread_id="thr_root")).combined.model_requests == 2
 
 
-async def test_usage_queries_extract_envelope_metadata_once_per_scope(tmp_path):
+async def test_usage_queries_read_saved_envelope_metadata_without_sqlite_json_extraction(tmp_path):
     import json
 
     settings = StorageSettings(data_root=tmp_path)
@@ -949,11 +952,10 @@ async def test_usage_queries_extract_envelope_metadata_once_per_scope(tmp_path):
                 lambda conn: conn.connection.dbapi_connection.create_function("json_extract", 2, json_extract)
             )
         assert await repository.latest_root_request(thread_id="thr_root") == root.records[-1]
-        assert envelope_reads == 1  # Descendant scopes are excluded before flattening.
-        envelope_reads = 0
         view = await repository.snapshot(thread_id="thr_root")
         assert view.combined.model_requests == 100
-        assert envelope_reads == 2  # Recent Runs and totals share one expansion of both envelopes.
+        assert view.observed_through is not None
+        assert envelope_reads == 0  # The validated worker decode reads timestamp and records together.
 
 
 async def test_repeated_receipts_do_not_rescan_family_in_write_transaction(tmp_path):
@@ -978,9 +980,46 @@ async def test_repeated_receipts_do_not_rescan_family_in_write_transaction(tmp_p
         await repository.save(
             thread_id="thr_root", snapshot=_snapshot(_model(0), _model(1), _receipt(), new_receipt, sequence=3)
         )
-        assert sum("json_each" in statement for statement in statements) == 1
+        [receipt_lookup] = [statement for statement in statements if "json_each" in statement]
+        assert "usage_fact" in receipt_lookup
         event.remove(database.engine.sync_engine, "before_cursor_execute", observe)
         assert (await repository.snapshot(thread_id="thr_root")).combined.provider_receipts == 2
+
+
+@pytest.mark.parametrize("older_write", [True, False])
+async def test_receipt_lookup_checks_covered_and_invalidated_scopes(tmp_path, older_write):
+    from a13n_harness_ui.storage.models import ThreadUsageRecord
+    from a13n_harness_ui.storage.usage import _StoredSnapshot
+    from sqlalchemy import update
+
+    async with open_database(tmp_path / "metadata.sqlite3", StorageSettings(data_root=tmp_path)) as db:
+        async with transaction(db.sessions) as session:
+            session.add(_thread("thr_root"))
+            await session.flush()
+            session.add(_thread("thr_child", "thr_root"))
+        repo = ThreadUsageRepository(db.sessions)
+        model, receipt = _model(0), _receipt()
+        await repo.save(thread_id="thr_root", snapshot=_snapshot(model))
+        revised = _snapshot(model, receipt, sequence=2)
+        if older_write:
+            async with transaction(db.sessions) as session:
+                await session.execute(
+                    update(ThreadUsageRecord).values(
+                        payload_json=_StoredSnapshot(snapshot=revised, observed_through=_NOW).model_dump_json()
+                    )
+                )
+        else:
+            await repo.save(thread_id="thr_root", snapshot=revised)
+
+        def child_usage(cost):
+            return _snapshot(_receipt(run="child", cost=cost), usage_id="child-usage", thread_id="thr_child")
+
+        with pytest.raises(StoreIntegrityError, match="receipt changed"):
+            await repo.save(thread_id="thr_child", snapshot=child_usage(Decimal("1")))
+        await repo.save(thread_id="thr_child", snapshot=child_usage(receipt.usage.cost))
+        view = await repo.snapshot(thread_id="thr_root")
+        assert view.root.provider_receipts == 1
+        assert view.descendants.provider_receipts == 0
 
 
 @pytest.mark.parametrize("failure_kind, failures", [("timeout", 1), ("busy", 2), ("locked", 3)])

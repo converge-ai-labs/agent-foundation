@@ -53,6 +53,7 @@ class ThreadLinksView(BaseModel):
     worktrees: tuple[WorktreeLinkView, ...]
     urls: tuple[UrlLinkView, ...]
     worktree_mode_available: bool
+    refresh_deferred: bool = False
 
 
 class UnlinkThreadResource(BaseModel):

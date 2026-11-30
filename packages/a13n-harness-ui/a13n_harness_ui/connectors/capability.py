@@ -110,8 +110,9 @@ class ConnectorContext(AbstractModelContextCapability):
                 connector_setups=(offer,),
             )
         else:
-            offer = await self.runtime.store.connectors.offer(offer)
-            await self.runtime._changed()
+            offer, created = await self.runtime.store.connectors.offer(offer)
+            if created:
+                self.runtime.offer_changed(self.thread_id)
         return offer
 
     def get_toolset(self) -> FunctionToolset[AgentContext]:

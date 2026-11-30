@@ -51,9 +51,19 @@ export class ResultTracker {
   observe(thread: Schema<"ThreadSummary">, observedAt = Date.now()) {
     this.observeMany([thread], observedAt);
   }
+  observeLookup(
+    ids: readonly string[],
+    rows: readonly Schema<"ThreadSummary">[],
+    observedAt: number,
+  ) {
+    this.observeMany(rows, observedAt, ids);
+    if (this.failedAcknowledgements.size)
+      void this.acknowledgeReceipts([...this.failedAcknowledgements.values()]);
+  }
   private observeMany(
     rows: readonly Schema<"ThreadSummary">[],
     observedAt: number,
+    requested?: readonly string[],
   ) {
     const threads = new Map(this.snapshot.threads);
     for (const incoming of rows) {
@@ -85,6 +95,12 @@ export class ResultTracker {
         thread,
         observedAt: Math.max(previous?.observedAt ?? 0, observedAt),
       });
+    }
+    if (requested) {
+      const found = new Set(rows.map((row) => row.thread_id));
+      for (const id of requested)
+        if (!found.has(id) && (threads.get(id)?.observedAt ?? 0) <= observedAt)
+          threads.delete(id);
     }
     this.publish({ threads });
   }
@@ -224,18 +240,7 @@ export class ResultTracker {
                 body: { thread_ids: batch },
               }),
             );
-            this.observeMany(page.threads, observedAt);
-            const found = new Set(
-              page.threads.map((thread) => thread.thread_id),
-            );
-            const threads = new Map(this.snapshot.threads);
-            for (const id of batch)
-              if (
-                !found.has(id) &&
-                (threads.get(id)?.observedAt ?? 0) <= observedAt
-              )
-                threads.delete(id);
-            this.publish({ threads });
+            this.observeMany(page.threads, observedAt, batch);
           }
           if (this.failedAcknowledgements.size)
             await this.acknowledgeReceipts([
