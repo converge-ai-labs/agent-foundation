@@ -23,7 +23,16 @@ from a13n_harness.http import (
 from a13n_harness.providers.endpoint_policy import EndpointPolicy
 from a13n_harness.providers.environment.kubernetes.configuration import ClusterProfile
 from a13n_logging import LogFile, LogFormat
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    SecretStr,
+    StrictBool,
+    field_validator,
+    model_validator,
+)
 from pydantic_ai.exceptions import UserError
 from pydantic_ai.providers.openai_chatgpt import OpenAIChatGPTOAuthFlow
 
@@ -32,6 +41,12 @@ from a13n_service.providers.browser.kubernetes import Cluster as BrowserCluster
 from a13n_service.providers.collectors import Configuration as CollectorConfiguration
 from a13n_service.providers.collectors import Kind as CollectorKind
 from a13n_service.providers.metrics import Endpoint as MetricsEndpoint
+from a13n_service.providers.model_settings import (
+    AnthropicCacheRetention,
+    AutoPromptCachePolicy,
+    DefaultCacheRetention,
+    OpenAICacheRetention,
+)
 from a13n_service.providers.tools.mcp_catalog import McpServers
 from a13n_service.providers.traces import TraceProvider
 from a13n_service.providers.traces.langfuse import Langfuse
@@ -734,9 +749,59 @@ class ConnectorEvents(Section):
         return self
 
 
+def _cache_switch(value: object) -> object:
+    if value == "all":
+        return True
+    if value == "off":
+        return False
+    return value
+
+
+type CacheSwitch = Literal["all", "off"]
+
+
+def _cache_shorthand(value: object) -> object:
+    return {"default": value} if isinstance(value, (bool, str)) else value
+
+
+class AutoPromptCacheSettings(Section):
+    """Default caching and optional provider-specific retention."""
+
+    model_config = ConfigDict(strict=True)
+
+    default: Annotated[
+        StrictBool | Literal["5m", "30m", "1h", "12h"],
+        BeforeValidator(_cache_switch, json_schema_input_type=DefaultCacheRetention | CacheSwitch),
+    ] = Field(
+        default=True, description="Enable provider defaults, disable automatic caching, or request a retention tier."
+    )
+    anthropic: Annotated[
+        StrictBool | Literal["5m", "1h"] | None,
+        BeforeValidator(_cache_switch, json_schema_input_type=AnthropicCacheRetention | CacheSwitch | None),
+    ] = Field(
+        default=None,
+        description="Anthropic, OpenRouter Anthropic, and Bedrock Anthropic override. Null inherits default.",
+    )
+    openai: Annotated[
+        StrictBool | Literal["30m", "12h"] | None,
+        BeforeValidator(_cache_switch, json_schema_input_type=OpenAICacheRetention | CacheSwitch | None),
+    ] = Field(default=None, description="OpenAI and Azure OpenAI override. Null inherits default.")
+
+    def policy(self) -> AutoPromptCachePolicy:
+        return AutoPromptCachePolicy(default=self.default, anthropic=self.anthropic, openai=self.openai)
+
+
 class Providers(Section):
     """Outbound network policy, call bounds and browser authorization flows for every provider and connection."""
 
+    auto_prompt_cache: Annotated[
+        AutoPromptCacheSettings,
+        BeforeValidator(
+            _cache_shorthand, json_schema_input_type=AutoPromptCacheSettings | DefaultCacheRetention | CacheSwitch
+        ),
+    ] = Field(
+        default_factory=AutoPromptCacheSettings, description="Automatic prompt caching and provider-specific retention."
+    )
     forward_model_context_headers: bool = True
     forward_mcp_context_headers: bool = True
 
@@ -761,6 +826,16 @@ class Providers(Section):
     # Public ChatGPT registration and loopback callback.
     chatgpt_client_id: str | None = Field(default=None, min_length=1, max_length=256)
     chatgpt_redirect_uri: str = Field(default="http://127.0.0.1:1456/auth/callback", max_length=2048)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _normalize_cache_scalar(cls, values: object) -> object:
+        if isinstance(values, dict) and isinstance(raw := values.get("auto_prompt_cache"), str):
+            # Keep scalar strings out of the nested-section JSON decoder.
+            raw = raw.strip()
+            if not raw.startswith("{"):
+                return {**values, "auto_prompt_cache": _cache_shorthand(raw)}
+        return values
 
     @model_validator(mode="after")
     def chatgpt_callback(self) -> "Providers":
@@ -1040,7 +1115,11 @@ def load_settings(path: Path | None = None, *, extensions: Mapping[str, type[Sec
         section = values.setdefault(parts[0], {})
         if not isinstance(section, dict):
             raise ValueError(f"Invalid configuration section: {parts[0]}")
-        section[parts[1]] = value
+        # A scalar Boolean in the environment is spelled without JSON quotes.
+        if parts == ["providers", "auto_prompt_cache"] and value.strip() in ("true", "false"):
+            section[parts[1]] = value.strip() == "true"
+        else:
+            section[parts[1]] = value
     unknown = set(values) - known - set(extensions)
     if unknown:
         raise ValueError(f"Unknown Service settings sections: {sorted(unknown)}")

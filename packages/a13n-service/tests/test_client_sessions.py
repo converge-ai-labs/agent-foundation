@@ -16,7 +16,10 @@ pytestmark = pytest.mark.anyio
 
 @pytest.mark.parametrize("retirement", ["takeover", "renewal", "detach"])
 @pytest.mark.parametrize("pending", ["borrower", "transfer"])
-async def test_concurrent_opens_wait_for_previous_native_owner_retirement(monkeypatch, retirement, pending):
+@pytest.mark.parametrize("same_worker", [False, True])
+async def test_concurrent_opens_wait_for_previous_native_owner_retirement(
+    monkeypatch, retirement, pending, same_worker
+):
     from contextlib import asynccontextmanager
 
     from a13n_envd_client.eip.v1 import EgressMode
@@ -37,12 +40,14 @@ async def test_concurrent_opens_wait_for_previous_native_owner_retirement(monkey
         yield native
 
     runtime = SimpleNamespace(
-        environment_contexts=SimpleNamespace(for_control=AsyncMock(return_value=SimpleNamespace(borrow=borrow))),
+        environment_contexts=SimpleNamespace(
+            for_control=AsyncMock(return_value=SimpleNamespace(borrow=borrow, owner=SimpleNamespace(generation=3)))
+        ),
         settings=SimpleNamespace(client_environments=SimpleNamespace(max_sessions=10, request_seconds=5)),
     )
     sessions = Sessions(runtime)
     original = request("scope.open").model_copy(update={"params": {"working_directory": "/work"}})
-    previous = Scope(original, connection, native, None)
+    previous = Scope(original, connection, native, None, owner_generation=1)
 
     async def detach():
         retiring.set()
@@ -69,7 +74,13 @@ async def test_concurrent_opens_wait_for_previous_native_owner_retirement(monkey
         AsyncMock(return_value=SimpleNamespace(working_directory="/work", session_binding="default")),
     )
     first = original.model_copy(
-        update={"scope_id": "1" * 32, "caller": original.caller.model_copy(update={"worker_id": "successor"})}
+        update={
+            "scope_id": "1" * 32,
+            # The same Worker may return after another Worker claimed a text-only Run.
+            "caller": original.caller.model_copy(
+                update={"worker_id": original.caller.worker_id if same_worker else "successor"}
+            ),
+        }
     )
     second = first.model_copy(update={"scope_id": "2" * 32})
     tasks = []
@@ -87,6 +98,7 @@ async def test_concurrent_opens_wait_for_previous_native_owner_retirement(monkey
         await asyncio.wait_for(asyncio.gather(*tasks), 2)
         assert len(calls) == 2
         assert set(sessions.scopes) == {first.scope_id, second.scope_id}
+        assert {scope.owner_generation for scope in sessions.scopes.values()} == {3}
         assert not sessions.acquisitions
     finally:
         release.set()

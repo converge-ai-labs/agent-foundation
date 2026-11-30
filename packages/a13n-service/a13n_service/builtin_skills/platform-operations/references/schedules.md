@@ -20,6 +20,8 @@ Supply `idempotency_key` for creation and manual dispatch. Retain the same key f
 
 Completed one-time Schedules cannot be edited, enabled or manually dispatched; create a new Schedule to run again. Archived Schedules cannot be restored. `schedule_busy` means an earlier occurrence is still pending or has unfinished work; inspect it before attempting another dispatch.
 
+Temporary submission failures retry within the occurrence deadline and attempt limit, respecting `Retry-After`. Inspect `reason` and `last_error` before recovery. Persistent authority/target refusal can pause the Schedule; input errors, internal failures and exhausted temporary retries fail only the occurrence. A queued Inbox receipt is already submitted, and execution failure does not resubmit it.
+
 ## Inspect results
 
 Use `list_schedules` with supported filters such as `q`, `agent_id` and `state`; follow its cursor without changing filters. These lists do not accept the execution queries' `view=compact` option. Read details for the selected Schedule. Use `get_schedule_status` for progress and `list_schedule_occurrences` for trigger history; request `include: execution` when current execution state is needed. Read `get_schedule_occurrence` for the saved invocation snapshot.

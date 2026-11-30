@@ -16,6 +16,13 @@ import { useSelectors, useSources, useTransport } from "../transport/context";
 import { result, type Schema } from "../transport/client";
 import { EmptyList, ErrorNotice, PageHeader, SearchField } from "../shell/ui";
 import { TextField } from "../shell/ui";
+import { SettingsChoice, SettingsSection } from "../shell/settings";
+import { useRootConfiguration } from "./root-configuration";
+import {
+  editAutoPromptCache,
+  readAutoPromptCacheSource,
+  type AutoPromptCacheEdit,
+} from "./prompt-cache";
 import { DraftLinks, SourceDocument } from "./sources";
 import { DraftContext } from "./drafts";
 import { mediaKinds, mediaLabels } from "./media-understanding";
@@ -32,6 +39,7 @@ export function ModelsPage() {
   const { t } = useTranslation();
   const selectors = useSelectors();
   const sources = useSources();
+  const rootConfiguration = useRootConfiguration();
   const { client } = useTransport();
   const drafts = useContext(DraftContext);
   const navigate = useNavigate();
@@ -40,14 +48,12 @@ export function ModelsPage() {
   const root = sources.data?.sources.find(
     (source) => source.resource_kind === "root",
   );
-  const setDefault = useMutation({
-    mutationFn: async ({
-      kind,
-      modelId,
-    }: {
-      kind: (typeof mediaKinds)[number];
-      modelId: string;
-    }) => {
+  const updateRootSetting = useMutation({
+    mutationFn: async (
+      change:
+        | { cache: AutoPromptCacheEdit }
+        | { field: string[]; value: string | null },
+    ) => {
       if (!root?.writable)
         throw new ModelLocalError("Global settings are read-only.");
       const path = root.relative_path;
@@ -68,15 +74,10 @@ export function ModelsPage() {
         throw new ModelLocalError(
           "Save or discard your global settings changes first.",
         );
-      const value =
-        selectors.data?.media_understanding?.[kind] === modelId
-          ? null
-          : modelId;
-      const content = updateDocument(
-        saved.content,
-        ["media_understanding", kind],
-        value,
-      );
+      const content =
+        "cache" in change
+          ? editAutoPromptCache(saved.content, change.cache)
+          : updateDocument(saved.content, change.field, change.value);
       const publication = await result(
         client.PUT("/api/configuration/sources/{relative_path}", {
           params: { path: { relative_path: path } },
@@ -92,9 +93,7 @@ export function ModelsPage() {
         replacement: false,
       });
     },
-    onSuccess: () => {
-      void queries.invalidateQueries();
-    },
+    onSuccess: () => queries.invalidateQueries(),
   });
   const clone = useMutation({
     mutationFn: async ({ path, name }: { path: string; name: string }) => {
@@ -130,6 +129,57 @@ export function ModelsPage() {
       .toLowerCase()
       .includes(search.toLowerCase()),
   );
+  const error =
+    selectors.error ||
+    sources.error ||
+    clone.error ||
+    rootConfiguration.error ||
+    updateRootSetting.error;
+  const cache = readAutoPromptCacheSource(
+    rootConfiguration.data?.content ?? "",
+  );
+  const cacheDisabled =
+    !root?.writable ||
+    !rootConfiguration.configuration ||
+    updateRootSetting.isPending;
+  const retentionLabels = {
+    "5m": t("5 min"),
+    "30m": t("30 min"),
+    "1h": t("1 hour"),
+    "12h": t("12 hours"),
+  };
+  const defaultOptions = [
+    { value: "provider", label: t("Provider default") },
+    { value: "off", label: t("Off") },
+  ];
+  const cacheValue = (value: boolean | string | null) =>
+    value === null
+      ? "inherit"
+      : value === true
+        ? "provider"
+        : value === false
+          ? "off"
+          : value;
+  const longDefault = cache.default === "1h" || cache.default === "12h";
+  const inheritedAnthropic =
+    cache.default === false
+      ? t("Off")
+      : retentionLabels[longDefault ? "1h" : "5m"];
+  const inheritedOpenAI =
+    cache.default === false
+      ? t("Off")
+      : retentionLabels[cache.default === "12h" ? "12h" : "30m"];
+  const placeholder = t(
+    sources.isPending || rootConfiguration.isFetching
+      ? "Loading…"
+      : "Unavailable",
+  );
+  const selectedCache = (value: boolean | string | null) =>
+    rootConfiguration.configuration ? cacheValue(value) : undefined;
+  const savingCache =
+    updateRootSetting.isPending &&
+    updateRootSetting.variables &&
+    "cache" in updateRootSetting.variables;
   return (
     <div className={layout.collectionPage}>
       <PageHeader
@@ -142,6 +192,108 @@ export function ModelsPage() {
           />
         }
       />
+      <SettingsSection title={t("Prompt caching")}>
+        <SettingsChoice
+          label={t("Default for supported models")}
+          placeholder={placeholder}
+          value={selectedCache(cache.default)}
+          options={
+            typeof cache.default === "string"
+              ? [
+                  ...defaultOptions,
+                  {
+                    value: cache.default,
+                    label: retentionLabels[cache.default],
+                  },
+                ]
+              : defaultOptions
+          }
+          disabled={cacheDisabled}
+          onValueChange={(mode) => {
+            if (mode === "provider" || mode === "off")
+              updateRootSetting.mutate({
+                cache: { slot: "default", value: mode === "provider" },
+              });
+          }}
+        />
+        <SettingsChoice
+          label={t("Anthropic")}
+          description={t("Anthropic API and OpenRouter Claude routes.")}
+          placeholder={placeholder}
+          value={selectedCache(cache.anthropic)}
+          options={[
+            {
+              value: "inherit",
+              label: t("Follow default ({{retention}})", {
+                retention: inheritedAnthropic,
+              }),
+            },
+            { value: "5m", label: retentionLabels["5m"] },
+            { value: "1h", label: retentionLabels["1h"] },
+            { value: "off", label: t("Off") },
+            ...(cache.anthropic === true ? defaultOptions.slice(0, 1) : []),
+          ]}
+          disabled={cacheDisabled}
+          onValueChange={(mode) => {
+            if (
+              mode === "inherit" ||
+              mode === "off" ||
+              mode === "5m" ||
+              mode === "1h"
+            ) {
+              updateRootSetting.mutate({
+                cache: {
+                  slot: "anthropic",
+                  value:
+                    mode === "inherit" ? null : mode === "off" ? false : mode,
+                },
+              });
+            }
+          }}
+        />
+        <SettingsChoice
+          label={t("OpenAI")}
+          description={t("OpenAI API models with explicit caching.")}
+          placeholder={placeholder}
+          value={selectedCache(cache.openai)}
+          options={[
+            {
+              value: "inherit",
+              label: t("Follow default ({{retention}})", {
+                retention: inheritedOpenAI,
+              }),
+            },
+            { value: "30m", label: retentionLabels["30m"] },
+            { value: "12h", label: retentionLabels["12h"] },
+            { value: "off", label: t("Off") },
+            ...(cache.openai === true ? defaultOptions.slice(0, 1) : []),
+          ]}
+          disabled={cacheDisabled}
+          onValueChange={(mode) => {
+            if (
+              mode === "inherit" ||
+              mode === "off" ||
+              mode === "30m" ||
+              mode === "12h"
+            ) {
+              updateRootSetting.mutate({
+                cache: {
+                  slot: "openai",
+                  value:
+                    mode === "inherit" ? null : mode === "off" ? false : mode,
+                },
+              });
+            }
+          }}
+        />
+        {savingCache && <small role="status">{t("Saving…")}</small>}
+      </SettingsSection>
+      <ErrorNotice
+        error={error}
+        message={
+          error instanceof ModelLocalError ? t(error.message) : undefined
+        }
+      />
       <div className={layout.collection}>
         <div className={layout.toolbar}>
           <SearchField
@@ -150,21 +302,6 @@ export function ModelsPage() {
             onChange={setSearch}
           />
         </div>
-        <ErrorNotice
-          error={
-            selectors.error || sources.error || clone.error || setDefault.error
-          }
-          message={(() => {
-            const error =
-              selectors.error ||
-              sources.error ||
-              clone.error ||
-              setDefault.error;
-            return error instanceof ModelLocalError
-              ? t(error.message)
-              : undefined;
-          })()}
-        />
         <DraftLinks kinds={["model"]} search={search} />
         {selectors.isPending && (
           <div role="status" aria-label={t("Loading models")}>
@@ -270,11 +407,18 @@ export function ModelsPage() {
                         key={kind}
                         disabled={
                           !root?.writable ||
-                          setDefault.isPending ||
+                          updateRootSetting.isPending ||
                           !model.media_capabilities?.includes(kind)
                         }
                         onClick={() =>
-                          setDefault.mutate({ kind, modelId: model.model_id })
+                          updateRootSetting.mutate({
+                            field: ["media_understanding", kind],
+                            value:
+                              selectors.data?.media_understanding?.[kind] ===
+                              model.model_id
+                                ? null
+                                : model.model_id,
+                          })
                         }
                       >
                         <Image aria-hidden="true" />

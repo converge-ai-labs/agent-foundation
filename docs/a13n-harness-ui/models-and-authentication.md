@@ -92,6 +92,18 @@ Configure local budgets and media capabilities under `model_characteristics`:
 
 ## Native request settings and connection wiring
 
+Open **Settings → Models → Prompt caching** to set the instance default and choose independent Anthropic and OpenAI retention. Use **Follow default** to inherit the instance setting, or **Off** to stop adding defaults for that provider. The equivalent `a13n-harness-ui.yaml` configuration is:
+
+```yaml
+auto_prompt_cache:
+  anthropic: 5m
+  openai: 12h
+```
+
+The default is **Provider default** (`true`). Set `auto_prompt_cache: false` to stop adding defaults for all models. Anthropic covers Anthropic Messages and OpenRouter Claude routes; OpenAI covers the OpenAI Responses and Chat Completions APIs. Available retention depends on the model and API.
+
+Open a model's **Model defaults → Prompt caching** to override the instance policy. **Automatic** inherits it; **Disabled** writes `cache: false`. The route determines the available retention options. The editor shows **Custom** when the YAML contains a policy outside those options. Choosing another mode replaces only the model's cache settings. For Anthropic block caching, authored block values take precedence; the provider adapter can raise an earlier breakpoint's retention to match a later one.
+
 Use `settings` for provider parameters (`max_tokens`, `temperature`, `thinking`, `openai_reasoning_effort`, `anthropic_thinking`, `google_thinking_config`, `service_tier`, `openai_transport: websocket|http`, `extra_headers`, `extra_body`).
 
 Use `model_configuration.base_url` for custom HTTP/API-key endpoints or gateways (for example, `route: google-cloud:<model-id>` with `base_url: https://gateway.example.com`). Subscription routes and native `xai:` gRPC do not accept custom `base_url`.

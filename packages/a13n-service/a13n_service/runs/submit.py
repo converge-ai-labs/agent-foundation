@@ -16,9 +16,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from a13n_service.app_provenance import AppProvenance
 from a13n_service.execution_policy import matches
+from a13n_service.infra.audit import record
 from a13n_service.infra.db import transaction
 from a13n_service.infra.errors import ServiceError, conflict, invalid
-from a13n_service.infra.http import IdempotencyKey
+from a13n_service.infra.http import IdempotencyValue
 from a13n_service.providers.realtime import PROTOCOLS
 from a13n_service.resources.agents import stored
 from a13n_service.resources.agents.schemas import AgentOverride
@@ -240,6 +241,15 @@ async def _submit(
             thread, source = await create(session, scope, request)
             await accept(session, runtime, thread, explicit=source)
             assert source.entry is not None
+            record(
+                session,
+                scope,
+                actor_id=actor.id,
+                action=f"thread.{'create' if request.kind == 'thread' else request.kind}",
+                target_kind="thread",
+                target_id=thread.id,
+                details={"session_id": thread.session_id, "entry_id": source.entry.id},
+            )
             return await receipt(session, thread, source.entry), True
     except (IntegrityError, ServiceError):
         # A concurrent request with the same key may have committed first. This one then lost the unique request
@@ -261,7 +271,7 @@ async def _lookup(
     return scope, request, await find_request(session, scope.workspace_id, actor.id, request.key)
 
 
-_MESSAGE_KEY = TypeAdapter(IdempotencyKey)
+_MESSAGE_KEY = TypeAdapter(IdempotencyValue)
 
 
 def _message_key(request_key: str) -> None:
@@ -271,17 +281,20 @@ def _message_key(request_key: str) -> None:
         raise invalid("request_key", "must be 1-512 printable ASCII characters without spaces") from error
 
 
-async def _create_message(
+async def prepare_existing_thread(
     session: AsyncSession,
     runtime: Runtime,
     actor: Principal,
     scope: WorkspaceScope,
     thread_id: str,
     message: Message,
-    request: Request,
+    request: Request | None,
     *,
+    authority: ExecutionAuthority,
+    schedule_occurrence_id: str | None = None,
     trigger_app_id: str | None = None,
 ) -> tuple[ThreadRow, Source]:
+    """Lock an existing Thread and prepare its input in the caller's transaction and authority."""
     thread = await get_thread(session, scope.workspace_id, thread_id, lock="acceptance")
     require_open(thread)
     if trigger_app_id is not None and thread.app_id != trigger_app_id:
@@ -294,7 +307,8 @@ async def _create_message(
         thread,
         message,
         request,
-        authority=execution_authority(actor, scope),
+        authority=authority,
+        schedule_occurrence_id=schedule_occurrence_id,
         trigger_app_id=trigger_app_id,
     )
     return thread, source
@@ -313,7 +327,9 @@ async def submit_message(
     _message_key(request_key)
 
     async def create(session: AsyncSession, scope: WorkspaceScope, request: Request) -> tuple[ThreadRow, Source]:
-        return await _create_message(session, runtime, actor, scope, thread_id, message, request)
+        return await prepare_existing_thread(
+            session, runtime, actor, scope, thread_id, message, request, authority=execution_authority(actor, scope)
+        )
 
     return await _submit(
         runtime, actor, workspace_id, lambda _: Request.of(request_key, "message", thread_id, message), create
@@ -409,8 +425,16 @@ async def submit_message_in_transaction(
     app_id = admission._provenance.app_id if admission._provenance else None
     if found is not None:
         return await _replay(session, found, request, trigger_app_id=app_id), False
-    thread, source = await _create_message(
-        session, runtime, actor, scope, thread_id, message, request, trigger_app_id=app_id
+    thread, source = await prepare_existing_thread(
+        session,
+        runtime,
+        actor,
+        scope,
+        thread_id,
+        message,
+        request,
+        authority=execution_authority(actor, scope),
+        trigger_app_id=app_id,
     )
     await accept(session, runtime, thread, explicit=source)
     assert source.entry is not None
@@ -519,7 +543,7 @@ async def create_thread_in_transaction(
     )
     run = await accept(session, runtime, thread, explicit=source)
     if run is None:
-        raise conflict("thread", thread.id, "initial_run_not_accepted")
+        raise ServiceError("internal", "Initial Run was not accepted", {"reason": "initial_run_not_accepted"})
     assert source.entry is not None
     return await receipt(session, thread, source.entry)
 

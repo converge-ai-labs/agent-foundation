@@ -12866,6 +12866,7 @@ export interface components {
       | "environments"
       | "providers"
       | "execution"
+      | "execution_control"
       | "schedules"
       | "usage"
       | "subscriptions"
@@ -15890,6 +15891,69 @@ export interface components {
       total_chars: number;
       /** Version */
       version: string;
+    };
+    /** ThreadDetail */
+    ThreadDetail: {
+      /** App Id */
+      readonly app_id?: string | null;
+      /** Archived At */
+      archived_at: string | null;
+      /**
+       * Created At
+       * Format: date-time
+       */
+      created_at: string;
+      /** Current Run Id */
+      current_run_id: string | null;
+      /** Environment Mounts */
+      environment_mounts: components["schemas"]["MountView"][];
+      execution?: components["schemas"]["ExecutionOverride"] | null;
+      /** Id */
+      id: string;
+      /** Labels */
+      labels: {
+        [key: string]: string;
+      };
+      /** Last Run Id */
+      last_run_id: string | null;
+      /** Mcp Headers */
+      mcp_headers: {
+        [key: string]: {
+          [key: string]: string;
+        };
+      };
+      /**
+       * Origin
+       * @enum {string}
+       */
+      origin: "new" | "fork" | "child";
+      /** Origin Run Id */
+      origin_run_id: string | null;
+      /** Origin Thread Id */
+      origin_thread_id: string | null;
+      /** Origin Tool Call Id */
+      origin_tool_call_id: string | null;
+      /**
+       * Purpose
+       * @default conversation
+       * @enum {string}
+       */
+      purpose?: "conversation" | "memory_organization";
+      /** Schedule Occurrence Id */
+      schedule_occurrence_id?: string | null;
+      /** Session Id */
+      session_id: string;
+      /** Subagent */
+      subagent: string | null;
+      /**
+       * Updated At
+       * Format: date-time
+       */
+      updated_at: string;
+      /** Version */
+      version: number;
+      /** Workspace Id */
+      workspace_id: string;
     };
     /**
      * ThreadNavigation
@@ -26972,7 +27036,7 @@ export interface operations {
           [name: string]: unknown;
         };
         content: {
-          "application/json": components["schemas"]["ThreadView"];
+          "application/json": components["schemas"]["ThreadDetail"];
         };
       };
       400: components["responses"]["Error"];

@@ -52,6 +52,8 @@ Route `POST /api/v1/connector-webhooks/*` on that origin to the deployment's Con
 | Ignored      | Arrived while the subscription was paused or retired                      |
 | Failed       | Inspect the reason; an administrator can retry eligible delivery failures |
 
+Temporary submission failures, including rate limits and timeouts, retry with bounded exponential backoff and respect `Retry-After`. Permission, target and input refusals, and unexpected internal errors, stop automatic delivery attempts for that event. They do not pause the subscription. Inspect the saved failure code and reason before retrying. Once submitted, an event is not delivered again because its run fails.
+
 **Retry subscription setup** recovers a failed remote subscription operation. **Retry delivery** retries the saved event after its underlying problem is fixed. Delivery retry preserves the original Agent target; an incompatible event payload cannot be retried into execution.
 
 Event payloads remain for seven days by default, while event identities and receipts remain for thirty days. Conversations retain their own history. Operators can adjust these values and callback/backlog bounds in the [configuration reference](configuration-reference.md).

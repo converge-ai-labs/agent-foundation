@@ -1,5 +1,19 @@
 {
   "$defs": {
+    "AnthropicCacheRetention": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "enum": [
+            "5m",
+            "1h"
+          ],
+          "type": "string"
+        }
+      ]
+    },
     "Authentication": {
       "additionalProperties": false,
       "properties": {
@@ -60,6 +74,59 @@
       "title": "Authentication",
       "type": "object"
     },
+    "AutoPromptCacheSettings": {
+      "additionalProperties": false,
+      "description": "Default caching and optional provider-specific retention.",
+      "properties": {
+        "default": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DefaultCacheRetention"
+            },
+            {
+              "$ref": "#/$defs/CacheSwitch"
+            }
+          ],
+          "default": true,
+          "description": "Enable provider defaults, disable automatic caching, or request a retention tier.",
+          "title": "Default"
+        },
+        "anthropic": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AnthropicCacheRetention"
+            },
+            {
+              "$ref": "#/$defs/CacheSwitch"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Anthropic, OpenRouter Anthropic, and Bedrock Anthropic override. Null inherits default.",
+          "title": "Anthropic"
+        },
+        "openai": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OpenAICacheRetention"
+            },
+            {
+              "$ref": "#/$defs/CacheSwitch"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "OpenAI and Azure OpenAI override. Null inherits default.",
+          "title": "Openai"
+        }
+      },
+      "title": "AutoPromptCacheSettings",
+      "type": "object"
+    },
     "Browsers": {
       "additionalProperties": false,
       "properties": {
@@ -115,6 +182,13 @@
       },
       "title": "Browsers",
       "type": "object"
+    },
+    "CacheSwitch": {
+      "enum": [
+        "all",
+        "off"
+      ],
+      "type": "string"
     },
     "ClientEnvironments": {
       "additionalProperties": false,
@@ -825,6 +899,22 @@
       },
       "title": "Database",
       "type": "object"
+    },
+    "DefaultCacheRetention": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "enum": [
+            "5m",
+            "30m",
+            "1h",
+            "12h"
+          ],
+          "type": "string"
+        }
+      ]
     },
     "DefaultGuides": {
       "additionalProperties": false,
@@ -2020,6 +2110,20 @@
       "title": "Objects",
       "type": "object"
     },
+    "OpenAICacheRetention": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "enum": [
+            "30m",
+            "12h"
+          ],
+          "type": "string"
+        }
+      ]
+    },
     "Outbox": {
       "additionalProperties": false,
       "properties": {
@@ -2173,6 +2277,20 @@
       "additionalProperties": false,
       "description": "Outbound network policy, call bounds and browser authorization flows for every provider and connection.",
       "properties": {
+        "auto_prompt_cache": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AutoPromptCacheSettings"
+            },
+            {
+              "$ref": "#/$defs/DefaultCacheRetention"
+            },
+            {
+              "$ref": "#/$defs/CacheSwitch"
+            }
+          ],
+          "description": "Automatic prompt caching and provider-specific retention."
+        },
         "forward_model_context_headers": {
           "default": true,
           "title": "Forward Model Context Headers",

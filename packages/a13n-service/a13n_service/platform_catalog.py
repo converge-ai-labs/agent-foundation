@@ -29,6 +29,7 @@ def catalog() -> tuple[Definition, ...]:
     from a13n_service.runs.environments.egress.platform_tools import TOOLS as credential_sessions
     from a13n_service.runs.environments.platform_tools import TOOLS as environments
     from a13n_service.runs.findings.platform_tools import TOOLS as findings
+    from a13n_service.runs.platform_commands import TOOLS as commands
     from a13n_service.runs.platform_queries import TOOLS as runs
     from a13n_service.runs.schedules.platform_tools import TOOLS as schedules
     from a13n_service.runs.tool_executions.platform_tools import TOOLS as executions
@@ -50,6 +51,7 @@ def catalog() -> tuple[Definition, ...]:
         *providers,
         *schedules,
         *runs,
+        *commands,
         *traces,
         *executions,
         *findings,

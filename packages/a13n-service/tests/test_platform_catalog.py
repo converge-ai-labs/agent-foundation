@@ -19,6 +19,9 @@ from pydantic_ai.tools import ToolDefinition
 
 # Every required capability must remain selectable through the OSS platform catalog.
 REQUIRED_TOOL_NAMES = {
+    "create_thread",
+    "send_thread_message",
+    "interrupt_run",
     "list_connectable_environments",
     "connect_environment",
     "list_agents",

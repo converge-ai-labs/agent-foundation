@@ -427,9 +427,9 @@ async def test_managed_sandboxes_are_bounded_per_workspace(env) -> None:  # type
 
     refused = await env.client.post(f"{env.api}/environments", json={"template_id": env.template["id"]})
     assert refused.status_code == 409 and reason(refused.json()) == "environment_limit", refused.text
-    # A new thread's primary sandbox counts too: its first entry fails in place.
-    failed = await start(env, "one more")
-    assert failed["run"] is None and failed["entry"]["failure"]["code"] == "environment_limit", failed
+    # Capacity is temporary: roll back the new Thread so the caller can retry its original request.
+    failed = await new_thread(env, "one more")
+    assert failed.status_code == 409 and reason(failed.json()) == "environment_limit", failed.text
 
     # A deleted instance no longer counts.
     code, body = await act(env, "DELETE", reserved["id"])

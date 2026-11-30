@@ -102,6 +102,7 @@ class Scope:
     # A lost scope.open response must not keep an unclaimed Session alive for an entire run.
     first_use_until: float | None
     binding: str = "default"
+    owner_generation: int | None = None
     lifetime: AsyncExitStack = field(default_factory=AsyncExitStack, repr=False)
     transfers: dict[str, Transfer] = field(default_factory=dict)
     callers: dict[tuple[str, str, str | None], ScopeCaller] = field(default_factory=dict)
@@ -218,6 +219,7 @@ class Sessions:
             )
         self.opening.add(request.scope_id)
         lifetime = AsyncExitStack()
+        owner_generation = None
         try:
             assert connection.device is not None
             controlled = connection.device.descriptor.boundary.egress == EgressMode.CONTROLLED
@@ -251,14 +253,16 @@ class Sessions:
                     request.mount_name,
                     execution_id=request.caller.execution_id if request.retained_cleanup else None,
                 )
-                # A new Thread owner fences the old Worker's logical scopes before borrowing.
+                owner_generation = recovery.owner.generation
+                # Ownership can return to the same Worker after an intervening Run.
+                # Retire every older generation before attaching on the shared Device.
                 for identity, previous in tuple(self.scopes.items()):
                     if (
                         previous.request.thread_id == request.thread_id
                         and previous.request.environment_id == request.environment_id
                         and previous.binding == mount.session_binding
                         and isinstance(previous.request.caller, Caller)
-                        and previous.request.caller.worker_id != request.caller.worker_id
+                        and previous.owner_generation != owner_generation
                     ):
                         await self._retire(identity, previous)
                 await self.connection(request)
@@ -282,6 +286,7 @@ class Sessions:
                 session,
                 asyncio.get_running_loop().time() + self.runtime.settings.client_environments.request_seconds,
                 binding=mount.session_binding,
+                owner_generation=owner_generation,
                 lifetime=lifetime,
             )
             await self.connection(request)

@@ -1,6 +1,6 @@
 ---
 name: platform-operations
-description: Configure workspace resources, manage one-time and recurring schedules, and diagnose executions using the Service MCP tools.
+description: Configure workspace resources, manage independent conversations and schedules, and diagnose executions using the Service MCP tools.
 ---
 
 # Platform operations
@@ -15,6 +15,7 @@ In user-facing answers, prefer readable user, organization, workspace and resour
 
 Typical tasks:
 
+- Start or continue independent work: read [Conversations](references/conversations.md) before using `create_thread`, `send_thread_message` or `interrupt_run`.
 - Find a conversation by remembered message content: use `text_query` on Session, Thread or Run lists, then inspect matching Runs. Read [Execution and diagnostics](references/execution-and-diagnostics.md) for matching rules and coverage limits.
 - Identify who sent a message: obtain its inbox entry ID and call `get_message_authors` for that Session to read the sender's name, email and other profile fields.
 - Diagnose a failure: filter Runs, read a selected failure section, find matching items or spans, and read their necessary input or output.
@@ -34,6 +35,7 @@ Read only the references needed for the current task:
 - [Connect environments](references/environments.md): discover existing environments, optionally persist a named mount to the Thread, and use it only after the next model request.
 - [Environment templates](references/environment-templates.md): headless/desktop preparation, custom runtime prerequisites, recipes and instance boundaries.
 - [Schedules](references/schedules.md): read before creating, changing or dispatching scheduled work; covers time preview, durable delegation, approval and trigger results.
+- [Conversations](references/conversations.md): independent Thread creation, inbox delivery, interruption and idempotent submission.
 - [Execution and diagnostics](references/execution-and-diagnostics.md): sessions through attempts, retained tool executions and traces.
 - [Versions and conflicts](references/versions-and-conflicts.md): observed versions, review and partial success.
 - [Permissions and errors](references/permissions-and-errors.md): scope and safe failures.

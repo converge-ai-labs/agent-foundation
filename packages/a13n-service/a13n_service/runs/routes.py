@@ -59,6 +59,7 @@ from a13n_service.runs.schemas import (
     SessionUpdate,
     SessionView,
     Submitted,
+    ThreadDetail,
     ThreadNavigationPage,
     ThreadPage,
     ThreadRunPage,
@@ -238,10 +239,10 @@ async def create_thread(
     return _created(response, await submit.create_thread(runtime, actor, workspace_id, body, request_key=key))
 
 
-@router.get("/threads/{thread_id}", response_model=ThreadView, openapi_extra=platform_operation("execution", "read"))
+@router.get("/threads/{thread_id}", response_model=ThreadDetail, openapi_extra=platform_operation("execution", "read"))
 async def get_thread(
     runtime: CurrentRuntime, response: Response, workspace_id: WorkspaceId, thread_id: str, actor: Actor
-) -> ThreadView:
+) -> ThreadDetail:
     return tagged(response, await threads.get(runtime.storage, actor, workspace_id, thread_id))
 
 

@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 from a13n_logging import LogFormat
 from a13n_service.settings import Server, Settings, load_settings
+from jsonschema import Draft202012Validator
 
 
 def test_environment_overrides_the_file_and_unknown_keys_fail(
@@ -356,3 +357,79 @@ def test_cleanup_pool_is_independent_and_environment_overrides_file(tmp_path, mo
         monkeypatch.setenv("A13N_OBJECTS__CLEANUP_MAX_POOL_CONNECTIONS", invalid)
         with pytest.raises(ValueError, match="cleanup_max_pool_connections"):
             load_settings(config)
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [(None, True), ("all", True), ("off", False), ("false", False), ("true", True), ("1h", "1h")],
+)
+def test_automatic_prompt_cache_toml_and_environment(tmp_path, monkeypatch, clean_environment, value, expected):
+    configuration = tmp_path / "service.toml"
+    toml = value if value in ("true", "false") else json.dumps(value)
+    configuration.write_text("[providers]\n" + (f"auto_prompt_cache = {toml}\n" if value else ""))
+    assert load_settings(configuration).providers.auto_prompt_cache.model_dump() == {
+        "default": expected,
+        "anthropic": None,
+        "openai": None,
+    }
+    if value is not None:
+        configuration.write_text('[providers.auto_prompt_cache]\nanthropic = "5m"\n')
+        monkeypatch.setenv("A13N_PROVIDERS__AUTO_PROMPT_CACHE", value)
+        assert load_settings(configuration).providers.auto_prompt_cache.model_dump() == {
+            "default": expected,
+            "anthropic": None,
+            "openai": None,
+        }
+
+
+def test_automatic_prompt_cache_toml_table_and_environment_json(tmp_path, monkeypatch, clean_environment):
+    configuration = tmp_path / "service.toml"
+    configuration.write_text('[providers.auto_prompt_cache]\ndefault = "off"\nanthropic = "5m"\nopenai = "12h"\n')
+    expected = {"default": False, "anthropic": "5m", "openai": "12h"}
+    assert load_settings(configuration).providers.auto_prompt_cache.model_dump() == expected
+    monkeypatch.setenv("A13N_PROVIDERS__AUTO_PROMPT_CACHE", '{"anthropic":"5m","openai":"12h"}')
+    assert load_settings(configuration).providers.auto_prompt_cache.model_dump() == {**expected, "default": True}
+    monkeypatch.setenv("A13N_PROVIDERS__AUTO_PROMPT_CACHE", '{"default":"all","anthropic":"off","openai":"all"}')
+    assert load_settings(configuration).providers.auto_prompt_cache.model_dump() == {
+        "default": True,
+        "anthropic": False,
+        "openai": True,
+    }
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["24h", "0", "1", "anthropic", '{"anthropic":"12h"}', '{"openai":"5m"}', '{"unknown":false}', '{"default":0}'],
+)
+def test_automatic_prompt_cache_rejects_invalid_mode(monkeypatch, clean_environment, value):
+    monkeypatch.setenv("A13N_PROVIDERS__AUTO_PROMPT_CACHE", value)
+    with pytest.raises(ValueError, match="auto_prompt_cache"):
+        load_settings()
+
+
+@pytest.mark.parametrize(
+    "policy, valid",
+    [
+        (True, True),
+        (False, True),
+        ("1h", True),
+        ("off", True),
+        ("all", True),
+        ({"default": "off", "anthropic": "all", "openai": "12h"}, True),
+        ({"anthropic": None, "openai": "off"}, True),
+        (1, False),
+        ("false", False),
+        ("24h", False),
+        ({"anthropic": "12h"}, False),
+        ({"openai": "5m"}, False),
+        ({"unknown": True}, False),
+    ],
+)
+def test_prompt_cache_input_schema_matches_runtime(policy, valid):
+    value = {"providers": {"auto_prompt_cache": policy}}
+    assert Draft202012Validator(Settings.model_json_schema()).is_valid(value) is valid
+    if valid:
+        Settings.model_validate(value)
+    else:
+        with pytest.raises(ValueError, match="auto_prompt_cache"):
+            Settings.model_validate(value)
