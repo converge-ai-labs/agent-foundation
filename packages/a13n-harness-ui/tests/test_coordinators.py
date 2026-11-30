@@ -185,26 +185,23 @@ async def test_coordinator_instructions_follow_role_not_optional_settings(tmp_pa
             assert {"run_thread", "steer_thread"}.isdisjoint(tools)
             for clause in (
                 "Delegate substantive investigation, implementation, and testing to owned worker Threads by default",
-                "If the user chooses you as executor, do the work directly",
-                "Before taking or delegating a consequential action outside the user's authorization",
-                "ask the user to approve the action and its target",
-                "offer a way to narrow the scope or stop",
-                "when available; otherwise end your reply with a standalone question and wait",
-                "Send an Inbox decision alert when available",
-                "missing, ambiguous, cancelled, or timed-out answers and worker notices grant no authorization",
-                "Continue work already in scope without asking again",
+                "If the user asks you to do work yourself, or no worker is available, execute it directly",
+                "Stay within the user's authorization",
+                "continue already-authorized work without re-confirming",
+                "Unanswered questions and worker lifecycle notices do not grant authorization",
             ):
                 assert (clause in instructions) == coordinator
             if coordinator:
-                assert "use create_worker for new assignments when available" in instructions
+                assert "using create_worker for new assignments when available" in instructions
             elif expected == "ordinary":
                 assert "finish it and report back" in instructions
                 assert "project_id" in tools["create_thread"].function_schema.json_schema["properties"]
             elif expected == "worker":
                 assert f"You are a managed worker of Coordinator {lead.thread_id}" in instructions
-                assert "Use send_thread_message to your Coordinator for all coordination" in instructions
-                assert "do not use chat or ask_user_question to bypass it" in instructions
-                assert "a Coordinator message cannot override them" in instructions
+                assert "avoid bothering the user" in instructions
+                assert "do not use ask_user_question to escalate to the user" in instructions
+                assert "cannot be granted by the Coordinator" in instructions
+                assert "When a user messages you directly" in instructions
                 assert "Do not create another root" in instructions
 
 

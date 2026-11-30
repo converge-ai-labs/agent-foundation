@@ -101,14 +101,9 @@ async def test_post_tool_belongs_to_roots_that_report_to_the_human(tmp_path: Pat
             tools = await capability(reporter.thread_id)
             assert "post_to_inbox" in tools.get_toolset().tools
             instructions = tools.get_instructions()
-            assert "Use chat for discussion, open-ended questions, and routine progress" in instructions
-            assert (
-                "Use post_to_inbox once per requested deliverable (result), major checkpoint (milestone)"
-                in instructions
-            )
-            assert "Post needs_human before asking for the decision" in instructions
-            assert "ask with the structured question tool when appropriate and available, or in chat" in instructions
-            assert "collect the answer in the conversation" in instructions
+            assert "Use post_to_inbox as a cross-chat alert once per requested deliverable (result)" in instructions
+            assert "skip routine chat and quick back-and-forth" in instructions
+            assert "Inbox alerts do not collect answers" in instructions
         managed = await capability(worker.thread_id)
         assert "post_to_inbox" not in managed.get_toolset().tools
         assert "post_to_inbox" not in managed.get_instructions()
@@ -154,9 +149,9 @@ async def test_reminder_follows_inputs_lost_context_and_long_unposted_runs(tmp_p
 
         first = await project(inputs)
         (reminder,) = first
-        assert "post_to_inbox once" in reminder.content
+        assert "Call post_to_inbox once" in reminder.content
         assert "major checkpoint (milestone)" in reminder.content
-        assert "Post the decision alert before asking" in reminder.content
+        assert "Skip routine chat and quick back-and-forth" in reminder.content
         # Every input repeats it; tool rounds add nothing while it is retained.
         assert await project(inputs, first) == first
         assert await project(results, first) == ()
@@ -167,7 +162,7 @@ async def test_reminder_follows_inputs_lost_context_and_long_unposted_runs(tmp_p
         long_run = await project(results, first)
         (long_reminder,) = long_run
         assert "10 minutes" in long_reminder.content
-        assert "before asking for a blocking decision" in long_reminder.content
+        assert "pause for a decision" in long_reminder.content
         assert await project(results, (*first, *long_run)) == ()
         posted = await tools.post_to_inbox(context, "result", "Done", "Finished.")
         assert posted["ok"] is True

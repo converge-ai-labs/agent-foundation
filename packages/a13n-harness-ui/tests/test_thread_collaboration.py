@@ -469,7 +469,10 @@ async def test_worker_can_ask_requester_receive_answer_and_report_results(
                 if coordinator:
                     assert "You are a Coordinator in this Project" in info.instructions
                     assert "Reply to workers via send_thread_message" in info.instructions
-                    assert "If their answer is required, record what is blocked and end the turn" in info.instructions
+                    assert (
+                        "if you are waiting on their answer, state what is blocked and end the turn"
+                        in info.instructions
+                    )
                     names = {tool.name for tool in info.function_tools}
                     assert "create_worker" in names and "create_thread" not in names
                 if step == 0:

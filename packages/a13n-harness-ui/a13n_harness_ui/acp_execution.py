@@ -178,8 +178,8 @@ def _host_tool_hint(available_tools: frozenset[str]) -> str | None:
     hints: list[str] = []
     if "ask_user_question" in available_tools:
         hints.append(
-            "Use harness-host ask_user_question for structured choices or scoped confirmations that belong in this chat; "
-            "it waits for the answer within the active prompt."
+            "Use harness-host ask_user_question for structured choices or confirmations "
+            "(waits within the active prompt)."
         )
     if "post_to_inbox" in available_tools:
         hints.append("Use harness-host post_to_inbox for Inbox outcomes and decision alerts.")

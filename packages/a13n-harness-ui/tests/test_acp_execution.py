@@ -62,7 +62,7 @@ def test_acp_host_tool_hint_follows_available_channels(question: bool, inbox: bo
         return
     assert hint is not None
     assert ("harness-host ask_user_question" in hint) == question
-    assert ("structured choices or scoped confirmations that belong in this chat" in hint) == question
+    assert ("structured choices or confirmations" in hint) == question
     assert ("within the active prompt" in hint) == question
     assert ("harness-host post_to_inbox for Inbox outcomes and decision alerts" in hint) == inbox
 
@@ -1399,7 +1399,7 @@ async def test_acp_prompt_context_deduplication_pruning_and_compaction_reset(tmp
         joined_instructions = "\n".join(block["text"] for block in system_prompt["content"])
         assert "Global Harness UI guidance." in joined_instructions
         assert "Use harness-host post_to_inbox for Inbox outcomes and decision alerts." in joined_instructions
-        assert "Post needs_human before asking for the decision" in joined_instructions
+        assert "Inbox alerts do not collect answers" in joined_instructions
         assert "Use harness-host ask_user_question" not in joined_instructions
 
 

@@ -61,14 +61,14 @@ _THREAD_CAPABILITY_ID = "a13n.harness-ui.thread-collaboration"
 _MAX_OUTPUT_CHARS = 64 * 1024
 _INBOX_REMINDER_SOURCE = "a13n-harness-ui.inbox-reminder"
 _INBOX_REMINDER = (
-    "<inbox-reminder>Use post_to_inbox once for a requested deliverable (result), major checkpoint (milestone), "
-    "or blocking user decision (needs_human). Post the decision alert before asking. Skip ordinary short "
-    "answers and routine progress.</inbox-reminder>"
+    "<inbox-reminder>Call post_to_inbox once when delivering a requested result (result), reaching a major "
+    "checkpoint (milestone), or pausing to wait for a human decision (needs_human). Skip routine chat and "
+    "quick back-and-forth.</inbox-reminder>"
 )
 _INBOX_LONG_RUN_SECONDS = 600
 _INBOX_LONG_RUN_REMINDER = (
     "<inbox-reminder>This Run has worked for over 10 minutes without an Inbox item. "
-    "Post at the next major checkpoint, when delivering the result, or before asking for a blocking decision."
+    "Call post_to_inbox when you reach a major checkpoint, deliver the result, or pause for a decision."
     "</inbox-reminder>"
 )
 
@@ -764,11 +764,9 @@ class ThreadCollaborationCapability(AbstractModelContextCapability):
                     )
         if self._inbox_available:
             instructions += (
-                "\nUse chat for discussion, open-ended questions, and routine progress. Use post_to_inbox once per "
-                "requested deliverable (result), major checkpoint (milestone), or blocking user decision (needs_human). "
-                "Skip acknowledgements and ordinary short answers. Post needs_human before asking for the decision; "
-                "ask with the structured question tool when appropriate and available, or in chat and end the turn "
-                "to wait. The Inbox item is an alert; collect the answer in the conversation."
+                "\nUse post_to_inbox as a cross-chat alert once per requested deliverable (result), major checkpoint "
+                "(milestone), or turn that pauses for a user decision (needs_human); skip routine chat and quick "
+                "back-and-forth. Inbox alerts do not collect answers—ask in chat or with ask_user_question as needed."
             )
         if self._notes_available and self.source_thread_id != BOT_THREAD_ID:
             instructions += (
@@ -945,8 +943,8 @@ class ThreadCollaborationCapability(AbstractModelContextCapability):
         """Post one item to the user's Inbox, where they read outcomes without opening each chat.
 
         Use `result` for a requested deliverable, `milestone` for a major checkpoint, or `needs_human`
-        to alert the user before asking for a blocking decision. Write a standalone Markdown summary with
-        the conclusion, key evidence, and any action needed. The item links back to this point in the chat.
+        when pausing for a user decision. Write a standalone Markdown summary with the conclusion, key
+        evidence, and any action needed. Skip routine progress and short conversational replies.
         """
         self._require_context(ctx)
         assert self.controller.inbox is not None and ctx.tool_call_id is not None
