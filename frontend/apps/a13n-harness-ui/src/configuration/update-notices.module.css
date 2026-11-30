@@ -1,12 +1,10 @@
-.avatar {
-  position: relative;
-  display: flex;
-  flex: none;
-}
-
 .indicatorRow {
   position: relative;
   padding-inline-end: 24px;
+}
+
+.indicatorButton {
+  position: relative;
 }
 
 .dot {
@@ -25,12 +23,186 @@
   background: var(--warning-foreground);
 }
 
-.avatar .dot {
-  inset-inline-end: -3px;
-  inset-block-start: -3px;
+.indicatorButton .dot {
+  inset-inline-end: 5px;
+  inset-block-start: 5px;
   translate: none;
   box-sizing: content-box;
-  border: 2px solid var(--a13n-surface);
+  border: 1.5px solid var(--a13n-canvas);
+}
+
+.strip {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  margin-bottom: 6px;
+  border-radius: var(--harness-radius-control);
+  background: color-mix(in srgb, var(--a13n-signal) 7%, transparent);
+  color: var(--a13n-text);
+  transition: background-color 120ms ease-out;
+}
+
+.strip:has(.stripTrigger:hover),
+.strip:has(.stripTrigger[data-popup-open]) {
+  background: color-mix(in srgb, var(--a13n-signal) 12%, transparent);
+}
+
+.strip[data-tone="warning"] {
+  background: color-mix(in srgb, var(--warning-foreground) 9%, transparent);
+}
+
+.strip[data-tone="warning"]:has(.stripTrigger:hover),
+.strip[data-tone="warning"]:has(.stripTrigger[data-popup-open]) {
+  background: color-mix(in srgb, var(--warning-foreground) 14%, transparent);
+}
+
+.stripTrigger {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  min-height: 30px;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  color: inherit;
+  font-family: inherit;
+  font-size: var(--harness-nav-font, 13px);
+  font-weight: 400;
+  line-height: 1.4;
+  text-align: start;
+  cursor: pointer;
+}
+
+.stripTrigger:focus-visible,
+.stripDismiss:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+
+.popoverReleaseLink:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+.stripIcon {
+  flex: none;
+  color: color-mix(in srgb, var(--a13n-signal) 85%, var(--a13n-text));
+}
+
+.strip[data-tone="warning"] .stripIcon {
+  color: var(--warning-foreground);
+}
+
+.stripLabel {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.stripDismiss {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 26px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 0 var(--harness-radius-control) var(--harness-radius-control) 0;
+  background: transparent;
+  color: var(--a13n-tertiary);
+  cursor: pointer;
+  transition: color 120ms ease-out;
+}
+
+.stripDismiss:hover {
+  color: var(--a13n-text);
+}
+
+.popover {
+  width: min(320px, var(--available-width));
+}
+
+.popoverBody {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+
+.popoverHeader {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.popoverHeading {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.popoverTitle {
+  margin: 0;
+  font-size: var(--a13n-text-body);
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--a13n-text);
+}
+
+.popoverVersions {
+  margin: 0;
+  color: var(--a13n-secondary);
+  font-size: var(--a13n-text-xs);
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+}
+
+.popoverReleaseLink {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  border-radius: 6px;
+  color: var(--a13n-signal);
+  font-size: var(--a13n-text-xs);
+  font-weight: 500;
+  line-height: 1.4;
+  text-decoration: none;
+}
+
+.popoverReleaseLink:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.popoverAdvisories {
+  display: grid;
+  gap: 8px;
+}
+
+.popoverAdvisories .advisoryActions {
+  margin-inline-start: -8px;
+  margin-top: 2px;
+}
+
+.popoverUpgrade {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.popoverHint {
+  margin: 0;
+  color: var(--a13n-secondary);
+  font-size: var(--a13n-text-xs);
+  line-height: 1.5;
 }
 
 .about {
@@ -70,6 +242,7 @@
 }
 
 .command button {
+  margin-inline-start: auto;
   min-inline-size: 8ch;
 }
 
@@ -96,10 +269,23 @@
   }
 }
 
+@media (prefers-reduced-motion: reduce) {
+  .strip,
+  .stripDismiss {
+    transition: none;
+  }
+}
+
 @media (pointer: coarse) {
   .about [data-slot="button"],
-  .indicatorRow[data-slot="menu-item"] {
+  .indicatorRow[data-slot="menu-item"],
+  .stripTrigger {
     min-height: 44px;
+  }
+
+  .stripDismiss {
+    width: 40px;
+    height: 44px;
   }
 }
 
@@ -111,5 +297,9 @@
 
   .dot[data-tone="warning"] {
     background: CanvasText;
+  }
+
+  .strip {
+    border: 1px solid ButtonBorder;
   }
 }
