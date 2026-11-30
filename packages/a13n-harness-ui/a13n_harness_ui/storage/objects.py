@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from functools import partial
 from pathlib import Path
+from time import sleep
 from typing import TYPE_CHECKING, Annotated, TypeVar
 from uuid import uuid4
 
@@ -290,7 +291,7 @@ class ImmutableObjectStore:
 
     async def remove(self, reference: ObjectRef) -> None:
         """Remove an object whose owner has released it; callers coordinate reference use."""
-        await to_thread.run_sync(partial(self._path_for(reference).unlink, missing_ok=True))
+        await to_thread.run_sync(_unlink_with_retry, self._path_for(reference))
 
     async def references(self, kind: ObjectKind | None = None) -> tuple[ObjectRef, ...]:
         """List object files currently present in the local store."""
@@ -415,7 +416,8 @@ class ImmutableObjectStore:
                 )
             return self._publish_stage(stage, envelope)
         finally:
-            stage.unlink(missing_ok=True)
+            # Once linked, a reader of the published object may contend with this unlink.
+            _unlink_with_retry(stage)
 
     def _write_stage(self, path: Path, content: bytes) -> None:
         descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -543,6 +545,21 @@ class ImmutableObjectStore:
             / reference.logical_digest[:2]
             / f"{reference.logical_digest}.json.zst"
         )
+
+
+def _unlink_with_retry(path: Path) -> None:
+    for delay in (0.01, 0.02, 0.04, 0.08, 0.16):
+        try:
+            path.unlink(missing_ok=True)
+        except PermissionError as exc:
+            # A Windows reader can block deletion (32), and a concurrent delete
+            # can briefly report access denied (5). POSIX permission errors are final.
+            if getattr(exc, "winerror", None) not in (5, 32):
+                raise
+            sleep(delay)
+        else:
+            return
+    path.unlink(missing_ok=True)
 
 
 def _encoded_fields(envelope: ObjectEnvelope) -> dict[str, bytes]:
