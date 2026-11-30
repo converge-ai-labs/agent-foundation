@@ -11,6 +11,7 @@ from ..contracts import (
     AdapterConnectionStatus,
     ConnectionBinding,
     ConnectionInspection,
+    ConnectorPage,
     ConnectorProviderError,
     ConnectorToolOutcome,
     ConnectorToolPage,
@@ -64,8 +65,8 @@ class ComposioProvider:
             api_key=self._api_key,
         )
 
-    async def discover_connectors(self) -> tuple[DiscoveredConnector, ...]:
-        return await self._catalog.directory()
+    async def discover_connectors(self, *, query: str | None, cursor: str | None, limit: int) -> ConnectorPage:
+        return await self._catalog.directory(query=query, cursor=cursor, limit=limit)
 
     async def discover_connector(self, connector_key: str) -> DiscoveredConnector:
         return await self._catalog.connector(connector_key)

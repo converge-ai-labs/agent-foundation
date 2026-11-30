@@ -5,9 +5,9 @@ import {
   Input,
   ModalFrame,
 } from "a13n-ui";
-import { PlusIcon, WarningCircleIcon } from "@phosphor-icons/react";
+import { PlusIcon } from "@phosphor-icons/react";
 import type { TFunction } from "i18next";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router";
 import { useWorkspace } from "../../layout/workspace";
@@ -20,18 +20,18 @@ import {
   DirectoryList,
   DirectoryRow,
 } from "../../shared/dialogs";
-import { ErrorNotice, ErrorToast, Loading } from "../../shared/feedback";
+import { ErrorNotice, Loading } from "../../shared/feedback";
 import { ConnectionSetup } from "../connectors/setup";
 import { ConnectorToolPreview } from "../connectors/tools";
 import { CreateMCP } from "../mcp/create";
 import { providersPath } from "../providers/navigation";
-import { useConnectionDirectory } from "./directory";
+import { useConnectionDirectory, useProviderApplications } from "./directory";
 import styles from "./connections.module.css";
 
 export type Selection =
   | {
       kind: "connector";
-      connector: Schema["ConnectorApp"];
+      connector: Schema["ConnectorAppSummary"];
       provider: Schema["Provider"];
     }
   | { kind: "mcp"; preset?: Schema["McpServer"] };
@@ -239,9 +239,14 @@ function SourceDirectory({
   const { t } = useTranslation(),
     { can, workspace } = useWorkspace();
   const [search, setSearch] = useState("");
-  const directory = useConnectionDirectory(search);
+  const [query, setQuery] = useState("");
+  useEffect(() => {
+    const timer = setTimeout(() => setQuery(search.trim()), 250);
+    return () => clearTimeout(timer);
+  }, [search]);
+  const directory = useConnectionDirectory(query);
   const manage = can("write");
-  const term = search.trim().toLocaleLowerCase();
+  const term = query.toLocaleLowerCase();
   const matches = (...values: (string | null | undefined)[]) =>
     !term || values.some((value) => value?.toLocaleLowerCase().includes(term));
   // Name matches outrank description matches; ties keep alphabetical order.
@@ -255,20 +260,6 @@ function SourceDirectory({
           ? 2
           : 3;
   };
-  const applications = directory.entries
-    .map((entry) => ({
-      ...entry,
-      rank: rank(
-        entry.connector.name,
-        entry.connector.key,
-        entry.connector.description,
-      ),
-    }))
-    .filter((entry) => entry.rank < 3)
-    .sort(
-      (a, b) =>
-        a.rank - b.rank || a.connector.name.localeCompare(b.connector.name),
-    );
   const servers = manage
     ? directory.mcpServers
         .map((preset) => ({
@@ -282,7 +273,7 @@ function SourceDirectory({
         )
         .map((entry) => entry.preset)
     : [];
-  const empty = !applications.length && !servers.length;
+  const empty = !directory.providers.length && !servers.length;
   // Custom MCP leads the directory, and follows the results while searching.
   const custom = manage && (
     <DirectoryRow
@@ -307,60 +298,21 @@ function SourceDirectory({
           />
         }
         footer={
-          <>
-            <Link to={providersPath("connectors", workspace)}>
-              {t("Manage providers")}
-            </Link>
-            {!!directory.providers.length && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                loading={directory.loadingMore}
-                onClick={directory.refresh}
-              >
-                {t("Refresh applications")}
-              </Button>
-            )}
-          </>
+          <Link to={providersPath("connectors", workspace)}>
+            {t("Manage providers")}
+          </Link>
         }
       >
         <div className={styles.directoryBody}>
           {!term && custom}
-          {directory.failures.map(({ provider, retry }) => (
-            <p key={provider.id} className={styles.directoryNotice}>
-              <WarningCircleIcon aria-hidden="true" size={14} />
-              <span>
-                {t("Applications from {{provider}} could not be loaded.", {
-                  provider: provider.name,
-                })}
-              </span>
-              <Button type="button" variant="ghost" size="sm" onClick={retry}>
-                {t("Retry")}
-              </Button>
-            </p>
+          {directory.providers.map((provider) => (
+            <ProviderApplications
+              key={`${provider.id}:${provider.version}:${query}`}
+              provider={provider}
+              search={query}
+              onSelect={onSelect}
+            />
           ))}
-          {!!applications.length && (
-            <DirectoryGroup label={t("Applications")}>
-              {applications.map(({ connector, provider }) => (
-                <DirectoryRow
-                  key={`${provider.id}:${connector.key}`}
-                  icon={
-                    <BrandIcon
-                      alias={connector.key}
-                      logo={connector.logo_url}
-                    />
-                  }
-                  name={connector.name}
-                  detail={connector.description}
-                  meta={provider.name}
-                  onClick={() =>
-                    onSelect({ kind: "connector", connector, provider })
-                  }
-                />
-              ))}
-            </DirectoryGroup>
-          )}
           {!!servers.length && (
             <DirectoryGroup label={t("Remote MCP servers")}>
               {servers.map((preset) => (
@@ -388,22 +340,97 @@ function SourceDirectory({
               <DirectoryEmpty>{t("No matching sources")}</DirectoryEmpty>
             ))}
           {term && custom}
-          {directory.hasMore && (
+        </div>
+      </DirectoryList>
+      <ErrorNotice error={directory.error} retry={directory.retry} />
+    </>
+  );
+}
+
+/** Each provider owns its pages, retry and scroll sentinel independently of MCP. */
+function ProviderApplications({
+  provider,
+  search,
+  onSelect,
+}: {
+  provider: Schema["Provider"];
+  search: string;
+  onSelect: (selection: Selection) => void;
+}) {
+  const { t } = useTranslation();
+  const { query, refresh } = useProviderApplications(provider, search);
+  const sentinel = useRef<HTMLDivElement>(null);
+  const { hasNextPage, isFetching, error, fetchNextPage } = query;
+  useEffect(() => {
+    if (
+      !sentinel.current ||
+      !hasNextPage ||
+      isFetching ||
+      error ||
+      refresh.isPending
+    )
+      return;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry.isIntersecting) void fetchNextPage();
+    });
+    observer.observe(sentinel.current);
+    return () => observer.disconnect();
+  }, [hasNextPage, isFetching, error, fetchNextPage, refresh.isPending]);
+  const items = query.data?.pages.flatMap((page) => page.items) ?? [];
+  // A changing upstream directory can repeat a boundary item across pages.
+  const unique = [...new Map(items.map((item) => [item.key, item])).values()];
+  return (
+    <DirectoryGroup label={provider.name}>
+      <div role="group" aria-label={provider.name}>
+        {query.isPending && <Loading variant="list" rows={3} />}
+        {unique.map((connector) => (
+          <DirectoryRow
+            key={connector.key}
+            icon={<BrandIcon alias={connector.key} logo={connector.logo_url} />}
+            name={connector.name}
+            detail={connector.description}
+            meta={provider.name}
+            onClick={() => onSelect({ kind: "connector", connector, provider })}
+          />
+        ))}
+        {!query.isPending && !query.error && !items.length && (
+          <DirectoryEmpty>{t("No matching sources")}</DirectoryEmpty>
+        )}
+        <ErrorNotice
+          error={query.error}
+          retry={() =>
+            void (query.isFetchNextPageError
+              ? query.fetchNextPage()
+              : query.refetch())
+          }
+        />
+        <ErrorNotice error={refresh.error} retry={() => refresh.mutate()} />
+        {query.hasNextPage && !query.error && (
+          <div ref={sentinel}>
             <Button
               type="button"
               variant="ghost"
               size="sm"
               className={styles.loadMore}
-              loading={directory.loadingMore}
-              onClick={directory.loadMore}
+              loading={query.isFetchingNextPage}
+              disabled={refresh.isPending}
+              onClick={() => void query.fetchNextPage()}
             >
               {t("Load more applications")}
             </Button>
-          )}
-        </div>
-      </DirectoryList>
-      <ErrorNotice error={directory.error} retry={directory.retry} />
-      <ErrorToast error={directory.loadError} />
-    </>
+          </div>
+        )}
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          loading={refresh.isPending}
+          disabled={query.isFetching}
+          onClick={() => refresh.mutate()}
+        >
+          {t("Refresh applications")}
+        </Button>
+      </div>
+    </DirectoryGroup>
   );
 }

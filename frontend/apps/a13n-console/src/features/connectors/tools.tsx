@@ -12,7 +12,7 @@ export function ConnectorToolPreview({
   connector,
   providerId,
 }: {
-  connector: Schema["ConnectorApp"];
+  connector: Schema["ConnectorAppSummary"];
   providerId: string;
 }) {
   const client = useClient(),

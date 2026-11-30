@@ -32,6 +32,8 @@ def failure_message(error: Exception) -> str:
     match error:
         case ServiceError():
             return error.message
+        case ConnectorProviderError(code="directory_too_large"):
+            return "The application or tool directory exceeds the supported discovery limit"
         case OAuthError() | ConnectorProviderError():
             return f"The provider refused: {error.code}"
         case TimeoutError():

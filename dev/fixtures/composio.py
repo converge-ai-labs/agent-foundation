@@ -197,11 +197,29 @@ def create_app(database: Path) -> FastAPI:
         return {"ok": True}
 
     @app.get("/api/v3.1/toolkits")
-    async def directory():
+    async def directory(limit: int = 100, cursor: str | None = None, search: str = "", sort_by: str = ""):
+        first = toolkit(faults.get("current_version", VERSION), faults.get("scheme", "OAUTH2"))
+        items = [
+            first,
+            *[
+                {**first, "slug": f"sample_{i:04d}", "name": f"Sample app {i:04d}"}
+                for i in range(1, faults.get("catalog_size", 1))
+            ],
+        ]
+        items = [item for item in items if search.casefold() in (item["name"] + item["slug"]).casefold()]
+        if sort_by == "alphabetically":
+            items.sort(key=lambda item: item["name"])
+        offset = int(cursor or 0) if cursor != "repeat" else 0
+        if cursor and faults.get("next_page_error"):
+            return JSONResponse({}, status_code=503)
         return {
-            "items": [toolkit(faults.get("current_version", VERSION), faults.get("scheme", "OAUTH2"))],
-            "next_cursor": "repeat" if faults.get("cursor_cycle") else None,
-            "total_items": 1,
+            "items": items[offset : offset + limit],
+            "next_cursor": "repeat"
+            if faults.get("cursor_cycle")
+            else str(offset + limit)
+            if offset + limit < len(items)
+            else None,
+            "total_items": len(items),
         }
 
     @app.get("/api/v3.1/toolkits/{slug}")

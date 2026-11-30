@@ -18,7 +18,7 @@ type SetupTarget =
   | { connection: Schema["Connection"]; connector?: never; provider?: never }
   | {
       connection?: undefined;
-      connector: Schema["ConnectorApp"];
+      connector: Schema["ConnectorAppSummary"];
       provider: Schema["Provider"];
     };
 export function ConnectionSetup({

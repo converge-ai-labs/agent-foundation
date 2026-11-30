@@ -1,6 +1,7 @@
 import {
   useMutation,
-  useQueries,
+  useInfiniteQuery,
+  type InfiniteData,
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
@@ -13,7 +14,6 @@ import { useMCPServers } from "../mcp/catalog";
 
 export function useConnectionDirectory(search: string) {
   const client = useClient(),
-    cache = useQueryClient(),
     { workspace, can } = useWorkspace();
   const providers = useQuery({
     queryKey: ["connector-providers", "workspace", workspace.id, "picker"],
@@ -47,90 +47,62 @@ export function useConnectionDirectory(search: string) {
           provider.credential_configured)
       );
     }) ?? [];
-  const key = (provider: Schema["Provider"]) => [
-    "connector-directory",
-    workspace.id,
-    provider.id,
-    provider.version,
-    search,
-  ];
-  const read = (
-    provider: Schema["Provider"],
-    options: { cursor?: string; refresh?: boolean } = {},
-    signal?: AbortSignal,
-  ) =>
-    client
-      .workspace(workspace.id)
-      .GET("/api/v1/connector-providers/{provider_id}/apps", {
-        params: {
-          path: { provider_id: provider.id },
-          query: { query: search, limit: 50, ...options },
-        },
-        signal,
-      })
-      .then(data);
-  const queries = useQueries({
-    queries: active.map((provider) => ({
-      queryKey: key(provider),
-      queryFn: ({ signal }: { signal: AbortSignal }) =>
-        read(provider, {}, signal),
-      staleTime: 30_000,
-    })),
-  });
-  const load = useMutation({
-    mutationFn: async (refresh: boolean) => {
-      const outcomes = await Promise.allSettled(
-        active.map(async (provider, index) => {
-          const cursor = queries[index].data?.next_cursor;
-          if (!refresh && !cursor) return;
-          const page = await read(
-            provider,
-            refresh ? { refresh: true } : { cursor: cursor ?? undefined },
-          );
-          cache.setQueryData<Schema["ConnectorAppPage"]>(
-            key(provider),
-            (current) => {
-              if (refresh || !current) return page;
-              if (current.next_cursor !== cursor) return current;
-              return { ...page, items: [...current.items, ...page.items] };
-            },
-          );
-        }),
-      );
-      const failed = outcomes.find((result) => result.status === "rejected");
-      if (failed?.status === "rejected") throw failed.reason;
-    },
-  });
   return {
-    entries: queries.flatMap((query, index) =>
-      (query.data?.items ?? []).map((connector) => ({
-        connector,
-        provider: active[index],
-      })),
-    ),
-    mcpServers: mcpServers.data ?? [],
     providers: active,
+    mcpServers: mcpServers.data ?? [],
     pending:
-      providers.isLoading ||
-      definitions.isLoading ||
-      mcpServers.isLoading ||
-      queries.some((query) => query.isLoading),
-    // One provider failing leaves the others' applications usable.
-    failures: active.flatMap((provider, index) =>
-      queries[index].error
-        ? [{ provider, retry: () => void queries[index].refetch() }]
-        : [],
-    ),
+      providers.isLoading || definitions.isLoading || mcpServers.isLoading,
     error: providers.error ?? definitions.error ?? mcpServers.error,
     retry: () => {
       void providers.refetch();
       void definitions.refetch();
       void mcpServers.refetch();
     },
-    loadError: load.error,
-    hasMore: queries.some((query) => !!query.data?.next_cursor),
-    loadingMore: load.isPending,
-    loadMore: () => load.mutate(false),
-    refresh: () => load.mutate(true),
   };
+}
+
+export function useProviderApplications(
+  provider: Schema["Provider"],
+  search: string,
+) {
+  const client = useClient(),
+    cache = useQueryClient(),
+    { workspace } = useWorkspace();
+  const key = [
+    "connector-directory",
+    workspace.id,
+    provider.id,
+    provider.version,
+    search,
+  ];
+  const read = (cursor?: string, refresh = false, signal?: AbortSignal) =>
+    client
+      .workspace(workspace.id)
+      .GET("/api/v1/connector-providers/{provider_id}/apps", {
+        params: {
+          path: { provider_id: provider.id },
+          query: { query: search, limit: 50, cursor, refresh },
+        },
+        signal,
+      })
+      .then(data);
+  const query = useInfiniteQuery({
+    queryKey: key,
+    initialPageParam: undefined as string | undefined,
+    queryFn: ({ pageParam, signal }) => read(pageParam, false, signal),
+    getNextPageParam: (page) => page.next_cursor ?? undefined,
+    staleTime: 30_000,
+    retry: false,
+  });
+  const refresh = useMutation({
+    mutationFn: async () => {
+      await cache.cancelQueries({ queryKey: key });
+      return read(undefined, true);
+    },
+    onSuccess: (page) =>
+      cache.setQueryData<
+        InfiniteData<Schema["ConnectorAppPage"], string | undefined>
+      >(key, { pages: [page], pageParams: [undefined] }),
+  });
+  return { query, refresh };
 }
