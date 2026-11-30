@@ -32,10 +32,10 @@ from a13n_service.runs.environments.lifecycle import (
     latest_replacement,
     reserve,
 )
+from a13n_service.runs.environments.read_views import mount_view
 from a13n_service.runs.environments.schemas import (
     DEFAULT_MOUNT_PERMISSIONS,
     MAX_MOUNTS,
-    Handle,
     MountCreate,
     MountPage,
     MountUpdate,
@@ -444,17 +444,6 @@ async def _selection(session: AsyncSession, thread_id: str, mount: ThreadEnviron
     )
 
 
-def _view(mount: ThreadEnvironmentRow, environment: EnvironmentRow) -> MountView:
-    return MountView(
-        name=mount.name,
-        environment_id=mount.environment_id,
-        session_binding=mount.session_binding,
-        working_directory=mount.working_directory,
-        permission_ceiling=EnvironmentPermissionSet.model_validate(mount.permission_ceiling),
-        desktop_enabled=Handle.model_validate(environment.handle).desktop_enabled if environment.handle else False,
-    )
-
-
 async def list_mounts(storage: Storage, actor: Principal, workspace_id: str, thread_id: str) -> tuple[MountPage, int]:
     """The thread's desired mounts, and the thread version their edits must name."""
     async with short_session(storage) as session:
@@ -466,7 +455,7 @@ async def list_mounts(storage: Storage, actor: Principal, workspace_id: str, thr
             .where(ThreadEnvironmentRow.thread_id == thread.id)
             .order_by(ThreadEnvironmentRow.name)
         )
-        return MountPage(items=[_view(mount, environment) for mount, environment in rows]), thread.version
+        return MountPage(items=[mount_view(mount, environment) for mount, environment in rows]), thread.version
 
 
 def _audit(
@@ -515,7 +504,7 @@ async def add_mount(
         await refresh_version(session, thread)
         environment = await session.get(EnvironmentRow, mount.environment_id)
         assert environment is not None
-        return _view(mount, environment), thread.version
+        return mount_view(mount, environment), thread.version
 
 
 async def remove_mount(
@@ -577,4 +566,4 @@ async def update_mount(
         await refresh_version(session, thread)
         environment = await session.get(EnvironmentRow, mount.environment_id)
         assert environment is not None
-        return _view(mount, environment), thread.version
+        return mount_view(mount, environment), thread.version

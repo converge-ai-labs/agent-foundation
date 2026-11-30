@@ -39,6 +39,7 @@ from a13n_service.runs.environments.schemas import (
     MAX_MOUNTS,
     MountCreate,
     MountName,
+    MountView,
     SessionConfiguration,
     WorkingDirectory,
 )
@@ -603,6 +604,10 @@ class ThreadView(BaseModel):
     version: int
     created_at: datetime
     updated_at: datetime
+
+
+class ThreadDetail(ThreadView):
+    environment_mounts: list[MountView]
 
 
 class ThreadPage(BaseModel):

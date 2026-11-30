@@ -10,7 +10,7 @@ from a13n_logging import exception_details, get_logger, log_context
 from fastapi import FastAPI, Header, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, JsonValue
+from pydantic import BaseModel, JsonValue, StringConstraints
 from redis.exceptions import RedisError
 from sqlalchemy.exc import InterfaceError, OperationalError
 from sqlalchemy.exc import TimeoutError as PoolTimeout
@@ -411,4 +411,5 @@ IfMatch = Annotated[
 PageLimit = Annotated[int, Query(ge=1, le=100)]
 
 # Commands that create work take a caller-chosen key; a retry with the same key and body replays the result.
-IdempotencyKey = Annotated[str, Header(alias="Idempotency-Key", min_length=1, max_length=512, pattern=r"^[!-~]+$")]
+IdempotencyValue = Annotated[str, StringConstraints(min_length=1, max_length=512, pattern=r"^[!-~]+$")]
+IdempotencyKey = Annotated[IdempotencyValue, Header(alias="Idempotency-Key")]

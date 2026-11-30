@@ -8,6 +8,7 @@ from typing import Literal
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from a13n_service.infra.audit import record
 from a13n_service.infra.db import Storage, short_session, transaction
 from a13n_service.infra.errors import ServiceError, conflict, invalid, not_found
 from a13n_service.infra.http import require_match
@@ -339,6 +340,16 @@ async def interrupt(runtime: Runtime, actor: Principal, workspace_id: str, run_i
         run = await get_run(session, scope.workspace_id, run_id, lock=True)
         if run.status in {"completed", "waiting", "failed"}:
             raise conflict("run", run.id, f"run_{run.status}")
+        if run.status != "cancelled" and run.cancel_requested_at is None:
+            record(
+                session,
+                scope,
+                actor_id=actor.id,
+                action="run.interrupt",
+                target_kind="run",
+                target_id=run.id,
+                details={"thread_id": thread.id},
+            )
         await stop(session, runtime, thread, run)
         return await run_view(session, run)
 

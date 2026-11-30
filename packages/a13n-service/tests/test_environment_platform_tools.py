@@ -60,6 +60,9 @@ async def test_connect_current_run_and_optional_thread(connected_env, persist):
         assert "error" not in result, result
         assert result["application"] == "next_model_request"
         assert result["persisted_to_thread"] is persist
+        detail = await call(http, "get_thread", thread_id=lease.thread_id)
+        assert any(m["name"] == "dev" for m in detail["environment_mounts"]) is persist
+        assert detail["version"] == (result["thread_version"] if persist else thread["version"])
         run = await call(http, "get_run", run_id=lease.run_id)
         content = await call(http, "read_content", reference=run["content"]["environment_mounts"])
         assert target["id"] in str(content)

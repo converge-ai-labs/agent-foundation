@@ -495,7 +495,7 @@
     "effect": "read",
     "group": "execution",
     "key": "get_thread",
-    "summary": "Read one thread and its current execution and lineage metadata."
+    "summary": "Read thread metadata, desired environment mounts and their version; get_run reads accepted Run mounts."
   },
   {
     "effect": "read",
@@ -634,6 +634,24 @@
     "group": "execution",
     "key": "search_traces",
     "summary": "Rank traces in a time window. Scope filters intersect: use session_id across Threads, thread_id across Runs,\nor run_id across attempts. Apply the requested metric bounds and order_by (duration or cost) before paging.\nKeep filters fixed with the cursor. Costs sum reported span costs."
+  },
+  {
+    "effect": "write",
+    "group": "execution_control",
+    "key": "create_thread",
+    "summary": "Create an independent thread and submit its first text message using the selected Agent.\n\nOmit session_id to create a session with optional title and labels. environments selects existing\ninitial mounts; otherwise the Agent's normal environment defaults apply. No caller history,\nheaders or subagent relationship is copied. Keep idempotency_key unchanged when retrying the\nsame request. The receipt means submission, not completion; run_id may be null while queued.\nUse get_thread, get_run and list_run_items to follow progress and read results."
+  },
+  {
+    "effect": "write",
+    "group": "execution_control",
+    "key": "interrupt_run",
+    "summary": "Cancel an accepted Run or request that a running Run stop at a safe boundary.\n\nRepeating an interruption is harmless; other sealed outcomes, including waiting, conflict.\nThis does not archive the thread: later explicit input may start another Run. Use get_run\nto confirm cancellation; cancel_requested_at alone means the stop was requested."
+  },
+  {
+    "effect": "write",
+    "group": "execution_control",
+    "key": "send_thread_message",
+    "summary": "Submit text to an existing thread using the selected Agent and normal inbox rules.\n\nsteer may join a compatible active Run; next_run queues for a later Run. A waiting Run still\nneeds its normal resolution. Reuse idempotency_key only for the same request. A receipt confirms\nsubmission, not completion; run_id may be null. Read the entry and thread to follow queued work."
   },
   {
     "effect": "write",

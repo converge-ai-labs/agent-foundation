@@ -151,6 +151,8 @@ Mounts share-lock their instances in ID order: new use excludes a concurrent sto
 
 ### Agent-initiated connections
 
+`get_thread` exposes the desired `environment_mounts` and their Thread version in one consistent detail response. `get_run` exposes accepted Run mounts, including Run-only additions. Neither representation is a live readiness check. Internal callers use `get_thread` for saved Thread mounts.
+
 The opt-in internal `environments` toolset provides `list_connectable_environments` and `connect_environment`. Discovery requires workspace `run`, applies private-target ownership and current availability rules, and returns bounded identity, lifecycle, configured operation and client-presence metadata without connection secrets. It never prepares or retains an instance; configured operations are not live readiness.
 
 `connect_environment(environment_id, alias, persist_to_thread=false, expected_version?)` derives the Run and Thread from its internal credential. It rechecks the current Run, attempt and delegated authority under Thread → Run → Attempt locks, share-locks the environment, and uses the same directory, permission, credential-reference and Session-version admission as initial mounts. Reserved `workspace` and Host document names are refused. Connecting never changes the default, replaces an existing alias, enables disabled Agent tools, or grants Computer permissions automatically. The Run remains subject to the existing mount limit.

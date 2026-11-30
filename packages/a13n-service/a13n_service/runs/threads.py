@@ -16,10 +16,13 @@ from a13n_service.infra.http import require_match
 from a13n_service.infra.ids import new_object_id
 from a13n_service.infra.labels import label_filter
 from a13n_service.resources.connections.service import validate_caller_headers
+from a13n_service.runs.environments.read_views import mount_view
+from a13n_service.runs.environments.tables import EnvironmentRow, ThreadEnvironmentRow
 from a13n_service.runs.history import HISTORY, MessageHistory
 from a13n_service.runs.schedules.tables import OccurrenceRow
 from a13n_service.runs.schemas import (
     McpHeaders,
+    ThreadDetail,
     ThreadNavigation,
     ThreadNavigationPage,
     ThreadPage,
@@ -174,10 +177,26 @@ async def list_threads(
         return ThreadPage(items=[ThreadView.model_validate(row) for row in rows], next_cursor=next_cursor)
 
 
-async def get(storage: Storage, actor: Principal, workspace_id: str, thread_id: str) -> ThreadView:
+async def get(storage: Storage, actor: Principal, workspace_id: str, thread_id: str) -> ThreadDetail:
     async with short_session(storage) as session:
         scope = await workspace_scope(session, actor, workspace_id, "read")
-        return ThreadView.model_validate(await get_thread(session, scope.workspace_id, thread_id, history=False))
+        # One statement keeps the desired mounts and their optimistic-concurrency version consistent.
+        rows = (
+            await session.execute(
+                select(ThreadRow, ThreadEnvironmentRow, EnvironmentRow)
+                .options(defer(ThreadRow.message_history, raiseload=True))
+                .outerjoin(ThreadEnvironmentRow, ThreadEnvironmentRow.thread_id == ThreadRow.id)
+                .outerjoin(EnvironmentRow, EnvironmentRow.id == ThreadEnvironmentRow.environment_id)
+                .where(ThreadRow.workspace_id == scope.workspace_id, ThreadRow.id == thread_id)
+                .order_by(ThreadEnvironmentRow.name)
+            )
+        ).all()
+        if not rows:
+            raise not_found("thread", thread_id)
+        return ThreadDetail(
+            **ThreadView.model_validate(rows[0][0]).model_dump(),
+            environment_mounts=[mount_view(mount, environment) for _, mount, environment in rows if mount is not None],
+        )
 
 
 async def navigation(
