@@ -4,6 +4,12 @@
 .popup [data-slot="popover-viewport"] {
   padding: 0;
 }
+/* Keep the body the only scroller. If the popover viewport overflows around
+   it, the wheel lands on a contained body that cannot scroll. 36px is the
+   header: a 28px button plus 4px padding on each side. */
+.popup .body {
+  max-height: min(65dvh, 540px, calc(var(--available-height, 100dvh) - 36px));
+}
 .sheet {
   grid-template-rows: auto minmax(0, 1fr);
   border-radius: 16px 16px 0 0;
