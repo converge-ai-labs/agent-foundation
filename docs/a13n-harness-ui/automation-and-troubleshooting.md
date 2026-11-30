@@ -51,6 +51,12 @@ Close active TUI/WebUI sessions before upgrading a `uv tool` installation:
 a13n-harness-ui update
 ```
 
+If uv reports `Failed to clone` while upgrading a tool directory on Linux ZFS, use copy mode. `a13n-harness-ui update` selects it automatically unless you set a non-blank `UV_LINK_MODE`. For scripts or older versions that still hit the error, run uv directly with copy mode:
+
+```bash
+UV_LINK_MODE=copy uv tool upgrade a13n-harness-ui
+```
+
 In the WebUI, open **Settings → Diagnostics → About** for the installed version, available releases, and applicable security advisories. The terminal shows available releases in a System notice. Update using the package manager that installed Harness UI.
 
 To skip notice checks for one launch, pass `--no-update-check` before the `webui` subcommand or when starting the terminal. To disable checks on both surfaces, set this in `a13n-harness-ui.yaml`:

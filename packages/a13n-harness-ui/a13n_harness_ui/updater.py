@@ -33,6 +33,24 @@ def update_command() -> UpdateCommand | None:
     return UpdateCommand(executable, prefix.parent)
 
 
+def _is_zfs(path: Path) -> bool:
+    """Identify ZFS from the tool directory's device in Linux mountinfo."""
+    if sys.platform != "linux":
+        return False
+    try:
+        st_dev = os.stat(path).st_dev
+        device = f"{os.major(st_dev)}:{os.minor(st_dev)}".encode("ascii")
+        mountinfo = Path("/proc/self/mountinfo").read_bytes()
+    except OSError:
+        return False
+    for line in mountinfo.splitlines():
+        mount, _, filesystem = line.partition(b" - ")
+        fields = mount.split(maxsplit=6)
+        if len(fields) >= 6 and fields[2] == device and filesystem.split(maxsplit=1)[:1] == [b"zfs"]:
+            return True
+    return False
+
+
 def _windows_update_pids() -> list[int]:
     """Include uv's executable launcher and any virtualenv Python redirectors."""
     import psutil
@@ -102,11 +120,11 @@ def run_update(command: UpdateCommand) -> None:
     click.echo("Running: uv tool upgrade a13n-harness-ui")
     click.echo(f"Tool directory: {command.tool_directory}")
     try:
-        result = subprocess.run(
-            command.argv,
-            env={**os.environ, "UV_TOOL_DIR": str(command.tool_directory)},
-            check=False,
-        )
+        env = {**os.environ, "UV_TOOL_DIR": str(command.tool_directory)}
+        if sys.platform == "linux" and not env.get("UV_LINK_MODE", "").strip() and _is_zfs(command.tool_directory):
+            env["UV_LINK_MODE"] = "copy"
+            click.echo("Link mode: copy (ZFS default; set UV_LINK_MODE to override)")
+        result = subprocess.run(command.argv, env=env, check=False)
     except KeyboardInterrupt:
         click.echo("Update interrupted. Check the installation before retrying.", err=True)
         raise click.exceptions.Exit(130) from None

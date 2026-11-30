@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -38,11 +39,66 @@ def test_update_command_requires_the_running_uv_tool_installation(
     assert updates.update_command() is None
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux mountinfo detection")
+@pytest.mark.parametrize(
+    ("mountinfo", "expected"),
+    [
+        (b"42 1 {device} / /tools rw shared:1 master:2 - zfs pool/tools rw\n", True),
+        (b"42 1 {device} / /tools rw - ext4 /dev/sda rw\n", False),
+        (b"42 1 {other_device} / /tools rw - zfs pool/tools rw\n", False),
+        (b"42 1 {device} / /tools rw zfs pool/tools rw\n", False),
+    ],
+)
+def test_is_zfs_matches_mountinfo_device(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mountinfo: bytes, expected: bool
+) -> None:
+    st_dev = tmp_path.stat().st_dev
+    major = updater.os.major(st_dev)
+    minor = updater.os.minor(st_dev)
+    device = f"{major}:{minor}".encode("ascii")
+    other_device = f"{major}:{minor + 1}".encode("ascii")
+
+    def read_bytes(path: Path) -> bytes:
+        assert path == Path("/proc/self/mountinfo")
+        return mountinfo.replace(b"{device}", device).replace(b"{other_device}", other_device)
+
+    monkeypatch.setattr(Path, "read_bytes", read_bytes)
+    assert updater._is_zfs(tmp_path) is expected
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux mountinfo detection")
+@pytest.mark.parametrize("error", [FileNotFoundError, PermissionError])
+def test_is_zfs_handles_inaccessible_mountinfo(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: type[OSError]
+) -> None:
+    def read_bytes(path: Path) -> bytes:
+        raise error(path)
+
+    monkeypatch.setattr(Path, "read_bytes", read_bytes)
+    assert not updater._is_zfs(tmp_path)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux mountinfo detection")
+def test_is_zfs_handles_missing_tool_directory(tmp_path: Path) -> None:
+    assert not updater._is_zfs(tmp_path / "missing")
+
+
+def test_is_zfs_skips_mountinfo_on_non_linux(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def read_bytes(path: Path) -> bytes:
+        pytest.fail(f"Unexpected read of {path}")
+
+    monkeypatch.setattr(updater.sys, "platform", "darwin")
+    monkeypatch.setattr(Path, "read_bytes", read_bytes)
+    assert not updater._is_zfs(tmp_path)
+
+
 @pytest.mark.parametrize("exit_code", [0, 7])
 def test_installer_runs_only_after_async_terminal_cleanup(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], exit_code: int
 ) -> None:
     monkeypatch.setattr(updater.sys, "platform", "linux")
+    monkeypatch.setattr(updater, "_is_zfs", lambda path: False)
+    monkeypatch.delenv("UV_LINK_MODE", raising=False)
     events = []
     command = updater.UpdateCommand("uv", tmp_path)
 
@@ -80,6 +136,8 @@ def test_explicit_update_runs_without_terminal_setup_or_cached_detection(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, arguments: list[str], platform: str, exit_code: int
 ) -> None:
     monkeypatch.setattr(updater.sys, "platform", platform)
+    monkeypatch.setattr(updater, "_is_zfs", lambda path: False)
+    monkeypatch.delenv("UV_LINK_MODE", raising=False)
     prefix = tmp_path / "tools" / "a13n-harness-ui"
     prefix.mkdir(parents=True)
     (prefix / "uv-receipt.toml").touch()
@@ -105,10 +163,64 @@ def test_explicit_update_runs_without_terminal_setup_or_cached_detection(
     assert result.exit_code == (exit_code if exit_code >= 0 else 1)
     assert len(calls) == 1
     assert f"Tool directory: {prefix.parent}" in result.output
+    assert "Link mode:" not in result.output
     assert ("Update complete" in result.output) == (exit_code == 0)
     assert ("Update failed" in result.output) == (exit_code != 0)
     assert "macOS computer use:" not in result.output
     assert "#restore-macos-permissions-after-an-upgrade" not in result.output
+
+
+@pytest.mark.parametrize(
+    ("platform", "is_zfs", "link_mode", "expected"),
+    [
+        ("linux", True, None, "copy"),
+        ("linux", True, "", "copy"),
+        ("linux", True, " \t", "copy"),
+        ("linux", True, "hardlink", "hardlink"),
+        ("linux", False, "", ""),
+        ("darwin", True, None, None),
+        ("darwin", True, "clone", "clone"),
+    ],
+)
+def test_explicit_update_default_link_mode(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    platform: str,
+    is_zfs: bool,
+    link_mode: str | None,
+    expected: str | None,
+) -> None:
+    command = updater.UpdateCommand("uv", tmp_path)
+    monkeypatch.setattr(updater, "update_command", lambda: command)
+    monkeypatch.setattr(updater.sys, "platform", platform)
+    if link_mode is None:
+        monkeypatch.delenv("UV_LINK_MODE", raising=False)
+    else:
+        monkeypatch.setenv("UV_LINK_MODE", link_mode)
+
+    def detect_zfs(path: Path) -> bool:
+        assert platform == "linux" and not (link_mode or "").strip()
+        assert path == command.tool_directory
+        return is_zfs
+
+    def install(argv, *, env, check):
+        assert argv == command.argv
+        assert env.get("UV_LINK_MODE") == expected
+        assert not check
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(updater, "_is_zfs", detect_zfs)
+    monkeypatch.setattr(updater.subprocess, "run", install)
+    result = CliRunner().invoke(cli, ["update"])
+    assert result.exit_code == 0, result.output
+    assert updater.os.environ.get("UV_LINK_MODE") == link_mode
+    if expected == "copy":
+        assert result.output.splitlines()[1:3] == [
+            f"Tool directory: {tmp_path}",
+            "Link mode: copy (ZFS default; set UV_LINK_MODE to override)",
+        ]
+    else:
+        assert "Link mode:" not in result.output
 
 
 @pytest.mark.parametrize("recognized", [False, True])
