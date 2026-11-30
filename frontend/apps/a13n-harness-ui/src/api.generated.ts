@@ -9709,6 +9709,17 @@ export interface components {
             tool_call_id: string;
             /** Has Transcript */
             has_transcript: boolean;
+            /** Turn Id */
+            turn_id?: string | null;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "result" | "needs_human" | "milestone";
+            /** Title */
+            title: string;
+            /** Message */
+            message: string;
             /**
              * Created At
              * Format: date-time

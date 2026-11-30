@@ -27973,6 +27973,34 @@
             "type": "boolean",
             "title": "Has Transcript"
           },
+          "turn_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Turn Id"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "result",
+              "needs_human",
+              "milestone"
+            ],
+            "title": "Kind"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          },
           "created_at": {
             "type": "string",
             "format": "date-time",
@@ -28009,6 +28037,9 @@
           "item_id",
           "tool_call_id",
           "has_transcript",
+          "kind",
+          "title",
+          "message",
           "created_at",
           "read_at",
           "done_at"

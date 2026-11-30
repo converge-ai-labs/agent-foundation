@@ -25,6 +25,7 @@ from a13n_harness.acp import (
     AcpUpdate,
     PromptBlock,
     SteeringOutcome,
+    acp_host_tool_turn_id,
 )
 from a13n_harness.capabilities.context import restored_history_summary
 from a13n_harness.capabilities.skills import BoundSkillCatalog, SkillManager
@@ -895,7 +896,7 @@ class AcpTurn(AbstractHarnessPlugin):
                     ) -> dict[str, Any]:
                         """Ask the user one to four structured questions while this prompt is active."""
                         request = AskUserQuestionRequest(questions=questions)
-                        anchor = ctx.tool_call_id if ctx.tool_call_id != context.run_id else None
+                        anchor = ctx.tool_call_id if acp_host_tool_turn_id(ctx.tool_call_id) is None else None
                         result = await interactions.request(request, anchor)
                         if result.action == "accept" and result.content is not None:
                             return result.content

@@ -599,6 +599,7 @@ function ConversationContent({
     reader,
     blocked: inboxReadBlocked,
     savedEntries: entries,
+    savedTurns: turns,
     publications: publication?.messages,
   });
   const operation = detail.data?.thread.root_activity;

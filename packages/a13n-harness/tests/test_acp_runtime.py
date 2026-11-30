@@ -16,6 +16,7 @@ from a13n_harness.acp import (
     AcpSessionRuntime,
     AcpSessionSetup,
     LocalStdioTransport,
+    acp_host_tool_turn_id,
 )
 from a13n_harness.context import AgentContext
 from a13n_harness.environment.advanced import create_environment_runtime
@@ -188,13 +189,17 @@ async def test_shared_dispatch_and_call_correlation(tmp_path, mode, recover):
         await acp.prompt(
             [schema.TextContentBlock(text="tools")], binding=AcpRunBinding(host_tools=scope, on_update=updates.append)
         )
-        assert [u.content.text for u in updates if isinstance(u, schema.AgentMessageChunk)] == [
-            "one",
-            "exact",
-            "explicit" if mode == "remote" else "run-owner",
-            "run-owner",
-            "done:tools",
+        one, exact, ambiguous, unannounced, final = [
+            u.content.text for u in updates if isinstance(u, schema.AgentMessageChunk)
         ]
+        assert (one, exact, final) == ("one", "exact", "done:tools")
+        assert acp_host_tool_turn_id(exact) is None
+        assert acp_host_tool_turn_id(unannounced) == deps.run_id
+        if mode == "remote":
+            assert ambiguous == "explicit"
+        else:
+            assert acp_host_tool_turn_id(ambiguous) == deps.run_id
+            assert ambiguous != unannounced
 
 
 async def test_first_prompt_fallback_is_sent_once_on_new_session(tmp_path):

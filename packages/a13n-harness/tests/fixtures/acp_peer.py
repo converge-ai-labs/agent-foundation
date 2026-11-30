@@ -564,13 +564,27 @@ for line in sys.stdin.buffer:
                 assert {"browser_observe", "browser_notify_on_handback"} <= catalog, catalog
             if message == "inbox exact":
                 update("tool_call", toolCallId="inbox-exact", title="Post update", name="harness-host/post_to_inbox")
-            posted = mcp(
-                "tools/call",
-                {"name": "post_to_inbox", "arguments": {"kind": "result", "title": message, "message": "Saved."}},
-            )
-            assert not posted["isError"], posted
+                posts = [("milestone", "Review checkpoint", "The review found **three actionable fixes**.")]
+            else:
+                posts = [
+                    ("milestone", "Review started", "The review is underway."),
+                    ("result", "Review finished", "All checks passed."),
+                ]
+            item_ids = set()
+            for kind, title, body in posts:
+                posted = mcp(
+                    "tools/call",
+                    {"name": "post_to_inbox", "arguments": {"kind": kind, "title": title, "message": body}},
+                )
+                assert not posted["isError"], posted
+                receipt = json.loads(posted["content"][0]["text"])
+                assert receipt["ok"], receipt
+                item_ids.add(receipt["item_id"])
+            assert len(item_ids) == len(posts), item_ids
             if message == "inbox exact":
                 update("tool_call_update", toolCallId="inbox-exact", status="completed")
+            send(id=ident, result={"stopReason": "end_turn"})
+            continue
         if MODE == "ui" and message == "Show the workspace review plan":
             update(
                 "plan",
@@ -584,10 +598,14 @@ for line in sys.stdin.buffer:
             text("I inspected the workspace. Next I will review the changed files and summarize the findings.")
             send(id=ident, result={"stopReason": "end_turn"})
             continue
-        if message == "questions":
-            update(
-                "tool_call", toolCallId="question", title="Choose a format", name="mcp__harness-host__ask_user_question"
-            )
+        if message in {"questions", "questions fallback"}:
+            if message == "questions":
+                update(
+                    "tool_call",
+                    toolCallId="question",
+                    title="Choose a format",
+                    name="mcp__harness-host__ask_user_question",
+                )
             tool = mcp(
                 "tools/call",
                 {
@@ -608,7 +626,8 @@ for line in sys.stdin.buffer:
                 },
             )
             assert not tool["isError"], tool
-            update("tool_call_update", toolCallId="question", status="completed")
+            if message == "questions":
+                update("tool_call_update", toolCallId="question", status="completed")
             text(json.loads(tool["content"][0]["text"])["answers"]["Which format?"])
             send(id=ident, result={"stopReason": "end_turn"})
             continue
