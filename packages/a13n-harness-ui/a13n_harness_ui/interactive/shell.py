@@ -39,8 +39,10 @@ from prompt_toolkit.patch_stdout import patch_stdout
 from prompt_toolkit.styles import Style
 from prompt_toolkit.utils import get_cwidth
 from prompt_toolkit.widgets import TextArea
+from pydantic import JsonValue
 
 from a13n_harness_ui.environment_profiles import WINDOWS_EXECUTION_NOTICE, local_sandbox_supported
+from a13n_harness_ui.surfaces import ExternalQuestionView, ToolExecutionResponse, ToolExecutionView
 from a13n_harness_ui.thread_files import AttachmentUpload
 
 from .attachments import add_images, clipboard_images, read_attachment
@@ -55,11 +57,12 @@ from .inline_attachments import (
     AttachmentInsertion,
     AttachmentProcessor,
     InlineAttachments,
+    replace_document_token,
 )
 from .local_shell import run_local_shell, validate_local_shell_support
 from .mcp_inputs import McpInteraction
 from .pastes import PendingPastes
-from .questions import QuestionCard
+from .questions import AsyncQuestionDraft, QuestionAnswer, QuestionCard, question_heading
 from .rendering import Status, StreamRenderer, terminal_text
 from .resume import ResumeBrowser
 from .selection import Choice, Selection, resolve_choice
@@ -122,7 +125,14 @@ class CliShell:
         self.interaction: DecisionInteraction | None = None
         self.mcp_input: McpInteraction | None = None
         self.selection: Selection | None = None
-        self.async_question_count = 0
+        self.async_questions: tuple[ToolExecutionView, ...] = ()
+        self._seen_async_questions: set[str] = set()
+        self._async_question_drafts: dict[str, AsyncQuestionDraft] = {}
+        self._async_question_thread: str | None = None
+        self._async_question_refresh = asyncio.Lock()
+        self._async_question_settlement: asyncio.Task[None] | None = None
+        self._async_question_picker = False
+        self._question_draft_attachments: set[str] = set()
         self.question_card: QuestionCard | None = None
         self.selector_focused = True
         self.menu_title = ""
@@ -535,19 +545,29 @@ class CliShell:
             hint = "draft only · preparing"
         if self.selection or self.interaction:
             hint = "Enter to confirm · Esc to go back"
-        elif self.async_question_count:
-            hint = f"/questions ({self.async_question_count}) · {hint}"
         width = max(1, self.app.output.get_size().columns)
         title = f" {label} "
         suffix = f" {hint} " if width >= 60 else ""
-        if width < 60 and not (self.selection or self.interaction):
-            mode = (
-                f"/questions ({self.async_question_count})"
-                if self.async_question_count
-                else "Scroll"
-                if self.mouse
-                else "Select"
-            )
+        if not (self.selection or self.interaction or self.mcp_input) and self.async_questions:
+            count = len(self.async_questions)
+            question_hint = f"Questions ({count}) · F3"
+            if width >= 60:
+                if count == 1:
+                    external = self.async_questions[0].external
+                    assert isinstance(external, ExternalQuestionView)
+                    header = external.arguments.questions[0].header
+                    question_hint = (
+                        f"Question: {question_heading(header)} · F3" if header.strip() else "1 question · F3"
+                    )
+                suffix = f" {question_hint} · {hint} "
+            if width < 60 or get_cwidth(title + suffix) > width:
+                suffix = ""
+                for text in (question_hint, f"Q({count}) F3"):
+                    if get_cwidth(f"{title} {text} ") <= width:
+                        suffix = f" {text} "
+                        break
+        elif width < 60 and not (self.selection or self.interaction):
+            mode = "Scroll" if self.mouse else "Select"
             if get_cwidth(title) + len(mode) + 2 <= width:
                 suffix = f" {mode} "
         return FormattedText(
@@ -611,6 +631,9 @@ class CliShell:
                     action,
                 ]
 
+            if self.async_questions:
+                hints.insert(1, "F3 questions")
+
         # Wrap between whole shortcuts, not inside key names. Recompute both text
         # and Window height on every layout pass, including after a resize.
         rows = [""]
@@ -637,7 +660,8 @@ class CliShell:
     def _restore_draft(self) -> None:
         self.question_card = None
         self.selection = None
-        self.app.layout.focus(self.composer)
+        if self.history_browser is None and self.resume_browser is None:
+            self.app.layout.focus(self.composer)
         if self._saved_draft is not None:
             self.composer.buffer.document = self._saved_draft
             self._saved_draft = None
@@ -664,7 +688,12 @@ class CliShell:
             self._notes_thread = thread_id
 
     async def _activate_decisions(self) -> None:
-        if self.backend is None or self.closing or self.menu_handler is not None or self.mcp_input is not None:
+        if (
+            self.backend is None
+            or self.closing
+            or (self.menu_handler is not None and not self._async_question_picker)
+            or self.mcp_input is not None
+        ):
             return
         pending = await self.backend.interaction()
         if pending is None:
@@ -674,6 +703,7 @@ class CliShell:
             return
         if self.interaction is not None and self.interaction.batch == pending.batch:
             return
+        self._close_async_questions()
         self._save_draft()
         self.interaction = pending
         self.selection = pending.selection()
@@ -686,9 +716,6 @@ class CliShell:
         assert self.backend is not None
         backend = self.backend
         from a13n_harness_ui.errors import LivePresentationError
-        from a13n_harness_ui.surfaces import ToolExecutionView
-
-        from .backend import SessionBackend
 
         noticed: dict[str, None] = {}
         pending: dict[str, str] = {}
@@ -699,9 +726,6 @@ class CliShell:
                 await changed.wait()
                 changed.clear()
                 thread_id = backend.thread_id
-                if isinstance(backend, SessionBackend):
-                    self.async_question_count = len(await backend.open_questions())
-                    self.app.invalidate()
                 # Drain the foreground reader without blocking summary delivery.
                 if self.busy and self.job is not None:
                     await asyncio.shield(asyncio.gather(self.job, return_exceptions=True))
@@ -761,6 +785,7 @@ class CliShell:
                                         if record.completed_at is not None
                                     )
                                 first = False
+                            await self._refresh_async_questions()
                             async for event in events:
                                 if (
                                     not self.closing
@@ -768,6 +793,7 @@ class CliShell:
                                     and event.thread_id == backend.thread_id
                                     and event.kind in {"thread", "root_operation"}
                                 ):
+                                    await self._refresh_async_questions()
                                     if event.notice is not None:
                                         pending[event.notice.receipt_id] = backend.thread_id
                                         while len(pending) > 128:
@@ -801,8 +827,13 @@ class CliShell:
                 return
             self.mcp_input = None
             self._restore_draft()
-        if pending is None or self.menu_handler is not None or self.interaction is not None:
+        if (
+            pending is None
+            or (self.menu_handler is not None and not self._async_question_picker)
+            or self.interaction is not None
+        ):
             return
+        self._close_async_questions()
         self._save_draft()
         self.mcp_input = McpInteraction(pending)
         self.selector_focused = False
@@ -861,8 +892,196 @@ class CliShell:
         self.renderer.append(self.interaction.prompt() + "\n", display=False)
         self.app.invalidate()
 
+    async def _refresh_async_questions(self) -> None:
+        from .backend import SessionBackend
+
+        backend = self.backend
+        if not isinstance(backend, SessionBackend) or self.closing:
+            return
+        async with self._async_question_refresh:
+            thread_id = backend.thread_id
+            if thread_id != self._async_question_thread:
+                self._close_async_questions()
+                self._async_question_drafts.clear()
+                self.async_questions = ()
+                self._async_question_thread = thread_id
+            records = await backend.open_questions()
+            if self.backend is not backend or backend.thread_id != thread_id or self.closing:
+                return
+            self.async_questions = records
+            open_ids = {record.execution_id for record in records}
+            new_ids = open_ids - self._seen_async_questions
+            self._seen_async_questions.update(new_ids)
+            for _ in new_ids:
+                self.bell()
+            for execution_id in self._async_question_drafts.keys() - open_ids:
+                if not self._async_question_drafts[execution_id].settling:
+                    del self._async_question_drafts[execution_id]
+            card = self.question_card
+            if card is not None and isinstance(card.interaction, AsyncQuestionDraft) and not card.settling:
+                if card.interaction.request.execution_id not in open_ids:
+                    self._close_async_questions()
+                    self.emit("That question is no longer open.")
+            elif self._async_question_picker and not records:
+                self._close_async_questions()
+            self.app.invalidate()
+
+    def _can_open_async_questions(self) -> bool:
+        return not (
+            self.closing
+            or (self.busy and self.job_kind != "run")
+            or self.question_card is not None
+            or self.interaction is not None
+            or self.selection is not None
+            or self.menu_handler is not None
+            or self.mcp_input is not None
+            or self.history_browser is not None
+            or self.resume_browser is not None
+        )
+
+    def _open_async_questions(self, *, notice_if_empty: bool = False) -> None:
+        if not self._can_open_async_questions():
+            return
+        if not self.async_questions:
+            if notice_if_empty:
+                self.emit("No open questions.")
+            return
+        if len(self.async_questions) == 1:
+            self._show_async_question(self.async_questions[0])
+            return
+        self._question_draft_attachments.update(
+            set(self.inline.tokens(self.composer.text)) & self._pending_attachments.keys()
+        )
+        choices: list[Choice] = []
+        requests: list[tuple[ToolExecutionView, str, str]] = []
+        for record in self.async_questions:
+            external = record.external
+            assert isinstance(external, ExternalQuestionView)
+            question = external.arguments.questions[0]
+            preview = " ".join(terminal_text(question.question).split())
+            requests.append((record, question_heading(question.header), preview))
+        headers = Counter(header for _, header, _ in requests)
+        positions: Counter[str] = Counter()
+        for record, header, preview in requests:
+            positions[header] += 1
+            title = f"{header} ({positions[header]})" if headers[header] > 1 else header
+            draft = self._async_question_drafts.get(record.execution_id)
+            if draft is not None and draft.started:
+                title += " [draft]"
+            choices.append(Choice(record.execution_id, title, preview[:71] + "…" if len(preview) > 72 else preview))
+
+        async def choose(value: str | tuple[str, ...]) -> None:
+            self._async_question_picker = False
+            record = next((item for item in self.async_questions if item.execution_id == value), None)
+            if record is None:
+                self.emit("That question is no longer open.")
+                return
+            self._show_async_question(record)
+
+        self.open_menu("Open questions", tuple(choices), choose, announce=False)
+        self._async_question_picker = True
+        self.app.layout.focus(self.composer)
+        self.app.invalidate()
+
+    def _show_async_question(self, record: ToolExecutionView) -> None:
+        self._question_draft_attachments.update(
+            set(self.inline.tokens(self.composer.text)) & self._pending_attachments.keys()
+        )
+        self._save_draft()
+        draft = self._async_question_drafts.get(record.execution_id)
+        if draft is None:
+            draft = self._async_question_drafts[record.execution_id] = AsyncQuestionDraft(record)
+        self.question_card = QuestionCard(
+            draft,
+            cancel=self._close_async_questions,
+            editor_command=self._submit_async_question_command,
+            send=self._settle_async_question,
+            dismiss=lambda: self._settle_async_question(None),
+            switch_request=self._switch_async_question,
+            request_count=lambda: len(self.async_questions),
+        )
+        self.question_card.focus()
+        self.app.invalidate()
+
+    def _switch_async_question(self, offset: int) -> None:
+        card = self.question_card
+        if card is None or not isinstance(card.interaction, AsyncQuestionDraft) or len(self.async_questions) < 2:
+            return
+        card.remember()
+        execution_id = card.interaction.request.execution_id
+        index = next((i for i, record in enumerate(self.async_questions) if record.execution_id == execution_id), 0)
+        self._show_async_question(self.async_questions[(index + offset) % len(self.async_questions)])
+
+    def _close_async_questions(self) -> None:
+        card = self.question_card
+        if card is not None and isinstance(card.interaction, AsyncQuestionDraft):
+            card.remember()
+        elif not self._async_question_picker:
+            return
+        if self._async_question_picker:
+            self.menu_handler = None
+            self._async_question_picker = False
+        self._restore_draft()
+
+    def _settle_async_question(self, answers: dict[str, QuestionAnswer] | None) -> None:
+        from a13n_harness_ui.errors import HarnessUiError
+
+        card = self.question_card
+        backend = self.backend
+        if card is None or not isinstance(card.interaction, AsyncQuestionDraft) or backend is None:
+            return
+        if self._async_question_settlement is not None and not self._async_question_settlement.done():
+            card.error = "Finishing the previous question."
+            return
+        draft = card.interaction
+        request = draft.request
+        if request.thread_id != backend.thread_id:
+            return
+        draft.settling = True
+
+        async def settle() -> None:
+            try:
+                try:
+                    if answers is None:
+                        await backend.app.cancel_tool_execution(request.thread_id, request.execution_id)
+                        notice = "Question dismissed."
+                    else:
+                        payload: dict[str, JsonValue] = {
+                            key: answer if isinstance(answer, str) else list[JsonValue](answer)
+                            for key, answer in answers.items()
+                        }
+                        await backend.app.respond_tool_execution(
+                            request.thread_id,
+                            request.execution_id,
+                            ToolExecutionResponse(status="succeeded", value={"answers": payload}),
+                        )
+                        notice = "Answer sent."
+                except HarnessUiError as exc:
+                    if exc.code not in {"external_execution_conflict", "tool_execution_unavailable", "thread_missing"}:
+                        card.error = f"Question not settled: {exc}"
+                        return
+                    notice = "That question is no longer open."
+                self.emit(notice)
+                await self._refresh_async_questions()
+                self._async_question_drafts.pop(request.execution_id, None)
+                current = self.question_card
+                if current is not None and current.interaction is draft:
+                    self._close_async_questions()
+                    self._open_async_questions()
+            finally:
+                draft.settling = False
+                self.app.invalidate()
+
+        self._async_question_settlement = self.app.create_background_task(settle())
+
     def _cancel_question(self) -> None:
         self.app.create_background_task(self.cancel())
+
+    def _submit_async_question_command(self, text: str) -> bool:
+        if not text.startswith("/") or self.registry.lookup(text) is None:
+            return False
+        self._submit_question(text)
+        return True
 
     def _submit_question(self, text: str) -> None:
         if self.busy and not (text.startswith("/") and self.registry.lookup(text) is not None):
@@ -974,6 +1193,7 @@ class CliShell:
                     self._input_task = asyncio.create_task(self._answer_mcp_input(self.pastes.expand(text)))
                 return
             steering_receipt: str | None = None
+            invocation: Invocation | None = None
             if self.selection is not None and self.selector_focused and not text.strip():
                 try:
                     text = self.selection.answer()
@@ -1004,6 +1224,8 @@ class CliShell:
                         text = invocation.arguments[0]
                 elif text.startswith("!"):
                     self._validate_local_shell(text)
+                elif self._async_question_picker:
+                    pass  # The picker is local even when the Run is streaming.
                 elif (self._input_task is not None and not self._input_task.done()) or not self.ready:
                     raise ValueError("Finishing the previous action. Your draft is preserved.")
                 elif not text.strip() and not self.images:
@@ -1018,6 +1240,21 @@ class CliShell:
                     steering_receipt = self.backend.receipt_id
             except ValueError as exc:
                 self.emit(str(exc))
+                return
+            if self._async_question_picker:
+                handler = self.menu_handler
+
+                async def answer_picker() -> None:
+                    # Esc, the watcher, or an earlier Enter can close this menu
+                    # before the task runs. Its input must never become chat input.
+                    if self.menu_handler is handler and self.history_browser is None and self.resume_browser is None:
+                        if invocation is not None:
+                            await self.handle(text)
+                        else:
+                            await self.menu_answer(text)
+
+                event.current_buffer.reset()
+                event.app.create_background_task(answer_picker())
                 return
             self._submitted_draft = event.current_buffer.document
             text = self.pastes.expand(text)
@@ -1093,6 +1330,9 @@ class CliShell:
             ),
         )
         def back(event: KeyPressEvent) -> None:
+            if self._async_question_picker:
+                self._close_async_questions()
+                return
             if self.busy or (self._input_task is not None and not self._input_task.done()):
                 event.app.create_background_task(self.cancel())
                 return
@@ -1124,6 +1364,9 @@ class CliShell:
 
         @keys.add("c-c")
         def interrupt(event: KeyPressEvent) -> None:
+            if self._async_question_picker:
+                self._close_async_questions()
+                return
             if (
                 self.busy
                 or self.interaction is not None
@@ -1259,6 +1502,16 @@ class CliShell:
                 transcript.detailed = not transcript.detailed
                 transcript.dirty = True
 
+        question_shortcuts = KeyBindings()
+
+        # Bind the full Alt chord in every view so its Escape cannot cancel a
+        # blocking card or close history/resume when the shortcut is unavailable.
+        @question_shortcuts.add("f3", save_before=lambda event: False)
+        @question_shortcuts.add("escape", "q", save_before=lambda event: False)
+        def open_questions(event: KeyPressEvent) -> None:
+            if self._input_task is None or self._input_task.done():
+                self._open_async_questions()
+
         return merge_key_bindings(
             [
                 ConditionalKeyBindings(
@@ -1278,6 +1531,7 @@ class CliShell:
                     DynamicKeyBindings(lambda: self.question_card.bindings if self.question_card else KeyBindings()),
                     filter=Condition(lambda: self.question_card is not None and self.history_browser is None),
                 ),
+                question_shortcuts,
             ]
         )
 
@@ -1378,6 +1632,7 @@ class CliShell:
         assert self.backend is not None
         result = await self.backend.resume(selected)
         self._restore_resumed_history()
+        await self._refresh_async_questions()
         for notice in self.status.notices:
             self.emit(notice)
         self.status.notices.clear()
@@ -1399,6 +1654,7 @@ class CliShell:
             self.emit(notice)
         self.status.notices.clear()
         await self._activate_decisions()
+        await self._refresh_async_questions()
         from a13n_harness_ui.errors import ThreadError
 
         try:
@@ -1510,6 +1766,12 @@ class CliShell:
                 self.backend = None
 
     async def cancel(self) -> None:
+        if not self.closing and (
+            self._async_question_picker
+            or (self.question_card is not None and isinstance(self.question_card.interaction, AsyncQuestionDraft))
+        ):
+            self._close_async_questions()
+            return
         if self.mcp_input is not None and not self.closing:
             await self._answer_mcp_input("cancel")
             return
@@ -1612,6 +1874,7 @@ class CliShell:
                 self.status.state = self.status.idle_state
                 try:
                     await self._activate_decisions()
+                    await self._refresh_async_questions()
                     if self.backend is not None and not self.closing:
                         self.registry.set_skills(await self.backend.skill_catalog())
                         self.registry.thinking_choices = tuple(
@@ -1733,7 +1996,7 @@ class CliShell:
         buffer.insert_attachment(tokens)
 
     def _begin_attachment(self) -> tuple[AttachmentInsertion, int] | None:
-        if self.interaction is not None or self.selection is not None:
+        if self.interaction is not None or self.selection is not None or self.question_card is not None:
             self.emit("Attachments belong to conversation drafts. Finish or cancel this interaction first.")
             return None
         buffer = self.composer.buffer
@@ -1779,21 +2042,27 @@ class CliShell:
                     self._sending_draft = insertion.revert(self._sending_draft)
                 self.inline.values.pop(token, None)
                 return
-            if generation != self._draft_generation or self.closing:
+            saved = self._saved_draft
+            saved_anchor = saved is not None and token in saved.text and token in self._question_draft_attachments
+            active_anchor = token in self.composer.text and (
+                generation == self._draft_generation or token in self._question_draft_attachments
+            )
+            if self.closing or not (saved_anchor or active_anchor):
                 raise ValueError("Image paste discarded because its draft changed. Paste again to attach here.")
-            if token not in self.composer.text:
-                entry.error = "Paste was removed before reading finished."
-                return
-            add_images(self.images, incoming)
+            draft_text = saved.text if saved_anchor and saved is not None else self.composer.text
+            add_images(self.inline.uploads(draft_text), incoming)
             entry.upload = incoming[0]
             replacement = token
             for upload in incoming[1:]:
                 extra = self.inline.reserve()
                 self.inline.values[extra].upload = upload
                 replacement += extra
-            buffer = self.composer.buffer
-            assert isinstance(buffer, AttachmentBuffer)
-            buffer.replace_token(token, replacement)
+            if saved_anchor and saved is not None:
+                self._saved_draft = replace_document_token(saved, token, replacement)
+            else:
+                buffer = self.composer.buffer
+                assert isinstance(buffer, AttachmentBuffer)
+                buffer.replace_token(token, replacement)
         except asyncio.CancelledError:
             entry.error = "Image paste cancelled."
             raise
@@ -1802,6 +2071,7 @@ class CliShell:
             self.emit(f"File not attached: {exc}")
         finally:
             self._pending_attachments.pop(token, None)
+            self._question_draft_attachments.discard(token)
             self.app.invalidate()
 
     def start_clipboard(self) -> None:
@@ -1879,13 +2149,15 @@ class CliShell:
         *,
         multiple: bool = False,
         explicit: bool = False,
+        announce: bool = True,
     ) -> None:
         self._save_draft()
         self.menu_title = title
-        self.status.state = "selecting"
         self.menu_handler = handler
         self.selection = Selection(choices, multiple=multiple, cursor=-1 if explicit else 0)
-        self.emit(title)
+        if announce:
+            self.status.state = "selecting"
+            self.emit(title)
 
     async def menu_answer(self, text: str) -> None:
         selection, handler = self.selection, self.menu_handler
@@ -1900,7 +2172,7 @@ class CliShell:
             self.menu_handler = None
             self.selection = None
             await handler(value)
-            if self.menu_handler is None:
+            if self.menu_handler is None and self.question_card is None:
                 self._restore_draft()
         except asyncio.CancelledError:
             self.menu_handler = None
@@ -2010,8 +2282,13 @@ class CliShell:
         elif name == "questions":
             if self.backend is None:
                 self.emit("Questions are unavailable while preparing.")
+            elif not invocation.arguments:
+                if self._can_open_async_questions():
+                    await self._refresh_async_questions()
+                    self._open_async_questions(notice_if_empty=True)
             else:
                 self.emit(await self.backend.questions(invocation.arguments), kind="questions")
+                await self._refresh_async_questions()
         elif name == "executions":
             if self.backend is None:
                 self.emit("Tool execution inspection is unavailable while preparing.")

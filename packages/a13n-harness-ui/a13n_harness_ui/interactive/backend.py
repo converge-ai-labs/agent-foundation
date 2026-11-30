@@ -657,9 +657,15 @@ class SessionBackend:
     async def open_questions(self) -> tuple[ToolExecutionView, ...]:
         if self.thread_id is None:
             return ()
+        try:
+            records = await self.app.tool_executions(self.thread_id, active=True, kind="external")
+        except ThreadError as exc:
+            if exc.code == "thread_missing":
+                return ()
+            raise
         return tuple(
             record
-            for record in await self.app.tool_executions(self.thread_id, active=True, kind="external")
+            for record in records
             if isinstance(record.external, ExternalQuestionView) and record.external.awaiting_response
         )
 
@@ -668,7 +674,7 @@ class SessionBackend:
         if thread_id is None:
             return "No active conversation."
         opened = await self.open_questions()
-        if not arguments:
+        if arguments == ("list",):
             if not opened:
                 return "No open questions."
             lines = []
@@ -689,11 +695,11 @@ class SessionBackend:
         if not (
             (len(arguments) == 2 and arguments[0] == "dismiss") or (len(arguments) == 3 and arguments[0] == "answer")
         ):
-            raise ValueError("Usage: /questions [answer execution-id answers-json|dismiss execution-id]")
+            raise ValueError("Usage: /questions [list|answer execution-id answers-json|dismiss execution-id]")
         action, execution_id = arguments[:2]
         question_view = next((item.external for item in opened if item.execution_id == execution_id), None)
         if not isinstance(question_view, ExternalQuestionView):
-            raise ValueError("That question is no longer open. Use /questions to refresh the list.")
+            raise ValueError("That question is no longer open. Use /questions list to refresh the list.")
         if action == "dismiss":
             await self.app.cancel_tool_execution(thread_id, execution_id)
             return "Question dismissed."

@@ -304,18 +304,20 @@ ChatGPT 的默认流程使用粘贴回调 URL。本地浏览器回调支持 Code
 
 ### 状态与显示
 
-| 命令                                                                    | 忙碌时可用 | 用途                                                        |
-| ----------------------------------------------------------------------- | ---------- | ----------------------------------------------------------- |
-| `/help [command]`、`/?`                                                 | 是         | 显示帮助和快捷键。                                          |
-| `/mode [concise\|detailed]`                                             | 是         | 修改输出详细程度，不改变执行。                              |
-| `/theme [auto\|dark\|light]`                                            | 是         | 修改 TUI 主题。                                             |
-| `/mouse [on\|off]`                                                      | 是         | 切换滚轮捕获；`off` 允许原生文本选择/复制。                 |
-| `/status`                                                               | 是         | 查看 Model、上下文、Environment 和订阅用量。                |
-| `/ps`                                                                   | 是         | 查看观测到的进程及最后报告状态。                            |
-| `/executions [offset\|cancel execution-id]`                             | 是         | 分页查看保留的工具执行或请求取消。                          |
-| `/questions [answer execution-id answers-json\|dismiss execution-id]`   | 是         | 查看、回答或关闭待处理的异步问题。                          |
-| `/subagents [execution-id\|next]`                                       | 是         | 查看子级执行和保留输出。                                    |
-| `/usage [all\|root\|subagents\|details\|subscription\|accounts\|reset]` | 是         | 查看 Thread 用量、订阅限额、账户或需确认的 Codex 重置额度。 |
+| 命令                                                                        | 忙碌时可用 | 用途                                                        |
+| --------------------------------------------------------------------------- | ---------- | ----------------------------------------------------------- |
+| `/help [command]`、`/?`                                                     | 是         | 显示帮助和快捷键。                                          |
+| `/mode [concise\|detailed]`                                                 | 是         | 修改输出详细程度，不改变执行。                              |
+| `/theme [auto\|dark\|light]`                                                | 是         | 修改 TUI 主题。                                             |
+| `/mouse [on\|off]`                                                          | 是         | 切换滚轮捕获；`off` 允许原生文本选择/复制。                 |
+| `/status`                                                                   | 是         | 查看 Model、上下文、Environment 和订阅用量。                |
+| `/ps`                                                                       | 是         | 查看观测到的进程及最后报告状态。                            |
+| `/executions [offset\|cancel execution-id]`                                 | 是         | 分页查看保留的工具执行或请求取消。                          |
+| `/questions [list\|answer execution-id answers-json\|dismiss execution-id]` | 是         | 打开异步提问卡片或请求列表；用子命令列出、回答或关闭请求。  |
+| `/subagents [execution-id\|next]`                                           | 是         | 查看子级执行和保留输出。                                    |
+| `/usage [all\|root\|subagents\|details\|subscription\|accounts\|reset]`     | 是         | 查看 Thread 用量、订阅限额、账户或需确认的 Codex 重置额度。 |
+
+按 **F3** 或 **Alt+Q** 与直接输入 `/questions` 打开同一界面，运行期间也可使用。`/questions list` 显示执行 ID 和可复制的答复命令。例如，`/questions answer exec-id ["选项名称",["第一个选项","第二个选项"]]` 依次回答一道单选题和一道多选题。`/questions dismiss exec-id` 关闭请求，不会唤醒智能体。
 
 `/usage details` 补充 Run 归属；`all`、`root` 和 `subagents` 选择用量范围。订阅限额与 Thread 的 token 和费用总量分开。`/executions` 读取进程内状态，不消耗结果；`cancel execution-id` 请求取消对应的保留执行。见[工具执行控制](webui.md#tool-executions-and-immediate-steering)。
 

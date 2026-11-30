@@ -5,9 +5,11 @@ from __future__ import annotations
 import math
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
+from a13n_harness.toolsets.interaction import UserQuestion
 from prompt_toolkit.application import get_app
+from prompt_toolkit.document import Document
 from prompt_toolkit.filters import Condition
 from prompt_toolkit.formatted_text import FormattedText
 from prompt_toolkit.key_binding import KeyBindings, KeyPressEvent
@@ -19,11 +21,11 @@ from prompt_toolkit.mouse_events import MouseEvent, MouseEventType
 from prompt_toolkit.utils import get_cwidth
 from prompt_toolkit.widgets import TextArea
 
-from a13n_harness_ui.surfaces import StructuredQuestionRequestView
+from a13n_harness_ui.surfaces import ExternalQuestionView, StructuredQuestionRequestView, ToolExecutionView
 
 from .decisions import DecisionInteraction
 from .rendering import terminal_text
-from .selection import Selection
+from .selection import Choice, Selection
 
 
 @dataclass(frozen=True)
@@ -52,27 +54,90 @@ def wrap_question(text: str, width: int, *, indent: str = "") -> list[str]:
     return rows
 
 
+type QuestionAnswer = str | list[str]
+
+
+@dataclass(slots=True)
+class AsyncQuestionDraft:
+    request: ToolExecutionView
+    question_index: int = 0
+    settling: bool = False
+    answers: dict[str, QuestionAnswer] = field(default_factory=dict)
+    editors: dict[int, Document] = field(default_factory=dict)
+    selections: tuple[Selection, ...] = field(init=False)
+
+    def __post_init__(self) -> None:
+        self.selections = tuple(
+            Selection(
+                tuple(Choice(option.label, option.label, option.description) for option in question.options),
+                multiple=question.multi_select,
+            )
+            for question in self.questions
+        )
+
+    @property
+    def questions(self) -> tuple[UserQuestion, ...]:
+        external = self.request.external
+        assert isinstance(external, ExternalQuestionView)
+        return external.arguments.questions
+
+    @property
+    def started(self) -> bool:
+        return bool(self.answers or any(selection.checked for selection in self.selections)) or any(
+            document.text for document in self.editors.values()
+        )
+
+    def title(self, width: int) -> str:
+        questions = self.questions
+        question = questions[self.question_index]
+        header = question_heading(question.header)
+        if len(questions) == 1:
+            return header
+        progress = f" · {self.question_index + 1}/{len(questions)}"
+        tabs = " ".join(
+            f"[{'✓' if item.question in self.answers else index + 1} {question_heading(item.header)}]"
+            for index, item in enumerate(questions)
+        )
+        return tabs + progress if get_cwidth(tabs + progress) <= width else header + progress
+
+
+def question_heading(header: str) -> str:
+    return " ".join(terminal_text(header).split()) or "Question"
+
+
 class QuestionCard:
     def __init__(
         self,
-        interaction: DecisionInteraction,
-        selection: Selection,
+        interaction: DecisionInteraction | AsyncQuestionDraft,
+        selection: Selection | None = None,
         *,
-        submit: Callable[[str], None],
+        submit: Callable[[str], None] | None = None,
+        editor_command: Callable[[str], bool] | None = None,
         cancel: Callable[[], None],
+        send: Callable[[dict[str, QuestionAnswer]], None] | None = None,
+        dismiss: Callable[[], None] | None = None,
+        switch_request: Callable[[int], None] | None = None,
+        request_count: Callable[[], int] = lambda: 1,
     ) -> None:
-        request = interaction.request
-        assert isinstance(request, StructuredQuestionRequestView)
         self.interaction = interaction
-        self.review_hint = (
-            f"Source preview incomplete; /review {request.request_id} reads retained details"
-            if request.metadata_omitted
-            else ""
-        )
-        self.question = request.questions[interaction.question_index]
-        self.selection = selection
+        self.review_hint = ""
+        if isinstance(interaction, DecisionInteraction):
+            request = interaction.request
+            assert isinstance(request, StructuredQuestionRequestView) and selection is not None
+            if request.metadata_omitted:
+                self.review_hint = f"Source preview incomplete; /review {request.request_id} reads retained details"
+            self.question = request.questions[interaction.question_index]
+            self.selection = selection
+        else:
+            self.question = interaction.questions[interaction.question_index]
+            self.selection = interaction.selections[interaction.question_index]
         self.submit = submit
+        self.editor_command = editor_command
         self.cancel = cancel
+        self.send = send
+        self.dismiss = dismiss
+        self.switch_request = switch_request
+        self.request_count = request_count
         self.editing = False
         self.top = 0
         self.error = ""
@@ -80,6 +145,8 @@ class QuestionCard:
         self._geometry = (0, 0)
         self._visible: list[QuestionRow] = []
         self.editor = TextArea(multiline=True, wrap_lines=True, height=self._editor_height, style="class:input-area")
+        if isinstance(interaction, AsyncQuestionDraft):
+            self.editor.buffer.document = interaction.editors.get(interaction.question_index, Document())
         self.control = FormattedTextControl(self.text, focusable=True, show_cursor=False)
         self.window = Window(self.control, height=self.height, wrap_lines=False, style="class:task-pane")
         self.container = HSplit(
@@ -93,6 +160,10 @@ class QuestionCard:
             ]
         )
         self.bindings = self._bindings()
+
+    @property
+    def settling(self) -> bool:
+        return isinstance(self.interaction, AsyncQuestionDraft) and self.interaction.settling
 
     def _editor_height(self) -> Dimension:
         height = min(4, max(1, get_app().output.get_size().rows // 4))
@@ -112,8 +183,14 @@ class QuestionCard:
         def add(text: str, style: str, option: int | None = None, indent: str = "") -> None:
             rows.extend(QuestionRow(line, style, option) for line in wrap_question(text, width, indent=indent))
 
-        add(self.interaction.title(), "class:session-selector.title")
+        source = self.interaction
+        add(
+            source.title(width) if isinstance(source, AsyncQuestionDraft) else source.title(),
+            "class:session-selector.title",
+        )
         add(self.question.question, "")
+        if isinstance(source, AsyncQuestionDraft) and self.question.multi_select:
+            add("Select multiple", "class:selection.description")
         for index, option in enumerate(self.question.options):
             focused = self.selection.cursor == index
             marker = (
@@ -164,6 +241,8 @@ class QuestionCard:
         return FormattedText(fragments)
 
     def hint(self) -> str:
+        if isinstance(self.interaction, AsyncQuestionDraft):
+            return self._async_hint()
         remaining = max(
             0, math.ceil(self.interaction.timeout_seconds - (time.monotonic() - self.interaction.request_started))
         )
@@ -184,6 +263,51 @@ class QuestionCard:
         if get_cwidth(compact) <= width:
             return compact
         return f"{remaining}s ↵ Tab Esc Pg↑↓"
+
+    def _async_hint(self) -> str:
+        source = self.interaction
+        assert isinstance(source, AsyncQuestionDraft)
+        if self.settling:
+            return "Saving question… · Esc minimize"
+        if self.editing:
+            primary = "Esc choices · Ctrl+X dismiss"
+            keys = ["Enter confirm", "Ctrl+J newline"]
+        else:
+            primary = "Ctrl+X dismiss · Esc minimize"
+            keys = self._async_selection_hints(source)
+        width = get_app().output.get_size().columns
+        for key in keys:
+            if get_cwidth(f"{primary} · {key}") <= width:
+                primary += f" · {key}"
+        return primary
+
+    def _async_selection_hints(self, source: AsyncQuestionDraft) -> list[str]:
+        keys = ["Enter confirm", "↑↓/1-4 choose", "Tab text"]
+        if len(source.questions) > 1:
+            keys.insert(0, "←→ questions")
+        if self.request_count() > 1:
+            keys.insert(0, "Ctrl+P/N switch")
+        if self.selection.multiple:
+            keys.append("Space toggle")
+        keys.append("PgUp/PgDn scroll")
+        return keys
+
+    def remember(self) -> None:
+        source = self.interaction
+        if isinstance(source, AsyncQuestionDraft):
+            source.editors[source.question_index] = self.editor.buffer.document
+
+    def _select_question(self, index: int) -> None:
+        source = self.interaction
+        assert isinstance(source, AsyncQuestionDraft)
+        self.remember()
+        source.question_index = index
+        self.question = source.questions[index]
+        self.selection = source.selections[index]
+        self.editor.buffer.reset(document=source.editors.get(index, Document()))
+        self.top = 0
+        self._geometry = (0, 0)
+        self.edit(False)
 
     def focus(self) -> None:
         get_app().layout.focus(self.editor if self.editing else self.control)
@@ -220,6 +344,8 @@ class QuestionCard:
         get_app().invalidate()
 
     def confirm(self) -> None:
+        if self.settling:
+            return
         if not self.editing and self.selection.cursor == len(self.selection.choices):
             self.edit(True)
             return
@@ -231,7 +357,26 @@ class QuestionCard:
             self.error = str(exc)
             self.top = len(self.rows(max(1, get_app().output.get_size().columns)))
             return
-        self.submit(answer)
+        source = self.interaction
+        if isinstance(source, DecisionInteraction):
+            assert self.submit is not None
+            self.submit(answer)
+            return
+        if self.editing:
+            if self.editor_command is not None and self.editor_command(answer):
+                return
+            source.answers[self.question.question] = answer.strip()
+        else:
+            values = [self.selection.choices[int(index) - 1].value for index in answer.split(",")]
+            source.answers[self.question.question] = values if self.selection.multiple else values[0]
+        self.remember()
+        for offset in range(1, len(source.questions)):
+            index = (source.question_index + offset) % len(source.questions)
+            if source.questions[index].question not in source.answers:
+                self._select_question(index)
+                return
+        assert self.send is not None
+        self.send(dict(source.answers))
 
     def _bindings(self) -> KeyBindings:
         keys = KeyBindings()
@@ -267,6 +412,27 @@ class QuestionCard:
         @keys.add("c-c")
         def cancel(event: KeyPressEvent) -> None:
             self.cancel()
+
+        if isinstance(self.interaction, AsyncQuestionDraft):
+            source = self.interaction
+
+            @keys.add("left", filter=selecting)
+            @keys.add("right", filter=selecting)
+            def step(event: KeyPressEvent) -> None:
+                if not self.settling and len(source.questions) > 1:
+                    offset = -1 if event.key_sequence[-1].key == "left" else 1
+                    self._select_question((source.question_index + offset) % len(source.questions))
+
+            @keys.add("c-p", filter=selecting)
+            @keys.add("c-n", filter=selecting)
+            def switch(event: KeyPressEvent) -> None:
+                if not self.settling and self.switch_request is not None:
+                    self.switch_request(-1 if event.key_sequence[-1].key == "c-p" else 1)
+
+            @keys.add("c-x")
+            def dismiss(event: KeyPressEvent) -> None:
+                if not self.settling and self.dismiss is not None:
+                    self.dismiss()
 
         @keys.add("c-j")
         @keys.add("escape", "enter")

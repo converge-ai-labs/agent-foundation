@@ -549,11 +549,11 @@ async def test_terminal_questions_command_lists_answers_and_dismisses(tmp_path):
         backend = SessionBackend(app, CliRequest(thread_id=thread_id), tmp_path, Status())
         first = await admit(app, thread_id, "one")
         second = await admit(app, thread_id, "two")
-        listing = await backend.questions(())
+        listing = await backend.questions(("list",))
         assert QUESTION in listing and f'/questions answer {first.execution_id} ["First"]' in listing
         assert await backend.questions(("answer", first.execution_id, '["Second"]')) == "Answer sent."
         assert await backend.questions(("dismiss", second.execution_id)) == "Question dismissed."
-        assert await backend.questions(()) == "No open questions."
+        assert await backend.questions(("list",)) == "No open questions."
         assert (await app._store.tool_executions.get(thread_id, first.execution_id)).result == {
             "answers": {QUESTION: "Second"}
         }

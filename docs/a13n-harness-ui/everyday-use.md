@@ -32,7 +32,11 @@ Switch models, reasoning tiers, and runtime inspection on the fly (see the full 
 
 ## Approvals and questions
 
-Async questions appear in the composer hint while the Agent keeps working. Use `/questions` to list open questions and copy the answer command. For example, `/questions answer exec-id ["Option label",["First choice","Second choice"]]` answers a single-select and a multi-select question. Use the labels shown by `/questions`, or enter custom text when offered. `/questions dismiss exec-id` closes a question without waking the Agent.
+Async questions appear in the composer hint while the Agent keeps working. Press **F3**, **Alt+Q**, or enter `/questions` to open the card. If several requests are open, choose one from the list.
+
+- Use **Up/Down** to choose an option, **Space** to toggle a multi-select option, or **Tab** to type a custom answer. **Enter** confirms the answer and advances; confirming the final answer sends the response, even during a Run.
+- From the choices, use **Left/Right** to move between questions or **Ctrl+P/Ctrl+N** to switch requests. **Esc** returns from the editor to the choices, then minimizes the card. **Ctrl+C** also minimizes it. Your chat draft and unfinished answers are kept.
+- Press **Ctrl+X** to dismiss the request without waking the Agent. For scripting, use `/questions list` to see the open requests and copy an answer command.
 
 Tool approvals and questions in `sync` mode pause execution and open a decision card:
 

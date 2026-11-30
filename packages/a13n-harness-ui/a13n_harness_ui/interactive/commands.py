@@ -68,9 +68,10 @@ COMMANDS = (
     Command("ps", "Inspect observed background processes and their last reported status.", busy=True),
     Command(
         "questions",
-        "List open questions, answer with a JSON list, or dismiss a question.",
-        "[answer execution-id answers-json|dismiss execution-id]",
+        "Open the question picker, list requests, answer with JSON, or dismiss a question.",
+        "[list|answer execution-id answers-json|dismiss execution-id]",
         maximum=3,
+        choices=("list", "answer", "dismiss"),
         raw_tail=True,
         busy=True,
     ),

@@ -304,18 +304,20 @@ The tables group commands by task. “Busy” means the parser allows the comman
 
 ### Status and presentation
 
-| Command                                                                 | Busy | Use                                                                                    |
-| ----------------------------------------------------------------------- | ---- | -------------------------------------------------------------------------------------- |
-| `/help [command]`, `/?`                                                 | Yes  | Show help and shortcuts.                                                               |
-| `/mode [concise\|detailed]`                                             | Yes  | Switch TUI display verbosity (`concise` or `detailed`).                                |
-| `/theme [auto\|dark\|light]`                                            | Yes  | Change the TUI theme.                                                                  |
-| `/mouse [on\|off]`                                                      | Yes  | Toggle wheel capture; `off` allows native text selection/copy.                         |
-| `/status`                                                               | Yes  | Inspect Model, context, Environment, and subscription usage.                           |
-| `/ps`                                                                   | Yes  | Inspect observed processes and last reported status.                                   |
-| `/executions [offset\|cancel execution-id]`                             | Yes  | Page through retained tool executions or request cancellation.                         |
-| `/questions [answer execution-id answers-json\|dismiss execution-id]`   | Yes  | List, answer, or dismiss open async questions.                                         |
-| `/subagents [execution-id\|next]`                                       | Yes  | Inspect child executions and retained output.                                          |
-| `/usage [all\|root\|subagents\|details\|subscription\|accounts\|reset]` | Yes  | Inspect Thread usage, subscription limits, accounts, or confirmed Codex reset credits. |
+| Command                                                                     | Busy | Use                                                                                    |
+| --------------------------------------------------------------------------- | ---- | -------------------------------------------------------------------------------------- |
+| `/help [command]`, `/?`                                                     | Yes  | Show help and shortcuts.                                                               |
+| `/mode [concise\|detailed]`                                                 | Yes  | Switch TUI display verbosity (`concise` or `detailed`).                                |
+| `/theme [auto\|dark\|light]`                                                | Yes  | Change the TUI theme.                                                                  |
+| `/mouse [on\|off]`                                                          | Yes  | Toggle wheel capture; `off` allows native text selection/copy.                         |
+| `/status`                                                                   | Yes  | Inspect Model, context, Environment, and subscription usage.                           |
+| `/ps`                                                                       | Yes  | Inspect observed processes and last reported status.                                   |
+| `/executions [offset\|cancel execution-id]`                                 | Yes  | Page through retained tool executions or request cancellation.                         |
+| `/questions [list\|answer execution-id answers-json\|dismiss execution-id]` | Yes  | Open the async question card or picker; use subcommands to list, answer, or dismiss.   |
+| `/subagents [execution-id\|next]`                                           | Yes  | Inspect child executions and retained output.                                          |
+| `/usage [all\|root\|subagents\|details\|subscription\|accounts\|reset]`     | Yes  | Inspect Thread usage, subscription limits, accounts, or confirmed Codex reset credits. |
+
+**F3** or **Alt+Q** opens the same question interface as bare `/questions`, including during an active Run. `/questions list` prints execution IDs and copyable answer commands. For example, `/questions answer exec-id ["Option label",["First choice","Second choice"]]` answers a single-select question followed by a multi-select question. `/questions dismiss exec-id` closes the request without waking the Agent.
 
 `/usage details` adds Run attribution; `all`, `root`, and `subagents` select usage scope. Subscription limits are separate from Thread token and cost totals. `/executions` reads process-local status without consuming results; `cancel execution-id` requests cancellation of that retained execution. See [tool execution controls](webui.md#tool-executions-and-immediate-steering).
 
