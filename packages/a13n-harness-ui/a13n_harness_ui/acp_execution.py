@@ -175,18 +175,15 @@ def _format_acp_skills_index(catalog: BoundSkillCatalog | None) -> str | None:
 
 
 def _host_tool_hint(available_tools: frozenset[str]) -> str | None:
-    has_question = "ask_user_question" in available_tools
-    has_inbox = "post_to_inbox" in available_tools
-    if has_question and has_inbox:
-        return (
-            "Use harness-host ask_user_question to ask for confirmation inline "
-            "without ending the turn, and post_to_inbox to report results or blockers."
+    hints: list[str] = []
+    if "ask_user_question" in available_tools:
+        hints.append(
+            "Use harness-host ask_user_question for structured choices or scoped confirmations that belong in this chat; "
+            "it waits for the answer within the active prompt."
         )
-    if has_question:
-        return "Use harness-host ask_user_question to ask for confirmation inline without ending the turn."
-    if has_inbox:
-        return "Use harness-host post_to_inbox to report results or blockers."
-    return None
+    if "post_to_inbox" in available_tools:
+        hints.append("Use harness-host post_to_inbox for Inbox outcomes and decision alerts.")
+    return " ".join(hints) or None
 
 
 def _merge_delivered_context(

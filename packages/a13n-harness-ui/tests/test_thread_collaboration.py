@@ -468,11 +468,8 @@ async def test_worker_can_ask_requester_receive_answer_and_report_results(
             if thread_id == requester_id:
                 if coordinator:
                     assert "You are a Coordinator in this Project" in info.instructions
-                    assert "At the start of each Run" in info.instructions
-                    assert "get_thread(thread_id=...)" in info.instructions
-                    assert "compact coordination note" in info.instructions
-                    assert "Before summarize, reconcile tasks and notes" in info.instructions
-                    assert "no background polling" in info.instructions
+                    assert "Reply to workers via send_thread_message" in info.instructions
+                    assert "If their answer is required, record what is blocked and end the turn" in info.instructions
                     names = {tool.name for tool in info.function_tools}
                     assert "create_worker" in names and "create_thread" not in names
                 if step == 0:

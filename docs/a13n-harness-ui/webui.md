@@ -133,7 +133,7 @@ Open **Activity** in the chat header (which displays compact worktree and link i
 
 ## Read your Inbox
 
-Agents post final results, milestones, and items needing your decision to **Inbox** (via `post_to_inbox`).
+**Inbox** brings together requested deliverables, major milestones, and decision alerts across chats. For a **Needs you** item, open the originating chat and answer the structured question or reply there.
 
 1. Open **Inbox** below conversation search. **Needs you** items appear first, followed by **Updates**.
 2. Click a row to read it in place, **Open in chat** to jump to the originating turn, or **Mark as done** to clear it.
@@ -153,7 +153,7 @@ By default, viewing the latest saved output in a focused chat, sending a message
 
 ## Work with a Coordinator
 
-A Coordinator focuses on planning, delegation, and review while delegating substantive work to independent worker conversations.
+A Coordinator plans the work, delegates to independent worker chats, and reviews their results. Workers report blockers to their Coordinator. If the next action falls outside the agreed scope, the Coordinator asks you to approve, narrow, or stop it.
 
 1. Select a Project, enable **Coordinate agents** in **Chat options**, and send your objective (or convert an idle Project chat via **Make Coordinator**).
 2. Expand the Coordinator in the sidebar to inspect its workers, or click **New worker** to assign a task directly.
