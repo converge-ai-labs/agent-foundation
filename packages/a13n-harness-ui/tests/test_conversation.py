@@ -40,6 +40,15 @@ def test_excerpts_are_bounded_plain_text_and_media_is_payload_free():
     assert input_excerpt(["Explain it", TextContent("path", metadata=attachment)]) == "Explain it"
 
 
+@pytest.mark.parametrize("preview", [None, "", "  Review\nthis…"])
+def test_long_input_excerpt_prefers_authored_preview(preview):
+    metadata = {"preview": preview, "harness_ui": {"long_text": True, "attachment": {"name": "input-text-1.txt"}}}
+    retained = TextContent("Read this internal file path", metadata=metadata)
+    expected = "Review this…" if preview else "input-text-1.txt"
+    assert input_excerpt([retained]) == expected
+    assert input_excerpt(["Task:", retained]) == (f"Task: {expected}" if preview else "Task:")
+
+
 @pytest.mark.parametrize("limit", [1, 2, 5, 512, 2048])
 @pytest.mark.parametrize(
     "text",

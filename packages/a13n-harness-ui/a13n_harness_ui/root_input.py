@@ -1,5 +1,6 @@
 """Detach native semantic input at the App admission boundary."""
 
+import re
 from copy import deepcopy
 from dataclasses import dataclass, replace
 
@@ -18,6 +19,18 @@ from a13n_harness_ui.thread_files import (
     AttachmentUpload,
     ThreadFiles,
 )
+
+_PREVIEW_CHARS = 400
+_PREVIEW_CONTROLS = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+_PREVIEW_BLANK_LINES = re.compile(r"\n(?: *\n)+")
+
+
+def _long_text_preview(text: str) -> str:
+    cleaned = _PREVIEW_CONTROLS.sub("", text.replace("\r\n", "\n").replace("\r", "\n").replace("\t", " "))
+    cleaned = _PREVIEW_BLANK_LINES.sub("\n\n", cleaned).strip()
+    # Even with a low configured threshold, keep an excerpt rather than a copy.
+    limit = min(_PREVIEW_CHARS, len(text) - 1)
+    return cleaned if len(cleaned) <= limit else cleaned[: limit - 1].rstrip() + "…"
 
 
 def detach_input(prompt: RunInputValue) -> RunInputValue:
@@ -115,6 +128,7 @@ class RootInputFiles:
                 "long_text": True,
                 "characters": len(text),
             }
+            metadata["preview"] = _long_text_preview(text)
             parts[index] = (
                 ContentItem(reference, ContentMetadata.model_validate(metadata))
                 if isinstance(original, ContentItem)

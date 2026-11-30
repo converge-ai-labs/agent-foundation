@@ -65,11 +65,16 @@ def excerpt_text(text: str, limit: int = EXCERPT_LIMIT) -> str:
     return normalized if len(normalized) <= limit else normalized[: limit - 1] + "…"
 
 
-def input_excerpt(content: Iterable[UserContent | ContentItem]) -> str:
-    return _projected_excerpt(projected for item in content if (projected := project_input_content(item)) is not None)
+def input_excerpt(content: Iterable[UserContent | ContentItem], *, include_long_text_preview: bool = True) -> str:
+    return _projected_excerpt(
+        (projected for item in content if (projected := project_input_content(item)) is not None),
+        include_long_text_preview=include_long_text_preview,
+    )
 
 
-def _projected_excerpt(content: Iterable[tuple[str | dict, ContentMetadata]]) -> str:
+def _projected_excerpt(
+    content: Iterable[tuple[str | dict, ContentMetadata]], *, include_long_text_preview: bool = True
+) -> str:
     text: list[str] = []
     attachments: list[str] = []
     for value, metadata in content:
@@ -78,10 +83,15 @@ def _projected_excerpt(content: Iterable[tuple[str | dict, ContentMetadata]]) ->
         # Parent-authored tasks still supply the child conversation's preview.
         if not metadata.display or (source in ACTIVITY_SOURCES and source != "parent_agent"):
             continue
-        attachment = extra.get("harness_ui")
-        if isinstance(attachment, dict) and isinstance(attachment.get("attachment"), dict):
-            name = attachment["attachment"].get("name")
-            if isinstance(name, str) and name not in attachments:
+        ui = extra.get("harness_ui")
+        if isinstance(ui, dict) and isinstance(attachment := ui.get("attachment"), dict):
+            if (
+                include_long_text_preview
+                and ui.get("long_text") is True
+                and (preview := excerpt_text(metadata.preview or ""))
+            ):
+                text.append(preview)
+            elif isinstance(name := attachment.get("name"), str) and name not in attachments:
                 attachments.append(name)
         elif isinstance(value, str):
             if value.strip():
