@@ -86,8 +86,8 @@ async def search_traces(
     ctx: ToolContext, *, filters: Annotated[trace_search.TraceSearch, Query()]
 ) -> trace_search.TraceSearchPage:
     """Rank traces in a time window. Scope filters intersect: use session_id across Threads, thread_id across Runs,
-    or run_id across attempts. Apply the requested metric bounds and order_by (duration or cost) before paging.
-    Keep filters fixed with the cursor. Costs sum reported span costs.
+    run_id across attempts, or agent_id for the recorded Agent identity. Apply the requested metric bounds and
+    order_by (duration or cost) before paging. Keep filters fixed with the cursor. Costs sum reported span costs.
     """
     return await trace_search.search(ctx.runtime, ctx.actor, ctx.workspace_id, filters)
 
