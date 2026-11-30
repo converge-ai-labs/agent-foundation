@@ -57,8 +57,7 @@ export class ResultTracker {
     observedAt: number,
   ) {
     this.observeMany(rows, observedAt, ids);
-    if (this.failedAcknowledgements.size)
-      void this.acknowledgeReceipts([...this.failedAcknowledgements.values()]);
+    if (this.failedAcknowledgements.size) void this.refresh(false);
   }
   private observeMany(
     rows: readonly Schema<"ThreadSummary">[],

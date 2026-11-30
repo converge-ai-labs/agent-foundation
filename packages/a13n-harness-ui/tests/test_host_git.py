@@ -604,13 +604,24 @@ async def test_staged_rename_can_leave_directory_at_original_path(tmp_path: Path
 
 
 @pytest.mark.anyio
-async def test_discovery_cache_and_fresh_bypass_preserve_newline_paths(tmp_path: Path) -> None:
-    root = repository(tmp_path / "space\nand-newline")
+@pytest.mark.parametrize(
+    "directory",
+    [
+        pytest.param("repo with spaces", id="spaces"),
+        pytest.param(
+            "space\nand-newline",
+            id="newline",
+            marks=pytest.mark.skipif(sys.platform == "win32", reason="Windows paths cannot contain newlines"),
+        ),
+    ],
+)
+async def test_discovery_cache_and_fresh_bypass(tmp_path: Path, directory: str) -> None:
+    root = repository(tmp_path / directory)
     (root / "file").write_text("base\n")
     commit(root)
     service = HostGit(enabled=True)
     before = await service.discover(str(root))
-    assert before.repository is not None and before.repository.root == str(root)
+    assert before.repository is not None and Path(before.repository.root).samefile(root)
     assert before.repository.branch == "main"
     git(root, "checkout", "-b", "updated")
     assert (await service.discover(str(root))).repository == before.repository
