@@ -75,6 +75,29 @@ it("loads directory pages on demand and excludes steer and duplicate local input
               parts: previewInput("first", ["First input"]),
             },
             {
+              id: "converted",
+              action: "send",
+              state: "accepted",
+              parts: [
+                {
+                  kind: "user",
+                  text: "Read the retained input file.",
+                  metadata: {
+                    preview: "Locally accepted text…",
+                    harness_ui: {
+                      long_text: true,
+                      attachment: {
+                        attachment_id: "att-long",
+                        name: "input-text-1.txt",
+                        media_type: "text/plain",
+                        size: 9000,
+                      },
+                    },
+                  },
+                },
+              ],
+            },
+            {
               id: "steer",
               action: "steer",
               state: "accepted",
@@ -86,6 +109,9 @@ it("loads directory pages on demand and excludes steer and duplicate local input
     </QueryClientProvider>,
   );
   await screen.findByRole("button", { name: "Input 1: First input" });
+  expect(
+    screen.getByRole("button", { name: "Input 2: Locally accepted text…" }),
+  ).toBeTruthy();
   expect(GET).toHaveBeenCalledTimes(1);
   expect(
     screen.queryByRole("button", { name: "Input 2: Second input" }),

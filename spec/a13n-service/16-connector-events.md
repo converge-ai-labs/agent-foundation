@@ -20,7 +20,7 @@ Event types and their parameter/payload schemas come from the Provider API. Dire
 
 `connector_triggers` (`ctrig_`) owns the selected Provider, Connection, exact connected account and user identity, event type, parameters, definition/version snapshot, target, remote instance ID and operation state. Composite foreign keys preserve tenant scope. `(provider_id, remote_id)` is unique; active or paused subscriptions also uniquely bind `(provider_id, account_id, event_type, config_digest)`. Creation is idempotent per workspace, creator and request key; a reused key with a different body conflicts.
 
-A target is `store_only` or `new_thread`. A new Thread target selects a service account, Agent, exact Agent revision and bounded instructions. Saving a target requires workspace `admin`, current service-account `run` authority and a usable Agent revision; an omitted revision resolves at save time. Store-only creation requires `write` and use of the Connection. Readers need workspace `read`.
+A target is `store_only`, `new_thread` with a required `session_id`, or `thread` with a required `thread_id`. Execution targets select a service account, Agent, exact Agent revision and bounded instructions. A new-Thread target creates each Thread in the specified existing conversation Session; it rejects App-managed Sessions. A fixed-Thread target appends each event to the specified existing open Thread and continues its history. Targets belong to the same workspace; saving validates ordinary message eligibility and rejects snapshot Threads whose execution source cannot accept a pinned revision. The two destination fields are mutually exclusive, and saving never creates a Session or Thread. Saving a target requires workspace `admin`, current service-account `run` authority and a usable Agent revision; an omitted revision resolves at save time. Store-only creation requires `write` and use of the Connection. Readers need workspace `read`.
 
 Names and targets can be edited with `If-Match`; changes apply to subsequently accepted events. The external account, event type and source parameters identify one remote subscription: changing them requires retiring it and creating a replacement. This preserves attribution for callbacks and history. Stored events do not become executable when a target changes.
 
@@ -39,7 +39,7 @@ Within a short transaction, receipt rechecks the Provider version and workspace 
 | Initial condition                                  | Event state |
 | -------------------------------------------------- | ----------- |
 | Enabled, store-only target                         | `stored`    |
-| Enabled, new-Thread target                         | `pending`   |
+| Enabled, execution target                          | `pending`   |
 | Paused or retired subscription                     | `ignored`   |
 | Valid signature, incompatible saved payload schema | `failed`    |
 | Remote identity not yet published locally          | `unmatched` |
@@ -48,9 +48,9 @@ Unmatched events are bounded separately and visible only to organization adminis
 
 ## Inbox handoff
 
-For each due pending event, a short transaction obtains the existing native submission authority locks, locks the Event and confirms it is still pending/due. It rechecks the service account, workspace, Connection and exact account and submits the saved target through native Thread/Inbox admission with `connector-event:{event_id}` as the idempotency key. Inbox creation and the Event's `submitted` state and receipt commit together. Failed admission rolls back the new Thread too.
+For each due pending event, a short transaction obtains the existing native submission authority locks, locks the Event and confirms it is still pending/due. It rechecks the service account, workspace, Connection and exact account and submits the saved target through native Thread/Inbox admission with `connector-event:{event_id}` as the idempotency key. Inbox creation and the Event's `submitted` state and receipt commit together. Failed admission rolls back all tentative writes, including any new Thread. Both execution modes use `delivery=next_run`: a busy fixed Thread queues input instead of steering its active Run or skipping the event. Waiting Runs still require explicit resume. Native Inbox capacity and acceptance rules apply; no Schedule overlap policy is introduced. A fixed-Thread receipt may have no assigned Run yet.
 
-Dispatch does not read or lock the Trigger and does not compare its current version or state. Accepted pending events continue after target edits, pause or retirement using their saved snapshot. The snapshot does not grant current execution authority. App submissions retain their own provenance and ownership checks; Connector input creates ordinary Threads without App provenance.
+Dispatch does not read or lock the Trigger and does not compare its current version or state. Accepted pending events continue after target edits, pause or retirement using their saved snapshot. The snapshot does not grant current execution authority. App submissions retain their own provenance and ownership checks; Connector input creates ordinary Threads without App provenance or submits ordinary messages through existing Thread admission.
 
 A competing control sees the committed receipt and skips submission. Failure rolls back, then a separate conditional update changes only the still-pending Event version observed by that attempt. Temporary capacity or dependency errors retry with bounded backoff; authorization failures become visible failures. Administrator retry requires a failed unsubmitted event with its retained payload and valid saved target; it reuses the original identity/snapshot. Payload schema failures cannot be retried into execution. `submitted` confirms Inbox handoff; Inbox and Run reads own execution status.
 
@@ -61,6 +61,8 @@ Control/all runs two bounded sweeps: event association/delivery/retention and re
 The migration adds two Core tables, their tenant/deduplication/due/retention constraints and indexes, and nullable Provider columns. Existing Providers retain normal tool behavior; no old Connection becomes a subscription automatically. No new object store or queue is introduced. Finished payloads expire after `payload_days` (default 7), while source digests and receipts remain for `retention_days` (default 30). Pending/unmatched work is excluded from ordinary retention; retries or unmatched deadlines produce visible terminal failures first. Inbox message retention remains independently owned by Threads.
 
 Upgrade all callback-serving controls before enabling callbacks; old controls lack this route and its sweeps. Rollback stops ingress and dispatch and explicitly resolves pending work while retaining the new tables for forward repair. Dropping the tables would discard subscription identity and deduplication history.
+
+New target writes require an explicit destination. Saved `new_thread` configurations without `session_id` remain readable and keep their original new-Session-per-event behavior until explicitly updated; accepted snapshots are never rewritten or redirected. This read compatibility also applies during re-enable and retry. Updating a legacy target must supply its Session. The existing JSONB target, initial target and Event snapshot carry the new destination fields; no schema migration or backfill is required. All callback-serving controls must upgrade before writing either new target shape: old controls cannot parse the destination fields or `thread` mode. Rollback requires stopping ingress and dispatch and retaining new-format work for forward repair.
 
 ## HTTP surface
 

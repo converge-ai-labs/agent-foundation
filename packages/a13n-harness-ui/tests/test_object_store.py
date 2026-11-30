@@ -9,9 +9,12 @@ import pytest
 import zstandard
 from a13n_harness_ui.errors import ObjectIntegrityError, StoreIntegrityError
 from a13n_harness_ui.settings import StorageSettings
+from a13n_harness_ui.storage import objects
 from a13n_harness_ui.storage.layout import StorageLayout
 from a13n_harness_ui.storage.objects import ImmutableObjectStore, ObjectKind, ObjectRef
 from pydantic import ValidationError
+
+from .object_store_test_support import unlink_permission_error
 
 pytestmark = pytest.mark.anyio
 
@@ -65,11 +68,78 @@ async def test_object_round_trip_is_canonical_and_reuses_exact_content(tmp_path:
         assert paths[0].stat().st_mode & 0o777 == 0o600
 
 
+async def test_remove_tolerates_concurrent_unlink_after_access_denied(tmp_path, monkeypatch):
+    store, layout = _object_store(tmp_path)
+    envelope = await store.publish(object_kind=ObjectKind.continuation, object_schema_version="1", payload={})
+    target = next(layout.objects.rglob("*.json.zst"))
+    unlink = Path.unlink
+    attempts = 0
+
+    def racing_unlink(path, *, missing_ok=False):
+        nonlocal attempts
+        if path == target:
+            attempts += 1
+            if attempts == 1:
+                unlink(path)
+                raise unlink_permission_error(path, "Access denied while deletion was pending", winerror=5)
+        return unlink(path, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", racing_unlink)
+    await store.remove(envelope.ref)
+    assert attempts == 2
+    assert not target.exists()
+
+
+@pytest.mark.parametrize(("winerror", "expected_attempts"), [(None, 1), (5, 6), (32, 6)])
+async def test_remove_propagates_persistent_permission_errors(tmp_path, monkeypatch, winerror, expected_attempts):
+    store, layout = _object_store(tmp_path)
+    envelope = await store.publish(object_kind=ObjectKind.continuation, object_schema_version="1", payload={})
+    target = next(layout.objects.rglob("*.json.zst"))
+    unlink = Path.unlink
+    error = unlink_permission_error(target, "Permission denied", winerror)
+    attempts = 0
+    delays = []
+
+    def denied_unlink(path, *, missing_ok=False):
+        nonlocal attempts
+        if path == target:
+            attempts += 1
+            raise error
+        return unlink(path, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", denied_unlink)
+    monkeypatch.setattr(objects, "sleep", delays.append)
+    with pytest.raises(PermissionError) as failure:
+        await store.remove(envelope.ref)
+    assert failure.value is error
+    assert attempts == expected_attempts
+    assert len(delays) == expected_attempts - 1
+    assert target.exists()
+
+
+async def test_publish_retries_unlinking_the_staging_link(tmp_path, monkeypatch):
+    store, layout = _object_store(tmp_path)
+    unlink = Path.unlink
+    blocked = False
+
+    def busy_unlink(path, *, missing_ok=False):
+        nonlocal blocked
+        if path.parent == layout.staging and not blocked:
+            assert next(layout.objects.rglob("*.json.zst")).samefile(path)
+            blocked = True
+            raise unlink_permission_error(path, "Sharing violation", winerror=32)
+        return unlink(path, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", busy_unlink)
+    envelope = await store.publish(object_kind=ObjectKind.continuation, object_schema_version="1", payload={})
+    assert blocked
+    assert not list(layout.staging.iterdir())
+    assert await store.read(envelope.ref) == envelope
+
+
 @pytest.mark.parametrize("codec", ["1", "2"])
 async def test_object_verification_encodes_payload_once_and_preserves_canonical_identity(tmp_path, monkeypatch, codec):
     import hashlib
-
-    from a13n_harness_ui.storage import objects
 
     # Metadata-like keys nested inside the payload must remain in its identity.
     payload = {
@@ -121,8 +191,6 @@ async def test_object_verification_encodes_payload_once_and_preserves_canonical_
 
 @pytest.mark.parametrize("codec", ["1", "2"])
 async def test_object_encoding_uses_validated_payload_without_copying_its_container_tree(monkeypatch, codec):
-    from a13n_harness_ui.storage import objects
-
     envelope = objects.ObjectEnvelope(
         object_kind=ObjectKind.continuation,
         object_schema_version="1",

@@ -218,7 +218,7 @@ export function CreateConnector({
           />
         </FormField>
         <FormField
-          label={t("Group name")}
+          label={t("Group name", { context: "connector" })}
           labelAction={<GroupNameHelp />}
           error={groupError ? t(groupError) : undefined}
         >

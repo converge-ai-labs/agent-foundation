@@ -5,15 +5,36 @@ from a13n_harness import HarnessBuilder, HarnessState, RunBindings
 from a13n_harness.content import (
     ContentItem,
     ContentMetadata,
+    annotate_prompt,
     input_request,
     merge_request_history,
+    native_content,
+    project_input_content,
     request_input_content,
 )
 from a13n_harness.filters import ContentFilterCapability, ContentFilterConfiguration
 from pydantic_ai import BinaryContent
 from pydantic_ai.agent.spec import AgentSpec
-from pydantic_ai.messages import ModelMessagesTypeAdapter, ModelRequest, ToolReturnPart
+from pydantic_ai.messages import ModelMessagesTypeAdapter, ModelRequest, ToolReturnPart, UserPromptPart
 from pydantic_ai.models.function import FunctionModel
+
+
+def test_content_preview_survives_canonical_annotations_without_entering_native_input() -> None:
+    reference = "Read the retained input file."
+    metadata = ContentMetadata(preview="Authored excerpt…", source_id="retained-input")
+    items = [ContentItem(reference, metadata), ContentItem("plain text", ContentMetadata(preview=None))]
+    native = native_content(items)
+    assert native == [reference, "plain text"]
+    request = annotate_prompt(ModelRequest(parts=[UserPromptPart(native)]), 0, items)
+    assert request.metadata is not None
+    annotations = request.metadata["a13n.content"]["0"]
+    assert annotations[0]["preview"] == "Authored excerpt…"
+    assert "preview" not in annotations[1]
+
+    restored = ModelMessagesTypeAdapter.validate_json(ModelMessagesTypeAdapter.dump_json([request]))[0]
+    assert isinstance(restored, ModelRequest)
+    assert request_input_content(restored) == items
+    assert project_input_content(request_input_content(restored)[0]) == (reference, metadata)
 
 
 @pytest.mark.anyio

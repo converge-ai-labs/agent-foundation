@@ -14,14 +14,14 @@ from a13n_harness import HarnessBuilder
 from a13n_harness.acp import AcpSessionRuntime, AcpSessionSetup
 from a13n_harness.context import AgentContext
 from a13n_harness_ui.acp_auth import AcpAuthRequest, acp_auth, auth_input_scope
-from a13n_harness_ui.acp_execution import AcpTurn, _host_tool_hint
-from a13n_harness_ui.acp_sessions import AcpOptionChange, AcpSessions, local_transport
+from a13n_harness_ui.acp_execution import AcpTurn, _host_tool_hint, _prior_conversation
+from a13n_harness_ui.acp_sessions import AcpOptionChange, AcpSessions, AcpSessionState, local_transport
 from a13n_harness_ui.configuration.models import AcpAgentResource
 from a13n_harness_ui.errors import HarnessUiError
 from a13n_harness_ui.mcp_runtime.inputs import Inputs, McpInputResponse
 from pydantic_ai import RunContext
 from pydantic_ai.agent.spec import AgentSpec
-from pydantic_ai.messages import BinaryContent, TextContent
+from pydantic_ai.messages import BinaryContent, ModelRequest, TextContent, UserPromptPart
 from pydantic_ai.toolsets import FunctionToolset
 
 pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("migrated_databases")]
@@ -65,6 +65,17 @@ def test_acp_host_tool_hint_follows_available_channels(question: bool, inbox: bo
     assert ("structured choices or confirmations" in hint) == question
     assert ("within the active prompt" in hint) == question
     assert ("harness-host post_to_inbox for Inbox outcomes and decision alerts" in hint) == inbox
+
+
+def test_new_acp_session_prior_conversation_omits_retained_text_preview():
+    metadata = {
+        "preview": "Authored content belongs to the file",
+        "harness_ui": {"long_text": True, "attachment": {"name": "input-text-2.txt"}},
+    }
+    request = ModelRequest(parts=[UserPromptPart([TextContent("Retained file reference", metadata=metadata)])])
+    (context,) = _prior_conversation((request,), AcpSessionState(digest="new-session"))
+    assert "input-text-2.txt" in context
+    assert "Authored content" not in context
 
 
 def test_native_launch_inherits_local_cli_environment(tmp_path: Path) -> None:
@@ -462,6 +473,16 @@ async def test_acp_host_inputs_and_inbox_links(tmp_path: Path, flow: str, monkey
             transcript = await app.get_thread_transcript(thread_id=thread.thread_id)
             replies = [part.text for entry in transcript.entries for part in entry.parts if part.kind == "assistant"]
             assert replies == ["Files read", "Steering file read"]
+            assert transcript.turns[0].preview.startswith("initial line initial line")
+            assert "retained input file" not in transcript.turns[0].preview
+            converted = [
+                part.metadata.preview
+                for entry in transcript.entries
+                for part in entry.parts
+                if (part.metadata.model_extra or {}).get("harness_ui", {}).get("long_text")
+            ]
+            assert len(converted) == 2
+            assert [preview.splitlines()[0] for preview in converted if preview] == ["initial line", "steered line"]
         else:
             options = await app.acp_options(thread.thread_id)
             assert [(item.id, item.value) for item in options] == [("mode", "chat")]

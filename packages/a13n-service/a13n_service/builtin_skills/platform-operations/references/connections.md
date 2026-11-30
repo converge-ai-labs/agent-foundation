@@ -18,7 +18,7 @@ MCP `configuration.authority` controls server instructions in subsequent Attempt
 
 ## Connector events
 
-Connector events are built into Service. Direct users to the Connection's **Events** tab for shared callback setup, dynamic event selection and subscriptions; no App installation is needed. An administrator configures the Provider callback and can select a service account and Agent for new conversations. Keep signing keys and Provider credentials out of model arguments.
+Connector events are built into Service. Direct users to the Connection's **Events** tab for shared callback setup, dynamic event selection and subscriptions; no App installation is needed. An administrator configures the Provider callback and can select a service account and Agent, plus an existing Session (`new_thread` with `session_id`) or Thread (`thread` with `thread_id`). New Threads share the selected Session; fixed Threads queue events for subsequent Runs and retain their history. Keep signing keys and Provider credentials out of model arguments.
 
 Management MCP exposes `list_connector_event_types`, `get_connector_event_type`, `get_connector_event_webhook`, `list_connector_triggers`, `get_connector_trigger`, `list_connector_events` and `get_connector_event` when that surface is available. These operations are not added to the Agent's platform-tools catalog. Use the documented HTTP API or Console for mutations. Discover actual event names and parameter schemas; do not guess them.
 

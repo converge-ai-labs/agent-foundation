@@ -818,7 +818,8 @@
   outline-offset: 4px;
   border-radius: 4px;
 }
-.threadMessage {
+.threadMessage,
+.longTextMessage {
   width: 640px;
   max-width: 100%;
 }
@@ -865,6 +866,54 @@
 }
 .threadMessageToggle[aria-expanded="true"] .threadMessageToggleLabel svg {
   transform: rotate(180deg);
+}
+.longTextToggle .threadMessagePreview {
+  white-space: pre-wrap;
+}
+.longTextToggle .threadMessageToggleLabel {
+  min-height: 32px;
+  padding-block: 4px;
+}
+.longTextCount {
+  margin-inline-start: 4px;
+  color: var(--a13n-secondary);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.longTextPart:not(:first-child) {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--a13n-border);
+}
+.longTextReader {
+  max-height: min(480px, 60vh);
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+.longTextReader:focus-visible {
+  outline: 2px solid var(--a13n-text);
+  outline-offset: -2px;
+}
+.longTextStatus {
+  margin: 0;
+  color: var(--a13n-secondary);
+  font-size: var(--a13n-text-body);
+}
+.longTextActions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px;
+  margin-top: 4px;
+}
+@media (pointer: coarse) {
+  .longTextToggle .threadMessageToggleLabel,
+  .longTextExpanded button {
+    min-height: 44px;
+    min-width: 44px;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   .threadMessageToggleLabel,

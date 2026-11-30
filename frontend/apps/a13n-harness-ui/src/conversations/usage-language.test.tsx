@@ -96,7 +96,7 @@ it("translates usage details while keeping model names, unknown sources and obse
   expect(screen.getByText("provider/root-model")).toBeTruthy();
   expect(screen.getByText("其他模型")).toBeTruthy();
   expect(screen.getByText("1 次响应没有记录价格。")).toBeTruthy();
-  expect(screen.getByText("非模型提供商 - 1 条收据")).toBeTruthy();
+  expect(screen.getByText("非模型提供商 - 1 条计费记录")).toBeTruthy();
   expect(screen.getByText("USD").nextElementSibling!.textContent).toBe(
     "0.5000",
   );

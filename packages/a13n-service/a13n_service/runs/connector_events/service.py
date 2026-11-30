@@ -21,7 +21,7 @@ def retryable(row: EventRow) -> bool:
         and row.inbox_id is None
         and row.snapshot is not None
         and row.payload is not None
-        and row.snapshot["target"]["mode"] == "new_thread"
+        and row.snapshot["target"]["mode"] in {"new_thread", "thread"}
         and row.failure != "event_payload_schema_mismatch"
     )
 

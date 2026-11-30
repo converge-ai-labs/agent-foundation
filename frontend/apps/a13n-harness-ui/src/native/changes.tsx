@@ -31,7 +31,7 @@ import styles from "./native.module.css";
 type Page = { offset: number; expected_revision?: string };
 export function gitChangeLabel(change: Schema<"GitChange">, t: TFunction) {
   if (change.kind === "conflicted") return t("Conflict");
-  if (change.kind === "untracked") return t("New");
+  if (change.kind === "untracked") return t("New", { context: "git" });
   if (change.kind === "ignored") return t("Ignored");
   const labels: Record<string, string> = {
     M: t("Modified"),
@@ -341,7 +341,7 @@ export function Changes({
                           ? entry.index_status
                           : axis === "unstaged"
                             ? entry.worktree_status
-                            : t("New")}
+                            : t("New", { context: "git" })}
                     {"submodule" in entry &&
                     entry.submodule &&
                     entry.submodule !== "N..."

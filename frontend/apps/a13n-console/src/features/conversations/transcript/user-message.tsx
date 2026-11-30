@@ -43,7 +43,7 @@ export function requestLabel(request: RunRequest, t: TFunction): string {
     case "realtime_session":
       return t("Realtime session");
     case "memory_organization":
-      return t("Memory organization");
+      return t("Memory organization", { context: "run" });
     case "feedback":
       return t("Feedback");
     case "tool_result":

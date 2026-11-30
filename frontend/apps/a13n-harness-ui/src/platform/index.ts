@@ -67,10 +67,25 @@ export function openExternal(url: string): void {
 }
 
 /** Copy text to the system clipboard. */
-export async function copyText(text: string): Promise<void> {
+export async function copyText(text: string | Promise<string>): Promise<void> {
   const desktop = bridge();
-  if (desktop?.copyText) return desktop.copyText(text);
-  await navigator.clipboard.writeText(text);
+  if (desktop?.copyText) return desktop.copyText(await text);
+  const clipboard = navigator.clipboard;
+  if (typeof text === "string") return clipboard.writeText(text);
+  if (clipboard?.write && typeof ClipboardItem !== "undefined") {
+    // Reserve the clipboard during the gesture while retained text loads.
+    const data = text.then(
+      (value) => new Blob([value], { type: "text/plain" }),
+    );
+    void data.catch(() => {});
+    await Promise.all([
+      text,
+      clipboard.write([new ClipboardItem({ "text/plain": data })]),
+    ]);
+  } else {
+    const value = await text;
+    await clipboard.writeText(value);
+  }
 }
 
 /** Read text from the system clipboard. */

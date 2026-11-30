@@ -111,6 +111,25 @@ test("localized catalogs have required, nonempty, compatible messages", () => {
   expect(catalogErrors({ en, "zh-CN": zhCN, hi })).toEqual([]);
 });
 
+test("disambiguates context-sensitive Chinese labels without changing English text", async () => {
+  const cases: Array<[string, string, string, string]> = [
+    ["Source", "code", "来源", "源码"],
+    ["Memory organization", "run", "记忆组织方式", "记忆整理"],
+    ["Order", "sequence", "排序", "顺序"],
+    ["Response", "model", "回应", "响应"],
+    ["Raw", "json", "源码", "原始数据"],
+  ];
+  await i18n.changeLanguage("zh-CN");
+  for (const [key, context, baseZh, contextZh] of cases) {
+    expect(i18n.t(key)).toBe(baseZh);
+    expect(i18n.t(key, { context })).toBe(contextZh);
+  }
+  await i18n.changeLanguage("en");
+  for (const [key, context] of cases) {
+    expect(i18n.t(key, { context })).toBe(i18n.t(key));
+  }
+});
+
 test("catalog validation accepts locale-specific plural suffixes", () => {
   expect(catalogErrors(validCatalogs)).toEqual([]);
 });

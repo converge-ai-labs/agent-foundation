@@ -1232,6 +1232,22 @@ def test_input_projection_preserves_visibility_without_media_payloads() -> None:
         HarnessAguiObserver(processor=show_hidden).observe(_event(0, sources[1]))
 
 
+def test_observed_input_carries_content_preview_only_in_metadata() -> None:
+    from a13n_harness.content import ContentItem, ContentMetadata
+    from a13n_harness.events import input_events
+
+    reference = "Read the retained input file."
+    items = [ContentItem(reference, ContentMetadata(preview="Authored excerpt…")), ContentItem("plain text")]
+    observer = HarnessAguiObserver()
+    sources = input_events(items, source="user", input_id="input-preview")
+    bodies = [
+        observer.observe(_event(index, source))[0].model_dump(mode="json") for index, source in enumerate(sources)
+    ]
+    assert bodies[0]["metadata"]["preview"] == "Authored excerpt…"
+    assert bodies[0]["value"]["event"]["content"] == reference
+    assert "preview" not in bodies[1]["metadata"]
+
+
 def test_input_image_links_are_presented_without_inline_data_or_fetching() -> None:
     from a13n_harness.events import input_events
     from a13n_harness.model_context import user_prompt_content

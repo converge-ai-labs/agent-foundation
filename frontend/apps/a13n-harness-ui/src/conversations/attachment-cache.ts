@@ -14,7 +14,11 @@ export type CachedAttachment = {
   size: number;
   /** `undefined` = not yet decoded; `string` = valid NUL-free UTF-8; `null` = binary/invalid UTF-8. */
   text?: string | null;
+  /** Generated input is known authored text; retain BOM and NUL for exact copy. */
+  authoredText?: string | null;
 };
+
+type TextDecode = boolean | "authored";
 
 type InflightEntry = {
   promise: Promise<CachedAttachment>;
@@ -108,12 +112,26 @@ function awaitWithSignal<T>(
 
 async function ensureDecodedText(
   entry: CachedAttachment,
+  mode: TextDecode,
   signal?: AbortSignal,
 ): Promise<CachedAttachment> {
-  if (entry.text !== undefined || entry.size > TEXT_PREVIEW_LIMIT) return entry;
+  const field = mode === "authored" ? "authoredText" : "text";
+  if (entry[field] !== undefined || entry.size > TEXT_PREVIEW_LIMIT)
+    return entry;
   const bytes = await entry.blob.arrayBuffer();
   if (signal?.aborted) throw signal.reason ?? abortError();
-  entry.text = decodeUtf8Text(bytes);
+  if (field === "authoredText") {
+    try {
+      entry.authoredText = new TextDecoder("utf-8", {
+        fatal: true,
+        ignoreBOM: true,
+      }).decode(bytes);
+    } catch {
+      entry.authoredText = null;
+    }
+  } else {
+    entry.text = decodeUtf8Text(bytes);
+  }
   return entry;
 }
 
@@ -129,7 +147,7 @@ export async function loadRetainedAttachment(
   transport: Transport,
   threadId: string,
   attachmentId: string,
-  options?: { decodeText?: boolean; signal?: AbortSignal },
+  options?: { decodeText?: TextDecode; signal?: AbortSignal },
 ): Promise<CachedAttachment> {
   const signal = options?.signal;
   if (signal?.aborted) throw signal.reason ?? abortError();
@@ -138,7 +156,9 @@ export async function loadRetainedAttachment(
 
   const cached = cache.get(key);
   if (cached) {
-    return options?.decodeText ? ensureDecodedText(cached, signal) : cached;
+    return options?.decodeText
+      ? ensureDecodedText(cached, options.decodeText, signal)
+      : cached;
   }
 
   let flight = cache.inflight.get(key);
@@ -183,7 +203,9 @@ export async function loadRetainedAttachment(
       release(true),
     );
     release(false);
-    return options?.decodeText ? ensureDecodedText(entry, signal) : entry;
+    return options?.decodeText
+      ? ensureDecodedText(entry, options.decodeText, signal)
+      : entry;
   } catch (error) {
     release(false);
     throw error;
@@ -199,6 +221,7 @@ export function prefetchRetainedAttachment(
     media_type?: string;
     size?: number;
   },
+  decodeText: true | "authored" = true,
 ): void {
   if (attachment.size === undefined || attachment.size > TEXT_PREVIEW_LIMIT)
     return;
@@ -207,12 +230,13 @@ export function prefetchRetainedAttachment(
     mediaType: attachment.media_type,
     size: attachment.size,
   });
-  if (plan.kind !== "text") return;
+  if (decodeText !== "authored" && plan.kind !== "text") return;
   const cache = cacheFor(transport);
   const key = cacheKey(threadId, attachment.attachment_id);
-  if (cache.get(key)?.text !== undefined || cache.inflight.has(key)) return;
+  const field = decodeText === "authored" ? "authoredText" : "text";
+  if (cache.get(key)?.[field] !== undefined || cache.inflight.has(key)) return;
   void loadRetainedAttachment(transport, threadId, attachment.attachment_id, {
-    decodeText: true,
+    decodeText,
   }).catch(() => {
     /* Quiet background prefetch; explicit open surfaces errors. */
   });

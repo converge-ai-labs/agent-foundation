@@ -11,7 +11,7 @@ import {
 import { useTranslation } from "../i18n";
 import { Button, Popover, PopoverPopup, PopoverTrigger } from "a13n-ui";
 import { Link } from "react-router";
-import { ArrowUpRight, CaretDown, Chats } from "@phosphor-icons/react";
+import { ArrowUpRight, Chats } from "@phosphor-icons/react";
 import { MessageActionButton, MessageBranches } from "./message-branch";
 import { MessageEditEditor, type InlineEdit } from "./message-edit";
 import { CopyMessage } from "./copy-message";
@@ -19,6 +19,7 @@ import { retainedSkillSpans, skillDisplayName } from "./skill-references";
 import skillStyles from "./skill-chip.module.css";
 import type { Schema } from "../transport/client";
 import {
+  TransportContext,
   useCanLinkThread,
   useGuestAccess,
   useTransport,
@@ -37,7 +38,19 @@ import {
   loadRetainedAttachment,
   prefetchRetainedAttachment,
 } from "./attachment-cache";
-import { isRasterImageAttachment } from "./attachment-preview-policy";
+import {
+  isRasterImageAttachment,
+  TEXT_PREVIEW_LIMIT,
+} from "./attachment-preview-policy";
+import {
+  InputDisclosure,
+  LongTextDisclosure,
+  LongTextReader,
+  LongTextTeaser,
+  loadLongText,
+  prefetchLongText,
+  type LongTextInput,
+} from "./long-text-input";
 
 export const ChildInputLabels = createContext(false);
 
@@ -80,6 +93,36 @@ export function inputAttachment(metadata: InputPart["metadata"]) {
     ? (attachment as Schema<"ThreadAttachment">)
     : undefined;
 }
+export function inputLongText(
+  metadata: InputPart["metadata"],
+  attachment = inputAttachment(metadata),
+): LongTextInput | undefined {
+  const ui = metadata?.harness_ui;
+  if (
+    !object(ui) ||
+    ui.long_text !== true ||
+    !attachment?.attachment_id ||
+    !attachment.name ||
+    !attachment.media_type ||
+    !Number.isSafeInteger(attachment.size) ||
+    attachment.size < 0
+  )
+    return;
+  return {
+    attachment,
+    preview:
+      typeof metadata?.preview === "string"
+        ? metadata.preview.trim()
+        : undefined,
+    characters:
+      typeof ui.characters === "number" &&
+      Number.isSafeInteger(ui.characters) &&
+      ui.characters >= 0
+        ? ui.characters
+        : undefined,
+  };
+}
+
 function Attachment({
   threadId,
   attachment,
@@ -261,10 +304,10 @@ function composerIdentity(part: InputPart) {
     ? `${part.metadata.source_id}:${composer.index}`
     : undefined;
 }
-function inputMessageText(parts: InputPart[], includeAttachments: boolean) {
+function inputMessagePieces(parts: InputPart[], includeAttachments: boolean) {
   const seen = new Set<string>();
-  let text = "";
-  let previousInline = false;
+  const pieces: { text: string; inline: boolean; longText?: LongTextInput }[] =
+    [];
   for (const part of parts) {
     if (
       part.metadata?.display === false ||
@@ -273,25 +316,37 @@ function inputMessageText(parts: InputPart[], includeAttachments: boolean) {
       continue;
     const composer = composerIdentity(part);
     const attachment = inputAttachment(part.metadata);
-    let value = part.kind === "user" ? (part.text ?? "") : "";
+    const longText = inputLongText(part.metadata, attachment);
+    let text = part.kind === "user" ? (part.text ?? "") : "";
     if (attachment) {
-      if (!includeAttachments) continue;
+      if (!includeAttachments && !longText) continue;
       const identity = composer ?? attachment.attachment_id;
       if (seen.has(identity)) continue;
       seen.add(identity);
-      value = `[${attachment.name}]`;
+      text = longText ? "" : `[${attachment.name}]`;
     }
-    if (!value) continue;
-    // Composer parts are slices of one authored document, not paragraphs.
-    if (text && !(previousInline && composer)) text += "\n\n";
-    text += value;
-    previousInline = !!composer;
+    if (text || longText) pieces.push({ text, inline: !!composer, longText });
   }
-  return text;
+  return pieces;
+}
+
+// Composer parts are slices of one authored document, not paragraphs.
+function inputPieceSeparator(pieces: { inline: boolean }[], index: number) {
+  return index === 0 || (pieces[index - 1].inline && pieces[index].inline)
+    ? ""
+    : "\n\n";
+}
+
+function joinInputPieces(pieces: { text: string; inline: boolean }[]) {
+  return pieces
+    .map(({ text }, index) => inputPieceSeparator(pieces, index) + text)
+    .join("");
 }
 
 export function inputCopyText(parts: InputPart[]) {
-  return inputMessageText(parts, false);
+  return joinInputPieces(
+    inputMessagePieces(parts, false).filter((piece) => !piece.longText),
+  );
 }
 
 function editContent(
@@ -337,6 +392,7 @@ export function InputContent({
   renderText: (text: string) => ReactNode;
 }) {
   const { t } = useTranslation();
+  const transport = useContext(TransportContext);
   const [expanded, setExpanded] = useState(false);
   const contentId = useId();
   const guest = useGuestAccess();
@@ -381,7 +437,37 @@ export function InputContent({
         (item) => attachmentTargetIdentity(item) === previewTargetKey,
       ) ?? null)
     : null;
-  const copyText = inputCopyText(parts);
+  const copyPieces = inputMessagePieces(parts, false);
+  const copyText = joinInputPieces(
+    copyPieces.filter((piece) => !piece.longText),
+  );
+  const longTexts = copyPieces.flatMap(({ longText }) =>
+    longText ? [longText] : [],
+  );
+  const hasLongText = longTexts.length > 0;
+  const oversized = longTexts.some(
+    ({ attachment }) => attachment.size > TEXT_PREVIEW_LIMIT,
+  );
+  const loadCopyText = hasLongText
+    ? async (signal: AbortSignal) => {
+        if (!transport || !threadId || oversized) return null;
+        return joinInputPieces(
+          await Promise.all(
+            copyPieces.map(async (piece) => ({
+              inline: piece.inline,
+              text: piece.longText
+                ? await loadLongText(
+                    transport,
+                    threadId,
+                    piece.longText.attachment.attachment_id,
+                    signal,
+                  )
+                : piece.text,
+            })),
+          ),
+        );
+      }
+    : undefined;
   const actions = useContext(MessageBranches);
   const editor = actions?.editor;
   const identity =
@@ -410,16 +496,60 @@ export function InputContent({
       ? editContent(parts)
       : null;
 
-  const showActions = copyText.trim() || timestamp != null || editable;
+  const showActions =
+    hasLongText || copyText.trim() || timestamp != null || editable;
 
   const source = visible
     .map((part) => threadMessage(part.metadata))
     .find(Boolean);
-  const preview = source && !expanded ? inputMessageText(parts, true) : "";
+  const previewPieces =
+    source && !expanded ? inputMessagePieces(parts, true) : [];
+  const preview = hasLongText
+    ? previewPieces.map((piece, index) => (
+        <span key={piece.longText?.attachment.attachment_id ?? index}>
+          {inputPieceSeparator(previewPieces, index)}
+          {piece.longText ? (
+            <LongTextTeaser input={piece.longText} threadId={threadId} />
+          ) : (
+            piece.text
+          )}
+        </span>
+      ))
+    : joinInputPieces(previewPieces).trim();
+  const characterCount =
+    hasLongText && longTexts.every((input) => input.characters !== undefined)
+      ? longTexts.reduce((sum, input) => sum + (input.characters ?? 0), 0)
+      : undefined;
   const body =
     (!source || expanded) &&
     visible.map((part, index) => {
       const attachment = inputAttachment(part.metadata);
+      const longText = inputLongText(part.metadata, attachment);
+      if (longText) {
+        const identity =
+          composerIdentity(part) ?? longText.attachment.attachment_id;
+        if (seen.has(identity)) return null;
+        seen.add(identity);
+        const Component = source ? LongTextReader : LongTextDisclosure;
+        return (
+          <Component
+            key={`${threadId}:${identity}`}
+            threadId={threadId}
+            input={longText}
+            renderText={
+              source || !composerIdentity(part) ? renderText : undefined
+            }
+            onOpenPreview={
+              threadId
+                ? () =>
+                    setPreviewTargetKey(
+                      `retained:${threadId}:${longText.attachment.attachment_id}`,
+                    )
+                : undefined
+            }
+          />
+        );
+      }
       if (attachment && threadId) {
         const identity = composerIdentity(part) ?? attachment.attachment_id;
         if (seen.has(identity)) return null;
@@ -482,6 +612,26 @@ export function InputContent({
         </div>
       );
     });
+  const sourceDisclosure = source && (
+    <InputDisclosure
+      expanded={expanded}
+      contentId={contentId}
+      label={expanded ? t("Show less") : t("Show message")}
+      ariaLabel={hasLongText ? undefined : t("Message details")}
+      preview={expanded ? undefined : preview}
+      characters={expanded ? undefined : characterCount}
+      longText={hasLongText}
+      onToggle={() => setExpanded(!expanded)}
+      prefetch={
+        hasLongText
+          ? () => {
+              for (const input of longTexts)
+                prefetchLongText(transport, threadId, input);
+            }
+          : undefined
+      }
+    />
+  );
   if (edit && actions?.editor) {
     return (
       <MessageEditEditor
@@ -498,7 +648,7 @@ export function InputContent({
     <div className={styles.userInput}>
       {(source || status || (body && body.some(Boolean))) && (
         <div
-          className={`${styles.userMessage} ${source ? styles.threadMessage : ""}`}
+          className={`${styles.userMessage}${source ? ` ${styles.threadMessage}` : ""}${hasLongText ? ` ${styles.longTextMessage}` : ""}`}
         >
           {(source || status || childLabels || parentInput) && (
             <header>
@@ -539,6 +689,7 @@ export function InputContent({
               )}
             </header>
           )}
+          {hasLongText && sourceDisclosure}
           {source ? (
             <div id={contentId} hidden={!expanded}>
               {body}
@@ -546,34 +697,22 @@ export function InputContent({
           ) : (
             body
           )}
-          {source && (
-            <button
-              type="button"
-              className={styles.threadMessageToggle}
-              aria-label={t("Message details")}
-              aria-expanded={expanded}
-              aria-controls={contentId}
-              onClick={() => setExpanded(!expanded)}
-            >
-              {preview.trim() && (
-                <span
-                  className={styles.threadMessagePreview}
-                  aria-hidden="true"
-                >
-                  {preview}
-                </span>
-              )}
-              <span className={styles.threadMessageToggleLabel}>
-                {expanded ? t("Show less") : t("Show message")}
-                <CaretDown size={14} aria-hidden="true" />
-              </span>
-            </button>
-          )}
+          {!hasLongText && sourceDisclosure}
         </div>
       )}
-      {(!source || expanded) && showActions && (
+      {(!source || expanded || hasLongText) && showActions && (
         <CopyMessage
           text={copyText}
+          loadText={loadCopyText}
+          unavailableMessage={
+            oversized
+              ? t(
+                  "Message is too large to copy. Download it to get the full text.",
+                )
+              : t(
+                  "Could not load the full message to copy. Try again or download it.",
+                )
+          }
           timestamp={timestamp}
           action={
             actions &&

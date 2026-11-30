@@ -120,7 +120,11 @@ export function SetupWizard({
   const apiKey = selection.model?.authentication.kind === "api_key";
   const codex = selection.model?.authentication.kind === "codex_subscription";
   const acp = selection.primary_acp_agent;
-  const steps = [t("Start"), t("Connect"), t("Workspace")];
+  const steps = [
+    t("Start", { context: "wizard" }),
+    t("Connect"),
+    t("Workspace"),
+  ];
   const workspaceStep = 2;
   const workspaceActive = draft.step === workspaceStep && !draft.pending;
   const configureWorkspace =

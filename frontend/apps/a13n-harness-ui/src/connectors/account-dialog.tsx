@@ -275,14 +275,14 @@ export function AccountDialog({
               <SettingsRow
                 label={
                   <span className="inline-flex items-center gap-1">
-                    {t("Group name")}
+                    {t("Group name", { context: "connector" })}
                     <GroupNameHelp />
                   </span>
                 }
                 stackOnNarrow
               >
                 <FormField
-                  label={t("Group name")}
+                  label={t("Group name", { context: "connector" })}
                   hideLabel
                   description={
                     groupName !== base.group_name

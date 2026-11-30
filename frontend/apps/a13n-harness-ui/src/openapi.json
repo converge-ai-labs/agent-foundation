@@ -16030,6 +16030,17 @@
             "type": "boolean",
             "title": "Media",
             "default": false
+          },
+          "preview": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preview"
           }
         },
         "additionalProperties": true,

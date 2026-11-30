@@ -52,6 +52,29 @@ it("validates localized catalogs with locale-specific plurals and interpolation"
   for (const key of Object.keys(en)) expect(i18n.exists(key), key).toBe(true);
 }, 15_000);
 
+it("disambiguates context-sensitive Chinese labels without changing English text", async () => {
+  const cases: Array<[string, string, string, string]> = [
+    ["New", "git", "新建", "新增"],
+    ["Start", "wizard", "启动", "开始"],
+    ["Delete annotation", "reply", "删除标注", "删除批注"],
+    ["Group name", "connector", "账号组名称", "分组名称"],
+  ];
+  try {
+    await i18n.changeLanguage("zh-CN");
+    expect(i18n.t("Source")).toBe("源码");
+    for (const [key, context, baseZh, contextZh] of cases) {
+      expect(i18n.t(key)).toBe(baseZh);
+      expect(i18n.t(key, { context })).toBe(contextZh);
+    }
+    await i18n.changeLanguage("en");
+    for (const [key, context] of cases) {
+      expect(i18n.t(key, { context })).toBe(i18n.t(key));
+    }
+  } finally {
+    await i18n.changeLanguage("en");
+  }
+});
+
 // Scan all production TypeScript sources, rather than a curated surface list.
 function sourceFiles(directory: URL, prefix = ""): string[] {
   return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {

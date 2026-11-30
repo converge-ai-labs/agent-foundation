@@ -1,6 +1,7 @@
 """Deletion-scoped cleanup on native Linux, macOS and Windows filesystems."""
 
 import asyncio
+from pathlib import Path
 
 import pytest
 from a13n_harness_ui.errors import StoreConflictError, StoreIntegrityError
@@ -15,6 +16,7 @@ from a13n_harness_ui.storage.models import DeletedThreadRecord
 from a13n_harness_ui.storage.objects import ObjectKind
 from sqlalchemy import select
 
+from .object_store_test_support import unlink_permission_error
 from .test_continuation_objects import checkpoint
 from .test_thread_repository import _configuration, _initial
 
@@ -178,6 +180,31 @@ async def test_unlink_failure_is_best_effort_without_generic_orphan_sweeping(tmp
             # payload. Recovering arbitrary partials is deliberately not this GC.
             assert len(remaining) == 1 and remaining[0].object_kind == kind
             assert await store.checkpoints.prune() == 0
+
+
+async def test_transient_native_state_sharing_violation_does_not_leave_orphan(tmp_path, monkeypatch):
+    async with open_local_store(StorageSettings(data_root=tmp_path)) as store:
+        value = checkpoint()
+        await create_owner(store, value)
+        await publish_continuation(store.objects, value)
+        await delete_owner(store, value)
+        manifest_path = next((tmp_path / "objects" / ObjectKind.continuation).rglob("*.json.zst"))
+        native_path = next((tmp_path / "objects" / ObjectKind.continuation_state).rglob("*.json.zst"))
+        unlink = Path.unlink
+        blocked = False
+
+        def unlink_while_reader_open(path, *, missing_ok=False):
+            nonlocal blocked
+            if path == native_path and not blocked:
+                assert not manifest_path.exists()
+                blocked = True
+                raise unlink_permission_error(path, "Sharing violation", winerror=32)
+            return unlink(path, missing_ok=missing_ok)
+
+        monkeypatch.setattr(Path, "unlink", unlink_while_reader_open)
+        await store.checkpoints.prune()
+        assert blocked
+        assert not await store.objects.references()
 
 
 async def test_unreadable_manifest_is_skipped_without_blocking_other_cleanup(tmp_path):

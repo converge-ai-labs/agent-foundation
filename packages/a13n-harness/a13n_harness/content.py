@@ -11,7 +11,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, JsonValue, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError
 from pydantic_ai.messages import (
     BinaryContent,
     CachePoint,
@@ -37,6 +37,7 @@ class ContentMetadata(BaseModel):
     display: bool = True
     source_id: str | None = None
     media: bool = False
+    preview: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @classmethod
     def from_native(cls, metadata: object) -> ContentMetadata:

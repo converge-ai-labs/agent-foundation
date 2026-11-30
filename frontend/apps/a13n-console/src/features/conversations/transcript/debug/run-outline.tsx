@@ -75,7 +75,7 @@ export function RunOutline({
           <span>
             {t("Runs")} <span className={styles.count}>{outline.total}</span>
           </span>
-          {sortButton("order", t("Order"))}
+          {sortButton("order", t("Order", { context: "sequence" }))}
         </div>
         <div className={styles.columns}>
           {sortButton("cost", t("Cost"))}
