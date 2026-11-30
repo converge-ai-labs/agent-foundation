@@ -447,135 +447,65 @@ const webValue = () => sourceValue().capabilities[0].configuration;
 async function openOptions() {
   const user = userEvent.setup();
   await user.click(screen.getByText("Web options"));
-  await screen.findByRole("checkbox", { name: "Use Cloud work for search" });
+  await screen.findByRole("region", { name: "Search" });
   return user;
 }
 
-it("lists accounts without selecting them and reuses one account for search and scrape", async () => {
+it("pins Native ahead of ordered Host backends and clears the route when switched off", async () => {
   const initial = agent(
-    "      search: {mode: host} # keep search\n      scrape: {mode: host}\n      custom: keep\n",
+    "      search: {backends: [default]} # keep search\n      scrape: {backends: [default]}\n      fetch: {enabled: false}\n",
   );
   const { writes } = fixture({ options: true, initial });
   const user = await openOptions();
-  for (const box of screen.getAllByRole("checkbox"))
-    expect(box.getAttribute("aria-checked")).toBe("false");
-  expect(screen.getByTestId("source").textContent).toBe(initial);
-  expect(screen.getByText("Local DuckDuckGo search")).toBeTruthy();
-  expect(
-    screen.queryByRole("checkbox", { name: "Use Search only for scraping" }),
-  ).toBeNull();
-  await user.click(
-    screen.getByRole("checkbox", { name: "Use Cloud work for search" }),
-  );
-  await user.click(
-    screen.getByRole("checkbox", { name: "Use Cloud work for scraping" }),
-  );
+  const search = within(screen.getByRole("region", { name: "Search" }));
+  const scrape = within(screen.getByRole("region", { name: "Scrape" }));
+  await user.click(search.getByRole("switch", { name: "Native" }));
+  await user.click(search.getByRole("combobox", { name: "Add backend" }));
+  await user.click(await screen.findByRole("option", { name: "Cloud work" }));
+  await user.click(search.getByRole("button", { name: "Move Cloud work up" }));
   expect(webValue().search).toEqual({
-    mode: "host",
-    backend: "web-provider-work",
+    backends: ["native", "web-provider-work", "default"],
   });
-  expect(webValue().scrape).toEqual({
-    mode: "host",
-    backend: "web-provider-work",
-  });
-  expect(webValue().custom).toBe("keep");
+  expect(search.getByText("Native → Cloud work → Local default")).toBeTruthy();
   expect(screen.getByTestId("source").textContent).toContain("# keep search");
-  await user.click(
-    screen.getByRole("checkbox", { name: "Use Cloud work for search" }),
-  );
-  expect(webValue().search).toEqual({ mode: "host" });
-  expect(writes).toEqual([]);
-});
-
-it("orders several chosen services as an explicit fallback", async () => {
-  fixture({
-    options: true,
-    initial: agent("      scrape: {mode: host, backend: web-provider-work}\n"),
-  });
-  const user = await openOptions();
-  await user.click(screen.getByText("Fallback order"));
-  await user.click(
-    screen.getByRole("button", { name: "Fall back to local default" }),
-  );
-  expect(webValue().scrape).toEqual({
-    mode: "host",
-    backend_priority: ["web-provider-work"],
-  });
-  await user.click(
-    screen.getByRole("checkbox", { name: "Use Plain scrape for scraping" }),
-  );
-  expect(webValue().scrape.backend_priority).toEqual([
-    "web-provider-work",
-    "web-provider-plain",
-  ]);
-  expect(
-    screen.getByText("Cloud work → Plain scrape → Local default"),
-  ).toBeTruthy();
-  await user.click(
-    screen.getByRole("button", { name: "Move Local default up" }),
-  );
-  expect(webValue().scrape.backend_priority).toEqual([
-    "web-provider-work",
-    "default",
-    "web-provider-plain",
-  ]);
-  await user.click(screen.getByRole("button", { name: "Use only Cloud work" }));
-  expect(webValue().scrape).toEqual({
-    mode: "host",
-    backend: "web-provider-work",
-  });
-});
-
-it("allows only one supporting service for domain-restricted scrape", async () => {
-  fixture({
-    options: true,
-    initial: agent(
-      "      scrape: {mode: host, allow_domains: [example.com]}\n",
-    ),
-  });
-  const user = await openOptions();
-  const plain = screen.getByRole("checkbox", {
-    name: "Use Plain scrape for scraping",
-  });
-  expect(plain.getAttribute("aria-disabled")).toBe("true");
-  expect(screen.getByRole("note").textContent).toContain(
-    "local scraping and fallback are unavailable",
-  );
-  await user.click(
-    screen.getByRole("checkbox", { name: "Use Cloud work for scraping" }),
-  );
-  expect(webValue().scrape).toEqual({
-    mode: "host",
-    allow_domains: ["example.com"],
-    backend: "web-provider-work",
-  });
-  // The single choice can be replaced but not cleared, and has no fallback.
-  expect(
-    screen
-      .getByRole("checkbox", { name: "Use Cloud work for scraping" })
-      .getAttribute("aria-disabled"),
-  ).toBe("true");
-  expect(screen.queryByText("Fallback order")).toBeNull();
-});
-
-it("clears Host backend preferences when search turns native or scraping turns off", async () => {
-  const { writes } = fixture({
-    options: true,
-    initial: agent(
-      "      search: {mode: host, backend_priority: [web-provider-work, default], allow_domains: []}\n      scrape: {mode: host, backend: web-provider-work}\n      fetch: {enabled: false}\n",
-    ),
-  });
-  const user = await openOptions();
-  await user.click(screen.getByRole("combobox", { name: "Web search" }));
-  await user.click(
-    await screen.findByRole("option", { name: "Model-native search" }),
-  );
-  expect(webValue().search).toEqual({ mode: "native", allow_domains: [] });
-  await user.click(screen.getByRole("switch", { name: "Web scraping" }));
-  expect(webValue().scrape).toEqual({ mode: "off" });
+  await user.click(search.getByText("Native options"));
+  const liveAccess = search.getByRole("switch", { name: "Live web access" });
+  expect(liveAccess.getAttribute("aria-checked")).toBe("true");
+  await user.click(liveAccess);
+  expect(webValue().search.native).toEqual({ external_web_access: false });
+  await user.click(liveAccess);
+  expect(webValue().search.native).toBeUndefined();
+  await user.click(scrape.getByRole("switch", { name: "Scrape" }));
+  expect(webValue().scrape).toEqual({ backends: [] });
   expect(webValue().fetch).toEqual({ enabled: false });
-  expect(screen.queryByText("Services")).toBeNull();
   expect(writes).toEqual([]);
+});
+
+it("filters Host choices and omits Native from the restricted scrape route", async () => {
+  fixture({
+    options: true,
+    initial: agent(
+      "      search: {backends: []}\n      scrape: {backends: [native, default], allow_domains: [example.com]}\n",
+    ),
+  });
+  const user = await openOptions();
+  const scrape = within(screen.getByRole("region", { name: "Scrape" }));
+  expect(scrape.queryByText("Native → Local default")).toBeNull();
+  await user.click(scrape.getByRole("combobox", { name: "Add backend" }));
+  expect(
+    await screen.findByRole("option", { name: "Cloud work" }),
+  ).toBeTruthy();
+  expect(screen.queryByRole("option", { name: "Plain scrape" })).toBeNull();
+  await user.click(screen.getByRole("option", { name: "Cloud work" }));
+  expect(webValue().scrape).toEqual({
+    backends: ["native", "default", "web-provider-work"],
+    allow_domains: ["example.com"],
+  });
+  const native = scrape.getByRole("switch", { name: "Native" });
+  expect(native.hasAttribute("data-disabled")).toBe(false);
+  await user.click(native);
+  expect(native.hasAttribute("data-disabled")).toBe(true);
+  expect(webValue().scrape.backends).toEqual(["default", "web-provider-work"]);
 });
 
 it("uses configuration defaults for conditional credential presence without writing them", () => {

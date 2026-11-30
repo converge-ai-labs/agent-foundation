@@ -13,6 +13,7 @@ export function useThreadInbox({
   reader,
   blocked,
   savedEntries,
+  savedTurns,
   publications,
 }: {
   threadId: string;
@@ -22,6 +23,7 @@ export function useThreadInbox({
   reader: RefObject<HTMLElement | null>;
   blocked: () => boolean;
   savedEntries: Schema<"TranscriptEntry">[];
+  savedTurns: Schema<"TranscriptTurn">[];
   publications?: PublishedMessage[];
 }) {
   const { client, shareId } = useTransport();
@@ -84,6 +86,7 @@ export function useThreadInbox({
     }
     // The Inbox hint can beat the checkpoint. Older cards can be outside the
     // loaded transcript page; a later saved entry covers them too.
+    const savedTurnIds = new Set(savedTurns.map((turn) => turn.turn_id));
     return posts
       .filter(
         (post) =>
@@ -91,10 +94,12 @@ export function useThreadInbox({
           !post.done_at &&
           (!post.has_transcript ||
             savedCalls.has(post.tool_call_id) ||
+            // Older unanchored ACP calls used the turn ID as the call ID.
+            savedTurnIds.has(post.turn_id ?? post.tool_call_id) ||
             Date.parse(post.created_at) < savedThrough),
       )
       .map((post) => post.item_id);
-  }, [autoMarkRead, posts, savedEntries, publications]);
+  }, [autoMarkRead, posts, savedEntries, savedTurns, publications]);
   const attempted = useRef<{ posts: typeof posts; idsKey: string }>(undefined);
   useEffect(() => {
     if (!autoMarkRead) {

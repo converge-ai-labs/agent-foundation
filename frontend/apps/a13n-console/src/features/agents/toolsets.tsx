@@ -7,7 +7,13 @@ import {
   Label,
   Checkbox,
 } from "a13n-ui";
-import { CaretRightIcon } from "@phosphor-icons/react";
+import {
+  ArticleIcon,
+  CaretRightIcon,
+  DownloadSimpleIcon,
+  GlobeSimpleIcon,
+  MagnifyingGlassIcon,
+} from "@phosphor-icons/react";
 import { useQuery } from "@tanstack/react-query";
 import {
   useEffect,
@@ -27,7 +33,13 @@ import { webProviderApi } from "../web/api";
 import { providersPath } from "../providers/navigation";
 import type { ReviewTarget } from "./reviewer";
 import type { AgentConfig } from "./configuration";
-import { toolState } from "./toolset-state";
+import {
+  defaultWebBackend,
+  selectedPermission,
+  toolEnabled,
+  webBackends,
+  withWebBackends,
+} from "./toolset-state";
 import { ToolPermissions } from "./tool-permissions";
 import { WebToolSettings, WebLocalSettings } from "./web-tool-settings";
 import styles from "./agents.module.css";
@@ -148,21 +160,21 @@ export function AgentToolsets({
         tools: Object.fromEntries(
           group.tools.map((tool) => {
             const selection = previous[group.key]?.tools?.[tool.key];
-            const { provider, providerMissing } = toolState(
-              true,
-              tool,
-              selection,
-              providers,
-              providerTypes,
-            );
+            const backends = webBackends(selection?.config);
+            const backend =
+              enabled && !backends.length
+                ? defaultWebBackend(tool, selection, providers, providerTypes)
+                : undefined;
             return [
               tool.key,
               {
                 permission: tool.default_permission,
                 ...selection,
-                enabled: enabled && !providerMissing,
-                ...(provider && {
-                  config: { ...selection?.config, provider_id: provider.id },
+                enabled:
+                  enabled &&
+                  (!tool.resource_selector || !!backend || backends.length > 0),
+                ...(backend && {
+                  config: withWebBackends(selection?.config, [backend]),
                 }),
               },
             ];
@@ -199,15 +211,8 @@ export function AgentToolsets({
     const groupLabel = t(group.display_name);
     const enabled = value[group.key]?.enabled ?? group.default_enabled;
     const expanded = selected === group.key;
-    const activeCount = group.tools.filter(
-      (tool) =>
-        toolState(
-          enabled,
-          tool,
-          value[group.key]?.tools?.[tool.key],
-          providers,
-          providerTypes,
-        ).enabled,
+    const activeCount = group.tools.filter((tool) =>
+      toolEnabled(enabled, tool, value[group.key]?.tools?.[tool.key]),
     ).length;
     return (
       <section className={styles.toolsetGroup} key={group.key}>
@@ -263,33 +268,18 @@ export function AgentToolsets({
             <div className={styles.toolsetGroupBody}>
               {group.tools.map((tool) => {
                 const selection = value[group.key]?.tools?.[tool.key];
-                const selectedPermission =
-                  !selection?.permission || selection.permission === "inherit"
-                    ? tool.default_permission
-                    : selection.permission;
-                const {
-                  provider,
-                  providerMissing,
-                  enabled: toolEnabled,
-                } = toolState(
-                  enabled,
+                const permission = selectedPermission(tool, selection);
+                const active = toolEnabled(enabled, tool, selection);
+                const backend = defaultWebBackend(
                   tool,
                   selection,
                   providers,
                   providerTypes,
                 );
-                const providerHint = providerMissing
-                  ? webProviders.isPending || webProviderTypes.isPending
-                    ? t("Loading Web Providers…")
-                    : webProviders.error || webProviderTypes.error
-                      ? t("Web Providers could not be loaded.")
-                      : selection?.config?.provider_id
-                        ? t(
-                            "The selected Web Provider is unavailable. Choose another provider to enable this tool.",
-                          )
-                        : t(
-                            "Add an enabled, configured Web Provider to enable this tool.",
-                          )
+                const needsBackend =
+                  !!tool.resource_selector && !active && !backend;
+                const providerHint = needsBackend
+                  ? t("Add an eligible Host backend to enable this tool.")
                   : undefined;
                 return (
                   <div
@@ -300,7 +290,7 @@ export function AgentToolsets({
                       <div className={styles.toolsetToolMain}>
                         <Label
                           className={styles.toolsetToolName}
-                          title={!toolEnabled ? providerHint : undefined}
+                          title={providerHint}
                         >
                           <Checkbox
                             aria-describedby={
@@ -308,22 +298,54 @@ export function AgentToolsets({
                                 ? `web-provider-${tool.key}-hint`
                                 : undefined
                             }
-                            disabled={readOnly || !enabled || providerMissing}
-                            checked={toolEnabled}
+                            disabled={readOnly || !enabled || needsBackend}
+                            checked={active}
                             onCheckedChange={(checked) =>
                               updateTool(group.key, tool.key, {
                                 enabled: checked === true,
-                                ...(checked === true &&
-                                  provider && {
-                                    config: {
-                                      ...selection?.config,
-                                      provider_id: provider.id,
-                                    },
-                                  }),
+                                ...(tool.resource_selector && {
+                                  config: withWebBackends(
+                                    selection?.config,
+                                    checked === true && backend
+                                      ? [backend]
+                                      : [],
+                                  ),
+                                }),
                               })
                             }
                           />
-                          <span title={tool.model_name}>{tool.model_name}</span>
+                          <span
+                            className="inline-flex items-center gap-1.5"
+                            title={tool.model_name}
+                          >
+                            {group.key === "web" &&
+                              (tool.key === "search" ? (
+                                <MagnifyingGlassIcon
+                                  size={14}
+                                  className="shrink-0 text-muted-foreground"
+                                  aria-hidden="true"
+                                />
+                              ) : tool.key === "scrape" ? (
+                                <ArticleIcon
+                                  size={14}
+                                  className="shrink-0 text-muted-foreground"
+                                  aria-hidden="true"
+                                />
+                              ) : tool.key === "fetch" ? (
+                                <GlobeSimpleIcon
+                                  size={14}
+                                  className="shrink-0 text-muted-foreground"
+                                  aria-hidden="true"
+                                />
+                              ) : tool.key === "download" ? (
+                                <DownloadSimpleIcon
+                                  size={14}
+                                  className="shrink-0 text-muted-foreground"
+                                  aria-hidden="true"
+                                />
+                              ) : null)}
+                            <span>{tool.model_name}</span>
+                          </span>
                         </Label>
                         {providerHint && (
                           <span
@@ -358,7 +380,7 @@ export function AgentToolsets({
                           )}
                           <ToolPermissions
                             name={tool.model_name}
-                            value={selectedPermission}
+                            value={permission}
                             supported={tool.supported_permissions}
                             readOnly={readOnly}
                             onChange={(permission) => {
@@ -369,7 +391,7 @@ export function AgentToolsets({
                           />
                         </div>
                       </div>
-                      {selectedPermission === "review" && (
+                      {permission === "review" && (
                         <p className={styles.toolsetToolHint}>
                           {t("This tool uses automatic review.")}
                           {onReview && (
@@ -411,14 +433,8 @@ export function AgentToolsets({
                                     void webProviderTypes.refetch();
                                 }}
                                 config={selection?.config ?? {}}
-                                reuseProviderId={
-                                  value.web?.tools?.[
-                                    tool.resource_selector.operation ===
-                                    "search"
-                                      ? "scrape"
-                                      : "search"
-                                  ]?.config?.provider_id
-                                }
+                                nativeAllowed={permission === "allow"}
+                                enabled={active}
                                 readOnly={readOnly}
                                 onChange={(config) =>
                                   updateTool(group.key, tool.key, {

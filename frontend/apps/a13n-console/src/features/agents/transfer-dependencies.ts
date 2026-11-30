@@ -6,6 +6,7 @@ import { modelApi } from "../models/api";
 import { webProviderApi } from "../web/api";
 import type { AgentConfig } from "./configuration";
 import { remapToolSearchConnection } from "./tool-search";
+import { webBackends, withWebBackends } from "./toolset-state";
 
 type DependencyKind =
   | "model"
@@ -248,29 +249,34 @@ export function agentDependencies(config: AgentConfig): AgentDependency[] {
   const web = config.toolsets?.web;
   for (const operation of ["search", "scrape"] as const) {
     const tool = web?.tools?.[operation];
-    const provider = tool?.config?.provider_id;
-    if (typeof provider !== "string") continue;
-    refs.push({
-      path: `toolsets.web.tools.${operation}.config.provider_id`,
-      kind: "web",
-      value: provider,
-      replace: (value) => ({
-        ...config,
-        toolsets: {
-          ...config.toolsets,
-          web: {
-            ...web,
-            tools: {
-              ...web?.tools,
-              [operation]: {
-                ...tool,
-                config: { ...tool?.config, provider_id: value },
+    const backends = webBackends(tool?.config);
+    for (const [index, provider] of backends.entries()) {
+      if (provider === "native") continue;
+      refs.push({
+        path: `toolsets.web.tools.${operation}.config.backends.${index}`,
+        kind: "web",
+        value: provider,
+        replace: (value) => ({
+          ...config,
+          toolsets: {
+            ...config.toolsets,
+            web: {
+              ...web,
+              tools: {
+                ...web?.tools,
+                [operation]: {
+                  ...tool,
+                  config: withWebBackends(
+                    tool?.config,
+                    backends.map((item, at) => (at === index ? value : item)),
+                  ),
+                },
               },
             },
           },
-        },
-      }),
-    });
+        }),
+      });
+    }
   }
   return refs;
 }

@@ -247,7 +247,7 @@ async def test_a_refused_web_search_never_reaches_its_provider(runtime, tenant) 
         registry=runtime.registry,
         keys=runtime.keys,
     )
-    tools = WebTools(search=SearchConfiguration(provider_id=provider.id), scrape=None, fetch=None, download=None)
+    tools = WebTools(search=SearchConfiguration(backends=(provider.id,)), scrape=None, fetch=None, download=None)
     async with short_session(runtime.storage) as session:
         web = await resolve_web(session, actor, scope, tools, authority=execution_authority(actor, scope))
     assert web is not None
@@ -289,7 +289,7 @@ def pages() -> FastAPI:
 
 async def test_fetch_follows_redirects_and_enforces_run_hosts(runtime, tenant, listen) -> None:  # type: ignore[no-untyped-def]
     tools = WebTools(search=None, scrape=None, fetch=FetchConfiguration(), download=None)
-    web = ResolvedWeb(None, None)
+    web = ResolvedWeb()
 
     async def fetch(runtime: Any, url: str, configuration: RunConfiguration | None = None) -> Any:
         script = Script([("fetch", {"url": url}, "call_fetch"), "done"])
@@ -531,3 +531,20 @@ async def test_publish_asset_attributes_the_run_and_bounds_the_file(
     assert error["source"] == "system"
     assert error["details"]["field"] == "path"
     assert error["details"]["hint"]
+
+
+async def test_native_only_web_routes_open_no_host_providers_with_guard_and_transport(runtime, tenant, listen) -> None:
+    actor, scope = admin(tenant), WorkspaceScope(tenant.organization_id, tenant.workspace_id)
+    tools = WebTools(
+        search=SearchConfiguration(backends=("native",)),
+        scrape=None,
+        fetch=None,
+        download=None,
+    )
+    async with short_session(runtime.storage) as session:
+        web = await resolve_web(session, actor, scope, tools, authority=execution_authority(actor, scope))
+    assert web is not None and web.search == web.scrape == ()
+    async with open_web(web, call_check(runtime, tenant), runtime=runtime, configuration=RunConfiguration()) as binding:
+        assert binding is not None
+        assert binding.search_backends == binding.scrape_backends == ()
+        assert binding.client is not None and binding.policy is not None

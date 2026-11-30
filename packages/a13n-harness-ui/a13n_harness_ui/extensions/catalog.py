@@ -404,6 +404,8 @@ class HarnessUiExtensionCatalog:
     ) -> tuple[CatalogReference, ...]:
         values: list[CatalogReference] = []
         for key in sorted(_BUILTIN_CAPABILITIES):
+            if key in CAPABILITY_TYPES and key != "DetectLoops":
+                continue
             values.append(CatalogReference(kind="capability", key=key, source=_builtin_source(key), configurable=True))
         for key in sorted(self._host_capabilities):
             values.append(CatalogReference(kind="capability", key=key, source="host", configurable=True))

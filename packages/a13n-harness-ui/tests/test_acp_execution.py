@@ -6,12 +6,13 @@ import asyncio
 import json
 import os
 import sys
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
 import pytest
 from a13n_harness import HarnessBuilder
-from a13n_harness.acp import AcpSessionRuntime, AcpSessionSetup
+from a13n_harness.acp import AcpSessionRuntime, AcpSessionSetup, acp_host_tool_turn_id
 from a13n_harness.context import AgentContext
 from a13n_harness_ui.acp_auth import AcpAuthRequest, acp_auth, auth_input_scope
 from a13n_harness_ui.acp_execution import AcpTurn, _host_tool_hint, _prior_conversation
@@ -180,7 +181,10 @@ async def test_acp_turn_runs_in_harness_and_reuses_session(tmp_path: Path) -> No
         assert first.state.agent_context_state.get("a13n.acp") is not None
         assert len(first.new_messages()) == 2
         assert "HIDDEN ECHO" not in str(first.all_messages())
-        assert [call for _, call in seen] == ["one", "exact", first.run_id, first.run_id]
+        assert [call for _, call in seen[:2]] == ["one", "exact"]
+        fallback_ids = {call for _, call in seen[2:]}
+        assert len(seen) == 4 and len(fallback_ids) == 2
+        assert {acp_host_tool_turn_id(call) for call in fallback_ids} == {first.run_id}
         assert len([event for event in events if event["type"] == "TOOL_CALL_START"]) == 3
 
         plugin = turn()
@@ -206,26 +210,27 @@ async def test_acp_turn_runs_in_harness_and_reuses_session(tmp_path: Path) -> No
         assert len(second.all_messages()) == 5
         assert "Keep going" in str(second.all_messages()[-2])
 
-        changed.clear()
-        async with asyncio.TaskGroup() as group:
-            running = group.create_task(executable(turn()).run("questions", previous_state=second.state))
-            async with asyncio.timeout(10):
-                await changed.wait()
-            (request,) = [view for view in inputs.requests({first.thread_id}) if view.state == "pending"]
-            assert request.mode == "question" and request.tool_call_id == "question"
-            assert request.questions[0].options[0].label == "JSON"
-            with pytest.raises(HarnessUiError, match="does not answer"):
+        for prompt, anchor in (("questions", "question"), ("questions fallback", None)):
+            changed.clear()
+            async with asyncio.TaskGroup() as group:
+                running = group.create_task(executable(turn()).run(prompt, previous_state=second.state))
+                async with asyncio.timeout(10):
+                    await changed.wait()
+                (request,) = [view for view in inputs.requests({first.thread_id}) if view.state == "pending"]
+                assert request.mode == "question" and request.tool_call_id == anchor
+                assert request.questions[0].options[0].label == "JSON"
+                with pytest.raises(HarnessUiError, match="does not answer"):
+                    await inputs.respond(
+                        {first.thread_id},
+                        request.request_id,
+                        McpInputResponse(action="accept", content={"answers": {"unknown": "JSON"}}),
+                    )
                 await inputs.respond(
                     {first.thread_id},
                     request.request_id,
-                    McpInputResponse(action="accept", content={"answers": {"unknown": "JSON"}}),
+                    McpInputResponse(action="accept", content={"answers": {"Which format?": "JSON"}}),
                 )
-            await inputs.respond(
-                {first.thread_id},
-                request.request_id,
-                McpInputResponse(action="accept", content={"answers": {"Which format?": "JSON"}}),
-            )
-        assert running.result().output == "JSON"
+            assert running.result().output == "JSON"
         assert [event["toolCallId"] for event in events if event["type"] == "TOOL_CALL_START"].count("question") == 1
     finally:
         await inputs.close()
@@ -431,6 +436,8 @@ async def test_acp_host_inputs_and_inbox_links(tmp_path: Path, flow: str, monkey
     from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
     from a13n_harness_ui.surfaces import RootOperationStatus
     from a13n_harness_ui.thread_files import AttachmentUpload
+    from a13n_harness_ui.webui import create_webui
+    from httpx import ASGITransport, AsyncClient
 
     root = tmp_path / "a13n-harness-ui.yaml"
     root.write_text('schema_version: "1"\ndefaults:\n  agent: acp-fixture\ninput:\n  long_text_threshold_chars: 512\n')
@@ -493,29 +500,36 @@ async def test_acp_host_inputs_and_inbox_links(tmp_path: Path, flow: str, monkey
             assert changed[0].value == "plan"
             post = app.inbox().post
             posted = asyncio.Queue()
-            resume = asyncio.Event()
 
             async def pause_after_post(**kwargs):
                 item = await post(**kwargs)
                 posted.put_nowait(item)
-                await resume.wait()
+                await resume.acquire()
                 return item
 
             monkeypatch.setattr(app.inbox(), "post", pause_after_post)
-            for prompt in ("inbox exact", "inbox fallback"):
-                resume.clear()
+            for prompt, post_count in (("inbox exact", 1), ("inbox fallback", 2)):
+                resume = asyncio.Semaphore(0)
                 receipt = await app.submit_thread(thread_id=thread.thread_id, prompt=prompt)
                 try:
-                    async with asyncio.timeout(10):
-                        item = await posted.get()
-                    operation = await app.get_root_operation(receipt.receipt_id)
-                    assert operation.status is RootOperationStatus.running and operation.run_id is not None
-                    assert item.tool_call_id == ("inbox-exact" if prompt == "inbox exact" else operation.run_id)
-                    location = await app.inbox().location(item.item_id)
-                    assert location.active_run_id == operation.run_id
-                    assert location.continuation_id is location.turn_id is None
+                    for _ in range(post_count):
+                        async with asyncio.timeout(10):
+                            item = await posted.get()
+                        operation = await app.get_root_operation(receipt.receipt_id)
+                        assert operation.status is RootOperationStatus.running and operation.run_id is not None
+                        if prompt == "inbox exact":
+                            assert item.tool_call_id == "inbox-exact"
+                            expected_turn = None
+                        else:
+                            assert acp_host_tool_turn_id(item.tool_call_id) == operation.run_id
+                            expected_turn = operation.run_id
+                        location = await app.inbox().location(item.item_id)
+                        assert location.active_run_id == operation.run_id
+                        assert location.continuation_id is None and location.turn_id == expected_turn
+                        resume.release()
                 finally:
-                    resume.set()
+                    for _ in range(post_count):
+                        resume.release()
                 outcome = await app.wait_root_operation(receipt.receipt_id)
                 assert outcome.status is RootOperationStatus.completed, outcome.failure
             options = await app.acp_options(thread.thread_id)
@@ -525,13 +539,59 @@ async def test_acp_host_inputs_and_inbox_links(tmp_path: Path, flow: str, monkey
             )
             history = await app.get_thread_transcript(thread_id=thread.thread_id)
             items = (await app.inbox().page(state="open", before=None, limit=10)).items
-            assert len(items) == len(history.turns) == 2
-            assert items[1].tool_call_id == "inbox-exact"
-            assert items[0].tool_call_id == history.turns[1].turn_id
-            for item, turn in zip(reversed(items), history.turns, strict=True):
-                location = await app.inbox().location(item.item_id)
-                assert (location.continuation_id, location.turn_id) == (history.continuation_id, turn.turn_id)
-                assert location.active_run_id is None
+            exact_turn, fallback_turn = history.turns
+            assert len(items) == 3
+            by_title = {item.title: item for item in items}
+            exact = by_title["Review checkpoint"]
+            milestone = by_title["Review started"]
+            result = by_title["Review finished"]
+            assert exact.tool_call_id == "inbox-exact"
+            assert len({item.item_id for item in items}) == len({item.tool_call_id for item in items}) == 3
+            fallback_entries = [entry for entry in history.entries if entry.position >= fallback_turn.input_position]
+            assert not any(
+                part.kind in {"assistant", "tool_result"} for entry in fallback_entries for part in entry.parts
+            )
+
+            legacy = await app.inbox().post(
+                thread_id=thread.thread_id,
+                tool_call_id=fallback_turn.turn_id,
+                kind="result",
+                title="Legacy item",
+                message="Older Run ID anchor.",
+            )
+
+            @asynccontextmanager
+            async def factory():
+                yield app
+
+            key = "fixture-key"
+            server = create_webui(factory, api_key=key)
+            async with (
+                server.router.lifespan_context(server),
+                AsyncClient(
+                    transport=ASGITransport(app=server),
+                    base_url="http://localhost",
+                    headers={"Authorization": f"Bearer {key}"},
+                ) as client,
+            ):
+                for item, turn in (
+                    (exact, exact_turn),
+                    (milestone, fallback_turn),
+                    (result, fallback_turn),
+                    (legacy, fallback_turn),
+                ):
+                    response = await client.get(f"/api/inbox/{item.item_id}/location")
+                    assert response.status_code == 200
+                    location = response.json()
+                    assert (location["continuation_id"], location["turn_id"]) == (history.continuation_id, turn.turn_id)
+                    assert location["active_run_id"] is None
+                response = await client.get(f"/api/inbox/threads/{thread.thread_id}")
+                assert response.status_code == 200
+                posts = {post["item_id"]: post for post in response.json()}
+                for item in (milestone, result):
+                    post = posts[item.item_id]
+                    assert post["has_transcript"] and post["turn_id"] == fallback_turn.turn_id
+                assert posts[exact.item_id]["turn_id"] is None
 
 
 @pytest.mark.parametrize("peer_flag", ["resident", "never-persisted"])

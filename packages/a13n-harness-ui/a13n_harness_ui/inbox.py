@@ -8,6 +8,7 @@ from secrets import token_hex
 from typing import TYPE_CHECKING, Literal
 from uuid import uuid4
 
+from a13n_harness.acp import acp_host_tool_turn_id
 from a13n_logging import get_logger
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -106,14 +107,18 @@ class InboxController:
     async def thread_posts(self, thread_id: str) -> tuple[ThreadInboxPost, ...]:
         return tuple(
             ThreadInboxPost(
-                item_id=item_id,
-                tool_call_id=call_id,
-                has_transcript=not call_id.startswith(_MCP_CALL_PREFIX),
-                created_at=created_at,
-                read_at=read_at,
-                done_at=done_at,
+                item_id=item.item_id,
+                tool_call_id=item.tool_call_id,
+                has_transcript=not item.tool_call_id.startswith(_MCP_CALL_PREFIX),
+                turn_id=acp_host_tool_turn_id(item.tool_call_id),
+                kind=item.kind,
+                title=item.title,
+                message=item.message,
+                created_at=item.created_at,
+                read_at=item.read_at,
+                done_at=item.done_at,
             )
-            for item_id, call_id, created_at, read_at, done_at in await self._store.inbox.thread_posts(thread_id)
+            for item in await self._store.inbox.thread_items(thread_id)
         )
 
     async def mark_thread_read(self, thread_id: str, *, item_ids: tuple[str, ...]) -> None:
@@ -145,6 +150,11 @@ class InboxController:
             return InboxLocation(thread_id=item.thread_id)
         active_run_id = self._root_runs.active_inbox_run(item.thread_id, item.item_id)
         if active_run_id is not None:
-            return InboxLocation(thread_id=item.thread_id, active_run_id=active_run_id)
+            unanchored = active_run_id in (item.tool_call_id, acp_host_tool_turn_id(item.tool_call_id))
+            return InboxLocation(
+                thread_id=item.thread_id,
+                active_run_id=active_run_id,
+                turn_id=active_run_id if unanchored else None,
+            )
         continuation_id, turn_id = await self._projections.tool_call_turn(item.thread_id, item.tool_call_id)
         return InboxLocation(thread_id=item.thread_id, continuation_id=continuation_id, turn_id=turn_id)

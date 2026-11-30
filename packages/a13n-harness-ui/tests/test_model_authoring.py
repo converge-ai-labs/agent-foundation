@@ -292,12 +292,7 @@ def test_codex_recipe_drops_explicit_reasoning_mode(mode):
 
 def test_model_options_describe_agent_tools_without_mutating_model_recipe() -> None:
     options = model_options(ModelOptionsRequest(connection="codex", model_id="gpt-5.6-sol"))
-    search = next(tool for tool in options.native_tools if tool.value == "web_search")
-    assert search.recommended and search.replaces_host_operation == "search"
-    assert search.capability == {
-        "capability": "NativeTool",
-        "configuration": {"kind": "web_search", "external_web_access": True},
-    }
+    assert {tool.value for tool in options.native_tools}.isdisjoint({"web_search", "web_fetch"})
     image = next(tool for tool in options.native_tools if tool.value == "image_generation")
     assert not image.recommended
     assert image.capability["capability"] == "native_image_generation"

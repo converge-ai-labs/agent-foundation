@@ -15845,6 +15845,20 @@
               }
             ],
             "title": "Content"
+          },
+          "upgraded_capabilities": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/CapabilitySelection"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Upgraded Capabilities"
           }
         },
         "additionalProperties": false,
@@ -22237,21 +22251,6 @@
               }
             ],
             "title": "Capability"
-          },
-          "replaces_host_operation": {
-            "anyOf": [
-              {
-                "type": "string",
-                "enum": [
-                  "search",
-                  "scrape"
-                ]
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Replaces Host Operation"
           }
         },
         "additionalProperties": false,
@@ -27984,6 +27983,34 @@
             "type": "boolean",
             "title": "Has Transcript"
           },
+          "turn_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Turn Id"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "result",
+              "needs_human",
+              "milestone"
+            ],
+            "title": "Kind"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          },
           "created_at": {
             "type": "string",
             "format": "date-time",
@@ -28020,6 +28047,9 @@
           "item_id",
           "tool_call_id",
           "has_transcript",
+          "kind",
+          "title",
+          "message",
           "created_at",
           "read_at",
           "done_at"

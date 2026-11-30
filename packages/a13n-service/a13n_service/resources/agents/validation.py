@@ -9,6 +9,7 @@ from dataclasses import dataclass
 
 from a13n_harness import HarnessError
 from a13n_harness.plugin_factories import HarnessPluginFactoryCatalog
+from a13n_harness.tools import ToolIdentity, ToolPermissions
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError
 from pydantic import JsonValue, ValidationError
@@ -204,9 +205,15 @@ def require_subagent_tool_names(config: AgentConfig, *, controls: bool = False) 
 
 def _check_rules(config: AgentConfig) -> None:
     """The rules a configuration obeys on its own, before any referenced resource is read."""
+    permissions = ToolPermissions(rules=toolsets.permission_rules(config.toolsets))
     for operation, tool in _provider_tools(config).items():
-        if tool.provider_id is None:
-            raise invalid(f"toolsets.web.tools.{operation}.config.provider_id", "required while the tool is enabled")
+        field = f"toolsets.web.tools.{operation}.config.backends"
+        if not tool.backends:
+            raise invalid(field, "at least one backend is required while the tool is enabled")
+        if tool.backends == ("native",) and (
+            tool.restricted or permissions.resolve(ToolIdentity(f"web.{operation}", "allow")) != "allow"
+        ):
+            raise invalid(field, "domain restrictions and non-allow permissions require a Host backend")
     reserved = toolsets.model_names(config.toolsets) | ({definition.QUESTION_TOOL} if config.user_questions else set())
     reserved |= _subagent_tool_names(config)
     if config.summarize:
@@ -393,18 +400,20 @@ async def _check_web(
     verb: Verb,
     authority: ExecutionAuthority | None,
 ) -> None:
-    """Each enabled search and scrape names a usable web provider whose type serves the operation."""
+    """Resolve every Host backend under the requested workspace authority."""
     for operation, tool in _provider_tools(config).items():
-        assert tool.provider_id is not None
-        with at_field(f"toolsets.web.tools.{operation}.config.provider_id"):
-            provider = await resolve_provider(
-                session, actor, WebProviderRow, scope, tool.provider_id, verb=verb, authority=authority
-            )
-            served = registry.get("web", provider.type)
-            if operation not in web_operations(served):
-                raise invalid("web_provider", f"{provider.type} does not support {operation}")
-            if tool.restricted and operation == "scrape" and not served.supports_restricted_scrape:
-                raise invalid("web_provider", f"{provider.type} cannot restrict scrape domains")
+        for index, provider_id in enumerate(tool.backends):
+            if provider_id == "native":
+                continue
+            with at_field(f"toolsets.web.tools.{operation}.config.backends.{index}"):
+                provider = await resolve_provider(
+                    session, actor, WebProviderRow, scope, provider_id, verb=verb, authority=authority
+                )
+                served = registry.get("web", provider.type)
+                if operation not in web_operations(served):
+                    raise invalid("web_provider", f"{provider.type} does not support {operation}")
+                if tool.restricted and operation == "scrape" and not served.supports_restricted_scrape:
+                    raise invalid("web_provider", f"{provider.type} cannot restrict scrape domains")
 
 
 @dataclass(frozen=True, slots=True)

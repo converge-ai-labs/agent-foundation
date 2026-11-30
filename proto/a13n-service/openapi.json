@@ -21081,6 +21081,17 @@
             "title": "Supports Model Discovery",
             "type": "boolean"
           },
+          "supports_restricted_scrape": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Supports Restricted Scrape"
+          },
           "supports_stop": {
             "anyOf": [
               {

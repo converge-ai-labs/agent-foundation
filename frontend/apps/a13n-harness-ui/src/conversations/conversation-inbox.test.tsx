@@ -211,13 +211,33 @@ it.each(["live replay", "the terminal checkpoint"])(
   },
 );
 
-it.each([
-  {
-    label: "an ACP post without a card",
-    location: { active_run_id: runId },
-    tool: runId,
-    absent: false,
+it.each([runId, `acp-host:${runId}:0123456789abcdef`])(
+  "opens live ACP post %s without looking for a tool-call card",
+  async (toolCallId) => {
+    const escape = vi.spyOn(CSS, "escape");
+    const view = renderJump(
+      { thread_id: "thread", active_run_id: runId, turn_id: runId },
+      toolCallId,
+    );
+    try {
+      await screen.findByText("Streaming final reply");
+      expect(screen.getByLabelText("Inbox URL").textContent).toBe("Cleared");
+      display.blocks.set("reply", {
+        id: "reply",
+        kind: "assistant",
+        text: "More live output",
+      });
+      view.update();
+      await screen.findByText("More live output");
+      expect(escape).not.toHaveBeenCalledWith(toolCallId);
+      expect(screen.queryByText(missing)).toBeNull();
+    } finally {
+      view.close();
+    }
   },
+);
+
+it.each([
   { label: "a stateless post", location: {}, tool: "mcp_call", absent: false },
   {
     label: "a rewound post while another Run is active",

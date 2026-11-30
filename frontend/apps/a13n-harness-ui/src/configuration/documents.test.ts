@@ -1,6 +1,11 @@
 import { expect, it } from "vitest";
 import { parse } from "yaml";
-import { readDocument, updateDocument, template } from "./documents";
+import {
+  applyAgentCapabilityUpgrade,
+  readDocument,
+  updateDocument,
+  template,
+} from "./documents";
 
 it("edits structured fields without dropping comments or unknown source fields", () => {
   const text =
@@ -64,4 +69,24 @@ it("creates a Device template with references instead of credential bytes or Ses
     transport: { kind: "http", configuration: { endpoint: "" } },
     authentication: { kind: "api_key", env: "A13N_DEVICE_TOKEN" },
   });
+});
+
+it("projects the server's Web upgrade into a saveable draft without rewriting unrelated YAML", () => {
+  const source =
+    "kind: agent\nname: Research # keep name\ncapabilities:\n  - capability: WebSearch\n  - capability: skills # keep skills\n  - capability: web\n    configuration:\n      search: {mode: off}\n";
+  const capabilities = [
+    { capability: "skills", configuration: {} },
+    {
+      capability: "web",
+      configuration: {
+        search: { backends: ["native"] },
+        scrape: { backends: ["default"] },
+      },
+    },
+  ];
+  const draft = applyAgentCapabilityUpgrade(source, capabilities);
+  expect(draft).toContain("# keep name");
+  expect(draft).toContain("# keep skills");
+  expect(draft).not.toContain("WebSearch");
+  expect(parse(draft).capabilities[1]).toEqual(capabilities[1]);
 });

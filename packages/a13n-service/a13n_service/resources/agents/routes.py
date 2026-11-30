@@ -339,7 +339,7 @@ async def list_toolsets(
     connection_ids: Annotated[list[ObjectId] | None, Query(max_length=128)] = None,
 ) -> ToolsetCatalog:
     return await service.toolset_catalog(
-        runtime.storage, actor, workspace_id, registry=runtime.registry, connection_ids=tuple(connection_ids or ())
+        runtime.storage, actor, workspace_id, connection_ids=tuple(connection_ids or ())
     )
 
 

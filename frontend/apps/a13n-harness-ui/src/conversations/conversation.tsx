@@ -502,8 +502,8 @@ function ConversationContent({
             pendingPost.current = undefined;
             restoreScroll.current = "";
             backToLatest();
-            // ACP without a peer tool-call ID has no separate transcript card.
-            if (item.tool_call_id !== location.active_run_id)
+            // A live turn anchor means there is no peer tool-call card to find.
+            if (!location.turn_id)
               pendingLivePost.current = {
                 runId: location.active_run_id,
                 callId: item.tool_call_id,
@@ -624,6 +624,7 @@ function ConversationContent({
     reader,
     blocked: inboxReadBlocked,
     savedEntries: entries,
+    savedTurns: turns,
     publications: publication?.messages,
   });
   const operation = detail.data?.thread.root_activity;

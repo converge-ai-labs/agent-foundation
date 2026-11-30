@@ -3963,5 +3963,21 @@
   "Shared coordinator": "Shared coordinator",
   "Back to shared chat": "Back to shared chat",
   "Back to shared project": "Back to shared project",
-  "Coordinator worker": "Coordinator worker"
+  "Coordinator worker": "Coordinator worker",
+  "Native": "Native",
+  "Backends": "Backends",
+  "Add backend": "Add backend",
+  "Native options": "Native options",
+  "Search context size": "Search context size",
+  "Live web access": "Live web access",
+  "Priority 1": "Priority 1",
+  "Host backends": "Host backends",
+  "No Host fallback configured.": "No Host fallback configured.",
+  "Fetch live web pages during search. Turn off for cached results only (OpenAI Responses).": "Fetch live web pages during search. Turn off for cached results only (OpenAI Responses).",
+  "Maximum uses": "Maximum uses",
+  "Model provider built-in. Used first when supported and unrestricted; otherwise falls back to Host backends below.": "Model provider built-in. Used first when supported and unrestricted; otherwise falls back to Host backends below.",
+  "Domain restrictions or tool permissions require a Host backend.": "Domain restrictions or tool permissions require a Host backend.",
+  "Download web resources": "Download web resources",
+  "Recommended model tools & built-in subagents": "Recommended model tools & built-in subagents",
+  "The starter Agent includes Web Search and Scrape with a route for the selected model.": "The starter Agent includes Web Search and Scrape with a route for the selected model."
 }

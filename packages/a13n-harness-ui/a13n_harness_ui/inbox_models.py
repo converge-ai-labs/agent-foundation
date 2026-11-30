@@ -46,6 +46,10 @@ class ThreadInboxPost(InboxModel):
     item_id: str
     tool_call_id: str
     has_transcript: bool
+    turn_id: str | None = None
+    kind: InboxKind
+    title: str
+    message: str
     created_at: datetime
     read_at: datetime | None
     done_at: datetime | None

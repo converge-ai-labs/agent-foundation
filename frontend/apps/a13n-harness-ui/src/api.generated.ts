@@ -5447,6 +5447,8 @@ export interface components {
             generation_digest: string;
             /** Content */
             content: string | null;
+            /** Upgraded Capabilities */
+            upgraded_capabilities?: components["schemas"]["CapabilitySelection"][] | null;
         };
         /** ConfigurationValidation */
         ConfigurationValidation: {
@@ -7649,8 +7651,6 @@ export interface components {
             capability?: {
                 [key: string]: components["schemas"]["JsonValue"];
             } | null;
-            /** Replaces Host Operation */
-            replaces_host_operation?: ("search" | "scrape") | null;
         };
         /** ModelUsageGroup */
         ModelUsageGroup: {
@@ -9711,6 +9711,17 @@ export interface components {
             tool_call_id: string;
             /** Has Transcript */
             has_transcript: boolean;
+            /** Turn Id */
+            turn_id?: string | null;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "result" | "needs_human" | "milestone";
+            /** Title */
+            title: string;
+            /** Message */
+            message: string;
             /**
              * Created At
              * Format: date-time
