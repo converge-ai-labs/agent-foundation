@@ -1,0 +1,109 @@
+.thresholdControl {
+  display: flex;
+  width: 120px;
+  max-width: 100%;
+  height: var(--harness-control-height);
+  border: 1px solid var(--input);
+  border-radius: 8px;
+  background: var(--a13n-canvas);
+  color: var(--a13n-text);
+}
+
+.thresholdControl:has(> input:focus-visible) {
+  border-color: var(--ring);
+  outline: 1px solid var(--ring);
+}
+
+.thresholdControl > input {
+  appearance: textfield;
+  flex: 1;
+  min-width: 0;
+  padding-inline: 10px;
+  border-radius: inherit;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  outline: none;
+}
+
+.thresholdControl > input::placeholder {
+  color: var(--a13n-tertiary);
+}
+
+.thresholdControl > input::-webkit-inner-spin-button,
+.thresholdControl > input::-webkit-outer-spin-button {
+  appearance: none;
+  margin: 0;
+}
+
+.thresholdButtons {
+  display: grid;
+  grid-template-rows: repeat(2, minmax(0, 1fr));
+  border-inline-start: 1px solid var(--a13n-border-soft);
+}
+
+.thresholdButtons > button {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  color: var(--a13n-secondary);
+  cursor: pointer;
+}
+
+.thresholdButtons > button:first-child {
+  border-start-end-radius: 7px;
+}
+
+.thresholdButtons > button + button {
+  border-block-start: 1px solid var(--a13n-border-soft);
+  border-end-end-radius: 7px;
+}
+
+.thresholdButtons > button:disabled {
+  color: var(--a13n-tertiary);
+  opacity: 0.6;
+  cursor: default;
+}
+
+@media (hover: hover) {
+  .thresholdButtons > button:not(:disabled):hover {
+    background: var(--a13n-hover);
+    color: var(--a13n-text);
+  }
+}
+
+.thresholdButtons > button:focus-visible {
+  position: relative;
+  z-index: 1;
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+
+@media (pointer: coarse) {
+  .thresholdControl {
+    width: 152px;
+    height: 46px;
+  }
+
+  .thresholdControl > input {
+    font-size: max(16px, var(--a13n-text-body));
+  }
+
+  .thresholdButtons {
+    grid-auto-flow: column;
+    grid-template-rows: 1fr;
+  }
+
+  .thresholdButtons > button {
+    width: 44px;
+  }
+
+  .thresholdButtons > button:first-child {
+    border-start-end-radius: 0;
+  }
+
+  .thresholdButtons > button + button {
+    border-block-start: 0;
+    border-inline-start: 1px solid var(--a13n-border-soft);
+    border-start-end-radius: 7px;
+  }
+}
