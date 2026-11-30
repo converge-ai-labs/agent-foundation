@@ -10,6 +10,7 @@ from a13n_harness import (
     DefinitionError,
     HarnessBuilder,
     RunBindings,
+    RunConfiguration,
     RunError,
 )
 from a13n_harness.capabilities import (
@@ -36,14 +37,16 @@ from a13n_harness.capabilities import (
     WebSearchResult,
 )
 from a13n_harness.context import AgentContext
+from a13n_harness.tools.permissions import ToolPermissionsCapability
 from a13n_harness.toolsets import WebToolset
-from a13n_harness.toolsets.web import _select_scrape_backend_bindings, _select_search_backend_bindings
+from a13n_harness.toolsets.web_contracts import _select_backend_bindings
 from pydantic import ValidationError
 from pydantic_ai import RunContext
+from pydantic_ai.capabilities import NativeTool, WebFetch, WebSearch
 from pydantic_ai.messages import ModelMessage
 from pydantic_ai.models.fallback import FallbackModel
 from pydantic_ai.models.function import AgentInfo, FunctionModel
-from pydantic_ai.native_tools import WebSearchTool
+from pydantic_ai.native_tools import WebFetchTool, WebSearchTool
 
 pytestmark = pytest.mark.anyio
 
@@ -161,7 +164,7 @@ def _model(
 def test_web_search_configuration_defaults_to_auto_and_is_strict() -> None:
     configuration = WebConfiguration()
 
-    assert configuration.search == WebSearchConfiguration(mode="auto", search_context_size="medium")
+    assert configuration.search.backends is None and configuration.search.native is None
     with pytest.raises(ValidationError):
         WebSearchConfiguration.model_validate({"mode": "provider"})
     with pytest.raises(ValidationError):
@@ -201,8 +204,8 @@ def test_web_capability_uses_environment_only_when_configuration_is_omitted(
     monkeypatch.setenv(WEB_SEARCH_MODE_ENV, "off")
     monkeypatch.setenv(WEB_SCRAPE_MODE_ENV, "off")
 
-    assert WebCapability().configuration.search.mode == "off"
-    assert WebCapability().configuration.scrape.mode == "off"
+    assert WebCapability().configuration.search.backends == ()
+    assert WebCapability().configuration.scrape.backends == ()
 
     explicit = WebConfiguration(
         search=WebSearchConfiguration(mode="host"),
@@ -239,28 +242,21 @@ def test_backend_selection_uses_binding_order_priority_and_exact_selection() -> 
         for backend_id in ("local", "firecrawl", "reader")
     )
 
-    assert [item.backend_id for item in _select_search_backend_bindings(search_backends, WebSearchConfiguration())] == [
+    assert [item.backend_id for item in _select_backend_bindings(search_backends, None, operation="search")] == [
         "google",
         "brave",
         "tavily",
     ]
     assert [
         item.backend_id
-        for item in _select_search_backend_bindings(
-            search_backends,
-            WebSearchConfiguration(backend_priority=("missing", "tavily", "brave")),
-        )
-    ] == ["tavily", "brave", "google"]
+        for item in _select_backend_bindings(search_backends, ("native", "tavily", "brave"), operation="search")
+    ] == ["tavily", "brave"]
     assert [
-        item.backend_id
-        for item in _select_scrape_backend_bindings(
-            scrape_backends,
-            WebScrapeConfiguration(backend="firecrawl"),
-        )
+        item.backend_id for item in _select_backend_bindings(scrape_backends, ("firecrawl",), operation="scrape")
     ] == ["firecrawl"]
 
     with pytest.raises(DefinitionError) as exc_info:
-        _select_search_backend_bindings(search_backends, WebSearchConfiguration(backend="missing"))
+        _select_backend_bindings(search_backends, ("missing",), operation="search")
     assert exc_info.value.code == "web_search_backend_missing"
 
 
@@ -352,9 +348,11 @@ def test_web_capability_contributes_native_search_from_copied_configuration() ->
 
     assert copied is not configuration
     assert copied.search is not configuration.search
-    assert capability.get_native_tools() == [WebSearchTool(search_context_size="high")]
-    assert WebCapability(_configuration("host")).get_native_tools() == []
-    assert WebCapability(_configuration("off")).get_native_tools() == []
+    assert [tool for tool in capability.get_native_tools() if isinstance(tool, WebSearchTool)] == [
+        WebSearchTool(search_context_size="high", external_web_access=True)
+    ]
+    for mode in ("host", "off"):
+        assert [tool.kind for tool in WebCapability(_configuration(mode)).get_native_tools()] == ["web_fetch"]
 
 
 @pytest.mark.parametrize(
@@ -366,7 +364,6 @@ def test_web_capability_contributes_native_search_from_copied_configuration() ->
         ("auto", True, True, False, True),
         ("auto", True, False, False, True),
         ("auto", False, True, True, False),
-        ("host", True, False, False, False),
     ],
 )
 async def test_web_search_backend_selects_one_effective_surface(
@@ -434,27 +431,17 @@ async def test_native_search_guidance_without_other_web_tools(guidance_enabled: 
     assert ("<search>" in (observed[0].instructions or "")) is guidance_enabled
 
 
-@pytest.mark.parametrize(
-    ("backend", "host_search"),
-    [
-        ("native", True),
-        ("auto", False),
-    ],
-)
-async def test_unsupported_required_native_search_fails_before_model_dispatch(
-    backend: str,
-    host_search: bool,
-) -> None:
+async def test_unsupported_required_native_search_fails_before_model_dispatch() -> None:
     observed: list[AgentInfo] = []
     dispatched: list[bool] = []
     executable = HarnessBuilder().build(
-        AgentSpec(name=f"web-search-unsupported-{backend}"),
+        AgentSpec(name="web-search-unsupported"),
         output_type=str,
         model=_model(supports_native=False, observed=observed, dispatched=dispatched),
-        capabilities=(WebCapability(_configuration(backend)),),
+        capabilities=(WebCapability(_configuration("native")),),
     )
 
-    result = await executable.run("Search", bindings=_bindings(host_search=host_search))
+    result = await executable.run("Search", bindings=_bindings(host_search=True))
 
     assert result.status == "failed"
     assert result.failure is not None
@@ -507,7 +494,7 @@ async def test_search_and_scrape_fall_back_in_selected_backend_order() -> None:
         client=_WebClient(),
         policy=policy,
         files=cast(Any, SimpleNamespace()),
-        configuration=WebConfiguration(search=WebSearchConfiguration(mode="host")),
+        configuration=WebConfiguration(search=WebSearchConfiguration(backends=("first", "second"))),
         search_backends=(
             WebSearchBackendBinding(
                 "first",
@@ -581,7 +568,7 @@ async def test_valid_empty_search_result_does_not_fall_back() -> None:
         client=_WebClient(),
         policy=_WebPolicy(),
         files=cast(Any, SimpleNamespace()),
-        configuration=WebConfiguration(search=WebSearchConfiguration(mode="host")),
+        configuration=WebConfiguration(search=WebSearchConfiguration(backends=("empty", "unused"))),
         search_backends=(
             WebSearchBackendBinding(
                 "empty",
@@ -607,7 +594,7 @@ async def test_search_timeout_does_not_fall_back() -> None:
         client=_WebClient(),
         policy=_WebPolicy(),
         files=cast(Any, SimpleNamespace()),
-        configuration=WebConfiguration(search=WebSearchConfiguration(mode="host")),
+        configuration=WebConfiguration(search=WebSearchConfiguration(backends=("timeout", "unused"))),
         search_backends=(
             WebSearchBackendBinding(
                 "timeout",
@@ -718,15 +705,133 @@ def test_web_provider_settings_reach_only_native_search(mode) -> None:
     capability = WebCapability(configuration)
     tool = capability.get_native_tools()[0]
     assert tool.provider_settings == {"openrouter": {"engine": "exa", "max_results": 5}}
-    configuration.search.provider_settings["openrouter"]["max_results"] = 10
+    assert configuration.search.native is not None and configuration.search.native.provider_settings is not None
+    configuration.search.native.provider_settings["openrouter"]["max_results"] = 10
     assert tool.provider_settings["openrouter"]["max_results"] == 5
-    restricted = configuration.search.model_copy(update={"mode": "auto", "allow_domains": ("example.com",)})
-    assert WebCapability(configuration.model_copy(update={"search": restricted})).get_native_tools() == []
+    restricted = configuration.search.model_copy(
+        update={"backends": ("native", "default"), "allow_domains": ("example.com",)}
+    )
+    assert not any(
+        isinstance(item, WebSearchTool)
+        for item in WebCapability(configuration.model_copy(update={"search": restricted})).get_native_tools()
+    )
 
 
 def test_native_provider_settings_do_not_select_a_host_backend() -> None:
     configuration = WebSearchConfiguration.model_validate(
         {"mode": "host", "backend": "brave", "provider_settings": {"openrouter": {"engine": "exa"}}}
     )
-    assert configuration.backend == "brave"
-    assert WebCapability(WebConfiguration(search=configuration)).get_native_tools() == []
+    assert configuration.backends == ("brave",) and configuration.native is None
+    assert not any(
+        isinstance(item, WebSearchTool)
+        for item in WebCapability(WebConfiguration(search=configuration)).get_native_tools()
+    )
+
+
+@pytest.mark.parametrize("configuration", [WebSearchConfiguration, WebScrapeConfiguration])
+@pytest.mark.parametrize(
+    "selection",
+    [
+        {"backends": ["default", "native"]},
+        {"backends": ["default", "default"]},
+        {"backends": ["default"], "native": {"max_uses": 3}},
+        {"backends": ["native"], "deny_domains": ["example.com"]},
+        {"backends": ["default"], "mode": "host"},
+    ],
+)
+def test_invalid_ordered_routes_are_rejected(configuration, selection):
+    with pytest.raises(ValidationError):
+        configuration.model_validate(selection)
+
+
+@pytest.mark.parametrize(
+    "standalone",
+    [
+        NativeTool(WebSearchTool()),
+        NativeTool(WebFetchTool()),
+        WebSearch(native=lambda ctx: WebSearchTool()),
+        WebFetch(native=lambda ctx: WebFetchTool()),
+    ],
+)
+def test_standalone_native_web_conflicts_with_managed_web(standalone):
+    with pytest.raises(DefinitionError) as caught:
+        HarnessBuilder().build(
+            AgentSpec(name="web-conflict"),
+            output_type=str,
+            model=_model(supports_native=True, observed=[]),
+            capabilities=(
+                WebCapability(WebConfiguration(search={"backends": ["default"]}, scrape={"backends": []})),
+                standalone,
+            ),
+        )
+    assert caught.value.code == "web_tool_conflict"
+
+
+@pytest.mark.parametrize("policy", ["model", "domains", "hosts", "permissions", "unsupported"])
+async def test_search_and_scrape_choose_corresponding_native_or_host_routes(policy):
+    observed = []
+
+    async def stream(messages, info):
+        observed.append(info)
+        yield "done"
+
+    domains = {"allow_domains": ["example.com"]} if policy == "domains" else {}
+    configuration = WebConfiguration.model_validate(
+        {
+            "search": {"backends": ["native", "default"], **domains},
+            "scrape": {"backends": ["native", "default"], "native": {"max_uses": 3}, **domains},
+        }
+    )
+    capabilities = (WebCapability(configuration),)
+    if policy == "permissions":
+        capabilities += (ToolPermissionsCapability.from_spec(rules={"web.search": "ask", "web.scrape": "ask"}),)
+    executable = HarnessBuilder().build(
+        AgentSpec(name="web-route"),
+        output_type=str,
+        model=FunctionModel(
+            stream_function=stream,
+            profile={
+                "supported_native_tools": frozenset()
+                if policy == "unsupported"
+                else frozenset({WebSearchTool, WebFetchTool}),
+            },
+        ),
+        capabilities=capabilities,
+    )
+    bindings = RunBindings.embedded(
+        configuration=RunConfiguration(allowed_hosts=("example.com",)) if policy == "hosts" else None,
+        web=WebBinding(
+            client=_WebClient(),
+            policy=_WebPolicy(),
+            search_backends=(WebSearchBackendBinding("default", _WebSearchProvider()),),
+            scrape_backends=(
+                WebScrapeBackendBinding("default", _WebScrapeProvider(), supports_domain_restrictions=True),
+            ),
+        ),
+    )
+    result = await executable.run("Web", bindings=bindings)
+    assert result.status == "completed"
+    request = observed[0].model_request_parameters
+    native = {tool.kind for tool in request.native_tools}
+    host = {tool.name for tool in request.function_tools}
+    if policy == "model":
+        assert native == {"web_search", "web_fetch"}
+        assert next(tool for tool in request.native_tools if isinstance(tool, WebFetchTool)).max_uses == 3
+        assert host.isdisjoint({"search", "scrape"})
+    else:
+        assert native.isdisjoint({"web_search", "web_fetch"})
+        assert {"search", "scrape"} <= host
+
+
+@pytest.mark.parametrize(
+    ("option", "expected"),
+    [
+        (WebSearchConfiguration, ("native", "unbound", "selected")),
+        (WebScrapeConfiguration, ("unbound", "selected")),
+    ],
+)
+def test_legacy_priority_is_an_exact_serializable_route(option, expected):
+    configured = option.model_validate({"backend_priority": ["unbound", "selected"]})
+    restored = option.model_validate(configured.model_dump())
+    assert restored == configured
+    assert restored.backends == expected

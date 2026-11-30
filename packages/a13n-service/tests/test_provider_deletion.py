@@ -117,16 +117,19 @@ async def test_model_oauth_state_removed_with_provider(service: SimpleNamespace)
 
 
 async def test_web_provider_retained_revision_blocks_delete(service: SimpleNamespace) -> None:
+    from a13n_service.resources.agents.tables import AgentRevisionRow
+
     from .test_agents import create_agent, create_model
 
     provider = await create(service, "web", {"type": "duckduckgo", "name": "Search"})
+    legacy_provider = await create(service, "web", {"type": "duckduckgo", "name": "Legacy search"})
     model = await create_model(service)
     agent = await create_agent(
         service,
         "Search agent",
         model,
         toolsets={
-            "web": {"tools": {"search": {"config": {"provider_id": provider["id"]}}}},
+            "web": {"tools": {"search": {"config": {"backends": ["native", provider["id"]]}}}},
         },
     )
     # A new default without search does not erase the old revision's reference.
@@ -138,6 +141,30 @@ async def test_web_provider_retained_revision_blocks_delete(service: SimpleNames
     assert response.status_code == 201, response.text
     response = await service.client.delete(
         f"{service.api}/web-providers/{provider['id']}", headers={"if-match": etag(provider)}
+    )
+    assert response.status_code == 409, response.text
+    assert response.json()["error"]["details"]["reason"] == "provider_in_use"
+
+    # Pre-upgrade revisions persisted with legacy provider_id remain protected too.
+    async with transaction(service.runtime.storage) as session:
+        session.add(
+            AgentRevisionRow(
+                id="apr_legacy_web_ref",
+                organization_id=service.tenant.organization_id,
+                workspace_id=service.tenant.workspace_id,
+                agent_id=agent["id"],
+                number=3,
+                config={
+                    "model": model,
+                    "toolsets": {"web": {"tools": {"search": {"config": {"provider_id": legacy_provider["id"]}}}}},
+                },
+                digest="0" * 64,
+                note=None,
+                created_by_id=service.tenant.principal_id,
+            )
+        )
+    response = await service.client.delete(
+        f"{service.api}/web-providers/{legacy_provider['id']}", headers={"if-match": etag(legacy_provider)}
     )
     assert response.status_code == 409, response.text
     assert response.json()["error"]["details"]["reason"] == "provider_in_use"

@@ -229,12 +229,13 @@ def starter_tool_capabilities(
     base_url: str | None = None,
 ) -> list[dict[str, JsonValue]]:
     """Materialize the same editable recommendations shown in interactive setup."""
-    from a13n_harness_ui.tool_presets import selected_tool_capabilities, tool_choices
+    from a13n_harness_ui.tool_presets import selected_tool_capabilities, starter_web_capability, tool_choices
 
     choices = tool_choices(route, authentication=authentication, base_url=base_url)
-    return selected_tool_capabilities(
-        tuple(choice.key for choice in choices if choice.recommended), authentication=authentication
-    )
+    return [
+        starter_web_capability(route, authentication=authentication, base_url=base_url),
+        *selected_tool_capabilities(tuple(choice.key for choice in choices if choice.recommended)),
+    ]
 
 
 def validate_base_url(value: str) -> str:

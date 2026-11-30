@@ -181,11 +181,13 @@ def _templates(selection: SetupSelection, *, existing_model: dict[str, object] |
     configuration = selected.get("model_configuration", {})
     base_url = configuration.get("base_url") if isinstance(configuration, dict) else None
     assert isinstance(route, str)
-    capabilities.extend(
-        [capability.model_dump(mode="json") for capability in selection.tool_capabilities]
-        if selection.tool_capabilities is not None
-        else [dict(item) for item in starter_tool_capabilities(route, authentication=kind, base_url=base_url)]
-    )
+    recommended = starter_tool_capabilities(route, authentication=kind, base_url=base_url)
+    if selection.tool_capabilities is None:
+        capabilities.extend(dict(item) for item in recommended)
+    else:
+        if not any(item.capability == "web" for item in selection.tool_capabilities):
+            capabilities.append(dict(recommended[0]))
+        capabilities.extend(item.model_dump(mode="json") for item in selection.tool_capabilities)
     resources[f"agents/{agent_id.removeprefix('agent-')}.yaml"] = {
         "schema_version": "1",
         "kind": "agent",

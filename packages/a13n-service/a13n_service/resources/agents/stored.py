@@ -1,7 +1,8 @@
 """Read frozen Agent configuration without reauthoring it; reject unavailable execution contracts.
 
 Run options and Schedule snapshots embed the same configuration types, so both boundaries
-apply recursively to their owning models. Reads never translate obsolete selections.
+apply recursively to their owning models. Reads preserve obsolete selections. Older Web
+provider references are represented as equivalent single-backend routes.
 """
 
 from collections.abc import Callable

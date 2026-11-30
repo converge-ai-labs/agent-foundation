@@ -15845,6 +15845,20 @@
               }
             ],
             "title": "Content"
+          },
+          "upgraded_capabilities": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/CapabilitySelection"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Upgraded Capabilities"
           }
         },
         "additionalProperties": false,
@@ -22226,21 +22240,6 @@
               }
             ],
             "title": "Capability"
-          },
-          "replaces_host_operation": {
-            "anyOf": [
-              {
-                "type": "string",
-                "enum": [
-                  "search",
-                  "scrape"
-                ]
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Replaces Host Operation"
           }
         },
         "additionalProperties": false,

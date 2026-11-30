@@ -148,9 +148,11 @@ async def test_existing_web_yaml_runs_host_scrape_with_search_off(monkeypatch: p
     )
     capability = selected[0].capability
     assert isinstance(capability, WebCapability)
-    assert capability.configuration.search.mode == "off"
-    assert capability.configuration.scrape.mode == "host"
-    assert resource.model_dump(mode="json")["capabilities"] == selections
+    assert capability.configuration.search.backends == ()
+    assert capability.configuration.scrape.backends == ("default",)
+    assert resource.model_dump(mode="json")["capabilities"] == [
+        {"capability": "web", "configuration": {"search": {"backends": []}, "scrape": {"backends": ["default"]}}}
+    ]
     requests = []
     closed = []
 

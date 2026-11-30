@@ -8,7 +8,7 @@ from typing import Any, cast
 
 import httpx2
 import pytest
-from a13n_harness import DefinitionError, RunConfiguration
+from a13n_harness import RunConfiguration
 from a13n_harness.capabilities.web import (
     WebScrapeRequest,
     WebScrapeResult,
@@ -206,6 +206,10 @@ async def test_run_domain_options_and_scrape_support_reach_account_adapters(
     recipe = _account(configuration={"anonymous": True}, credential=None)
     domains = {"allow_domains": ["result.test"], "deny_domains": ["blocked.result.test"]}
     configuration = WebConfiguration(search={"backend": recipe.id, **domains}, scrape={"backend": recipe.id, **domains})
+    if not supports_restrictions:
+        with pytest.raises(CompositionError, match="does not support"):
+            web_run_binding(RunConfiguration(), accounts=(recipe,), web_configuration=configuration)
+        return
     binding = web_run_binding(RunConfiguration(), accounts=(recipe,), web_configuration=configuration)
     assert binding.scrape_backends[1].supports_domain_restrictions is supports_restrictions
 
@@ -219,12 +223,6 @@ async def test_run_domain_options_and_scrape_support_reach_account_adapters(
             scrape_backends=binding.scrape_backends,
         )
 
-    if not supports_restrictions:
-        with pytest.raises(DefinitionError) as caught:
-            build_toolset()
-        assert caught.value.code == "web_scrape_domain_restrictions_unsupported"
-        assert not calls
-        return
     assert build_toolset().configuration == configuration
     await binding.search_backends[1].provider.search(WebSearchRequest(query="query", limit=8))
     scrape = binding.scrape_backends[1].provider

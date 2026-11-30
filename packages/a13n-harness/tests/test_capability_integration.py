@@ -32,6 +32,7 @@ from a13n_harness.capabilities import (
     WebRequest,
     WebResponse,
     WebScrapeBackendBinding,
+    WebScrapeConfiguration,
     WebScrapeRequest,
     WebScrapeResult,
     WebSearchBackendBinding,
@@ -170,7 +171,12 @@ def _definition_capabilities():
         WorkingStateCapability(),
         UserInteractionCapability(),
         DocumentsCapability(),
-        WebCapability(WebConfiguration(search=WebSearchConfiguration(mode="host"))),
+        WebCapability(
+            WebConfiguration(
+                search=WebSearchConfiguration(backends=("default",)),
+                scrape=WebScrapeConfiguration(backends=("default",)),
+            )
+        ),
     )
 
 

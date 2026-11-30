@@ -26,6 +26,7 @@ from a13n_harness.capabilities import (
     WebRequest,
     WebResponse,
     WebScrapeBackendBinding,
+    WebScrapeConfiguration,
     WebScrapeRequest,
     WebScrapeResult,
     WebSearchBackendBinding,
@@ -542,7 +543,14 @@ async def test_web_capability_composes_search_and_scrape_providers() -> None:
         AgentSpec(),
         output_type=str,
         model=_one_tool_model("search", {"query": "agent", "num": 5}, seen=seen, infos=infos),
-        capabilities=(WebCapability(WebConfiguration(search=WebSearchConfiguration(mode="host"))),),
+        capabilities=(
+            WebCapability(
+                WebConfiguration(
+                    search=WebSearchConfiguration(backends=("default",)),
+                    scrape=WebScrapeConfiguration(backends=("default",)),
+                )
+            ),
+        ),
     )
 
     result = await executable.run(
@@ -576,7 +584,7 @@ async def test_web_search_strips_credential_aliases_from_model_history() -> None
         AgentSpec(),
         output_type=str,
         model=_one_tool_model("search", {"query": "agent"}, seen=seen),
-        capabilities=(WebCapability(WebConfiguration(search=WebSearchConfiguration(mode="host"))),),
+        capabilities=(WebCapability(WebConfiguration(search=WebSearchConfiguration(backends=("default",)))),),
     )
 
     result = await executable.run(
