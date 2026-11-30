@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Input } from "a13n-ui";
 import { useTranslation } from "../i18n";
 import { TextField } from "../shell/ui";
 import type { Schema } from "../transport/client";
@@ -12,6 +13,8 @@ export function QuestionInput({
   onChange,
   draft,
   onDraftChange,
+  compact = false,
+  hideHeader = false,
 }: {
   request: Pick<
     Schema<"StructuredQuestionRequestView">,
@@ -22,6 +25,8 @@ export function QuestionInput({
   onChange?: (
     response: Extract<DecisionResponse, { kind?: "question" }> | undefined,
   ) => void;
+  compact?: boolean;
+  hideHeader?: boolean;
 }) {
   const { t } = useTranslation();
   const [localAnswers, setAnswers] = useState<QuestionDraft>({});
@@ -46,57 +51,80 @@ export function QuestionInput({
   };
   return (
     <div className={styles.form}>
-      {request.questions.map((question) => (
-        <fieldset key={question.question} className={styles.question}>
-          <legend>{question.header}</legend>
-          <p>{question.question}</p>
-          {question.options.map((option) => (
-            <label key={option.label} className={styles.answerOption}>
-              <input
-                type={question.multi_select ? "checkbox" : "radio"}
-                name={`${request.request_id}:${question.question}`}
-                checked={
-                  question.multi_select
-                    ? Array.isArray(answers[question.question]) &&
-                      answers[question.question].includes(option.label)
-                    : answers[question.question] === option.label
-                }
-                onChange={(event) => {
-                  if (!question.multi_select)
-                    answer(question.question, option.label);
-                  else {
-                    const selected = Array.isArray(answers[question.question])
-                      ? (answers[question.question] as string[])
-                      : [];
-                    answer(
-                      question.question,
-                      event.target.checked
-                        ? [...selected, option.label]
-                        : selected.filter((value) => value !== option.label),
-                    );
+      {request.questions.map((question) => {
+        const customValue =
+          typeof answers[question.question] === "string" &&
+          !question.options.some(
+            (option) => option.label === answers[question.question],
+          )
+            ? (answers[question.question] as string)
+            : "";
+        return (
+          <fieldset key={question.question} className={styles.question}>
+            {(!hideHeader || question.multi_select) && (
+              <legend>
+                {!hideHeader && <span>{question.header}</span>}
+                {!hideHeader && question.multi_select && (
+                  <span aria-hidden="true"> · </span>
+                )}
+                {question.multi_select && <span>{t("Select multiple")}</span>}
+              </legend>
+            )}
+            <p>{question.question}</p>
+            {question.options.map((option) => (
+              <label key={option.label} className={styles.answerOption}>
+                <input
+                  type={question.multi_select ? "checkbox" : "radio"}
+                  name={`${request.request_id}:${question.question}`}
+                  checked={
+                    question.multi_select
+                      ? Array.isArray(answers[question.question]) &&
+                        answers[question.question].includes(option.label)
+                      : answers[question.question] === option.label
                   }
-                }}
+                  onChange={(event) => {
+                    if (!question.multi_select)
+                      answer(question.question, option.label);
+                    else {
+                      const selected = Array.isArray(answers[question.question])
+                        ? (answers[question.question] as string[])
+                        : [];
+                      answer(
+                        question.question,
+                        event.target.checked
+                          ? [...selected, option.label]
+                          : selected.filter((value) => value !== option.label),
+                      );
+                    }
+                  }}
+                />
+                <span>
+                  <strong>{option.label}</strong>{" "}
+                  <small>{option.description}</small>
+                </span>
+              </label>
+            ))}
+            {compact ? (
+              <div className={styles.customAnswer}>
+                <Input
+                  aria-label={t("Type another answer…")}
+                  placeholder={t("Type another answer…")}
+                  value={customValue}
+                  onChange={(event) =>
+                    answer(question.question, event.target.value)
+                  }
+                />
+              </div>
+            ) : (
+              <TextField
+                label={t("Or write your own answer")}
+                value={customValue}
+                onChange={(value) => answer(question.question, value)}
               />
-              <span>
-                <strong>{option.label}</strong>{" "}
-                <small>{option.description}</small>
-              </span>
-            </label>
-          ))}
-          <TextField
-            label={t("Or write your own answer")}
-            value={
-              typeof answers[question.question] === "string" &&
-              !question.options.some(
-                (option) => option.label === answers[question.question],
-              )
-                ? (answers[question.question] as string)
-                : ""
-            }
-            onChange={(value) => answer(question.question, value)}
-          />
-        </fieldset>
-      ))}
+            )}
+          </fieldset>
+        );
+      })}
     </div>
   );
 }

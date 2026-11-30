@@ -2669,11 +2669,55 @@ div:has(+ .execution) > .assistantMessage {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.asyncRequestPills {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  min-width: 0;
+}
+.asyncRequestPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 9px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--a13n-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease,
+    border-color 120ms ease;
+}
+.asyncRequestPill:hover {
+  background: var(--a13n-hover);
+  color: var(--foreground);
+}
+.asyncRequestPill[aria-selected="true"] {
+  background: var(--a13n-selected);
+  border-color: var(--a13n-border-soft);
+  color: var(--foreground);
+}
+.asyncRequestPill:focus-visible,
+.asyncQuestionStep:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
 .asyncQuestionPagerGroup {
   display: flex;
   align-items: center;
   gap: 2px;
   flex-shrink: 0;
+}
+.asyncQuestionPagerGroup[data-pills-visible] {
+  display: none;
 }
 .asyncQuestionPager {
   min-width: 3.5ch;
@@ -2681,6 +2725,54 @@ div:has(+ .execution) > .assistantMessage {
   font-size: 12px;
   color: var(--a13n-secondary);
   font-variant-numeric: tabular-nums;
+}
+.asyncQuestionSteps {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 14px 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.asyncQuestionSteps::-webkit-scrollbar {
+  display: none;
+}
+.asyncQuestionStep {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--a13n-border-soft);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--a13n-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease,
+    border-color 120ms ease;
+}
+.asyncQuestionStep:hover {
+  background: var(--a13n-hover);
+  color: var(--foreground);
+}
+.asyncQuestionStep[aria-selected="true"] {
+  background: var(--a13n-selected);
+  border-color: var(--a13n-input-border);
+  color: var(--foreground);
+}
+.asyncQuestionStep[data-answered]:not([aria-selected="true"]) {
+  color: var(--foreground);
+}
+.asyncQuestionStepIndex {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.7;
 }
 .asyncQuestionBody {
   min-height: 0;
@@ -2692,31 +2784,22 @@ div:has(+ .execution) > .assistantMessage {
 .asyncQuestionBody .form {
   gap: 0;
 }
-.asyncQuestionBody .question + .question {
-  margin-top: 12px;
-  padding-top: 12px;
-  border-top: 1px solid var(--a13n-border-soft);
-}
-/* Keep the divider above the complete question instead of bisecting its legend. */
-.asyncQuestionBody .question + .question legend {
-  float: inline-start;
-  width: 100%;
-}
 .asyncQuestionBody .question legend {
   font-size: 12px;
   font-weight: 500;
-  margin-bottom: 2px;
+  color: var(--a13n-secondary);
+  margin-bottom: 3px;
 }
 .asyncQuestionBody .question > p {
   margin: 0 0 8px;
   font-size: var(--a13n-text-interface);
   font-weight: 500;
-  line-height: 1.4;
+  line-height: 1.45;
 }
 .asyncQuestionBody .answerOption {
   gap: 10px;
-  padding: 7px 10px;
-  margin: 4px 0;
+  padding: 8px 10px;
+  margin: 5px 0;
   border-radius: 10px;
 }
 .asyncQuestionBody .answerOption input {
@@ -2727,16 +2810,11 @@ div:has(+ .execution) > .assistantMessage {
   font-size: 13px;
   line-height: 1.35;
 }
-.asyncQuestionBody [data-slot="field"] {
-  gap: 4px;
-  margin-top: 8px;
+.customAnswer {
+  margin-top: 6px;
 }
-.asyncQuestionBody [data-slot="field-label"] {
-  color: var(--a13n-secondary);
-  font-size: 12px;
-  font-weight: 400;
-}
-.asyncQuestionBody [data-slot="input-control"] {
+.customAnswer [data-slot="input-control"],
+.customAnswer input {
   border-radius: var(--harness-radius-control);
 }
 .asyncQuestionFooter {
@@ -2751,6 +2829,11 @@ div:has(+ .execution) > .assistantMessage {
 }
 .asyncQuestionDismiss:hover {
   color: var(--foreground);
+}
+.asyncQuestionProgress {
+  font-size: 12px;
+  color: var(--a13n-secondary);
+  font-variant-numeric: tabular-nums;
 }
 .asyncQuestionError {
   display: flex;
@@ -2768,10 +2851,17 @@ div:has(+ .execution) > .assistantMessage {
   .asyncQuestions {
     width: 100%;
   }
+  .asyncRequestPills {
+    display: none;
+  }
+  .asyncQuestionPagerGroup[data-pills-visible] {
+    display: flex;
+  }
 }
 @media (pointer: coarse) {
   .asyncQuestionHeader button,
   .asyncQuestionFooter button,
+  .asyncQuestionStep,
   .asyncQuestionBody .answerOption {
     min-height: 44px;
   }

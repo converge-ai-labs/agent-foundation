@@ -1,8 +1,11 @@
 import {
+  ArrowRight,
+  ArrowUp,
   CaretDown,
   CaretLeft,
   CaretRight,
   CaretUp,
+  Check,
 } from "@phosphor-icons/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button } from "a13n-ui";
@@ -13,6 +16,10 @@ import { ApiError, result, type Schema } from "../transport/client";
 import { useTransport } from "../transport/context";
 import styles from "./conversation.module.css";
 import { QuestionInput, type QuestionDraft } from "./question-input";
+
+function isAnswered(value: string | string[] | undefined): boolean {
+  return typeof value === "string" ? !!value.trim() : !!value?.length;
+}
 
 export function AsyncQuestions({ threadId }: { threadId: string }) {
   const { t } = useTranslation();
@@ -38,10 +45,11 @@ export function AsyncQuestions({ threadId }: { threadId: string }) {
       ),
   });
   const [selected, select] = useState<string>();
+  const [steps, setSteps] = useState<Record<string, number>>({});
   const [collapsed, collapse] = useState(false);
   const [drafts, setDrafts] = useState<Record<string, QuestionDraft>>({});
   const bodyId = useId();
-  const questions = (open.data ?? []).flatMap((item) =>
+  const requests = (open.data ?? []).flatMap((item) =>
     item.status === "running" &&
     item.external?.kind === "ask_user_question" &&
     item.external.awaiting_response
@@ -55,14 +63,54 @@ export function AsyncQuestions({ threadId }: { threadId: string }) {
   );
   const index = Math.max(
     0,
-    questions.findIndex((question) => question.id === selected),
+    requests.findIndex((request) => request.id === selected),
   );
-  const current = questions[index];
+  const current = requests[index];
   const draft = current ? (drafts[current.id] ?? {}) : {};
-  const complete = current?.questions.every((question) => {
-    const answer = draft[question.question];
-    return typeof answer === "string" ? !!answer.trim() : !!answer?.length;
+  const questionCount = current?.questions.length ?? 0;
+  const rawStep = current ? (steps[current.id] ?? 0) : 0;
+  const step = Math.min(rawStep, Math.max(0, questionCount - 1));
+  const activeQuestion = current?.questions[step];
+  const answeredCount = current
+    ? current.questions.filter((item) => isAnswered(draft[item.question]))
+        .length
+    : 0;
+  const complete = current ? answeredCount === current.questions.length : false;
+  const currentAnswered = activeQuestion
+    ? isAnswered(draft[activeQuestion.question])
+    : false;
+  const nextUnanswered =
+    current && !complete
+      ? current.questions.findIndex(
+          (item, i) => i > step && !isAnswered(draft[item.question]),
+        )
+      : -1;
+  const fallbackUnanswered =
+    current && !complete && nextUnanswered === -1
+      ? current.questions.findIndex((item) => !isAnswered(draft[item.question]))
+      : nextUnanswered;
+  const showNextStep =
+    questionCount > 1 &&
+    !complete &&
+    currentAnswered &&
+    fallbackUnanswered !== -1;
+
+  // Disambiguate request pill labels when two open requests share a header.
+  const headerTotals = new Map<string, number>();
+  for (const request of requests) {
+    const label = request.questions[0]?.header || t("Question");
+    headerTotals.set(label, (headerTotals.get(label) ?? 0) + 1);
+  }
+  const headerSeen = new Map<string, number>();
+  const requestLabels = requests.map((request) => {
+    const base = request.questions[0]?.header || t("Question");
+    const total = headerTotals.get(base) ?? 1;
+    if (total === 1) return base;
+    const count = (headerSeen.get(base) ?? 0) + 1;
+    headerSeen.set(base, count);
+    return `${base} ${count}`;
   });
+
   const settle = useMutation({
     mutationFn: ({ id, answers }: { id: string; answers?: QuestionDraft }) => {
       const params = { path: { thread_id: threadId, execution_id: id } };
@@ -88,18 +136,20 @@ export function AsyncQuestions({ threadId }: { threadId: string }) {
         items?.filter((item) => item.execution_id !== id),
       );
       setDrafts(({ [id]: _answer, ...remaining }) => remaining);
+      setSteps(({ [id]: _step, ...remaining }) => remaining);
       void queries.invalidateQueries({
         queryKey: ["thread", threadId, "tool-executions"],
       });
     },
   });
-  const page = (next: number) => {
+  const selectRequest = (id: string | undefined) => {
     settle.reset();
-    select(questions[next]?.id);
+    select(id);
   };
+  const page = (next: number) => selectRequest(requests[next]?.id);
   const busy = settle.isPending;
   const toggle = collapsed ? t("Expand questions") : t("Minimize questions");
-  const preview = current?.questions[0]?.question;
+  const preview = activeQuestion?.question ?? current?.questions[0]?.question;
   const conflict =
     settle.error instanceof ApiError && settle.error.status === 409;
   const failure = settle.error && (
@@ -124,14 +174,26 @@ export function AsyncQuestions({ threadId }: { threadId: string }) {
       )}
     </div>
   );
+  const showRequestPills = requests.length > 1 && requests.length <= 3;
+  const submitOrAdvance = () => {
+    if (!current || busy) return;
+    if (complete) {
+      settle.mutate({ id: current.id, answers: draft });
+    } else if (showNextStep) {
+      setSteps((previous) => ({
+        ...previous,
+        [current.id]: fallbackUnanswered,
+      }));
+    }
+  };
   return (
     <>
       <span className="sr-only" aria-live="polite">
         {current
-          ? t("Open questions: {{total}}", { total: questions.length })
+          ? t("Open questions: {{total}}", { total: requests.length })
           : ""}
       </span>
-      {current && (
+      {current && activeQuestion && (
         <section
           className={styles.asyncQuestions}
           aria-label={t("Open questions")}
@@ -151,16 +213,20 @@ export function AsyncQuestions({ threadId }: { threadId: string }) {
             >
               {collapsed ? <CaretUp size={12} /> : <CaretDown size={12} />}
               <span className={styles.asyncQuestionHeading}>
-                {questions.length > 1 ? t("Questions") : t("Question")}
+                {requests.length > 1 || questionCount > 1
+                  ? t("Questions")
+                  : t("Question")}
               </span>
               {collapsed && (
                 <>
-                  <span
-                    className={styles.asyncQuestionCount}
-                    aria-hidden="true"
-                  >
-                    {questions.length}
-                  </span>
+                  {requests.length > 1 && (
+                    <span
+                      className={styles.asyncQuestionCount}
+                      aria-hidden="true"
+                    >
+                      {requests.length}
+                    </span>
+                  )}
                   {preview && (
                     <>
                       <span
@@ -177,8 +243,41 @@ export function AsyncQuestions({ threadId }: { threadId: string }) {
                 </>
               )}
             </Button>
-            {questions.length > 1 && (
-              <div className={styles.asyncQuestionPagerGroup}>
+            {showRequestPills && (
+              <div
+                className={styles.asyncRequestPills}
+                role="tablist"
+                aria-label={t("Open questions")}
+              >
+                {requests.map((request, i) => {
+                  const reqDraft = drafts[request.id] ?? {};
+                  const reqReady = request.questions.every((item) =>
+                    isAnswered(reqDraft[item.question]),
+                  );
+                  return (
+                    <button
+                      key={request.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={i === index}
+                      disabled={busy}
+                      className={styles.asyncRequestPill}
+                      onClick={() => selectRequest(request.id)}
+                    >
+                      {reqReady && (
+                        <Check size={11} weight="bold" aria-hidden="true" />
+                      )}
+                      <span>{requestLabels[i]}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+            {requests.length > 1 && (
+              <div
+                className={styles.asyncQuestionPagerGroup}
+                data-pills-visible={showRequestPills || undefined}
+              >
                 <Button
                   type="button"
                   variant="ghost"
@@ -190,14 +289,14 @@ export function AsyncQuestions({ threadId }: { threadId: string }) {
                   <CaretLeft size={14} />
                 </Button>
                 <span className={styles.asyncQuestionPager}>
-                  {index + 1} / {questions.length}
+                  {index + 1} / {requests.length}
                 </span>
                 <Button
                   type="button"
                   variant="ghost"
                   size="icon-sm"
                   aria-label={t("Next question")}
-                  disabled={busy || index === questions.length - 1}
+                  disabled={busy || index === requests.length - 1}
                   onClick={() => page(index + 1)}
                 >
                   <CaretRight size={14} />
@@ -209,28 +308,69 @@ export function AsyncQuestions({ threadId }: { threadId: string }) {
             <form
               onSubmit={(event) => {
                 event.preventDefault();
-                if (complete && !busy)
-                  settle.mutate({ id: current.id, answers: draft });
+                submitOrAdvance();
               }}
               onKeyDown={(event) => {
                 if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
                   event.preventDefault();
-                  if (complete && !busy)
-                    settle.mutate({ id: current.id, answers: draft });
+                  submitOrAdvance();
                 }
               }}
             >
+              {questionCount > 1 && (
+                <div
+                  className={styles.asyncQuestionSteps}
+                  role="tablist"
+                  aria-label={t("Questions")}
+                >
+                  {current.questions.map((item, i) => {
+                    const done = isAnswered(draft[item.question]);
+                    return (
+                      <button
+                        key={item.question}
+                        type="button"
+                        role="tab"
+                        aria-selected={i === step}
+                        data-answered={done || undefined}
+                        className={styles.asyncQuestionStep}
+                        onClick={() =>
+                          setSteps((previous) => ({
+                            ...previous,
+                            [current.id]: i,
+                          }))
+                        }
+                      >
+                        {done ? (
+                          <Check size={12} weight="bold" aria-hidden="true" />
+                        ) : (
+                          <span
+                            className={styles.asyncQuestionStepIndex}
+                            aria-hidden="true"
+                          >
+                            {i + 1}
+                          </span>
+                        )}
+                        <span>{item.header}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
               <div className={styles.asyncQuestionBody}>
                 <QuestionInput
-                  key={current.id}
+                  key={`${current.id}:${step}`}
+                  compact
+                  hideHeader={questionCount > 1}
                   request={{
                     request_id: current.id,
-                    questions: current.questions.map(
-                      ({ multiSelect, ...question }) => ({
-                        ...question,
-                        multi_select: multiSelect,
-                      }),
-                    ),
+                    questions: [
+                      {
+                        header: activeQuestion.header,
+                        question: activeQuestion.question,
+                        options: activeQuestion.options,
+                        multi_select: activeQuestion.multiSelect,
+                      },
+                    ],
                   }}
                   draft={draft}
                   onDraftChange={(next) =>
@@ -253,16 +393,41 @@ export function AsyncQuestions({ threadId }: { threadId: string }) {
                   {t("Dismiss")}
                 </Button>
                 {failure}
-                <Button
-                  type="submit"
-                  size="sm"
-                  disabled={!complete || busy}
-                  aria-busy={busy}
-                >
-                  {busy && settle.variables?.answers
-                    ? t("Sending…")
-                    : t("Send answer")}
-                </Button>
+                {questionCount > 1 && !failure && (
+                  <span className={styles.asyncQuestionProgress}>
+                    {answeredCount} / {questionCount}
+                  </span>
+                )}
+                {showNextStep ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={busy}
+                    onClick={() =>
+                      setSteps((previous) => ({
+                        ...previous,
+                        [current.id]: fallbackUnanswered,
+                      }))
+                    }
+                  >
+                    <span>{t("Next")}</span>
+                    <ArrowRight size={14} weight="bold" aria-hidden="true" />
+                  </Button>
+                ) : (
+                  <Button
+                    type="submit"
+                    size="sm"
+                    disabled={!complete || busy}
+                    aria-busy={busy}
+                  >
+                    <ArrowUp size={14} weight="bold" aria-hidden="true" />
+                    <span>
+                      {busy && settle.variables?.answers
+                        ? t("Sending…")
+                        : t("Send")}
+                    </span>
+                  </Button>
+                )}
               </div>
             </form>
           </div>
