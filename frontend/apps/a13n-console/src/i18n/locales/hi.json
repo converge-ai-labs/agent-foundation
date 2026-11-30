@@ -4771,5 +4771,9 @@
   "retired": "समाप्त",
   "stored": "सहेजा गया",
   "submitted": "प्रस्तुत",
-  "unmatched": "मिलान लंबित"
+  "unmatched": "मिलान लंबित",
+  "Each event creates a new thread in this session.": "हर इवेंट इस सेशन में एक नया थ्रेड बनाता है।",
+  "Each event queues a message for a new run in this thread.": "हर इवेंट इस थ्रेड में नए रन के लिए एक संदेश कतार में जोड़ता है।",
+  "The agent revision is fixed when you save. Events already accepted keep their saved target.": "सेव करने पर एजेंट रिविज़न तय हो जाता है। पहले से स्वीकार किए गए इवेंट अपना सहेजा गया लक्ष्य रखते हैं।",
+  "Thread ID": "थ्रेड ID"
 }

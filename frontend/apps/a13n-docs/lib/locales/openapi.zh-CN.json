@@ -731,5 +731,6 @@
   "Update Connector Trigger": "更新 Connector 事件订阅",
   "Transition Connector Trigger": "更改 Connector 事件订阅状态",
   "Receive Connector Webhook": "接收 Connector 签名回调",
-  "Authenticate the sender's signature; receipt confirms durable storage, not Agent completion.": "验证发送方签名；回执表示事件已保存，Agent 执行结果需另行查询。"
+  "Authenticate the sender's signature; receipt confirms durable storage, not Agent completion.": "验证发送方签名；回执表示事件已保存，Agent 执行结果需另行查询。",
+  "Old saved targets without a Session retain their original delivery behavior.": "未指定 Session 的旧目标配置保留原有投递行为。"
 }

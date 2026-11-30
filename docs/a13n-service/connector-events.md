@@ -3,17 +3,27 @@ title: Connector events
 description: Receive signed Composio events in a13n, save event history, or start an Agent conversation for each event using a service account.
 ---
 
-Connector events let an external account start an Agent when something happens, such as a new issue or email. a13n receives and saves the event, then starts a conversation using the Agent and service account you selected. You can also choose to save events without running an Agent.
+Connector events let an external account start an Agent when something happens, such as a new issue or email. a13n receives and saves the event, then starts a new Thread or sends a message to an existing Thread using the Agent and service account you selected. You can also choose to save events without running an Agent.
 
 ## Create a subscription
 
 1. Add a Composio Provider and authorize the account under **Connections**. Ask your operator to configure the public callback URL below.
 2. Open the Connection's **Events** tab. A workspace administrator clicks **Configure callback** once for the Provider's Composio project.
 3. Click **Add subscription**, choose an event type, and complete its parameters and any setup instructions. Available events and forms come from Composio.
-4. Choose **Save event** or **Start an agent**. Starting an Agent requires an administrator to select the Agent and a [service account](identity.md#service-accounts) with permission to run it. Saving fixes the selected Agent revision.
+4. Choose **Save event**, **New thread each time** with an existing **Session ID**, or **Reuse one thread** with an existing **Thread ID**. Execution requires an administrator to select the Agent and a [service account](identity.md#service-accounts) with permission to run it. Saving fixes the selected Agent revision.
 5. Wait for **Updating subscription…** to finish, generate a matching event in the external service, and open the subscription's **Recent events**. Click **Open conversation** after submission to inspect the Run.
 
 The Composio project shares one callback across its subscriptions. If another application already uses the project's callback, use a separate project and Provider. a13n reports the conflict and preserves the existing callback.
+
+## Choose where events run
+
+- `new_thread` requires `session_id`: each event starts a separate Thread in that Session. Threads have separate conversation histories and follow the Session's existing shared-resource and memory settings.
+- `thread` requires `thread_id`: each event queues a message for a subsequent Run in that Thread, continuing its history. Messages do not steer a running Run. A Run waiting for answers still requires an explicit resume.
+- `store_only` saves events without execution.
+
+Both execution modes retain `principal_id`, `agent_id`, optional `agent_revision_id` and `instruction`. Destinations must already exist in the current workspace; do not supply both IDs. Changing a target affects future events only. Inbox capacity failures use bounded delivery retries; a busy Thread alone does not discard an event. **Submitted** means Inbox handoff, not execution completion.
+
+Older saved targets without a Session keep their original behavior (one new Session per event). Supply a Session when editing their target. Upgrade every Control before saving the new target formats; old versions cannot read them. No database migration or rewrite of accepted events is needed.
 
 ## Configure the public callback
 

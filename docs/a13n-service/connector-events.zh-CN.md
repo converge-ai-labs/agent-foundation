@@ -3,17 +3,27 @@ title: Connector 事件
 description: 在 a13n 中接收 Composio 签名事件，保存事件记录，或通过服务账号为每个事件启动 Agent 对话。
 ---
 
-Connector 事件可以在外部账号发生变化时启动 Agent，例如收到新邮件或新建 Issue。a13n 先接收并保存事件，再使用指定的 Agent 和服务账号创建对话，也可以只保存事件而不执行 Agent。
+Connector 事件可以在外部账号发生变化时启动 Agent，例如收到新邮件或新建 Issue。a13n 先接收并保存事件，再使用指定的 Agent 和服务账号创建新 Thread 或向现有 Thread 发送消息，也可以只保存事件而不执行 Agent。
 
 ## 创建订阅
 
 1. 添加 Composio Provider，在 **Connections** 中完成账号授权，并让运维人员配置下文的公网回调地址。
 2. 打开 Connection 的 **事件** 页签，由工作区管理员为该 Provider 对应的 Composio 项目点击一次 **配置回调**。
 3. 点击 **添加订阅**，选择事件类型，填写参数并完成页面提示的上游设置。事件列表和表单由 Composio 动态提供。
-4. 选择 **保存事件** 或 **启动 Agent**。启动 Agent 时，管理员需指定 Agent 和有执行权限的[服务账号](identity.md#service-accounts)。保存后固定 Agent 的修订版本。
+4. 选择 **保存事件**、**每次新建 Thread** 并填写现有 **Session ID**，或 **复用同一个 Thread** 并填写现有 **Thread ID**。执行时，管理员还需指定 Agent 和有执行权限的[服务账号](identity.md#service-accounts)。保存后固定 Agent 的修订版本。
 5. 等待 **正在更新订阅…** 完成，在外部服务触发一个匹配事件，再打开订阅的 **最近事件**。提交成功后点击 **打开对话** 查看 Run 结果。
 
 同一 Composio 项目的订阅共用一个回调。如果已有其他应用使用该项目回调，请使用独立项目和 Provider。a13n 会报告冲突并保留原回调。
+
+## 选择事件的执行位置
+
+- `new_thread` 必须提供 `session_id`：每条事件在该 Session 下创建独立 Thread。各 Thread 的对话历史独立，共享资源和记忆遵循该 Session 的现有设置。
+- `thread` 必须提供 `thread_id`：每条事件向该 Thread 排队发送消息，由后续 Run 处理并延续历史。消息不会进入正在执行的 Run；等待回答的 Run 仍需显式恢复。
+- `store_only` 只保存事件，不执行 Agent。
+
+两种执行模式均保留 `principal_id`、`agent_id`、可选的 `agent_revision_id` 和 `instruction`。目标必须已存在于当前工作区，不要同时传入两个 ID。修改目标只影响后续事件。Inbox 容量不足时按投递规则有限重试；不会仅因 Thread 忙而丢弃事件。**已提交** 表示已交给 Inbox，不代表执行完成。
+
+旧配置未指定 Session 时仍沿用每条事件新建 Session 的行为；编辑其目标时需要补充 Session。保存新格式前请升级所有 Control，旧版本无法读取新格式。无需数据库迁移或改写已接收事件。
 
 ## 配置公网回调
 

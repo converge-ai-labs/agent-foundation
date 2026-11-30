@@ -21,14 +21,13 @@ from a13n_service.resources.connections.credentials import AccountSecret, reveal
 from a13n_service.resources.connector_providers.events import open_events
 from a13n_service.resources.providers.tables import ConnectorProviderRow
 from a13n_service.resources.rows import audit_row, find_row
-from a13n_service.runs.accept import run_revision
+from a13n_service.runs.accept import require_message_source, run_revision
 from a13n_service.runs.connector_events.triggers.schemas import (
     ConnectorTrigger as Trigger,
 )
 from a13n_service.runs.connector_events.triggers.schemas import (
-    EventThreadTarget as NewThread,
-)
-from a13n_service.runs.connector_events.triggers.schemas import (
+    EventInvocation,
+    SavedTarget,
     Target,
     TriggerCreate,
     TriggerPage,
@@ -38,10 +37,12 @@ from a13n_service.runs.connector_events.triggers.state import UNOWNED, retryable
 from a13n_service.runs.connector_events.triggers.tables import TriggerRow
 from a13n_service.runs.runtime import Runtime
 from a13n_service.runs.schemas import canonical_json
+from a13n_service.runs.sessions import find_session, require_conversation
+from a13n_service.runs.threads import get_thread, require_open
 from a13n_service.tenancy.access import principal_for, workspace_scope
 from a13n_service.tenancy.authorize import Principal, WorkspaceScope, authorize, execution_authority
 
-TARGET = TypeAdapter(Target)
+TARGET = TypeAdapter(SavedTarget)
 
 
 def view(row: TriggerRow) -> Trigger:
@@ -77,9 +78,9 @@ def schema_valid(schema: dict, value: JsonValue) -> bool:
 
 
 async def target_snapshot(
-    session: AsyncSession, runtime: Runtime, actor: Principal, scope: WorkspaceScope, target: Target
+    session: AsyncSession, runtime: Runtime, actor: Principal, scope: WorkspaceScope, target: Target | SavedTarget
 ) -> dict:
-    if isinstance(target, NewThread):
+    if isinstance(target, EventInvocation):
         # Choosing a durable service-account identity is administrative delegation.
         authorize(actor, scope, "admin")
         principal = await principal_for(session, runtime.access, target.principal_id, confinement=scope)
@@ -96,6 +97,17 @@ async def target_snapshot(
             None,
             authority=execution_authority(principal, scope),
         )
+        if target.mode == "new_thread" and target.session_id is not None:
+            owner = await find_session(session, scope.workspace_id, target.session_id)
+            require_conversation(owner)
+            if owner.app_id is not None:
+                raise conflict("session", owner.id, "app_managed_session")
+        elif target.mode == "thread":
+            thread = await get_thread(session, scope.workspace_id, target.thread_id)
+            require_open(thread)
+            await require_message_source(session, thread, target.agent_id)
+            if thread.agent_snapshot is not None:
+                raise invalid("target.thread_id", "snapshot_thread_has_fixed_execution_source")
         target = target.model_copy(update={"agent_revision_id": revision.revision_id})
     return target.model_dump(mode="json")
 

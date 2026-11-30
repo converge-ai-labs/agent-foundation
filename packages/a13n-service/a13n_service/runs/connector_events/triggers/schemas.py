@@ -12,16 +12,33 @@ class StoreOnly(BaseModel):
     mode: Literal["store_only"] = "store_only"
 
 
-class EventThreadTarget(BaseModel):
+class EventInvocation(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
-    mode: Literal["new_thread"] = "new_thread"
     principal_id: str = Field(min_length=1, max_length=72)
     agent_id: str = Field(min_length=1, max_length=72)
     agent_revision_id: str | None = Field(default=None, min_length=1, max_length=72)
     instruction: str = Field(default="Process the following connector event.", min_length=1, max_length=4096)
 
 
-type Target = Annotated[StoreOnly | EventThreadTarget, Field(discriminator="mode")]
+class SavedNewThreadTarget(EventInvocation):
+    """Old saved targets without a Session retain their original delivery behavior."""
+
+    mode: Literal["new_thread"] = "new_thread"
+    session_id: str | None = Field(default=None, min_length=1, max_length=72)
+
+
+class EventThreadTarget(EventInvocation):
+    mode: Literal["new_thread"] = "new_thread"
+    session_id: str = Field(min_length=1, max_length=72)
+
+
+class ExistingThreadTarget(EventInvocation):
+    mode: Literal["thread"] = "thread"
+    thread_id: str = Field(min_length=1, max_length=72)
+
+
+type Target = Annotated[StoreOnly | EventThreadTarget | ExistingThreadTarget, Field(discriminator="mode")]
+type SavedTarget = Annotated[StoreOnly | SavedNewThreadTarget | ExistingThreadTarget, Field(discriminator="mode")]
 
 
 class TriggerCreate(BaseModel):
@@ -49,7 +66,7 @@ class ConnectorTrigger(BaseModel):
     event_type: str
     definition: EventType
     parameters: dict[str, JsonValue]
-    target: Target
+    target: SavedTarget
     state: Literal["enabled", "paused", "retired"]
     remote_id: str | None
     operation_kind: str | None
