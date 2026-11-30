@@ -349,7 +349,7 @@ def test_web_capability_contributes_native_search_from_copied_configuration() ->
     assert copied is not configuration
     assert copied.search is not configuration.search
     assert [tool for tool in capability.get_native_tools() if isinstance(tool, WebSearchTool)] == [
-        WebSearchTool(search_context_size="high")
+        WebSearchTool(search_context_size="high", external_web_access=True)
     ]
     for mode in ("host", "off"):
         assert [tool.kind for tool in WebCapability(_configuration(mode)).get_native_tools()] == ["web_fetch"]

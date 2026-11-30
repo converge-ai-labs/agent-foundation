@@ -33,7 +33,7 @@ capabilities:
       scrape: {backends: [default]}
 ```
 
-Put `native` first to prefer the model provider. `default` selects local DuckDuckGo search or HTML scraping; `[]` disables an operation. Domain restrictions require Host execution. Existing YAML is upgraded when loaded; save from the editor to write the new format.
+Put `native` first to prefer the model provider. `default` selects local DuckDuckGo search or HTML scraping; `[]` disables an operation. Domain restrictions require Host execution.
 
 ### Web provider accounts
 
@@ -52,7 +52,7 @@ credential:
 
 ## Native search and image generation
 
-Configure native search under `web` and image generation under `native_image_generation`. `search.native` accepts `search_context_size`, `external_web_access`, `user_location`, `max_uses`, and `provider_settings`; `scrape.native` accepts `max_uses` and `provider_settings`.
+Configure native search under `web` and image generation under `native_image_generation`. `search.native` accepts `search_context_size`, `external_web_access` (defaults to `true`; set `false` for cached-only OpenAI Responses search), `user_location`, `max_uses`, and `provider_settings`; `scrape.native` accepts `max_uses` and `provider_settings`.
 
 ```yaml title="agents/creative.yaml — capabilities fragment"
 capabilities:
@@ -66,7 +66,7 @@ capabilities:
     configuration:
       search:
         backends: [native, default]
-        native: {external_web_access: true}
+        native: {search_context_size: high}
       scrape: {backends: [default]}
 ```
 

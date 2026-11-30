@@ -1,5 +1,12 @@
 import { Link } from "react-router";
-import { Globe } from "@phosphor-icons/react";
+import {
+  Article,
+  DownloadSimple,
+  Globe,
+  GlobeSimple,
+  MagnifyingGlass,
+  Sparkle,
+} from "@phosphor-icons/react";
 import { OrderedList } from "a13n-ui";
 import { useTranslation } from "../i18n";
 import { useWebProviders } from "../transport/context";
@@ -12,9 +19,9 @@ import {
 import styles from "../shell/workbench.module.css";
 import { readDocument } from "./documents";
 import { WebProviderIdentity } from "./web-providers";
+import webStyles from "./web-providers.module.css";
 
 const operations = ["search", "scrape"] as const;
-type Operation = (typeof operations)[number];
 type OperationConfig = {
   backends?: string[] | null;
   native?: Record<string, unknown>;
@@ -60,7 +67,7 @@ export function WebOptions({
   return (
     <details className={styles.details}>
       <summary>{t("Web options")}</summary>
-      <div className="grid gap-5">
+      <div className={webStyles.webOptions}>
         {operations.map((operation) => {
           const current: OperationConfig = config[operation] ?? {};
           const backends =
@@ -99,7 +106,7 @@ export function WebOptions({
             ),
           );
           const choices = [
-            { value: local, label: nameOf(local), icon: <Globe size={18} /> },
+            { value: local, label: nameOf(local), icon: <Globe size={16} /> },
             ...eligible.map((account) => ({
               value: account.id,
               label: account.name,
@@ -107,6 +114,8 @@ export function WebOptions({
             })),
           ].filter((item) => !hostBackends.includes(item.value));
           const label = t(operation === "search" ? "Search" : "Scrape");
+          const OperationIcon =
+            operation === "search" ? MagnifyingGlass : Article;
           const options = current.native ?? {};
           const changeOption = (key: string, value: unknown) => {
             const next = { ...options, [key]: value };
@@ -116,9 +125,18 @@ export function WebOptions({
             });
           };
           return (
-            <section key={operation} aria-label={label} className="grid gap-2">
+            <section
+              key={operation}
+              aria-label={label}
+              className={webStyles.webOperation}
+            >
               <SettingsToggle
-                label={label}
+                label={
+                  <span className={webStyles.operationLabel}>
+                    <OperationIcon size={16} aria-hidden="true" />
+                    <span>{label}</span>
+                  </span>
+                }
                 description={
                   enabled ? route.map(nameOf).join(" → ") : undefined
                 }
@@ -128,9 +146,20 @@ export function WebOptions({
                 }
               />
               {enabled && (
-                <>
+                <div className={webStyles.operationBranch}>
                   <SettingsToggle
-                    label={t("Native")}
+                    label={
+                      <span className={webStyles.operationLabel}>
+                        <Sparkle size={15} aria-hidden="true" />
+                        <span>{t("Native")}</span>
+                        <span
+                          className={webStyles.priorityBadge}
+                          aria-hidden="true"
+                        >
+                          {t("Priority 1")}
+                        </span>
+                      </span>
+                    }
                     description={
                       hostRequired
                         ? t(
@@ -149,96 +178,101 @@ export function WebOptions({
                     }
                   />
                   {useNative && (
-                    <details className={styles.details}>
+                    <details className={webStyles.nativeOptions}>
                       <summary>{t("Native options")}</summary>
-                      {operation === "search" ? (
-                        <>
-                          <SettingsChoice
-                            label={t("Search context size")}
-                            value={String(
-                              options.search_context_size ?? "medium",
-                            )}
-                            options={[
-                              { value: "low", label: t("Low") },
-                              { value: "medium", label: t("Medium") },
-                              { value: "high", label: t("High") },
-                            ]}
-                            onValueChange={(value) =>
-                              changeOption("search_context_size", value)
-                            }
-                          />
-                          <SettingsChoice
-                            label={t("Live web access")}
-                            value={
-                              options.external_web_access === true
-                                ? "live"
-                                : options.external_web_access === false
-                                  ? "cached"
-                                  : "default"
-                            }
-                            options={[
-                              { value: "default", label: t("Default") },
-                              { value: "live", label: t("Live") },
-                              { value: "cached", label: t("Cached") },
-                            ]}
-                            onValueChange={(value) =>
+                      <div className={webStyles.nativeOptionsBody}>
+                        {operation === "search" ? (
+                          <>
+                            <SettingsChoice
+                              label={t("Search context size")}
+                              value={String(
+                                options.search_context_size ?? "medium",
+                              )}
+                              options={[
+                                { value: "low", label: t("Low") },
+                                { value: "medium", label: t("Medium") },
+                                { value: "high", label: t("High") },
+                              ]}
+                              onValueChange={(value) =>
+                                changeOption(
+                                  "search_context_size",
+                                  value === "medium" ? undefined : value,
+                                )
+                              }
+                            />
+                            <SettingsToggle
+                              label={t("Live web access")}
+                              description={t(
+                                "Fetch live web pages during search. Turn off for cached results only (OpenAI Responses).",
+                              )}
+                              checked={options.external_web_access !== false}
+                              onCheckedChange={(checked) =>
+                                changeOption(
+                                  "external_web_access",
+                                  checked ? undefined : false,
+                                )
+                              }
+                            />
+                          </>
+                        ) : (
+                          <SettingsTextField
+                            label={t("Maximum uses")}
+                            type="number"
+                            value={String(options.max_uses ?? "")}
+                            onChange={(value) =>
                               changeOption(
-                                "external_web_access",
-                                value === "default"
-                                  ? undefined
-                                  : value === "live",
+                                "max_uses",
+                                value ? Number(value) : undefined,
                               )
                             }
                           />
-                        </>
-                      ) : (
-                        <SettingsTextField
-                          label={t("Maximum uses")}
-                          type="number"
-                          value={String(options.max_uses ?? "")}
-                          onChange={(value) =>
-                            changeOption(
-                              "max_uses",
-                              value ? Number(value) : undefined,
-                            )
-                          }
-                        />
-                      )}
+                        )}
+                      </div>
                     </details>
                   )}
-                  <div className="grid gap-1">
-                    <h4 className="m-0 text-sm font-medium">{t("Backends")}</h4>
-                    <OrderedList
-                      items={hostBackends.map((id) => {
-                        const account = accounts.find((item) => item.id === id);
-                        return {
-                          id,
-                          label: nameOf(id),
-                          removeDisabled:
-                            useNative &&
-                            hostRequired &&
-                            hostBackends.length === 1,
-                          identity: account ? (
-                            <WebProviderIdentity
-                              type={account.type}
-                              name={account.name}
-                            />
-                          ) : id === local ? (
-                            <span className="flex items-center gap-2">
-                              <Globe size={18} />
-                              {nameOf(id)}
-                            </span>
-                          ) : undefined,
-                        };
-                      })}
-                      onChange={setHostBackends}
-                      labels={{
-                        up: (name) => t("Move {{name}} up", { name }),
-                        down: (name) => t("Move {{name}} down", { name }),
-                        remove: (name) => t("Remove {{name}}", { name }),
-                      }}
-                    />
-                    <div className="flex items-center gap-3">
+                  <div className={webStyles.hostSection}>
+                    <h4 className={webStyles.subLabel}>
+                      {useNative ? t("Fallback order") : t("Host backends")}
+                    </h4>
+                    {hostBackends.length > 0 ? (
+                      <OrderedList
+                        items={hostBackends.map((id) => {
+                          const account = accounts.find(
+                            (item) => item.id === id,
+                          );
+                          return {
+                            id,
+                            label: nameOf(id),
+                            removeDisabled:
+                              useNative &&
+                              hostRequired &&
+                              hostBackends.length === 1,
+                            identity: account ? (
+                              <WebProviderIdentity
+                                type={account.type}
+                                name={account.name}
+                              />
+                            ) : id === local ? (
+                              <span className={webStyles.operationLabel}>
+                                <Globe size={16} aria-hidden="true" />
+                                <span>{nameOf(id)}</span>
+                              </span>
+                            ) : undefined,
+                          };
+                        })}
+                        onChange={setHostBackends}
+                        labels={{
+                          up: (name) => t("Move {{name}} up", { name }),
+                          down: (name) => t("Move {{name}} down", { name }),
+                          remove: (name) => t("Remove {{name}}", { name }),
+                        }}
+                      />
+                    ) : (
+                      <p className={webStyles.mutedHint}>
+                        {t("No Host fallback configured.")}
+                      </p>
+                    )}
+                    <div className={webStyles.backendActions}>
                       <SettingsChoice
                         label={t("Add backend")}
                         placeholder={t("Add backend")}
@@ -250,28 +284,42 @@ export function WebOptions({
                         }
                       />
                       <Link
-                        className="text-muted-foreground text-sm underline"
+                        className={webStyles.manageLink}
                         to="/settings/connections"
                       >
                         {t("Manage")}
                       </Link>
                     </div>
                   </div>
-                </>
+                </div>
               )}
             </section>
           );
         })}
-        <SettingsToggle
-          label={t("Fetch web resources")}
-          checked={config.fetch?.enabled ?? true}
-          onCheckedChange={(enabled) => patch("fetch", { enabled })}
-        />
-        <SettingsToggle
-          label={t("Download web resources")}
-          checked={config.download?.enabled ?? true}
-          onCheckedChange={(enabled) => patch("download", { enabled })}
-        />
+        <div className={webStyles.webOperation}>
+          <SettingsToggle
+            label={
+              <span className={webStyles.operationLabel}>
+                <GlobeSimple size={16} aria-hidden="true" />
+                <span>{t("Fetch web resources")}</span>
+              </span>
+            }
+            checked={config.fetch?.enabled ?? true}
+            onCheckedChange={(enabled) => patch("fetch", { enabled })}
+          />
+        </div>
+        <div className={webStyles.webOperation}>
+          <SettingsToggle
+            label={
+              <span className={webStyles.operationLabel}>
+                <DownloadSimple size={16} aria-hidden="true" />
+                <span>{t("Download web resources")}</span>
+              </span>
+            }
+            checked={config.download?.enabled ?? true}
+            onCheckedChange={(enabled) => patch("download", { enabled })}
+          />
+        </div>
         <ErrorNotice error={catalog.error} />
       </div>
     </details>

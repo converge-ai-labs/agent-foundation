@@ -469,9 +469,12 @@ it("pins Native ahead of ordered Host backends and clears the route when switche
   expect(search.getByText("Native → Cloud work → Local default")).toBeTruthy();
   expect(screen.getByTestId("source").textContent).toContain("# keep search");
   await user.click(search.getByText("Native options"));
-  await user.click(search.getByRole("combobox", { name: "Live web access" }));
-  await user.click(await screen.findByRole("option", { name: "Cached" }));
+  const liveAccess = search.getByRole("switch", { name: "Live web access" });
+  expect(liveAccess.getAttribute("aria-checked")).toBe("true");
+  await user.click(liveAccess);
   expect(webValue().search.native).toEqual({ external_web_access: false });
+  await user.click(liveAccess);
+  expect(webValue().search.native).toBeUndefined();
   await user.click(scrape.getByRole("switch", { name: "Scrape" }));
   expect(webValue().scrape).toEqual({ backends: [] });
   expect(webValue().fetch).toEqual({ enabled: false });

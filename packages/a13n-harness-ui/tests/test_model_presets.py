@@ -797,17 +797,15 @@ def test_starter_tools_follow_transport_not_brand(route, authentication, base_ur
     actual = [item["configuration"]["kind"] for item in capabilities if item["capability"] == "NativeTool"]
     if any(item["capability"] == "native_image_generation" for item in capabilities):
         actual.append("image_generation")
-    assert actual == kinds
-    host = next(item for item in capabilities if item["capability"] == "web")
-    assert host == {
+    assert actual == [kind for kind in kinds if kind not in {"web_search", "web_fetch"}]
+    web = next(item for item in capabilities if item["capability"] == "web")
+    assert web == {
         "capability": "web",
         "configuration": {
-            "search": {"mode": "off" if "web_search" in kinds else "host"},
-            "scrape": {"mode": "off" if "web_fetch" in kinds else "host"},
+            "search": {"backends": ["native", "default"] if "web_search" in kinds else ["default"]},
+            "scrape": {"backends": ["native", "default"] if "web_fetch" in kinds else ["default"]},
         },
     }
-    if authentication == "codex_subscription":
-        assert capabilities[1]["configuration"]["external_web_access"] is True
 
 
 @pytest.mark.parametrize("header", ["x-litellm-session-id", "X-Company-Session", "off"])

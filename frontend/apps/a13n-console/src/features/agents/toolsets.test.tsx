@@ -676,7 +676,7 @@ it("leaves Web activation to the operation checkbox and clears the last native o
           permission: "allow",
           config: {
             backends: ["native"],
-            native: { external_web_access: true },
+            native: { external_web_access: false },
           },
         },
         scrape: {
@@ -690,8 +690,7 @@ it("leaves Web activation to the operation checkbox and clears the last native o
   await user.click((await screen.findByText("Web")).closest("button")!);
   await user.click(screen.getByRole("button", { name: "Configure search" }));
   await user.click(screen.getByText("Native options"));
-  await user.click(screen.getByRole("combobox", { name: "Live web access" }));
-  await user.click(await screen.findByRole("option", { name: "Default" }));
+  await user.click(screen.getByRole("checkbox", { name: "Live web access" }));
   expect(draft().web.tools.search).toMatchObject({
     enabled: false,
     config: { backends: ["native"] },

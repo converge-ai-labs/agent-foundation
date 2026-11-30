@@ -46,7 +46,6 @@ def test_legacy_search_lifts_and_preserves_host_intent(legacy, expected):
     search = selection.configuration["search"]
     assert search["backends"] == expected
     assert search["native"] == {
-        "external_web_access": True,
         "max_uses": 2,
         **({"search_context_size": "low"} if "search_context_size" in legacy else {}),
     }
@@ -98,7 +97,7 @@ def test_frozen_legacy_web_projects_without_rewriting_the_capture():
     original = node.model_dump_json()
     [selection] = node.runtime_capabilities()
     assert selection.configuration == {
-        "search": {"backends": ["native"], "native": {"external_web_access": True}},
+        "search": {"backends": ["native"]},
         "scrape": {"backends": ["default"]},
     }
     assert node.model_dump_json() == original
@@ -123,9 +122,7 @@ def test_starter_web_routes(provider, authentication, endpoint, search, scrape):
     ]
     assert configuration["search"]["backends"] == (["native", "default"] if search else ["default"])
     assert configuration["scrape"]["backends"] == (["native", "default"] if scrape else ["default"])
-    assert configuration["search"].get("native") == (
-        {"external_web_access": True} if authentication == "codex_subscription" else None
-    )
+    assert configuration["search"].get("native") is None
 
 
 def test_legacy_agent_yaml_with_omitted_scrape_stays_host_only():

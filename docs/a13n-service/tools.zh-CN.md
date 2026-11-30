@@ -14,7 +14,7 @@ Service 中的智能体通过**内置工具集**、**平台工具**以及**连�
 | `files`    | 查看、搜索、读取与编辑工作区文件                          | 挂载[运行环境](environments.md)（默认开启） |
 | `shell`    | 执行命令并管理进程                                        | 挂载[运行环境](environments.md)（默认开启） |
 | `computer` | 桌面截图、鼠标键盘控制与无障碍树                          | 支持桌面的沙箱模板                          |
-| `web`      | `search`、`scrape`、`fetch` 与 `download`                 | 为搜索/抓取绑定 Web 提供方                  |
+| `web`      | `search`、`scrape`、`fetch` 与 `download`                 | 搜索/抓取使用模型原生或 Web 提供方          |
 | `memory`   | 读写已挂载的记忆空间文档与记录                            | 挂载[记忆空间](memory.md)                   |
 | `assets`   | 将环境中的产物发布到工作区资产存储                        | 在智能体版本上启用                          |
 | `browser`  | 自动化控制托管或外部接入的 Chromium [浏览器](browsers.md) | 线程浏览器绑定                              |
@@ -25,7 +25,7 @@ Service 中的智能体通过**内置工具集**、**平台工具**以及**连�
 
 ## 联网搜索与抓取
 
-在 **Providers → Add provider** 创建搜索或抓取提供方（Tavily、Brave Search、Firecrawl、Exa 等），并在智能体 `web` 工具集中绑定其 ID：
+在智能体 `web` 工具集中分别为 `search` 和 `scrape` 配置有序 `backends` 列表。将 `"native"` 放在首位可优先使用模型原生能力（实时网页访问默认开启，设为 `native.external_web_access: false` 可限制仅使用缓存结果），并在 **Providers → Add provider** 创建第三方提供方（Tavily、Brave Search、Firecrawl、Exa 等）加入列表作为主机执行或回退后端：
 
 ```json
 {
@@ -33,7 +33,10 @@ Service 中的智能体通过**内置工具集**、**平台工具**以及**连�
     "web": {
       "enabled": true,
       "tools": {
-        "search": {"enabled": true, "config": {"provider_id": "wprov_search_123", "max_results": 5}},
+        "search": {
+          "enabled": true,
+          "config": {"backends": ["native", "wprov_search_123"], "max_results": 5}
+        },
         "fetch": {"enabled": true}
       }
     }

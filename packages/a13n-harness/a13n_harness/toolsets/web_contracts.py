@@ -70,7 +70,7 @@ class NativeWebSearchOptions(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     search_context_size: WebSearchContextSize = "medium"
-    external_web_access: bool | None = None
+    external_web_access: bool = True
     user_location: WebSearchUserLocation | None = None
     max_uses: int | None = Field(default=None, ge=1)
     provider_settings: WebSearchProviderSettings | None = None

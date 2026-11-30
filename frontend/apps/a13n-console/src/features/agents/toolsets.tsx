@@ -7,7 +7,13 @@ import {
   Label,
   Checkbox,
 } from "a13n-ui";
-import { CaretRightIcon } from "@phosphor-icons/react";
+import {
+  ArticleIcon,
+  CaretRightIcon,
+  DownloadSimpleIcon,
+  GlobeSimpleIcon,
+  MagnifyingGlassIcon,
+} from "@phosphor-icons/react";
 import { useQuery } from "@tanstack/react-query";
 import {
   useEffect,
@@ -308,7 +314,38 @@ export function AgentToolsets({
                               })
                             }
                           />
-                          <span title={tool.model_name}>{tool.model_name}</span>
+                          <span
+                            className="inline-flex items-center gap-1.5"
+                            title={tool.model_name}
+                          >
+                            {group.key === "web" &&
+                              (tool.key === "search" ? (
+                                <MagnifyingGlassIcon
+                                  size={14}
+                                  className="shrink-0 text-muted-foreground"
+                                  aria-hidden="true"
+                                />
+                              ) : tool.key === "scrape" ? (
+                                <ArticleIcon
+                                  size={14}
+                                  className="shrink-0 text-muted-foreground"
+                                  aria-hidden="true"
+                                />
+                              ) : tool.key === "fetch" ? (
+                                <GlobeSimpleIcon
+                                  size={14}
+                                  className="shrink-0 text-muted-foreground"
+                                  aria-hidden="true"
+                                />
+                              ) : tool.key === "download" ? (
+                                <DownloadSimpleIcon
+                                  size={14}
+                                  className="shrink-0 text-muted-foreground"
+                                  aria-hidden="true"
+                                />
+                              ) : null)}
+                            <span>{tool.model_name}</span>
+                          </span>
                         </Label>
                         {providerHint && (
                           <span

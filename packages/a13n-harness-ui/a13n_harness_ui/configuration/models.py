@@ -1098,7 +1098,13 @@ def upgrade_web_capabilities(
             native = upgraded.get("native") or {}
             if not isinstance(native, dict):
                 raise ValueError("Native Web options must be an object")
-            upgraded["native"] = {**native, **lifted[operation]}
+            merged_native = {**native, **lifted[operation]}
+            if operation == "search" and merged_native.get("external_web_access") is True:
+                merged_native.pop("external_web_access", None)
+            if merged_native:
+                upgraded["native"] = merged_native
+            else:
+                upgraded.pop("native", None)
         config[operation] = upgraded
     result.insert(web_position, CapabilitySelection(capability="web", configuration=config))
     return tuple(result)

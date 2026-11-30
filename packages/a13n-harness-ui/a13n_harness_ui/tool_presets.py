@@ -56,19 +56,18 @@ _NATIVE_CHOICES = (
 )
 
 
-def tool_choices(
+def _supported_native_kinds(
     route: str, *, authentication: str | None = None, base_url: str | None = None
-) -> tuple[ToolChoice, ...]:
-    """Offer adapter candidates; preselect only reviewed coding-Agent connections."""
+) -> tuple[set[str], bool]:
     provider, _, model = route.partition(":")
     kinds: set[str] = set()
     known = authentication in {"codex_subscription", "grok_subscription"} or model in API_MODEL_SUGGESTIONS.get(
         provider, ()
     )
     if authentication == "codex_subscription":
-        kinds = {"image_generation"}
+        kinds = {"web_search", "image_generation"}
     elif authentication == "grok_subscription":
-        kinds = set()
+        kinds = {"web_search"}
     else:
         preset = API_PROVIDER_BY_ROUTE.get(provider)
         official = preset is not None and (base_url is None or base_url.rstrip("/") == preset.base_url.rstrip("/"))
@@ -114,6 +113,15 @@ def tool_choices(
                 kinds.clear()
             # Gemini image-only models cannot use the starter's function tools.
             kinds.discard("image_generation")
+    return kinds, known
+
+
+def tool_choices(
+    route: str, *, authentication: str | None = None, base_url: str | None = None
+) -> tuple[ToolChoice, ...]:
+    """Offer adapter candidates; preselect only reviewed coding-Agent connections."""
+    provider, _, _model = route.partition(":")
+    kinds, known = _supported_native_kinds(route, authentication=authentication, base_url=base_url)
     choices = _NATIVE_CHOICES
     if provider in {"anthropic", "bedrock", "xai"} or authentication == "grok_subscription":
         choices = (*choices, _CITATIONS)
@@ -134,22 +142,13 @@ def tool_choices(
 def starter_web_capability(
     route: str, *, authentication: str | None = None, base_url: str | None = None
 ) -> dict[str, JsonValue]:
-    provider, _, model = route.partition(":")
-    preset = API_PROVIDER_BY_ROUTE.get(provider)
-    official = preset is not None and (not base_url or base_url.rstrip("/") == preset.base_url.rstrip("/"))
-    reviewed = official and model in API_MODEL_SUGGESTIONS.get(provider, ())
-    codex = authentication == "codex_subscription"
-    native_scrape = reviewed and provider in {"anthropic", "google"}
-    native_search = (
-        codex or authentication == "grok_subscription" or native_scrape or (reviewed and provider == "openai-responses")
-    )
-    search: dict[str, JsonValue] = {"backends": ["native", "default"] if native_search else ["default"]}
-    if codex:
-        search["native"] = {"external_web_access": True}
+    kinds, known = _supported_native_kinds(route, authentication=authentication, base_url=base_url)
+    native_search = known and "web_search" in kinds
+    native_scrape = known and "web_fetch" in kinds
     return {
         "capability": "web",
         "configuration": {
-            "search": search,
+            "search": {"backends": ["native", "default"] if native_search else ["default"]},
             "scrape": {"backends": ["native", "default"] if native_scrape else ["default"]},
         },
     }

@@ -33,7 +33,7 @@ capabilities:
       scrape: {backends: [default]}
 ```
 
-将 `native` 放在首位可优先使用模型原生工具。`default` 表示本地 DuckDuckGo 搜索或 HTML 抓取；`[]` 关闭该操作。设置域名限制后，操作使用主机后端。旧 YAML 在加载时自动转换，通过编辑器保存即可写入新格式。
+将 `native` 放在首位可优先使用模型原生工具。`default` 表示本地 DuckDuckGo 搜索或 HTML 抓取；`[]` 关闭该操作。设置域名限制后，操作使用主机后端。
 
 ### Web 服务提供方账号
 
@@ -52,7 +52,7 @@ credential:
 
 ## 原生搜索与图像生成
 
-在 `web` 中选择原生搜索，在 `native_image_generation` 中配置图像生成。`search.native` 支持 `search_context_size`、`external_web_access`、`user_location`、`max_uses` 和 `provider_settings`；`scrape.native` 支持 `max_uses` 和 `provider_settings`。
+在 `web` 中选择原生搜索，在 `native_image_generation` 中配置图像生成。`search.native` 支持 `search_context_size`、`external_web_access`（默认 `true`，设为 `false` 时在 OpenAI Responses 上仅使用缓存搜索）、`user_location`、`max_uses` 和 `provider_settings`；`scrape.native` 支持 `max_uses` 和 `provider_settings`。
 
 ```yaml title="agents/creative.yaml — capabilities 片段"
 capabilities:
@@ -66,7 +66,7 @@ capabilities:
     configuration:
       search:
         backends: [native, default]
-        native: {external_web_access: true}
+        native: {search_context_size: high}
       scrape: {backends: [default]}
 ```
 

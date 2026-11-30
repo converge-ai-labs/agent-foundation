@@ -507,7 +507,7 @@
 .webBackendEditor {
   grid-column: 1 / -1;
   display: grid;
-  gap: 12px;
+  gap: 8px;
   min-width: 0;
 }
 .webBackendHeader {
@@ -516,6 +516,31 @@
   align-items: baseline;
   justify-content: space-between;
   gap: 4px 12px;
+}
+.webRouteBranch {
+  display: grid;
+  gap: 10px;
+  padding: 2px 0 2px 14px;
+  border-inline-start: 2px solid var(--a13n-border-soft);
+}
+.webPriorityBadge {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--a13n-selected);
+  color: var(--a13n-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+}
+.webSubLabel {
+  margin: 0 0 4px;
+  color: var(--a13n-secondary);
+  font-size: var(--a13n-text-2xs);
+  font-weight: 500;
 }
 .webBackendHint {
   margin: 4px 0 0;
@@ -526,13 +551,16 @@
   width: fit-content;
   color: var(--a13n-secondary);
   font-size: var(--a13n-text-xs);
+  font-weight: 500;
   cursor: pointer;
 }
 .webNativeFields {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(12rem, 100%), 1fr));
+  align-items: start;
   gap: 8px 18px;
-  padding-top: 8px;
+  padding: 8px 0 0 12px;
+  border-inline-start: 1px solid var(--a13n-border-soft);
 }
 .webProviderLink {
   color: var(--a13n-secondary);
