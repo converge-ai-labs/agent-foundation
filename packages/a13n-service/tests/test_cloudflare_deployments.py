@@ -1,11 +1,14 @@
 """Managed Cloudflare authority, lifecycle receipts, and the external gateway boundary."""
 
+import asyncio
 from contextlib import asynccontextmanager
 from dataclasses import replace
+from types import SimpleNamespace
 from uuid import uuid4
 
 import httpx2
 import pytest
+from a13n_harness.environment.errors import EnvironmentProviderErrorCategory, provider_error
 from a13n_service.infra.db import now, short_session, transaction
 from a13n_service.infra.ids import new_object_id
 from a13n_service.resources.environment_templates.schemas import TemplateConfig, TemplateCreate
@@ -22,6 +25,7 @@ from a13n_service.runs.environments.tables import EnvironmentRow
 from a13n_service.settings import CloudflareProvisioning
 from a13n_service.tenancy.authorize import BUILT_IN_ROLES, Grant, Principal, WorkspaceScope
 from a13n_service.tenancy.cloudflare_deployments import DeploymentRow
+from a13n_service.tenancy.requests import current_principal
 
 pytestmark = pytest.mark.anyio
 COLLECTION = "/api/v1/cloudflare-deployments"
@@ -210,8 +214,6 @@ async def test_publication_and_retirement_are_durable_and_keep_secrets_separate(
     monkeypatch.setattr(reconcile, "provision", provision)
 
     async def pass_once():
-        import asyncio
-
         caller = asyncio.current_task()
 
         async def claim_for_test(runtime):
@@ -365,6 +367,126 @@ async def test_retry_pending_and_stop_during_claim(managed_service, monkeypatch)
         await reconcile.reconcile(runtime, lambda *_: PendingProbe())
     state = (await client.get(path)).json()
     assert state["status"] == "retiring" and not state["cancel_requested"] and not state["in_flight"]
+
+
+async def test_explicit_retry_replaces_lost_smoke_after_exhausting_automatic_replacements(managed_service, monkeypatch):
+    runtime, client = managed_service.runtime, managed_service.client
+    real_claim, caller = reconcile.claim, asyncio.current_task()
+
+    async def claim_for_test(runtime):
+        return await real_claim(runtime) if asyncio.current_task() is caller else None
+
+    monkeypatch.setattr(reconcile, "claim", claim_for_test)
+    accepted = await client.post(COLLECTION, json={**INPUT, "request_id": str(uuid4())})
+    assert accepted.status_code == 202
+    deployment_id = accepted.json()["id"]
+    path = f"{COLLECTION}/{deployment_id}"
+    async with transaction(runtime.storage) as session:
+        row = await session.get_one(DeploymentRow, deployment_id)
+        row.stage = "smoke"
+        row.resources = {"endpoint": "https://gateway.example.com", "smoke_id": new_object_id("env")}
+
+    lose_smoke = True
+    destroyed = []
+
+    def smoke_backend(_endpoint, smoke_id, _token, _policy):
+        started = False
+
+        async def create():
+            nonlocal started
+            if started and lose_smoke:
+                raise provider_error("cloudflare", "environment_lost", EnvironmentProviderErrorCategory.MISSING)
+            started = True
+
+        async def destroy():
+            destroyed.append(smoke_id)
+
+        async def inspect():
+            return "absent"
+
+        return SimpleNamespace(create=create, destroy=destroy, inspect=inspect)
+
+    for _ in range(3):
+        async with transaction(runtime.storage) as session:
+            row = await session.get_one(DeploymentRow, deployment_id)
+            row.due_at = await now(session)
+        await reconcile.reconcile(runtime, smoke_backend)
+    exhausted = await client.get(path)
+    assert exhausted.json()["status"] == "needs_attention"
+    assert exhausted.json()["error"] == "smoke_container_lost"
+    assert len(destroyed) == 2
+    async with short_session(runtime.storage) as session:
+        row = await session.get_one(DeploymentRow, deployment_id)
+        lost = row.resources["smoke_id"]
+        assert row.resources["smoke_replacements"] == 2
+
+    retried = await client.post(path + "/retry", json={}, headers={"If-Match": exhausted.headers["etag"]})
+    assert retried.status_code == 202, retried.text
+    async with short_session(runtime.storage) as session:
+        row = await session.get_one(DeploymentRow, deployment_id)
+        assert row.resources["smoke_id"] == lost
+        assert row.resources["smoke_polls"] == row.resources["smoke_replacements"] == 0
+    await reconcile.reconcile(runtime, smoke_backend)
+    async with transaction(runtime.storage) as session:
+        row = await session.get_one(DeploymentRow, deployment_id)
+        replacement = row.resources["smoke_id"]
+        assert replacement != lost and destroyed[-1] == lost
+        row.due_at = await now(session)
+
+    lose_smoke = False
+    for _ in range(3):  # Smoke, remove the new scratch container, then publish.
+        await reconcile.reconcile(runtime, smoke_backend)
+    ready = (await client.get(path)).json()
+    assert ready["status"] == "ready" and ready["provider_id"]
+    assert destroyed[-2:] == [lost, replacement]
+
+
+async def test_workspace_writer_can_edit_published_cloudflare_provider_until_retirement(managed_service, monkeypatch):
+    runtime, client, tenant = managed_service.runtime, managed_service.client, managed_service.tenant
+
+    async def no_claim(_runtime):
+        return None
+
+    monkeypatch.setattr(reconcile, "claim", no_claim)
+    accepted = await client.post(COLLECTION, json={**INPUT, "request_id": str(uuid4())})
+    assert accepted.status_code == 202
+    deployment_id = accepted.json()["id"]
+    async with transaction(runtime.storage) as session:
+        row = await session.get_one(DeploymentRow, deployment_id)
+        row.resources = {"endpoint": "https://gateway.example.com"}
+        await reconcile.publish(runtime, session, row)
+        provider_id = row.provider_id
+
+    builder = Principal(
+        tenant.principal_id, "user", (Grant(tenant.organization_id, tenant.workspace_id, BUILT_IN_ROLES["builder"]),)
+    )
+    monkeypatch.setitem(managed_service.app.dependency_overrides, current_principal, lambda: builder)
+    assert (await client.get(COLLECTION)).status_code == 403
+    path = f"{PROVIDERS}/{provider_id}"
+    saved = await client.get(path)
+    assert saved.status_code == 200 and saved.json()["enabled"]
+    for status in ("upgrading", "needs_attention"):
+        async with transaction(runtime.storage) as session:
+            row = await session.get_one(DeploymentRow, deployment_id)
+            row.operation, row.status, row.stage, row.upgrade_target = "upgrade", status, "smoke", "worker"
+        name = f"Renamed in {status}"
+        for enabled in (True, False, True):
+            saved = await client.patch(
+                path, json={"name": name, "enabled": enabled}, headers={"If-Match": saved.headers["etag"]}
+            )
+            assert saved.status_code == 200, saved.text
+            assert (saved.json()["name"], saved.json()["enabled"]) == (name, enabled)
+
+    for status in ("retiring", "needs_attention"):
+        async with transaction(runtime.storage) as session:
+            row = await session.get_one(DeploymentRow, deployment_id)
+            row.operation, row.status, row.upgrade_target = "retire", status, None
+            provider = await session.get_one(EnvironmentProviderRow, provider_id)
+            provider.enabled = False
+        saved = await client.get(path)
+        response = await client.patch(path, json={"enabled": True}, headers={"If-Match": saved.headers["etag"]})
+        assert response.status_code == 409, response.text
+        assert response.json()["error"]["details"]["reason"] == "managed_cloudflare_provider"
 
 
 async def test_cancelled_upgrade_retains_dispatched_digest_and_provider(managed_service, monkeypatch):

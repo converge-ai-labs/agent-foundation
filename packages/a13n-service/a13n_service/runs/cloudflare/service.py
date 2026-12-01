@@ -244,8 +244,8 @@ async def retry(
         replace_token(runtime, row, body)
         row.status = OPERATION_STATUS[row.operation]
         row.attempts, row.error, row.due_at = 0, None, await now(session)
-        if row.stage == "smoke" and row.resources.get("smoke_polls"):
-            row.resources = {**row.resources, "smoke_polls": 0}
+        if row.stage == "smoke" and (row.resources.get("smoke_polls") or row.resources.get("smoke_replacements")):
+            row.resources = {**row.resources, "smoke_polls": 0, "smoke_replacements": 0}
 
         audit(session, row, "retry", actor)
         await session.flush()
