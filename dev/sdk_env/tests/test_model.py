@@ -1,6 +1,7 @@
 import asyncio
 import json
 from collections.abc import AsyncIterator
+from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
@@ -61,10 +62,14 @@ def request(prompt: str) -> Request:
     return cast(Request, ModelRequest())
 
 
+@pytest.fixture
+def sdk_model_state(monkeypatch):
+    monkeypatch.setattr(fixture.app, "state", SimpleNamespace(record_requests=False, default_turn=model.next_turn))
+
+
+@pytest.mark.usefixtures("sdk_model_state")
 def test_hold_waits_for_gate(monkeypatch):
     monkeypatch.setattr(fixture, "gates", {})
-    monkeypatch.setattr(fixture.app.state, "record_requests", False)
-    monkeypatch.setattr(fixture.app.state, "default_turn", model.next_turn)
 
     async def hold() -> None:
         waiting = asyncio.create_task(fixture.complete(request("[hold]")))
@@ -80,9 +85,8 @@ def test_hold_waits_for_gate(monkeypatch):
     asyncio.run(hold())
 
 
-def test_fail_is_immediate_provider_error(monkeypatch):
-    monkeypatch.setattr(fixture.app.state, "record_requests", False)
-    monkeypatch.setattr(fixture.app.state, "default_turn", model.next_turn)
+@pytest.mark.usefixtures("sdk_model_state")
+def test_fail_is_immediate_provider_error():
 
     async def fail() -> None:
         response = await asyncio.wait_for(fixture.complete(request("[fail]")), 1)
