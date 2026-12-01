@@ -5,7 +5,7 @@ description: Delegate a repository change to one worker in an isolated Git workt
 
 # Coordinate Worktree Pull Request
 
-Use this workflow for one repository change with an isolated checkout and a pull-request handoff. Keep implementation and review fixes with one worker on the same task branch and PR.
+Use this workflow for one repository change with an isolated checkout and a pull-request handoff. Keep implementation and review fixes with one worker on the same task branch and PR. If a worker already holds the converged design from `coordinate-pair-design`, reuse that worker when its Environment and tools fit the delivery.
 
 ## Pin the Target and Stop Point
 
@@ -19,11 +19,11 @@ A worktree-to-PR request covers the necessary delivery stages. Stop earlier for 
 
 ## Establish the Worktree
 
-Have the worker confirm the checkout is reachable from its Environment, inspect Git status, remotes, and existing worktrees, and read the repository's guidance, applicable skills, and PR template. `create_worker` does not create a worktree, and choosing a different `agent_id` can change which mounts and tools the worker receives.
+`create_worker` does not create a worktree, and choosing a different `agent_id` can change which mounts and tools the worker receives. Have the worker verify checkout access, follow the target repository's own workflow, skills, and PR template, and isolate all edits, validation, and Git operations in the task worktree.
 
-For a new task, confirm the target base against its remote, create the isolated worktree and branch, and record the starting SHA. Reuse an existing task worktree only after matching its repository, path, and branch to the brief. Keep the original checkout and unrelated changes intact. If the requested change depends on uncommitted work, resolve what to carry over before proceeding.
+For a new task, have the worker branch from the freshly fetched target base and record the starting SHA, leaving the original checkout and unrelated changes intact. Reuse an existing task worktree only when its repository, path, and branch match the brief. If the change depends on uncommitted work, settle what to carry over first.
 
-Use the selected worktree for file edits, validation, and Git operations. Apply the target repository's own workflow and required checks.
+Once the worktree path or PR URL is established, register active references with `link_thread_resource` (`worktree` / `url`) so they stay visible in the chat; unlink them after authorized cleanup.
 
 ## Gate on Evidence
 
@@ -33,7 +33,7 @@ Ask the worker to return only the evidence for stages performed:
 - Validation commands, their results and revision, and any skipped or failed required checks.
 - Push destination and remote head; PR URL or ID, base and head, and observed checks for that head.
 
-Compare the saved outcome with the local diff and, for published stages, the actual remote and PR state. Match the validated changes to the delivered head. Mark anything you could not verify. If push or PR creation has an uncertain outcome, check the destination before retrying. If a prerequisite blocks publication, preserve completed local work and report the exact stop point.
+Verify that the worker's reported evidence is consistent—validated changes match the delivered head, diff scope matches the request, and required checks were not skipped silently. Spot-check the local diff or remote PR state directly for high-risk changes, discrepancies, or uncertain push/PR outcomes before retrying, and mark anything you could not verify. If a prerequisite blocks publication, preserve completed local work and report the exact stop point.
 
 ## Keep the PR on One Mainline
 

@@ -1,46 +1,49 @@
 ---
 name: coordinate-pair-design
-description: Pressure-test a design with one worker before implementation. Resolve material trade-offs and record the decision, open questions, and acceptance criteria.
+description: Co-design a complex architecture or ambiguous requirement with one continuing worker. Explore constraints together, validate critical unknowns, align trade-offs with the user, and converge on a buildable design.
 ---
 
 # Coordinate Pair Design
 
-Use this workflow when the user needs a design decision that benefits from technical challenge before implementation. The Coordinator owns the decision brief and user discussion; one continuing worker tests the proposal against evidence.
+Use this workflow when a requirement is ambiguous or an architecture has material trade-offs that benefit from two minds working through it together. The Coordinator owns problem framing, user alignment, and synthesis; one continuing worker acts as a technical design partner across rounds.
 
-## Frame the Decision
+## Set Up the Design Pair
 
-Give the worker a short brief:
+Choose one continuing worker that can inspect the relevant codebase, contracts, and runtime. When another allowed `agent_id` or `model` is available and fits the task, consider pairing with a different model or agent for independent perspective.
 
-- The user's goal, what success looks like, and what stays out of scope.
-- The checkout and revision to inspect, the contracts to preserve, and what the user has already decided.
-- The leading option, if any, and the few questions whose answers could change it. Label assumptions as assumptions.
+Start with a concise problem brief that leaves room for independent thinking:
 
-Choose a worker that can read the relevant checkout, contracts, and tests. Ask the user first only when the missing answer prevents useful investigation. Keep this phase read-only: inspect existing evidence without editing repository files or running checks that would write to the workspace.
+- The user's goal, what success looks like, and known boundaries or non-goals.
+- Target repositories, revisions, specs, and existing constraints to ground the design in.
+- Decisions the user has already made, plus the open questions that actually shape the architecture.
+- Any tentative direction you have in mind, clearly separated from settled requirements so the partner can form an independent view.
 
-## Try to Disprove the Leading Option
+Ask the user before engaging the worker only when a missing product decision would make initial exploration pointless.
 
-Ask the worker to trace the actual execution path and return:
+## Co-Design and Ground in Evidence
 
-- Verified facts with source or test references, separated from assumptions and unverified behavior.
-- The strongest viable alternative, including keeping the current behavior if it meets the goal. Explain what it does better and what it costs.
-- A concrete case where the leading option could fail, and the evidence or acceptance check that would change the recommendation.
+Work as peers pushing toward the simplest architecture that holds under real constraints. Ask the partner to trace real code paths and contracts, then collaborate on:
 
-## Resolve the Delta
+- **Problem and existing structure:** verified facts with source or test references, hidden constraints, and whether existing abstractions already fit.
+- **Candidate designs:** concrete architecture, boundaries, data flow, and interfaces—including keeping or simplifying the current design when viable—with explicit trade-offs.
+- **Constructive challenge:** where each option breaks, which assumptions remain unverified, and what evidence would change the choice.
 
-Spot-check the facts that drive the decision. In the next round, tell the same worker what changed, which assumption it affects, and what question remains. Ask for a targeted answer, not another full design review.
+Validate critical unknowns directly when reading code is not enough: run targeted checks or build a minimal isolated PoC (such as in a scratch directory or separate worktree) while keeping the main checkout clean. Draft specs, proposals, or design artifacts whenever helpful or requested; defer production implementation until the design settles and authorization covers it.
 
-Bring the user a recommendation and the consequences of choices they own. Discuss open-ended questions in chat; use `ask_user_question` only for a blocking decision with meaningful options. Track the current recommendation, decisions the user has made, and any remaining blocker in one place.
+## Iterate Across Rounds
 
-## Close or Hand Off
+Engage with the partner's reasoning directly instead of relaying it verbatim. Spot-check load-bearing facts, challenge weak trade-offs on both sides, and send focused follow-ups stating what changed, what is settled, and what remains open.
 
-A design is ready when its critical assumptions have evidence, the decisions needed to proceed are settled, and another executor can tell what to build and how to verify it. Record unresolved dissent as a risk if it does not block the design; call it a blocker if it could change the outcome.
+Do the technical homework together before asking the user, while surfacing genuine product, scope, or trade-off forks early rather than building multiple rounds on unconfirmed assumptions. Bring the user a clear recommendation, concrete options, and consequences. Discuss open architectural questions in chat; use `ask_user_question` or `ask_user_question_async` for structured choices that benefit from an explicit pick.
 
-Close with:
+## Converge and Hand Off
 
-- The chosen design and why it beats the strongest alternative.
-- Scope, invariants, compatibility boundaries, and acceptance checks.
-- Remaining risks or decisions, who owns them, and what would reopen the design.
+A design is ready when critical unknowns have evidence, core boundaries and interfaces are concrete, user-owned trade-offs are settled, and another engineer or worker can build and verify it without guessing.
 
-Keep the decision in saved chat or an authorized durable destination. Pass the decision and revision inline or by a reference the receiving worker can read; `thread-files/tmp` is private to the originating Thread.
+Summarize the converged design:
 
-Begin implementation when existing authorization covers it and its stated conditions are met. Otherwise stop at the design. Design agreement alone grants no write authority.
+- The chosen architecture, key interfaces or flows, and why it beats the main alternative.
+- Scope, invariants, compatibility boundaries, and verification plan.
+- Remaining risks or deferred decisions, who owns them, and what would trigger a revisit.
+
+Record the outcome where it stays usable—in saved chat, Project memory, or an authorized spec, proposal, or doc. When handing off to another Thread, pass the decision and base revision inline or via a shared path (`thread-files/tmp` is private to the originating Thread). If authorization covers implementation, continue directly with the same partner (preserving full design context) or hand off to an execution workflow such as worktree-based delivery.
