@@ -27,10 +27,11 @@ from a13n_service.resources.models.realtime import open_realtime_model
 from a13n_service.resources.models.schemas import ModelConfig
 from a13n_service.resources.models.service import ResolvedModel
 from a13n_service.resources.providers.service import ResolvedProvider
-from a13n_service.runs import agent, checkpoints, realtime_cleanup
+from a13n_service.runs import agent, checkpoints, realtime, realtime_cleanup
 from a13n_service.runs.seal import LeaseExpirer
 from a13n_service.runs.tables import AttemptRow, RealtimeCallRow, RunRow
 from a13n_service.settings import Providers
+from jsonschema import Draft202012Validator
 from pydantic import SecretStr
 from pydantic_ai import ApprovalRequired, ModelRetry, RunContext, Tool
 from pydantic_ai.capabilities import Capability
@@ -365,6 +366,17 @@ class ScriptedWebRTCProvider(ScriptedRealtimeProvider):
 async def test_app_opens_realtime_over_http_and_websocket(
     settings, serve, service_app, runs_kit, monkeypatch, api, transport, adapter, split
 ):
+    schema = realtime.frames_schema()
+    validators = {
+        name: Draft202012Validator({"$defs": schema["$defs"], **frame})
+        for name, frame in schema["server_frames"].items()
+    }
+
+    def server_frame(raw):
+        frame = json.loads(raw)
+        validators[frame["type"]].validate(frame)
+        return frame
+
     audio_enabled = (api, transport) != ("openai.live", "websocket")
     input_hz = 16000 if api == "google.realtime" else 24000
     interruption = api not in {"openai.live", "google.realtime"}
@@ -484,14 +496,14 @@ async def test_app_opens_realtime_over_http_and_websocket(
             socket_url = url.replace("http://", "ws://", 1) + ticket["websocket_path"]
             protocols = [ticket["subprotocol"], ticket["ticket"]]
             async with connect(socket_url, subprotocols=protocols, origin="https://external-app.test") as socket:
-                assert socket.subprotocol == ticket["subprotocol"]
+                assert socket.subprotocol == ticket["subprotocol"] == schema["subprotocol"]
                 if transport == "webrtc":
                     await socket.send(json.dumps({"type": "offer", "sdp": OPENAI_AUDIO_OFFER}))
-                receipt = json.loads(await socket.recv())
+                receipt = server_frame(await socket.recv())
                 assert receipt == {"type": "accepted", **{k: ticket[k] for k in ("run_id", "thread_id", "session_id")}}
                 if transport == "webrtc":
-                    assert json.loads(await socket.recv()) == {"type": "answer", "sdp": "answer-sdp"}
-                    assert json.loads(await socket.recv()) == {
+                    assert server_frame(await socket.recv()) == {"type": "answer", "sdp": "answer-sdp"}
+                    assert server_frame(await socket.recv()) == {
                         "type": "ready",
                         "transport": "webrtc",
                         "accepts_text": True,
@@ -501,7 +513,7 @@ async def test_app_opens_realtime_over_http_and_websocket(
                     }
                     assert "lookup_order" in provider.offer_tools & provider.tools
                 else:
-                    assert json.loads(await socket.recv()) == {
+                    assert server_frame(await socket.recv()) == {
                         "type": "ready",
                         "audio_hz": 24000,
                         "accepts_text": True,
@@ -531,7 +543,7 @@ async def test_app_opens_realtime_over_http_and_websocket(
                             ToolCall(call_id, tool_name="lookup_order", args="{}", response_usage_follows=True)
                         )
                         await provider.connection.incoming.put(ResponseDone())
-                        approval = json.loads(await socket.recv())
+                        approval = server_frame(await socket.recv())
                         assert approval["type"] == "approval_required" and approval["call_id"] == call_id
                         assert calls == []
                         await socket.send(json.dumps({"type": "approval", "call_id": call_id, "approve": allowed}))
@@ -543,14 +555,14 @@ async def test_app_opens_realtime_over_http_and_websocket(
                 await provider.connection.incoming.put(ResponseDone())
                 if transport == "websocket" and audio_enabled:
                     assert await socket.recv() == pcm
-                transcript = json.loads(await socket.recv())
+                transcript = server_frame(await socket.recv())
                 assert transcript["type"] == "transcript" and transcript["text"] == "Hello!"
                 if api == "openai.live" and transport == "webrtc":
                     # The peer is still playing the tail of the exchange the provider just completed.
                     await socket.send('{"type":"interrupt"}')
                     received = []
                     while "playback_end" not in received:
-                        received.append(json.loads(await socket.recv())["type"])
+                        received.append(server_frame(await socket.recv())["type"])
                     assert "interrupted" in received
                 if transport == "webrtc":
                     await provider.connection.incoming.put(
@@ -562,7 +574,7 @@ async def test_app_opens_realtime_over_http_and_websocket(
                     assert event["type"] == "approval_required" and event["call_id"] == "call_pending"
                 await socket.send('{"type":"stop"}')
                 async for frame in socket:
-                    assert json.loads(frame)["type"] in {"transcript", "sealed"}, frame
+                    assert server_frame(frame)["type"] in {"transcript", "sealed"}, frame
         run = await runs_kit.get_run(service, receipt["run_id"])
         session = (await service.client.get(f"{service.api}/sessions/{ticket['session_id']}")).json()
         assert session["memory"]["enabled"] is True

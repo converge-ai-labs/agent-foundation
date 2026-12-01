@@ -1,0 +1,7700 @@
+{
+  "excluded": {
+    "finish_oidc_sign_in": {
+      "exclude_reason": "browser_callback_protocol",
+      "method": "GET",
+      "path": "/api/v1/auth/oidc/{provider_id}/callback"
+    },
+    "oidc_backchannel_logout": {
+      "exclude_reason": "signed_idp_backchannel_protocol",
+      "method": "POST",
+      "path": "/api/v1/auth/oidc/{provider_id}/backchannel-logout"
+    },
+    "receive_connector_webhook": {
+      "exclude_reason": "signed_provider_webhook_ingress",
+      "method": "POST",
+      "path": "/api/v1/connector-webhooks/{provider_id}"
+    },
+    "start_oidc_sign_in": {
+      "exclude_reason": "browser_redirect_protocol",
+      "method": "GET",
+      "path": "/api/v1/auth/oidc/{provider_id}/start"
+    }
+  },
+  "operations": {
+    "accept": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "auth",
+        "invitations",
+        "{invitation_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/invitations/{invitation_id}/accept",
+      "retry": "none",
+      "sdk_method": "accept",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": false
+    },
+    "add_environment_mount": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "POST",
+      "node": [
+        "threads",
+        "{thread_id}",
+        "environments"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/threads/{thread_id}/environments",
+      "retry": "none",
+      "sdk_method": "create",
+      "success_statuses": [
+        201
+      ],
+      "workspace_scoped": true
+    },
+    "add_memory_mount": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "POST",
+      "node": [
+        "threads",
+        "{thread_id}",
+        "memories"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/threads/{thread_id}/memories",
+      "retry": "none",
+      "sdk_method": "create",
+      "success_statuses": [
+        201
+      ],
+      "workspace_scoped": true
+    },
+    "add_record": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "memories",
+        "{memory_id}",
+        "records"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/memories/{memory_id}/records",
+      "retry": "none",
+      "sdk_method": "create",
+      "success_statuses": [
+        201
+      ],
+      "workspace_scoped": true
+    },
+    "apply_organization_candidate": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "memories",
+        "organizations",
+        "{organization_id}",
+        "candidate"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/memory-organizations/{organization_id}/candidate/apply",
+      "retry": "none",
+      "sdk_method": "apply",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "approve_client_pairing": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "environments",
+        "clients",
+        "pairings",
+        "{pairing_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/client-environments/pairings/{pairing_id}/approve",
+      "retry": "none",
+      "sdk_method": "approve",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "archive_agent": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "POST",
+      "node": [
+        "agents",
+        "{agent_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/agents/{agent_id}/archive",
+      "retry": "none",
+      "sdk_method": "archive",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "archive_schedule": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "DELETE",
+      "node": [
+        "schedules",
+        "{schedule_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/schedules/{schedule_id}",
+      "retry": "none",
+      "sdk_method": "delete",
+      "success_statuses": [
+        204
+      ],
+      "workspace_scoped": true
+    },
+    "archive_skill": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "POST",
+      "node": [
+        "skills",
+        "{skill_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/skills/{skill_id}/archive",
+      "retry": "none",
+      "sdk_method": "archive",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "archive_thread": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "POST",
+      "node": [
+        "threads",
+        "{thread_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/threads/{thread_id}/archive",
+      "retry": "none",
+      "sdk_method": "archive",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "archive_workspace": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "POST",
+      "node": [
+        "workspaces",
+        "{workspace_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/workspaces/{workspace_id}/archive",
+      "retry": "none",
+      "sdk_method": "archive",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": false
+    },
+    "attach_browser": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "browsers"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/browsers/attach",
+      "retry": "none",
+      "sdk_method": "attach",
+      "success_statuses": [
+        201
+      ],
+      "workspace_scoped": true
+    },
+    "auth_configuration": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "auth",
+        "configuration"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/auth/configuration",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": false
+    },
+    "authorize_connection": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "POST",
+      "node": [
+        "connections",
+        "{connection_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/connections/{connection_id}/authorize",
+      "retry": "none",
+      "sdk_method": "authorize",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "authorize_model": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "providers",
+        "models",
+        "{provider_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/model-providers/{provider_id}/authorize",
+      "retry": "none",
+      "sdk_method": "authorize",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "bind_browser": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "PUT",
+      "node": [
+        "threads",
+        "{thread_id}",
+        "browser"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/threads/{thread_id}/browser",
+      "retry": "none",
+      "sdk_method": "replace",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "bootstrap_administrator": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "auth"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/auth/bootstrap",
+      "retry": "none",
+      "sdk_method": "bootstrap",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": false
+    },
+    "browser_viewer": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "browsers",
+        "{browser_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/browsers/{browser_id}/viewer",
+      "retry": "none",
+      "sdk_method": "viewer",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "call_run_app_tool": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "runs",
+        "{run_id}",
+        "apps",
+        "{app_id}",
+        "tools"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/runs/{run_id}/apps/{app_id}/tools/call",
+      "retry": "none",
+      "sdk_method": "call",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "cancel_client_pairing": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "environments",
+        "clients",
+        "pairings",
+        "{pairing_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/client-environments/pairings/{pairing_id}/cancel",
+      "retry": "none",
+      "sdk_method": "cancel",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "cancel_cloudflare_deployment_upgrade": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "POST",
+      "node": [
+        "providers",
+        "cloudflare_deployments",
+        "{deployment_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/cloudflare-deployments/{deployment_id}/cancel-upgrade",
+      "retry": "none",
+      "sdk_method": "cancel_upgrade",
+      "success_statuses": [
+        202
+      ],
+      "workspace_scoped": true
+    },
+    "cancel_tool_execution": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "threads",
+        "{thread_id}",
+        "tool_executions",
+        "{execution_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/threads/{thread_id}/tool-executions/{execution_id}/cancel",
+      "retry": "none",
+      "sdk_method": "cancel",
+      "success_statuses": [
+        202
+      ],
+      "workspace_scoped": true
+    },
+    "change_client_environment_status": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "PATCH",
+      "node": [
+        "environments",
+        "clients",
+        "{environment_id}",
+        "status"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/client-environments/{environment_id}/status",
+      "retry": "none",
+      "sdk_method": "update",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "change_organization_grant": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "PATCH",
+      "node": [
+        "organizations",
+        "{organization_id}",
+        "grants",
+        "{grant_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/organizations/{organization_id}/grants/{grant_id}",
+      "retry": "none",
+      "sdk_method": "update",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": false
+    },
+    "change_password": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "users",
+        "me"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/users/me/password",
+      "retry": "none",
+      "sdk_method": "password",
+      "success_statuses": [
+        204
+      ],
+      "workspace_scoped": false
+    },
+    "change_workspace_grant": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "PATCH",
+      "node": [
+        "workspaces",
+        "{workspace_id}",
+        "grants",
+        "{grant_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/workspaces/{workspace_id}/grants/{grant_id}",
+      "retry": "none",
+      "sdk_method": "update",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": false
+    },
+    "check_computer": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "environments",
+        "{environment_id}",
+        "computer"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/environments/{environment_id}/computer/check",
+      "retry": "none",
+      "sdk_method": "check",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "claim_client_pairing": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "environments",
+        "clients",
+        "pairings",
+        "{pairing_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/client-environments/pairings/{pairing_id}/claim",
+      "retry": "none",
+      "sdk_method": "claim",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": false
+    },
+    "compare_agent_revisions": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "agents",
+        "{agent_id}",
+        "revisions",
+        "{revision_id}",
+        "compare"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/agents/{agent_id}/revisions/{revision_id}/compare",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "complete_authorization": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "connections",
+        "callback"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/connections/callback",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": false
+    },
+    "complete_model_authorization": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "providers",
+        "models",
+        "{provider_id}",
+        "authorization",
+        "callback"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/model-providers/{provider_id}/authorization/callback",
+      "retry": "none",
+      "sdk_method": "create",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "configure_connector_event_webhook": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "POST",
+      "node": [
+        "providers",
+        "connectors",
+        "{provider_id}",
+        "event_webhook"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/connector-providers/{provider_id}/event-webhook",
+      "retry": "none",
+      "sdk_method": "create",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "confirm_email_change": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "auth",
+        "email_change"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/auth/email-change/confirm",
+      "retry": "none",
+      "sdk_method": "confirm",
+      "success_statuses": [
+        204
+      ],
+      "workspace_scoped": false
+    },
+    "confirm_password_reset": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "auth",
+        "password_reset"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/auth/password-reset/confirm",
+      "retry": "none",
+      "sdk_method": "confirm",
+      "success_statuses": [
+        204
+      ],
+      "workspace_scoped": false
+    },
+    "connect_client_environment": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "environments",
+        "clients"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/client-environments/connect",
+      "retry": "none",
+      "sdk_method": "connect",
+      "success_statuses": [
+        200,
+        201
+      ],
+      "workspace_scoped": true
+    },
+    "context_usage": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "usage",
+        "context"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/usage/context",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "create_agent": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "agents"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/agents",
+      "retry": "none",
+      "sdk_method": "create",
+      "success_statuses": [
+        201
+      ],
+      "workspace_scoped": true
+    },
+    "create_agent_revision": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "POST",
+      "node": [
+        "agents",
+        "{agent_id}",
+        "revisions"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/agents/{agent_id}/revisions",
+      "retry": "none",
+      "sdk_method": "create",
+      "success_statuses": [
+        201
+      ],
+      "workspace_scoped": true
+    },
+    "create_asset": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "assets"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/assets",
+      "retry": "safe_repeat_post",
+      "sdk_method": "create",
+      "success_statuses": [
+        200,
+        201
+      ],
+      "workspace_scoped": true
+    },
+    "create_browser": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "browsers"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/browsers",
+      "retry": "none",
+      "sdk_method": "create",
+      "success_statuses": [
+        201
+      ],
+      "workspace_scoped": true
+    },
+    "create_browser_provider": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "providers",
+        "browsers"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/browser-providers",
+      "retry": "none",
+      "sdk_method": "create",
+      "success_statuses": [
+        201
+      ],
+      "workspace_scoped": true
+    },
+    "create_client_pairing": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "environments",
+        "clients",
+        "pairings"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/client-environments/pairings",
+      "retry": "none",
+      "sdk_method": "create",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "create_cloudflare_deployment": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "providers",
+        "cloudflare_deployments"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/cloudflare-deployments",
+      "retry": "none",
+      "sdk_method": "create",
+      "success_statuses": [
+        202
+      ],
+      "workspace_scoped": true
+    },
+    "create_connection": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "connections"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/connections",
+      "retry": "none",
+      "sdk_method": "create",
+      "success_statuses": [
+        201
+      ],
+      "workspace_scoped": true
+    },
+    "create_connector_provider": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "providers",
+        "connectors"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/connector-providers",
+      "retry": "none",
+      "sdk_method": "create",
+      "success_statuses": [
+        201
+      ],
+      "workspace_scoped": true
+    },
+    "create_connector_trigger": {
+      "idempotency_key": true,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "connectors",
+        "triggers"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/connector-triggers",
+      "retry": "idempotent_keyed_post",
+      "sdk_method": "create",
+      "success_statuses": [
+        200,
+        201
+      ],
+      "workspace_scoped": true
+    },
+    "create_dashboard": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "metrics",
+        "dashboards"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/metrics-dashboards",
+      "retry": "none",
+      "sdk_method": "create",
+      "success_statuses": [
+        201
+      ],
+      "workspace_scoped": true
+    },
+    "create_device": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "metrics",
+        "devices"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/devices",
+      "retry": "none",
+      "sdk_method": "create",
+      "success_statuses": [
+        201
+      ],
+      "workspace_scoped": true
+    },
+    "create_egress_credential": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "environments",
+        "egress_credentials"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/egress-credentials",
+      "retry": "none",
+      "sdk_method": "create",
+      "success_statuses": [
+        201
+      ],
+      "workspace_scoped": true
+    },
+    "create_environment": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "environments"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/environments",
+      "retry": "none",
+      "sdk_method": "create",
+      "success_statuses": [
+        201
+      ],
+      "workspace_scoped": true
+    },
+    "create_environment_provider": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "providers",
+        "environments"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/environment-providers",
+      "retry": "none",
+      "sdk_method": "create",
+      "success_statuses": [
+        201
+      ],
+      "workspace_scoped": true
+    },
+    "create_environment_template": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "environments",
+        "templates"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/environment-templates",
+      "retry": "none",
+      "sdk_method": "create",
+      "success_statuses": [
+        201
+      ],
+      "workspace_scoped": true
+    },
+    "create_file": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "memories",
+        "{memory_id}",
+        "files"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/memories/{memory_id}/files",
+      "retry": "none",
+      "sdk_method": "create",
+      "success_statuses": [
+        201
+      ],
+      "workspace_scoped": true
+    },
+    "create_finding": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "findings"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/findings",
+      "retry": "none",
+      "sdk_method": "create",
+      "success_statuses": [
+        201
+      ],
+      "workspace_scoped": true
+    },
+    "create_memory": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "memories"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/memories",
+      "retry": "none",
+      "sdk_method": "create",
+      "success_statuses": [
+        201
+      ],
+      "workspace_scoped": true
+    },
+    "create_memory_organization": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "memories",
+        "organizations"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/memory-organizations",
+      "retry": "none",
+      "sdk_method": "create",
+      "success_statuses": [
+        202
+      ],
+      "workspace_scoped": true
+    },
+    "create_memory_provider": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "providers",
+        "memories"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/memory-providers",
+      "retry": "none",
+      "sdk_method": "create",
+      "success_statuses": [
+        201
+      ],
+      "workspace_scoped": true
+    },
+    "create_metrics_data_source": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "metrics",
+        "data_sources"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/metrics-data-sources",
+      "retry": "none",
+      "sdk_method": "create",
+      "success_statuses": [
+        201
+      ],
+      "workspace_scoped": true
+    },
+    "create_model": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "models"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/models",
+      "retry": "none",
+      "sdk_method": "create",
+      "success_statuses": [
+        201
+      ],
+      "workspace_scoped": true
+    },
+    "create_model_provider": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "providers",
+        "models"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/model-providers",
+      "retry": "none",
+      "sdk_method": "create",
+      "success_statuses": [
+        201
+      ],
+      "workspace_scoped": true
+    },
+    "create_organization_grant": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "organizations",
+        "{organization_id}",
+        "grants"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/organizations/{organization_id}/grants",
+      "retry": "none",
+      "sdk_method": "create",
+      "success_statuses": [
+        201
+      ],
+      "workspace_scoped": false
+    },
+    "create_organization_invitation": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "organizations",
+        "{organization_id}",
+        "invitations"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/organizations/{organization_id}/invitations",
+      "retry": "none",
+      "sdk_method": "create",
+      "success_statuses": [
+        201
+      ],
+      "workspace_scoped": false
+    },
+    "create_realtime_session": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "realtime"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/realtime/sessions",
+      "retry": "none",
+      "sdk_method": "create_session",
+      "success_statuses": [
+        201
+      ],
+      "workspace_scoped": true
+    },
+    "create_schedule": {
+      "idempotency_key": true,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "schedules"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/schedules",
+      "retry": "idempotent_keyed_post",
+      "sdk_method": "create",
+      "success_statuses": [
+        200,
+        201
+      ],
+      "workspace_scoped": true
+    },
+    "create_service_account": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "workspaces",
+        "{workspace_id}",
+        "service_accounts"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/workspaces/{workspace_id}/service-accounts",
+      "retry": "none",
+      "sdk_method": "create",
+      "success_statuses": [
+        201
+      ],
+      "workspace_scoped": false
+    },
+    "create_service_account_key": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "workspaces",
+        "{workspace_id}",
+        "service_accounts",
+        "{account_id}",
+        "keys"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/workspaces/{workspace_id}/service-accounts/{account_id}/keys",
+      "retry": "none",
+      "sdk_method": "create",
+      "success_statuses": [
+        201
+      ],
+      "workspace_scoped": false
+    },
+    "create_session": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "sessions"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/sessions",
+      "retry": "none",
+      "sdk_method": "create",
+      "success_statuses": [
+        201
+      ],
+      "workspace_scoped": true
+    },
+    "create_skill": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "skills"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/skills",
+      "retry": "none",
+      "sdk_method": "create",
+      "success_statuses": [
+        201
+      ],
+      "workspace_scoped": true
+    },
+    "create_skill_revision": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "POST",
+      "node": [
+        "skills",
+        "{skill_id}",
+        "revisions"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/skills/{skill_id}/revisions",
+      "retry": "none",
+      "sdk_method": "create",
+      "success_statuses": [
+        201
+      ],
+      "workspace_scoped": true
+    },
+    "create_space": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "memories",
+        "spaces"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/memory-spaces",
+      "retry": "none",
+      "sdk_method": "create",
+      "success_statuses": [
+        201
+      ],
+      "workspace_scoped": true
+    },
+    "create_subscription": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "subscriptions"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/subscriptions",
+      "retry": "none",
+      "sdk_method": "create",
+      "success_statuses": [
+        201
+      ],
+      "workspace_scoped": true
+    },
+    "create_thread": {
+      "idempotency_key": true,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "threads"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/threads",
+      "retry": "idempotent_keyed_post",
+      "sdk_method": "create",
+      "success_statuses": [
+        200,
+        201
+      ],
+      "workspace_scoped": true
+    },
+    "create_upload": {
+      "idempotency_key": true,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "assets",
+        "uploads"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/uploads",
+      "retry": "idempotent_keyed_post",
+      "sdk_method": "create",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "create_user_key": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "users",
+        "me",
+        "keys"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/users/me/keys",
+      "retry": "none",
+      "sdk_method": "create",
+      "success_statuses": [
+        201
+      ],
+      "workspace_scoped": false
+    },
+    "create_web_provider": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "providers",
+        "web"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/web-providers",
+      "retry": "none",
+      "sdk_method": "create",
+      "success_statuses": [
+        201
+      ],
+      "workspace_scoped": true
+    },
+    "create_workspace": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "organizations",
+        "{organization_id}",
+        "workspaces"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/organizations/{organization_id}/workspaces",
+      "retry": "none",
+      "sdk_method": "create",
+      "success_statuses": [
+        201
+      ],
+      "workspace_scoped": false
+    },
+    "create_workspace_grant": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "workspaces",
+        "{workspace_id}",
+        "grants"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/workspaces/{workspace_id}/grants",
+      "retry": "none",
+      "sdk_method": "create",
+      "success_statuses": [
+        201
+      ],
+      "workspace_scoped": false
+    },
+    "create_workspace_invitation": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "workspaces",
+        "{workspace_id}",
+        "invitations"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/workspaces/{workspace_id}/invitations",
+      "retry": "none",
+      "sdk_method": "create",
+      "success_statuses": [
+        201
+      ],
+      "workspace_scoped": false
+    },
+    "define_connection_tools": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "connections",
+        "{connection_id}",
+        "tools",
+        "definitions"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/connections/{connection_id}/tools/definitions",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "define_connector_actions": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "providers",
+        "connectors",
+        "{provider_id}",
+        "apps",
+        "{app}",
+        "actions",
+        "definitions"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/connector-providers/{provider_id}/apps/{app}/actions/definitions",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "define_toolsets": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "agents",
+        "toolsets",
+        "definitions"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/toolsets/definitions",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "delete_agent_avatar": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "DELETE",
+      "node": [
+        "agents",
+        "{agent_id}",
+        "avatar"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/agents/{agent_id}/avatar",
+      "retry": "none",
+      "sdk_method": "delete",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "delete_browser_provider": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "DELETE",
+      "node": [
+        "providers",
+        "browsers",
+        "{provider_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/browser-providers/{provider_id}",
+      "retry": "none",
+      "sdk_method": "delete",
+      "success_statuses": [
+        204
+      ],
+      "workspace_scoped": true
+    },
+    "delete_connector_provider": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "DELETE",
+      "node": [
+        "providers",
+        "connectors",
+        "{provider_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/connector-providers/{provider_id}",
+      "retry": "none",
+      "sdk_method": "delete",
+      "success_statuses": [
+        204
+      ],
+      "workspace_scoped": true
+    },
+    "delete_dashboard": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "DELETE",
+      "node": [
+        "metrics",
+        "dashboards",
+        "{dashboard_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/metrics-dashboards/{dashboard_id}",
+      "retry": "none",
+      "sdk_method": "delete",
+      "success_statuses": [
+        204
+      ],
+      "workspace_scoped": true
+    },
+    "delete_device": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "DELETE",
+      "node": [
+        "metrics",
+        "devices",
+        "{device_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/devices/{device_id}",
+      "retry": "none",
+      "sdk_method": "delete",
+      "success_statuses": [
+        204
+      ],
+      "workspace_scoped": true
+    },
+    "delete_environment": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "DELETE",
+      "node": [
+        "environments",
+        "{environment_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/environments/{environment_id}",
+      "retry": "none",
+      "sdk_method": "delete",
+      "success_statuses": [
+        202
+      ],
+      "workspace_scoped": true
+    },
+    "delete_environment_provider": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "DELETE",
+      "node": [
+        "providers",
+        "environments",
+        "{provider_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/environment-providers/{provider_id}",
+      "retry": "none",
+      "sdk_method": "delete",
+      "success_statuses": [
+        204
+      ],
+      "workspace_scoped": true
+    },
+    "delete_file": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "DELETE",
+      "node": [
+        "memories",
+        "{memory_id}",
+        "files",
+        "{path}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/memories/{memory_id}/files/{path}",
+      "retry": "none",
+      "sdk_method": "delete",
+      "success_statuses": [
+        204
+      ],
+      "workspace_scoped": true
+    },
+    "delete_memory": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "DELETE",
+      "node": [
+        "memories",
+        "{memory_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/memories/{memory_id}",
+      "retry": "none",
+      "sdk_method": "delete",
+      "success_statuses": [
+        204
+      ],
+      "workspace_scoped": true
+    },
+    "delete_memory_provider": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "DELETE",
+      "node": [
+        "providers",
+        "memories",
+        "{provider_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/memory-providers/{provider_id}",
+      "retry": "none",
+      "sdk_method": "delete",
+      "success_statuses": [
+        204
+      ],
+      "workspace_scoped": true
+    },
+    "delete_metrics_data_source": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "DELETE",
+      "node": [
+        "metrics",
+        "data_sources",
+        "{source_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/metrics-data-sources/{source_id}",
+      "retry": "none",
+      "sdk_method": "delete",
+      "success_statuses": [
+        204
+      ],
+      "workspace_scoped": true
+    },
+    "delete_model_provider": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "DELETE",
+      "node": [
+        "providers",
+        "models",
+        "{provider_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/model-providers/{provider_id}",
+      "retry": "none",
+      "sdk_method": "delete",
+      "success_statuses": [
+        204
+      ],
+      "workspace_scoped": true
+    },
+    "delete_organization_grant": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "DELETE",
+      "node": [
+        "organizations",
+        "{organization_id}",
+        "grants",
+        "{grant_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/organizations/{organization_id}/grants/{grant_id}",
+      "retry": "none",
+      "sdk_method": "delete",
+      "success_statuses": [
+        204
+      ],
+      "workspace_scoped": false
+    },
+    "delete_organization_icon": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "DELETE",
+      "node": [
+        "organizations",
+        "{organization_id}",
+        "icon"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/organizations/{organization_id}/icon",
+      "retry": "none",
+      "sdk_method": "delete",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": false
+    },
+    "delete_record": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "DELETE",
+      "node": [
+        "memories",
+        "{memory_id}",
+        "records",
+        "{record_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/memories/{memory_id}/records/{record_id}",
+      "retry": "none",
+      "sdk_method": "delete",
+      "success_statuses": [
+        204
+      ],
+      "workspace_scoped": true
+    },
+    "delete_service_account": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "DELETE",
+      "node": [
+        "workspaces",
+        "{workspace_id}",
+        "service_accounts",
+        "{account_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/workspaces/{workspace_id}/service-accounts/{account_id}",
+      "retry": "none",
+      "sdk_method": "delete",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": false
+    },
+    "delete_space": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "DELETE",
+      "node": [
+        "memories",
+        "spaces",
+        "{space_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/memory-spaces/{space_id}",
+      "retry": "none",
+      "sdk_method": "delete",
+      "success_statuses": [
+        204
+      ],
+      "workspace_scoped": true
+    },
+    "delete_subscription": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "DELETE",
+      "node": [
+        "subscriptions",
+        "{subscription_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/subscriptions/{subscription_id}",
+      "retry": "none",
+      "sdk_method": "delete",
+      "success_statuses": [
+        204
+      ],
+      "workspace_scoped": true
+    },
+    "delete_user_avatar": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "DELETE",
+      "node": [
+        "users",
+        "me",
+        "avatar"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/users/me/avatar",
+      "retry": "none",
+      "sdk_method": "delete",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": false
+    },
+    "delete_web_provider": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "DELETE",
+      "node": [
+        "providers",
+        "web",
+        "{provider_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/web-providers/{provider_id}",
+      "retry": "none",
+      "sdk_method": "delete",
+      "success_statuses": [
+        204
+      ],
+      "workspace_scoped": true
+    },
+    "delete_workspace_grant": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "DELETE",
+      "node": [
+        "workspaces",
+        "{workspace_id}",
+        "grants",
+        "{grant_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/workspaces/{workspace_id}/grants/{grant_id}",
+      "retry": "none",
+      "sdk_method": "delete",
+      "success_statuses": [
+        204
+      ],
+      "workspace_scoped": false
+    },
+    "delete_workspace_icon": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "DELETE",
+      "node": [
+        "workspaces",
+        "{workspace_id}",
+        "icon"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/workspaces/{workspace_id}/icon",
+      "retry": "none",
+      "sdk_method": "delete",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": false
+    },
+    "disable_account": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "users",
+        "me"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/users/me/disable",
+      "retry": "none",
+      "sdk_method": "disable",
+      "success_statuses": [
+        204
+      ],
+      "workspace_scoped": false
+    },
+    "discard_organization_candidate": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "memories",
+        "organizations",
+        "{organization_id}",
+        "candidate"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/memory-organizations/{organization_id}/candidate/discard",
+      "retry": "none",
+      "sdk_method": "discard",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "disconnect_model_authorization": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "DELETE",
+      "node": [
+        "providers",
+        "models",
+        "{provider_id}",
+        "authorization"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/model-providers/{provider_id}/authorization",
+      "retry": "none",
+      "sdk_method": "delete",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "discover_model_provider_models": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "providers",
+        "models",
+        "{provider_id}",
+        "models"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/model-providers/{provider_id}/models",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "dispatch_schedule": {
+      "idempotency_key": true,
+      "if_match": "required",
+      "method": "POST",
+      "node": [
+        "schedules",
+        "{schedule_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/schedules/{schedule_id}/dispatch",
+      "retry": "idempotent_keyed_post",
+      "sdk_method": "dispatch",
+      "success_statuses": [
+        200,
+        202
+      ],
+      "workspace_scoped": true
+    },
+    "duplicate_agent": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "agents",
+        "{agent_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/agents/{agent_id}/duplicate",
+      "retry": "none",
+      "sdk_method": "duplicate",
+      "success_statuses": [
+        201
+      ],
+      "workspace_scoped": true
+    },
+    "duplicate_environment_template": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "environments",
+        "templates",
+        "{template_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/environment-templates/{template_id}/duplicate",
+      "retry": "none",
+      "sdk_method": "duplicate",
+      "success_statuses": [
+        201
+      ],
+      "workspace_scoped": true
+    },
+    "duplicate_model": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "models",
+        "{key}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/models/{key}/duplicate",
+      "retry": "none",
+      "sdk_method": "duplicate",
+      "success_statuses": [
+        201
+      ],
+      "workspace_scoped": true
+    },
+    "duplicate_schedule": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "schedules",
+        "{schedule_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/schedules/{schedule_id}/duplicate",
+      "retry": "none",
+      "sdk_method": "duplicate",
+      "success_statuses": [
+        201
+      ],
+      "workspace_scoped": true
+    },
+    "duplicate_skill": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "skills",
+        "{skill_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/skills/{skill_id}/duplicate",
+      "retry": "none",
+      "sdk_method": "duplicate",
+      "success_statuses": [
+        201
+      ],
+      "workspace_scoped": true
+    },
+    "edit_entry": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "PATCH",
+      "node": [
+        "threads",
+        "{thread_id}",
+        "inbox",
+        "{entry_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/threads/{thread_id}/inbox/{entry_id}",
+      "retry": "none",
+      "sdk_method": "edit",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "enable_schedule": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "POST",
+      "node": [
+        "schedules",
+        "{schedule_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/schedules/{schedule_id}/enable",
+      "retry": "none",
+      "sdk_method": "enable",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "environment_provider_references": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "providers",
+        "environments",
+        "{provider_id}",
+        "references"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/environment-providers/{provider_id}/references",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "fork_run": {
+      "idempotency_key": true,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "runs",
+        "{run_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/runs/{run_id}/fork",
+      "retry": "idempotent_keyed_post",
+      "sdk_method": "fork",
+      "success_statuses": [
+        200,
+        201
+      ],
+      "workspace_scoped": true
+    },
+    "get_agent": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "agents",
+        "{agent_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/agents/{agent_id}",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "get_agent_avatar": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "agents",
+        "{agent_id}",
+        "avatar"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/agents/{agent_id}/avatar",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "get_agent_revision": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "agents",
+        "{agent_id}",
+        "revisions",
+        "{revision_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/agents/{agent_id}/revisions/{revision_id}",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "get_asset": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "assets",
+        "{asset_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/assets/{asset_id}",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "get_binding": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "threads",
+        "{thread_id}",
+        "browser"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/threads/{thread_id}/browser",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "get_browser": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "browsers",
+        "{browser_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/browsers/{browser_id}",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "get_browser_provider": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "providers",
+        "browsers",
+        "{provider_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/browser-providers/{provider_id}",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "get_builtin_skill": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "skills",
+        "builtin",
+        "{name}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/builtin-skills/{name}",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "get_client_environment": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "environments",
+        "clients",
+        "{environment_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/client-environments/{environment_id}",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "get_client_pairing": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "environments",
+        "clients",
+        "pairings",
+        "{pairing_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/client-environments/pairings/{pairing_id}",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "get_cloudflare_deployment": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "providers",
+        "cloudflare_deployments",
+        "{deployment_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/cloudflare-deployments/{deployment_id}",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "get_collector_status": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "environments",
+        "{environment_id}",
+        "metrics",
+        "collector"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/environments/{environment_id}/metrics/collector",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "get_connection": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "connections",
+        "{connection_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/connections/{connection_id}",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "get_connector_app": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "providers",
+        "connectors",
+        "{provider_id}",
+        "apps",
+        "{app}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/connector-providers/{provider_id}/apps/{app}",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "get_connector_event": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "connectors",
+        "events",
+        "{event_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/connector-events/{event_id}",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "get_connector_event_type": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "providers",
+        "connectors",
+        "{provider_id}",
+        "apps",
+        "{app}",
+        "event_types",
+        "{event_type}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/connector-providers/{provider_id}/apps/{app}/event-types/{event_type}",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "get_connector_event_webhook": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "providers",
+        "connectors",
+        "{provider_id}",
+        "event_webhook"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/connector-providers/{provider_id}/event-webhook",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "get_connector_provider": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "providers",
+        "connectors",
+        "{provider_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/connector-providers/{provider_id}",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "get_connector_trigger": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "connectors",
+        "triggers",
+        "{trigger_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/connector-triggers/{trigger_id}",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "get_dashboard": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "metrics",
+        "dashboards",
+        "{dashboard_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/metrics-dashboards/{dashboard_id}",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "get_dashboard_preset": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "metrics",
+        "dashboards",
+        "preset"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/metrics-dashboards/preset",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "get_desktop_control": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "environments",
+        "{environment_id}",
+        "desktop_control"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/environments/{environment_id}/desktop-control",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "get_device": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "metrics",
+        "devices",
+        "{device_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/devices/{device_id}",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "get_egress_credential": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "environments",
+        "egress_credentials",
+        "{credential_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/egress-credentials/{credential_id}",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "get_environment": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "environments",
+        "{environment_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/environments/{environment_id}",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "get_environment_creation": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "environments",
+        "{environment_id}",
+        "creation"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/environments/{environment_id}/creation",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "get_environment_desktop_preview": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "environments",
+        "{environment_id}",
+        "desktop_preview"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/environments/{environment_id}/desktop-preview",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "get_environment_provider": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "providers",
+        "environments",
+        "{provider_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/environment-providers/{provider_id}",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "get_environment_template": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "environments",
+        "templates",
+        "{template_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/environment-templates/{template_id}",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "get_finding": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "findings",
+        "{finding_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/findings/{finding_id}",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "get_inbox_entry": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "threads",
+        "{thread_id}",
+        "inbox",
+        "{entry_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/threads/{thread_id}/inbox/{entry_id}",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "get_kubernetes_environment_diagnostics": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "environments",
+        "{environment_id}",
+        "kubernetes",
+        "diagnostics"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/environments/{environment_id}/kubernetes/diagnostics",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "get_kubernetes_environment_logs": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "environments",
+        "{environment_id}",
+        "kubernetes",
+        "logs"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/environments/{environment_id}/kubernetes/logs",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "get_media_defaults": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "models",
+        "media_defaults"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/media-understanding-defaults",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "get_memory": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "memories",
+        "{memory_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/memories/{memory_id}",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "get_memory_automation": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "memories",
+        "{memory_id}",
+        "organization"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/memories/{memory_id}/organization",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "get_memory_organization": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "memories",
+        "organizations",
+        "{organization_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/memory-organizations/{organization_id}",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "get_memory_provider": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "providers",
+        "memories",
+        "{provider_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/memory-providers/{provider_id}",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "get_memory_revision": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "memories",
+        "{memory_id}",
+        "revisions",
+        "{seq}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/memories/{memory_id}/revisions/{seq}",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "get_message_authors": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "sessions",
+        "{session_id}",
+        "message_authors"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/sessions/{session_id}/message-authors",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "get_metrics_capabilities": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "metrics",
+        "data_sources",
+        "capabilities"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/metrics-data-sources/capabilities",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "get_metrics_data_source": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "metrics",
+        "data_sources",
+        "{source_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/metrics-data-sources/{source_id}",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "get_metrics_deployment_preset": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "metrics",
+        "data_sources",
+        "deployment_preset"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/metrics-data-sources/deployment-preset",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "get_model": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "models",
+        "{key}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/models/{key}",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "get_model_catalog": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "models",
+        "catalog"
+      ],
+      "pagination": "hybrid",
+      "path": "/api/v1/model-catalog",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": false
+    },
+    "get_model_provider": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "providers",
+        "models",
+        "{provider_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/model-providers/{provider_id}",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "get_organization": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "organizations",
+        "{organization_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/organizations/{organization_id}",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": false
+    },
+    "get_organization_candidate": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "memories",
+        "organizations",
+        "{organization_id}",
+        "candidate"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/memory-organizations/{organization_id}/candidate",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "get_organization_candidate_diff": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "memories",
+        "organizations",
+        "{organization_id}",
+        "candidate",
+        "diff"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/memory-organizations/{organization_id}/candidate/diff",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "get_organization_candidate_file": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "memories",
+        "organizations",
+        "{organization_id}",
+        "candidate",
+        "file"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/memory-organizations/{organization_id}/candidate/file",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "get_organization_candidate_replacement": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "memories",
+        "organizations",
+        "{organization_id}",
+        "candidate",
+        "replacement"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/memory-organizations/{organization_id}/candidate/replacement",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "get_organization_icon": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "organizations",
+        "{organization_id}",
+        "icon"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/organizations/{organization_id}/icon",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": false
+    },
+    "get_profile": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "users",
+        "me"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/users/me",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": false
+    },
+    "get_redirect_uri": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "connections",
+        "redirect_uri"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/connections/redirect-uri",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": false
+    },
+    "get_run": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "runs",
+        "{run_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/runs/{run_id}",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "get_run_agent": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "runs",
+        "{run_id}",
+        "agent"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/runs/{run_id}/agent",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "get_run_attempt": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "runs",
+        "{run_id}",
+        "attempts",
+        "{attempt_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/runs/{run_id}/attempts/{attempt_id}",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "get_run_content": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "runs",
+        "{run_id}",
+        "contents",
+        "{content_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/runs/{run_id}/contents/{content_id}",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "get_run_lineage": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "runs",
+        "{run_id}",
+        "lineage"
+      ],
+      "pagination": "cursor",
+      "path": "/api/v1/runs/{run_id}/lineage",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "get_schedule": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "schedules",
+        "{schedule_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/schedules/{schedule_id}",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "get_schedule_occurrence": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "schedules",
+        "{schedule_id}",
+        "occurrences",
+        "{occurrence_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/schedules/{schedule_id}/occurrences/{occurrence_id}",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "get_schedule_status": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "schedules",
+        "{schedule_id}",
+        "status"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/schedules/{schedule_id}/status",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "get_service_account": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "workspaces",
+        "{workspace_id}",
+        "service_accounts",
+        "{account_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/workspaces/{workspace_id}/service-accounts/{account_id}",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": false
+    },
+    "get_session": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "sessions",
+        "{session_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/sessions/{session_id}",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "get_session_binding": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "threads",
+        "{thread_id}",
+        "session_bindings",
+        "{environment_id}",
+        "{name}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/threads/{thread_id}/session-bindings/{environment_id}/{name}",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "get_skill": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "skills",
+        "{skill_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/skills/{skill_id}",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "get_skill_revision": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "skills",
+        "{skill_id}",
+        "revisions",
+        "{revision_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/skills/{skill_id}/revisions/{revision_id}",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "get_space": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "memories",
+        "spaces",
+        "{space_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/memory-spaces/{space_id}",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "get_space_organization": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "memories",
+        "spaces",
+        "{space_id}",
+        "organization"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/memory-spaces/{space_id}/organization",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "get_subscription": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "subscriptions",
+        "{subscription_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/subscriptions/{subscription_id}",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "get_thread": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "threads",
+        "{thread_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/threads/{thread_id}",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "get_tool_execution": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "threads",
+        "{thread_id}",
+        "tool_executions",
+        "{execution_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/threads/{thread_id}/tool-executions/{execution_id}",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "get_tool_execution_result": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "threads",
+        "{thread_id}",
+        "tool_executions",
+        "{execution_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/threads/{thread_id}/tool-executions/{execution_id}/result",
+      "retry": "safe_read",
+      "sdk_method": "result",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "get_trace": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "traces",
+        "{trace_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/traces/{trace_id}",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "get_trace_backend": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "traces",
+        "backend"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/trace-backend",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "get_trace_span": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "traces",
+        "{trace_id}",
+        "spans",
+        "{span_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/traces/{trace_id}/spans/{span_id}",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "get_update_notices": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "organizations",
+        "{organization_id}",
+        "update_notices"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/organizations/{organization_id}/update-notices",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": false
+    },
+    "get_user_avatar": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "users",
+        "{user_id}",
+        "avatar"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/users/{user_id}/avatar",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": false
+    },
+    "get_web_provider": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "providers",
+        "web",
+        "{provider_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/web-providers/{provider_id}",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "get_workspace": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "workspaces",
+        "{workspace_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/workspaces/{workspace_id}",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": false
+    },
+    "get_workspace_icon": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "workspaces",
+        "{workspace_id}",
+        "icon"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/workspaces/{workspace_id}/icon",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": false
+    },
+    "get_workspace_storage": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "assets",
+        "storage"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/storage",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "handback_browser": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "POST",
+      "node": [
+        "browsers",
+        "{browser_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/browsers/{browser_id}/handback",
+      "retry": "none",
+      "sdk_method": "handback",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "health": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [],
+      "pagination": "none",
+      "path": "/healthz",
+      "retry": "safe_read",
+      "sdk_method": "health",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": false
+    },
+    "index_connection_tools": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "connections",
+        "{connection_id}",
+        "tools",
+        "index"
+      ],
+      "pagination": "cursor",
+      "path": "/api/v1/connections/{connection_id}/tools/index",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "index_connector_actions": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "providers",
+        "connectors",
+        "{provider_id}",
+        "apps",
+        "{app}",
+        "actions",
+        "index"
+      ],
+      "pagination": "cursor",
+      "path": "/api/v1/connector-providers/{provider_id}/apps/{app}/actions/index",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "index_toolsets": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "agents",
+        "toolsets",
+        "index"
+      ],
+      "pagination": "cursor",
+      "path": "/api/v1/toolsets/index",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "interrupt_run": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "runs",
+        "{run_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/runs/{run_id}/interrupt",
+      "retry": "safe_repeat_post",
+      "sdk_method": "cancel",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "list_account_audit_events": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "users",
+        "me",
+        "audit_events"
+      ],
+      "pagination": "cursor",
+      "path": "/api/v1/users/me/audit-events",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": false
+    },
+    "list_agent_revisions": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "agents",
+        "{agent_id}",
+        "revisions"
+      ],
+      "pagination": "cursor",
+      "path": "/api/v1/agents/{agent_id}/revisions",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "list_agents": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "agents"
+      ],
+      "pagination": "cursor",
+      "path": "/api/v1/agents",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "list_app_plugins": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "organizations",
+        "{organization_id}",
+        "app_plugins"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/organizations/{organization_id}/app-plugins",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": false
+    },
+    "list_assets": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "assets"
+      ],
+      "pagination": "cursor",
+      "path": "/api/v1/assets",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "list_attempt_spans": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "runs",
+        "{run_id}",
+        "attempts",
+        "{attempt_id}",
+        "trace"
+      ],
+      "pagination": "cursor",
+      "path": "/api/v1/runs/{run_id}/attempts/{attempt_id}/trace",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "list_browser_providers": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "providers",
+        "browsers"
+      ],
+      "pagination": "cursor",
+      "path": "/api/v1/browser-providers",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "list_browsers": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "browsers"
+      ],
+      "pagination": "cursor",
+      "path": "/api/v1/browsers",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "list_builtin_skills": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "skills",
+        "builtin"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/builtin-skills",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "list_cloudflare_deployments": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "providers",
+        "cloudflare_deployments"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/cloudflare-deployments",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "list_connection_tools": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "connections",
+        "{connection_id}",
+        "tools"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/connections/{connection_id}/tools",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "list_connections": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "connections"
+      ],
+      "pagination": "cursor",
+      "path": "/api/v1/connections",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "list_connector_actions": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "providers",
+        "connectors",
+        "{provider_id}",
+        "apps",
+        "{app}",
+        "actions"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/connector-providers/{provider_id}/apps/{app}/actions",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "list_connector_apps": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "providers",
+        "connectors",
+        "{provider_id}",
+        "apps"
+      ],
+      "pagination": "cursor",
+      "path": "/api/v1/connector-providers/{provider_id}/apps",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "list_connector_event_types": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "providers",
+        "connectors",
+        "{provider_id}",
+        "apps",
+        "{app}",
+        "event_types"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/connector-providers/{provider_id}/apps/{app}/event-types",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "list_connector_events": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "connectors",
+        "events"
+      ],
+      "pagination": "cursor",
+      "path": "/api/v1/connector-events",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "list_connector_providers": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "providers",
+        "connectors"
+      ],
+      "pagination": "cursor",
+      "path": "/api/v1/connector-providers",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "list_connector_triggers": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "connectors",
+        "triggers"
+      ],
+      "pagination": "cursor",
+      "path": "/api/v1/connector-triggers",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "list_credential_sessions": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "environments",
+        "egress_credentials",
+        "{credential_id}",
+        "sessions"
+      ],
+      "pagination": "cursor",
+      "path": "/api/v1/egress-credentials/{credential_id}/sessions",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "list_dashboards": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "metrics",
+        "dashboards"
+      ],
+      "pagination": "cursor",
+      "path": "/api/v1/metrics-dashboards",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "list_deliveries": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "subscriptions",
+        "{subscription_id}",
+        "deliveries"
+      ],
+      "pagination": "cursor",
+      "path": "/api/v1/subscriptions/{subscription_id}/deliveries",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "list_devices": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "metrics",
+        "devices"
+      ],
+      "pagination": "cursor",
+      "path": "/api/v1/devices",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "list_egress_credentials": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "environments",
+        "egress_credentials"
+      ],
+      "pagination": "cursor",
+      "path": "/api/v1/egress-credentials",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "list_environment_credential_sessions": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "environments",
+        "{environment_id}",
+        "credential_sessions"
+      ],
+      "pagination": "cursor",
+      "path": "/api/v1/environments/{environment_id}/credential-sessions",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "list_environment_mounts": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "threads",
+        "{thread_id}",
+        "environments"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/threads/{thread_id}/environments",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "list_environment_providers": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "providers",
+        "environments"
+      ],
+      "pagination": "cursor",
+      "path": "/api/v1/environment-providers",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "list_environment_templates": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "environments",
+        "templates"
+      ],
+      "pagination": "cursor",
+      "path": "/api/v1/environment-templates",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "list_environments": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "environments"
+      ],
+      "pagination": "cursor",
+      "path": "/api/v1/environments",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "list_files": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "memories",
+        "{memory_id}",
+        "files"
+      ],
+      "pagination": "cursor",
+      "path": "/api/v1/memories/{memory_id}/files",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "list_finding_analyses": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "findings",
+        "analyses"
+      ],
+      "pagination": "cursor",
+      "path": "/api/v1/finding-analyses",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "list_findings": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "findings"
+      ],
+      "pagination": "cursor",
+      "path": "/api/v1/findings",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "list_inbox": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "threads",
+        "{thread_id}",
+        "inbox"
+      ],
+      "pagination": "cursor",
+      "path": "/api/v1/threads/{thread_id}/inbox",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "list_login_sessions": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "users",
+        "me",
+        "login_sessions"
+      ],
+      "pagination": "cursor",
+      "path": "/api/v1/users/me/login-sessions",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": false
+    },
+    "list_mcp_inputs": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "runs",
+        "{run_id}",
+        "mcp_inputs"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/runs/{run_id}/mcp-inputs",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "list_mcp_servers": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "connections",
+        "mcp_servers"
+      ],
+      "pagination": "cursor",
+      "path": "/api/v1/mcp-servers",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": false
+    },
+    "list_members": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "organizations",
+        "{organization_id}",
+        "members"
+      ],
+      "pagination": "cursor",
+      "path": "/api/v1/organizations/{organization_id}/members",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": false
+    },
+    "list_memories": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "memories"
+      ],
+      "pagination": "cursor",
+      "path": "/api/v1/memories",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "list_memory_guidance_presets": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "memories",
+        "guidance_presets"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/memories/guidance-presets",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "list_memory_mounts": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "threads",
+        "{thread_id}",
+        "memories"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/threads/{thread_id}/memories",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "list_memory_organizations": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "memories",
+        "organizations"
+      ],
+      "pagination": "cursor",
+      "path": "/api/v1/memory-organizations",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "list_memory_providers": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "providers",
+        "memories"
+      ],
+      "pagination": "cursor",
+      "path": "/api/v1/memory-providers",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "list_memory_revisions": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "memories",
+        "{memory_id}",
+        "revisions"
+      ],
+      "pagination": "cursor",
+      "path": "/api/v1/memories/{memory_id}/revisions",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "list_metrics_data_sources": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "metrics",
+        "data_sources"
+      ],
+      "pagination": "cursor",
+      "path": "/api/v1/metrics-data-sources",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "list_model_providers": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "providers",
+        "models"
+      ],
+      "pagination": "cursor",
+      "path": "/api/v1/model-providers",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "list_models": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "models"
+      ],
+      "pagination": "cursor",
+      "path": "/api/v1/models",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "list_organization_audit_events": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "organizations",
+        "{organization_id}",
+        "audit_events"
+      ],
+      "pagination": "cursor",
+      "path": "/api/v1/organizations/{organization_id}/audit-events",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": false
+    },
+    "list_organization_grants": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "organizations",
+        "{organization_id}",
+        "grants"
+      ],
+      "pagination": "cursor",
+      "path": "/api/v1/organizations/{organization_id}/grants",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": false
+    },
+    "list_organization_invitations": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "organizations",
+        "{organization_id}",
+        "invitations"
+      ],
+      "pagination": "cursor",
+      "path": "/api/v1/organizations/{organization_id}/invitations",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": false
+    },
+    "list_organization_workspaces": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "organizations",
+        "{organization_id}",
+        "workspaces"
+      ],
+      "pagination": "cursor",
+      "path": "/api/v1/organizations/{organization_id}/workspaces",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": false
+    },
+    "list_organizations": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "organizations"
+      ],
+      "pagination": "cursor",
+      "path": "/api/v1/organizations",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": false
+    },
+    "list_plugins": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "agents",
+        "plugins"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/plugins",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "list_provider_types": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "providers",
+        "types",
+        "{kind}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/provider-types/{kind}",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": false
+    },
+    "list_records": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "memories",
+        "{memory_id}",
+        "records"
+      ],
+      "pagination": "cursor",
+      "path": "/api/v1/memories/{memory_id}/records",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "list_run_attempts": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "runs",
+        "{run_id}",
+        "attempts"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/runs/{run_id}/attempts",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "list_run_items": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "runs",
+        "{run_id}",
+        "items"
+      ],
+      "pagination": "ordinal",
+      "path": "/api/v1/runs/{run_id}/items",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "list_run_usage": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "usage",
+        "runs"
+      ],
+      "pagination": "cursor",
+      "path": "/api/v1/usage/runs",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "list_runs": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "runs"
+      ],
+      "pagination": "cursor",
+      "path": "/api/v1/runs",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "list_schedule_occurrences": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "schedules",
+        "{schedule_id}",
+        "occurrences"
+      ],
+      "pagination": "cursor",
+      "path": "/api/v1/schedules/{schedule_id}/occurrences",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "list_schedules": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "schedules"
+      ],
+      "pagination": "cursor",
+      "path": "/api/v1/schedules",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "list_service_account_keys": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "workspaces",
+        "{workspace_id}",
+        "service_accounts",
+        "{account_id}",
+        "keys"
+      ],
+      "pagination": "cursor",
+      "path": "/api/v1/workspaces/{workspace_id}/service-accounts/{account_id}/keys",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": false
+    },
+    "list_service_accounts": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "workspaces",
+        "{workspace_id}",
+        "service_accounts"
+      ],
+      "pagination": "cursor",
+      "path": "/api/v1/workspaces/{workspace_id}/service-accounts",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": false
+    },
+    "list_session_threads": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "sessions",
+        "{session_id}",
+        "threads"
+      ],
+      "pagination": "cursor",
+      "path": "/api/v1/sessions/{session_id}/threads",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "list_session_usage": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "usage",
+        "sessions"
+      ],
+      "pagination": "cursor",
+      "path": "/api/v1/usage/sessions",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "list_sessions": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "sessions"
+      ],
+      "pagination": "cursor",
+      "path": "/api/v1/sessions",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "list_skill_revisions": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "skills",
+        "{skill_id}",
+        "revisions"
+      ],
+      "pagination": "cursor",
+      "path": "/api/v1/skills/{skill_id}/revisions",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "list_skills": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "skills"
+      ],
+      "pagination": "cursor",
+      "path": "/api/v1/skills",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "list_space_organizations": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "memories",
+        "spaces",
+        "{space_id}",
+        "organizations"
+      ],
+      "pagination": "cursor",
+      "path": "/api/v1/memory-spaces/{space_id}/organizations",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "list_space_sessions": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "memories",
+        "spaces",
+        "{space_id}",
+        "sessions"
+      ],
+      "pagination": "cursor",
+      "path": "/api/v1/memory-spaces/{space_id}/sessions",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "list_spaces": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "memories",
+        "spaces"
+      ],
+      "pagination": "cursor",
+      "path": "/api/v1/memory-spaces",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "list_subscriptions": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "subscriptions"
+      ],
+      "pagination": "cursor",
+      "path": "/api/v1/subscriptions",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "list_thread_runs": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "threads",
+        "{thread_id}",
+        "runs"
+      ],
+      "pagination": "cursor",
+      "path": "/api/v1/threads/{thread_id}/runs",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "list_threads": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "threads"
+      ],
+      "pagination": "cursor",
+      "path": "/api/v1/threads",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "list_tool_executions": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "threads",
+        "{thread_id}",
+        "tool_executions"
+      ],
+      "pagination": "cursor",
+      "path": "/api/v1/threads/{thread_id}/tool-executions",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "list_toolsets": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "agents",
+        "toolsets"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/toolsets",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "list_trace_spans": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "traces",
+        "{trace_id}",
+        "spans"
+      ],
+      "pagination": "cursor",
+      "path": "/api/v1/traces/{trace_id}/spans",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "list_traces": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "traces"
+      ],
+      "pagination": "cursor",
+      "path": "/api/v1/traces",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "list_usage_members": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "usage",
+        "members"
+      ],
+      "pagination": "cursor",
+      "path": "/api/v1/usage/members",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "list_user_keys": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "users",
+        "me",
+        "keys"
+      ],
+      "pagination": "cursor",
+      "path": "/api/v1/users/me/keys",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": false
+    },
+    "list_web_providers": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "providers",
+        "web"
+      ],
+      "pagination": "cursor",
+      "path": "/api/v1/web-providers",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "list_workspace_audit_events": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "workspaces",
+        "{workspace_id}",
+        "audit_events"
+      ],
+      "pagination": "cursor",
+      "path": "/api/v1/workspaces/{workspace_id}/audit-events",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": false
+    },
+    "list_workspace_grants": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "workspaces",
+        "{workspace_id}",
+        "grants"
+      ],
+      "pagination": "cursor",
+      "path": "/api/v1/workspaces/{workspace_id}/grants",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": false
+    },
+    "list_workspace_invitations": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "workspaces",
+        "{workspace_id}",
+        "invitations"
+      ],
+      "pagination": "cursor",
+      "path": "/api/v1/workspaces/{workspace_id}/invitations",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": false
+    },
+    "list_workspace_keys": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "workspaces",
+        "{workspace_id}",
+        "keys"
+      ],
+      "pagination": "cursor",
+      "path": "/api/v1/workspaces/{workspace_id}/keys",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": false
+    },
+    "list_workspaces": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "workspaces"
+      ],
+      "pagination": "cursor",
+      "path": "/api/v1/workspaces",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": false
+    },
+    "logout": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "auth"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/auth/logout",
+      "retry": "none",
+      "sdk_method": "logout",
+      "success_statuses": [
+        200,
+        204
+      ],
+      "workspace_scoped": false
+    },
+    "model_authorization": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "providers",
+        "models",
+        "{provider_id}",
+        "authorization"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/model-providers/{provider_id}/authorization",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "model_request_metrics": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "usage",
+        "records",
+        "{record_id}",
+        "metrics"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/usage/records/{record_id}/metrics",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "move_file": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "POST",
+      "node": [
+        "memories",
+        "{memory_id}",
+        "files"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/memories/{memory_id}/files/move",
+      "retry": "none",
+      "sdk_method": "move",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "observe_tool_execution": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "threads",
+        "{thread_id}",
+        "tool_executions",
+        "{execution_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/threads/{thread_id}/tool-executions/{execution_id}/observation",
+      "retry": "safe_read",
+      "sdk_method": "observation",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "open_desktop_viewer": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "environments",
+        "{environment_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/environments/{environment_id}/desktop-viewer",
+      "retry": "none",
+      "sdk_method": "desktop_viewer",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "open_run_app": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "runs",
+        "{run_id}",
+        "apps",
+        "{app_id}",
+        "open"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/runs/{run_id}/apps/{app_id}/open",
+      "retry": "none",
+      "sdk_method": "create",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "organize_space": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "memories",
+        "spaces",
+        "{space_id}",
+        "organizations"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/memory-spaces/{space_id}/organizations",
+      "retry": "none",
+      "sdk_method": "create",
+      "success_statuses": [
+        202
+      ],
+      "workspace_scoped": true
+    },
+    "password_login": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "auth"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/auth/login",
+      "retry": "none",
+      "sdk_method": "login",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": false
+    },
+    "pause_schedule": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "POST",
+      "node": [
+        "schedules",
+        "{schedule_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/schedules/{schedule_id}/pause",
+      "retry": "none",
+      "sdk_method": "pause",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "prepare_browser": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "browsers",
+        "{browser_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/browsers/{browser_id}/prepare",
+      "retry": "none",
+      "sdk_method": "prepare",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "prepare_composer": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "agents"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/agent-composer",
+      "retry": "none",
+      "sdk_method": "prepare_composer",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "prepare_finding_agent": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "findings"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/finding-agent",
+      "retry": "none",
+      "sdk_method": "prepare_agent",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "preview_schedule": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "schedules",
+        "preview"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/schedules/preview",
+      "retry": "safe_repeat_post",
+      "sdk_method": "create",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "purge_history": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "DELETE",
+      "node": [
+        "memories",
+        "{memory_id}",
+        "revisions"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/memories/{memory_id}/revisions",
+      "retry": "none",
+      "sdk_method": "delete",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "put_agent_avatar": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "PUT",
+      "node": [
+        "agents",
+        "{agent_id}",
+        "avatar"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/agents/{agent_id}/avatar",
+      "retry": "none",
+      "sdk_method": "replace",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "put_organization_icon": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "PUT",
+      "node": [
+        "organizations",
+        "{organization_id}",
+        "icon"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/organizations/{organization_id}/icon",
+      "retry": "none",
+      "sdk_method": "replace",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": false
+    },
+    "put_user_avatar": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "PUT",
+      "node": [
+        "users",
+        "me",
+        "avatar"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/users/me/avatar",
+      "retry": "none",
+      "sdk_method": "replace",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": false
+    },
+    "put_workspace_icon": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "PUT",
+      "node": [
+        "workspaces",
+        "{workspace_id}",
+        "icon"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/workspaces/{workspace_id}/icon",
+      "retry": "none",
+      "sdk_method": "replace",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": false
+    },
+    "query_device_metrics": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "metrics",
+        "devices",
+        "{device_id}",
+        "metrics"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/devices/{device_id}/metrics/query",
+      "retry": "safe_repeat_post",
+      "sdk_method": "query",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "query_environment_metrics": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "environments",
+        "{environment_id}",
+        "metrics"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/environments/{environment_id}/metrics/query",
+      "retry": "safe_repeat_post",
+      "sdk_method": "query",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "query_metrics_data_source": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "metrics",
+        "data_sources",
+        "{source_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/metrics-data-sources/{source_id}/query",
+      "retry": "safe_repeat_post",
+      "sdk_method": "query",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "read_asset_content": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "assets",
+        "{asset_id}",
+        "content"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/assets/{asset_id}/content",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "read_builtin_skill_archive": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "skills",
+        "builtin",
+        "{name}",
+        "content"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/builtin-skills/{name}/content",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "read_file": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "memories",
+        "{memory_id}",
+        "files",
+        "{path}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/memories/{memory_id}/files/{path}",
+      "retry": "safe_read",
+      "sdk_method": "read",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "read_run_app_resource": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "runs",
+        "{run_id}",
+        "apps",
+        "{app_id}",
+        "resources",
+        "read"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/runs/{run_id}/apps/{app_id}/resources/read",
+      "retry": "none",
+      "sdk_method": "create",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "read_run_item_content": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "runs",
+        "{run_id}",
+        "items",
+        "{item_id}",
+        "content"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/runs/{run_id}/items/{item_id}/content",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "read_skill_archive": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "skills",
+        "{skill_id}",
+        "revisions",
+        "{revision_id}",
+        "content"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/skills/{skill_id}/revisions/{revision_id}/content",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "read_skill_file": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "skills",
+        "{skill_id}",
+        "revisions",
+        "{revision_id}",
+        "files",
+        "{path}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/skills/{skill_id}/revisions/{revision_id}/files/{path}",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "read_span_content": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "traces",
+        "{trace_id}",
+        "spans",
+        "{span_id}",
+        "content"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/traces/{trace_id}/spans/{span_id}/content",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "ready": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [],
+      "pagination": "none",
+      "path": "/readyz",
+      "retry": "safe_read",
+      "sdk_method": "ready",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": false
+    },
+    "realtime_availability": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "realtime"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/realtime",
+      "retry": "safe_read",
+      "sdk_method": "availability",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "recognize_client_pairing": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "environments",
+        "clients",
+        "pairings",
+        "{pairing_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/client-environments/pairings/{pairing_id}/recognize",
+      "retry": "none",
+      "sdk_method": "recognize",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": false
+    },
+    "redeliver": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "subscriptions",
+        "{subscription_id}",
+        "deliveries",
+        "{delivery_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/subscriptions/{subscription_id}/deliveries/{delivery_id}/redeliver",
+      "retry": "none",
+      "sdk_method": "redeliver",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "register_client_environment": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "environments",
+        "clients"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/client-environments",
+      "retry": "none",
+      "sdk_method": "create",
+      "success_statuses": [
+        200,
+        201
+      ],
+      "workspace_scoped": true
+    },
+    "release_browser": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "POST",
+      "node": [
+        "browsers",
+        "{browser_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/browsers/{browser_id}/release",
+      "retry": "none",
+      "sdk_method": "release",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "remove_environment_mount": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "DELETE",
+      "node": [
+        "threads",
+        "{thread_id}",
+        "environments",
+        "{name}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/threads/{thread_id}/environments/{name}",
+      "retry": "none",
+      "sdk_method": "delete",
+      "success_statuses": [
+        204
+      ],
+      "workspace_scoped": true
+    },
+    "remove_memory_mount": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "DELETE",
+      "node": [
+        "threads",
+        "{thread_id}",
+        "memories",
+        "{name}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/threads/{thread_id}/memories/{name}",
+      "retry": "none",
+      "sdk_method": "delete",
+      "success_statuses": [
+        204
+      ],
+      "workspace_scoped": true
+    },
+    "renew_browser_control": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "browsers",
+        "{browser_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/browsers/{browser_id}/renew",
+      "retry": "none",
+      "sdk_method": "renew",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "renew_desktop_control": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "environments",
+        "{environment_id}",
+        "desktop_control"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/environments/{environment_id}/desktop-control/renew",
+      "retry": "none",
+      "sdk_method": "renew",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "reorder_inbox": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "PUT",
+      "node": [
+        "threads",
+        "{thread_id}",
+        "inbox"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/threads/{thread_id}/inbox/order",
+      "retry": "none",
+      "sdk_method": "reorder",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "replace_file": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "PUT",
+      "node": [
+        "memories",
+        "{memory_id}",
+        "files",
+        "{path}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/memories/{memory_id}/files/{path}",
+      "retry": "none",
+      "sdk_method": "replace",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "replace_media_defaults": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "PUT",
+      "node": [
+        "models",
+        "media_defaults"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/media-understanding-defaults",
+      "retry": "none",
+      "sdk_method": "replace",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "request_password_reset": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "auth",
+        "password_reset"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/auth/password-reset",
+      "retry": "none",
+      "sdk_method": "request",
+      "success_statuses": [
+        204
+      ],
+      "workspace_scoped": false
+    },
+    "resend_organization_invitation": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "POST",
+      "node": [
+        "organizations",
+        "{organization_id}",
+        "invitations",
+        "{invitation_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/organizations/{organization_id}/invitations/{invitation_id}/resend",
+      "retry": "none",
+      "sdk_method": "resend",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": false
+    },
+    "resend_workspace_invitation": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "POST",
+      "node": [
+        "workspaces",
+        "{workspace_id}",
+        "invitations",
+        "{invitation_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/workspaces/{workspace_id}/invitations/{invitation_id}/resend",
+      "retry": "none",
+      "sdk_method": "resend",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": false
+    },
+    "reset_member_password": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "organizations",
+        "{organization_id}",
+        "members",
+        "{user_id}",
+        "password_reset"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/organizations/{organization_id}/members/{user_id}/password-reset",
+      "retry": "none",
+      "sdk_method": "create",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": false
+    },
+    "respond_to_mcp_input": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "runs",
+        "{run_id}",
+        "mcp_inputs",
+        "{request_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/runs/{run_id}/mcp-inputs/{request_id}/response",
+      "retry": "none",
+      "sdk_method": "respond",
+      "success_statuses": [
+        204
+      ],
+      "workspace_scoped": true
+    },
+    "respond_to_tool_execution": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "threads",
+        "{thread_id}",
+        "tool_executions",
+        "{execution_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/threads/{thread_id}/tool-executions/{execution_id}/respond",
+      "retry": "none",
+      "sdk_method": "respond",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "restore_memory_revision": {
+      "idempotency_key": false,
+      "if_match": "conditional",
+      "method": "POST",
+      "node": [
+        "memories",
+        "{memory_id}",
+        "revisions",
+        "{seq}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/memories/{memory_id}/revisions/{seq}/restore",
+      "retry": "none",
+      "sdk_method": "restore",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "resume_run": {
+      "idempotency_key": true,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "runs",
+        "{run_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/runs/{run_id}/resume",
+      "retry": "idempotent_keyed_post",
+      "sdk_method": "resume",
+      "success_statuses": [
+        200,
+        201
+      ],
+      "workspace_scoped": true
+    },
+    "retire_asset": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "DELETE",
+      "node": [
+        "assets",
+        "{asset_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/assets/{asset_id}",
+      "retry": "none",
+      "sdk_method": "delete",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "retire_cloudflare_deployment": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "POST",
+      "node": [
+        "providers",
+        "cloudflare_deployments",
+        "{deployment_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/cloudflare-deployments/{deployment_id}/retire",
+      "retry": "none",
+      "sdk_method": "retire",
+      "success_statuses": [
+        202
+      ],
+      "workspace_scoped": true
+    },
+    "retry_cloudflare_deployment": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "POST",
+      "node": [
+        "providers",
+        "cloudflare_deployments",
+        "{deployment_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/cloudflare-deployments/{deployment_id}/retry",
+      "retry": "none",
+      "sdk_method": "retry",
+      "success_statuses": [
+        202
+      ],
+      "workspace_scoped": true
+    },
+    "retry_connector_event": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "POST",
+      "node": [
+        "connectors",
+        "events",
+        "{event_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/connector-events/{event_id}/retry",
+      "retry": "none",
+      "sdk_method": "retry",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "retry_environment_creation": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "POST",
+      "node": [
+        "environments",
+        "{environment_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/environments/{environment_id}/retry-creation",
+      "retry": "none",
+      "sdk_method": "retry_creation",
+      "success_statuses": [
+        202
+      ],
+      "workspace_scoped": true
+    },
+    "return_desktop_control": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "POST",
+      "node": [
+        "environments",
+        "{environment_id}",
+        "desktop_control"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/environments/{environment_id}/desktop-control/handback",
+      "retry": "none",
+      "sdk_method": "handback",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "revoke_client_environment_credential": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "POST",
+      "node": [
+        "environments",
+        "clients",
+        "{environment_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/client-environments/{environment_id}/revoke-credential",
+      "retry": "none",
+      "sdk_method": "revoke_credential",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "revoke_connection": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "POST",
+      "node": [
+        "connections",
+        "{connection_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/connections/{connection_id}/revoke",
+      "retry": "none",
+      "sdk_method": "revoke",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "revoke_egress_credential": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "POST",
+      "node": [
+        "environments",
+        "egress_credentials",
+        "{credential_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/egress-credentials/{credential_id}/revoke",
+      "retry": "none",
+      "sdk_method": "revoke",
+      "success_statuses": [
+        202
+      ],
+      "workspace_scoped": true
+    },
+    "revoke_login_session": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "DELETE",
+      "node": [
+        "users",
+        "me",
+        "login_sessions",
+        "{session_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/users/me/login-sessions/{session_id}",
+      "retry": "none",
+      "sdk_method": "delete",
+      "success_statuses": [
+        204
+      ],
+      "workspace_scoped": false
+    },
+    "revoke_organization_invitation": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "POST",
+      "node": [
+        "organizations",
+        "{organization_id}",
+        "invitations",
+        "{invitation_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/organizations/{organization_id}/invitations/{invitation_id}/revoke",
+      "retry": "none",
+      "sdk_method": "revoke",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": false
+    },
+    "revoke_user_key": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "DELETE",
+      "node": [
+        "users",
+        "me",
+        "keys",
+        "{key_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/users/me/keys/{key_id}",
+      "retry": "none",
+      "sdk_method": "delete",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": false
+    },
+    "revoke_workspace_invitation": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "POST",
+      "node": [
+        "workspaces",
+        "{workspace_id}",
+        "invitations",
+        "{invitation_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/workspaces/{workspace_id}/invitations/{invitation_id}/revoke",
+      "retry": "none",
+      "sdk_method": "revoke",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": false
+    },
+    "revoke_workspace_key": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "DELETE",
+      "node": [
+        "workspaces",
+        "{workspace_id}",
+        "keys",
+        "{key_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/workspaces/{workspace_id}/keys/{key_id}",
+      "retry": "none",
+      "sdk_method": "delete",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": false
+    },
+    "rotate_client_environment_credential": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "POST",
+      "node": [
+        "environments",
+        "clients",
+        "{environment_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/client-environments/{environment_id}/rotate-credential",
+      "retry": "none",
+      "sdk_method": "rotate_credential",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "rotate_device_credential": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "POST",
+      "node": [
+        "metrics",
+        "devices",
+        "{device_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/devices/{device_id}/rotate-credential",
+      "retry": "none",
+      "sdk_method": "rotate_credential",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "rotate_egress_credential": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "PUT",
+      "node": [
+        "environments",
+        "egress_credentials",
+        "{credential_id}",
+        "value"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/egress-credentials/{credential_id}/value",
+      "retry": "none",
+      "sdk_method": "replace",
+      "success_statuses": [
+        202
+      ],
+      "workspace_scoped": true
+    },
+    "run_image": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "runs",
+        "{run_id}",
+        "images",
+        "{image_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/runs/{run_id}/images/{image_id}",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "search_records": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "memories",
+        "{memory_id}",
+        "records"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/memories/{memory_id}/records/search",
+      "retry": "safe_repeat_post",
+      "sdk_method": "search",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "search_traces": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "traces",
+        "search"
+      ],
+      "pagination": "cursor",
+      "path": "/api/v1/traces/search",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "select_metrics_source": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "PUT",
+      "node": [
+        "environments",
+        "{environment_id}",
+        "metrics_binding"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/environments/{environment_id}/metrics-binding",
+      "retry": "none",
+      "sdk_method": "replace",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "session_profile": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "auth",
+        "session"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/auth/session",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": false
+    },
+    "session_stream": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "sessions",
+        "{session_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/sessions/{session_id}/stream",
+      "retry": "safe_read",
+      "sdk_method": "stream",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "set_default_agent_revision": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "POST",
+      "node": [
+        "agents",
+        "{agent_id}",
+        "revisions",
+        "{revision_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/agents/{agent_id}/revisions/{revision_id}/set-default",
+      "retry": "none",
+      "sdk_method": "set_default",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "set_default_skill_revision": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "POST",
+      "node": [
+        "skills",
+        "{skill_id}",
+        "revisions",
+        "{revision_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/skills/{skill_id}/revisions/{revision_id}/set-default",
+      "retry": "none",
+      "sdk_method": "set_default",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "set_environment_debug_hold": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "PUT",
+      "node": [
+        "environments",
+        "{environment_id}",
+        "debug_hold"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/environments/{environment_id}/debug-hold",
+      "retry": "none",
+      "sdk_method": "replace",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "start_analysis": {
+      "idempotency_key": true,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "findings",
+        "analyses"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/finding-analyses",
+      "retry": "idempotent_keyed_post",
+      "sdk_method": "create",
+      "success_statuses": [
+        200,
+        201
+      ],
+      "workspace_scoped": true
+    },
+    "start_environment": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "POST",
+      "node": [
+        "environments",
+        "{environment_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/environments/{environment_id}/start",
+      "retry": "none",
+      "sdk_method": "start",
+      "success_statuses": [
+        202
+      ],
+      "workspace_scoped": true
+    },
+    "stop_browser": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "POST",
+      "node": [
+        "browsers",
+        "{browser_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/browsers/{browser_id}/stop",
+      "retry": "none",
+      "sdk_method": "stop",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "stop_environment": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "POST",
+      "node": [
+        "environments",
+        "{environment_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/environments/{environment_id}/stop",
+      "retry": "none",
+      "sdk_method": "stop",
+      "success_statuses": [
+        202
+      ],
+      "workspace_scoped": true
+    },
+    "submit_message": {
+      "idempotency_key": true,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "threads",
+        "{thread_id}",
+        "inbox"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/threads/{thread_id}/inbox",
+      "retry": "idempotent_keyed_post",
+      "sdk_method": "create",
+      "success_statuses": [
+        200,
+        201
+      ],
+      "workspace_scoped": true
+    },
+    "summarize_usage": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "usage"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/usage",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "sync_egress_credential": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "environments",
+        "egress_credentials",
+        "{credential_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/egress-credentials/{credential_id}/sync",
+      "retry": "none",
+      "sdk_method": "sync",
+      "success_statuses": [
+        202
+      ],
+      "workspace_scoped": true
+    },
+    "take_over_desktop": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "POST",
+      "node": [
+        "environments",
+        "{environment_id}",
+        "desktop_control"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/environments/{environment_id}/desktop-control/takeover",
+      "retry": "none",
+      "sdk_method": "takeover",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "takeover_browser": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "POST",
+      "node": [
+        "browsers",
+        "{browser_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/browsers/{browser_id}/takeover",
+      "retry": "none",
+      "sdk_method": "takeover",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "test_browser_provider": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "providers",
+        "browsers",
+        "{provider_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/browser-providers/{provider_id}/test",
+      "retry": "none",
+      "sdk_method": "test",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "test_connection": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "connections",
+        "{connection_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/connections/{connection_id}/test",
+      "retry": "none",
+      "sdk_method": "test",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "test_connector_provider": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "providers",
+        "connectors",
+        "{provider_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/connector-providers/{provider_id}/test",
+      "retry": "none",
+      "sdk_method": "test",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "test_environment_provider": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "providers",
+        "environments",
+        "{provider_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/environment-providers/{provider_id}/test",
+      "retry": "none",
+      "sdk_method": "test",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "test_memory_provider": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "providers",
+        "memories",
+        "{provider_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/memory-providers/{provider_id}/test",
+      "retry": "none",
+      "sdk_method": "test",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "test_model_provider": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "providers",
+        "models",
+        "{provider_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/model-providers/{provider_id}/test",
+      "retry": "none",
+      "sdk_method": "test",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "test_web_provider": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "providers",
+        "web",
+        "{provider_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/web-providers/{provider_id}/test",
+      "retry": "none",
+      "sdk_method": "test",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "thread_stream": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "threads",
+        "{thread_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/threads/{thread_id}/stream",
+      "retry": "safe_read",
+      "sdk_method": "stream",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "transition_connector_trigger": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "POST",
+      "node": [
+        "connectors",
+        "triggers",
+        "{trigger_id}",
+        "{command}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/connector-triggers/{trigger_id}/{command}",
+      "retry": "none",
+      "sdk_method": "create",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "unarchive_agent": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "POST",
+      "node": [
+        "agents",
+        "{agent_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/agents/{agent_id}/unarchive",
+      "retry": "none",
+      "sdk_method": "unarchive",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "unarchive_skill": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "POST",
+      "node": [
+        "skills",
+        "{skill_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/skills/{skill_id}/unarchive",
+      "retry": "none",
+      "sdk_method": "unarchive",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "update_agent": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "PATCH",
+      "node": [
+        "agents",
+        "{agent_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/agents/{agent_id}",
+      "retry": "none",
+      "sdk_method": "update",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "update_app_plugin": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "PUT",
+      "node": [
+        "organizations",
+        "{organization_id}",
+        "app_plugins",
+        "{app_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/organizations/{organization_id}/app-plugins/{app_id}",
+      "retry": "none",
+      "sdk_method": "replace",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": false
+    },
+    "update_browser_provider": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "PATCH",
+      "node": [
+        "providers",
+        "browsers",
+        "{provider_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/browser-providers/{provider_id}",
+      "retry": "none",
+      "sdk_method": "update",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "update_connection": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "PATCH",
+      "node": [
+        "connections",
+        "{connection_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/connections/{connection_id}",
+      "retry": "none",
+      "sdk_method": "update",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "update_connector_provider": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "PATCH",
+      "node": [
+        "providers",
+        "connectors",
+        "{provider_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/connector-providers/{provider_id}",
+      "retry": "none",
+      "sdk_method": "update",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "update_connector_trigger": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "PATCH",
+      "node": [
+        "connectors",
+        "triggers",
+        "{trigger_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/connector-triggers/{trigger_id}",
+      "retry": "none",
+      "sdk_method": "update",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "update_dashboard": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "PATCH",
+      "node": [
+        "metrics",
+        "dashboards",
+        "{dashboard_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/metrics-dashboards/{dashboard_id}",
+      "retry": "none",
+      "sdk_method": "update",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "update_device": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "PATCH",
+      "node": [
+        "metrics",
+        "devices",
+        "{device_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/devices/{device_id}",
+      "retry": "none",
+      "sdk_method": "update",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "update_egress_credential": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "PATCH",
+      "node": [
+        "environments",
+        "egress_credentials",
+        "{credential_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/egress-credentials/{credential_id}",
+      "retry": "none",
+      "sdk_method": "update",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "update_environment": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "PATCH",
+      "node": [
+        "environments",
+        "{environment_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/environments/{environment_id}",
+      "retry": "none",
+      "sdk_method": "update",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "update_environment_mount": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "PATCH",
+      "node": [
+        "threads",
+        "{thread_id}",
+        "environments",
+        "{name}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/threads/{thread_id}/environments/{name}",
+      "retry": "none",
+      "sdk_method": "update",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "update_environment_provider": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "PATCH",
+      "node": [
+        "providers",
+        "environments",
+        "{provider_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/environment-providers/{provider_id}",
+      "retry": "none",
+      "sdk_method": "update",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "update_environment_template": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "PATCH",
+      "node": [
+        "environments",
+        "templates",
+        "{template_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/environment-templates/{template_id}",
+      "retry": "none",
+      "sdk_method": "update",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "update_finding": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "PATCH",
+      "node": [
+        "findings",
+        "{finding_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/findings/{finding_id}",
+      "retry": "none",
+      "sdk_method": "update",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "update_memory": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "PATCH",
+      "node": [
+        "memories",
+        "{memory_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/memories/{memory_id}",
+      "retry": "none",
+      "sdk_method": "update",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "update_memory_automation": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "PUT",
+      "node": [
+        "memories",
+        "{memory_id}",
+        "organization"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/memories/{memory_id}/organization",
+      "retry": "none",
+      "sdk_method": "replace",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "update_memory_mount": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "PATCH",
+      "node": [
+        "threads",
+        "{thread_id}",
+        "memories",
+        "{name}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/threads/{thread_id}/memories/{name}",
+      "retry": "none",
+      "sdk_method": "update",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "update_memory_provider": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "PATCH",
+      "node": [
+        "providers",
+        "memories",
+        "{provider_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/memory-providers/{provider_id}",
+      "retry": "none",
+      "sdk_method": "update",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "update_metrics_data_source": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "PATCH",
+      "node": [
+        "metrics",
+        "data_sources",
+        "{source_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/metrics-data-sources/{source_id}",
+      "retry": "none",
+      "sdk_method": "update",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "update_model": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "PATCH",
+      "node": [
+        "models",
+        "{key}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/models/{key}",
+      "retry": "none",
+      "sdk_method": "update",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "update_model_provider": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "PATCH",
+      "node": [
+        "providers",
+        "models",
+        "{provider_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/model-providers/{provider_id}",
+      "retry": "none",
+      "sdk_method": "update",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "update_organization": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "PATCH",
+      "node": [
+        "organizations",
+        "{organization_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/organizations/{organization_id}",
+      "retry": "none",
+      "sdk_method": "update",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": false
+    },
+    "update_profile": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "PATCH",
+      "node": [
+        "users",
+        "me"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/users/me",
+      "retry": "none",
+      "sdk_method": "update",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": false
+    },
+    "update_record": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "PUT",
+      "node": [
+        "memories",
+        "{memory_id}",
+        "records",
+        "{record_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/memories/{memory_id}/records/{record_id}",
+      "retry": "none",
+      "sdk_method": "replace",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "update_run": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "PATCH",
+      "node": [
+        "runs",
+        "{run_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/runs/{run_id}",
+      "retry": "none",
+      "sdk_method": "update",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "update_schedule": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "PATCH",
+      "node": [
+        "schedules",
+        "{schedule_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/schedules/{schedule_id}",
+      "retry": "none",
+      "sdk_method": "update",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "update_service_account": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "PATCH",
+      "node": [
+        "workspaces",
+        "{workspace_id}",
+        "service_accounts",
+        "{account_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/workspaces/{workspace_id}/service-accounts/{account_id}",
+      "retry": "none",
+      "sdk_method": "update",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": false
+    },
+    "update_session": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "PATCH",
+      "node": [
+        "sessions",
+        "{session_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/sessions/{session_id}",
+      "retry": "none",
+      "sdk_method": "update",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "update_session_binding": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "PUT",
+      "node": [
+        "threads",
+        "{thread_id}",
+        "session_bindings",
+        "{environment_id}",
+        "{name}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/threads/{thread_id}/session-bindings/{environment_id}/{name}",
+      "retry": "none",
+      "sdk_method": "replace",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "update_skill": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "PATCH",
+      "node": [
+        "skills",
+        "{skill_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/skills/{skill_id}",
+      "retry": "none",
+      "sdk_method": "update",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "update_space": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "PATCH",
+      "node": [
+        "memories",
+        "spaces",
+        "{space_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/memory-spaces/{space_id}",
+      "retry": "none",
+      "sdk_method": "update",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "update_subscription": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "PATCH",
+      "node": [
+        "subscriptions",
+        "{subscription_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/subscriptions/{subscription_id}",
+      "retry": "none",
+      "sdk_method": "update",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "update_thread": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "PATCH",
+      "node": [
+        "threads",
+        "{thread_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/threads/{thread_id}",
+      "retry": "none",
+      "sdk_method": "update",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "update_web_provider": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "PATCH",
+      "node": [
+        "providers",
+        "web",
+        "{provider_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/web-providers/{provider_id}",
+      "retry": "none",
+      "sdk_method": "update",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "update_workspace": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "PATCH",
+      "node": [
+        "workspaces",
+        "{workspace_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/workspaces/{workspace_id}",
+      "retry": "none",
+      "sdk_method": "update",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": false
+    },
+    "usage_agents": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "usage",
+        "agents"
+      ],
+      "pagination": "cursor",
+      "path": "/api/v1/usage/agents",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "usage_models": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "usage",
+        "models"
+      ],
+      "pagination": "cursor",
+      "path": "/api/v1/usage/models",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "usage_overview": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "usage",
+        "overview"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/usage/overview",
+      "retry": "safe_read",
+      "sdk_method": "get",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "upgrade_cloudflare_deployment": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "POST",
+      "node": [
+        "providers",
+        "cloudflare_deployments",
+        "{deployment_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/cloudflare-deployments/{deployment_id}/upgrade",
+      "retry": "none",
+      "sdk_method": "upgrade",
+      "success_statuses": [
+        202
+      ],
+      "workspace_scoped": true
+    },
+    "validate_agent": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "agents"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/agents/validate",
+      "retry": "safe_repeat_post",
+      "sdk_method": "validate",
+      "success_statuses": [
+        204
+      ],
+      "workspace_scoped": true
+    },
+    "validate_skill": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "skills"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/skills/validate",
+      "retry": "safe_repeat_post",
+      "sdk_method": "validate",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "vercel_provider_options": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "providers",
+        "environments"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/environment-provider-options/vercel",
+      "retry": "safe_repeat_post",
+      "sdk_method": "vercel_options",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
+    "withdraw_entry": {
+      "idempotency_key": false,
+      "if_match": "required",
+      "method": "DELETE",
+      "node": [
+        "threads",
+        "{thread_id}",
+        "inbox",
+        "{entry_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/threads/{thread_id}/inbox/{entry_id}",
+      "retry": "none",
+      "sdk_method": "withdraw",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    }
+  },
+  "schema_merges": {},
+  "top_level_methods": [
+    "health",
+    "ready"
+  ],
+  "top_level_resources": [
+    "agents",
+    "assets",
+    "auth",
+    "browsers",
+    "connections",
+    "connectors",
+    "environments",
+    "findings",
+    "memories",
+    "metrics",
+    "models",
+    "organizations",
+    "providers",
+    "realtime",
+    "runs",
+    "schedules",
+    "sessions",
+    "skills",
+    "subscriptions",
+    "threads",
+    "traces",
+    "usage",
+    "users",
+    "workspaces"
+  ]
+}

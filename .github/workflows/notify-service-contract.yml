@@ -7,9 +7,12 @@ on:
       - 'proto/a13n-service/openapi.json'
       - 'proto/a13n-service/session-stream.schema.json'
       - 'proto/a13n-service/thread-stream.schema.json'
+      - 'proto/a13n-service/realtime-stream.schema.json'
+      - 'proto/a13n-service/sdk-overlay.json'
       - 'spec/api-conventions.md'
       - 'spec/a13n-service/05-runs.md'
       - 'spec/a13n-service/07-facts-and-delivery.md'
+      - 'spec/a13n-service/09-runtime.md'
       - 'spec/a13n-service/10-api.md'
   workflow_dispatch:
     inputs:

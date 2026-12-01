@@ -116,7 +116,7 @@ Catalog indexes sort stable names and bind cursors to scope, query and a digest 
 
 Every mutable resource has a `version` that a database trigger advances on each change; an update that changes nothing, or changes only bookkeeping columns its table declares unversioned, keeps it ([04](04-resources.md#rules-every-kind-follows)). A resource's strong ETag is the quoted `"{id}:{version}"` of its view, `"{key}:{version}"` for a model, so a client may form `If-Match` from any view, including a list row, without reading the item again; a response that represents one versioned resource also carries it in `ETag`. Rows without a version are immutable or have their own precondition: revisions, audit events, grants, members, login sessions, webhook deliveries and spans. Inbox entries and thread mounts are edited under the thread's ETag, which the mount routes also return in `ETag`.
 
-Every conditional route declares the `If-Match` header (at most 512 characters). The OpenAPI document marks the header optional, but the server requires it: a missing header is 428 `precondition_required` (details `{header: "If-Match"}`) and a stale one is 412 `precondition_failed` (details `{current_etag}`). These state changes take no `If-Match`:
+Every conditional route declares the `If-Match` header (at most 512 characters). The operation extension `x-a13n-if-match` names the version owner in `owner` and reports whether the condition applies unconditionally in `required`. For example, the owner for Inbox changes is `thread` and the owner for file restore is `memory_file`, with `required: false` because the file may not exist. The HTTP header parameter itself stays optional in OpenAPI so omission reaches the version check: a missing header is 428 `precondition_required` (details `{header: "If-Match"}`) and a stale one is 412 `precondition_failed` (details `{current_etag}`). These state changes take no `If-Match`:
 
 - creations other than a revision (under its head's ETag, [04](04-resources.md#revisioned-heads)) and a thread mount (under the thread's ETag), and the idempotent submissions below;
 - the public account flows, which a password, a one-use token or an uninitialized Service authorizes;
@@ -481,13 +481,21 @@ A file `{path}` is the file's path in the memory, with its `/` separators. A fil
 
 ## Exported contracts
 
+Keyed POSTs document their replay responses, including 200 when the initial success is 201 or 202. `x-a13n-safe-repeat: true` permits repeating a POST with the same request, including its original key and precondition when present. Service marks keyed operations, read-only queries or validation, and operations with an explicit durable deduplication or stable stop intent. Repeat safety does not guarantee the same status or representation. Declared 429 responses use the Service error envelope and a `Retry-After` delay in whole seconds.
+
 `proto/a13n-service/` holds the two wire contracts generated from the code:
 
 - `openapi.json`, the OpenAPI document the application serves at `/api/v1/openapi.json`;
+
 - `session-stream.schema.json`, the JSON Schema of each session-stream frame's `data`, keyed by SSE event name (`thread`, `items`, `delta`, `gap`, plus `schedule` and `occurrence` in Schedule view).
+
 - `thread-stream.schema.json`, the JSON Schema of each thread-stream frame's `data`, keyed by SSE event name (`delta`, `boundary`, `changed`, `reset`, `gap`).
 
-`make service-contract-generate` exports both and regenerates the Console's typed client; `make service-contract-check` fails when either export or the client differs from the code. A change to a route, schema or frame updates these exports in the same change.
+- `realtime-stream.schema.json`, Realtime WebSocket control frames by direction and JSON `type`, with the subprotocol and binary PCM format ([09](09-runtime.md#realtime-conversations)).
+
+- `sdk-overlay.json`, the authored mapping of OpenAPI operations, intentional exclusions and SDK model pairings.
+
+`make service-contract-generate` exports the generated contracts and regenerates the Console's typed HTTP client. `make service-contract-check` checks the generated artifacts and verifies that the SDK overlay covers the OSS OpenAPI operation graph.
 
 ## Connector event routes
 

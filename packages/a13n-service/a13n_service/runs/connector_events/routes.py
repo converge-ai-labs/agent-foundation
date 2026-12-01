@@ -83,7 +83,7 @@ async def list_connector_triggers(
     )
 
 
-@router.post("/connector-triggers", response_model=Trigger)
+@router.post("/connector-triggers", response_model=Trigger, status_code=201)
 async def create_connector_trigger(
     body: TriggerCreate,
     actor: Actor,

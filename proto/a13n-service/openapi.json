@@ -17,6 +17,30 @@
             }
           }
         }
+      },
+      "RateLimited": {
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorEnvelope"
+            }
+          }
+        },
+        "description": "Rate limit or available capacity exceeded",
+        "headers": {
+          "Retry-After": {
+            "description": "Delay in whole seconds before retrying",
+            "schema": {
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "X-Request-Id": {
+            "schema": {
+              "type": "string"
+            }
+          }
+        }
       }
     },
     "schemas": {
@@ -33066,7 +33090,8 @@
         "x-a13n-platform": {
           "effect": "read",
           "group": "agents"
-        }
+        },
+        "x-a13n-safe-repeat": true
       }
     },
     "/api/v1/agents/{agent_id}": {
@@ -33233,6 +33258,10 @@
         "tags": [
           "agents"
         ],
+        "x-a13n-if-match": {
+          "owner": "agent",
+          "required": true
+        },
         "x-a13n-mcp": true,
         "x-a13n-platform": {
           "effect": "write",
@@ -33325,6 +33354,10 @@
         "tags": [
           "agents"
         ],
+        "x-a13n-if-match": {
+          "owner": "agent",
+          "required": true
+        },
         "x-a13n-mcp": true,
         "x-a13n-platform": {
           "effect": "write",
@@ -33417,6 +33450,10 @@
         "tags": [
           "agents"
         ],
+        "x-a13n-if-match": {
+          "owner": "agent",
+          "required": true
+        },
         "x-a13n-mcp": true
       },
       "get": {
@@ -33602,7 +33639,11 @@
         "summary": "Put Agent Avatar",
         "tags": [
           "agents"
-        ]
+        ],
+        "x-a13n-if-match": {
+          "owner": "agent",
+          "required": true
+        }
       }
     },
     "/api/v1/agents/{agent_id}/duplicate": {
@@ -33905,6 +33946,10 @@
         "tags": [
           "agents"
         ],
+        "x-a13n-if-match": {
+          "owner": "agent",
+          "required": true
+        },
         "x-a13n-mcp": true,
         "x-a13n-platform": {
           "effect": "write",
@@ -34384,6 +34429,10 @@
         "tags": [
           "agents"
         ],
+        "x-a13n-if-match": {
+          "owner": "agent",
+          "required": true
+        },
         "x-a13n-mcp": true,
         "x-a13n-platform": {
           "effect": "write",
@@ -34476,6 +34525,10 @@
         "tags": [
           "agents"
         ],
+        "x-a13n-if-match": {
+          "owner": "agent",
+          "required": true
+        },
         "x-a13n-mcp": true,
         "x-a13n-platform": {
           "effect": "write",
@@ -34729,7 +34782,8 @@
         "tags": [
           "assets"
         ],
-        "x-a13n-mcp": true
+        "x-a13n-mcp": true,
+        "x-a13n-safe-repeat": true
       }
     },
     "/api/v1/assets/{asset_id}": {
@@ -34817,6 +34871,10 @@
         "tags": [
           "assets"
         ],
+        "x-a13n-if-match": {
+          "owner": "asset",
+          "required": true
+        },
         "x-a13n-mcp": true
       },
       "get": {
@@ -34980,6 +35038,9 @@
           "400": {
             "$ref": "#/components/responses/Error"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "default": {
             "$ref": "#/components/responses/Error"
           }
@@ -35034,6 +35095,9 @@
           "400": {
             "$ref": "#/components/responses/Error"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "default": {
             "$ref": "#/components/responses/Error"
           }
@@ -35070,6 +35134,9 @@
           },
           "400": {
             "$ref": "#/components/responses/Error"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
           },
           "default": {
             "$ref": "#/components/responses/Error"
@@ -35159,7 +35226,7 @@
             "$ref": "#/components/responses/Error"
           },
           "429": {
-            "description": "Rate limit exceeded"
+            "$ref": "#/components/responses/RateLimited"
           },
           "default": {
             "$ref": "#/components/responses/Error"
@@ -35255,6 +35322,9 @@
           "400": {
             "$ref": "#/components/responses/Error"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "default": {
             "$ref": "#/components/responses/Error"
           }
@@ -35284,6 +35354,9 @@
           },
           "400": {
             "$ref": "#/components/responses/Error"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
           },
           "default": {
             "$ref": "#/components/responses/Error"
@@ -35563,6 +35636,10 @@
         "tags": [
           "providers"
         ],
+        "x-a13n-if-match": {
+          "owner": "browser_provider",
+          "required": true
+        },
         "x-a13n-mcp": true
       },
       "get": {
@@ -35729,6 +35806,10 @@
         "tags": [
           "providers"
         ],
+        "x-a13n-if-match": {
+          "owner": "browser_provider",
+          "required": true
+        },
         "x-a13n-mcp": true
       }
     },
@@ -36194,6 +36275,10 @@
         "tags": [
           "browsers"
         ],
+        "x-a13n-if-match": {
+          "owner": "browser",
+          "required": true
+        },
         "x-a13n-mcp": false
       }
     },
@@ -36350,6 +36435,10 @@
         "tags": [
           "browsers"
         ],
+        "x-a13n-if-match": {
+          "owner": "browser",
+          "required": true
+        },
         "x-a13n-mcp": true
       }
     },
@@ -36516,6 +36605,10 @@
         "tags": [
           "browsers"
         ],
+        "x-a13n-if-match": {
+          "owner": "browser",
+          "required": true
+        },
         "x-a13n-mcp": true
       }
     },
@@ -36614,6 +36707,10 @@
         "tags": [
           "browsers"
         ],
+        "x-a13n-if-match": {
+          "owner": "browser",
+          "required": true
+        },
         "x-a13n-mcp": false
       }
     },
@@ -37093,6 +37190,9 @@
           },
           "400": {
             "$ref": "#/components/responses/Error"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
           },
           "default": {
             "$ref": "#/components/responses/Error"
@@ -37577,6 +37677,10 @@
         "tags": [
           "client-environments"
         ],
+        "x-a13n-if-match": {
+          "owner": "environment",
+          "required": true
+        },
         "x-a13n-mcp": false
       }
     },
@@ -37665,6 +37769,10 @@
         "tags": [
           "client-environments"
         ],
+        "x-a13n-if-match": {
+          "owner": "environment",
+          "required": true
+        },
         "x-a13n-mcp": false
       }
     },
@@ -37763,6 +37871,10 @@
         "tags": [
           "client-environments"
         ],
+        "x-a13n-if-match": {
+          "owner": "environment",
+          "required": true
+        },
         "x-a13n-mcp": false
       }
     },
@@ -38039,7 +38151,11 @@
         "summary": "Cancel Cloudflare Deployment Upgrade",
         "tags": [
           "cloudflare-deployments"
-        ]
+        ],
+        "x-a13n-if-match": {
+          "owner": "cloudflare_deployment",
+          "required": true
+        }
       }
     },
     "/api/v1/cloudflare-deployments/{deployment_id}/retire": {
@@ -38126,7 +38242,11 @@
         "summary": "Retire Cloudflare Deployment",
         "tags": [
           "cloudflare-deployments"
-        ]
+        ],
+        "x-a13n-if-match": {
+          "owner": "cloudflare_deployment",
+          "required": true
+        }
       }
     },
     "/api/v1/cloudflare-deployments/{deployment_id}/retry": {
@@ -38223,7 +38343,11 @@
         "summary": "Retry Cloudflare Deployment",
         "tags": [
           "cloudflare-deployments"
-        ]
+        ],
+        "x-a13n-if-match": {
+          "owner": "cloudflare_deployment",
+          "required": true
+        }
       }
     },
     "/api/v1/cloudflare-deployments/{deployment_id}/upgrade": {
@@ -38320,7 +38444,11 @@
         "summary": "Upgrade Cloudflare Deployment",
         "tags": [
           "cloudflare-deployments"
-        ]
+        ],
+        "x-a13n-if-match": {
+          "owner": "cloudflare_deployment",
+          "required": true
+        }
       }
     },
     "/api/v1/connections": {
@@ -38586,6 +38714,9 @@
           "400": {
             "$ref": "#/components/responses/Error"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "default": {
             "$ref": "#/components/responses/Error"
           }
@@ -38793,6 +38924,10 @@
         "tags": [
           "connections"
         ],
+        "x-a13n-if-match": {
+          "owner": "connection",
+          "required": true
+        },
         "x-a13n-mcp": true,
         "x-a13n-platform": {
           "effect": "write",
@@ -38895,7 +39030,11 @@
         "summary": "Authorize Connection",
         "tags": [
           "connections"
-        ]
+        ],
+        "x-a13n-if-match": {
+          "owner": "connection",
+          "required": true
+        }
       }
     },
     "/api/v1/connections/{connection_id}/revoke": {
@@ -38983,6 +39122,10 @@
         "tags": [
           "connections"
         ],
+        "x-a13n-if-match": {
+          "owner": "connection",
+          "required": true
+        },
         "x-a13n-mcp": true,
         "x-a13n-platform": {
           "effect": "write",
@@ -39672,7 +39815,11 @@
         "summary": "Retry Connector Event",
         "tags": [
           "connector events"
-        ]
+        ],
+        "x-a13n-if-match": {
+          "owner": "connector_event",
+          "required": true
+        }
       }
     },
     "/api/v1/connector-providers": {
@@ -39910,6 +40057,10 @@
         "tags": [
           "providers"
         ],
+        "x-a13n-if-match": {
+          "owner": "connector_provider",
+          "required": true
+        },
         "x-a13n-mcp": true
       },
       "get": {
@@ -40076,6 +40227,10 @@
         "tags": [
           "providers"
         ],
+        "x-a13n-if-match": {
+          "owner": "connector_provider",
+          "required": true
+        },
         "x-a13n-mcp": true
       }
     },
@@ -40999,7 +41154,11 @@
         "summary": "Configure Connector Event Webhook",
         "tags": [
           "connector events"
-        ]
+        ],
+        "x-a13n-if-match": {
+          "owner": "connector_provider",
+          "required": true
+        }
       }
     },
     "/api/v1/connector-providers/{provider_id}/test": {
@@ -41230,6 +41389,16 @@
                 }
               }
             },
+            "description": "Replayed request"
+          },
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectorTrigger"
+                }
+              }
+            },
             "description": "Successful Response"
           },
           "400": {
@@ -41251,7 +41420,8 @@
         "summary": "Create Connector Trigger",
         "tags": [
           "connector events"
-        ]
+        ],
+        "x-a13n-safe-repeat": true
       }
     },
     "/api/v1/connector-triggers/{trigger_id}": {
@@ -41413,7 +41583,11 @@
         "summary": "Update Connector Trigger",
         "tags": [
           "connector events"
-        ]
+        ],
+        "x-a13n-if-match": {
+          "owner": "connector_trigger",
+          "required": true
+        }
       }
     },
     "/api/v1/connector-triggers/{trigger_id}/{command}": {
@@ -41515,7 +41689,11 @@
         "summary": "Transition Connector Trigger",
         "tags": [
           "connector events"
-        ]
+        ],
+        "x-a13n-if-match": {
+          "owner": "connector_trigger",
+          "required": true
+        }
       }
     },
     "/api/v1/connector-webhooks/{provider_id}": {
@@ -41539,6 +41717,9 @@
           },
           "400": {
             "$ref": "#/components/responses/Error"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
           },
           "default": {
             "$ref": "#/components/responses/Error"
@@ -41781,6 +41962,10 @@
         "tags": [
           "monitoring-devices"
         ],
+        "x-a13n-if-match": {
+          "owner": "device",
+          "required": true
+        },
         "x-a13n-mcp": false
       },
       "get": {
@@ -41942,6 +42127,10 @@
         "tags": [
           "monitoring-devices"
         ],
+        "x-a13n-if-match": {
+          "owner": "device",
+          "required": true
+        },
         "x-a13n-mcp": false
       }
     },
@@ -42011,6 +42200,9 @@
           "400": {
             "$ref": "#/components/responses/Error"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "default": {
             "$ref": "#/components/responses/Error"
           }
@@ -42028,7 +42220,8 @@
         "tags": [
           "monitoring-devices"
         ],
-        "x-a13n-mcp": false
+        "x-a13n-mcp": false,
+        "x-a13n-safe-repeat": true
       }
     },
     "/api/v1/devices/{device_id}/rotate-credential": {
@@ -42116,6 +42309,10 @@
         "tags": [
           "monitoring-devices"
         ],
+        "x-a13n-if-match": {
+          "owner": "device",
+          "required": true
+        },
         "x-a13n-mcp": false
       }
     },
@@ -42446,7 +42643,11 @@
         "summary": "Update Egress Credential",
         "tags": [
           "egress credentials"
-        ]
+        ],
+        "x-a13n-if-match": {
+          "owner": "egress_credential",
+          "required": true
+        }
       }
     },
     "/api/v1/egress-credentials/{credential_id}/revoke": {
@@ -42533,7 +42734,11 @@
         "summary": "Revoke Egress Credential",
         "tags": [
           "egress credentials"
-        ]
+        ],
+        "x-a13n-if-match": {
+          "owner": "egress_credential",
+          "required": true
+        }
       }
     },
     "/api/v1/egress-credentials/{credential_id}/sessions": {
@@ -42793,7 +42998,11 @@
         "summary": "Rotate Egress Credential",
         "tags": [
           "egress credentials"
-        ]
+        ],
+        "x-a13n-if-match": {
+          "owner": "egress_credential",
+          "required": true
+        }
       }
     },
     "/api/v1/environment-provider-options/vercel": {
@@ -42863,7 +43072,8 @@
         "tags": [
           "providers"
         ],
-        "x-a13n-mcp": true
+        "x-a13n-mcp": true,
+        "x-a13n-safe-repeat": true
       }
     },
     "/api/v1/environment-providers": {
@@ -43101,6 +43311,10 @@
         "tags": [
           "providers"
         ],
+        "x-a13n-if-match": {
+          "owner": "environment_provider",
+          "required": true
+        },
         "x-a13n-mcp": true
       },
       "get": {
@@ -43267,6 +43481,10 @@
         "tags": [
           "providers"
         ],
+        "x-a13n-if-match": {
+          "owner": "environment_provider",
+          "required": true
+        },
         "x-a13n-mcp": true
       }
     },
@@ -43753,6 +43971,10 @@
         "tags": [
           "environments"
         ],
+        "x-a13n-if-match": {
+          "owner": "environment_template",
+          "required": true
+        },
         "x-a13n-mcp": true,
         "x-a13n-platform": {
           "effect": "write",
@@ -44125,6 +44347,10 @@
         "tags": [
           "environments"
         ],
+        "x-a13n-if-match": {
+          "owner": "environment",
+          "required": true
+        },
         "x-a13n-mcp": true
       },
       "get": {
@@ -44286,6 +44512,10 @@
         "tags": [
           "environments"
         ],
+        "x-a13n-if-match": {
+          "owner": "environment",
+          "required": true
+        },
         "x-a13n-mcp": true
       }
     },
@@ -44623,6 +44853,10 @@
         "tags": [
           "environments"
         ],
+        "x-a13n-if-match": {
+          "owner": "environment",
+          "required": true
+        },
         "x-a13n-mcp": true
       }
     },
@@ -44778,6 +45012,10 @@
         "tags": [
           "environments"
         ],
+        "x-a13n-if-match": {
+          "owner": "environment",
+          "required": true
+        },
         "x-a13n-mcp": false
       }
     },
@@ -44954,6 +45192,10 @@
         "tags": [
           "environments"
         ],
+        "x-a13n-if-match": {
+          "owner": "environment",
+          "required": true
+        },
         "x-a13n-mcp": false
       }
     },
@@ -45366,6 +45608,10 @@
         "tags": [
           "environments"
         ],
+        "x-a13n-if-match": {
+          "owner": "environment",
+          "required": true
+        },
         "x-a13n-mcp": false
       }
     },
@@ -45502,6 +45748,9 @@
           "400": {
             "$ref": "#/components/responses/Error"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "default": {
             "$ref": "#/components/responses/Error"
           }
@@ -45519,7 +45768,8 @@
         "tags": [
           "environments"
         ],
-        "x-a13n-mcp": false
+        "x-a13n-mcp": false,
+        "x-a13n-safe-repeat": true
       }
     },
     "/api/v1/environments/{environment_id}/retry-creation": {
@@ -45607,6 +45857,10 @@
         "tags": [
           "environments"
         ],
+        "x-a13n-if-match": {
+          "owner": "environment",
+          "required": true
+        },
         "x-a13n-mcp": true
       }
     },
@@ -45695,6 +45949,10 @@
         "tags": [
           "environments"
         ],
+        "x-a13n-if-match": {
+          "owner": "environment",
+          "required": true
+        },
         "x-a13n-mcp": true
       }
     },
@@ -45783,6 +46041,10 @@
         "tags": [
           "environments"
         ],
+        "x-a13n-if-match": {
+          "owner": "environment",
+          "required": true
+        },
         "x-a13n-mcp": true
       }
     },
@@ -45980,6 +46242,16 @@
           "required": true
         },
         "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Analysis"
+                }
+              }
+            },
+            "description": "Replayed request"
+          },
           "201": {
             "content": {
               "application/json": {
@@ -46009,7 +46281,8 @@
         "summary": "Start Analysis",
         "tags": [
           "findings"
-        ]
+        ],
+        "x-a13n-safe-repeat": true
       }
     },
     "/api/v1/findings": {
@@ -46417,7 +46690,11 @@
         "summary": "Update Finding",
         "tags": [
           "findings"
-        ]
+        ],
+        "x-a13n-if-match": {
+          "owner": "finding",
+          "required": true
+        }
       }
     },
     "/api/v1/invitations/{invitation_id}/accept": {
@@ -46458,6 +46735,9 @@
           },
           "400": {
             "$ref": "#/components/responses/Error"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
           },
           "default": {
             "$ref": "#/components/responses/Error"
@@ -46704,6 +46984,10 @@
         "tags": [
           "models"
         ],
+        "x-a13n-if-match": {
+          "owner": "workspace",
+          "required": true
+        },
         "x-a13n-mcp": true
       }
     },
@@ -47048,6 +47332,10 @@
         "tags": [
           "memories"
         ],
+        "x-a13n-if-match": {
+          "owner": "memory",
+          "required": true
+        },
         "x-a13n-mcp": true
       },
       "get": {
@@ -47209,6 +47497,10 @@
         "tags": [
           "memories"
         ],
+        "x-a13n-if-match": {
+          "owner": "memory",
+          "required": true
+        },
         "x-a13n-mcp": true
       }
     },
@@ -47492,6 +47784,10 @@
         "tags": [
           "memories"
         ],
+        "x-a13n-if-match": {
+          "owner": "memory_file",
+          "required": true
+        },
         "x-a13n-mcp": true
       }
     },
@@ -47582,6 +47878,10 @@
         "tags": [
           "memories"
         ],
+        "x-a13n-if-match": {
+          "owner": "memory_file",
+          "required": true
+        },
         "x-a13n-mcp": true
       },
       "get": {
@@ -47761,6 +48061,10 @@
         "tags": [
           "memories"
         ],
+        "x-a13n-if-match": {
+          "owner": "memory_file",
+          "required": true
+        },
         "x-a13n-mcp": true
       }
     },
@@ -47923,7 +48227,11 @@
         "summary": "Update Memory Automation",
         "tags": [
           "memory organizations"
-        ]
+        ],
+        "x-a13n-if-match": {
+          "owner": "memory_organization",
+          "required": true
+        }
       }
     },
     "/api/v1/memories/{memory_id}/records": {
@@ -48176,7 +48484,8 @@
         "tags": [
           "memories"
         ],
-        "x-a13n-mcp": true
+        "x-a13n-mcp": true,
+        "x-a13n-safe-repeat": true
       }
     },
     "/api/v1/memories/{memory_id}/records/{record_id}": {
@@ -48715,6 +49024,10 @@
         "tags": [
           "memories"
         ],
+        "x-a13n-if-match": {
+          "owner": "memory_file",
+          "required": false
+        },
         "x-a13n-mcp": true
       }
     },
@@ -49628,6 +49941,10 @@
         "tags": [
           "providers"
         ],
+        "x-a13n-if-match": {
+          "owner": "memory_provider",
+          "required": true
+        },
         "x-a13n-mcp": true
       },
       "get": {
@@ -49790,6 +50107,10 @@
         "tags": [
           "providers"
         ],
+        "x-a13n-if-match": {
+          "owner": "memory_provider",
+          "required": true
+        },
         "x-a13n-mcp": true
       }
     },
@@ -50143,6 +50464,10 @@
         "tags": [
           "memory spaces"
         ],
+        "x-a13n-if-match": {
+          "owner": "memory_space",
+          "required": true
+        },
         "x-a13n-mcp": true
       },
       "get": {
@@ -50304,6 +50629,10 @@
         "tags": [
           "memory spaces"
         ],
+        "x-a13n-if-match": {
+          "owner": "memory_space",
+          "required": true
+        },
         "x-a13n-mcp": true
       }
     },
@@ -50918,6 +51247,10 @@
         "tags": [
           "metrics-dashboards"
         ],
+        "x-a13n-if-match": {
+          "owner": "metrics_dashboard",
+          "required": true
+        },
         "x-a13n-mcp": false
       },
       "get": {
@@ -51079,6 +51412,10 @@
         "tags": [
           "metrics-dashboards"
         ],
+        "x-a13n-if-match": {
+          "owner": "metrics_dashboard",
+          "required": true
+        },
         "x-a13n-mcp": false
       }
     },
@@ -51437,6 +51774,10 @@
         "tags": [
           "metrics-data-sources"
         ],
+        "x-a13n-if-match": {
+          "owner": "metrics_data_source",
+          "required": true
+        },
         "x-a13n-mcp": false
       },
       "get": {
@@ -51598,6 +51939,10 @@
         "tags": [
           "metrics-data-sources"
         ],
+        "x-a13n-if-match": {
+          "owner": "metrics_data_source",
+          "required": true
+        },
         "x-a13n-mcp": false
       }
     },
@@ -51674,6 +52019,9 @@
           "400": {
             "$ref": "#/components/responses/Error"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "default": {
             "$ref": "#/components/responses/Error"
           }
@@ -51691,7 +52039,8 @@
         "tags": [
           "metrics-data-sources"
         ],
-        "x-a13n-mcp": false
+        "x-a13n-mcp": false,
+        "x-a13n-safe-repeat": true
       }
     },
     "/api/v1/model-catalog": {
@@ -52171,6 +52520,10 @@
         "tags": [
           "providers"
         ],
+        "x-a13n-if-match": {
+          "owner": "model_provider",
+          "required": true
+        },
         "x-a13n-mcp": true
       },
       "get": {
@@ -52337,6 +52690,10 @@
         "tags": [
           "providers"
         ],
+        "x-a13n-if-match": {
+          "owner": "model_provider",
+          "required": true
+        },
         "x-a13n-mcp": true
       }
     },
@@ -53099,6 +53456,10 @@
         "tags": [
           "models"
         ],
+        "x-a13n-if-match": {
+          "owner": "model",
+          "required": true
+        },
         "x-a13n-mcp": true,
         "x-a13n-platform": {
           "effect": "write",
@@ -53371,7 +53732,11 @@
         "summary": "Update Organization",
         "tags": [
           "tenancy"
-        ]
+        ],
+        "x-a13n-if-match": {
+          "owner": "organization",
+          "required": true
+        }
       }
     },
     "/api/v1/organizations/{organization_id}/app-plugins": {
@@ -53504,7 +53869,11 @@
         "summary": "Update App Plugin",
         "tags": [
           "app-plugins"
-        ]
+        ],
+        "x-a13n-if-match": {
+          "owner": "organization",
+          "required": true
+        }
       }
     },
     "/api/v1/organizations/{organization_id}/audit-events": {
@@ -53888,7 +54257,11 @@
         "summary": "Delete Organization Icon",
         "tags": [
           "tenancy"
-        ]
+        ],
+        "x-a13n-if-match": {
+          "owner": "organization",
+          "required": true
+        }
       },
       "get": {
         "operationId": "get_organization_icon",
@@ -54033,7 +54406,11 @@
         "summary": "Put Organization Icon",
         "tags": [
           "tenancy"
-        ]
+        ],
+        "x-a13n-if-match": {
+          "owner": "organization",
+          "required": true
+        }
       }
     },
     "/api/v1/organizations/{organization_id}/invitations": {
@@ -54238,7 +54615,11 @@
         "summary": "Resend Organization Invitation",
         "tags": [
           "tenancy"
-        ]
+        ],
+        "x-a13n-if-match": {
+          "owner": "invitation",
+          "required": true
+        }
       }
     },
     "/api/v1/organizations/{organization_id}/invitations/{invitation_id}/revoke": {
@@ -54314,7 +54695,11 @@
         "summary": "Revoke Organization Invitation",
         "tags": [
           "tenancy"
-        ]
+        ],
+        "x-a13n-if-match": {
+          "owner": "invitation",
+          "required": true
+        }
       }
     },
     "/api/v1/organizations/{organization_id}/members": {
@@ -55463,7 +55848,11 @@
         "summary": "Update Run",
         "tags": [
           "runs"
-        ]
+        ],
+        "x-a13n-if-match": {
+          "owner": "run",
+          "required": true
+        }
       }
     },
     "/api/v1/runs/{run_id}/agent": {
@@ -56529,6 +56918,9 @@
           "400": {
             "$ref": "#/components/responses/Error"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "default": {
             "$ref": "#/components/responses/Error"
           }
@@ -56545,7 +56937,8 @@
         "summary": "Fork Run",
         "tags": [
           "runs"
-        ]
+        ],
+        "x-a13n-safe-repeat": true
       }
     },
     "/api/v1/runs/{run_id}/images/{image_id}": {
@@ -56695,7 +57088,8 @@
         "summary": "Interrupt Run",
         "tags": [
           "runs"
-        ]
+        ],
+        "x-a13n-safe-repeat": true
       }
     },
     "/api/v1/runs/{run_id}/items": {
@@ -57406,6 +57800,9 @@
           "400": {
             "$ref": "#/components/responses/Error"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "default": {
             "$ref": "#/components/responses/Error"
           }
@@ -57422,7 +57819,8 @@
         "summary": "Resume Run",
         "tags": [
           "runs"
-        ]
+        ],
+        "x-a13n-safe-repeat": true
       }
     },
     "/api/v1/schedules": {
@@ -57660,6 +58058,16 @@
           "required": true
         },
         "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Schedule"
+                }
+              }
+            },
+            "description": "Replayed request"
+          },
           "201": {
             "content": {
               "application/json": {
@@ -57672,6 +58080,9 @@
           },
           "400": {
             "$ref": "#/components/responses/Error"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
           },
           "default": {
             "$ref": "#/components/responses/Error"
@@ -57694,7 +58105,8 @@
         "x-a13n-platform": {
           "effect": "write",
           "group": "schedules"
-        }
+        },
+        "x-a13n-safe-repeat": true
       }
     },
     "/api/v1/schedules/preview": {
@@ -57767,7 +58179,8 @@
         "x-a13n-platform": {
           "effect": "read",
           "group": "schedules"
-        }
+        },
+        "x-a13n-safe-repeat": true
       }
     },
     "/api/v1/schedules/{schedule_id}": {
@@ -57848,6 +58261,10 @@
         "tags": [
           "schedules"
         ],
+        "x-a13n-if-match": {
+          "owner": "schedule",
+          "required": true
+        },
         "x-a13n-mcp": true,
         "x-a13n-platform": {
           "effect": "write",
@@ -58017,6 +58434,10 @@
         "tags": [
           "schedules"
         ],
+        "x-a13n-if-match": {
+          "owner": "schedule",
+          "required": true
+        },
         "x-a13n-mcp": true,
         "x-a13n-platform": {
           "effect": "write",
@@ -58101,6 +58522,16 @@
           "required": true
         },
         "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Occurrence"
+                }
+              }
+            },
+            "description": "Replayed request"
+          },
           "202": {
             "content": {
               "application/json": {
@@ -58131,11 +58562,16 @@
         "tags": [
           "schedules"
         ],
+        "x-a13n-if-match": {
+          "owner": "schedule",
+          "required": true
+        },
         "x-a13n-mcp": true,
         "x-a13n-platform": {
           "effect": "write",
           "group": "schedules"
-        }
+        },
+        "x-a13n-safe-repeat": true
       }
     },
     "/api/v1/schedules/{schedule_id}/duplicate": {
@@ -58195,6 +58631,9 @@
           },
           "400": {
             "$ref": "#/components/responses/Error"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
           },
           "default": {
             "$ref": "#/components/responses/Error"
@@ -58315,6 +58754,10 @@
         "tags": [
           "schedules"
         ],
+        "x-a13n-if-match": {
+          "owner": "schedule",
+          "required": true
+        },
         "x-a13n-mcp": true,
         "x-a13n-platform": {
           "effect": "write",
@@ -58712,6 +59155,10 @@
         "tags": [
           "schedules"
         ],
+        "x-a13n-if-match": {
+          "owner": "schedule",
+          "required": true
+        },
         "x-a13n-mcp": true,
         "x-a13n-platform": {
           "effect": "write",
@@ -59352,7 +59799,11 @@
         "summary": "Update Session",
         "tags": [
           "runs"
-        ]
+        ],
+        "x-a13n-if-match": {
+          "owner": "session",
+          "required": true
+        }
       }
     },
     "/api/v1/sessions/{session_id}/message-authors": {
@@ -59862,6 +60313,9 @@
           "400": {
             "$ref": "#/components/responses/Error"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "default": {
             "$ref": "#/components/responses/Error"
           }
@@ -59936,6 +60390,9 @@
           "400": {
             "$ref": "#/components/responses/Error"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "default": {
             "$ref": "#/components/responses/Error"
           }
@@ -59957,7 +60414,8 @@
         "x-a13n-platform": {
           "effect": "read",
           "group": "skills"
-        }
+        },
+        "x-a13n-safe-repeat": true
       }
     },
     "/api/v1/skills/{skill_id}": {
@@ -60125,6 +60583,10 @@
         "tags": [
           "skills"
         ],
+        "x-a13n-if-match": {
+          "owner": "skill",
+          "required": true
+        },
         "x-a13n-mcp": true,
         "x-a13n-platform": {
           "effect": "write",
@@ -60218,6 +60680,10 @@
         "tags": [
           "skills"
         ],
+        "x-a13n-if-match": {
+          "owner": "skill",
+          "required": true
+        },
         "x-a13n-mcp": true,
         "x-a13n-platform": {
           "effect": "write",
@@ -60483,6 +60949,9 @@
           "400": {
             "$ref": "#/components/responses/Error"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "default": {
             "$ref": "#/components/responses/Error"
           }
@@ -60500,6 +60969,10 @@
         "tags": [
           "skills"
         ],
+        "x-a13n-if-match": {
+          "owner": "skill",
+          "required": true
+        },
         "x-a13n-mcp": true,
         "x-a13n-platform": {
           "effect": "write",
@@ -60844,6 +61317,10 @@
         "tags": [
           "skills"
         ],
+        "x-a13n-if-match": {
+          "owner": "skill",
+          "required": true
+        },
         "x-a13n-mcp": true,
         "x-a13n-platform": {
           "effect": "write",
@@ -60936,6 +61413,10 @@
         "tags": [
           "skills"
         ],
+        "x-a13n-if-match": {
+          "owner": "skill",
+          "required": true
+        },
         "x-a13n-mcp": true,
         "x-a13n-platform": {
           "effect": "write",
@@ -61234,6 +61715,10 @@
         "tags": [
           "subscriptions"
         ],
+        "x-a13n-if-match": {
+          "owner": "subscription",
+          "required": true
+        },
         "x-a13n-mcp": true
       },
       "get": {
@@ -61395,6 +61880,10 @@
         "tags": [
           "subscriptions"
         ],
+        "x-a13n-if-match": {
+          "owner": "subscription",
+          "required": true
+        },
         "x-a13n-mcp": true
       }
     },
@@ -61904,7 +62393,8 @@
         "summary": "Create Thread",
         "tags": [
           "runs"
-        ]
+        ],
+        "x-a13n-safe-repeat": true
       }
     },
     "/api/v1/threads/{thread_id}": {
@@ -62070,7 +62560,11 @@
         "summary": "Update Thread",
         "tags": [
           "runs"
-        ]
+        ],
+        "x-a13n-if-match": {
+          "owner": "thread",
+          "required": true
+        }
       }
     },
     "/api/v1/threads/{thread_id}/archive": {
@@ -62157,7 +62651,11 @@
         "summary": "Archive Thread",
         "tags": [
           "runs"
-        ]
+        ],
+        "x-a13n-if-match": {
+          "owner": "thread",
+          "required": true
+        }
       }
     },
     "/api/v1/threads/{thread_id}/browser": {
@@ -62343,6 +62841,10 @@
         "tags": [
           "browsers"
         ],
+        "x-a13n-if-match": {
+          "owner": "thread",
+          "required": true
+        },
         "x-a13n-mcp": true
       }
     },
@@ -62506,6 +63008,10 @@
         "tags": [
           "environments"
         ],
+        "x-a13n-if-match": {
+          "owner": "thread",
+          "required": true
+        },
         "x-a13n-mcp": true
       }
     },
@@ -62596,6 +63102,10 @@
         "tags": [
           "environments"
         ],
+        "x-a13n-if-match": {
+          "owner": "thread",
+          "required": true
+        },
         "x-a13n-mcp": true
       },
       "patch": {
@@ -62701,6 +63211,10 @@
         "tags": [
           "environments"
         ],
+        "x-a13n-if-match": {
+          "owner": "thread",
+          "required": true
+        },
         "x-a13n-mcp": true
       }
     },
@@ -62948,6 +63462,9 @@
           "400": {
             "$ref": "#/components/responses/Error"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "default": {
             "$ref": "#/components/responses/Error"
           }
@@ -62964,7 +63481,8 @@
         "summary": "Submit Message",
         "tags": [
           "runs"
-        ]
+        ],
+        "x-a13n-safe-repeat": true
       }
     },
     "/api/v1/threads/{thread_id}/inbox/order": {
@@ -63061,7 +63579,11 @@
         "summary": "Reorder Inbox",
         "tags": [
           "runs"
-        ]
+        ],
+        "x-a13n-if-match": {
+          "owner": "thread",
+          "required": true
+        }
       }
     },
     "/api/v1/threads/{thread_id}/inbox/{entry_id}": {
@@ -63158,7 +63680,11 @@
         "summary": "Withdraw Entry",
         "tags": [
           "runs"
-        ]
+        ],
+        "x-a13n-if-match": {
+          "owner": "thread",
+          "required": true
+        }
       },
       "get": {
         "description": "One entry and its disposition; edits name the thread's ETag.",
@@ -63434,6 +63960,9 @@
           "400": {
             "$ref": "#/components/responses/Error"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "default": {
             "$ref": "#/components/responses/Error"
           }
@@ -63450,7 +63979,11 @@
         "summary": "Edit Entry",
         "tags": [
           "runs"
-        ]
+        ],
+        "x-a13n-if-match": {
+          "owner": "thread",
+          "required": true
+        }
       }
     },
     "/api/v1/threads/{thread_id}/memories": {
@@ -63611,7 +64144,11 @@
         "summary": "Add Memory Mount",
         "tags": [
           "memories"
-        ]
+        ],
+        "x-a13n-if-match": {
+          "owner": "thread",
+          "required": true
+        }
       }
     },
     "/api/v1/threads/{thread_id}/memories/{name}": {
@@ -63700,7 +64237,11 @@
         "summary": "Remove Memory Mount",
         "tags": [
           "memories"
-        ]
+        ],
+        "x-a13n-if-match": {
+          "owner": "thread",
+          "required": true
+        }
       },
       "patch": {
         "operationId": "update_memory_mount",
@@ -63804,7 +64345,11 @@
         "summary": "Update Memory Mount",
         "tags": [
           "memories"
-        ]
+        ],
+        "x-a13n-if-match": {
+          "owner": "thread",
+          "required": true
+        }
       }
     },
     "/api/v1/threads/{thread_id}/runs": {
@@ -64155,6 +64700,10 @@
         "tags": [
           "environments"
         ],
+        "x-a13n-if-match": {
+          "owner": "thread",
+          "required": true
+        },
         "x-a13n-mcp": true
       }
     },
@@ -66592,6 +67141,9 @@
           "400": {
             "$ref": "#/components/responses/Error"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "default": {
             "$ref": "#/components/responses/Error"
           }
@@ -66608,7 +67160,8 @@
         "summary": "Create Upload",
         "tags": [
           "assets"
-        ]
+        ],
+        "x-a13n-safe-repeat": true
       }
     },
     "/api/v1/usage": {
@@ -67863,6 +68416,9 @@
           "400": {
             "$ref": "#/components/responses/Error"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "default": {
             "$ref": "#/components/responses/Error"
           }
@@ -67880,7 +68436,11 @@
         "tags": [
           "auth",
           "tenancy"
-        ]
+        ],
+        "x-a13n-if-match": {
+          "owner": "user",
+          "required": true
+        }
       }
     },
     "/api/v1/users/me/audit-events": {
@@ -68006,7 +68566,11 @@
         "tags": [
           "auth",
           "tenancy"
-        ]
+        ],
+        "x-a13n-if-match": {
+          "owner": "user",
+          "required": true
+        }
       },
       "put": {
         "operationId": "put_user_avatar",
@@ -68086,7 +68650,11 @@
         "tags": [
           "auth",
           "tenancy"
-        ]
+        ],
+        "x-a13n-if-match": {
+          "owner": "user",
+          "required": true
+        }
       }
     },
     "/api/v1/users/me/disable": {
@@ -68109,6 +68677,9 @@
           },
           "400": {
             "$ref": "#/components/responses/Error"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
           },
           "default": {
             "$ref": "#/components/responses/Error"
@@ -68323,7 +68894,11 @@
         "tags": [
           "auth",
           "tenancy"
-        ]
+        ],
+        "x-a13n-if-match": {
+          "owner": "api_key",
+          "required": true
+        }
       }
     },
     "/api/v1/users/me/login-sessions": {
@@ -68452,6 +69027,9 @@
           },
           "400": {
             "$ref": "#/components/responses/Error"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
           },
           "default": {
             "$ref": "#/components/responses/Error"
@@ -68768,6 +69346,10 @@
         "tags": [
           "providers"
         ],
+        "x-a13n-if-match": {
+          "owner": "web_provider",
+          "required": true
+        },
         "x-a13n-mcp": true
       },
       "get": {
@@ -68934,6 +69516,10 @@
         "tags": [
           "providers"
         ],
+        "x-a13n-if-match": {
+          "owner": "web_provider",
+          "required": true
+        },
         "x-a13n-mcp": true
       }
     },
@@ -69192,7 +69778,11 @@
         "summary": "Update Workspace",
         "tags": [
           "tenancy"
-        ]
+        ],
+        "x-a13n-if-match": {
+          "owner": "workspace",
+          "required": true
+        }
       }
     },
     "/api/v1/workspaces/{workspace_id}/archive": {
@@ -69259,7 +69849,11 @@
         "summary": "Archive Workspace",
         "tags": [
           "tenancy"
-        ]
+        ],
+        "x-a13n-if-match": {
+          "owner": "workspace",
+          "required": true
+        }
       }
     },
     "/api/v1/workspaces/{workspace_id}/audit-events": {
@@ -69643,7 +70237,11 @@
         "summary": "Delete Workspace Icon",
         "tags": [
           "tenancy"
-        ]
+        ],
+        "x-a13n-if-match": {
+          "owner": "workspace",
+          "required": true
+        }
       },
       "get": {
         "operationId": "get_workspace_icon",
@@ -69788,7 +70386,11 @@
         "summary": "Put Workspace Icon",
         "tags": [
           "tenancy"
-        ]
+        ],
+        "x-a13n-if-match": {
+          "owner": "workspace",
+          "required": true
+        }
       }
     },
     "/api/v1/workspaces/{workspace_id}/invitations": {
@@ -69993,7 +70595,11 @@
         "summary": "Resend Workspace Invitation",
         "tags": [
           "tenancy"
-        ]
+        ],
+        "x-a13n-if-match": {
+          "owner": "invitation",
+          "required": true
+        }
       }
     },
     "/api/v1/workspaces/{workspace_id}/invitations/{invitation_id}/revoke": {
@@ -70069,7 +70675,11 @@
         "summary": "Revoke Workspace Invitation",
         "tags": [
           "tenancy"
-        ]
+        ],
+        "x-a13n-if-match": {
+          "owner": "invitation",
+          "required": true
+        }
       }
     },
     "/api/v1/workspaces/{workspace_id}/keys": {
@@ -70235,7 +70845,11 @@
         "summary": "Revoke Workspace Key",
         "tags": [
           "tenancy"
-        ]
+        ],
+        "x-a13n-if-match": {
+          "owner": "api_key",
+          "required": true
+        }
       }
     },
     "/api/v1/workspaces/{workspace_id}/service-accounts": {
@@ -70440,7 +71054,11 @@
         "summary": "Delete Service Account",
         "tags": [
           "tenancy"
-        ]
+        ],
+        "x-a13n-if-match": {
+          "owner": "service_account",
+          "required": true
+        }
       },
       "get": {
         "operationId": "get_service_account",
@@ -70577,7 +71195,11 @@
         "summary": "Update Service Account",
         "tags": [
           "tenancy"
-        ]
+        ],
+        "x-a13n-if-match": {
+          "owner": "service_account",
+          "required": true
+        }
       }
     },
     "/api/v1/workspaces/{workspace_id}/service-accounts/{account_id}/keys": {

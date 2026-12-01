@@ -651,6 +651,127 @@ def _summary(frames: list[Any]) -> list[tuple[str, Any]]:
     return [(event, described[event](data)) for event, _, data in frames]
 
 
+@pytest.mark.parametrize("start_successor", [False, True])
+@pytest.mark.parametrize("replace_attempt", [False, True])
+async def test_thread_stream_drains_tail_after_the_current_run_clears(
+    service, scripted_model, listen, runs_kit, monkeypatch, start_successor, replace_attempt
+):
+    from a13n_service.runs.schemas import Outcome
+    from a13n_service.runs.seal import seal_attempt
+
+    agent = await runs_kit.create_agent(service, scripted_model)
+    submitted = await runs_kit.start_thread(service, agent, "hi")
+    run, thread = submitted["run"]["id"], submitted["thread"]["id"]
+    redis, key = service.runtime.redis, stream_key(thread)
+    lease = (await claim(service.runtime, worker_id="worker", worker_build="test", limit=1))[0]
+    first = await redis.xadd(key, _entry(run, 1))
+    headers = await runs_kit.bearer(service)
+    refresh_lock = asyncio.Lock()
+    hub = service.app.state.thread_hub
+    refresh = hub._refresh_once
+
+    async def refresh_when_unlocked():
+        async with refresh_lock:
+            await refresh()
+
+    monkeypatch.setattr(hub, "_refresh_once", refresh_when_unlocked)
+    async with listen(service.app) as base:
+        async with runs_kit.frames(f"{base}{service.api}/threads/{thread}/stream", headers) as stream:
+            await runs_kit.until(stream, lambda frame: frame[:2] == ("delta", first))
+            async with refresh_lock:
+                if replace_attempt:
+                    await release_attempt(service.runtime, lease, status="yielded", yield_reason="handoff")
+                    async with asyncio.timeout(5):
+                        while not (
+                            due := await claim(service.runtime, worker_id="second", worker_build="test", limit=1)
+                        ):
+                            await asyncio.sleep(0.01)
+                    (lease,) = due
+                    assert lease.number == 2
+                await seal_attempt(service.runtime, lease, Outcome.cancelled())
+                assert (await runs_kit.get_thread(service, thread))["current_run_id"] is None
+                if start_successor:
+                    successor = await runs_kit.submit(service, thread, runs_kit.message(agent, "next"))
+                    assert successor.status_code == 201
+                    assert successor.json()["run"]["id"] != run
+                current = await runs_kit.get_thread(service, thread)
+            refreshed = await runs_kit.until(
+                stream, lambda frame: frame[0] == "changed" and frame[2]["version"] == current["version"]
+            )
+            assert all(event != "reset" for event, _, _ in refreshed)
+            sequence = 1 if replace_attempt else 2
+            if replace_attempt:
+                await redis.xadd(key, _entry(run, 2))  # The final attempt is the first observed since the clear.
+            tail = await redis.xadd(key, _entry(run, sequence, attempt=lease.number))
+            end = await redis.xadd(key, _entry(run, sequence, attempt=lease.number, boundary="1"))
+            frames = await runs_kit.until(stream, lambda frame: frame[1] == end)
+
+    expected = [("reset", None, {"run_id": run})] if replace_attempt else []
+    position = {"run_id": run, "attempt": lease.number, "sequence": sequence}
+    assert frames == [
+        *expected,
+        ("delta", tail, {**position, "event": json.loads(_entry(run, sequence)["event"]), "item": None}),
+        ("boundary", end, position),
+    ]
+
+
+@pytest.mark.parametrize("cursor", ["none", "redis", "position", "both", "old_attempt", "trimmed"])
+async def test_thread_stream_replays_the_final_attempt_of_a_fast_sealed_run(
+    service, scripted_model, listen, runs_kit, cursor
+):
+    from a13n_service.runs.schemas import Outcome
+    from a13n_service.runs.seal import seal_attempt
+
+    agent = await runs_kit.create_agent(service, scripted_model)
+    submitted = await runs_kit.start_thread(service, agent, "hi")
+    foreign = await runs_kit.start_thread(service, agent, "another thread")
+    run, thread = submitted["run"]["id"], submitted["thread"]["id"]
+    redis, key = service.runtime.redis, stream_key(thread)
+    leases = {
+        lease.run_id: lease for lease in await claim(service.runtime, worker_id="first", worker_build="test", limit=2)
+    }
+    first, other = leases[run], leases[foreign["run"]["id"]]
+    await seal_attempt(service.runtime, other, Outcome.cancelled())
+    await redis.xadd(key, _entry(other.run_id, 1))  # An entry on this Redis key is not ownership evidence.
+    old = await redis.xadd(key, _entry(run, 1))
+    await redis.xadd(key, _entry(run, 1, boundary="1"))
+    await release_attempt(service.runtime, first, status="yielded", yield_reason="handoff")
+    async with asyncio.timeout(5):
+        while not (due := await claim(service.runtime, worker_id="second", worker_build="test", limit=1)):
+            await asyncio.sleep(0.01)
+    (second,) = due
+    assert second.number == 2
+    await seal_attempt(service.runtime, second, Outcome.cancelled())
+    assert (await runs_kit.get_thread(service, thread))["current_run_id"] is None
+    anchor = await redis.xadd(key, _entry(run, 1, attempt=2))
+    await redis.xadd(key, _entry(run, 2))  # A late write from the fenced-out attempt.
+    tail = await redis.xadd(key, _entry(run, 2, attempt=2))
+    end = await redis.xadd(key, _entry(run, 2, attempt=2, boundary="1"))
+    headers = await runs_kit.bearer(service)
+    if cursor in {"redis", "both"}:
+        headers["Last-Event-ID"] = anchor
+    if cursor == "trimmed":
+        await redis.xtrim(key, minid=anchor, approximate=False)
+        headers["Last-Event-ID"] = old
+    suffix = ""
+    if cursor in {"position", "both", "old_attempt"}:
+        position = "1-1" if cursor == "old_attempt" else "2-1"
+        suffix = f"?run={run}&position={position}"
+    async with listen(service.app) as base:
+        async with runs_kit.frames(f"{base}{service.api}/threads/{thread}/stream{suffix}", headers) as stream:
+            frames = await runs_kit.until(stream, lambda frame: frame[1] == end)
+
+    expected = [("delta", tail), ("boundary", end)]
+    if cursor in {"none", "old_attempt", "trimmed"}:
+        expected.insert(0, ("delta", anchor))
+    if cursor == "old_attempt":
+        expected.insert(0, ("reset", None))
+    if cursor == "trimmed":
+        expected.insert(0, ("gap", None))
+    assert [(event, frame_id) for event, frame_id, _ in frames] == expected
+    assert all(data["run_id"] == run and data.get("attempt", 2) == 2 for _, _, data in frames)
+
+
 async def test_a_session_stream_starts_with_each_thread_and_streams_its_active_runs(
     service, scripted_model, listen, runs_kit
 ) -> None:  # type: ignore[no-untyped-def]
@@ -785,7 +906,8 @@ async def test_a_new_attempt_restarts_its_runs_output(service, scripted_model, l
             assert [frame for frame in _summary(later) if frame[0] != "thread"] == [("delta", (run, 2, 2))]
 
 
-async def test_a_session_stream_ends_when_its_reader_loses_access(service, scripted_model, listen, runs_kit) -> None:  # type: ignore[no-untyped-def]
+@pytest.mark.parametrize("kind", ["session", "thread"])
+async def test_a_stream_ends_when_its_reader_loses_access(service, scripted_model, listen, runs_kit, kind) -> None:  # type: ignore[no-untyped-def]
     agent = await runs_kit.create_agent(service, scripted_model)
     submitted = await runs_kit.start_thread(service, agent, "hi")
     issued = await service.client.post(
@@ -794,9 +916,15 @@ async def test_a_session_stream_ends_when_its_reader_loses_access(service, scrip
     assert issued.status_code == 201, issued.text
     key = issued.json()["key"]
     async with listen(service.app) as base:
-        url = f"{base}{service.api}/sessions/{submitted['thread']['session_id']}/stream"
+        thread = submitted["thread"]
+        if kind == "thread":
+            url = f"{base}{service.api}/threads/{thread['id']}/stream"
+            await claim(service.runtime, worker_id="worker", worker_build="test", limit=1)
+            await service.runtime.redis.xadd(stream_key(thread["id"]), _entry(submitted["run"]["id"], 1))
+        else:
+            url = f"{base}{service.api}/sessions/{thread['session_id']}/stream"
         async with runs_kit.frames(url, {"authorization": f"Bearer {issued.json()['secret']}"}) as stream:
-            await runs_kit.until(stream, lambda frame: frame[0] == "items")
+            await runs_kit.until(stream, lambda frame: frame[0] == ("delta" if kind == "thread" else "items"))
             revoked = await service.client.delete(f"/api/v1/users/me/keys/{key['id']}", headers=runs_kit.if_match(key))
             assert revoked.status_code == 200, revoked.text
             async with asyncio.timeout(10):
