@@ -634,7 +634,7 @@
     "description": "Connect AI tools securely to your GitLab data",
     "url": "https://gitlab.com/api/v4/mcp",
     "auth": "oauth",
-    "documentation_url": "https://claude.com/connectors/gitlab",
+    "documentation_url": "https://docs.gitlab.com/user/model_context_protocol/mcp_server/",
     "logo_url": "https://svgl.app/library/gitlab.svg",
     "requirements": "Sign in with an account that can access the requested data. Provider plan and administrator policies may apply."
   },
