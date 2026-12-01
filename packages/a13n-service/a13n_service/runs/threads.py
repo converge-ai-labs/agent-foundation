@@ -6,10 +6,10 @@ from typing import Literal
 
 from sqlalchemy import func, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import defer
+from sqlalchemy.orm import defer, load_only
 
 from a13n_service.execution_policy import ExecutionOverride
-from a13n_service.infra import cursors
+from a13n_service.infra import cursors, reads
 from a13n_service.infra.db import Storage, short_session, transaction
 from a13n_service.infra.errors import conflict, not_found
 from a13n_service.infra.http import require_match
@@ -18,7 +18,9 @@ from a13n_service.infra.labels import label_filter
 from a13n_service.resources.connections.service import validate_caller_headers
 from a13n_service.runs.environments.read_views import mount_view
 from a13n_service.runs.environments.tables import EnvironmentRow, ThreadEnvironmentRow
+from a13n_service.runs.findings.tables import AnalysisRow
 from a13n_service.runs.history import HISTORY, MessageHistory
+from a13n_service.runs.read_views import ThreadSummary, ThreadSummaryPage
 from a13n_service.runs.schedules.tables import OccurrenceRow
 from a13n_service.runs.schemas import (
     McpHeaders,
@@ -133,7 +135,10 @@ async def list_threads(
     occurrence_id: str | None = None,
     origins: Sequence[str] = (),
     origin_run_id: str | None = None,
-) -> ThreadPage:
+    view: reads.ReadView = "detailed",
+    q: str | None = None,
+    event_target: bool = False,
+) -> ThreadPage | ThreadSummaryPage:
     """Oldest first, so a session opens at its first thread and child threads follow their parents."""
     match = predicate(RunRow.search_vector, text_query)
     async with short_session(storage) as session:
@@ -147,6 +152,29 @@ async def list_threads(
                 label_filter(ThreadRow.labels, list(label)),
             )
         )
+        if view == "compact":
+            query = query.options(
+                load_only(
+                    ThreadRow.id,
+                    ThreadRow.workspace_id,
+                    ThreadRow.session_id,
+                    ThreadRow.created_at,
+                    raiseload=True,
+                )
+            )
+        if q and (needle := q.strip()):
+            query = query.where(
+                ThreadRow.id.startswith(needle, autoescape=True) if session_id else ThreadRow.id == needle
+            )
+        if event_target:
+            query = query.where(
+                ThreadRow.archived_at.is_(None),
+                ThreadRow.agent_snapshot.is_(None),
+                ~select(AnalysisRow.id)
+                .join(RunRow, AnalysisRow.run_id == RunRow.id)
+                .where(RunRow.thread_id == ThreadRow.id)
+                .exists(),
+            )
         if session_id is not None:
             query = query.where(ThreadRow.session_id == session_id)
         if occurrence_id is not None:
@@ -162,18 +190,27 @@ async def list_threads(
             query = query.where(
                 ThreadRow.id.in_(select(RunRow.thread_id).where(RunRow.workspace_id == scope.workspace_id, match))
             )
+        identity = [scope.workspace_id, session_id, label, text_query, occurrence_id, sorted(origins), origin_run_id]
+        if view != "detailed" or q or event_target:
+            identity.append({"view": view, "q": q, "event_target": event_target})
+        owner = cursors.query_owner(*identity)
         rows, next_cursor = await cursors.keyset_page(
             session,
             query,
             (ThreadRow.created_at, ThreadRow.id),
             kind="threads",
-            owner=cursors.query_owner(
-                scope.workspace_id, session_id, label, text_query, occurrence_id, sorted(origins), origin_run_id
-            ),
+            owner=owner,
             cursor=cursor,
             limit=limit,
             newest_first=False,
         )
+        if view == "compact":
+            items = [ThreadSummary.model_validate(row) for row in rows]
+            count = reads.fit_count(items)
+            if count < len(items):
+                last = items[count - 1]
+                next_cursor = cursors.encode("threads", owner, last.created_at.isoformat(), last.id)
+            return ThreadSummaryPage(items=items[:count], next_cursor=next_cursor)
         return ThreadPage(items=[ThreadView.model_validate(row) for row in rows], next_cursor=next_cursor)
 
 

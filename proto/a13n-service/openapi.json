@@ -26205,6 +26205,82 @@
         "title": "SessionProfile",
         "type": "object"
       },
+      "SessionSummary": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          },
+          "view": {
+            "const": "compact",
+            "default": "compact",
+            "title": "View",
+            "type": "string"
+          },
+          "workspace_id": {
+            "title": "Workspace Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "workspace_id",
+          "title",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "SessionSummary",
+        "type": "object"
+      },
+      "SessionSummaryPage": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/SessionSummary"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "title": "SessionSummaryPage",
+        "type": "object"
+      },
       "SessionUpdate": {
         "additionalProperties": false,
         "properties": {
@@ -29962,6 +30038,69 @@
           "total"
         ],
         "title": "ThreadRunPage",
+        "type": "object"
+      },
+      "ThreadSummary": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "view": {
+            "const": "compact",
+            "default": "compact",
+            "title": "View",
+            "type": "string"
+          },
+          "workspace_id": {
+            "title": "Workspace Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "workspace_id",
+          "session_id",
+          "created_at"
+        ],
+        "title": "ThreadSummary",
+        "type": "object"
+      },
+      "ThreadSummaryPage": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ThreadSummary"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "title": "ThreadSummaryPage",
         "type": "object"
       },
       "ThreadUpdate": {
@@ -58336,6 +58475,47 @@
         "operationId": "list_sessions",
         "parameters": [
           {
+            "in": "query",
+            "name": "view",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/ReadView",
+              "default": "detailed"
+            }
+          },
+          {
+            "description": "Literal title substring",
+            "in": "query",
+            "name": "title",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 256,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Literal title substring",
+              "title": "Title"
+            }
+          },
+          {
+            "description": "Only Sessions eligible for new-thread connector events",
+            "in": "query",
+            "name": "event_target",
+            "required": false,
+            "schema": {
+              "default": false,
+              "description": "Only Sessions eligible for new-thread connector events",
+              "title": "Event Target",
+              "type": "boolean"
+            }
+          },
+          {
             "description": "All search terms must match one run's retained user/assistant text",
             "in": "query",
             "name": "text_query",
@@ -58583,7 +58763,15 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/SessionPage"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/SessionPage"
+                    },
+                    {
+                      "$ref": "#/components/schemas/SessionSummaryPage"
+                    }
+                  ],
+                  "title": "Response List Sessions"
                 }
               }
             },
@@ -61067,6 +61255,47 @@
         "operationId": "list_threads",
         "parameters": [
           {
+            "description": "Use compact for discovery; detailed preserves the original response.",
+            "in": "query",
+            "name": "view",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/ReadView",
+              "default": "detailed",
+              "description": "Use compact for discovery; detailed preserves the original response."
+            }
+          },
+          {
+            "description": "Exact Thread ID, or an ID prefix within session_id",
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 72,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Exact Thread ID, or an ID prefix within session_id",
+              "title": "Q"
+            }
+          },
+          {
+            "in": "query",
+            "name": "event_target",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Event Target",
+              "type": "boolean"
+            }
+          },
+          {
             "in": "query",
             "name": "session_id",
             "required": false,
@@ -61229,7 +61458,15 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ThreadPage"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ThreadPage"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ThreadSummaryPage"
+                    }
+                  ],
+                  "title": "Response List Threads"
                 }
               }
             },

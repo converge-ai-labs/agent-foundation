@@ -4864,5 +4864,13 @@
   "Discard pending selections": "放弃待创建的订阅",
   "Saved subscriptions continue setup in Events. Discarding selections does not remove saved subscriptions.": "已保存订阅的后续设置状态可在“事件”中查看。放弃选择不会删除已保存的订阅。",
   "Subscription creation was interrupted. Retry to check the result.": "订阅创建中断，请重试以确认结果。",
-  "Could not create subscription.": "无法创建订阅。"
+  "Could not create subscription.": "无法创建订阅。",
+  "Select an available destination.": "请选择可用的目标。",
+  "Search sessions by title or ID…": "搜索会话标题或 ID…",
+  "Select a thread or paste its ID…": "选择线程或粘贴其 ID…",
+  "Choose a session or paste a complete Thread ID.": "请选择会话，或粘贴完整的 Thread ID。",
+  "No matching destinations.": "没有匹配的目标。",
+  "This destination is no longer available. Select another one.": "此目标已不可用，请重新选择。",
+  "Choose a session to browse its threads, or paste a Thread ID below.": "选择会话查看其线程，或在下方粘贴 Thread ID。",
+  "Threads": "线程"
 }

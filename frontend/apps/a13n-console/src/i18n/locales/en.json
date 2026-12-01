@@ -4864,5 +4864,13 @@
   "Discard pending selections": "Discard pending selections",
   "Saved subscriptions continue setup in Events. Discarding selections does not remove saved subscriptions.": "Saved subscriptions continue setup in Events. Discarding selections does not remove saved subscriptions.",
   "Subscription creation was interrupted. Retry to check the result.": "Subscription creation was interrupted. Retry to check the result.",
-  "Could not create subscription.": "Could not create subscription."
+  "Could not create subscription.": "Could not create subscription.",
+  "Select an available destination.": "Select an available destination.",
+  "Search sessions by title or ID…": "Search sessions by title or ID…",
+  "Select a thread or paste its ID…": "Select a thread or paste its ID…",
+  "Choose a session or paste a complete Thread ID.": "Choose a session or paste a complete Thread ID.",
+  "No matching destinations.": "No matching destinations.",
+  "This destination is no longer available. Select another one.": "This destination is no longer available. Select another one.",
+  "Choose a session to browse its threads, or paste a Thread ID below.": "Choose a session to browse its threads, or paste a Thread ID below.",
+  "Threads": "Threads"
 }

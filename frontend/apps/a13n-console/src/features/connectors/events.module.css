@@ -107,3 +107,12 @@
   align-items: center;
   gap: 8px;
 }
+
+.destination {
+  width: 100%;
+  min-width: 0;
+}
+.destination[data-field-layout="stacked"] > [role="combobox"] {
+  width: 100%;
+  max-width: 100%;
+}
