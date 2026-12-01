@@ -41,6 +41,16 @@ def wait_until(predicate, description, timeout=60):
     raise AssertionError(description)
 
 
+def image_cache_artifacts(cache):
+    artifacts = {}
+    for directory in ("layers", "manifests", "fsmeta", "vmdk", "flat/blobs", "flat/refs"):
+        for path in (cache / directory).iterdir():
+            if path.is_file() and path.suffix != ".lock":
+                metadata = path.stat()
+                artifacts[str(path.relative_to(cache))] = (metadata.st_ino, metadata.st_mtime_ns, metadata.st_size)
+    return artifacts
+
+
 def verify(binary, backend):
     with tempfile.TemporaryDirectory(prefix="a13n-vm-public-") as temporary:
         root = Path(temporary)
@@ -75,7 +85,17 @@ def verify(binary, backend):
                 {"source": str(shared), "target": "/mnt/shared", "access": "read_write"},
                 {"source": str(readonly), "target": "/mnt/readonly", "access": "read_only"},
             ]
+            started = time.monotonic()
             first = open_session(device, configuration)
+            cold_seconds = time.monotonic() - started
+            if backend == "microsandbox":
+                (cache,) = (root / "runtime").glob("generation-*/vm-assets/microsandbox-images")
+                assert cache.stat().st_mode & 0o777 == 0o700
+                cold_artifacts = image_cache_artifacts(cache)
+                assert any(name.startswith("layers/") for name in cold_artifacts)
+                assert any(name.startswith("manifests/") for name in cold_artifacts)
+                assert not (cache / "memory").exists()
+                assert device.success("printf first > /tmp/cache-isolation; cat /tmp/cache-isolation") == "first"
             device.call(
                 "file.write_text",
                 {
@@ -108,12 +128,22 @@ def verify(binary, backend):
             assert not any(method.startswith("computer.") for method in first["available_methods"])
             boot = device.success("cat /proc/sys/kernel/random/boot_id").strip()
             assert device.success('test "$(id -u)" = 0; test -z "$HOST_ONLY_SECRET"; printf guest') == "guest"
+            started = time.monotonic()
             open_session(device, configuration)
+            warm_seconds = time.monotonic() - started
+            if backend == "microsandbox":
+                assert device.success("test ! -e /tmp/cache-isolation && printf isolated") == "isolated"
+                assert image_cache_artifacts(cache) == cold_artifacts
+                print(f"microsandbox: cold Session {cold_seconds:.3f}s; warm Session {warm_seconds:.3f}s", flush=True)
+                for name, (_, _, size) in sorted(cold_artifacts.items()):
+                    print(f"  {name}: {size} bytes (reused)", flush=True)
             assert device.success("cat /proc/sys/kernel/random/boot_id").strip() != boot
             device.close()
             device.session = first["session_id"]
             assert device.success("cat /proc/sys/kernel/random/boot_id").strip() == boot
             device.close()
+            if backend == "microsandbox":
+                assert image_cache_artifacts(cache) == cold_artifacts
             device.session = native["session_id"]
             assert device.success("printf still-native") == "still-native"
             device.close()
@@ -187,6 +217,8 @@ def verify(binary, backend):
                 "descriptor"
             ]
             assert device.descriptor["generation"] != old_generation
+            if backend == "microsandbox":
+                assert not cache.exists()
             assert not list(shared.glob(".eip-stage-vm-*"))
             assert not list((root / "runtime").glob("**/vms/session-*"))
             open_session(device, configuration)

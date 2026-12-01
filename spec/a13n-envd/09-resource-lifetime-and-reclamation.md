@@ -46,6 +46,8 @@ VM startup admission has an overall deadline and reports the phase that failed o
 
 Before any SDK side effect, Envd durably records the backend and private Session storage in the Device generation. After daemon restart, Envd uses those records to remove surviving VM state and registered staging before publishing the next generation. It does not resume a guest or replay an operation. Reclamation requires the backend that created the record; an unavailable backend or uncertain cleanup fails generation preparation rather than forgetting ownership.
 
+A Device generation may retain shared read-only VM runtime assets and an OCI image cache outside per-Session VM state. Envd reclaims those assets with the generation after removing its VMs.
+
 Each read-write mount has a registered staging directory with recorded source and directory identities. Cleanup removes only that directory's registered contents after VM removal, verifying the recorded identities. A moved or replaced registered directory keeps cleanup unresolved. Bytes moved out or independently hardlinked elsewhere are ordinary workspace state and are not followed or removed. Published files and unrelated workspace entries survive reclamation.
 
 ## Completed History and Pressure

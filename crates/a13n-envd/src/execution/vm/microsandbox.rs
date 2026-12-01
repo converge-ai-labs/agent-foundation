@@ -1,4 +1,4 @@
-//! Session-local SDK contexts share only the Device generation's runtime binaries.
+//! Session-local SDK contexts share a Device generation's runtime binaries and OCI image cache.
 use super::{Plan, runtime_path::RuntimePath};
 use microsandbox::{
     Context, ExecEvent, LocalContext, Sandbox,
@@ -6,7 +6,11 @@ use microsandbox::{
     protocol::fs::FsSetAttrs,
     setup::{InstallOptions, InstallSource, ResolvedRuntime, install_runtime, resolve_runtime},
 };
-use std::{fs, io, os::unix::fs::PermissionsExt, path::Path};
+use std::{
+    fs, io,
+    os::unix::fs::{DirBuilderExt, PermissionsExt},
+    path::{Path, PathBuf},
+};
 use tokio::task::JoinSet;
 
 // A static has one address. The SDK's const slice was duplicated into async
@@ -55,6 +59,7 @@ async fn generation_runtime(generation: &Path) -> io::Result<ResolvedRuntime> {
 
 pub(crate) struct Backend {
     context: LocalContext,
+    image_cache: Option<PathBuf>,
     sandbox: Option<Sandbox>,
     output: JoinSet<()>,
     _path: RuntimePath,
@@ -64,6 +69,11 @@ impl Backend {
     pub async fn new(generation: &Path, home: &Path) -> io::Result<Self> {
         let path = RuntimePath::new(home)?;
         let runtime = generation_runtime(generation).await?;
+        let image_cache = generation.join("vm-assets/microsandbox-images");
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .recursive(true)
+            .create(&image_cache)?;
         let mut config = tempfile::NamedTempFile::new_in(home)?;
         serde_json::to_writer(
             config.as_file_mut(),
@@ -71,7 +81,7 @@ impl Backend {
         )
         .map_err(io::Error::other)?;
         config.persist(home.join("config.json"))?;
-        let backend = Self::open(home, path)?;
+        let backend = Self::open(home, path, Some(image_cache))?;
         // The SDK applies environment and managed settings above the Session file.
         let paths = &backend.context.config().paths;
         if paths.msb.as_ref() != Some(&runtime.msb_path)
@@ -85,12 +95,12 @@ impl Backend {
         Ok(backend)
     }
 
-    /// Recovery needs the existing catalog and socket paths, not a runtime to boot with.
+    /// Recovery opens the existing catalog and socket paths for removal only.
     pub fn reopen(home: &Path) -> io::Result<Self> {
-        Self::open(home, RuntimePath::new(home)?)
+        Self::open(home, RuntimePath::new(home)?, None)
     }
 
-    fn open(home: &Path, path: RuntimePath) -> io::Result<Self> {
+    fn open(home: &Path, path: RuntimePath, image_cache: Option<PathBuf>) -> io::Result<Self> {
         let context = LocalContext::builder()
             .home(path.path())
             .config_path(home.join("config.json"))
@@ -103,6 +113,7 @@ impl Backend {
         }
         Ok(Self {
             context,
+            image_cache,
             sandbox: None,
             output: JoinSet::new(),
             _path: path,
@@ -115,11 +126,16 @@ impl Backend {
         check: &(impl Fn(&'static str) -> io::Result<()> + Sync),
     ) -> io::Result<()> {
         check("vm_create")?;
+        let image_cache = self
+            .image_cache
+            .as_deref()
+            .ok_or_else(|| io::Error::other("cannot start a reopened Microsandbox backend"))?;
         let mut builder = self
             .context
             .sandboxes()
             .builder("worker")
             .image(plan.image.as_str())
+            .image_cache_dir(image_cache)
             .user("0:0")
             .cpus(plan.cpus)
             .memory(plan.memory_mib)
@@ -299,9 +315,12 @@ mod tests {
             first.context.config().home(),
             second.context.config().home()
         );
+        assert_ne!(
+            fs::metadata(first_home.join("db/msb.db")).unwrap().ino(),
+            fs::metadata(second_home.join("db/msb.db")).unwrap().ino()
+        );
         for home in [&first_home, &second_home] {
             assert!(home.join("config.json").is_file());
-            assert!(home.join("db/msb.db").is_file());
             assert!(!home.join("bin").exists());
             assert!(!home.join("lib").exists());
         }
@@ -327,7 +346,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn concurrent_backends_share_a_complete_runtime_pair() {
+    async fn concurrent_backends_share_runtime_and_private_image_cache() {
         let generation = super::super::private_test_dir();
         let first_home = generation.path().join("vms/session-first/runtime");
         let second_home = generation.path().join("vms/session-second/runtime");
@@ -341,11 +360,11 @@ mod tests {
             resolve_runtime(first.context.config()).unwrap(),
             resolve_runtime(second.context.config()).unwrap()
         );
-        assert_eq!(
-            fs::read_dir(generation.path().join("vm-assets"))
-                .unwrap()
-                .count(),
-            1
-        );
+        let assets = generation.path().join("vm-assets");
+        let cache = assets.join("microsandbox-images");
+        assert_eq!(first.image_cache.as_deref(), Some(cache.as_path()));
+        assert_eq!(second.image_cache.as_deref(), Some(cache.as_path()));
+        assert_eq!(fs::metadata(cache).unwrap().mode() & 0o777, 0o700);
+        assert_eq!(fs::read_dir(assets).unwrap().count(), 2);
     }
 }
