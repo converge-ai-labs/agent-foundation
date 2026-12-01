@@ -1,17 +1,28 @@
-import { expect, it, vi } from "vitest";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { startApp } from "../../tests/app-fixture";
 import { createTransport, result } from "../transport/client";
 import { watchSummary } from "../transport/events";
 import { ThreadDraft } from "./draft";
 
+let app: Awaited<ReturnType<typeof startApp>>;
+let transport: ReturnType<typeof createTransport>;
+beforeAll(async () => {
+  app = await startApp();
+  vi.stubGlobal("window", { location: { origin: app.origin } });
+  transport = createTransport("test-only-key", () => {});
+});
+afterAll(async () => {
+  try {
+    transport?.close();
+    await app?.close();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 it("discovers disconnected rooms via authenticated summaries and restores unsent attachments on reconnect", async () => {
-  let app: Awaited<ReturnType<typeof startApp>> | undefined;
-  let transport: ReturnType<typeof createTransport> | undefined;
   const close: (() => void)[] = [];
   try {
-    app = await startApp();
-    vi.stubGlobal("window", { location: { origin: app.origin } });
-    transport = createTransport("test-only-key", () => {});
     const unauthorized = await fetch(`${app.origin}/api/drafts`);
     expect(unauthorized.status).toBe(401);
     const created = await result(
@@ -119,8 +130,5 @@ it("discovers disconnected rooms via authenticated summaries and restores unsent
     });
   } finally {
     for (const stop of close) stop();
-    transport?.close();
-    await app?.close();
-    vi.unstubAllGlobals();
   }
-}, 60000);
+});

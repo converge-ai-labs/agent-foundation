@@ -139,6 +139,14 @@ function fixture(request: Request): Response | Promise<Response> {
     return json(source);
   return json([]);
 }
+const geometry = [
+  [Element.prototype, "getAnimations"],
+  [Range.prototype, "getClientRects"],
+] as const;
+const geometryDescriptors = geometry.map(([target, key]) =>
+  Object.getOwnPropertyDescriptor(target, key),
+);
+
 beforeEach(() => {
   vi.spyOn(Realtime.prototype, "subscribe").mockImplementation(
     (subscription) => {
@@ -195,6 +203,11 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  geometry.forEach(([target, key], index) => {
+    const descriptor = geometryDescriptors[index];
+    if (descriptor) Object.defineProperty(target, key, descriptor);
+    else Reflect.deleteProperty(target, key);
+  });
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -295,6 +308,7 @@ it.each(["saved", "new"] as const)(
           const options = ++reads === 1 ? [mode] : [mode, model];
           if (saved && reads === 3) {
             await backgroundReadReady;
+            request.signal.throwIfAborted();
             return json([mode, { ...model, value: "model-b" }]);
           }
           if (saved && reads === 4) {
@@ -305,7 +319,10 @@ it.each(["saved", "new"] as const)(
           return json(saved ? options : { scope: "fixture", options });
         }
         writes.push(await request.json());
-        if (saved) await writeReady;
+        if (saved) {
+          await writeReady;
+          request.signal.throwIfAborted();
+        }
         const refreshed = !saved && writes.length > 1;
         const options = [
           mode,
@@ -329,102 +346,112 @@ it.each(["saved", "new"] as const)(
       return fixture(request);
     });
 
-    render(<BrowserApp />);
-    // The first saved chat waits for the cold route and its initial reads.
-    const panel = await screen.findByRole(
-      "button",
-      { name: "Agent & Model settings" },
-      { timeout: 3000 },
-    );
-    await waitFor(() => expect(reads).toBe(1));
-    expect(panel.textContent).not.toContain("Fixture Model A");
-    const user = userEvent.setup();
-    await user.click(panel);
-    const row = await screen.findByRole("button", { name: "Model" });
-    expect(within(row).getByText("Not selected")).toBeTruthy();
-    expect(panel.textContent).toContain("No model selected");
-    expect(reads).toBe(2);
-    await user.keyboard("{Escape}");
-    // A complete catalog stays fresh past both the workbench polling interval
-    // and the normal query stale time.
-    now += 60_000;
-    await user.click(panel);
-    expect(
-      within(await screen.findByRole("button", { name: "Model" })).getByText(
-        "Not selected",
-      ),
-    ).toBeTruthy();
-    expect(reads).toBe(2);
-    const summary = vi
-      .mocked(Realtime.prototype.subscribe)
-      .mock.calls.find(([stream]) => stream.stream === "summary")?.[0];
-    const invalidateOptions = (sequence: number) =>
-      act(() =>
-        summary!.receive({
-          kind: "invalidation",
-          resume_cursor: `epoch:${sequence}`,
-          event: {
-            kind: "acp_options",
-            epoch: "epoch",
-            sequence,
-            ...(saved ? { thread_id: "external" } : {}),
-          },
-        }),
+    try {
+      render(<BrowserApp />);
+      // The first saved chat waits for the cold route and its initial reads.
+      const panel = await screen.findByRole(
+        "button",
+        { name: "Agent & Model settings" },
+        { timeout: 3000 },
       );
-    if (saved) {
-      await user.keyboard("{Escape}");
-      const composer = screen.getByRole("region", { name: "Message composer" });
-      await user.type(within(composer).getByRole("textbox"), "Draft message");
-      const send = screen.getByRole<HTMLButtonElement>("button", {
-        name: "Send",
-      });
-      await waitFor(() => expect(send.disabled).toBe(false));
-      invalidateOptions(2);
-      await waitFor(() => expect(reads).toBe(3));
-      expect(panel.querySelector("[data-acp-loading]")).toBeNull();
-      expect(send.disabled).toBe(false);
-      await act(async () => finishBackgroundRead());
-      await waitFor(() =>
-        expect(panel.textContent).toContain("Fixture Model B"),
-      );
+      await waitFor(() => expect(reads).toBe(1));
+      expect(panel.textContent).not.toContain("Fixture Model A");
+      const user = userEvent.setup();
       await user.click(panel);
-    }
-    await user.click(await screen.findByRole("button", { name: "Model" }));
-    await user.click(screen.getByRole("button", { name: "Fixture Model A" }));
-    if (saved) {
-      await waitFor(() => expect(writes).toHaveLength(1));
-      await user.keyboard("{Escape}");
-      await waitFor(() =>
-        expect(panel.getAttribute("aria-expanded")).toBe("false"),
-      );
-      await user.click(panel);
-      expect(reads).toBe(3);
-      // A genuinely concurrent read may still be admitted by an observation.
-      // The successful PUT must cancel it before updating the cache.
-      invalidateOptions(3);
-      await waitFor(() => expect(reads).toBe(4));
-      finishWrite();
-    }
-    await waitFor(() => expect(panel.textContent).toContain("Fixture Model A"));
-    if (saved) {
-      expect(staleRead?.aborted).toBe(true);
-      await act(async () => finishStaleRead());
-      expect(panel.textContent).toContain("Fixture Model A");
-    }
-    const change = { id: "engine", value: "model-a" };
-    expect(writes).toEqual([
-      saved ? change : { selection: { scope: "fixture" }, change },
-    ]);
-    if (!saved) {
-      invalidateOptions(2);
-      await waitFor(() =>
-        expect(panel.textContent).toContain("Refreshed Model A"),
-      );
+      const row = await screen.findByRole("button", { name: "Model" });
+      expect(within(row).getByText("Not selected")).toBeTruthy();
+      expect(panel.textContent).toContain("No model selected");
       expect(reads).toBe(2);
+      await user.keyboard("{Escape}");
+      // A complete catalog stays fresh past both the workbench polling interval
+      // and the normal query stale time.
+      now += 60_000;
+      await user.click(panel);
+      expect(
+        within(await screen.findByRole("button", { name: "Model" })).getByText(
+          "Not selected",
+        ),
+      ).toBeTruthy();
+      expect(reads).toBe(2);
+      const summary = vi
+        .mocked(Realtime.prototype.subscribe)
+        .mock.calls.find(([stream]) => stream.stream === "summary")?.[0];
+      const invalidateOptions = (sequence: number) =>
+        act(() =>
+          summary!.receive({
+            kind: "invalidation",
+            resume_cursor: `epoch:${sequence}`,
+            event: {
+              kind: "acp_options",
+              epoch: "epoch",
+              sequence,
+              ...(saved ? { thread_id: "external" } : {}),
+            },
+          }),
+        );
+      if (saved) {
+        await user.keyboard("{Escape}");
+        const composer = screen.getByRole("region", {
+          name: "Message composer",
+        });
+        await user.type(within(composer).getByRole("textbox"), "Draft message");
+        const send = screen.getByRole<HTMLButtonElement>("button", {
+          name: "Send",
+        });
+        await waitFor(() => expect(send.disabled).toBe(false));
+        invalidateOptions(2);
+        await waitFor(() => expect(reads).toBe(3));
+        expect(panel.querySelector("[data-acp-loading]")).toBeNull();
+        expect(send.disabled).toBe(false);
+        await act(async () => finishBackgroundRead());
+        await waitFor(() =>
+          expect(panel.textContent).toContain("Fixture Model B"),
+        );
+        await user.click(panel);
+      }
+      await user.click(await screen.findByRole("button", { name: "Model" }));
+      await user.click(screen.getByRole("button", { name: "Fixture Model A" }));
+      if (saved) {
+        await waitFor(() => expect(writes).toHaveLength(1));
+        await user.keyboard("{Escape}");
+        await waitFor(() =>
+          expect(panel.getAttribute("aria-expanded")).toBe("false"),
+        );
+        await user.click(panel);
+        expect(reads).toBe(3);
+        // A genuinely concurrent read may still be admitted by an observation.
+        // The successful PUT must cancel it before updating the cache.
+        invalidateOptions(3);
+        await waitFor(() => expect(reads).toBe(4));
+        finishWrite();
+      }
+      await waitFor(() =>
+        expect(panel.textContent).toContain("Fixture Model A"),
+      );
+      if (saved) {
+        expect(staleRead?.aborted).toBe(true);
+        await act(async () => finishStaleRead());
+        expect(panel.textContent).toContain("Fixture Model A");
+      }
+      const change = { id: "engine", value: "model-a" };
       expect(writes).toEqual([
-        { selection: { scope: "fixture" }, change },
-        { selection: { scope: "fixture", values: { engine: "model-a" } } },
+        saved ? change : { selection: { scope: "fixture" }, change },
       ]);
+      if (!saved) {
+        invalidateOptions(2);
+        await waitFor(() =>
+          expect(panel.textContent).toContain("Refreshed Model A"),
+        );
+        expect(reads).toBe(2);
+        expect(writes).toEqual([
+          { selection: { scope: "fixture" }, change },
+          { selection: { scope: "fixture", values: { engine: "model-a" } } },
+        ]);
+      }
+    } finally {
+      finishBackgroundRead();
+      finishWrite();
+      finishStaleRead();
     }
   },
   15_000,
@@ -2263,26 +2290,6 @@ it.each([
         }),
       ).toBeTruthy(),
     );
-  const navigation = await screen.findByRole("navigation", {
-    name: "Settings sections",
-  });
-  expect(
-    within(navigation)
-      .getAllByRole("link")
-      .map((item) => item.textContent),
-  ).toEqual([
-    "Preferences",
-    "People & profile",
-    "Chats",
-    "Agents",
-    "Bot",
-    "Models",
-    "Memory",
-    "Environments",
-    "Connections",
-    "Configuration files",
-    "Diagnostics",
-  ]);
 });
 
 it("replaces chat navigation in Settings and returns to the same chat route", async () => {

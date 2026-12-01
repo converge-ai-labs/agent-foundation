@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -226,7 +227,7 @@ function mount(selected = status, disconnected = false, page = false) {
     },
   });
   const transport = createTransport("", () => {});
-  return render(
+  const view = render(
     <LanguageProvider>
       <QueryClientProvider client={queries}>
         <TransportContext value={transport}>
@@ -256,6 +257,7 @@ function mount(selected = status, disconnected = false, page = false) {
       </QueryClientProvider>
     </LanguageProvider>,
   );
+  return { ...view, queries };
 }
 beforeEach(() => {
   localStorage.clear();
@@ -632,23 +634,31 @@ it("keeps a newly selected API connection when an initial prepare resolves mid-s
     }
     return undefined;
   };
-  mount();
-  await selectTrack("Subscription");
-  await prepareStarted;
-  resolvePrepare!(
-    json({
-      route: "openai-codex:gpt-5.6-sol",
-      authentication: { kind: "codex_subscription" },
-      model_configuration: {},
-      settings: { thinking: "high" },
-      model_characteristics: { context_window_tokens: 350000 },
-    }),
-  );
-  await selectApi();
-  expect(await screen.findByLabelText("Provider API key")).toBeTruthy();
-  expect(
-    screen.getByRole("combobox", { name: "All API providers" }).textContent,
-  ).toContain("OpenAI API");
+  const { queries } = mount();
+  const oldRecipe = json({
+    route: "openai-codex:gpt-5.6-sol",
+    authentication: { kind: "codex_subscription" },
+    model_configuration: {},
+    settings: { thinking: "high" },
+    model_characteristics: { context_window_tokens: 350000 },
+  });
+  try {
+    await selectTrack("Subscription");
+    await prepareStarted;
+    await selectApi();
+    await screen.findByLabelText("Provider API key");
+    const selection = readWizardDraft(status.draft_scope!)?.selection;
+    expect(queries.isMutating()).toBeGreaterThan(0);
+    await act(async () => resolvePrepare!(oldRecipe));
+    await waitFor(() => expect(queries.isMutating()).toBe(0));
+    expect(screen.getByLabelText("Provider API key")).toBeTruthy();
+    expect(
+      screen.getByRole("combobox", { name: "All API providers" }).textContent,
+    ).toContain("OpenAI API");
+    expect(readWizardDraft(status.draft_scope!)?.selection).toEqual(selection);
+  } finally {
+    resolvePrepare?.(oldRecipe);
+  }
 });
 
 it("uses a detected server key and configures shell review on the workspace step", async () => {

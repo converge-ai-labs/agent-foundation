@@ -17,7 +17,7 @@ import { TransportContext } from "../transport/context";
 const clients: QueryClient[] = [];
 afterEach(() => {
   cleanup();
-  clients.forEach((client) => client.clear());
+  for (const client of clients.splice(0)) client.clear();
   vi.unstubAllGlobals();
 });
 const connections = [

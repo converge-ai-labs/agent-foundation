@@ -16,12 +16,15 @@ beforeAll(async () => {
   transport = createTransport("test-only-key", () => {
     throw new Error("Unexpected authentication failure");
   });
-}, 40000);
+});
 afterAll(async () => {
-  transport?.close();
-  await app?.close();
-  vi.unstubAllGlobals();
-}, 20000);
+  try {
+    transport?.close();
+    await app?.close();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
 
 it("reads complete current work through HTTP after scoped summary hints and restores it on the next Run", async () => {
   const root = await result(
@@ -127,4 +130,4 @@ it("reads complete current work through HTTP after scoped summary hints and rest
   } finally {
     close();
   }
-}, 20000);
+});

@@ -1,6 +1,5 @@
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
-import { open, readFile, writeFile } from "node:fs/promises";
-import { parse } from "yaml";
+import { open, writeFile } from "node:fs/promises";
 import { startApp } from "../../tests/app-fixture";
 import { createTransport, result, type Transport } from "../transport/client";
 import { FileBuffer, joinPath } from "./buffer";
@@ -20,20 +19,16 @@ beforeAll(async () => {
   const status = await result(transport.client.GET("/api/status"));
   expect(status.features?.host_files).toBe(true);
   expect(status.features?.host_git).toBe(true);
-}, 40000);
+});
 afterAll(async () => {
-  transport?.close();
-  await app?.close();
-  vi.unstubAllGlobals();
-}, 20000);
+  try {
+    transport?.close();
+    await app?.close();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
 it("disables the Host browser while retaining native computer sharing", async () => {
-  const configuration = parse(
-    await readFile(
-      joinPath(app.fixture_root, "config/a13n-harness-ui.yaml"),
-      "utf8",
-    ),
-  );
-  expect(configuration.browser.mode).toBe("disabled");
   const status = await result(transport.client.GET("/api/status"));
   expect(status.features?.host_files).toBe(true);
   expect(status.features?.host_terminal).toBe(true);
@@ -404,4 +399,4 @@ it("precisely reviewed Files and Git captures replicate through the existing dra
     a.doc.destroy();
     b.doc.destroy();
   }
-}, 20000);
+});

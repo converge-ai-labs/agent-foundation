@@ -2,6 +2,7 @@ import { startApp } from "../../tests/app-fixture";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { createTransport, result, type Transport } from "../transport/client";
+import { watchSummary } from "../transport/events";
 import { ThreadDraft, values } from "./draft";
 import { submitDraft } from "./composer";
 import { FocusDisplay, watchThread } from "./stream";
@@ -17,12 +18,15 @@ beforeAll(async () => {
   const status = await result(transport.client.GET("/api/status"));
   if (status.app?.candidate_error_message)
     throw new Error(status.app.candidate_error_message);
-}, 40000);
+});
 afterAll(async () => {
-  transport?.close();
-  await app?.close();
-  vi.unstubAllGlobals();
-}, 20000);
+  try {
+    transport?.close();
+    await app?.close();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
 async function until(predicate: () => boolean) {
   await vi.waitFor(() => expect(predicate(), predicate.toString()).toBe(true), {
     timeout: 10000,
@@ -196,7 +200,7 @@ it("real JS Yjs replicas interoperate with App admission, HTTP metadata and focu
     second.close();
     watch();
   }
-}, 20000);
+});
 
 it("keeps lost acknowledgement uncertain after server consumption and cannot silently retry", async () => {
   const created = await result(
@@ -233,10 +237,9 @@ it("keeps lost acknowledgement uncertain after server consumption and cannot sil
   } finally {
     joined.close();
   }
-}, 15000);
+});
 
 it("delivers actual final output over the summary channel after the Host settles the exact root receipt", async () => {
-  const { watchSummary } = await import("../transport/events");
   const events: import("../transport/client").Schema<"SummaryInvalidation">[] =
     [];
   let connected = false;
@@ -533,46 +536,45 @@ it("the App resumes an unanswered question after all viewers disconnect, with on
     }),
   );
   const thread = created.thread_id;
-  const receipt = await result(
-    transport.client.POST("/api/threads/{thread_id}/submit", {
-      params: { path: { thread_id: thread } },
-      body: { parts: ["ask a timed question"] },
-    }),
-  );
-  await vi.waitFor(
-    async () => {
-      const operation = await result(
-        transport.client.GET("/api/operations/{receipt_id}", {
-          params: { path: { receipt_id: receipt.receipt_id } },
-        }),
-      );
-      expect(operation.status).toBe("suspended");
-    },
-    { timeout: 10000 },
-  );
   const viewer = createTransport("test-only-key", () => {});
-  // Suspension is visible before the App saves it and arms the deadline.
-  const one = await vi.waitFor(
-    async () => {
-      const batch = await result(
-        viewer.client.GET("/api/threads/{thread_id}/decisions", {
+  let live = false;
+  const stop = watchSummary(
+    viewer,
+    () => {},
+    (state) => {
+      live = state === "Live";
+    },
+  );
+  try {
+    await until(() => live);
+    await result(
+      transport.client.POST("/api/threads/{thread_id}/submit", {
+        params: { path: { thread_id: thread } },
+        body: { parts: ["ask a timed question"] },
+      }),
+    );
+    // The saved decision batch provides the authoritative deadline.
+    const read = (client: Transport) =>
+      result(
+        client.client.GET("/api/threads/{thread_id}/decisions", {
           params: { path: { thread_id: thread } },
         }),
       );
-      expect(batch?.expires_at).toBeTruthy();
-      return batch;
-    },
-    { timeout: 10000 },
-  );
-  const two = await result(
-    transport.client.GET("/api/threads/{thread_id}/decisions", {
-      params: { path: { thread_id: thread } },
-    }),
-  );
-  expect(one?.expires_at).toBe(two?.expires_at);
-  expect(one?.requests[0].kind).toBe("question");
-  viewer.close();
-  // No response POST, focus subscription or open decision form keeps this alive.
+    const one = await vi.waitFor(
+      async () => {
+        const batch = await read(viewer);
+        expect(batch?.expires_at).toBeTruthy();
+        return batch;
+      },
+      { timeout: 10000 },
+    );
+    expect((await read(transport))?.expires_at).toBe(one?.expires_at);
+    expect(one?.requests[0].kind).toBe("question");
+  } finally {
+    stop();
+    viewer.close();
+  }
+  // The App resumes the saved batch with no viewer and no response POST.
   await vi.waitFor(
     async () => {
       const history = await result(
@@ -614,10 +616,14 @@ it("multiplexes real summary and focus replay with independent reset and authent
     if (frame.kind === "ping") send({ version: 1, kind: "pong" });
     else frames.push(frame);
   };
-  await new Promise<void>((resolve) => {
-    socket.onopen = () => resolve();
-  });
   try {
+    await new Promise<void>((resolve, reject) => {
+      socket.onopen = () => resolve();
+      socket.onerror = () =>
+        reject(new Error("Realtime socket failed to open"));
+      socket.onclose = () =>
+        reject(new Error("Realtime socket closed before opening"));
+    });
     send({ api_key: "test-only-key" });
     send({
       version: 1,
@@ -744,8 +750,12 @@ it("rejects realtime access before exposing even heartbeat or application frames
     socket.onclose = (event) => resolve(event.code);
   });
   socket.onopen = () => socket.send(JSON.stringify({ api_key: "incorrect" }));
-  expect(await closed).toBe(4401);
-  expect(messages).toEqual([]);
+  try {
+    expect(await closed).toBe(4401);
+    expect(messages).toEqual([]);
+  } finally {
+    socket.close();
+  }
 });
 
 it("captures an HTTP environment override without changing defaults and never falls back from an invalid profile", async () => {
@@ -860,6 +870,10 @@ it("forks a saved chat and its attachments through the real HTTP boundary", asyn
         }),
       );
       expect(operation.status).toBe("completed");
+      const detail = await result(
+        transport.client.GET("/api/threads/{thread_id}", { params: { path } }),
+      );
+      expect(detail.thread.root_activity.state).toBe("inactive");
     },
     { timeout: 10000 },
   );
@@ -902,6 +916,12 @@ it("forks a saved chat and its attachments through the real HTTP boundary", asyn
         }),
       );
       expect(operation.status).toBe("completed");
+      const detail = await result(
+        transport.client.GET("/api/threads/{thread_id}", {
+          params: { path: copyPath },
+        }),
+      );
+      expect(detail.thread.root_activity.state).toBe("inactive");
     },
     { timeout: 10000 },
   );
@@ -991,7 +1011,7 @@ it("shares saved composer choices across devices without changing Thread default
     second.close();
     reopened?.close();
   }
-}, 30000);
+});
 
 it("exposes built-in coordinator skills only in coordinator previews and coordinator threads", async () => {
   const projectPath = "projects/coordinator-fixture.yaml";
