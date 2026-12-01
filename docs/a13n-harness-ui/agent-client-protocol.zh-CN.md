@@ -3,11 +3,11 @@ title: 通过 ACP 将客户端连接到 Harness UI
 description: 在 Zed 或 JetBrains 中使用 Harness UI 的 ACP v1 Agent，或从其他程序通过 stdio 以无人值守模式启动。
 ---
 
-`a13n-harness-ui acp` 在 macOS 和 Linux 上通过标准输入与标准输出提供 [Agent Client Protocol（ACP）](https://agentclientprotocol.com/) v1 服务，底层复用本地 Harness UI 配置与 SQLite 持久化 Thread，诊断日志输出至标准错误。
+`a13n-harness-ui acp` 在 macOS、Linux 和 Windows 上通过标准输入与标准输出提供 [Agent Client Protocol（ACP）](https://agentclientprotocol.com/) v1 服务，底层复用本地 Harness UI 配置与 SQLite 持久化 Thread，诊断日志输出至标准错误。
 
 ## 连接编辑器
 
-先按 [Harness UI 设置指南](setup.md)配置好 Model 与 Agent，再在终端运行 `command -v a13n-harness-ui` 获取可执行文件的绝对路径（图形界面编辑器通常无法继承终端的 `PATH`）。
+在 macOS 或 Linux 上运行 `command -v a13n-harness-ui`，或在 Windows PowerShell 中运行 `(Get-Command a13n-harness-ui).Source`，查找可执行文件的绝对路径。使用绝对路径后，编辑器即使使用不同的 `PATH` 也能启动 Agent。
 
 在 Zed 的设置中添加自定义 Agent：
 
@@ -36,7 +36,7 @@ description: 在 Zed 或 JetBrains 中使用 Harness UI 的 ACP v1 Agent，或�
 }
 ```
 
-在客户端中选择 **Harness UI** 并发送一条简短提示即可验证连接。在交互模式下，Harness UI 会将工具审批请求转发给编辑器，提供单次生效的 **Allow once**（仅允许本次）和 **Reject once**（仅拒绝本次）选项，不修改已保存的权限规则。
+在客户端中选择 **Harness UI**。如果客户端提供 **Set up Harness UI**，选择它，在终端中连接 Model、配置 Agent，然后重试会话。你也可以自行运行 `a13n-harness-ui acp --setup`，或参照 [Harness UI 设置指南](setup.md)完成设置。设置完成后，发送一条简短提示验证连接。在交互模式下，Harness UI 会将工具审批请求转发给编辑器，提供单次生效的 **Allow once**（仅允许本次）和 **Reject once**（仅拒绝本次）选项，不修改已保存的权限规则。
 
 如需指定其他配置文件，请将全局参数写在 `acp` 子命令之前：
 
@@ -44,7 +44,7 @@ description: 在 Zed 或 JetBrains 中使用 Harness UI 的 ACP v1 Agent，或�
 "args": ["--config", "/absolute/path/to/a13n-harness-ui.yaml", "acp"]
 ```
 
-`acp` 支持 `--config`、`--data-root` 和 `--no-update-check`。`--resume`、`--agent`、`--environment-mode` 与 `--environment-profile` 会在启动时被拒绝，因为 ACP 通过协议选择 Thread，并直接使用配置中的默认 Agent 与 Environment。
+`acp` 和 `acp --setup` 都接受全局参数 `--config`、`--data-root` 和 `--no-update-check`。请让编辑器和设置命令使用相同的配置路径和数据目录。`--resume`、`--agent`、`--environment-mode` 与 `--environment-profile` 会在启动时被拒绝，因为 ACP 通过协议选择 Thread，并直接使用配置中的默认 Agent 与 Environment。
 
 ## 由其他程序启动
 

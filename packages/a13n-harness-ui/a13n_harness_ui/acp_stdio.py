@@ -1,4 +1,4 @@
-"""POSIX stdio transport and disconnect handling for ACP."""
+"""Stdio transport and disconnect handling for ACP."""
 
 from __future__ import annotations
 
@@ -6,8 +6,10 @@ import asyncio
 import os
 import select
 import sys
-from collections.abc import AsyncIterator, Iterable
+from collections.abc import AsyncIterator, Callable, Coroutine, Iterable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, suppress
+from queue import SimpleQueue
+from threading import Thread
 from typing import IO, SupportsIndex, cast
 
 from acp import Agent
@@ -80,11 +82,95 @@ async def _stdio(protocol: IO[str]) -> AsyncIterator[tuple[_StdinReader, asyncio
         input_pipe.close()
 
 
-async def _listen(connection: AgentSideConnection, reader: _StdinReader) -> None:
+class _WindowsStdout(asyncio.WriteTransport):
+    def __init__(self, fd: int, protocol: asyncio.StreamReaderProtocol) -> None:
+        self._loop = asyncio.get_running_loop()
+        self._protocol = protocol
+        self._closing = False
+        self._writes: SimpleQueue[bytes | None] = SimpleQueue()
+        # Inherited Windows stdio handles use blocking I/O. Own a separate
+        # binary descriptor in the worker so shutdown never closes it from
+        # the event loop while a write is blocked.
+        pipe = os.fdopen(os.dup(fd), "wb")
+        Thread(target=self._pump, args=(pipe,), daemon=True).start()
+
+    def _pump(self, pipe: IO[bytes]) -> None:
+        with suppress(RuntimeError):  # The event loop can close before the worker exits.
+            try:
+                with pipe:
+                    while (data := self._writes.get()) is not None:
+                        pipe.write(data)
+                        pipe.flush()
+                        self._loop.call_soon_threadsafe(self._resume)
+            except OSError:
+                self._loop.call_soon_threadsafe(self._close, ConnectionResetError("ACP stdout write failed"))
+
+    def _resume(self) -> None:
+        if not self._closing:
+            self._protocol.resume_writing()
+
+    def write(self, data: bytes | bytearray | memoryview) -> None:
+        if self._closing:
+            raise ConnectionResetError("ACP stdout is closed")
+        # The SDK writes one frame and drains before sending the next one.
+        self._protocol.pause_writing()
+        self._writes.put(bytes(data))
+
+    def is_closing(self) -> bool:
+        return self._closing
+
+    def _close(self, error: ConnectionError | None) -> None:
+        if not self._closing:
+            self._closing = True
+            self._writes.put(None)
+            self._protocol.connection_lost(error)
+
+    def abort(self) -> None:
+        self._close(None)
+
+    close = abort
+
+
+@asynccontextmanager
+async def _windows_stdio(
+    stdin_fd: int,
+    stdout_fd: int,
+) -> AsyncIterator[tuple[asyncio.StreamReader, asyncio.StreamWriter, asyncio.Event]]:
+    loop = asyncio.get_running_loop()
+    reader = asyncio.StreamReader(limit=1024 * 1024)
+    disconnected = asyncio.Event()
+
+    def feed_stdin() -> None:
+        with suppress(RuntimeError):  # The event loop can close before the worker exits.
+            try:
+                # A private binary descriptor avoids text decoding and owns
+                # the read until EOF, independently of interpreter stdio cleanup.
+                with os.fdopen(os.dup(stdin_fd), "rb", buffering=0) as pipe:
+                    while data := pipe.read(65536):
+                        loop.call_soon_threadsafe(reader.feed_data, data)
+            except OSError as exc:
+                loop.call_soon_threadsafe(reader.set_exception, exc)
+            finally:
+                loop.call_soon_threadsafe(reader.feed_eof)
+                loop.call_soon_threadsafe(disconnected.set)
+
+    output_protocol = asyncio.StreamReaderProtocol(asyncio.StreamReader())
+    output = _WindowsStdout(stdout_fd, output_protocol)
+    writer = asyncio.StreamWriter(output, output_protocol, None, loop)
+    try:
+        Thread(target=feed_stdin, daemon=True).start()
+        yield reader, writer, disconnected
+    finally:
+        output.abort()
+        with suppress(ConnectionError):
+            await writer.wait_closed()
+
+
+async def _listen(connection: AgentSideConnection, wait_disconnected: Coroutine[object, object, object]) -> None:
     # A receive can be waiting to send a parse-error response. Observe
     # stdin closing even if the SDK listener cannot read more bytes.
     listener = asyncio.create_task(connection.listen())
-    disconnect = asyncio.create_task(reader.wait_disconnected(sys.stdin.fileno()))
+    disconnect = asyncio.create_task(wait_disconnected)
     try:
         await asyncio.wait((listener, disconnect), return_when=asyncio.FIRST_COMPLETED)
         if listener.done():
@@ -97,6 +183,26 @@ async def _listen(connection: AgentSideConnection, reader: _StdinReader) -> None
         await asyncio.gather(listener, disconnect, return_exceptions=True)
 
 
+@asynccontextmanager
+async def _stdio_with_disconnect(
+    protocol: IO[str],
+) -> AsyncIterator[tuple[asyncio.StreamReader, asyncio.StreamWriter, Callable[[], Coroutine[object, object, object]]]]:
+    if sys.platform == "win32":
+        stdin_fd = sys.stdin.fileno()
+        # A child inheriting the Windows input pipe can block on startup while
+        # the feeder reads it (CPython #78961). Only the feeder uses that pipe.
+        with os.fdopen(os.dup(stdin_fd), "rb", buffering=0) as stdin, open(os.devnull, "rb", buffering=0) as null:
+            os.dup2(null.fileno(), stdin_fd)
+            try:
+                async with _windows_stdio(stdin.fileno(), protocol.fileno()) as (reader, writer, disconnected):
+                    yield reader, writer, disconnected.wait
+            finally:
+                os.dup2(stdin.fileno(), stdin_fd)
+    else:
+        async with _stdio(protocol) as (reader, writer):
+            yield reader, writer, lambda: reader.wait_disconnected(sys.stdin.fileno())
+
+
 async def serve(app_factory: AbstractAsyncContextManager[HarnessUiApp], *, unattended: bool = False) -> None:
     """Keep even subprocess and extension diagnostics away from the protocol descriptor."""
     sys.stdout.flush()
@@ -104,7 +210,7 @@ async def serve(app_factory: AbstractAsyncContextManager[HarnessUiApp], *, unatt
         os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
         try:
             with os.fdopen(os.dup(original_stdout.fileno()), "w", encoding="utf-8") as protocol:
-                async with _stdio(protocol) as (reader, writer):
+                async with _stdio_with_disconnect(protocol) as (reader, writer, wait_disconnected):
                     closing = None
                     try:
                         async with app_factory as app:
@@ -112,7 +218,7 @@ async def serve(app_factory: AbstractAsyncContextManager[HarnessUiApp], *, unatt
                             # Own the listen/close boundary without changing SDK routing.
                             connection = AgentSideConnection(cast(Agent, agent), writer, reader, listening=False)
                             try:
-                                await _listen(connection, reader)
+                                await _listen(connection, wait_disconnected())
                             finally:
                                 agent.disconnect()
                                 if not writer.is_closing():

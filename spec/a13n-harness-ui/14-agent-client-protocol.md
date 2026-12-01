@@ -2,7 +2,15 @@
 
 ## Ownership
 
-`a13n-harness-ui acp` serves [Agent Client Protocol (ACP)](https://agentclientprotocol.com/) v1 over stdio on POSIX systems. On Windows, the command reports that ACP is unavailable and exits nonzero before starting the App. Stdout carries only ACP frames; stderr carries diagnostics. The App owns admission, model execution, cancellation, and Thread state. An ACP session ID is the durable root Thread ID; connection admission, turn IDs, tool decisions, and ephemeral MCP entries are process-local. The ACP process runs under the selected Harness UI Environment. It is not a translation of a client's sandbox or network policy. Only trusted clients should be permitted to supply executable MCP commands, which run on the ACP host.
+`a13n-harness-ui acp` serves [Agent Client Protocol (ACP)](https://agentclientprotocol.com/) v1 over stdio on POSIX systems and Windows. Stdout carries only newline-delimited UTF-8 ACP frames; stderr carries diagnostics. The App owns admission, model execution, cancellation, and Thread state. An ACP session ID is the durable root Thread ID; connection admission, turn IDs, tool decisions, and ephemeral MCP entries are process-local. The ACP process runs under the selected Harness UI Environment. It is not a translation of a client's sandbox or network policy. Only trusted clients should be permitted to supply executable MCP commands, which run on the ACP host.
+
+## Terminal authentication
+
+`a13n-harness-ui acp --setup` runs the interactive `setup` command with the same global configuration and data paths. `--setup` and `--unattended` are mutually exclusive.
+
+In interactive mode, the `initialize` response advertises a `TerminalAuthMethod` with ID `setup` and `args: ["--setup"]` when the client sends `clientCapabilities.auth.terminal: true` or `clientCapabilities._meta["terminal-auth"]: true`. The client appends these arguments to the running agent's launch arguments and launches setup separately in a terminal. Clients that do not opt in and unattended processes do not receive the method.
+
+When terminal authentication was advertised, `session/new` checks whether the default session has a configured model. If it does not, the App reloads the selected configuration once and checks again so the next request can see a just-completed setup. If the session is still unconfigured, the server returns ACP `-32000` (`Authentication required`) before creating a Thread. `session/prompt` returns the same code if the selected Agent requires a model. Clients can run setup and retry against the same connection.
 
 ## Session and turn lifecycle
 
@@ -11,7 +19,7 @@
 - `session/set_config_option` accepts `model` and, when supported, `thought_level`. The options return the effective selection. Options can be changed between turns. These choices apply to operations on this connection, never update the Thread or configuration defaults, and are cleared on resume. A model change clears the reasoning-effort override.
 - Interactive approvals use `session/request_permission`, keyed by the original tool call ID, with one-shot allow and reject options. The server never interprets an absent, cancelled or unrecognized choice as authorization. Latching turn cancellation or disconnect denies all approvals in a batch that has not been returned to the Run, including earlier allows. It also prevents new requests and late allows from taking effect. External input requests without a supported client mapping fail the tool call.
 
-Input backpressure pauses reads without ending the ACP connection. Closing stdin ends the connection even if reads are paused. The process can discard queued stdout frames rather than waiting for the client to read them. App shutdown begins independently of ACP request cleanup and joins its Runs before closing storage. Transport shutdown does not guarantee a deadline for App cleanup that does not cooperate with cancellation.
+On POSIX, input backpressure pauses reads without ending the ACP connection. Closing stdin ends the connection on both platforms, including while POSIX reads are paused. The process can discard queued stdout frames rather than waiting for the client to read them. App shutdown begins independently of ACP request cleanup and joins its Runs before closing storage. Transport shutdown does not guarantee a deadline for App cleanup that does not cooperate with cancellation.
 
 ## a13n profile version 1
 

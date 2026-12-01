@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import sys
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -13,19 +15,202 @@ from .test_interactive import _seed
 pytestmark = pytest.mark.usefixtures("migrated_databases")
 
 
-def test_acp_rejects_windows_before_app_start(monkeypatch: pytest.MonkeyPatch) -> None:
-    import a13n_harness_ui.cli as cli_module
+def test_acp_setup_uses_the_setup_entrypoint(tmp_path, monkeypatch) -> None:
+    from a13n_harness_ui import cli, terminal
     from click.testing import CliRunner
 
-    def unexpected_start(request):
-        raise AssertionError("ACP must not start an App on Windows")
+    start = Mock()
+    monkeypatch.setattr(terminal, "start", start)
+    config = tmp_path / "config.yaml"
+    data_root = tmp_path / "data"
+    args = ["--config", str(config), "--data-root", str(data_root), "--no-update-check"]
+    runner = CliRunner()
+    for command in (["setup"], ["acp", "--setup"]):
+        result = runner.invoke(cli.cli, [*args, *command])
+        assert result.exit_code == 0, result.output
+        start.assert_called_once_with(
+            cli.CliRequest(command="setup", config_path=config, data_root=data_root, no_update_check=True)
+        )
+        start.reset_mock()
+    result = runner.invoke(cli.cli, ["acp", "--setup", "--unattended"])
+    assert result.exit_code == 2
+    assert "--setup cannot be combined with --unattended" in result.stderr
+    start.assert_not_called()
 
-    monkeypatch.setattr(cli_module, "system", lambda: "Windows")
-    monkeypatch.setattr(cli_module, "_execute", unexpected_start)
-    result = CliRunner().invoke(cli_module.cli, ["acp"])
-    assert result.exit_code == 1
-    assert not result.stdout
-    assert result.stderr == "Error: ACP over stdio is not supported on Windows.\n"
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        ["--resume", "thread-test"],
+        ["--agent", "agent-test"],
+        ["--environment-mode", "full-control"],
+        ["--environment-profile", "environment-native"],
+    ],
+)
+@pytest.mark.parametrize("acp_options", [[], ["--setup"]])
+def test_acp_rejects_thread_selection(options, acp_options, monkeypatch) -> None:
+    from a13n_harness_ui import cli
+    from click.testing import CliRunner
+
+    execute = Mock()
+    monkeypatch.setattr(cli, "_execute", execute)
+    result = CliRunner().invoke(cli.cli, [*options, "acp", *acp_options])
+    assert result.exit_code == 2
+    assert "ACP selects Threads over the protocol" in result.stderr
+    execute.assert_not_called()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("capabilities", "unattended", "offered"),
+    [
+        ({"auth": {"terminal": True}}, False, True),
+        ({"_meta": {"terminal-auth": True}}, False, True),
+        ({"terminal": True}, False, False),
+        ({"auth": {"terminal": False}, "_meta": {"terminal-auth": False}}, False, False),
+        ({"auth": {"terminal": True}, "_meta": {"terminal-auth": True}}, True, False),
+    ],
+)
+async def test_initialize_terminal_auth(capabilities, unattended, offered):
+    from typing import cast
+
+    from a13n_harness_ui.acp_server import AcpAgent
+    from a13n_harness_ui.app import HarnessUiApp
+    from acp.schema import ClientCapabilities, TerminalAuthMethod
+
+    agent = AcpAgent(cast(HarnessUiApp, None), unattended=unattended)
+    response = await agent.initialize(1, ClientCapabilities.model_validate(capabilities))
+    assert response.field_meta == {PROFILE: {"version": 1, "unattended": unattended}}
+    if offered:
+        assert response.auth_methods is not None
+        (method,) = response.auth_methods
+        assert isinstance(method, TerminalAuthMethod)
+        assert (method.id, method.type, method.args) == ("setup", "terminal", ["--setup"])
+    else:
+        assert response.auth_methods is None
+
+
+@pytest.mark.anyio
+async def test_terminal_auth_reloads_setup_before_creating_a_thread(tmp_path, monkeypatch):
+    from a13n_harness_ui.acp_server import AcpAgent
+    from a13n_harness_ui.app import HarnessUiApp, open_harness_ui_app
+    from a13n_harness_ui.settings_loader import load_harness_ui_settings
+    from acp import RequestError
+    from acp.schema import TextContentBlock
+
+    path = await _seed(tmp_path, monkeypatch)
+    agent_path = path.parent / "agents/codex.yaml"
+    configured = agent_path.read_text()
+    unconfigured = configured.replace("model: model-codex\n", "")
+    assert configured != unconfigured
+    agent_path.write_text(unconfigured)
+    monkeypatch.setattr(HarnessUiApp, "_observe_configuration", AsyncMock())
+    source = await load_harness_ui_settings(path, data_root=tmp_path / "data")
+    async with open_harness_ui_app(source.settings, configuration_path=source.path) as app:
+        reload = AsyncMock(wraps=app.reload_configuration)
+        monkeypatch.setattr(app, "reload_configuration", reload)
+        agent = AcpAgent(app)
+        await agent.initialize(1, {"auth": {"terminal": True}})
+        with pytest.raises(RequestError) as error:
+            await agent.new_session(str(tmp_path))
+        assert error.value.code == -32000
+        assert (await app.list_threads()).total == 0
+        reload.assert_awaited_once()
+
+        agent_path.write_text(configured)
+        reload.reset_mock()
+        session = await agent.new_session(str(tmp_path))
+        reload.assert_awaited_once()
+        assert (await app.list_threads()).total == 1
+        assert any(option.current_value == "model-codex" for option in session.config_options or [])
+
+        agent_path.write_text(unconfigured)
+        await app.reload_configuration()
+        prompt = [TextContentBlock(type="text", text="hello")]
+        with pytest.raises(RequestError) as error:
+            await agent.prompt(session.session_id, prompt)
+        assert error.value.code == -32000
+        assert error.value.data["code"] == "agent_model_required"
+
+        legacy = AcpAgent(app)
+        await legacy.initialize(1)
+        reload.reset_mock()
+        session = await legacy.new_session(str(tmp_path))
+        reload.assert_not_awaited()
+        with pytest.raises(RequestError) as error:
+            await legacy.prompt(session.session_id, prompt)
+        assert error.value.code == -32600
+        assert error.value.data["code"] == "agent_model_required"
+
+
+@pytest.mark.anyio
+async def test_acp_stdio_wire(tmp_path):
+    # Exercise the platform's actual inherited pipes and both Python and native
+    # descriptor diagnostics while the protocol retains binary stdout.
+    entrypoint = """
+import os
+import subprocess
+import sys
+from a13n_harness_ui.acp_server import AcpAgent
+from a13n_harness_ui.cli import main
+
+original_initialize = AcpAgent.initialize
+
+async def initialize(self, *args, **kwargs):
+    print('Python diagnostic', flush=True)
+    os.write(sys.stdout.fileno(), b'Native diagnostic\\n')
+    child = 'print("Child diagnostic")'
+    if sys.platform == 'win32':
+        child = 'import sys; assert sys.stdin.read() == ""; ' + child
+    subprocess.run([sys.executable, '-c', child], stderr=sys.stderr, check=True, timeout=15)
+    return await original_initialize(self, *args, **kwargs)
+
+AcpAgent.initialize = initialize
+main()
+"""
+    config = tmp_path / "config" / "a13n-harness-ui.yaml"
+    process = await asyncio.create_subprocess_exec(
+        sys.executable,
+        "-c",
+        entrypoint,
+        "--config",
+        str(config),
+        "--data-root",
+        str(tmp_path / "data"),
+        "acp",
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    assert process.stdin is not None and process.stdout is not None
+
+    async def request(method, id, **params):
+        process.stdin.write(
+            json.dumps({"jsonrpc": "2.0", "id": id, "method": method, "params": params}).encode() + b"\n"
+        )
+        await process.stdin.drain()
+        line = await asyncio.wait_for(process.stdout.readline(), 45)
+        assert line.endswith(b"\n") and not line.endswith(b"\r\n"), line
+        reply = json.loads(line)
+        assert reply["id"] == id
+        return reply
+
+    try:
+        reply = await request("initialize", 1, protocolVersion=1, clientCapabilities={"_meta": {"terminal-auth": True}})
+        (method,) = reply["result"]["authMethods"]
+        assert (method["type"], method["id"], method["args"]) == ("terminal", "setup", ["--setup"])
+        assert "terminal-auth" not in reply["result"]["_meta"]
+        reply = await request("session/new", 2, cwd=str(tmp_path), mcpServers=[])
+        assert reply["error"]["code"] == -32000, reply
+        process.stdin.close()
+        stdout, stderr = await asyncio.wait_for(process.communicate(), 10)
+        assert process.returncode == 0, stderr
+        assert not stdout
+        assert all(marker in stderr for marker in (b"Python diagnostic", b"Native diagnostic", b"Child diagnostic"))
+    finally:
+        if process.returncode is None:
+            process.kill()
+            await process.communicate()
 
 
 @pytest.mark.anyio

@@ -120,11 +120,12 @@ a13n-harness-ui run "Reply with one short sentence." --format json
 
 ### `acp`
 
-Serve [Agent Client Protocol v1](agent-client-protocol.md) over `stdin` and `stdout` on macOS and Linux (diagnostics go to `stderr`).
+Serve [Agent Client Protocol v1](agent-client-protocol.md) over `stdin` and `stdout` on macOS, Linux, and Windows (diagnostics go to `stderr`).
 
 | Option         | Default | Purpose                                                                                             |
 | -------------- | ------- | --------------------------------------------------------------------------------------------------- |
 | `--unattended` | Off     | Filter tools requiring human input instead of forwarding one-shot permission requests to the client |
+| `--setup`      | Off     | Open interactive `setup` to connect a Model. Cannot be combined with `--unattended`.                |
 
 Global `--config`, `--data-root`, and `--no-update-check` flags apply before `acp`; `--resume`, `--agent`, `--environment-mode`, and `--environment-profile` are rejected because ACP selects Threads over the protocol and uses configured Agent and Environment defaults.
 

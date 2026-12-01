@@ -3,11 +3,11 @@ title: Connect an ACP client to Harness UI
 description: Use Harness UI as an ACP v1 agent in Zed or JetBrains, or launch it over stdio from another program without interactive approvals.
 ---
 
-`a13n-harness-ui acp` serves [Agent Client Protocol (ACP)](https://agentclientprotocol.com/) v1 over `stdin` and `stdout` on macOS and Linux, backed by your local Harness UI configuration and durable SQLite Threads. Diagnostics go to `stderr`.
+`a13n-harness-ui acp` serves [Agent Client Protocol (ACP)](https://agentclientprotocol.com/) v1 over `stdin` and `stdout` on macOS, Linux, and Windows, backed by your local Harness UI configuration and durable SQLite Threads. Diagnostics go to `stderr`.
 
 ## Connect your editor
 
-Complete [Harness UI setup](setup.md) to configure a Model and Agent, then run `command -v a13n-harness-ui` in a terminal to find the executable's absolute path (GUI editors often do not inherit your shell `PATH`).
+Find the executable's absolute path with `command -v a13n-harness-ui` on macOS or Linux, or `(Get-Command a13n-harness-ui).Source` in Windows PowerShell. An absolute path works even if your editor uses a different `PATH`.
 
 In Zed, add a custom agent to your settings:
 
@@ -36,7 +36,7 @@ In JetBrains AI Assistant, add a custom ACP agent (for clients configured throug
 }
 ```
 
-Select **Harness UI** in the client and send a short prompt. In interactive mode, Harness UI forwards tool approval requests to the editor with one-shot **Allow once** and **Reject once** choices (saved permission rules remain unchanged).
+Select **Harness UI** in the client. If the client offers **Set up Harness UI**, select it to connect a Model and configure an Agent in a terminal, then retry the session. You can also run `a13n-harness-ui acp --setup` yourself or follow the [Harness UI setup guide](setup.md). After setup, send a short prompt. In interactive mode, Harness UI forwards tool approval requests to the editor with one-shot **Allow once** and **Reject once** choices (saved permission rules remain unchanged).
 
 To select another configuration tree, pass global flags before `acp`:
 
@@ -44,7 +44,7 @@ To select another configuration tree, pass global flags before `acp`:
 "args": ["--config", "/absolute/path/to/a13n-harness-ui.yaml", "acp"]
 ```
 
-`acp` supports `--config`, `--data-root`, and `--no-update-check`. `--resume`, `--agent`, `--environment-mode`, and `--environment-profile` are rejected on startup because ACP selects Threads over the protocol and uses configured Agent and Environment defaults.
+Both `acp` and `acp --setup` accept the global `--config`, `--data-root`, and `--no-update-check` flags. Use the same configuration and data paths for your editor and setup. `--resume`, `--agent`, `--environment-mode`, and `--environment-profile` are rejected on startup because ACP selects Threads over the protocol and uses configured Agent and Environment defaults.
 
 ## Run from another program
 

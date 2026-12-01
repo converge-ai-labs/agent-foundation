@@ -8,7 +8,6 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
-from platform import system
 from typing import TYPE_CHECKING, Any
 
 import click
@@ -359,11 +358,20 @@ def run_command(
 
 @cli.command("acp")
 @click.option("--unattended", is_flag=True, help="Run without interactive permission requests.")
+@click.option("--setup", is_flag=True, help="Run interactive Harness UI setup instead of serving ACP.")
 @click.pass_context
-def acp_command(ctx: click.Context, unattended: bool) -> None:
+def acp_command(ctx: click.Context, unattended: bool, setup: bool) -> None:
     """Serve Agent Client Protocol v1 over standard input and output."""
-    if system() == "Windows":
-        raise click.ClickException("ACP over stdio is not supported on Windows.")
+    if setup and unattended:
+        raise click.UsageError("--setup cannot be combined with --unattended.")
+    root = _root_context(ctx)
+    if any((root.thread_id, root.agent_id, root.environment_mode, root.environment_profile_id)):
+        raise click.UsageError(
+            "ACP selects Threads over the protocol and uses Environment and Agent configuration defaults."
+        )
+    if setup:
+        _execute(_request(ctx, command="setup"))
+        return
     _execute(_request(ctx, command="acp", unattended=unattended))
 
 
