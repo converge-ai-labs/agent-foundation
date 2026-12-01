@@ -7,10 +7,10 @@ All Service JSON API routes sit under `/api/v1` (OpenAPI schema at `/api/v1/open
 
 ## Authentication
 
-Send a workspace [API key](identity.md#api-keys) in `Authorization: Bearer $A13N_API_KEY`:
+Set `A13N_SERVICE_URL` to the deployment base URL (for example, `https://service.example.com`) and `A13N_API_KEY` to a workspace [API key](identity.md#api-keys). Send the key as a bearer token:
 
 ```sh
-curl -i "$A13N_URL/api/v1/agents" -H "Authorization: Bearer $A13N_API_KEY"
+curl -i "${A13N_SERVICE_URL%/}/api/v1/agents" -H "Authorization: Bearer $A13N_API_KEY"
 ```
 
 Browser clients using login cookies (`/api/v1/auth/login`) must include `X-CSRF-Token` on non-`GET`/`HEAD`/`OPTIONS` requests and match `server.public_url` `Origin`. Account management, key issuance, and invitations require a login session.
@@ -29,7 +29,7 @@ Resource mutations require optimistic locking via strong ETags (`"{id}:{version}
 
 ```sh
 ETAG='"ap_example:1"'
-curl -i -X PATCH "$A13N_URL/api/v1/agents/ap_example" \
+curl -i -X PATCH "${A13N_SERVICE_URL%/}/api/v1/agents/ap_example" \
   -H "Authorization: Bearer $A13N_API_KEY" \
   -H "Content-Type: application/json" -H "If-Match: $ETAG" \
   -d '{"description": "Answers billing questions"}'

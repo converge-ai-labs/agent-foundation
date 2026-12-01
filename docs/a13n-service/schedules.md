@@ -100,7 +100,7 @@ The response returns the schedule ID and its current ETag:
 To trigger a manual test dispatch immediately via the API:
 
 ```bash
-curl -X POST "$A13N_URL/api/v1/schedules/sched_abc123/dispatch" \
+curl -X POST "${A13N_SERVICE_URL%/}/api/v1/schedules/sched_abc123/dispatch" \
   -H "Authorization: Bearer $A13N_API_KEY" \
   -H "If-Match: $SCHEDULE_ETAG" \
   -H "Idempotency-Key: $(uuidgen)" \

@@ -1,34 +1,152 @@
 ---
 title: Service SDKs and CLI
-description: Install the official Python, TypeScript, Go, or Rust SDKs and the a13n-service-cli tool to integrate and operate your Service deployment.
+description: Install the Service 0.8 SDKs for Python, TypeScript, Go, and Rust. Run agents, stream results, execute client tools, and upload files.
 ---
 
-Use a Service SDK from your application, or the remote CLI from a terminal or shell script. Both connect to a running Service through its HTTP API. Service owns agent execution and persistence. To execute an agent inside your own process, use [Harness](../a13n-harness/index.md); for an interactive workbench in your repositories, use [Harness UI](../a13n-harness-ui/index.md).
+Use an official SDK to call a managed agent from your application. Service executes the agent and saves the conversation. The examples on this page target Service and SDK version `0.8.0`.
 
 ## Choose a client
 
-Choose the SDK that matches your application's language. Open its quick start for installation and a first call, then its application guide for the task you are building.
+Install the SDK in your application project. Python requires 3.13 or newer; Go requires 1.25 or newer. In a new Go project, run `go mod init example.com/my-app` before `go get`. Add the Rust dependencies to `Cargo.toml`.
 
-| Client                           | Use it for                                              | Quick start and task guides                                                                                                                                                                                           |
-| -------------------------------- | ------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Python (`a13n`)                  | Python applications                                     | [Quick start](https://github.com/converge-ai-labs/a13n-sdk-python/blob/main/README.md) · [Application guide](https://github.com/converge-ai-labs/a13n-sdk-python/blob/main/docs/README.md)                            |
-| TypeScript (`@converge.ai/a13n`) | TypeScript and JavaScript applications                  | [Quick start](https://github.com/converge-ai-labs/a13n-sdk-typescript/blob/main/README.md) · [Application guide](https://github.com/converge-ai-labs/a13n-sdk-typescript/blob/main/docs/README.md)                    |
-| Go                               | Go applications                                         | [Quick start](https://github.com/converge-ai-labs/a13n-sdk-go/blob/main/README.md) · [Application guide](https://github.com/converge-ai-labs/a13n-sdk-go/blob/main/docs/README.md)                                    |
-| Rust (`a13n`)                    | Rust applications                                       | [Quick start](https://github.com/converge-ai-labs/a13n-sdk-rust/blob/main/README.md) · [Application guide](https://github.com/converge-ai-labs/a13n-sdk-rust/blob/main/docs/README.md)                                |
-| Remote CLI (`a13n-service-cli`)  | Shell scripts, API exploration, and resource operations | [Command behavior](https://github.com/converge-ai-labs/a13n-sdk-rust/blob/main/a13n-service-cli/README.md) · [Workflows](https://github.com/converge-ai-labs/a13n-sdk-rust/blob/main/a13n-service-cli/docs/README.md) |
+```sh tab="Python"
+python -m pip install 'a13n==0.8.0'
+```
 
-The remote CLI belongs to the Rust SDK repository and has its own executable and release channel. Use `a13n-service-cli` to call a deployment; the `a13n-service` command starts and operates the server.
+```sh tab="TypeScript"
+npm install @converge.ai/a13n@0.8.0
+```
+
+```sh tab="Go"
+go get github.com/converge-ai-labs/a13n-sdk-go@v0.8.0
+```
+
+```toml tab="Rust"
+[dependencies]
+a13n = "0.8"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+```
 
 ## Connect to your deployment
 
-Use the Service URL, agent ID, and workspace credentials from [Connect your application](connect-application.md#set-up-credentials). Follow your client’s quick start above to install and initialize it. For browser clients, check the [workspace and CSRF rules](http.md#authentication).
+Open **Connect to app** in Console to [find your agent and create a workspace API key](connect-application.md#set-up-credentials). Set these values in the environment where your app runs:
+
+| Variable           | Value                                                                              |
+| ------------------ | ---------------------------------------------------------------------------------- |
+| `A13N_SERVICE_URL` | Deployment base URL, for example `https://service.example.com`, without `/api/v1`. |
+| `A13N_API_KEY`     | Workspace API key, supplied to your backend through its secret manager.            |
+| `A13N_AGENT`       | Existing agent ID in the key's workspace; the example code reads this value.       |
+
+The key selects its workspace. Browser applications can use a [login session with workspace selection and CSRF](http.md#authentication); keep workspace API keys on the server.
 
 ## Invoke an agent
 
-Use the SDK’s conversation workflow to send a message and wait for its saved result. Keep the thread reference for follow-ups. Follow [Connect your application](connect-application.md) to correlate queued input, handle a wait, or find the same run in Console. If you need resource operations or raw request control, use the typed API documented in your SDK repository.
+Send a message and inspect the saved run. In Go, paste the example into `func main()` and import `context`, `fmt`, `log`, `os`, and `a13n "github.com/converge-ai-labs/a13n-sdk-go"`. Run the TypeScript example as an ES module on Node.js.
+
+```python tab="Python"
+import asyncio
+import os
+from a13n import Client
+
+async def main():
+    async with Client() as client:
+        run = await client.agents(os.environ["A13N_AGENT"]).run("Say hello.")
+        print(run.status, run.text)
+
+asyncio.run(main())
+```
+
+```ts tab="TypeScript"
+import { Client } from "@converge.ai/a13n";
+
+const client = new Client();
+try {
+  const run = await client.agents(process.env.A13N_AGENT!).run("Say hello.");
+  console.log(run.status, run.text);
+} finally {
+  client.close();
+}
+```
+
+```go tab="Go"
+client, err := a13n.NewClient()
+if err != nil {
+    log.Fatal(err)
+}
+run, err := client.Agents.Handle(os.Getenv("A13N_AGENT")).Run(context.Background(), a13n.Text("Say hello."))
+if err != nil {
+    log.Fatal(err)
+}
+text, _ := run.Text()
+fmt.Println(run.Status, text)
+```
+
+```rust tab="Rust"
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let client = a13n::Client::from_env()?;
+    let agent = client.agents().handle(std::env::var("A13N_AGENT")?);
+    let run = agent.run("Say hello.").await?;
+    if let Some(text) = run.text() {
+        println!("{text}");
+    }
+    Ok(())
+}
+```
+
+Check the run status before using its output: `completed` has the finished result; `waiting` needs an [approval or client-tool response](connect-application.md#handle-a-waiting-result); `failed` and `cancelled` end the execution. Save the thread ID for follow-ups and the run ID to find the execution in Console.
+
+### Stream output and read a resource
+
+Use streaming for a live preview and read the final run for its saved output. Resource collections also provide typed access to Service data. For example, inside the Python client context:
+
+```python
+agent = client.agents(os.environ["A13N_AGENT"])
+async with agent.stream("Write a short greeting.") as stream:
+    async for chunk in stream.text_stream:
+        print(chunk, end="", flush=True)
+    run = await stream.result()
+thread = await client.threads(run.thread_id).get()
+print("\n", thread.id, run.status)
+```
+
+| SDK        | Open a preview, then get the saved run                        | Read an existing thread                           |
+| ---------- | ------------------------------------------------------------- | ------------------------------------------------- |
+| Python     | `agent.stream(prompt)` → `await stream.result()`              | `await client.threads(thread_id).get()`           |
+| TypeScript | `agent.stream(prompt)` → `await stream.result()`              | `await client.threads(threadId).get()`            |
+| Go         | `agent.Stream(ctx, a13n.Text(prompt))` → `stream.Result(ctx)` | `client.Threads.Handle(threadID).Get(ctx)`        |
+| Rust       | `agent.stream(prompt).await?` → `stream.result().await?`      | `client.threads().handle(thread_id).get().await?` |
+
+Closing a preview ends local observation. To stop the remote execution, [interrupt the run](agents-and-runs.md#interrupt-fork-and-archive).
+
+## Run client tools
+
+Declare each [client tool](agent-configuration.md#client-tools-and-questions) in the agent configuration, then explicitly opt into local execution from your application. The SDK dispatches the registered handlers and follows the successor run. For example, with a blocking `format_title` tool that takes a string named `title`:
+
+```python
+run = await agent.run_tools(
+    "Use format_title to format 'welcome home'.",
+    tools={"format_title": lambda title: title.title()},
+)
+```
+
+The corresponding methods in TypeScript, Go, and Rust are `runTools`, `RunTools`, and `run_tools`. A plain `run` or `stream` leaves tool handling to the application. For asynchronous tools, use the [thread's retained tool executions](execution-options.md#retained-tool-executions).
+
+## Upload a file
+
+The upload helper creates a workspace asset that you can pass with a message. For example, with `notes.txt` in the working directory:
+
+```python
+asset = await client.assets.upload("notes.txt")
+run = await agent.run(["Summarize these notes.", asset])
+```
+
+In TypeScript, pass bytes and a filename to `client.assets.upload(bytes, { filename: "notes.txt" })`. In Go, pass an `a13n.UploadFile` to `client.Assets.Upload(ctx, file)`. In Rust, use `client.assets().upload("notes.txt").await?`. Uploading requires workspace write access. See [Assets](files-and-webhooks.md#assets) for the underlying HTTP workflow.
 
 ## Keep version ownership clear
 
-SDKs and the remote CLI release independently of Service. Before upgrading a client or deployment, compare the client's pinned Service contract and release notes with the Service version you will use. Read the client documentation at the installed release or commit; the linked `main` branch may describe newer APIs.
+SDKs and the remote CLI release independently of Service. When upgrading, compare the SDK's target Service contract with your deployment version and use the guide for the SDK release you install.
 
-Use this site for [HTTP conventions](http.md), [request and response schemas](api-reference/index.md), and [agent execution behavior](agents-and-runs.md). Use the client repository for installation commands, method signatures, examples, and language-specific lifecycle handling.
+- SDK application guides for 0.8.0: [Python](https://github.com/converge-ai-labs/a13n-sdk-python/blob/release/a13n/python/0.8.0/docs/README.md), [TypeScript](https://github.com/converge-ai-labs/a13n-sdk-typescript/blob/release/a13n/typescript/0.8.0/docs/README.md), [Go](https://github.com/converge-ai-labs/a13n-sdk-go/blob/v0.8.0/docs/README.md), and [Rust](https://github.com/converge-ai-labs/a13n-sdk-rust/blob/release/a13n/rust/0.8.0/docs/README.md).
+- For shell scripts and API exploration, see the separate [`a13n-service-cli` project](https://github.com/converge-ai-labs/a13n-sdk-rust/blob/main/a13n-service-cli/README.md). The `a13n-service` command operates the server.
+- For direct integration, see [HTTP conventions](http.md) and the [API reference](api-reference/index.md).

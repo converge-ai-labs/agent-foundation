@@ -44,7 +44,7 @@ description: 在 Console 中深入分析 Token 消耗、首字延迟（TTFT）�
 在 `POST /api/v1/finding-analyses` 中使用 `attribute`，可按 Trace 列表支持的不以 `a13n.` 开头的根 span 属性筛选。最多指定八个 `key:value` 条件，所有条件须同时满足；值中可包含冒号。使用 `order.id` 等自定义业务键时，请将属性记录在根 span 上；Session 和 Run 标签单独保存。
 
 ```sh
-curl -fsS "$A13N_URL/api/v1/finding-analyses" \
+curl -fsS "${A13N_SERVICE_URL%/}/api/v1/finding-analyses" \
   -H "Authorization: Bearer $A13N_API_KEY" \
   -H 'Content-Type: application/json' \
   -H 'Idempotency-Key: analyze-order-123' \

@@ -36,7 +36,7 @@ Service 通过浏览器登录会话或工作区作用域的 API 密钥认证**�
 在侧边栏 **API keys**（`POST /api/v1/users/me/keys`，传入 `{name, workspace_id, expires_at?}`，需登录会话）签发个人密钥，复制一次性返回的 `secret` 并通过 `Authorization: Bearer $A13N_API_KEY` 调用：
 
 ```sh
-curl "$A13N_URL/api/v1/workspaces/$WORKSPACE_ID" -H "Authorization: Bearer $A13N_API_KEY"
+curl "${A13N_SERVICE_URL%/}/api/v1/workspaces/$WORKSPACE_ID" -H "Authorization: Bearer $A13N_API_KEY"
 ```
 
 携带 `If-Match` 调用 `DELETE /api/v1/users/me/keys/{key_id}`（工作区管理员可用 `/api/v1/workspaces/{workspace_id}/keys`）吊销密钥。

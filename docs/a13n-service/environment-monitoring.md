@@ -16,7 +16,7 @@ You need an environment you can manage, a supported Envd target and a Service de
 
 Local Cache keeps samples in the owning Service process's memory. Redis coordinates ownership and queries between replicas. Restarting the process or changing ownership can discard history; use an external backend for retention across those events.
 
-You can also check the last 15 minutes through HTTP. Set `A13N_URL` to the Service origin, `A13N_API_KEY` to a workspace key with read access, and `ENVIRONMENT_ID` to the selected environment. A private environment also requires owner or administrator access. This shell example uses `curl` and Unix-second output from `date`:
+You can also check the last 15 minutes through HTTP. Set `A13N_SERVICE_URL` to the Service origin, `A13N_API_KEY` to a workspace key with read access, and `ENVIRONMENT_ID` to the selected environment. A private environment also requires owner or administrator access. This shell example uses `curl` and Unix-second output from `date`:
 
 ```sh
 END=$(date +%s)
@@ -25,7 +25,7 @@ curl --fail-with-body --silent --show-error \
   -H "Authorization: Bearer $A13N_API_KEY" \
   -H 'Content-Type: application/json' \
   --data "{\"metric\":\"system_memory_used_bytes\",\"history\":\"temporary\",\"start\":$START,\"end\":$END,\"step\":60}" \
-  "${A13N_URL%/}/api/v1/environments/$ENVIRONMENT_ID/metrics/query"
+  "${A13N_SERVICE_URL%/}/api/v1/environments/$ENVIRONMENT_ID/metrics/query"
 ```
 
 For Local Cache, inspect `observation.status` and `history.series`. Verify active telemetry collection by checking for fresh samples and chart data points after saving the binding. If the chart stays empty, check the selected source, target readiness and sampler first. For pull sources, also inspect `GET /api/v1/environments/{environment_id}/metrics/collector` and the collector's target status.

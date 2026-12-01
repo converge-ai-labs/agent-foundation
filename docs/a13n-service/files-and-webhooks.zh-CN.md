@@ -7,14 +7,14 @@ description: 向 Service 对话线程上传文件附件，下载 Agent 发布的
 
 ## 上传
 
-附加本地文件需要两步：先上传字节，再用返回的上传 ID 创建资产。准备一个具有工作空间 `write` 权限的 API key，将 `A13N_URL` 设为 Service 地址，`A13N_API_KEY` 设为该 key。
+附加本地文件需要两步：先上传字节，再用返回的上传 ID 创建资产。准备一个具有工作空间 `write` 权限的 API key，将 `A13N_SERVICE_URL` 设为 Service 地址，`A13N_API_KEY` 设为该 key。
 
 1. 选择本地文件，例如 `report.pdf`。默认上传上限为 1 MiB（`objects.upload_bytes`）。
 2. 为这次上传选择幂等键。重试同一请求时保留该键。
 3. 发送 multipart form data，part 名为 `file`：
 
 ```sh
-curl -sS -X POST "$A13N_URL/api/v1/uploads" \
+curl -sS -X POST "${A13N_SERVICE_URL%/}/api/v1/uploads" \
   -H "Authorization: Bearer $A13N_API_KEY" \
   -H "Idempotency-Key: report-upload-1" \
   -F 'file=@report.pdf;type=application/pdf'
@@ -29,7 +29,7 @@ curl -sS -X POST "$A13N_URL/api/v1/uploads" \
 用上传 ID 创建带名称的不可变资产。将 `UPLOAD` 设为上一步返回的 `upload_id`：
 
 ```sh
-curl -sS -X POST "$A13N_URL/api/v1/assets" \
+curl -sS -X POST "${A13N_SERVICE_URL%/}/api/v1/assets" \
   -H "Authorization: Bearer $A13N_API_KEY" \
   -H "Content-Type: application/json" \
   -d "{\"upload_id\": \"$UPLOAD\", \"name\": \"report.pdf\"}"

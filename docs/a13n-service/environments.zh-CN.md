@@ -55,7 +55,7 @@ description: 在 Service 中配置 Docker、Kubernetes、E2B、Daytona、Modal�
 通过 API 创建模板：
 
 ```sh
-curl -sS -X POST "$A13N_URL/api/v1/environment-templates" \
+curl -sS -X POST "${A13N_SERVICE_URL%/}/api/v1/environment-templates" \
   -H "Authorization: Bearer $A13N_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"name":"Python sandbox","provider_id":"eprov_...",
@@ -111,7 +111,7 @@ curl -sS -X POST "$A13N_URL/api/v1/environment-templates" \
 通过 API 直接创建（需要该提供方的 `write` 权限）：
 
 ```sh
-curl -sS -X POST "$A13N_URL/api/v1/environments" \
+curl -sS -X POST "${A13N_SERVICE_URL%/}/api/v1/environments" \
   -H "Authorization: Bearer $A13N_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"name":"Shared workbench","provider_id":"eprov_...",
@@ -126,7 +126,7 @@ curl -sS -X POST "$A13N_URL/api/v1/environments" \
 基于已有模板创建实例（需要提供方 `run` 权限）。省略 `idle_policy` 会实时继承模板计时器，传入 `idle_policy` 则仅覆盖该实例的空闲策略：
 
 ```sh
-curl -sS -X POST "$A13N_URL/api/v1/environments" \
+curl -sS -X POST "${A13N_SERVICE_URL%/}/api/v1/environments" \
   -H "Authorization: Bearer $A13N_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"template_id":"envtpl_...","name":"Shared data",
@@ -202,7 +202,7 @@ curl -sS -X POST "$A13N_URL/api/v1/environments" \
 使用**线程**的 ETag 将已有实例挂载到线程：
 
 ```sh
-curl -sS -X POST "$A13N_URL/api/v1/threads/$THREAD/environments" \
+curl -sS -X POST "${A13N_SERVICE_URL%/}/api/v1/threads/$THREAD/environments" \
   -H "Authorization: Bearer $A13N_API_KEY" \
   -H "Content-Type: application/json" -H "If-Match: $THREAD_ETAG" \
   -d "{\"name\":\"data\",\"environment_id\":\"$ENVIRONMENT\"}"
@@ -261,7 +261,7 @@ curl -sS -X POST "$A13N_URL/api/v1/threads/$THREAD/environments" \
 3. 使用工作区 `write` 权限注册：
 
 ```sh
-curl -sS -X POST "$A13N_URL/api/v1/environments" \
+curl -sS -X POST "${A13N_SERVICE_URL%/}/api/v1/environments" \
   -H "Authorization: Bearer $A13N_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"endpoint":"https://build-box.example.com:8443","token":"YOUR_ENVD_TOKEN","name":"Build box"}'

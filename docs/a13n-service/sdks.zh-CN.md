@@ -1,34 +1,152 @@
 ---
 title: Service 多语言 SDK 与远程 CLI
-description: 安装官方 Python、TypeScript、Go、Rust 客户端 SDK 及 a13n-service-cli 命令行工具，快速集成并管理远程 Service 部署。
+description: 安装 Service 0.8 的 Python、TypeScript、Go 和 Rust SDK，调用智能体、流式读取结果、执行客户端工具和上传文件。
 ---
 
-在应用中使用 Service SDK，在终端或 shell 脚本中使用远程 CLI。两者都通过 HTTP API 连接运行中的 Service，由 Service 负责 agent 执行和持久化。需要在自己的进程中执行 agent 时，使用 [Harness](../a13n-harness/index.md)；需要在代码仓库中使用交互式工作台时，使用 [Harness UI](../a13n-harness-ui/index.md)。
+通过官方 SDK 在应用中调用托管智能体。Service 负责执行智能体并保存对话。本页示例适用于 Service 和各语言 SDK 的 `0.8.0` 版本。
 
 ## 选择客户端
 
-选择与应用语言匹配的 SDK。先打开快速入门完成安装和首次调用，再按应用指南实现所需任务。
+在应用项目中安装对应的 SDK。Python 需要 3.13 或更高版本，Go 需要 1.25 或更高版本。新建 Go 项目时，先运行 `go mod init example.com/my-app`，再运行 `go get`。使用 Rust 时，将下列依赖加入 `Cargo.toml`。
 
-| 客户端                            | 适用场景                       | 快速入门与任务指南                                                                                                                                                                                         |
-| --------------------------------- | ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Python（`a13n`）                  | Python 应用                    | [快速入门](https://github.com/converge-ai-labs/a13n-sdk-python/blob/main/README.md) · [应用指南](https://github.com/converge-ai-labs/a13n-sdk-python/blob/main/docs/README.md)                             |
-| TypeScript（`@converge.ai/a13n`） | TypeScript 和 JavaScript 应用  | [快速入门](https://github.com/converge-ai-labs/a13n-sdk-typescript/blob/main/README.md) · [应用指南](https://github.com/converge-ai-labs/a13n-sdk-typescript/blob/main/docs/README.md)                     |
-| Go                                | Go 应用                        | [快速入门](https://github.com/converge-ai-labs/a13n-sdk-go/blob/main/README.md) · [应用指南](https://github.com/converge-ai-labs/a13n-sdk-go/blob/main/docs/README.md)                                     |
-| Rust（`a13n`）                    | Rust 应用                      | [快速入门](https://github.com/converge-ai-labs/a13n-sdk-rust/blob/main/README.md) · [应用指南](https://github.com/converge-ai-labs/a13n-sdk-rust/blob/main/docs/README.md)                                 |
-| 远程 CLI（`a13n-service-cli`）    | Shell 脚本、API 探索和资源操作 | [命令行为](https://github.com/converge-ai-labs/a13n-sdk-rust/blob/main/a13n-service-cli/README.md) · [工作流](https://github.com/converge-ai-labs/a13n-sdk-rust/blob/main/a13n-service-cli/docs/README.md) |
+```sh tab="Python"
+python -m pip install 'a13n==0.8.0'
+```
 
-远程 CLI 属于 Rust SDK 仓库，拥有独立的可执行程序和发布渠道。调用部署使用 `a13n-service-cli`；启动和运维服务器使用 `a13n-service` 命令。
+```sh tab="TypeScript"
+npm install @converge.ai/a13n@0.8.0
+```
+
+```sh tab="Go"
+go get github.com/converge-ai-labs/a13n-sdk-go@v0.8.0
+```
+
+```toml tab="Rust"
+[dependencies]
+a13n = "0.8"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+```
 
 ## 连接部署
 
-按[应用接入指南](connect-application.md#set-up-credentials)获取 Service URL、agent ID 和工作空间凭据。使用上表对应客户端的快速入门完成安装和初始化。浏览器客户端还需遵守[工作空间与 CSRF 规则](http.md#authentication)。
+在 Console 中打开 **Connect to app**，[获取智能体 ID 并创建工作区 API 密钥](connect-application.md#set-up-credentials)。在应用的运行环境中设置以下变量：
 
-## 调用 agent
+| 变量               | 取值                                                                 |
+| ------------------ | -------------------------------------------------------------------- |
+| `A13N_SERVICE_URL` | 部署的基础 URL，例如 `https://service.example.com`，不含 `/api/v1`。 |
+| `A13N_API_KEY`     | 工作区 API 密钥，通过密钥管理服务提供给后端。                        |
+| `A13N_AGENT`       | 该密钥所属工作区中已有的智能体 ID；示例代码会读取此值。              |
 
-使用 SDK 的对话接口发送消息，等待已保存的结果，并保留线程引用以便追问。要跟踪排队中的输入、处理等待，或在 Console 里找到同一次运行，请参阅[应用接入指南](connect-application.md)。需要管理资源或控制具体请求时，使用对应 SDK 仓库文档里的类型化 API。
+API 密钥已绑定工作区。浏览器应用可使用[登录会话，并按规则选择工作区、处理 CSRF](http.md#authentication)。将工作区 API 密钥保留在服务端。
 
-## 明确版本归属
+## 调用智能体
 
-SDK 和远程 CLI 独立于 Service 发布。升级客户端或部署前，对照客户端固定的 Service 协议版本及发布说明，确认它们匹配将使用的 Service 版本。阅读已安装版本或对应 commit 的客户端文档；链接中的 `main` 分支可能已经描述更新的 API。
+发送消息并查看已保存的运行结果。将 Go 示例放入 `func main()`，导入 `context`、`fmt`、`log`、`os` 和 `a13n "github.com/converge-ai-labs/a13n-sdk-go"`。在 Node.js 中以 ES 模块运行 TypeScript 示例。
 
-本站提供 [HTTP 约定](http.md)、[请求和响应 schema](api-reference/index.md)，以及 [agent 执行行为](agents-and-runs.md)。安装命令、方法签名、示例和各语言的生命周期处理请查阅客户端仓库。
+```python tab="Python"
+import asyncio
+import os
+from a13n import Client
+
+async def main():
+    async with Client() as client:
+        run = await client.agents(os.environ["A13N_AGENT"]).run("Say hello.")
+        print(run.status, run.text)
+
+asyncio.run(main())
+```
+
+```ts tab="TypeScript"
+import { Client } from "@converge.ai/a13n";
+
+const client = new Client();
+try {
+  const run = await client.agents(process.env.A13N_AGENT!).run("Say hello.");
+  console.log(run.status, run.text);
+} finally {
+  client.close();
+}
+```
+
+```go tab="Go"
+client, err := a13n.NewClient()
+if err != nil {
+    log.Fatal(err)
+}
+run, err := client.Agents.Handle(os.Getenv("A13N_AGENT")).Run(context.Background(), a13n.Text("Say hello."))
+if err != nil {
+    log.Fatal(err)
+}
+text, _ := run.Text()
+fmt.Println(run.Status, text)
+```
+
+```rust tab="Rust"
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let client = a13n::Client::from_env()?;
+    let agent = client.agents().handle(std::env::var("A13N_AGENT")?);
+    let run = agent.run("Say hello.").await?;
+    if let Some(text) = run.text() {
+        println!("{text}");
+    }
+    Ok(())
+}
+```
+
+使用输出前先检查运行状态：`completed` 表示结果已完成；`waiting` 表示需要[审批或客户端工具响应](connect-application.md#handle-a-waiting-result)；`failed` 和 `cancelled` 表示执行已结束。保存线程 ID 以便后续追问，并保留运行 ID 以便在 Console 中定位该次执行。
+
+### 流式预览与读取资源
+
+通过流实时预览文本，再从最终运行记录读取已保存的输出。SDK 的资源集合也提供了类型化的读取接口。以 Python 为例，在客户端的上下文中执行：
+
+```python
+agent = client.agents(os.environ["A13N_AGENT"])
+async with agent.stream("Write a short greeting.") as stream:
+    async for chunk in stream.text_stream:
+        print(chunk, end="", flush=True)
+    run = await stream.result()
+thread = await client.threads(run.thread_id).get()
+print("\n", thread.id, run.status)
+```
+
+| SDK        | 打开预览流并读取最终运行记录                                  | 读取已有线程                                      |
+| ---------- | ------------------------------------------------------------- | ------------------------------------------------- |
+| Python     | `agent.stream(prompt)` → `await stream.result()`              | `await client.threads(thread_id).get()`           |
+| TypeScript | `agent.stream(prompt)` → `await stream.result()`              | `await client.threads(threadId).get()`            |
+| Go         | `agent.Stream(ctx, a13n.Text(prompt))` → `stream.Result(ctx)` | `client.Threads.Handle(threadID).Get(ctx)`        |
+| Rust       | `agent.stream(prompt).await?` → `stream.result().await?`      | `client.threads().handle(thread_id).get().await?` |
+
+关闭预览流会结束本地观察。要停止远端执行，请[中断运行](agents-and-runs.md#interrupt-fork-and-archive)。
+
+## 执行客户端工具
+
+先在智能体配置中声明[客户端工具](agent-configuration.md#client-tools-and-questions)，再由应用显式启用本地工具执行。SDK 调用已注册的处理函数，并跟进后续运行。例如，声明一个名为 `format_title` 的阻塞式工具，接收字符串参数 `title`：
+
+```python
+run = await agent.run_tools(
+    "Use format_title to format 'welcome home'.",
+    tools={"format_title": lambda title: title.title()},
+)
+```
+
+TypeScript、Go 和 Rust 中对应的方法分别是 `runTools`、`RunTools` 和 `run_tools`。直接调用 `run` 或 `stream` 时，应用自行处理工具请求。异步工具请使用[线程中保留的工具执行记录](execution-options.md#retained-tool-executions)。
+
+## 上传文件
+
+上传方法会创建工作区资产，可将资产随消息一起发送。例如，当前目录中有 `notes.txt` 时：
+
+```python
+asset = await client.assets.upload("notes.txt")
+run = await agent.run(["Summarize these notes.", asset])
+```
+
+在 TypeScript 中，将字节和文件名传给 `client.assets.upload(bytes, { filename: "notes.txt" })`。在 Go 中，将 `a13n.UploadFile` 传给 `client.Assets.Upload(ctx, file)`。在 Rust 中，调用 `client.assets().upload("notes.txt").await?`。上传需要工作区写权限。底层 HTTP 流程见[资产](files-and-webhooks.md#assets)。
+
+## 确认版本兼容性
+
+SDK 和远程 CLI 独立于 Service 发布。升级前，请对照 SDK 所支持的 Service 协议版本和实际部署的版本，并查阅所安装 SDK 版本的指南。
+
+- SDK 0.8.0 应用指南：[Python](https://github.com/converge-ai-labs/a13n-sdk-python/blob/release/a13n/python/0.8.0/docs/README.md)、[TypeScript](https://github.com/converge-ai-labs/a13n-sdk-typescript/blob/release/a13n/typescript/0.8.0/docs/README.md)、[Go](https://github.com/converge-ai-labs/a13n-sdk-go/blob/v0.8.0/docs/README.md)和 [Rust](https://github.com/converge-ai-labs/a13n-sdk-rust/blob/release/a13n/rust/0.8.0/docs/README.md)。
+- 编写 shell 脚本或探索 API 时，可使用独立的 [`a13n-service-cli` 项目](https://github.com/converge-ai-labs/a13n-sdk-rust/blob/main/a13n-service-cli/README.md)。`a13n-service` 命令用于运维服务端。
+- 直接调用 HTTP 时，参阅 [HTTP 约定](http.md)和 [API 参考](api-reference/index.md)。

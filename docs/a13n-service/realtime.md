@@ -10,10 +10,10 @@ Service Realtime connects a client to an Agent with a native live model. Audio a
 Select a [Model](models.md) with a realtime calling API as the Agent's primary model. From your backend, use a [workspace API key](connect-application.md) with `run` access. Fetch capabilities, then request a single-use ticket:
 
 ```bash
-curl -fsS "$A13N_URL/api/v1/realtime?agent_id=$AGENT_ID" \
+curl -fsS "${A13N_SERVICE_URL%/}/api/v1/realtime?agent_id=$AGENT_ID" \
   -H "Authorization: Bearer $A13N_API_KEY"
 
-curl -fsS "$A13N_URL/api/v1/realtime/sessions" \
+curl -fsS "${A13N_SERVICE_URL%/}/api/v1/realtime/sessions" \
   -H "Authorization: Bearer $A13N_API_KEY" -H 'Content-Type: application/json' \
   -d "{\"agent_id\":\"$AGENT_ID\",\"transport\":\"websocket\"}"
 ```

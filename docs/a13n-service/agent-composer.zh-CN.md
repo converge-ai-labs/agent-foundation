@@ -65,7 +65,7 @@ Composer 通过底层带细粒度鉴权的平台级 MCP 工具集运作，严格
 开发者可以通过 Service 标准 HTTP API 配合工作区 API Key 可编程地调用 Composer：
 
 ```bash
-curl --fail-with-body -sS -X POST "$A13N_URL/api/v1/agent-composer" \
+curl --fail-with-body -sS -X POST "${A13N_SERVICE_URL%/}/api/v1/agent-composer" \
   -H "Authorization: Bearer $A13N_API_KEY" \
   -H "Content-Type: application/json" \
   -o composer.json

@@ -27,7 +27,7 @@ Use **Configuration → Edit** to change the endpoint, events, conditions or sig
 Set `AGENT` to an existing agent ID and `WEBHOOK_URL` to your receiver's HTTPS URL. Use an admin key for this request:
 
 ```sh
-curl -sS -X POST "$A13N_URL/api/v1/subscriptions" \
+curl -sS -X POST "${A13N_SERVICE_URL%/}/api/v1/subscriptions" \
   -H "Authorization: Bearer $A13N_API_KEY" \
   -H "Content-Type: application/json" \
   -d "{\"name\": \"Run outcomes\", \"url\": \"$WEBHOOK_URL\", \
