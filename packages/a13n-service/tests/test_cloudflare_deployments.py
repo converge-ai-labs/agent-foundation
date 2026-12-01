@@ -1,23 +1,31 @@
 """Managed Cloudflare authority, lifecycle receipts, and the external gateway boundary."""
 
+import asyncio
+from contextlib import asynccontextmanager
+from dataclasses import replace
+from types import SimpleNamespace
 from uuid import uuid4
 
 import httpx2
 import pytest
+from a13n_harness.environment.errors import EnvironmentProviderErrorCategory, provider_error
 from a13n_service.infra.db import now, short_session, transaction
 from a13n_service.infra.ids import new_object_id
 from a13n_service.resources.environment_templates.schemas import TemplateConfig, TemplateCreate
 from a13n_service.resources.environment_templates.service import insert_template, validate_config
+from a13n_service.resources.providers import probe as provider_probe
 from a13n_service.resources.providers.schemas import ProviderCreate
 from a13n_service.resources.providers.service import insert_provider, read_provider
 from a13n_service.resources.providers.tables import EnvironmentProviderRow
 from a13n_service.runs.cloudflare import reconcile
+from a13n_service.runs.cloudflare import service as cloudflare_service
 from a13n_service.runs.cloudflare.remote import IMAGE_MARKER, Cloud, CloudFailure
 from a13n_service.runs.environments import lifecycle, renewal
 from a13n_service.runs.environments.tables import EnvironmentRow
 from a13n_service.settings import CloudflareProvisioning
 from a13n_service.tenancy.authorize import BUILT_IN_ROLES, Grant, Principal, WorkspaceScope
 from a13n_service.tenancy.cloudflare_deployments import DeploymentRow
+from a13n_service.tenancy.requests import current_principal
 
 pytestmark = pytest.mark.anyio
 COLLECTION = "/api/v1/cloudflare-deployments"
@@ -51,6 +59,7 @@ async def test_type_discovery_keeps_recipe_without_manual_connection_inputs(serv
     assert definition["configuration_schema"] == {}
     assert definition["credential_schema"] is None
     assert definition["authentication"]["mode"] == "forbidden"
+    assert definition["supports_test"] is True
     assert "network_egress" in definition["environment_schema"]["properties"]
 
 
@@ -205,8 +214,6 @@ async def test_publication_and_retirement_are_durable_and_keep_secrets_separate(
     monkeypatch.setattr(reconcile, "provision", provision)
 
     async def pass_once():
-        import asyncio
-
         caller = asyncio.current_task()
 
         async def claim_for_test(runtime):
@@ -223,6 +230,7 @@ async def test_publication_and_retirement_are_durable_and_keep_secrets_separate(
     path = f"{COLLECTION}/{job['id']}"
     ready = await client.get(path)
     assert ready.json()["status"] == "ready"
+    assert not ready.json()["worker_update_available"]
     assert events == ["preflight", "smoke", "remove_smoke"]
     provider = f"{PROVIDERS}/{ready.json()['provider_id']}"
     current = await client.get(provider)
@@ -230,6 +238,23 @@ async def test_publication_and_retirement_are_durable_and_keep_secrets_separate(
     async with short_session(runtime.storage) as session:
         account = await read_provider(session, EnvironmentProviderRow, ready.json()["provider_id"])
         assert account.type == "cloudflare" and account.enabled
+
+    def gateway_probe(request):
+        assert request.method == "GET" and str(request.url) == "https://gateway.example.com/v1/environment"
+        assert request.headers["x-a13n-environment"] == "a13n-probe"
+        assert request.headers["authorization"] == "Bearer " + gateway
+        return httpx2.Response(200, json={"status": "absent"})
+
+    @asynccontextmanager
+    async def probe_http(*args, **kwargs):
+        async with httpx2.AsyncClient(transport=httpx2.MockTransport(gateway_probe)) as http:
+            yield http
+
+    monkeypatch.setattr(provider_probe, "open_http", probe_http)
+    tested = await client.post(provider + "/test")
+    assert tested.status_code == 200 and tested.json()["status"] == "succeeded", tested.text
+    assert gateway not in tested.text
+
     headers = {"If-Match": current.headers["etag"]}
     assert (await client.patch(provider, headers=headers, json={"credential": None})).status_code == 409
     assert (await client.delete(provider, headers=headers)).status_code == 409
@@ -251,6 +276,19 @@ async def test_publication_and_retirement_are_durable_and_keep_secrets_separate(
         assert row.deployment_token is row.gateway_token is None
 
 
+@pytest.mark.parametrize("uploaded_version,available", [(None, True), ("0.8.3", True), ("0.8.4", False)])
+async def test_envd_upgrade_compares_the_uploaded_version_only_when_known(service, uploaded_version, available):
+    runtime = service.runtime
+    cloudflare = CloudflareProvisioning(image="ghcr.io/converge-ai-labs/a13n-sandbox:0.8.3-slim")
+    provisioning = runtime.settings.provisioning.model_copy(update={"cloudflare": cloudflare})
+    configured = replace(runtime, settings=runtime.settings.model_copy(update={"provisioning": provisioning}))
+    row = DeploymentRow(
+        gateway_revision=reconcile.GATEWAY_REVISION,
+        resources={"uploaded_envd_version": uploaded_version},
+    )
+    assert cloudflare_service.upgrade_availability(configured, row)[1] is available
+
+
 @pytest.mark.parametrize("annotation", [None, "another-deployment"])
 async def test_registry_does_not_delete_unowned_tag(annotation):
     methods = []
@@ -269,5 +307,262 @@ async def test_registry_does_not_delete_unowned_tag(annotation):
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(handle)) as client:
         cloud = Cloud(client, settings, "a" * 32, "a13n-env-fixture", "cfd_fixture", settings.image, "cf-secret")
         with pytest.raises(CloudFailure, match="image_ownership_mismatch"):
-            await cloud.remove_image("sha256:" + "d" * 64)
+            await cloud.remove_image()
     assert methods == ["POST", "GET"]
+
+
+async def test_retry_pending_and_stop_during_claim(managed_service, monkeypatch):
+    runtime, client = managed_service.runtime, managed_service.client
+    real_claim = reconcile.claim
+
+    async def no_claim(_runtime):
+        return None
+
+    monkeypatch.setattr(reconcile, "claim", no_claim)
+    accepted = await client.post(COLLECTION, json={**INPUT, "request_id": str(uuid4())})
+    assert accepted.status_code == 202
+    deployment = accepted.json()["id"]
+    path = f"{COLLECTION}/{deployment}"
+    assert (
+        await client.post(path + "/retry", json={}, headers={"If-Match": accepted.headers["etag"]})
+    ).status_code == 409
+    async with transaction(runtime.storage) as session:
+        row = await session.get_one(DeploymentRow, deployment)
+        row.stage = "smoke"
+        row.resources = {"endpoint": "https://example.com", "smoke_id": "env_fixture"}
+
+    class PendingProbe:
+        async def create(self):
+            return object()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(reconcile, "claim", real_claim)
+        await reconcile.reconcile(runtime, lambda *_: PendingProbe())
+    pending = (await client.get(path)).json()
+    assert pending["stage"] == "smoke" and pending["attempts"] == 0 and pending["error"] is None
+    async with transaction(runtime.storage) as session:
+        row = await session.get_one(DeploymentRow, deployment)
+        assert row.resources["smoke_polls"] == 1
+        assert row.due_at > await now(session)
+        row.error, row.attempts = "smoke_gateway_unavailable", 1
+    failed = await client.get(path)
+    retried = await client.post(path + "/retry", json={}, headers={"If-Match": failed.headers["etag"]})
+    assert retried.status_code == 202 and retried.json()["attempts"] == 0
+    job = await real_claim(runtime)
+    assert job is not None
+    # A claimed attempt stays in flight until its own fenced completion.
+    stopping = await client.post(path + "/retire", headers={"If-Match": retried.headers["etag"]})
+    assert stopping.status_code == 202 and stopping.json()["cancel_requested"]
+    assert await reconcile.cancelled(runtime, job)
+    with monkeypatch.context() as patch:
+
+        async def already_claimed(_runtime):
+            return job
+
+        async def cancelled(*_):
+            raise reconcile.DeploymentCancelled
+
+        patch.setattr(reconcile, "claim", already_claimed)
+        patch.setattr(reconcile, "provision", cancelled)
+        await reconcile.reconcile(runtime, lambda *_: PendingProbe())
+    state = (await client.get(path)).json()
+    assert state["status"] == "retiring" and not state["cancel_requested"] and not state["in_flight"]
+
+
+async def test_explicit_retry_replaces_lost_smoke_after_exhausting_automatic_replacements(managed_service, monkeypatch):
+    runtime, client = managed_service.runtime, managed_service.client
+    real_claim, caller = reconcile.claim, asyncio.current_task()
+
+    async def claim_for_test(runtime):
+        return await real_claim(runtime) if asyncio.current_task() is caller else None
+
+    monkeypatch.setattr(reconcile, "claim", claim_for_test)
+    accepted = await client.post(COLLECTION, json={**INPUT, "request_id": str(uuid4())})
+    assert accepted.status_code == 202
+    deployment_id = accepted.json()["id"]
+    path = f"{COLLECTION}/{deployment_id}"
+    async with transaction(runtime.storage) as session:
+        row = await session.get_one(DeploymentRow, deployment_id)
+        row.stage = "smoke"
+        row.resources = {"endpoint": "https://gateway.example.com", "smoke_id": new_object_id("env")}
+
+    lose_smoke = True
+    destroyed = []
+
+    def smoke_backend(_endpoint, smoke_id, _token, _policy):
+        started = False
+
+        async def create():
+            nonlocal started
+            if started and lose_smoke:
+                raise provider_error("cloudflare", "environment_lost", EnvironmentProviderErrorCategory.MISSING)
+            started = True
+
+        async def destroy():
+            destroyed.append(smoke_id)
+
+        async def inspect():
+            return "absent"
+
+        return SimpleNamespace(create=create, destroy=destroy, inspect=inspect)
+
+    for _ in range(3):
+        async with transaction(runtime.storage) as session:
+            row = await session.get_one(DeploymentRow, deployment_id)
+            row.due_at = await now(session)
+        await reconcile.reconcile(runtime, smoke_backend)
+    exhausted = await client.get(path)
+    assert exhausted.json()["status"] == "needs_attention"
+    assert exhausted.json()["error"] == "smoke_container_lost"
+    assert len(destroyed) == 2
+    async with short_session(runtime.storage) as session:
+        row = await session.get_one(DeploymentRow, deployment_id)
+        lost = row.resources["smoke_id"]
+        assert row.resources["smoke_replacements"] == 2
+
+    retried = await client.post(path + "/retry", json={}, headers={"If-Match": exhausted.headers["etag"]})
+    assert retried.status_code == 202, retried.text
+    async with short_session(runtime.storage) as session:
+        row = await session.get_one(DeploymentRow, deployment_id)
+        assert row.resources["smoke_id"] == lost
+        assert row.resources["smoke_polls"] == row.resources["smoke_replacements"] == 0
+    await reconcile.reconcile(runtime, smoke_backend)
+    async with transaction(runtime.storage) as session:
+        row = await session.get_one(DeploymentRow, deployment_id)
+        replacement = row.resources["smoke_id"]
+        assert replacement != lost and destroyed[-1] == lost
+        row.due_at = await now(session)
+
+    lose_smoke = False
+    for _ in range(3):  # Smoke, remove the new scratch container, then publish.
+        await reconcile.reconcile(runtime, smoke_backend)
+    ready = (await client.get(path)).json()
+    assert ready["status"] == "ready" and ready["provider_id"]
+    assert destroyed[-2:] == [lost, replacement]
+
+
+async def test_workspace_writer_can_edit_published_cloudflare_provider_until_retirement(managed_service, monkeypatch):
+    runtime, client, tenant = managed_service.runtime, managed_service.client, managed_service.tenant
+
+    async def no_claim(_runtime):
+        return None
+
+    monkeypatch.setattr(reconcile, "claim", no_claim)
+    accepted = await client.post(COLLECTION, json={**INPUT, "request_id": str(uuid4())})
+    assert accepted.status_code == 202
+    deployment_id = accepted.json()["id"]
+    async with transaction(runtime.storage) as session:
+        row = await session.get_one(DeploymentRow, deployment_id)
+        row.resources = {"endpoint": "https://gateway.example.com"}
+        await reconcile.publish(runtime, session, row)
+        provider_id = row.provider_id
+
+    builder = Principal(
+        tenant.principal_id, "user", (Grant(tenant.organization_id, tenant.workspace_id, BUILT_IN_ROLES["builder"]),)
+    )
+    monkeypatch.setitem(managed_service.app.dependency_overrides, current_principal, lambda: builder)
+    assert (await client.get(COLLECTION)).status_code == 403
+    path = f"{PROVIDERS}/{provider_id}"
+    saved = await client.get(path)
+    assert saved.status_code == 200 and saved.json()["enabled"]
+    for status in ("upgrading", "needs_attention"):
+        async with transaction(runtime.storage) as session:
+            row = await session.get_one(DeploymentRow, deployment_id)
+            row.operation, row.status, row.stage, row.upgrade_target = "upgrade", status, "smoke", "worker"
+        name = f"Renamed in {status}"
+        for enabled in (True, False, True):
+            saved = await client.patch(
+                path, json={"name": name, "enabled": enabled}, headers={"If-Match": saved.headers["etag"]}
+            )
+            assert saved.status_code == 200, saved.text
+            assert (saved.json()["name"], saved.json()["enabled"]) == (name, enabled)
+
+    for status in ("retiring", "needs_attention"):
+        async with transaction(runtime.storage) as session:
+            row = await session.get_one(DeploymentRow, deployment_id)
+            row.operation, row.status, row.upgrade_target = "retire", status, None
+            provider = await session.get_one(EnvironmentProviderRow, provider_id)
+            provider.enabled = False
+        saved = await client.get(path)
+        response = await client.patch(path, json={"enabled": True}, headers={"If-Match": saved.headers["etag"]})
+        assert response.status_code == 409, response.text
+        assert response.json()["error"]["details"]["reason"] == "managed_cloudflare_provider"
+
+
+async def test_cancelled_upgrade_retains_dispatched_digest_and_provider(managed_service, monkeypatch):
+    runtime, client = managed_service.runtime, managed_service.client
+    real_claim = reconcile.claim
+
+    async def no_claim(_runtime):
+        return None
+
+    monkeypatch.setattr(reconcile, "claim", no_claim)
+    accepted = await client.post(COLLECTION, json={**INPUT, "request_id": str(uuid4())})
+    deployment = accepted.json()["id"]
+    path = f"{COLLECTION}/{deployment}"
+    async with transaction(runtime.storage) as session:
+        row = await session.get_one(DeploymentRow, deployment)
+        row.resources = {"endpoint": "https://gateway.example.com", "image_digest": "old"}
+        row.envd_version = "0.8.3"
+        row.worker_digest = "0" * 64  # Older bundle with the same revision.
+        await reconcile.publish(runtime, session, row)
+        provider = row.provider_id
+    ready = await client.get(path)
+    assert ready.json()["worker_update_available"] and ready.json()["envd_update_available"]
+    upgraded = await client.post(path + "/upgrade", headers={"If-Match": ready.headers["etag"]}, json={"target": "all"})
+    assert upgraded.status_code == 202 and upgraded.json()["status"] == "upgrading"
+    async with transaction(runtime.storage) as session:
+        row = await session.get_one(DeploymentRow, deployment)
+        row.stage = "worker"
+        row.resources = {**row.resources, "pending_image_digest": "new"}
+    job = await real_claim(runtime)
+    assert job is not None and job.row.resources["image_digest"] == "new"
+    claimed = await client.get(path)
+    requested = await client.post(path + "/cancel-upgrade", headers={"If-Match": claimed.headers["etag"]})
+    assert requested.status_code == 202 and requested.json()["cancel_requested"]
+    with monkeypatch.context() as patch:
+
+        async def already_claimed(_runtime):
+            return job
+
+        async def cancelled(*_):
+            raise reconcile.DeploymentCancelled
+
+        patch.setattr(reconcile, "claim", already_claimed)
+        patch.setattr(reconcile, "provision", cancelled)
+        await reconcile.reconcile(runtime, lambda *_: None)
+    settled = (await client.get(path)).json()
+    assert settled["status"] == "ready" and settled["envd_version"] == "0.8.3"
+    assert settled["upgrade_target"] is None and not settled["cancel_requested"]
+    assert (await client.get(f"{PROVIDERS}/{provider}")).json()["enabled"]
+    async with short_session(runtime.storage) as session:
+        row = await session.get_one(DeploymentRow, deployment)
+        assert row.resources["image_digest"] == "new"
+        assert row.resources["uploaded_gateway_revision"] == reconcile.GATEWAY_REVISION
+        assert not any(key.startswith("pending_") for key in row.resources)
+
+
+async def test_cancelled_command_stops_process_group(tmp_path):
+    import sys
+    from pathlib import Path
+
+    from a13n_service.runs.cloudflare.remote import DeploymentCancelled, command
+
+    checks = 0
+
+    async def cancel():
+        nonlocal checks
+        checks += 1
+        return checks == 2
+
+    with pytest.raises(DeploymentCancelled):
+        await command(
+            Path(sys.executable),
+            "-c",
+            "import time; time.sleep(30)",
+            cwd=tmp_path,
+            env={},
+            seconds=10,
+            code="unexpected_timeout",
+            cancelled=cancel,
+        )

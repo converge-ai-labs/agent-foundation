@@ -40,6 +40,7 @@ from a13n_service.infra.outbox import OutboxKind, Policy
 from a13n_service.providers.browser.kubernetes import Cluster as BrowserCluster
 from a13n_service.providers.collectors import Configuration as CollectorConfiguration
 from a13n_service.providers.collectors import Kind as CollectorKind
+from a13n_service.providers.environment.envd_release import VERSION as ENVD_VERSION
 from a13n_service.providers.metrics import Endpoint as MetricsEndpoint
 from a13n_service.providers.model_settings import (
     AnthropicCacheRetention,
@@ -650,10 +651,10 @@ class CloudflareProvisioning(Section):
     enabled: bool = False
     wrangler: Path = Path("/usr/local/bin/wrangler")
     regctl: Path = Path("/usr/local/bin/regctl")
-    # A source-matched official Linux/amd64 slim manifest, not a mutable tag/index.
+    # Resolve official version tags to a Linux/amd64 manifest before mirroring.
     image: str = Field(
-        default="ghcr.io/converge-ai-labs/a13n-sandbox@sha256:8a114d8a5651c507580634b76dcd005908457558c0eded13e74da28afcbdae5c",
-        pattern=r"^ghcr\.io/converge-ai-labs/a13n-sandbox@sha256:[0-9a-f]{64}$",
+        default=f"ghcr.io/converge-ai-labs/a13n-sandbox:{ENVD_VERSION}-slim",
+        pattern=r"^ghcr\.io/converge-ai-labs/a13n-sandbox(@sha256:[0-9a-f]{64}|:[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?-slim)$",
     )
 
 

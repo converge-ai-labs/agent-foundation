@@ -7,7 +7,7 @@ from a13n_service.runs.requests import CurrentRuntime
 from a13n_service.tenancy.requests import Actor, WorkspaceId
 
 from . import service
-from .schemas import Deployment, DeploymentCreate, DeploymentList, DeploymentRetry
+from .schemas import Deployment, DeploymentCreate, DeploymentList, DeploymentRetry, DeploymentUpgrade
 
 router = APIRouter(prefix="/api/v1/cloudflare-deployments", tags=["cloudflare-deployments"])
 
@@ -56,3 +56,28 @@ async def retire_cloudflare_deployment(
     if_match: IfMatch = None,
 ) -> Deployment:
     return tagged(response, await service.retire(runtime, actor, workspace_id, deployment_id, if_match))
+
+
+@router.post("/{deployment_id}/upgrade", status_code=202)
+async def upgrade_cloudflare_deployment(
+    response: Response,
+    workspace_id: WorkspaceId,
+    deployment_id: str,
+    body: DeploymentUpgrade,
+    actor: Actor,
+    runtime: CurrentRuntime,
+    if_match: IfMatch = None,
+) -> Deployment:
+    return tagged(response, await service.upgrade(runtime, actor, workspace_id, deployment_id, body, if_match))
+
+
+@router.post("/{deployment_id}/cancel-upgrade", status_code=202)
+async def cancel_cloudflare_deployment_upgrade(
+    response: Response,
+    workspace_id: WorkspaceId,
+    deployment_id: str,
+    actor: Actor,
+    runtime: CurrentRuntime,
+    if_match: IfMatch = None,
+) -> Deployment:
+    return tagged(response, await service.cancel_upgrade(runtime, actor, workspace_id, deployment_id, if_match))

@@ -1013,6 +1013,23 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v1/cloudflare-deployments/{deployment_id}/cancel-upgrade": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Cancel Cloudflare Deployment Upgrade */
+    post: operations["cancel_cloudflare_deployment_upgrade"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v1/cloudflare-deployments/{deployment_id}/retire": {
     parameters: {
       query?: never;
@@ -1041,6 +1058,23 @@ export interface paths {
     put?: never;
     /** Retry Cloudflare Deployment */
     post: operations["retry_cloudflare_deployment"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/cloudflare-deployments/{deployment_id}/upgrade": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Upgrade Cloudflare Deployment */
+    post: operations["upgrade_cloudflare_deployment"];
     delete?: never;
     options?: never;
     head?: never;
@@ -8558,23 +8592,47 @@ export interface components {
     Deployment: {
       /** Account Id */
       account_id: string;
+      /** Attempts */
+      attempts: number;
+      /** Cancel Requested */
+      cancel_requested: boolean;
       /** Cleanup */
       cleanup: {
         [key: string]: "removed" | "pending" | "not_created";
       };
+      /**
+       * Created At
+       * Format: date-time
+       */
+      created_at: string;
+      /**
+       * Due At
+       * Format: date-time
+       */
+      due_at: string;
       /** Endpoint */
       endpoint: string | null;
+      /** Envd Update Available */
+      envd_update_available: boolean;
+      /** Envd Version */
+      envd_version: string | null;
       /** Error */
       error: string | null;
+      /** Gateway Revision */
+      gateway_revision: number;
       /** Id */
       id: string;
+      /** In Flight */
+      in_flight: boolean;
+      /** Max Attempts */
+      max_attempts: number;
       /** Name */
       name: string;
       /**
        * Operation
        * @enum {string}
        */
-      operation: "deploy" | "retire";
+      operation: "deploy" | "upgrade" | "retire";
       /** Provider Id */
       provider_id: string | null;
       /** Source Image */
@@ -8586,11 +8644,29 @@ export interface components {
        * @enum {string}
        */
       status:
-        "deploying" | "ready" | "retiring" | "needs_attention" | "retired";
+        | "deploying"
+        | "ready"
+        | "upgrading"
+        | "retiring"
+        | "needs_attention"
+        | "retired";
+      /** Target Envd Version */
+      target_envd_version: string | null;
+      /** Target Gateway Revision */
+      target_gateway_revision: number;
+      /**
+       * Updated At
+       * Format: date-time
+       */
+      updated_at: string;
+      /** Upgrade Target */
+      upgrade_target: ("worker" | "envd" | "all") | null;
       /** Version */
       version: number;
       /** Worker Name */
       worker_name: string;
+      /** Worker Update Available */
+      worker_update_available: boolean;
     };
     /** DeploymentCreate */
     DeploymentCreate: {
@@ -8630,6 +8706,16 @@ export interface components {
     DeploymentRetry: {
       /** Api Token */
       api_token?: string | null;
+    };
+    /** DeploymentUpgrade */
+    DeploymentUpgrade: {
+      /** Api Token */
+      api_token?: string | null;
+      /**
+       * Target
+       * @enum {string}
+       */
+      target: "worker" | "envd" | "all";
     };
     Description: string;
     /** Device */
@@ -19237,6 +19323,35 @@ export interface operations {
       default: components["responses"]["Error"];
     };
   };
+  cancel_cloudflare_deployment_upgrade: {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description The resource's ETag: `"{id}:{version}"` of its current view, `"{key}:{version}"` for a model */
+        "If-Match"?: string | null;
+        /** @description The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden. */
+        "X-Workspace-ID"?: string | null;
+      };
+      path: {
+        deployment_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      202: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Deployment"];
+        };
+      };
+      400: components["responses"]["Error"];
+      default: components["responses"]["Error"];
+    };
+  };
   retire_cloudflare_deployment: {
     parameters: {
       query?: never;
@@ -19283,6 +19398,39 @@ export interface operations {
     requestBody: {
       content: {
         "application/json": components["schemas"]["DeploymentRetry"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      202: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Deployment"];
+        };
+      };
+      400: components["responses"]["Error"];
+      default: components["responses"]["Error"];
+    };
+  };
+  upgrade_cloudflare_deployment: {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description The resource's ETag: `"{id}:{version}"` of its current view, `"{key}:{version}"` for a model */
+        "If-Match"?: string | null;
+        /** @description The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden. */
+        "X-Workspace-ID"?: string | null;
+      };
+      path: {
+        deployment_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["DeploymentUpgrade"];
       };
     };
     responses: {

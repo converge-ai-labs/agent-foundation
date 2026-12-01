@@ -20,11 +20,23 @@ class DeploymentRow(Stamped, Base):
         ),
         UniqueConstraint("provider_id"),
         UniqueConstraint("workspace_id", "request_id"),
-        CheckConstraint("status IN ('deploying', 'ready', 'retiring', 'needs_attention', 'retired')", name="status"),
-        CheckConstraint("operation IN ('deploy', 'retire')", name="operation"),
+        CheckConstraint(
+            "status IN ('deploying', 'ready', 'upgrading', 'retiring', 'needs_attention', 'retired')", name="status"
+        ),
+        CheckConstraint("operation IN ('deploy', 'upgrade', 'retire')", name="operation"),
+        CheckConstraint(
+            "(operation = 'upgrade') = (upgrade_target IS NOT NULL) "
+            "AND (upgrade_target IS NULL OR upgrade_target IN ('worker', 'envd', 'all')) "
+            "AND (operation <> 'upgrade' OR status IN ('upgrading', 'needs_attention'))",
+            name="upgrade_target",
+        ),
         CheckConstraint("(claim IS NULL) = (claim_until IS NULL)", name="claim"),
         CheckConstraint("(status = 'retired') = (deployment_token IS NULL AND gateway_token IS NULL)", name="secrets"),
-        Index("ix_cloudflare_deployments_due", "due_at", postgresql_where=text("status IN ('deploying', 'retiring')")),
+        Index(
+            "ix_cloudflare_deployments_due",
+            "due_at",
+            postgresql_where=text("status IN ('deploying', 'upgrading', 'retiring')"),
+        ),
         rules(unversioned=("claim", "claim_until", "due_at", "attempts")),
     )
     id: Mapped[str] = mapped_column(String(72), primary_key=True)
@@ -37,6 +49,11 @@ class DeploymentRow(Stamped, Base):
     worker_name: Mapped[str] = mapped_column(String(63))
     source_image: Mapped[str]
     service_origin: Mapped[str | None]
+    envd_version: Mapped[str | None] = mapped_column(String(32))
+    gateway_revision: Mapped[int] = mapped_column(default=1, server_default="1")
+    worker_digest: Mapped[str | None] = mapped_column(String(64))
+    upgrade_target: Mapped[str | None] = mapped_column(String(16))
+    cancel_requested: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
     deployment_token: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     gateway_token: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     status: Mapped[str]
