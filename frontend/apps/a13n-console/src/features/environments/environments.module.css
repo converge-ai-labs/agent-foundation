@@ -78,6 +78,19 @@
   gap: 8px;
   min-width: 0;
 }
+.factGroupHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 20px;
+}
+.factGroupActions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
 .factGroup h3 {
   margin: 0;
   color: var(--a13n-secondary);
@@ -144,6 +157,11 @@
   display: flex;
   justify-content: flex-end;
   gap: 8px;
+}
+.stackedFields {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
 }
 /* A group's own action sits at its content width. */
 .groupAction {

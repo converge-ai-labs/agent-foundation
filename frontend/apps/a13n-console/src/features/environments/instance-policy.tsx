@@ -1,35 +1,21 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button } from "a13n-ui";
-import type { TFunction } from "i18next";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useClient } from "../../auth/context";
 import { data, ifMatch, type Schema } from "../../shared/api";
 import { ErrorNotice, Timestamp } from "../../shared/feedback";
-import { FormActions } from "../../shared/forms";
-import sharedStyles from "../../shared/shared.module.css";
 import styles from "./environments.module.css";
 import { Fact } from "./fact";
 import {
   idleDraft,
+  idleLimit,
   idlePolicy,
   IdleTimerFields,
   reclamationDraft,
   reclamationPolicy,
   ReclamationFields,
 } from "./idle-policy";
-
-/** An idle limit in the largest whole unit: 1800 seconds reads as 30 minutes. */
-function idleLimit(seconds: number | null | undefined, t: TFunction) {
-  if (seconds == null) return t("Disabled");
-  if (seconds % 86400 === 0)
-    return t("{{count}} days", { count: seconds / 86400 });
-  if (seconds % 3600 === 0)
-    return t("{{count}} hours", { count: seconds / 3600 });
-  if (seconds % 60 === 0)
-    return t("{{count}} minutes", { count: seconds / 60 });
-  return t("{{count}} seconds", { count: seconds });
-}
 
 export function EnvironmentPolicy({
   environment,
@@ -82,87 +68,56 @@ export function EnvironmentPolicy({
     },
   });
   if (managed && !reclamation && !policy) return null;
+  const unchanged = reclamation
+    ? JSON.stringify(reclaim) ===
+      JSON.stringify(reclamationDraft(reclamation ?? undefined))
+    : !inherits && JSON.stringify(timers) === JSON.stringify(idleDraft(policy));
   return (
     <section className={styles.factGroup}>
-      <h3>{t("Effective retention policy")}</h3>
-      {inherits && (
-        <p className={styles.panelNote}>{t("Inherits from template")}</p>
-      )}
+      <div className={styles.factGroupHeader}>
+        <h3>{t("Effective retention policy")}</h3>
+        {managed && editable && !editing && (
+          <div className={styles.factGroupActions}>
+            {environment.template_id && environment.idle_policy && (
+              <Button
+                size="sm"
+                type="button"
+                variant="ghost"
+                disabled={save.isPending}
+                onClick={() => save.mutate({ idle_policy: null })}
+              >
+                {t("Reset to template")}
+              </Button>
+            )}
+            <Button
+              size="sm"
+              type="button"
+              variant="ghost"
+              disabled={save.isPending}
+              onClick={() => {
+                save.reset();
+                setTimers(idleDraft(policy));
+                setReclaim(reclamationDraft(reclamation ?? undefined));
+                setEditing(true);
+              }}
+            >
+              {t(inherits ? "Customize" : "Edit")}
+            </Button>
+          </div>
+        )}
+      </div>
       {!managed ? (
         <p className={styles.panelNote}>
           {t(
             "Externally owned: the Service never stops or deletes this environment automatically.",
           )}
         </p>
-      ) : reclamation ? (
-        <dl className={styles.facts}>
-          <Fact label={t("Delete after idle")}>
-            {idleLimit(reclamation.idle_delete_seconds, t)}
-          </Fact>
-          <Fact label={t("Preparation deadline (seconds)")}>
-            {reclamation.preparation_seconds}
-          </Fact>
-          <Fact label={t("Failed instance retention (seconds)")}>
-            {reclamation.failed_retention_seconds}
-          </Fact>
-          {environment.preparation_deadline && (
-            <Fact label={t("Preparation deadline")}>
-              <Timestamp value={environment.preparation_deadline} />
-            </Fact>
-          )}
-        </dl>
-      ) : (
-        <dl className={styles.facts}>
-          <Fact label={t("Stop after idle")}>
-            {idleLimit(policy?.stop_after_seconds, t)}
-          </Fact>
-          <Fact label={t("Delete after idle")}>
-            {idleLimit(policy?.delete_after_seconds, t)}
-          </Fact>
-        </dl>
-      )}
-      {managed && (
-        <p className={styles.panelNote}>
-          {t(
-            "Idle time starts when no runs actively use this environment. Stopping does not reset the deletion timer.",
-          )}
-        </p>
-      )}
-      {managed && editable && !editing && (
-        <div className="flex flex-wrap gap-2">
-          <Button
-            size="sm"
-            type="button"
-            variant="outline"
-            disabled={save.isPending}
-            onClick={() => {
-              save.reset();
-              setTimers(idleDraft(policy));
-              setReclaim(reclamationDraft(reclamation ?? undefined));
-              setEditing(true);
-            }}
-          >
-            {t(inherits ? "Customize" : "Edit")}
-          </Button>
-          {environment.template_id && environment.idle_policy && (
-            <Button
-              size="sm"
-              type="button"
-              variant="ghost"
-              disabled={save.isPending}
-              onClick={() => save.mutate({ idle_policy: null })}
-            >
-              {t("Reset to template")}
-            </Button>
-          )}
-        </div>
-      )}
-      {editing && (
+      ) : editing ? (
         <form
-          className={sharedStyles.form}
+          className={styles.inlineEditor}
           onSubmit={(event) => {
             event.preventDefault();
-            if (!editable || save.isPending) return;
+            if (!editable || save.isPending || unchanged) return;
             save.mutate(
               reclamation
                 ? { reclamation: reclamationPolicy(reclaim) }
@@ -175,6 +130,7 @@ export function EnvironmentPolicy({
               value={reclaim}
               onChange={setReclaim}
               readOnly={save.isPending}
+              stacked
             />
           ) : (
             <IdleTimerFields
@@ -182,20 +138,78 @@ export function EnvironmentPolicy({
               onChange={setTimers}
               capabilities={capabilities}
               readOnly={save.isPending}
+              stacked
             />
           )}
-          <FormActions
-            pending={save.isPending}
-            disabled={!editable}
-            onCancel={() => {
-              save.reset();
-              setEditing(false);
-            }}
-            label={t("Save changes")}
-          />
+          <ErrorNotice error={save.error} />
+          <div className={styles.inlineEditorActions}>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              disabled={save.isPending}
+              onClick={() => {
+                save.reset();
+                setEditing(false);
+              }}
+            >
+              {t("Cancel")}
+            </Button>
+            <Button
+              type="submit"
+              size="sm"
+              variant="outline"
+              loading={save.isPending}
+              disabled={!editable || unchanged}
+            >
+              {t("Save changes")}
+            </Button>
+          </div>
         </form>
+      ) : (
+        <>
+          {reclamation ? (
+            <dl className={styles.facts}>
+              <Fact label={t("Delete after idle")}>
+                {idleLimit(reclamation.idle_delete_seconds, t)}
+              </Fact>
+              <Fact label={t("Preparation deadline (seconds)")}>
+                {reclamation.preparation_seconds}
+              </Fact>
+              <Fact label={t("Failed instance retention (seconds)")}>
+                {reclamation.failed_retention_seconds}
+              </Fact>
+              {environment.preparation_deadline && (
+                <Fact label={t("Preparation deadline")}>
+                  <Timestamp value={environment.preparation_deadline} />
+                </Fact>
+              )}
+            </dl>
+          ) : (
+            <dl className={styles.facts}>
+              {environment.template_id && (
+                <Fact label={t("Policy")}>
+                  {inherits
+                    ? t("Inherits from template")
+                    : t("Custom override")}
+                </Fact>
+              )}
+              <Fact label={t("Stop after idle")}>
+                {idleLimit(policy?.stop_after_seconds, t)}
+              </Fact>
+              <Fact label={t("Delete after idle")}>
+                {idleLimit(policy?.delete_after_seconds, t)}
+              </Fact>
+            </dl>
+          )}
+          <p className={styles.panelNote}>
+            {t(
+              "Idle time starts when no runs actively use this environment. Stopping does not reset the deletion timer.",
+            )}
+          </p>
+          <ErrorNotice error={save.error} />
+        </>
       )}
-      <ErrorNotice error={save.error} />
     </section>
   );
 }

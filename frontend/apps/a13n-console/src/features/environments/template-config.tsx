@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Button, DisclosureSection, FormField, Input, Switch } from "a13n-ui";
+import { Button, DisclosureSection, FormField, Input } from "a13n-ui";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useClient } from "../../auth/context";
@@ -19,6 +19,7 @@ import {
   FormSection,
   formSectionStyles,
   jsonObject,
+  SwitchField,
   validateSettings,
 } from "../../shared/forms";
 import { IconTile, ProviderIcon } from "../../shared/identity";
@@ -329,12 +330,10 @@ export function TemplateConfig({
         >
           {!basis && (
             <FormSection
-              title={standalone ? t("General") : undefined}
+              title={standalone && !inline ? t("General") : undefined}
               description={
-                standalone
-                  ? inline
-                    ? undefined
-                    : t("Name this reusable configuration for your agents.")
+                standalone && !inline
+                  ? t("Name this reusable configuration for your agents.")
                   : undefined
               }
             >
@@ -367,7 +366,9 @@ export function TemplateConfig({
             <FormSection
               title={t("Environment runtime")}
               description={t(
-                "Choose where new environment instances will run.",
+                inline
+                  ? "Choose where this environment will run."
+                  : "Choose where new environment instances will run.",
               )}
             >
               {types.isPending ? (
@@ -470,29 +471,33 @@ export function TemplateConfig({
                 value={metricsSource}
                 onChange={setMetricsSource}
               />
-              <FormField
-                label={t("Save as template")}
-                description={t("Keep a reusable copy of this configuration.")}
-              >
-                <Switch
-                  checked={saveAsTemplate}
-                  onCheckedChange={setSaveAsTemplate}
-                />
-              </FormField>
             </FormSection>
           )}
         </fieldset>
-        {inline && saveAsTemplate && !templateOutcomeUnknown && (
+        {inline && (
           <FormSection>
-            <FormField label={t("Template name")}>
-              <Input
-                required
-                disabled={save.isPending}
-                value={templateName}
-                maxLength={128}
-                onChange={(event) => setTemplateName(event.target.value)}
-              />
-            </FormField>
+            <SwitchField
+              label={t("Save as template")}
+              description={t("Keep a reusable copy of this configuration.")}
+              disabled={save.isPending || !!savedInstance}
+              checked={saveAsTemplate}
+              onCheckedChange={(checked) => {
+                setSaveAsTemplate(checked);
+                if (checked && !templateName.trim() && name.trim())
+                  setTemplateName(name.trim());
+              }}
+            />
+            {saveAsTemplate && !templateOutcomeUnknown && (
+              <FormField className="min-w-0 w-full" label={t("Template name")}>
+                <Input
+                  required
+                  disabled={save.isPending}
+                  value={templateName}
+                  maxLength={128}
+                  onChange={(event) => setTemplateName(event.target.value)}
+                />
+              </FormField>
+            )}
           </FormSection>
         )}
         {standalone && !inline && (

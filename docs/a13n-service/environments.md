@@ -1,20 +1,20 @@
 ---
 title: Environments
-description: Provision Docker, Kubernetes, E2B, Daytona, Modal, Vercel, and Sprites sandboxes in Service, configure templates, and mount persistent workspaces on threads.
+description: Provision Docker, Kubernetes, E2B, Daytona, Modal, Vercel, and Sprites sandboxes in Service, create instances directly or from templates, manage idle policies, and mount persistent workspaces on threads.
 ---
 
 Give an agent an environment when a task needs files, shell commands, or a desktop.
 
 Four concepts connect the workflow:
 
-| Concept      | What you configure                                       | Result                               |
-| ------------ | -------------------------------------------------------- | ------------------------------------ |
-| Provider     | A Docker engine, Kubernetes cluster, or cloud account    | Service can create instances there   |
-| Template     | Image, CPU/memory, env vars, and idle stop/delete policy | A reusable recipe for new instances  |
-| Instance     | A running, stopped, or reserved sandbox                  | Holds workspace files and processes  |
-| Thread mount | An instance, mount name, directory, and permissions      | Makes the instance available to runs |
+| Concept      | What you configure                                       | Result                                                 |
+| ------------ | -------------------------------------------------------- | ------------------------------------------------------ |
+| Provider     | A Docker engine, Kubernetes cluster, or cloud account    | Service can create instances there                     |
+| Template     | Image, CPU/memory, env vars, and idle stop/delete policy | Optional reusable recipe for allocating instances      |
+| Instance     | A running, stopped, or reserved sandbox                  | Holds workspace files, processes, and effective policy |
+| Thread mount | An instance, mount name, directory, and permissions      | Makes the instance available to runs                   |
 
-You can also connect a machine you already operate via [outbound Envd](#connect-a-client-computer) or [direct HTTP](#register-an-external-target).
+You can create managed instances directly against a provider or allocate them from a saved template. You can also connect a machine you already operate via [outbound Envd](#connect-a-client-computer) or [direct HTTP](#register-an-external-target).
 
 ## Workspace provisioning
 
@@ -63,7 +63,7 @@ curl -sS -X POST "$A13N_URL/api/v1/environment-templates" \
                  "stop_after_seconds":1800,"delete_after_seconds":604800}}'
 ```
 
-This stops idle instances after 30 minutes and deletes them after 7 days (set either to `null` to disable). Idle-policy updates apply to existing instances; recipe changes apply to new instances.
+This stops idle instances after 30 minutes and deletes them after 7 days (set either to `null` to disable). Template idle-policy updates apply to instances inheriting from the template; instances with an explicit `idle_policy` override keep their own timers. Template recipe edits apply to new instances.
 
 ### Default environment variables
 
@@ -90,25 +90,47 @@ Set an explicit tag or digest to pin another image, and use `pull_policy` (`if_m
 
 Inspect instances under **Environments → Instances** or via `GET /api/v1/environments`.
 
-| Status                 | Meaning                                         |
-| ---------------------- | ----------------------------------------------- |
-| `reserved`             | Allocated to a thread; starts on first use      |
-| `creating`, `starting` | Provisioning or resuming                        |
-| `ready`                | Available for runs                              |
-| `stopping`, `stopped`  | Paused with files retained; resumes on next run |
-| `deleting`, `deleted`  | Retired; select another instance                |
+| Status                 | Meaning                                                         |
+| ---------------------- | --------------------------------------------------------------- |
+| `reserved`             | Allocated to a thread; starts on first use                      |
+| `creating`, `starting` | Provisioning or resuming                                        |
+| `ready`                | Available for runs                                              |
+| `stopping`, `stopped`  | Paused with files retained; resumes on next run or manual start |
+| `deleting`, `deleted`  | Retired; select another instance                                |
 
-If a provider reports `environment_lost` on a template-backed `workspace` mount, the next run automatically creates a fresh replacement from the same template. Set `"auto_recreate_lost_environment": false` on the session if your app requires the original disk.
+If a provider reports `environment_lost` on a managed `workspace` mount, the next run automatically creates a fresh replacement using the same template or accepted recipe. Set `"auto_recreate_lost_environment": false` on the session if your app requires the original disk.
 
 ### Reserve a managed environment
 
-Create an instance ahead of time to inspect it or share it across threads:
+Create an instance ahead of time to inspect it or share it across threads. You can allocate from an existing template or configure a provider directly.
+
+#### Create directly without a template
+
+In Console, open **Environments → Instances → Create environment → Configure directly**, pick a runtime and provider account, set resource and idle-policy fields, and click **Create environment**. Enable **Save as template** to keep a reusable copy of the same configuration.
+
+Via API (requires provider `write` permission):
 
 ```sh
 curl -sS -X POST "$A13N_URL/api/v1/environments" \
   -H "Authorization: Bearer $A13N_API_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"template_id":"envtpl_...","name":"Shared data"}'
+  -d '{"name":"Shared workbench","provider_id":"eprov_...",
+       "recipe":{"cpus":2,"memory_gb":4},
+       "idle_policy":{"stop_after_seconds":1800,"delete_after_seconds":null}}'
+```
+
+Directly configured instances own their lifecycle policy. When both `idle_policy` and `reclamation` are omitted, Kubernetes instances use default `reclamation` settings and other providers default to `{"stop_after_seconds": 1800, "delete_after_seconds": null}`.
+
+#### Create from a template
+
+Create an instance from a saved template (requires provider `run` permission). Omit `idle_policy` to inherit the template's timers live, or include `idle_policy` to override them for this instance:
+
+```sh
+curl -sS -X POST "$A13N_URL/api/v1/environments" \
+  -H "Authorization: Bearer $A13N_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"template_id":"envtpl_...","name":"Shared data",
+       "idle_policy":{"stop_after_seconds":3600,"delete_after_seconds":null}}'
 ```
 
 For an E2B template, select existing volumes in **Create environment** or pass `"recipe_overrides":{"volume_mounts":{"/data":"project-123"}}` in the request. Each key is an absolute path inside the sandbox. Omit the override to inherit template mounts, or pass an empty map to clear them. Automatic replacements keep your selection. To use the files after deleting an instance, mount the same volume on a new one. The E2B account must have Volumes enabled.
@@ -157,17 +179,23 @@ For a boxd template, select an existing disk by ID in **Create environment** or 
 }
 ```
 
-### Stop, rename and delete
+### Start, stop, update, and delete
+
+<span id="stop-rename-and-delete"></span>
 
 Send the environment's current ETag in `If-Match` (requires `write`):
 
-| Operation                                                    | Effect                                                        |
-| ------------------------------------------------------------ | ------------------------------------------------------------- |
-| `PATCH /api/v1/environments/{id}` with `{"name":"New name"}` | Rename the instance                                           |
-| `POST /api/v1/environments/{id}/stop`                        | Stop a supported managed instance while keeping files         |
-| `DELETE /api/v1/environments/{id}`                           | Destroy a managed instance or remove an external registration |
+| Operation                                                                                                        | Effect                                                                      |
+| ---------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| `PATCH /api/v1/environments/{id}` with `{"name":"New name"}`                                                     | Rename the instance                                                         |
+| `PATCH /api/v1/environments/{id}` with `{"idle_policy":{"stop_after_seconds":3600,"delete_after_seconds":null}}` | Set instance-specific idle timers (`null` fields disable individual timers) |
+| `PATCH /api/v1/environments/{id}` with `{"idle_policy":null}`                                                    | Restore live template inheritance on a template-backed instance             |
+| `PATCH /api/v1/environments/{id}` with `{"reclamation":{...}}`                                                   | Update reclamation timers on a ready or stopped reclamation-backed instance |
+| `POST /api/v1/environments/{id}/start`                                                                           | Resume a stopped managed instance without starting a run                    |
+| `POST /api/v1/environments/{id}/stop`                                                                            | Stop a supported managed instance while keeping files                       |
+| `DELETE /api/v1/environments/{id}`                                                                               | Destroy a managed instance or remove an external registration               |
 
-Finish active runs and remove thread mounts before deleting an instance.
+Finish active runs and remove thread mounts before deleting an instance. In Console, manage idle policies under **Environments → Instances → Details → Effective retention policy**, and trigger **Start**, **Stop**, or **Delete** from the row or panel menu.
 
 ## Mount environments on a thread
 

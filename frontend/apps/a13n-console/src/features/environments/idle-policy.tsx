@@ -1,12 +1,26 @@
 import { FormField, Input } from "a13n-ui";
+import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import type { Schema } from "../../shared/api";
 import styles from "../../shared/shared.module.css";
+import environmentStyles from "./environments.module.css";
 
 type Capabilities = Pick<
   Schema["ProviderType"],
   "supports_stop" | "supports_destroy"
 >;
+
+/** An idle limit in the largest whole unit: 1800 seconds reads as 30 minutes. */
+export function idleLimit(seconds: number | null | undefined, t: TFunction) {
+  if (seconds == null) return t("Disabled");
+  if (seconds % 86400 === 0)
+    return t("{{count}} days", { count: seconds / 86400 });
+  if (seconds % 3600 === 0)
+    return t("{{count}} hours", { count: seconds / 3600 });
+  if (seconds % 60 === 0)
+    return t("{{count}} minutes", { count: seconds / 60 });
+  return t("{{count}} seconds", { count: seconds });
+}
 
 export function idleDraft(value?: Schema["IdlePolicy"]) {
   return {
@@ -48,17 +62,23 @@ export function IdleTimerFields({
   onChange,
   readOnly,
   capabilities,
+  stacked = false,
 }: {
   value: ReturnType<typeof idleDraft>;
   onChange: (value: ReturnType<typeof idleDraft>) => void;
   readOnly?: boolean;
   capabilities?: Capabilities;
+  stacked?: boolean;
 }) {
   const { t } = useTranslation();
+  const layout = stacked ? "stacked" : undefined;
   return (
-    <div className={styles.twoColumns}>
+    <div
+      className={stacked ? environmentStyles.stackedFields : styles.twoColumns}
+    >
       <FormField
         className="min-w-0 w-full"
+        data-field-layout={layout}
         label={t("Stop after idle seconds")}
         description={t("Leave empty to disable automatic stopping.")}
         disabled={capabilities?.supports_stop === false}
@@ -75,6 +95,7 @@ export function IdleTimerFields({
       </FormField>
       <FormField
         className="min-w-0 w-full"
+        data-field-layout={layout}
         label={t("Delete after idle seconds")}
         description={t("Leave empty to disable automatic deletion.")}
         disabled={capabilities?.supports_destroy === false}
@@ -99,15 +120,22 @@ export function ReclamationFields({
   value,
   onChange,
   readOnly,
+  stacked = false,
 }: {
   value: ReturnType<typeof reclamationDraft>;
   onChange: (value: ReturnType<typeof reclamationDraft>) => void;
   readOnly?: boolean;
+  stacked?: boolean;
 }) {
   const { t } = useTranslation();
+  const layout = stacked ? "stacked" : undefined;
   return (
-    <div className={styles.twoColumns}>
+    <div
+      className={stacked ? environmentStyles.stackedFields : styles.twoColumns}
+    >
       <FormField
+        className="min-w-0 w-full"
+        data-field-layout={layout}
         label={t("Delete after idle seconds")}
         description={t("Leave empty to disable automatic deletion.")}
       >
@@ -123,7 +151,11 @@ export function ReclamationFields({
           }
         />
       </FormField>
-      <FormField label={t("Preparation deadline (seconds)")}>
+      <FormField
+        className="min-w-0 w-full"
+        data-field-layout={layout}
+        label={t("Preparation deadline (seconds)")}
+      >
         <Input
           type="number"
           required
@@ -137,7 +169,11 @@ export function ReclamationFields({
           }
         />
       </FormField>
-      <FormField label={t("Failed instance retention (seconds)")}>
+      <FormField
+        className="min-w-0 w-full"
+        data-field-layout={layout}
+        label={t("Failed instance retention (seconds)")}
+      >
         <Input
           type="number"
           required

@@ -8,7 +8,6 @@ import {
   ModalFrame,
   SearchPicker,
   SegmentedControl,
-  Switch,
 } from "a13n-ui";
 import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -38,7 +37,7 @@ import {
   Loading,
   Timestamp,
 } from "../../shared/feedback";
-import { FormActions, SchemaFields } from "../../shared/forms";
+import { FormActions, SchemaFields, SwitchField } from "../../shared/forms";
 import { object } from "../../shared/forms/schema-definition";
 import { AppBadge, ProviderIcon } from "../../shared/identity";
 import { Page, PageActions } from "../../shared/page";
@@ -58,7 +57,12 @@ import { EnvironmentStatus } from "./instance-status";
 import { MetricsSourcePicker } from "../monitoring/environment";
 import { ConnectComputer } from "./connect-computer";
 import { EnvironmentRowMenu } from "./instance-row-menu";
-import { idleDraft, idlePolicy, IdleTimerFields } from "./idle-policy";
+import {
+  idleDraft,
+  idleLimit,
+  idlePolicy,
+  IdleTimerFields,
+} from "./idle-policy";
 import { TemplateConfig } from "./template-config";
 
 const STATUSES = [
@@ -614,21 +618,26 @@ function EnvironmentForm({
       )}
       {kind === "managed" && canOverrideIdle && (
         <>
-          <FormField
+          <SwitchField
             label={t("Customize idle policy")}
             description={t(
-              "By default, this instance inherits the template's idle timers.",
+              "Inherits template timers (Stop: {{stop}}, Delete: {{destroy}}).",
+              {
+                stop: idleLimit(
+                  selectedTemplate?.config?.stop_after_seconds,
+                  t,
+                ),
+                destroy: idleLimit(
+                  selectedTemplate?.config?.delete_after_seconds,
+                  t,
+                ),
+              },
             )}
-          >
-            <Switch
-              checked={!!idle}
-              onCheckedChange={(checked) =>
-                setIdle(
-                  checked ? idleDraft(selectedTemplate?.config) : undefined,
-                )
-              }
-            />
-          </FormField>
+            checked={!!idle}
+            onCheckedChange={(checked) =>
+              setIdle(checked ? idleDraft(selectedTemplate?.config) : undefined)
+            }
+          />
           {idle && (
             <IdleTimerFields
               value={idle}
