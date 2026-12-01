@@ -7,7 +7,7 @@ import pytest
 
 from .api import eventually, expect
 from .scripted import GUIDE, LOOKUP, tool_results, user_texts
-from .stack import DRAIN_SECONDS, LEASE_SECONDS, read_rows
+from .stack import DRAIN_SECONDS, read_rows
 
 pytestmark = pytest.mark.anyio
 
@@ -42,12 +42,14 @@ async def test_heartbeats_keep_one_attempt_through_a_slow_model(stack) -> None: 
     await model.arrived("[slow]", status="held")
     [claimed] = attempt_rows(stack, run_id)
 
-    # The request stays outstanding for three leases; renewals keep the attempt current, so no worker competes.
-    await asyncio.sleep(LEASE_SECONDS * 3)
-    [renewed] = attempt_rows(stack, run_id)
-    assert (
-        renewed["heartbeat_at"] > claimed["lease_expires_at"] and renewed["lease_expires_at"] > renewed["heartbeat_at"]
-    )
+    async def renewed_past_first_lease() -> bool:
+        [renewed] = attempt_rows(stack, run_id)
+        return (
+            renewed["heartbeat_at"] > claimed["lease_expires_at"]
+            and renewed["lease_expires_at"] > renewed["heartbeat_at"]
+        )
+
+    await eventually(renewed_past_first_lease)
     assert (await api.run(run_id))["status"] == "running"
 
     await model.open("slow")

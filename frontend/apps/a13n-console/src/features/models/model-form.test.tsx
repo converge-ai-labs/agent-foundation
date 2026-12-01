@@ -303,13 +303,16 @@ it("creates a manual model with JSON request defaults in its configuration", asy
   mount({ providerId: "mprov_test" });
   const user = userEvent.setup();
   await user.click(await screen.findByRole("button", { name: /Custom model/ }));
-  await user.type(
-    await screen.findByLabelText("Upstream model"),
-    "company-smart",
-  );
-  await user.type(screen.getByLabelText("Name"), "Smart");
+  fireEvent.change(await screen.findByLabelText("Upstream model"), {
+    target: { value: "company-smart" },
+  });
+  fireEvent.change(screen.getByLabelText("Name"), {
+    target: { value: "Smart" },
+  });
   await user.click(screen.getByRole("button", { name: "Advanced" }));
-  await user.type(screen.getByLabelText("Model key"), "smart");
+  fireEvent.change(screen.getByLabelText("Model key"), {
+    target: { value: "smart" },
+  });
   fireEvent.change(screen.getByLabelText("Description"), {
     target: { value: "Company gateway" },
   });
@@ -343,13 +346,16 @@ it("rejects request defaults that are not a JSON object", async () => {
   mount({ providerId: "mprov_test" });
   const user = userEvent.setup();
   await user.click(await screen.findByRole("button", { name: /Custom model/ }));
-  await user.type(
-    await screen.findByLabelText("Upstream model"),
-    "company-smart",
-  );
-  await user.type(screen.getByLabelText("Name"), "Smart");
+  fireEvent.change(await screen.findByLabelText("Upstream model"), {
+    target: { value: "company-smart" },
+  });
+  fireEvent.change(screen.getByLabelText("Name"), {
+    target: { value: "Smart" },
+  });
   await user.click(screen.getByRole("button", { name: "Advanced" }));
-  await user.type(screen.getByLabelText("Model key"), "smart");
+  fireEvent.change(screen.getByLabelText("Model key"), {
+    target: { value: "smart" },
+  });
   fireEvent.change(screen.getByLabelText("Settings JSON"), {
     target: { value: "[4096]" },
   });
@@ -364,7 +370,9 @@ it("keeps the catalog identity and price for an edited gateway upstream ID", asy
   await user.click(await screen.findByRole("button", { name: /GPT-5\.5/ }));
   await user.click(screen.getByRole("button", { name: "Advanced" }));
   await user.clear(await screen.findByLabelText("Upstream model"));
-  await user.type(screen.getByLabelText("Upstream model"), "company-smart");
+  fireEvent.change(screen.getByLabelText("Upstream model"), {
+    target: { value: "company-smart" },
+  });
   await user.click(screen.getByRole("button", { name: "Add model" }));
   await waitFor(() =>
     expect(state.POST).toHaveBeenCalledWith(
@@ -494,8 +502,12 @@ it("resets image input when changing providers and omits the untouched default p
   expect((screen.getByLabelText("Max images") as HTMLInputElement).value).toBe(
     "20",
   );
-  await user.type(screen.getByLabelText("Upstream model"), "company-smart");
-  await user.type(screen.getByLabelText("Name"), "Smart");
+  fireEvent.change(screen.getByLabelText("Upstream model"), {
+    target: { value: "company-smart" },
+  });
+  fireEvent.change(screen.getByLabelText("Name"), {
+    target: { value: "Smart" },
+  });
   await user.click(screen.getByRole("button", { name: "Add model" }));
   await waitFor(() => expect(state.POST).toHaveBeenCalled());
   expect(state.POST.mock.calls[0][1].body.provider_id).toBe("mprov_second");
@@ -523,10 +535,9 @@ it("uses the official model price for an OpenAI-compatible connection", async ()
   expect(
     screen.getByRole("button", { name: /Pricing/ }).textContent,
   ).not.toContain("Unknown");
-  await user.type(
-    screen.getByLabelText("Upstream model"),
-    "gateway-minimax-m3",
-  );
+  fireEvent.change(screen.getByLabelText("Upstream model"), {
+    target: { value: "gateway-minimax-m3" },
+  });
   await user.click(screen.getByRole("button", { name: "Add model" }));
   await waitFor(() =>
     expect(state.POST).toHaveBeenCalledWith(
@@ -639,8 +650,7 @@ it("saves an edited model under its ETag without offering a billable test", asyn
   expect(
     (await screen.findByRole("combobox", { name: "API" })).textContent,
   ).toBe("Responses");
-  await user.clear(name);
-  await user.type(name, "Smarter");
+  fireEvent.change(name, { target: { value: "Smarter" } });
   await user.click(screen.getByRole("switch", { name: "Enabled" }));
   await user.click(screen.getByRole("button", { name: "Save changes" }));
   await waitFor(() =>
@@ -824,8 +834,9 @@ it("edits OpenRouter routing through the same draft and saves advanced routing k
   await select("Data collection", "Deny");
   await select("Zero Data Retention (ZDR)", "Provider default");
   await select("Allow fallbacks", "On");
-  await user.clear(only);
-  await user.type(only, "amazon-bedrock, google-vertex");
+  fireEvent.change(only, {
+    target: { value: "amazon-bedrock, google-vertex" },
+  });
   await user.clear(ignore);
   const expected = {
     max_tokens: 1024,
@@ -929,7 +940,9 @@ it("preserves stored native settings when only the name is edited", async () => 
   );
   mount({ modelKey: "smart" });
   const user = userEvent.setup();
-  await user.type(await screen.findByLabelText("Name"), " updated");
+  fireEvent.change(await screen.findByLabelText("Name"), {
+    target: { value: "Smart updated" },
+  });
   await user.click(screen.getByRole("button", { name: "Save changes" }));
   await waitFor(() =>
     expect(state.PATCH).toHaveBeenCalledWith(
@@ -1154,8 +1167,12 @@ it("keeps manual creation available without run permission and does not call dis
   mount({ providerId: provider.id });
   const user = userEvent.setup();
   await user.click(await screen.findByRole("button", { name: /Custom model/ }));
-  await user.type(screen.getByLabelText("Upstream model"), "manual-plan-id");
-  await user.type(screen.getByLabelText("Name"), "Manual plan");
+  fireEvent.change(screen.getByLabelText("Upstream model"), {
+    target: { value: "manual-plan-id" },
+  });
+  fireEvent.change(screen.getByLabelText("Name"), {
+    target: { value: "Manual plan" },
+  });
   await user.click(screen.getByRole("button", { name: "Add model" }));
   await waitFor(() => expect(state.POST).toHaveBeenCalled());
   expect(
@@ -1354,7 +1371,9 @@ it("preserves saved PDF opt-in when editing a model", async () => {
       "aria-checked",
     ),
   ).toBe("true");
-  await user.type(screen.getByLabelText("Name"), " renamed");
+  fireEvent.change(screen.getByLabelText("Name"), {
+    target: { value: "GPT-5.5 renamed" },
+  });
   await user.click(screen.getByRole("button", { name: "Save changes" }));
   await waitFor(() => expect(state.PATCH).toHaveBeenCalledOnce());
   expect(state.PATCH.mock.calls[0][1].body.config.characteristics).toEqual(
@@ -1366,8 +1385,9 @@ it("preserves a custom display name when choosing another model during creation"
   mount({ providerId: "mprov_test" });
   const user = userEvent.setup();
   await user.click(await screen.findByRole("button", { name: /GPT-5\.5/ }));
-  await user.clear(screen.getByLabelText("Name"));
-  await user.type(screen.getByLabelText("Name"), "Support assistant model");
+  fireEvent.change(screen.getByLabelText("Name"), {
+    target: { value: "Support assistant model" },
+  });
   await user.click(screen.getByRole("button", { name: "Choose a model" }));
   await user.click(await screen.findByRole("button", { name: /GPT-5\.6/ }));
   expect((screen.getByLabelText("Name") as HTMLInputElement).value).toBe(

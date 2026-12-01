@@ -11,6 +11,7 @@ import json
 import os
 from collections.abc import AsyncGenerator, AsyncIterator, Callable, Iterator, Sequence
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
+from contextvars import copy_context
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
@@ -18,6 +19,7 @@ from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
 
+import anyio
 import httpx2
 import pytest
 from a13n_service import api_tools as api_tools_module
@@ -300,12 +302,44 @@ def _include_individual_routes(
     return included
 
 
+class _DeferredMCP:
+    """Start the real mounted service on first use, in its own lifespan task."""
+
+    def __init__(self, build: Callable[[], StarletteWithLifespan]) -> None:
+        self.build = build
+
+    @asynccontextmanager
+    async def lifespan(self, app: object) -> AsyncIterator[None]:
+        self.server: StarletteWithLifespan | None = None
+        self.lock = asyncio.Lock()
+        self.stop = asyncio.Event()
+        self.context = copy_context()
+        async with anyio.create_task_group() as self.tasks:
+            try:
+                yield
+            finally:
+                self.stop.set()
+
+    async def _start(self, *, task_status: anyio.abc.TaskStatus[StarletteWithLifespan]) -> None:
+        server = self.build()
+        async with server.lifespan(server):
+            task_status.started(server)
+            await self.stop.wait()
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        async with self.lock:
+            if self.server is None:
+                # The manager belongs to the app, independent of the first caller's credential context.
+                self.server = await asyncio.create_task(self.tasks.start(self._start), context=self.context.copy())
+        await self.server(scope, receive, send)
+
+
 @pytest.fixture(scope="session")
 def service_app() -> Callable[..., FastAPI]:
     """Compile fixed OSS definitions once per worker.
 
     JSON snapshots restore independent OpenAPI and parsed MCP schemas without repeatedly compiling them.
-    Only definitions and migration head IDs are reused; apps, tools, runtimes and lifespans are always fresh.
+    Ordinary HTTP tests build each real MCP mount only on first use. Apps, tools, runtimes and lifespans stay fresh.
     Individual include contexts and public-path prefilters compile only the HTTP routes a test uses.
     Extensions and direct build_app calls still use the unpatched production builders.
     """
@@ -319,6 +353,7 @@ def service_app() -> Callable[..., FastAPI]:
         role: ProcessRole = "control",
         settings: Settings,
         console: Path = app_module.CONSOLE,
+        defer_mcp: bool = True,
     ) -> FastAPI:
         if distribution is not OSS or role == "worker":
             return build_app(distribution, role=role, settings=settings, console=console)
@@ -350,11 +385,36 @@ def service_app() -> Callable[..., FastAPI]:
 
         # Assembly is synchronous: restore the production builders before entering any asynchronous lifespan.
         with pytest.MonkeyPatch.context() as patch:
-            patch.setattr(app_module, "build_mcp", assemble)
+            if defer_mcp:
+                patch.setattr(app_module, "build_mcp", lambda *args: _DeferredMCP(partial(assemble, *args)))
+                platform = app_module.build_platform_mcp
+                patch.setattr(app_module, "build_platform_mcp", lambda *args: _DeferredMCP(partial(platform, *args)))
+            else:
+                patch.setattr(app_module, "build_mcp", assemble)
             patch.setattr(app_module, "heads", lambda _: expected)
             patch.setattr(FastAPI, "include_router", include_router)
             app = build_app(distribution, role=role, settings=settings, console=console)
-        # Build the actual OpenAPI/MCP contract first. These wrappers affect dispatch only, after schema caching.
+        # Schema generation must see the original included routes. Dispatch wrappers are only for requests.
+        if defer_mcp:
+            original_routes = app.routes.copy()
+            openapi = app.openapi
+
+            def document() -> dict[str, Any]:
+                nonlocal schema
+                if app.openapi_schema is None:
+                    if schema is None:
+                        dispatch = app.router.routes
+                        app.router.routes = original_routes
+                        try:
+                            schema = json.dumps(openapi())
+                        finally:
+                            app.router.routes = dispatch
+                    else:
+                        app.openapi_schema = json.loads(schema)
+                return app.openapi_schema
+
+            app.openapi = document
+
         app.router.routes[:] = [
             _MatchedRouter(route, included[id(route)]) if id(route) in included else route for route in app.routes
         ]

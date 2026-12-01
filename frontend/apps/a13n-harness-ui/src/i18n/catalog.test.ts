@@ -87,6 +87,23 @@ function sourceFiles(directory: URL, prefix = ""): string[] {
   });
 }
 const surfaces = sourceFiles(new URL("../", import.meta.url));
+const sources = new Map<string, ts.SourceFile>();
+
+function parseSource(path: string, source: string) {
+  return ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true);
+}
+
+function productionSource(path: string) {
+  let ast = sources.get(path);
+  if (!ast) {
+    ast = parseSource(
+      path,
+      readFileSync(new URL(`../${path}`, import.meta.url), "utf8"),
+    );
+    sources.set(path, ast);
+  }
+  return ast;
+}
 // Exceptions are protocol names, product brands, code languages, or example paths,
 // scoped to their source file so unrelated application copy is still detected.
 const untranslatedExceptions: Record<string, string[]> = {
@@ -118,8 +135,8 @@ const displayAttributes = new Set([
   "closeLabel",
   "text",
 ]);
-function untranslatedJSX(path: string, source: string): string[] {
-  const ast = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true);
+function untranslatedJSX(ast: ts.SourceFile): string[] {
+  const path = ast.fileName;
   const errors: string[] = [];
   function check(value: string, node: ts.Node) {
     const text = value.trim().replace(/\s+/g, " ");
@@ -264,25 +281,24 @@ function untranslatedJSX(path: string, source: string): string[] {
 }
 it("detects untranslated JSX text, attributes, and value branches across production sources", () => {
   expect(
-    surfaces.flatMap((path) =>
-      untranslatedJSX(
-        path,
-        readFileSync(new URL(`../${path}`, import.meta.url), "utf8"),
-      ),
-    ),
+    surfaces.flatMap((path) => untranslatedJSX(productionSource(path))),
   ).toEqual([]);
 });
 it("detects untranslated display values without flagging translated or technical expressions", () => {
   expect(
     untranslatedJSX(
-      "fixture.tsx",
-      `<><p>Hello world</p><input placeholder="Search here"/><span>{ready ? "Ready now" : t("Loading")}</span><span>{name}</span>{toast.add({title: "Task done", actionProps: {children: "Open chat"}})}</>`,
+      parseSource(
+        "fixture.tsx",
+        `<><p>Hello world</p><input placeholder="Search here"/><span>{ready ? "Ready now" : t("Loading")}</span><span>{name}</span>{toast.add({title: "Task done", actionProps: {children: "Open chat"}})}</>`,
+      ),
     ),
   ).toHaveLength(5);
   expect(
     untranslatedJSX(
-      "fixture.tsx",
-      `<><p>{t("Hello world")}</p><input placeholder={t("Search here")}/><span>{provider.name}</span>{toast.add({title: t("Task done"), description: notice.brief, actionProps: {children: t("Open chat")}})}</>`,
+      parseSource(
+        "fixture.tsx",
+        `<><p>{t("Hello world")}</p><input placeholder={t("Search here")}/><span>{provider.name}</span>{toast.add({title: t("Task done"), description: notice.brief, actionProps: {children: t("Open chat")}})}</>`,
+      ),
     ),
   ).toEqual([]);
 });
@@ -290,25 +306,26 @@ it("detects untranslated display values without flagging translated or technical
 it("parses TypeScript generics without missing untranslated toast copy", () => {
   expect(
     untranslatedJSX(
-      "fixture.ts",
-      `const identity = <T>(value: T) => value;
+      parseSource(
+        "fixture.ts",
+        `const identity = <T>(value: T) => value;
        toast.add({ title: t("Task done"), description: "Open chat" });`,
+      ),
     ),
   ).toEqual(["fixture.ts:2: Open chat"]);
 });
 
 it("resolves local display constants, choice labels, maps and templates", () => {
   const bad = `const label = "Save changes"; const options = [{value: "x", label: "Choose option"}]; const labels = {x: "Waiting now"}; <><Button>{label}</Button><ChoiceField options={options}/><span>{labels[state]}</span><span>{\`Hello \${name}\`}</span><Notice text="Try again"/></>`;
-  expect(untranslatedJSX("fixture.tsx", bad)).toHaveLength(5);
+  expect(untranslatedJSX(parseSource("fixture.tsx", bad))).toHaveLength(5);
   const good = `const label = t("Save changes"); const options = [{value: "x", label: t("Choose option")}]; const labels = {x: "Waiting now"}; <><Button>{label}</Button><ChoiceField options={options}/><span>{t(labels[state])}</span><span>{provider.name}</span><Notice text={t("Try again")}/></>`;
-  expect(untranslatedJSX("fixture.tsx", good)).toEqual([]);
+  expect(untranslatedJSX(parseSource("fixture.tsx", good))).toEqual([]);
 });
 
 it("keeps literal translation calls in the catalogs", () => {
   const missing: string[] = [];
   for (const path of surfaces) {
-    const source = readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
-    const ast = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true);
+    const ast = productionSource(path);
     function checkKey(node: ts.Expression) {
       if (ts.isStringLiteral(node)) {
         const key = node.text;
@@ -349,8 +366,8 @@ it("keeps literal translation calls in the catalogs", () => {
 
 // Expand template keys whose substitutions come from a local literal array's find().
 // Other dynamic expressions need their own source-specific checks or runtime tests.
-function missingFiniteTemplateKeys(path: string, source: string): string[] {
-  const ast = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true);
+function missingFiniteTemplateKeys(ast: ts.SourceFile): string[] {
+  const path = ast.fileName;
   const arrays = new Map<string, string[]>();
   const missing: string[] = [];
   function collect(node: ts.Node) {
@@ -407,30 +424,31 @@ function missingFiniteTemplateKeys(path: string, source: string): string[] {
 it("checks finite template translation keys from literal lookup arrays", () => {
   expect(
     surfaces.flatMap((path) =>
-      missingFiniteTemplateKeys(
-        path,
-        readFileSync(new URL(`../${path}`, import.meta.url), "utf8"),
-      ),
+      missingFiniteTemplateKeys(productionSource(path)),
     ),
   ).toEqual([]);
   expect(
     missingFiniteTemplateKeys(
-      "fixture.tsx",
-      'const kind = ["threads", "mystery"].find(test); t(`Discovered ${kind}`);',
+      parseSource(
+        "fixture.tsx",
+        'const kind = ["threads", "mystery"].find(test); t(`Discovered ${kind}`);',
+      ),
     ),
   ).toEqual(["fixture.tsx: Discovered mystery"]);
   expect(
     missingFiniteTemplateKeys(
-      "fixture.tsx",
-      'const kind = ["threads", "projects"].find(test); t(`Discovered ${kind}`); t(provider.value);',
+      parseSource(
+        "fixture.tsx",
+        'const kind = ["threads", "projects"].find(test); t(`Discovered ${kind}`); t(provider.value);',
+      ),
     ),
   ).toEqual([]);
 });
 
 // Local error sources are translated at render time, rather than where created.
 // Inspect only the named application-owned sources; external Error values stay raw.
-function missingLocalErrorKeys(path: string, source: string): string[] {
-  const ast = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true);
+function missingLocalErrorKeys(ast: ts.SourceFile): string[] {
+  const path = ast.fileName;
   const missing: string[] = [];
   function check(node: ts.Expression) {
     if (ts.isStringLiteral(node)) {
@@ -478,17 +496,13 @@ function missingLocalErrorKeys(path: string, source: string): string[] {
 }
 it("covers locally sourced retained errors and push guidance", () => {
   expect(
-    surfaces.flatMap((path) =>
-      missingLocalErrorKeys(
-        path,
-        readFileSync(new URL(`../${path}`, import.meta.url), "utf8"),
-      ),
-    ),
+    surfaces.flatMap((path) => missingLocalErrorKeys(productionSource(path))),
   ).toEqual([]);
   expect(
     missingLocalErrorKeys(
-      "push.ts",
-      `
+      parseSource(
+        "push.ts",
+        `
     new PushError("Missing push error");
     new ClipboardMessage("Missing clipboard error");
     new CaptureMessage("Missing capture error");
@@ -496,6 +510,7 @@ it("covers locally sourced retained errors and push guidance", () => {
     const guidance = condition ? "Settings" : "Missing guidance";
     new Error("External error stays raw");
   `,
+      ),
     ),
   ).toEqual([
     "push.ts:2: Missing push error",
@@ -506,16 +521,18 @@ it("covers locally sourced retained errors and push guidance", () => {
   ]);
   expect(
     missingLocalErrorKeys(
-      "push.ts",
-      `new PushError("Settings"); failLocal("Settings"); const guidance = condition ? "Settings" : "Settings"; new Error("External");`,
+      parseSource(
+        "push.ts",
+        `new PushError("Settings"); failLocal("Settings"); const guidance = condition ? "Settings" : "Settings"; new Error("External");`,
+      ),
     ),
   ).toEqual([]);
 });
 
 // Check literal values retained in React state that is translated when rendered.
 // Nonliteral values may be external and require source-specific coverage.
-function missingTranslatedStateKeys(path: string, source: string): string[] {
-  const ast = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true);
+function missingTranslatedStateKeys(ast: ts.SourceFile): string[] {
+  const path = ast.fileName;
   const setters = new Map<string, string>();
   const translated = new Set<string>();
   const missing: string[] = [];
@@ -575,30 +592,31 @@ function missingTranslatedStateKeys(path: string, source: string): string[] {
 it("checks literal state feedback translated at render time", () => {
   expect(
     surfaces.flatMap((path) =>
-      missingTranslatedStateKeys(
-        path,
-        readFileSync(new URL(`../${path}`, import.meta.url), "utf8"),
-      ),
+      missingTranslatedStateKeys(productionSource(path)),
     ),
   ).toEqual([]);
   expect(
     missingTranslatedStateKeys(
-      "fixture.tsx",
-      `const [message, setMessage] = useState(""); setMessage(flag ? "Settings" : "Missing state label"); t(message);`,
+      parseSource(
+        "fixture.tsx",
+        `const [message, setMessage] = useState(""); setMessage(flag ? "Settings" : "Missing state label"); t(message);`,
+      ),
     ),
   ).toEqual(["fixture.tsx:1: Missing state label"]);
   expect(
     missingTranslatedStateKeys(
-      "fixture.tsx",
-      `const [message, setMessage] = useState(""); setMessage(external.message); t(message);`,
+      parseSource(
+        "fixture.tsx",
+        `const [message, setMessage] = useState(""); setMessage(external.message); t(message);`,
+      ),
     ),
   ).toEqual([]);
 });
 
 // Check locally defined finite lookup tables passed to translation. Dynamic server
 // values and generated labels have separate ownership and runtime coverage.
-function missingLookupKeys(path: string, source: string): string[] {
-  const ast = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true);
+function missingLookupKeys(ast: ts.SourceFile): string[] {
+  const path = ast.fileName;
   const tables = new Map<string, ts.ObjectLiteralExpression>();
   const used = new Set<string>();
   function visit(node: ts.Node) {
@@ -651,23 +669,22 @@ function missingLookupKeys(path: string, source: string): string[] {
 }
 it("keeps finite translated lookup table values in the catalog", () => {
   expect(
-    surfaces.flatMap((path) =>
-      missingLookupKeys(
-        path,
-        readFileSync(new URL(`../${path}`, import.meta.url), "utf8"),
-      ),
-    ),
+    surfaces.flatMap((path) => missingLookupKeys(productionSource(path))),
   ).toEqual([]);
   expect(
     missingLookupKeys(
-      "fixture.tsx",
-      `const labels = { ok: "Settings", bad: "Missing lookup label" } as const; t(labels[status]);`,
+      parseSource(
+        "fixture.tsx",
+        `const labels = { ok: "Settings", bad: "Missing lookup label" } as const; t(labels[status]);`,
+      ),
     ),
   ).toEqual(["fixture.tsx:1: Missing lookup label"]);
   expect(
     missingLookupKeys(
-      "fixture.tsx",
-      `const labels = { ok: "Settings" }; t(labels[status]); t(provider.label);`,
+      parseSource(
+        "fixture.tsx",
+        `const labels = { ok: "Settings" }; t(labels[status]); t(provider.label);`,
+      ),
     ),
   ).toEqual([]);
 });
@@ -700,11 +717,7 @@ it("covers literal feedback at its draft and composer sources, not only existing
     "new-conversation.tsx",
     "conversation.tsx",
   ]) {
-    const source = readFileSync(
-      new URL(`../conversations/${file}`, import.meta.url),
-      "utf8",
-    );
-    const ast = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
+    const ast = productionSource(`conversations/${file}`);
     // Inspect value branches only: condition literals and raw error expressions
     // are not application messages. Runtime recovery tests cover their wiring.
     function check(value: ts.Node) {

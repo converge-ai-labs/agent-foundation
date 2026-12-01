@@ -14,6 +14,21 @@ Good code expresses the problem clearly and makes behavior and change easy to fo
 
 Consider runtime, recovery, operational, and maintenance costs. Support performance trade-offs with measurements or an explicit capacity model. Match explanation and validation to the change; routine fixes do not need a separate design exercise.
 
+## Test coverage and runtime
+
+Choose the least expensive test that can observe the failure. Retain a real integration at each boundary where a substitute would hide the failure. The following coverage is especially important when consolidating tests.
+
+| Surface                              | Behavior to protect                                                                                                                | Where the boundary matters                                                                                                                                                |
+| ------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Harness                              | Run admission, model and tool dispatch, result ordering, cancellation, recovery and isolated child processes                       | Keep real process launch, pipes, cleanup and OS-specific shell behavior. Script model turns for deterministic execution.                                                  |
+| Harness UI                           | Project and thread state, submit/steer/rejoin, coordinator permissions, persisted state after restart and schema upgrades          | Keep a real App, fresh state per case and actual transport examples, including stdio loss and reconnect. Seed ordinary cases from a migrated SQLite template.             |
+| Service                              | Tenant and workspace isolation, credential scopes, idempotency, worker leases, outbox delivery, streaming and schema compatibility | Exercise PostgreSQL and Redis isolation, upgrade from empty state, downgrade and recovery, real HTTP/MCP clients and separate processes for crash or handoff.             |
+| Console, WebUI and shared components | Real requests and visible errors, permissions, navigation, keyboard input and editor state                                         | Exercise core interactions in the browser test environment. Cover value combinations at the rule or serializer that owns them.                                            |
+| Envd and stream protocols            | Native ownership, session isolation, backpressure, wire shape, event ordering, replay and bounded retention                        | Keep native carriers and OS boundaries, plus a frozen wire-schema check on emitted events. A fake peer used for another contract should acknowledge normal shutdown.      |
+| Tooling, examples and distribution   | Shard completeness, failure propagation, package boundaries and installed entry points                                             | Keep genuine runner, plugin and CLI invocations. Small controlled selections can prove discovery or coverage merging without recursively running an entire product suite. |
+
+When consolidating cases, name the lost scenario and its surviving assertion in the PR. Preserve fresh mutable state, and share expensive read-only inputs such as schema templates or discovery results. Compare elapsed time for equivalent selections on the same runner class and worker count. For a sharded suite, report its slowest shard and the sum of shard times. JUnit testcase times help locate bottlenecks; they overlap across workers. Record setup, build, and queue time separately if they affect the conclusion.
+
 ## Frontend Tests
 
 Across Console, Harness UI, and shared UI, default to **logic tests plus core UI flows**.

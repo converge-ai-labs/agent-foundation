@@ -19,8 +19,8 @@ from .test_browser_cdp_native import native_browser as native_browser
 pytestmark = pytest.mark.anyio
 
 
-@pytest.fixture
-async def workflow_site():
+@pytest.fixture(scope="module")
+def workflow_site():
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             route = urlsplit(self.path)
@@ -79,9 +79,9 @@ async def workflow_site():
     try:
         yield f"http://127.0.0.1:{server.server_port}/"
     finally:
-        await asyncio.to_thread(server.shutdown)
+        server.shutdown()
         server.server_close()
-        await asyncio.to_thread(thread.join)
+        thread.join()
 
 
 async def test_frame_input_then_click_does_not_scroll_during_hover_verification(native_browser, workflow_site):

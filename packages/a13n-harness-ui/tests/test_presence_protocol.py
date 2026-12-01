@@ -21,7 +21,7 @@ from .test_app import _write_configuration
 from .test_configuration_protocol import HEADERS
 from .test_interactive_protocol import frame_until, listener
 
-pytestmark = pytest.mark.anyio
+pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("migrated_databases")]
 
 
 async def join(connection):

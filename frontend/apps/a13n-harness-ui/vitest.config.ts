@@ -1,4 +1,5 @@
 import { configDefaults, defineConfig } from "vitest/config";
+import DurationSequencer from "./tests/sequencer.ts";
 
 // Keep the Python App protocol suites and their fixture tests off the jsdom runners in CI.
 const protocolTests = [
@@ -15,6 +16,7 @@ export default defineConfig({
     // Bound concurrent jsdom initialization so focus/readiness checks retain
     // their normal deadlines.
     maxWorkers: 4,
+    sequence: { sequencer: DurationSequencer },
     projects: [
       {
         extends: true,

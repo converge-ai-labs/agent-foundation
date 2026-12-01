@@ -241,9 +241,9 @@ async def test_distribution_authentication_and_explicit_operation_admission(
             assert (await http.get("/api/v1/extension/selected")).status_code == 403
 
 
-def test_operations_take_route_names_and_a_duplicate_fails_assembly() -> None:
+def test_operations_take_route_names_and_a_duplicate_fails_assembly(service_app) -> None:
     settings = Settings()
-    schema = build_app(role="control", settings=settings).openapi()
+    schema = service_app(role="control", settings=settings).openapi()
     assert schema["paths"]["/api/v1/agents/{agent_id}/revisions"]["get"]["operationId"] == "list_agent_revisions"
     router = APIRouter(prefix="/api/v1/extension")
 
@@ -256,11 +256,11 @@ def test_operations_take_route_names_and_a_duplicate_fails_assembly() -> None:
         build_app(distribution, role="control", settings=settings)
 
 
-def test_worker_has_no_mcp_and_unmarked_routes_are_absent() -> None:
+def test_worker_has_no_mcp_and_unmarked_routes_are_absent(service_app) -> None:
     settings = Settings()
     worker = build_app(role="worker", settings=settings)
     assert not any(route.path.startswith("/api/v1") for route in worker.routes)
-    app = build_app(role="control", settings=settings)
+    app = service_app(role="control", settings=settings)
     schema = app.openapi()
     selected = {
         (path, method) for path, item in schema["paths"].items() for method, op in item.items() if op.get("x-a13n-mcp")

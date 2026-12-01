@@ -203,7 +203,7 @@ async def test_approval_requested_after_disconnect_is_denied_without_queueing():
 async def test_permission_choices_and_cancel_pending_interactive_request(tmp_path, monkeypatch):
     path = await _seed(tmp_path, monkeypatch, shell_review=True)
     marker = tmp_path / "shell-marker"
-    async with _agent(path, tmp_path) as rpc:
+    async with _in_process_agent(path, tmp_path, monkeypatch) as rpc:
         for index, choice in enumerate(("reject-once", "allow-once", None)):
             new_id = index * 2 + 2
             prompt_id = new_id + 1
@@ -249,7 +249,7 @@ async def test_permission_choices_and_cancel_pending_interactive_request(tmp_pat
                 )
                 assert not marker.exists()
                 continue
-            rpc.process.stdin.write(
+            await rpc.send_bytes(
                 json.dumps(
                     {
                         "jsonrpc": "2.0",
@@ -259,7 +259,6 @@ async def test_permission_choices_and_cancel_pending_interactive_request(tmp_pat
                 ).encode()
                 + b"\n"
             )
-            await rpc.process.stdin.drain()
             reply, _ = await rpc.response(prompt_id)
             allowed = choice == "allow-once"
             assert reply["result"]["_meta"][PROFILE]["finalOutput"] == (
@@ -364,7 +363,7 @@ async def test_default_unattended_surface_and_shell_review(tmp_path, monkeypatch
     root["subagents"] = {"dynamic": {"enabled": True}}
     path.write_text(yaml.safe_dump(root))
     if acp:
-        async with _agent(path, tmp_path, unattended=True) as rpc:
+        async with _in_process_agent(path, tmp_path, monkeypatch, unattended=True) as rpc:
             await rpc.send("session/new", id=2, cwd=str(tmp_path), mcpServers=[])
             reply, _ = await rpc.response(2)
             session_id = reply["result"]["sessionId"]

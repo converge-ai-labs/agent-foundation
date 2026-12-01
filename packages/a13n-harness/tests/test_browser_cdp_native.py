@@ -148,7 +148,7 @@ async def test_url_only_capability_works_and_disconnect_preserves_existing_brows
     existing = await Chromium.connect(endpoint)
     try:
         other = await existing.create()
-        async with server, CdpBrowserBackend.connect(endpoint) as backend:
+        async with CdpBrowserBackend.connect(endpoint) as backend:
             target = backend.page.target
             tools = BrowserUseCapability(backend).get_toolset().tools
 
@@ -183,6 +183,8 @@ async def test_url_only_capability_works_and_disconnect_preserves_existing_brows
         assert await existing.evaluate(other, "document.title") == ""
     finally:
         server.close()
+        # Chromium can preconnect without sending a request. Close those idle sockets before joining handlers.
+        server.close_clients()
         await server.wait_closed()
         await existing.close()
 

@@ -16,7 +16,7 @@ from pydantic_ai.models.function import FunctionModel
 from .test_app import _write_configuration
 from .test_interactive_protocol import listener
 
-pytestmark = pytest.mark.anyio
+pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("migrated_databases")]
 
 
 async def test_ordered_submit_steer_and_restart_keep_identity_and_native_content(

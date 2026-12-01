@@ -103,12 +103,17 @@ def migrated_databases(monkeypatch: pytest.MonkeyPatch, migrated_database_templa
     from a13n_harness_ui.storage import database
     from a13n_harness_ui.storage.migration import DatabaseMigrator
 
+    class FreshTemplate(DatabaseMigrator):
+        def upgrade(self) -> None:
+            """The byte-for-byte copy has already completed this upgrade."""
+
     def migrator(path: Path | str, *, busy_timeout_seconds: float = DEFAULT_SQLITE_BUSY_TIMEOUT_SECONDS):
         target = Path(path).resolve()
         if not target.exists():
             target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             with target.open("xb") as stream:
                 stream.write(migrated_database_template)
+            return FreshTemplate(target, busy_timeout_seconds=busy_timeout_seconds)
         return DatabaseMigrator(target, busy_timeout_seconds=busy_timeout_seconds)
 
     monkeypatch.setattr(database, "DatabaseMigrator", migrator)

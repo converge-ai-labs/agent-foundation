@@ -348,6 +348,7 @@ def test_open_rejects_sandbox_mismatch_without_closing_sibling(mismatch: str):
         request = await transport.request()
         transport.reply(request, readiness("ses-sibling"))
         assert (await probe).ready
+        await closed(sibling, transport)
         await device.close()
 
     asyncio.run(scenario())
@@ -374,6 +375,7 @@ def test_open_accepts_daemon_canonicalized_explicit_grants():
         transport.reply(probe, readiness())
         session = await task
         assert session.descriptor.boundary.sandbox == canonical
+        await closed(session, transport)
         await device.close()
 
     asyncio.run(scenario())

@@ -15,7 +15,7 @@ from .test_app import _CompletedReconstructor, _DeferredReconstructor, _SlowReco
 from .test_interactive_protocol import listener_with_app
 from .test_webui_access import webui
 
-pytestmark = pytest.mark.anyio
+pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("migrated_databases")]
 
 _PATH = "/api/automation/mcp"
 _AUTH = {"Authorization": "Bearer test-only-key"}

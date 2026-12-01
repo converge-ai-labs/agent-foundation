@@ -15,7 +15,7 @@ from .test_configuration_protocol import HEADERS
 from .test_interactive_protocol import listener
 from .test_memory import _seed
 
-pytestmark = pytest.mark.anyio
+pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("migrated_databases")]
 
 
 async def test_memory_http_reads_without_host_sharing_and_rejects_known_id_writes(tmp_path, monkeypatch):

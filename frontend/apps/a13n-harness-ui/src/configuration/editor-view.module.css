@@ -1,0 +1,5 @@
+@media (max-width: 640px) and (pointer: coarse) {
+  .host :global(.cm-editor) {
+    font-size: max(16px, var(--harness-code-size, 12px));
+  }
+}

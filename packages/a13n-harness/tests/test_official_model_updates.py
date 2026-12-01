@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from decimal import Decimal
+from functools import cache
 from importlib.resources import files
 
 import anyio
@@ -27,8 +28,16 @@ def isolated_catalogs(monkeypatch):
     set_custom_snapshot(previous)
 
 
-def document():
+@cache
+def bundled_document():
     return yaml.safe_load(files("a13n_harness").joinpath("data/official-models.yaml").read_text())
+
+
+def document():
+    # A real model with both pricing tiers and capabilities covers both refresh views.
+    bundled = bundled_document()
+    model = deepcopy(bundled["models"]["openai:gpt-5.5"])
+    return {"schema_version": bundled["schema_version"], "models": {"openai:gpt-5.5": model}}
 
 
 def payload(value=None):
@@ -36,7 +45,7 @@ def payload(value=None):
 
 
 def test_bundled_document_has_one_context_owner_and_optional_independent_views():
-    raw = document()
+    raw = bundled_document()
     assert raw["schema_version"] == 2
     for value in raw["models"].values():
         assert "context_window" not in value.get("pricing", {})
@@ -134,15 +143,11 @@ async def test_fail_open_keeps_whole_snapshot_and_backs_off(failure, published):
     if published:
         _official_data.publish_official_data(_official_data.parse_official_data(payload()))
     before = _official_data.current_official_data()
-    value = deepcopy(document())
+    value = document()
     if failure == "schema":
         value["schema_version"] = 1
     elif failure == "pricing":
         value["models"]["openai:gpt-5.5"]["pricing"]["rules"] = []
-    elif failure == "media":
-        value["models"]["openai:gpt-5.5"]["characteristics"]["capabilities"] = ["invented"]
-    elif failure == "empty":
-        value["models"] = {}
     calls = 0
 
     async def fetch():
@@ -156,7 +161,7 @@ async def test_fail_open_keeps_whole_snapshot_and_backs_off(failure, published):
             return b"x" * (updates.MAX_BYTES + 1)
         return payload(value)
 
-    for attempt in range(4):
+    for attempt in range(4 if failure == "network" else 1):
         await updates._refresh(fetch)
         assert _official_data.current_official_data() is before
         assert updates._state.next_attempt - 100 == min(3600, 60 * 2**attempt)

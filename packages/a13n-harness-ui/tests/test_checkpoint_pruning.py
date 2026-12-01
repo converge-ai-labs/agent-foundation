@@ -20,7 +20,7 @@ from .object_store_test_support import unlink_permission_error
 from .test_continuation_objects import checkpoint
 from .test_thread_repository import _configuration, _initial
 
-pytestmark = pytest.mark.anyio
+pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("migrated_databases")]
 
 
 async def create_owner(store, value):

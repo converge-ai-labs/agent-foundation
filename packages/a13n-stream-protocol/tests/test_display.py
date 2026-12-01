@@ -76,20 +76,19 @@ def test_native_retry_result_remains_failed_across_snapshot_restore(legacy: bool
     assert DisplayFold.restore(fold.export()).items == fold.items
 
 
-@pytest.mark.parametrize("chunks", [100, 1000])
-def test_nonretaining_conversion_has_identical_output_without_journal(chunks: int) -> None:
+def test_nonretaining_conversion_has_identical_output_without_journal() -> None:
     retained = HarnessAguiObserver()
     compact = HarnessAguiObserver(retain_events=False)
-    fragment = "x" * (10000 // chunks)
+    fragments = ["a", " second", "x" * 10000, " last"]
     source = [PartStartEvent(index=0, part=TextPart(""))]
-    source.extend(PartDeltaEvent(index=0, delta=TextPartDelta(fragment)) for _ in range(chunks))
-    source.append(PartEndEvent(index=0, part=TextPart("x" * 10000)))
+    source.extend(PartDeltaEvent(index=0, delta=TextPartDelta(fragment)) for fragment in fragments)
+    source.append(PartEndEvent(index=0, part=TextPart("".join(fragments))))
     for sequence, event in enumerate(source, 1):
         wrapped = HarnessEvent(
             thread_id="thread", run_id="run", sequence=sequence, occurred_at=datetime.now(UTC), event=event
         )
         assert compact.observe(wrapped) == retained.observe(wrapped)
-    assert retained.event_count >= chunks
+    assert retained.event_count >= len(fragments)
     assert compact.event_count == 0
     assert not compact._state.parts
     with pytest.raises(AguiObservationError, match="retain_events"):

@@ -26,10 +26,9 @@ def git(root: Path, *args: str, check: bool = True) -> str:
 def repository(root: Path, *, branch: str = "main") -> Path:
     root.mkdir()
     git(root, "init", "-b", branch)
-    git(root, "config", "user.name", "Git Tests")
-    git(root, "config", "user.email", "git-tests@example.invalid")
-    git(root, "config", "commit.gpgsign", "false")
-    git(root, "config", "core.autocrlf", "false")
+    with (root / ".git" / "config").open("a", encoding="utf-8") as config:
+        config.write("[user]\n\tname = Git Tests\n\temail = git-tests@example.invalid\n")
+        config.write("[commit]\n\tgpgsign = false\n[core]\n\tautocrlf = false\n")
     return root
 
 
@@ -157,6 +156,7 @@ def committed_worktree(tmp_path: Path) -> tuple[Path, str]:
 
 
 @pytest.mark.anyio
+@pytest.mark.xdist_group("harness-ui-git-linked-worktree")
 async def test_committed_branch_status_is_separate_from_worktree_status(committed_worktree: tuple[Path, str]) -> None:
     linked, base = committed_worktree
     service = HostGit(enabled=True)
@@ -236,6 +236,7 @@ async def test_branch_base_uses_custom_default_in_linked_worktree(tmp_path: Path
 
 
 @pytest.mark.anyio
+@pytest.mark.xdist_group("harness-ui-git-linked-worktree")
 async def test_branch_status_failure_preserves_worktree_entries(
     committed_worktree: tuple[Path, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -251,6 +252,7 @@ async def test_branch_status_failure_preserves_worktree_entries(
 
 
 @pytest.mark.anyio
+@pytest.mark.xdist_group("harness-ui-git-linked-worktree")
 async def test_branch_diff_uses_only_committed_trees(committed_worktree: tuple[Path, str]) -> None:
     linked, base = committed_worktree
     service = HostGit(enabled=True)
@@ -278,6 +280,7 @@ async def test_branch_diff_uses_only_committed_trees(committed_worktree: tuple[P
 
 
 @pytest.mark.anyio
+@pytest.mark.xdist_group("harness-ui-git-linked-worktree")
 async def test_branch_capture_records_base_and_rejects_base_or_head_changes(
     committed_worktree: tuple[Path, str],
 ) -> None:

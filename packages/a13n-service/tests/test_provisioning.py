@@ -6,7 +6,6 @@ from unittest.mock import AsyncMock
 
 import httpx2
 import pytest
-from a13n_service.app import build_app
 from a13n_service.infra.audit import AuditEventRow
 from a13n_service.infra.db import short_session, transaction
 from a13n_service.provisioning import docker
@@ -212,8 +211,8 @@ async def test_disabled_components_and_archived_workspaces_are_skipped(runtime, 
     assert await receipts(runtime, tenant.workspace_id) == []
 
 
-async def test_bootstrap_and_workspace_http_creation_initialize_before_response(settings, ping):
-    app = build_app(settings=settings)
+async def test_bootstrap_and_workspace_http_creation_initialize_before_response(settings, ping, service_app):
+    app = service_app(settings=settings, role="all")
     async with app.router.lifespan_context(app):
         runtime = app.state.runtime
         async with httpx2.AsyncClient(
@@ -235,8 +234,8 @@ async def test_bootstrap_and_workspace_http_creation_initialize_before_response(
 
 
 @pytest.mark.parametrize("role", ["all", "worker"])
-async def test_startup_catches_up_only_on_single_host_role(settings, runtime, tenant, ping, role):
-    app = build_app(settings=settings, role=role)
+async def test_startup_catches_up_only_on_single_host_role(settings, runtime, tenant, ping, role, service_app):
+    app = service_app(settings=settings, role=role)
     async with app.router.lifespan_context(app):
         assert len(await receipts(runtime, tenant.workspace_id)) == (2 if role == "all" else 0)
         assert (app.state.runtime.workspace_created is not None) == (role == "all")

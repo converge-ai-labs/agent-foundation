@@ -45,7 +45,11 @@ async def test_template_preserves_real_upgrade_and_rejects_existing_damage(
 
     monkeypatch.setattr(DatabaseMigrator, "upgrade", upgrade)
     settings = StorageSettings(data_root=tmp_path)
-    async with database.open_database(tmp_path / "fresh.sqlite3", settings):
+    fresh = tmp_path / "fresh.sqlite3"
+    async with database.open_database(fresh, settings):
+        pass
+    assert not calls
+    async with database.open_database(fresh, settings):
         pass
     assert len(calls) == 1
     damaged = tmp_path / "damaged.sqlite3"

@@ -5,7 +5,6 @@ from datetime import UTC, datetime, timedelta
 
 import httpx2
 import pytest
-from a13n_service.app import build_app
 from a13n_service.distribution import OSS, Distribution
 from a13n_service.infra.audit import AuditEventRow
 from a13n_service.infra.db import short_session, transaction
@@ -380,8 +379,8 @@ async def test_a_loopback_public_url_accepts_either_loopback_name(service, setti
         assert response.status_code == status, origin
 
 
-async def test_the_first_visitor_creates_the_administrator_once(settings: Settings) -> None:
-    app = build_app(role="control", settings=settings)
+async def test_the_first_visitor_creates_the_administrator_once(settings: Settings, service_app) -> None:
+    app = service_app(role="control", settings=settings)
     async with (
         app.router.lifespan_context(app),
         httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app), base_url="https://service.test") as client,

@@ -54,6 +54,43 @@ import {
   type ComposerAttachmentView,
 } from "./composer-attachments";
 
+// CodeMirror retains mounted styles for the life of the document.
+const composerTheme = EditorView.theme({
+  "&": {
+    backgroundColor: "transparent",
+    color: "var(--a13n-text)",
+    fontSize: "var(--composer-font-size, 16px)",
+    minHeight: "var(--composer-content-height, 28px)",
+  },
+  ".cm-content": {
+    fontFamily: "inherit",
+    minHeight: "var(--composer-content-height, 28px)",
+    padding: "4px var(--composer-text-inset, 0px)",
+    lineHeight: "1.5",
+  },
+  ".cm-line": { padding: "0" },
+  ".cm-scroller": {
+    maxHeight:
+      "max(48px, min(280px, calc(var(--visible-height, 100dvh) * 0.35), calc(var(--visible-height, 100dvh) - 300px)))",
+    overflow: "auto",
+    fontFamily: "inherit",
+  },
+  ".cm-placeholder": { color: "var(--harness-placeholder)" },
+  ".cm-cursor": { borderLeftColor: "var(--a13n-text)" },
+  ".cm-selectionBackground, &.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground":
+    {
+      backgroundColor:
+        "color-mix(in srgb, var(--a13n-signal) 22%, transparent)",
+    },
+  "&.cm-focused": { outline: "none" },
+  ".cm-ySelectionCaret": {
+    borderLeftWidth: "2px",
+    borderRightWidth: "1px",
+    pointerEvents: "none",
+  },
+  ".cm-ySelectionCaretDot": { display: "none" },
+});
+
 function typedSkillTrigger(tr: Transaction) {
   if (!tr.isUserEvent("input.type")) return false;
   let triggered = false;
@@ -446,44 +483,7 @@ export function ComposerEditor({
         ]),
         yCollab(doc.getText("text"), awareness, { undoManager: draft.undo }),
         composerCaretLabels,
-        EditorView.theme({
-          "&": {
-            backgroundColor: "transparent",
-            color: "var(--a13n-text)",
-            fontSize: "var(--composer-font-size, 16px)",
-            minHeight: "var(--composer-content-height, 28px)",
-          },
-          "@media (max-width: 640px) and (pointer: coarse)": {
-            "&": { fontSize: "max(16px, var(--composer-font-size, 16px))" },
-          },
-          ".cm-content": {
-            fontFamily: "inherit",
-            minHeight: "var(--composer-content-height, 28px)",
-            padding: "4px var(--composer-text-inset, 0px)",
-            lineHeight: "1.5",
-          },
-          ".cm-line": { padding: "0" },
-          ".cm-scroller": {
-            maxHeight:
-              "max(48px, min(280px, calc(var(--visible-height, 100dvh) * 0.35), calc(var(--visible-height, 100dvh) - 300px)))",
-            overflow: "auto",
-            fontFamily: "inherit",
-          },
-          ".cm-placeholder": { color: "var(--harness-placeholder)" },
-          ".cm-cursor": { borderLeftColor: "var(--a13n-text)" },
-          ".cm-selectionBackground, &.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground":
-            {
-              backgroundColor:
-                "color-mix(in srgb, var(--a13n-signal) 22%, transparent)",
-            },
-          "&.cm-focused": { outline: "none" },
-          ".cm-ySelectionCaret": {
-            borderLeftWidth: "2px",
-            borderRightWidth: "1px",
-            pointerEvents: "none",
-          },
-          ".cm-ySelectionCaretDot": { display: "none" },
-        }),
+        composerTheme,
       ],
     });
     view.scrollDOM.classList.add("a13n-scrollbar");

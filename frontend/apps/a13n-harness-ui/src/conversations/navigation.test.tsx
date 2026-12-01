@@ -564,7 +564,9 @@ it("switches search language without losing scope, focus, loaded history or the 
   await waitFor(() => expect(document.activeElement).toBe(search));
   expect(activity).toHaveLength(calls);
   await user.click(screen.getByRole("combobox", { name: "Project scope" }));
-  const projectSearch = screen.getByRole("combobox", { name: "Find project" });
+  const projectSearch = await screen.findByRole("combobox", {
+    name: "Find project",
+  });
   await user.type(projectSearch, "Tw");
   const beforeFilterSwitch = vi.mocked(fetch).mock.calls.length;
   await act(() => i18n.changeLanguage("zh-CN"));

@@ -23,7 +23,7 @@ from .test_host_git import git, repository
 from .test_interactive_protocol import frame_until, listener, listener_with_app
 from .test_shared_drafts import replica, sync
 
-pytestmark = pytest.mark.anyio
+pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("migrated_databases")]
 
 
 async def join(connection: ClientConnection) -> dict[str, Any]:
@@ -187,14 +187,10 @@ async def test_corrupt_saved_composer_reports_a_sanitized_protocol_error(tmp_pat
         assert await app._store.drafts.get(thread.thread_id) == broken
 
 
-@pytest.mark.parametrize("auto_mark_read", [True, False])
 async def test_real_shared_composer_submit_capture_steer_rejoin_restart(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, auto_mark_read: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = _write_configuration(tmp_path)
-    config = yaml.safe_load(root.read_text())
-    config["inbox"] = {"auto_mark_read": auto_mark_read}
-    root.write_text(yaml.safe_dump(config))
     started, release = Event(), Event()
     inputs = []
 
@@ -298,7 +294,14 @@ async def test_real_shared_composer_submit_capture_steer_rejoin_restart(
                 )
                 assert steer.status_code == 200, steer.text
                 assert steer.json()["accepted"]
-                assert ((await api.get(inbox_posts)).json()[0]["read_at"] is not None) is auto_mark_read
+                assert (await api.get(inbox_posts)).json()[0]["read_at"] is not None
+                config = yaml.safe_load(root.read_text())
+                config["inbox"] = {"auto_mark_read": False}
+                root.write_text(yaml.safe_dump(config))
+                await app.reload_configuration()
+                unread = await app.inbox().post_from_mcp(
+                    thread_id=thread_id, kind="result", title="Later", message="Retain after steering"
+                )
                 upload = (
                     await api.post(prefix + "/attachments", params={"name": "binary.bin"}, content=b"\x00\xff")
                 ).json()
@@ -308,6 +311,8 @@ async def test_real_shared_composer_submit_capture_steer_rejoin_restart(
                 )
                 assert binary_steer.status_code == 200, binary_steer.text
                 assert binary_steer.json()["accepted"]
+                posts = (await api.get(inbox_posts)).json()
+                assert next(post for post in posts if post["item_id"] == unread.item_id)["read_at"] is None
                 # Positive submit ack permits clearing only captured item identities.
                 with captured.transaction():
                     del captured.get("text", type=Text)[:]

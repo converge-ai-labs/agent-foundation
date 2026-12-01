@@ -75,6 +75,12 @@
   visibility: hidden;
 }
 
+@media (max-width: 640px) and (pointer: coarse) {
+  .editor :global(.cm-editor) {
+    font-size: max(16px, var(--composer-font-size, 16px));
+  }
+}
+
 @media (pointer: coarse) {
   .actions {
     gap: 6px;

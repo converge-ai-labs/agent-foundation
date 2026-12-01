@@ -260,13 +260,16 @@ def test_recording_under_xdist_writes_a_map_without_group_suffixes(tmp_path: Pat
         "PYTHONPATH": str(root),
         "PYTEST_ADDOPTS": "",
     }
-    command = [sys.executable, "-m", "pytest", "scripts/tests/test_verify.py", "-q", "-n", "2", "-p", "scripts.impact"]
+    nodes = [
+        "scripts/tests/test_verify.py::test_parent_directory_absorbs_child_selections",
+        "scripts/tests/test_verify_inputs.py::test_python_metadata_and_static_tools_do_not_select_runtime_tests",
+    ]
+    command = [sys.executable, "-m", "pytest", *nodes, "-q", "-n", "2", "--dist=loadgroup", "-p", "scripts.impact"]
     subprocess.run(command, cwd=root, env=env, check=True, capture_output=True)
     with gzip.open(target, "rt") as handle:
         document = json.load(handle)
     nodeids = set(document["tests"])
-    assert any(nodeid.endswith("::test_parent_directory_absorbs_child_selections") for nodeid in nodeids)
-    assert not any("@" in nodeid for nodeid in nodeids)
+    assert nodeids == set(nodes)
     assert set(document["durations"]) >= nodeids
     assert "plan" in set(document["funcmaps"]["scripts/verify.py"].values())
     assert document["ref"] == _git(root, "rev-parse", "HEAD")

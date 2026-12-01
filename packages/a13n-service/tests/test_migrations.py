@@ -72,7 +72,7 @@ def test_migration_connection_assembles_schema_once(empty_database: Database, mo
     assert calls == {"metadata": 1, "rules": 1}
 
 
-def test_revisions_match_metadata_and_rules(empty_database: Database, database: Database) -> None:
+def test_revisions_match_metadata_and_roundtrip_through_base(empty_database: Database, database: Database) -> None:
     upgrade(empty_database, OSS)
     # Alembic compares tables, columns, indexes and keys; rules and CHECK expressions are compared directly.
     check(empty_database, OSS)
@@ -80,9 +80,6 @@ def test_revisions_match_metadata_and_rules(empty_database: Database, database: 
     assert migrated == rows(database, RULES)
     assert len(migrated) >= len(OSS.rules())
 
-
-def test_revisions_downgrade_to_an_empty_schema_and_upgrade_again(empty_database: Database) -> None:
-    upgrade(empty_database, OSS)
     with migration_connection(empty_database, OSS) as config:
         command.downgrade(config, "base")
     # Only Alembic's own version table survives.
@@ -138,7 +135,7 @@ def test_child_message_upgrade_retries_after_conflicting_lock(empty_database: Da
         with engine.begin() as writer:
             writer.execute(text("LOCK TABLE runs IN ROW EXCLUSIVE MODE"))
             with pytest.raises(DBAPIError) as busy:
-                upgrade(empty_database, OSS)
+                upgrade(empty_database.model_copy(update={"migration_lock_timeout": 1}), OSS)
             assert getattr(busy.value.orig, "sqlstate", None) == "55P03"
             assert rows(empty_database, "SELECT version_num FROM alembic_version") == [(previous,)]
             assert rows(empty_database, RULES) == before
@@ -164,7 +161,7 @@ def test_external_execution_upgrade_retries_after_conflicting_lock(empty_databas
         with engine.begin() as writer:
             writer.execute(text("LOCK TABLE tool_executions IN ROW EXCLUSIVE MODE"))
             with pytest.raises(DBAPIError) as busy:
-                upgrade(empty_database, OSS)
+                upgrade(empty_database.model_copy(update={"migration_lock_timeout": 1}), OSS)
             assert getattr(busy.value.orig, "sqlstate", None) == "55P03"
             assert rows(empty_database, "SELECT version_num FROM alembic_version") == [(previous,)]
             assert rows(empty_database, columns) == [(name, "NO") for name in worker_columns]

@@ -32,7 +32,7 @@ make service-e2e-check                          # code, fixture, configuration a
 
 ## Slow reverse-link file import
 
-`test_client_transfer_backpressure.py` runs a native reverse-WebSocket Envd with one isolated Control/Worker stack and real PostgreSQL/Redis. A transparent TCP relay limits actual TLS carrier bytes to 20,000 bytes/s upstream and 200,000 bytes/s downstream, with a 35 ms initial delay in each direction. A Run imports a random 1 MiB file with `asset_ref` while three sibling Runs read a control file on independent Sessions over the same connection. The assertions cover completed sibling Runs before the upload drains, object publication, size, SHA-256, exact stored bytes, and no carrier reconnect. Both default chunks and an 8192-byte frame diagnostic run.
+`test_client_transfer_backpressure.py` runs a native reverse-WebSocket Envd with one isolated Control/Worker stack and real PostgreSQL/Redis. A transparent TCP relay limits actual TLS carrier bytes to 20,000 bytes/s upstream and 200,000 bytes/s downstream, with a 35 ms initial delay in each direction. A Run imports a random 1 MiB file with `asset_ref` while three sibling Runs read a control file on independent Sessions over the same connection. The assertions cover completed sibling Runs before the upload drains, object publication, size, SHA-256, exact stored bytes, and no carrier reconnect. Once all sibling Runs complete, the relay removes its rate limit so the rest of the same transfer can finish at native speed.
 
 Build this checkout's daemon before selecting the journey:
 

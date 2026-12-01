@@ -1,5 +1,12 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 import { ApiError } from "../../service-client";
@@ -289,12 +296,10 @@ it("creates an E2B template configuration from ordinary fields without a schema-
     name: "E2B template name or ID",
   });
   expect((template as HTMLInputElement).value).toBe("");
-  await user.clear(template);
-  await user.type(template, "my-template");
-  await user.type(
-    screen.getByRole("textbox", { name: "Name" }),
-    "Project template",
-  );
+  fireEvent.change(template, { target: { value: "my-template" } });
+  fireEvent.change(screen.getByRole("textbox", { name: "Name" }), {
+    target: { value: "Project template" },
+  });
   expect(
     screen.queryByRole("textbox", { name: "Template configuration (JSON)" }),
   ).toBeNull();
@@ -366,10 +371,9 @@ it("retains per-provider drafts and advanced JSON while switching fields", async
   expect(
     screen.queryByRole("textbox", { name: "E2B template name or ID" }),
   ).toBeNull();
-  await user.type(
-    screen.getByRole("textbox", { name: "Workspace path" }),
-    "/work/project",
-  );
+  fireEvent.change(screen.getByRole("textbox", { name: "Workspace path" }), {
+    target: { value: "/work/project" },
+  });
   await selectProvider(user, "E2B");
   expect(
     (
@@ -393,7 +397,9 @@ it("retains per-provider drafts and advanced JSON while switching fields", async
 it("rejects invalid advanced configuration without sending a request", async () => {
   const user = userEvent.setup();
   await selectProvider(user, "E2B");
-  await user.type(screen.getByRole("textbox", { name: "Name" }), "Invalid");
+  fireEvent.change(screen.getByRole("textbox", { name: "Name" }), {
+    target: { value: "Invalid" },
+  });
   await user.click(screen.getByRole("button", { name: "JSON" }));
   await user.clear(
     screen.getByRole("textbox", { name: "Template configuration (JSON)" }),
@@ -421,7 +427,9 @@ it("shows the Service's refusal of a recipe beside the recipe", async () => {
   const user = userEvent.setup();
   await selectProvider(user, "Docker");
   await user.click(screen.getByRole("button", { name: "Custom image" }));
-  await user.type(screen.getByRole("textbox", { name: "Name" }), "Docker");
+  fireEvent.change(screen.getByRole("textbox", { name: "Name" }), {
+    target: { value: "Docker" },
+  });
   await user.click(screen.getByRole("button", { name: "JSON" }));
   await user.clear(
     screen.getByRole("textbox", { name: "Template configuration (JSON)" }),
@@ -560,10 +568,9 @@ function mountCreationPage(initialProviderId?: string) {
 it("keeps runtime drafts separate and saves using the matching connection", async () => {
   mountCreationPage();
   const user = userEvent.setup();
-  await user.type(
-    screen.getByRole("textbox", { name: "Name" }),
-    "My workspace",
-  );
+  fireEvent.change(screen.getByRole("textbox", { name: "Name" }), {
+    target: { value: "My workspace" },
+  });
   await user.type(
     screen.getByRole("textbox", { name: "Description" }),
     "Reusable setup",
@@ -579,8 +586,7 @@ it("keeps runtime drafts separate and saves using the matching connection", asyn
   const template = screen.getByRole("textbox", {
     name: "E2B template name or ID",
   });
-  await user.clear(template);
-  await user.type(template, "custom");
+  fireEvent.change(template, { target: { value: "custom" } });
   await user.click(screen.getByRole("tab", { name: "Own hosting" }));
   await waitFor(() =>
     expect(screen.queryByRole("button", { name: "E2B" })).toBeNull(),
@@ -596,10 +602,9 @@ it("keeps runtime drafts separate and saves using the matching connection", asyn
     ).disabled,
   ).toBe(true);
   await user.click(screen.getByRole("button", { name: /Local directory/ }));
-  await user.type(
-    screen.getByRole("textbox", { name: "Workspace path" }),
-    "/projects",
-  );
+  fireEvent.change(screen.getByRole("textbox", { name: "Workspace path" }), {
+    target: { value: "/projects" },
+  });
   await user.click(screen.getByRole("tab", { name: "Cloud hosting" }));
   expect(
     (
@@ -660,24 +665,21 @@ it("creates a connection in place, clears canceled credentials and retains the r
     .mockResolvedValueOnce({ data: { id: "envt_created" } });
   mountCreationPage();
   const user = userEvent.setup();
-  await user.type(
-    screen.getByRole("textbox", { name: "Name" }),
-    "Cloud template",
-  );
+  fireEvent.change(screen.getByRole("textbox", { name: "Name" }), {
+    target: { value: "Cloud template" },
+  });
   await user.click(await screen.findByRole("button", { name: "E2B" }));
   await user.click(screen.getByRole("button", { name: "Custom template" }));
   const recipe = screen.getByRole("textbox", {
     name: "E2B template name or ID",
   });
-  await user.clear(recipe);
-  await user.type(recipe, "custom-base");
+  fireEvent.change(recipe, { target: { value: "custom-base" } });
   // No connections exist: changing runtime must still isolate its draft.
   await user.click(screen.getByRole("tab", { name: "Own hosting" }));
   await user.click(screen.getByRole("button", { name: /Local directory/ }));
-  await user.type(
-    screen.getByRole("textbox", { name: "Workspace path" }),
-    "/local-only",
-  );
+  fireEvent.change(screen.getByRole("textbox", { name: "Workspace path" }), {
+    target: { value: "/local-only" },
+  });
   await user.click(screen.getByRole("tab", { name: "Cloud hosting" }));
   await user.click(screen.getByRole("button", { name: "E2B" }));
   expect(
@@ -885,10 +887,9 @@ it.each(["managed", "preinstalled"])(
 it("creates a desktop preset without exposing image or execution controls", async () => {
   const user = userEvent.setup();
   await selectProvider(user, "Docker");
-  await user.type(
-    screen.getByRole("textbox", { name: "Name" }),
-    "Linux desktop",
-  );
+  fireEvent.change(screen.getByRole("textbox", { name: "Name" }), {
+    target: { value: "Linux desktop" },
+  });
   expect(
     screen
       .getByRole("button", { name: "Standard environment" })
@@ -939,7 +940,9 @@ it("distinguishes loading and failure from no matching enabled provider", async 
   });
   mountCreationPage();
   const user = userEvent.setup();
-  await user.type(screen.getByRole("textbox", { name: "Name" }), "Draft");
+  fireEvent.change(screen.getByRole("textbox", { name: "Name" }), {
+    target: { value: "Draft" },
+  });
   await user.click(await screen.findByRole("button", { name: "E2B" }));
   const empty = /No enabled provider for this runtime yet/;
   expect(screen.getByText("Loading…")).toBeTruthy();
@@ -1141,16 +1144,14 @@ it("manages connections in place without losing the template draft", async () =>
   mountCreationPage();
   const user = userEvent.setup();
   await user.click(await screen.findByRole("button", { name: "E2B" }));
-  await user.type(
-    screen.getByRole("textbox", { name: "Name" }),
-    "Unsaved template",
-  );
+  fireEvent.change(screen.getByRole("textbox", { name: "Name" }), {
+    target: { value: "Unsaved template" },
+  });
   await user.click(screen.getByRole("button", { name: "Custom template" }));
   const recipe = screen.getByRole("textbox", {
     name: "E2B template name or ID",
   });
-  await user.clear(recipe);
-  await user.type(recipe, "custom-recipe");
+  fireEvent.change(recipe, { target: { value: "custom-recipe" } });
   expect(screen.queryByRole("button", { name: "Add provider" })).toBeNull();
   await user.click(screen.getByRole("button", { name: "Manage providers" }));
   const management = await screen.findByRole("dialog", {
@@ -1174,20 +1175,17 @@ it("manages connections in place without losing the template draft", async () =>
 it("saves structured host mounts and preserves them through JSON and preset switches", async () => {
   const user = userEvent.setup();
   await selectProvider(user, "Docker");
-  await user.type(
-    screen.getByRole("textbox", { name: "Name" }),
-    "Mounted workspace",
-  );
+  fireEvent.change(screen.getByRole("textbox", { name: "Name" }), {
+    target: { value: "Mounted workspace" },
+  });
   await user.click(screen.getByRole("button", { name: "Mounts" }));
   await user.click(screen.getByRole("button", { name: "Add item" }));
-  await user.type(
-    screen.getByRole("textbox", { name: "Source" }),
-    "/srv/reference",
-  );
-  await user.type(
-    screen.getByRole("textbox", { name: "Target" }),
-    "/reference",
-  );
+  fireEvent.change(screen.getByRole("textbox", { name: "Source" }), {
+    target: { value: "/srv/reference" },
+  });
+  fireEvent.change(screen.getByRole("textbox", { name: "Target" }), {
+    target: { value: "/reference" },
+  });
   await user.click(screen.getByRole("switch", { name: "Read only" }));
   await user.click(screen.getByRole("button", { name: "JSON" }));
   const json = screen.getByRole("textbox", {
@@ -1302,10 +1300,9 @@ it("saves Kubernetes idle-delete and preparation policy without VM stop timers",
   await user.click(
     screen.getByRole("button", { name: "Direct Pod connection" }),
   );
-  await user.type(
-    screen.getByRole("textbox", { name: "Name" }),
-    "Kubernetes sandbox",
-  );
+  fireEvent.change(screen.getByRole("textbox", { name: "Name" }), {
+    target: { value: "Kubernetes sandbox" },
+  });
   await user.click(screen.getByRole("button", { name: "Lifecycle" }));
   expect(
     screen.queryByRole("spinbutton", { name: "Stop after idle" }),

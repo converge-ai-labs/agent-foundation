@@ -429,7 +429,7 @@ async def test_default_skip_propagates_run_cancellation_during_startup(ownership
     monkeypatch.setattr(Client, "_negotiate", negotiate)
     monkeypatch.setattr(client_module, "sleep", backoff)
     connections = (
-        AppConnections()
+        AppConnections(cleanup_timeout_seconds=0.05)
         if ownership == "apps"
         else Connections(input_handler=input_handler if ownership == "input" else None)
     )

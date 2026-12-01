@@ -16,7 +16,7 @@ from pydantic_ai.models.function import FunctionModel
 from .test_app import _write_configuration
 from .test_interactive_protocol import listener_with_app
 
-pytestmark = pytest.mark.anyio
+pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("migrated_databases")]
 HEADERS = {"Authorization": "Bearer test-only-key"}
 
 

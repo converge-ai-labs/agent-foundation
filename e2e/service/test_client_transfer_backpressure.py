@@ -26,6 +26,7 @@ pytestmark = [
 class ThrottledLink:
     connections: int = 0
     uploaded: int = 0
+    controls_complete: bool = False
     tasks: set[asyncio.Task] = field(default_factory=set)
 
     async def connect(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, port: int) -> None:
@@ -41,7 +42,8 @@ class ThrottledLink:
                 await asyncio.sleep(0.035)
                 while data := await source.read(1024):
                     # Limit actual carrier bytes, not the application's consumption of file chunks.
-                    await asyncio.sleep(len(data) / rate)
+                    if not self.controls_complete:
+                        await asyncio.sleep(len(data) / rate)
                     destination.write(data)
                     await destination.drain()
                     if upload:
@@ -181,6 +183,8 @@ async def test_asset_ref_and_sibling_controls_survive_slow_reverse_link(stack, r
                     )
                     assert link.uploaded < len(payload), "control made progress only after the transfer drained"
 
+                # The siblings have proved control traffic can progress under backpressure.
+                link.controls_complete = True
                 result = await api.sealed(receipt["run"]["id"], timeout=120)
                 assert result["status"] == "completed", result
                 requests = await model.requests("[import]")

@@ -16,16 +16,14 @@ from a13n_harness_ui.surfaces import RootOperationStatus
 from pydantic_ai.messages import ModelRequest, ToolReturnPart, UserPromptPart
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 
+from . import mcp_input_server
 from .test_app import _settings, _write_configuration
-from .test_mcp_runtime import _SERVER
 
 pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("migrated_databases")]
 
 
 def input_configuration(tmp_path: Path, *, retained: bool) -> Path:
     root = _write_configuration(tmp_path)
-    server = tmp_path / "input_server.py"
-    server.write_text(_SERVER)
     directory = tmp_path / "mcp"
     directory.mkdir()
     (directory / "input.json").write_text(
@@ -35,7 +33,7 @@ def input_configuration(tmp_path: Path, *, retained: bool) -> Path:
                 "kind": "mcp_server",
                 "id": "mcp-input",
                 "name": "Input",
-                "transport": {"command": sys.executable, "arguments": [str(server)]},
+                "transport": {"command": sys.executable, "arguments": [mcp_input_server.__file__]},
             }
         )
     )
@@ -258,7 +256,7 @@ async def test_child_input_scope_and_sticky_retention_are_not_parent_selection(t
             "child-input",
             "mcp-input",
             "child-binding",
-            StdioTransport(command=sys.executable, args=[str(tmp_path / "input_server.py")]),
+            StdioTransport(command=sys.executable, args=[mcp_input_server.__file__]),
         )
 
         async def authorize():

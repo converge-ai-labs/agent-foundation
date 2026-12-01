@@ -384,8 +384,7 @@ async def test_powershell_argv_preserves_script_boundaries(tmp_path: Path) -> No
     [
         ("Write-Error 'failed'", 1, "", "failed"),
         ("Write-Error 'failed'`", 1, "", "failed"),
-        ("param([string]$Text = 'done'); Write-Output $Text", 0, "done", ""),
-        ("Write-Error 'failed'; Write-Output 'done'", 0, "done", "failed"),
+        ("param([string]$Text = 'done'); Write-Error 'failed'; Write-Output $Text", 0, "done", "failed"),
         (" ", 0, "", ""),
         ("# comment", 0, "", ""),
     ],

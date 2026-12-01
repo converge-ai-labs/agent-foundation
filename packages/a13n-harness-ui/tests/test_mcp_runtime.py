@@ -1,8 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import sys
-from pathlib import Path
 
 import pytest
 from a13n_harness import AgentSpec, HarnessBuilder, HarnessEvent, HarnessExtensionEvent, RunBindings
@@ -12,66 +10,16 @@ from a13n_harness_ui.mcp_apps.connections import Connections as AppConnections
 from a13n_harness_ui.mcp_runtime.connections import Connections, HostClient, Operation, operation_context
 from a13n_harness_ui.mcp_runtime.inputs import Inputs, McpInputResponse
 from a13n_harness_ui.mcp_runtime.projection import HostToolset
-from fastmcp.client.transports import StdioTransport
+from fastmcp.client.transports import FastMCPTransport
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
+
+from .mcp_input_server import create_server
 
 pytestmark = pytest.mark.anyio
 
-_SERVER = """
-from fastmcp import FastMCP, Context
-from mcp.types import InputRequiredResult, ElicitRequest, ElicitRequestFormParams
-server = FastMCP("Input fixture")
-count = 0
-@server.tool
-async def confirm(ctx: Context) -> InputRequiredResult | dict:
-    global count
-    if ctx.input_responses is None:
-        return InputRequiredResult(input_requests={"confirm": ElicitRequest(params=ElicitRequestFormParams(
-            message="Confirm this operation", requested_schema={"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}
-        ))}, request_state="round-one")
-    response = ctx.input_responses["confirm"]
-    if isinstance(response, dict):
-        response = response.get("result", response)
-    else:
-        response = response.model_dump()
-    count += 1
-    return {"count": count, "state": ctx.request_state, "response": response}
-@server.tool
-async def legacy_confirm(ctx: Context) -> str:
-    answer = await ctx.elicit("Your name", str)
-    return answer.action
-@server.tool
-async def state_only(ctx: Context) -> InputRequiredResult | str:
-    global count
-    if ctx.request_state is None:
-        return InputRequiredResult(request_state="continue")
-    count += 1
-    return "completed"
-@server.tool
-def counter() -> int:
-    global count
-    count += 1
-    return count
-@server.tool
-async def scan(ctx: Context) -> str:
-    await ctx.report_progress(2, 4, "Scanning")
-    return "scanned"
-@server.resource("data://confirmation")
-async def confirmation_resource(ctx: Context) -> str:
-    answer = await ctx.elicit("Confirm resource", str)
-    return answer.action
-@server.prompt
-async def confirmation_prompt(ctx: Context) -> str:
-    answer = await ctx.elicit("Confirm prompt", str)
-    return answer.action
-server.run(transport="stdio", show_banner=False)
-"""
 
-
-def _transport(tmp_path: Path) -> StdioTransport:
-    path = tmp_path / "input_server.py"
-    path.write_text(_SERVER)
-    return StdioTransport(command=sys.executable, args=[str(path)], keep_alive=False)
+def _transport() -> FastMCPTransport:
+    return FastMCPTransport(create_server())
 
 
 async def _pending(inputs: Inputs):
@@ -84,12 +32,10 @@ async def _pending(inputs: Inputs):
 
 
 @pytest.mark.parametrize("protocol", ["2026-07-28"])
-async def test_retained_projection_does_not_own_client(tmp_path: Path, protocol: str) -> None:
+async def test_retained_projection_does_not_own_client(protocol: str) -> None:
     connections = Connections()
     try:
-        connection = await connections.acquire(
-            "thread-one", "counter", "recipe", _transport(tmp_path), protocol=protocol
-        )
+        connection = await connections.acquire("thread-one", "counter", "recipe", _transport(), protocol=protocol)
         for expected in (1, 2):
             async with HostToolset(connection) as toolset:
                 assert await toolset.direct_call_tool("counter", {}) == expected
@@ -97,22 +43,22 @@ async def test_retained_projection_does_not_own_client(tmp_path: Path, protocol:
         await connections.close_integration("thread-one", "counter")
         assert not connection.connected
         with pytest.raises(RuntimeError, match="explicit activation"):
-            await connections.acquire("thread-one", "counter", "recipe", _transport(tmp_path))
-        replacement = await connections.acquire("thread-one", "counter", "recipe", _transport(tmp_path), activate=True)
+            await connections.acquire("thread-one", "counter", "recipe", _transport())
+        replacement = await connections.acquire("thread-one", "counter", "recipe", _transport(), activate=True)
         assert replacement.generation != connection.generation
     finally:
         await connections.close()
 
 
 @pytest.mark.parametrize("protocol", ["2026-07-28", "legacy"])
-async def test_input_answers_active_operation_without_business_lane_lock(tmp_path: Path, protocol: str) -> None:
+async def test_input_answers_active_operation_without_business_lane_lock(protocol: str) -> None:
     async def changed(thread_id: str) -> None:
         assert thread_id == "thread-one"
 
     inputs = Inputs(changed)
     connections = Connections(input_handler=inputs)
     try:
-        connection = await connections.acquire("thread-one", "input", "recipe", _transport(tmp_path), protocol=protocol)
+        connection = await connections.acquire("thread-one", "input", "recipe", _transport(), protocol=protocol)
         operation = Operation(run_id="run-one", tool_call_id="call-one")
 
         async def call():
@@ -156,14 +102,14 @@ async def test_input_answers_active_operation_without_business_lane_lock(tmp_pat
         await connections.close()
 
 
-async def test_host_validation_rejects_bad_response_then_allows_correct_answer(tmp_path: Path) -> None:
+async def test_host_validation_rejects_bad_response_then_allows_correct_answer() -> None:
     async def changed(thread_id: str) -> None:
         pass
 
     inputs = Inputs(changed)
     connections = Connections(input_handler=inputs)
     try:
-        connection = await connections.acquire("thread-one", "input", "recipe", _transport(tmp_path))
+        connection = await connections.acquire("thread-one", "input", "recipe", _transport())
         task = asyncio.create_task(connection.client.call_tool_mcp("confirm", {}))
         request = await _pending(inputs)
         with pytest.raises(HarnessUiError, match="Invalid value for name"):
@@ -182,13 +128,13 @@ async def test_host_validation_rejects_bad_response_then_allows_correct_answer(t
         await connections.close()
 
 
-async def test_close_does_not_deadlock_waiting_input(tmp_path: Path) -> None:
+async def test_close_does_not_deadlock_waiting_input() -> None:
     async def changed(thread_id: str) -> None:
         pass
 
     inputs = Inputs(changed)
     connections = Connections(input_handler=inputs)
-    connection = await connections.acquire("thread-one", "input", "recipe", _transport(tmp_path))
+    connection = await connections.acquire("thread-one", "input", "recipe", _transport())
     task = asyncio.create_task(connection.client.call_tool_mcp("confirm", {}))
     await _pending(inputs)
     await asyncio.wait_for(connections.close(), 5)
@@ -196,14 +142,14 @@ async def test_close_does_not_deadlock_waiting_input(tmp_path: Path) -> None:
     assert inputs.requests({"thread-one"})[0].state == "unavailable"
 
 
-async def test_expired_input_is_reconciled_without_replay(tmp_path: Path) -> None:
+async def test_expired_input_is_reconciled_without_replay() -> None:
     async def changed(thread_id: str) -> None:
         pass
 
     inputs = Inputs(changed, timeout_seconds=0.1)
     connections = Connections(input_handler=inputs)
     try:
-        connection = await connections.acquire("thread-one", "input", "recipe", _transport(tmp_path))
+        connection = await connections.acquire("thread-one", "input", "recipe", _transport())
         result = await connection.client.call_tool_mcp("confirm", {})
         assert not result.is_error
         assert inputs.requests({"thread-one"})[0].state == "expired"
@@ -212,11 +158,11 @@ async def test_expired_input_is_reconciled_without_replay(tmp_path: Path) -> Non
         await connections.close()
 
 
-async def test_generic_projection_does_not_advertise_apps(tmp_path: Path) -> None:
+async def test_generic_projection_does_not_advertise_apps() -> None:
     connections = AppConnections()
     try:
         connection = await connections.acquire(
-            "thread-one", "generic", "recipe", _transport(tmp_path), client_factory=HostClient, extensions=()
+            "thread-one", "generic", "recipe", _transport(), client_factory=HostClient, extensions=()
         )
         assert type(connection.client) is HostClient
         assert connection.client.server_info.name == "Input fixture"
@@ -224,9 +170,7 @@ async def test_generic_projection_does_not_advertise_apps(tmp_path: Path) -> Non
         await connections.close()
 
 
-async def test_state_only_mrtr_round_rechecks_retired_generation(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_state_only_mrtr_round_rechecks_retired_generation(monkeypatch: pytest.MonkeyPatch) -> None:
     from a13n_harness_ui.mcp_runtime.connections import Connection
     from mcp.types import CallToolRequest
 
@@ -243,9 +187,7 @@ async def test_state_only_mrtr_round_rechecks_retired_generation(
     monkeypatch.setattr(Connection, "_before_request", check)
     connections = Connections()
     try:
-        connection = await connections.acquire(
-            "thread-one", "input", "recipe", _transport(tmp_path), protocol="2026-07-28"
-        )
+        connection = await connections.acquire("thread-one", "input", "recipe", _transport(), protocol="2026-07-28")
         async with HostToolset(connection):
             with pytest.raises(RuntimeError, match="retired"):
                 await connection.client.call_tool_mcp("state_only", {})
@@ -256,7 +198,7 @@ async def test_state_only_mrtr_round_rechecks_retired_generation(
         await connections.close()
 
 
-async def test_sdk_send_boundary_checks_every_business_round(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_sdk_send_boundary_checks_every_business_round(monkeypatch: pytest.MonkeyPatch) -> None:
     from a13n_harness_ui.mcp_runtime.connections import Connection
     from mcp.types import CallToolRequest
 
@@ -276,7 +218,7 @@ async def test_sdk_send_boundary_checks_every_business_round(tmp_path: Path, mon
     inputs = Inputs(changed)
     connections = Connections(input_handler=inputs)
     try:
-        connection = await connections.acquire("thread-one", "input", "recipe", _transport(tmp_path))
+        connection = await connections.acquire("thread-one", "input", "recipe", _transport())
         checks = 0
 
         async def authorize():
@@ -300,9 +242,9 @@ async def test_sdk_send_boundary_checks_every_business_round(tmp_path: Path, mon
         await connections.close()
 
 
-async def test_close_is_bounded_for_cancellation_resistant_operation(tmp_path: Path) -> None:
+async def test_close_is_bounded_for_cancellation_resistant_operation() -> None:
     connections = Connections(cleanup_timeout_seconds=0.05)
-    connection = await connections.acquire("thread-one", "input", "recipe", _transport(tmp_path))
+    connection = await connections.acquire("thread-one", "input", "recipe", _transport())
     entered, release = asyncio.Event(), asyncio.Event()
 
     async def resistant():
@@ -326,14 +268,14 @@ async def test_close_is_bounded_for_cancellation_resistant_operation(tmp_path: P
         await task
 
 
-async def test_response_after_expiry_cannot_win_the_timer_race(tmp_path: Path) -> None:
+async def test_response_after_expiry_cannot_win_the_timer_race() -> None:
     async def changed(thread_id):
         pass
 
     inputs = Inputs(changed)
     connections = Connections(input_handler=inputs)
     try:
-        connection = await connections.acquire("thread-one", "input", "recipe", _transport(tmp_path))
+        connection = await connections.acquire("thread-one", "input", "recipe", _transport())
         task = asyncio.create_task(connection.client.call_tool_mcp("confirm", {}))
         pending = await _pending(inputs)
         request = inputs._requests[pending.request_id]
@@ -371,14 +313,14 @@ def test_form_schema_allows_titled_selections_but_not_remote_or_sensitive_inputs
 
 
 @pytest.mark.parametrize("method", ["resource", "prompt"])
-async def test_resource_and_prompt_inputs_route_to_active_operation(tmp_path: Path, method: str) -> None:
+async def test_resource_and_prompt_inputs_route_to_active_operation(method: str) -> None:
     async def changed(thread_id):
         pass
 
     inputs = Inputs(changed)
     connections = Connections(input_handler=inputs)
     try:
-        connection = await connections.acquire("thread-one", "input", "recipe", _transport(tmp_path), protocol="legacy")
+        connection = await connections.acquire("thread-one", "input", "recipe", _transport(), protocol="legacy")
 
         async def call():
             token = operation_context.set(Operation(run_id="run-read", tool_call_id="call-read"))
@@ -402,7 +344,7 @@ async def test_resource_and_prompt_inputs_route_to_active_operation(tmp_path: Pa
         await connections.close()
 
 
-async def test_close_settles_startup_waiter_even_if_client_resists_cancellation(tmp_path: Path) -> None:
+async def test_close_settles_startup_waiter_even_if_client_resists_cancellation() -> None:
     from a13n_harness_ui.mcp_runtime.connections import Connection
 
     entered, release = asyncio.Event(), asyncio.Event()
@@ -424,7 +366,7 @@ async def test_close_settles_startup_waiter_even_if_client_resists_cancellation(
         "thread-one",
         "input",
         "recipe",
-        _transport(tmp_path),
+        _transport(),
         client_factory=ResistantClient,
         cleanup_timeout_seconds=0.05,
     )
@@ -447,7 +389,6 @@ async def test_run_caches_tools_but_next_run_lists_again(monkeypatch: pytest.Mon
     from a13n_harness_ui.composition.models import ResolvedMcpRecipe
     from a13n_harness_ui.configuration.models import McpRemoteTransport
     from fastmcp import FastMCP
-    from fastmcp.client.transports import FastMCPTransport
     from fastmcp.server.middleware import Middleware
     from pydantic_ai.messages import ModelRequest, ToolReturnPart
     from pydantic_ai.models.function import DeltaToolCall, FunctionModel
@@ -523,15 +464,15 @@ async def test_run_caches_tools_but_next_run_lists_again(monkeypatch: pytest.Mon
 
 
 @pytest.mark.parametrize("retained", [False, True])
-async def test_harness_ui_mcp_progress_correlates_model_call(tmp_path, retained):
+async def test_harness_ui_mcp_progress_correlates_model_call(retained):
     connections = Connections()
 
     async def prepare(ctx):
         async def create():
             if retained:
-                connection = await connections.acquire(ctx.deps.thread_id, "scan", "recipe", _transport(tmp_path))
+                connection = await connections.acquire(ctx.deps.thread_id, "scan", "recipe", _transport())
                 return HostToolset(connection)
-            return ProgressMCPToolset(InitializationRetryClient(_transport(tmp_path)), id="scan")
+            return ProgressMCPToolset(InitializationRetryClient(_transport()), id="scan")
 
         return create
 

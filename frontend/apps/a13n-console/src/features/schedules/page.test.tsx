@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import {
   act,
   cleanup,
+  fireEvent,
   render,
   screen,
   waitFor,
@@ -219,7 +220,9 @@ it("previews one-time timing, refuses expired input, and retries with the same r
     await screen.findByRole("button", { name: "Create schedule" }),
   );
   const dialog = screen.getByRole("dialog");
-  await user.type(within(dialog).getByLabelText("Name"), "Morning report");
+  fireEvent.change(within(dialog).getByLabelText("Name"), {
+    target: { value: "Morning report" },
+  });
   await user.click(within(dialog).getByRole("button", { name: "One time" }));
   await user.click(within(dialog).getByRole("button", { name: "Run at" }));
   const picker = within(screen.getByRole("dialog", { name: "Run at" }));
@@ -251,7 +254,9 @@ it("previews one-time timing, refuses expired input, and retries with the same r
   const expectedRunAt = new Date(futureYear, 1, 10, 9, 30, 15);
   await user.click(within(dialog).getByRole("combobox", { name: "Agent" }));
   await user.click(await screen.findByRole("option", { name: "Reporter" }));
-  await user.type(within(dialog).getByLabelText("Input"), "Report");
+  fireEvent.change(within(dialog).getByLabelText("Input"), {
+    target: { value: "Report" },
+  });
   await user.click(
     within(dialog).getByRole("button", { name: "Preview next times" }),
   );
@@ -367,7 +372,9 @@ async function openCreateDraft(
 
 it("returns unchanged and incomplete JSON drafts to fields without submitting", async () => {
   const { user, dialog, writes } = await openCreateDraft();
-  await user.type(dialog.getByLabelText("Input"), " unfinished ");
+  fireEvent.change(dialog.getByLabelText("Input"), {
+    target: { value: " unfinished " },
+  });
   await user.click(dialog.getByRole("button", { name: "JSON" }));
   await user.click(dialog.getByRole("button", { name: "Fields" }));
   expect((dialog.getByLabelText("Input") as HTMLTextAreaElement).value).toBe(
@@ -400,8 +407,12 @@ it("returns unchanged and incomplete JSON drafts to fields without submitting", 
 
 it("restores the latest form draft after malformed or structured JSON without losing other edits", async () => {
   const { user, dialog, writes } = await openCreateDraft();
-  await user.type(dialog.getByLabelText("Name"), "Local draft");
-  await user.type(dialog.getByLabelText("Input"), "Original input");
+  fireEvent.change(dialog.getByLabelText("Name"), {
+    target: { value: "Local draft" },
+  });
+  fireEvent.change(dialog.getByLabelText("Input"), {
+    target: { value: "Original input" },
+  });
   await user.click(dialog.getByRole("button", { name: "JSON" }));
   await user.clear(dialog.getByLabelText("Invocation JSON"));
   await user.paste(
@@ -439,8 +450,9 @@ it("restores the latest form draft after malformed or structured JSON without lo
         name: "Discard JSON changes and return to fields",
       }),
     ).toBeNull();
-    await user.clear(dialog.getByLabelText("Name"));
-    await user.type(dialog.getByLabelText("Name"), "Other edits kept");
+    fireEvent.change(dialog.getByLabelText("Name"), {
+      target: { value: "Other edits kept" },
+    });
     await user.click(dialog.getByRole("button", { name: "Fields" }));
     const recovery = within(
       screen.getByRole("dialog", { name: "Cannot switch to fields" }),
@@ -475,7 +487,9 @@ it("restores the latest form draft after malformed or structured JSON without lo
 
 it("dismisses only the nested error dialog with Escape and keeps the draft", async () => {
   const { user, dialog, writes } = await openCreateDraft();
-  await user.type(dialog.getByLabelText("Name"), "Retained draft");
+  fireEvent.change(dialog.getByLabelText("Name"), {
+    target: { value: "Retained draft" },
+  });
   await user.click(dialog.getByRole("button", { name: "JSON" }));
   await user.clear(dialog.getByLabelText("Invocation JSON"));
   await user.paste("{");
@@ -504,7 +518,9 @@ it("dismisses only the nested error dialog with Escape and keeps the draft", asy
 
 it("lets users correct JSON after a failed switch and still rejects invalid submissions", async () => {
   const { user, dialog, writes } = await openCreateDraft();
-  await user.type(dialog.getByLabelText("Name"), "Draft");
+  fireEvent.change(dialog.getByLabelText("Name"), {
+    target: { value: "Draft" },
+  });
   await user.click(dialog.getByRole("button", { name: "JSON" }));
   await user.clear(dialog.getByLabelText("Invocation JSON"));
   await user.paste("{");
@@ -588,8 +604,12 @@ it.each(["pinned", "default"])(
       dialog.getByRole("combobox", { name: "Agent revision (optional)" })
         .textContent,
     ).toContain(choice === "default" ? "Default" : "v1");
-    await user.type(dialog.getByLabelText("Name"), "Report");
-    await user.type(dialog.getByLabelText("Input"), "Hello");
+    fireEvent.change(dialog.getByLabelText("Name"), {
+      target: { value: "Report" },
+    });
+    fireEvent.change(dialog.getByLabelText("Input"), {
+      target: { value: "Hello" },
+    });
     await user.click(dialog.getByRole("button", { name: "Create schedule" }));
     await dialog.findByText("Temporary outage");
     expect(writes).toHaveLength(1);
@@ -709,10 +729,14 @@ it.each([false, true])(
     const createLabel = enableImmediately
       ? "Create and enable"
       : "Create schedule";
-    await user.type(within(dialog).getByLabelText("Name"), "Morning report");
+    fireEvent.change(within(dialog).getByLabelText("Name"), {
+      target: { value: "Morning report" },
+    });
     await user.click(within(dialog).getByRole("combobox", { name: "Agent" }));
     await user.click(await screen.findByRole("option", { name: "Reporter" }));
-    await user.type(within(dialog).getByLabelText("Input"), "Report");
+    fireEvent.change(within(dialog).getByLabelText("Input"), {
+      target: { value: "Report" },
+    });
     await user.click(
       within(dialog).getByRole("button", { name: "Preview next times" }),
     );
@@ -1045,7 +1069,9 @@ it("keeps an open draft's original ETag after a concurrent configuration change"
   expect(
     within(dialog).queryByRole("checkbox", { name: "Enable immediately" }),
   ).toBeNull();
-  await user.type(within(dialog).getByLabelText("Name"), " edited");
+  fireEvent.change(within(dialog).getByLabelText("Name"), {
+    target: { value: "Morning report edited" },
+  });
   version = 2;
   expect(controllers).toHaveLength(0);
   await user.click(
@@ -1111,7 +1137,9 @@ it("preserves an unchanged one-time instant when editing metadata after its time
     await screen.findByRole("button", { name: "Edit schedule" }),
   );
   const dialog = screen.getByRole("dialog");
-  await user.type(within(dialog).getByLabelText("Name"), " edited");
+  fireEvent.change(within(dialog).getByLabelText("Name"), {
+    target: { value: "Morning report edited" },
+  });
   await user.click(
     within(dialog).getByRole("button", { name: "Save changes" }),
   );

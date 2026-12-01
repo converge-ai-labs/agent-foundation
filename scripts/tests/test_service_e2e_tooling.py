@@ -177,22 +177,37 @@ def test_user_texts_excludes_runtime_context_without_losing_conversation_order(s
     assert user_texts({"body": {"messages": messages}}) == [contents[0], contents[4]]
 
 
-def _collect_scenarios(*arguments: str) -> set[str]:
-    result = subprocess.run(
-        [sys.executable, "-m", "e2e.service", "--collect-only", "-qq", *arguments],
-        cwd=ROOT,
-        # Parent runners can change verbosity; this subprocess needs one node ID per line.
-        env={**os.environ, "PYTEST_ADDOPTS": ""},
-        capture_output=True,
-        text=True,
-    )
-    assert result.returncode == 0, result.stdout + result.stderr
-    return {line for line in result.stdout.splitlines() if "::" in line}
-
-
 @pytest.fixture(scope="module")
 def collect_scenarios():
-    return cache(_collect_scenarios)
+    from e2e.service.__main__ import SUITE
+
+    @cache
+    def collect(*arguments: str) -> set[str]:
+        if not arguments:
+            # Exercise the installed interpreter and the public CLI once.
+            result = subprocess.run(
+                [sys.executable, "-m", "e2e.service", "--collect-only", "-qq"],
+                cwd=ROOT,
+                env={**os.environ, "PYTEST_ADDOPTS": ""},
+                capture_output=True,
+                text=True,
+            )
+            assert result.returncode == 0, result.stdout + result.stderr
+            return {line for line in result.stdout.splitlines() if "::" in line}
+
+        class Selected:
+            def pytest_collection_finish(self, session):
+                self.nodes = {item.nodeid for item in session.items}
+
+        selected = Selected()
+        # Let pytest and the journey conftest evaluate each real workflow expression.
+        with pytest.MonkeyPatch.context() as patch:
+            patch.delenv("PYTEST_ADDOPTS", raising=False)
+            status = pytest.main([str(SUITE), "--collect-only", "-q", *arguments], plugins=[selected])
+        assert status == pytest.ExitCode.OK
+        return selected.nodes
+
+    return collect
 
 
 def test_the_e2e_suite_collects_every_module_and_requires_opt_in_for_external_journeys(collect_scenarios):

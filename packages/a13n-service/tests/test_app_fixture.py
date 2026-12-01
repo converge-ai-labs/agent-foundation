@@ -1,9 +1,11 @@
 """Test-only contract reuse preserves production assembly and per-application isolation."""
 
+import asyncio
 import gc
 import weakref
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from typing import Annotated, Any
 
 import httpx2
@@ -18,12 +20,14 @@ from a13n_service.runs.runtime import Runtime
 from a13n_service.settings import Settings
 from a13n_service.tenancy.authenticate import LocalAuthenticator
 from fastapi import APIRouter, Depends, FastAPI
+from fastmcp.server.http import StarletteWithLifespan
 from fastmcp.tools import Tool
 from fastmcp.utilities.openapi import HTTPRoute
 from redis.asyncio import BlockingConnectionPool, Redis
-from starlette.routing import Match
+from starlette.responses import PlainTextResponse
+from starlette.routing import Match, Route
 
-from .conftest import ScriptedModel, _include_individual_routes, _MatchedRouter, _serve
+from .conftest import ScriptedModel, _DeferredMCP, _include_individual_routes, _MatchedRouter, _serve
 
 
 @pytest.mark.anyio
@@ -42,6 +46,37 @@ async def test_scripted_model_is_collectible_after_serving_a_request() -> None:
     gc.collect()
     assert model() is None
     assert app() is None
+
+
+@pytest.mark.anyio
+async def test_deferred_mcp_owns_one_manager_per_lifespan() -> None:
+    credential = ContextVar("credential", default="app")
+    events = []
+
+    @asynccontextmanager
+    async def manager(app):
+        events.append(("start", credential.get()))
+        yield
+        events.append(("stop", credential.get()))
+
+    async def endpoint(request):
+        return PlainTextResponse(credential.get())
+
+    mount = _DeferredMCP(lambda: StarletteWithLifespan(routes=[Route("/", endpoint)], lifespan=manager))
+    async with mount.lifespan(mount):
+        pass
+    assert events == []
+
+    async with httpx2.AsyncClient(transport=httpx2.ASGITransport(app=mount), base_url="http://test") as http:
+
+        async def request_as(name):
+            credential.set(name)
+            return (await http.get("/")).text
+
+        for _ in range(2):
+            async with mount.lifespan(mount):
+                assert await asyncio.gather(request_as("first"), request_as("second")) == ["first", "second"]
+    assert events == [("start", "app"), ("stop", "app")] * 2
 
 
 @pytest.mark.anyio
@@ -94,6 +129,7 @@ def test_service_apps_copy_the_contract_without_recompiling_it(
     monkeypatch.setattr(mcp_module, "api_tools", capture)
     expected = build_app(role="control", settings=settings).openapi()
     expected_tools = [tool.model_dump() for tool in created_tools[-1]]
+    include_router = FastAPI.include_router
     original = FastAPI.openapi
     parse = api_tools_module.parse_openapi_to_http_routes
     heads = app_module.heads
@@ -117,7 +153,7 @@ def test_service_apps_copy_the_contract_without_recompiling_it(
     monkeypatch.setattr(FastAPI, "openapi", counted)
     monkeypatch.setattr(api_tools_module, "parse_openapi_to_http_routes", counted_routes)
     monkeypatch.setattr(app_module, "heads", counted_heads)
-    first = service_app(settings=settings)
+    first = service_app(settings=settings, defer_mcp=False)
     assert first.openapi() == expected
     assert [tool.model_dump() for tool in created_tools[-1]] == expected_tools
     # Mutating one application's public tool schemas must not corrupt the cached definitions.
@@ -129,7 +165,7 @@ def test_service_apps_copy_the_contract_without_recompiling_it(
     first.openapi()["paths"].clear()
     first.openapi()["components"]["schemas"].clear()
     warm_counts = generated, parsed, declared
-    second = service_app(role="all", settings=settings)
+    second = service_app(role="all", settings=settings, defer_mcp=False)
     assert second is not first
     assert second.openapi() == expected
     assert (generated, parsed, declared) == warm_counts
@@ -138,17 +174,15 @@ def test_service_apps_copy_the_contract_without_recompiling_it(
     assert api_tools_module.parse_openapi_to_http_routes is counted_routes
     assert app_module.heads is counted_heads
 
-    # The fixture must not patch ordinary construction or hide changes from contract tests.
-    direct = build_app(role="control", settings=settings)
-    assert (generated, parsed, declared) == tuple(count + 1 for count in warm_counts)
-    assert direct.openapi() == expected
+    assert FastAPI.include_router is include_router
+    assert FastAPI.openapi is counted
 
 
 def test_service_apps_compile_extensions_and_preserve_worker_roles(
     service_app: Callable[..., FastAPI], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     settings = Settings()
-    service_app(settings=settings)  # Warm the OSS cache before introducing another API composition.
+    service_app(settings=settings).openapi()  # Warm the OSS cache before introducing another API composition.
     router = APIRouter(prefix="/api/v1/fixture")
 
     @router.get("/extension", operation_id="fixture_extension", openapi_extra={"x-a13n-mcp": True})

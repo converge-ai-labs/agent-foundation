@@ -17,7 +17,7 @@ from .test_configuration_protocol import HEADERS, settled
 from .test_interactive_protocol import listener
 from .test_thread_repository import _configuration, _initial
 
-pytestmark = pytest.mark.anyio
+pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("migrated_databases")]
 
 
 async def test_star_metadata_preserves_recency_checkpoint_and_version_boundaries(tmp_path):

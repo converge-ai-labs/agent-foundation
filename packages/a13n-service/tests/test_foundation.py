@@ -1,16 +1,15 @@
 """The assembled control process serves authenticated requests over the template schema."""
 
 import pytest
-from a13n_service.app import build_app
 from a13n_service.settings import Settings
 
 pytestmark = pytest.mark.anyio
 
 
 @pytest.fixture(scope="module")
-def contract() -> dict:
+def contract(service_app) -> dict:
     """The OpenAPI document, generated once for the contract checks."""
-    return build_app(settings=Settings()).openapi()
+    return service_app(settings=Settings()).openapi()
 
 
 async def test_control_process_is_ready_and_authenticates(service) -> None:  # type: ignore[no-untyped-def]

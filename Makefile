@@ -81,15 +81,7 @@ examples-test: examples-sync ## Run focused example tests
 
 .PHONY: examples-smoke
 examples-smoke: examples-sync ## Run every offline example path
-	@(cd examples/plugins && uv run --locked plugin-example-capability-agent-spec)
-	@(cd examples/plugins && uv run --locked plugin-example-capability-code)
-	@(cd examples/plugins && uv run --locked plugin-example-environment-entrypoint)
-	@(cd examples/plugins && uv run --locked plugin-example-environment-code)
-	@(cd examples/plugins && uv run --locked plugin-example-environment-extension-entrypoint)
-	@(cd examples/plugins && uv run --locked plugin-example-environment-extension-code)
-	@(cd examples/plugins && uv run --locked plugin-example-harness-entrypoint)
-	@(cd examples/plugins && uv run --locked plugin-example-harness-code)
-	@(cd examples/plugins && uv run --locked python -m a13n_plugin_examples.demo_web)
+	@(cd examples/plugins && uv run --locked python smoke.py)
 	@workspace_dir=$$(mktemp -d); trap 'rm -rf "$$workspace_dir"' EXIT; \
 		(cd examples/environment-provider && uv run --locked environment-provider-example direct_local --workspace "$$workspace_dir")
 	@state_dir=$$(mktemp -d); trap 'rm -rf "$$state_dir"' EXIT; \

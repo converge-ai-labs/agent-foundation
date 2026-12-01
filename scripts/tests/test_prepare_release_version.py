@@ -4,6 +4,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -39,8 +40,6 @@ RELEASE_FILES = (
     ],
 )
 def test_pydantic_ai_dependencies_pin_the_reviewed_minor_line(manifest: str) -> None:
-    import tomllib
-
     project = tomllib.loads((REPOSITORY_ROOT / manifest).read_text())["project"]
     requirements = [
         requirement
@@ -163,6 +162,14 @@ def test_prepares_only_component_files_and_is_idempotent(
     after = snapshot(tmp_path)
     assert {path for path in RELEASE_FILES if before[path] != after[path]} == changed_paths
 
+    # The shared lock may change, but releases may only advance this group's workspace packages.
+    for package in tomllib.loads(after[Path("uv.lock")].decode())["package"]:
+        source = package["source"]
+        directory = source.get("editable") or source.get("virtual")
+        if directory is not None:
+            versioned = Path(directory) / "pyproject.toml" in changed_paths
+            assert package["version"] == ("9.8.7" if versioned else "0.0.0"), package["name"]
+
     check_result = run_script(CHECKER, tmp_path, component, "9.8.7")
     assert check_result.returncode == 0, check_result.stderr
 
@@ -228,8 +235,6 @@ def test_logging_and_service_release_independently(tmp_path: Path, logging_versi
 
 
 def test_release_sequence_preserves_consumer_requirements(tmp_path: Path) -> None:
-    import tomllib
-
     from packaging.requirements import Requirement
 
     copy_release_files(tmp_path)
@@ -270,85 +275,6 @@ def test_release_sequence_preserves_consumer_requirements(tmp_path: Path) -> Non
             pin = f"=={released_versions['a13n-harness']}"
             assert harness.endswith(pin)
             assert f"a13n-stream-protocol{pin}" in manifest["project"]["dependencies"]
-
-
-def test_harness_release_does_not_version_harness_ui_or_service(tmp_path: Path) -> None:
-    copy_release_files(tmp_path)
-
-    result = run_script(PREPARER, tmp_path, "a13n-harness", "9.8.7")
-
-    assert result.returncode == 0, result.stderr
-    ui_result = run_script(CHECKER, tmp_path, "a13n-harness-ui", "0.0.0")
-    assert ui_result.returncode == 0, ui_result.stderr
-    service_result = run_script(CHECKER, tmp_path, "a13n-service", "0.0.0")
-    assert service_result.returncode == 0, service_result.stderr
-
-
-def test_harness_ui_release_does_not_version_harness_or_service(tmp_path: Path) -> None:
-    copy_release_files(tmp_path)
-    select_harness_pin(tmp_path, "a13n-harness-ui")
-
-    result = run_script(PREPARER, tmp_path, "a13n-harness-ui", "9.8.7")
-
-    assert result.returncode == 0, result.stderr
-    harness_result = run_script(CHECKER, tmp_path, "a13n-harness", "0.0.0")
-    assert harness_result.returncode == 0, harness_result.stderr
-    service_result = run_script(CHECKER, tmp_path, "a13n-service", "0.0.0")
-    assert service_result.returncode == 0, service_result.stderr
-
-
-def test_harness_release_does_not_version_a13n_envd_packages(tmp_path: Path) -> None:
-    copy_release_files(tmp_path)
-
-    result = run_script(PREPARER, tmp_path, "a13n-harness", "9.8.7")
-
-    assert result.returncode == 0, result.stderr
-    check_result = run_script(CHECKER, tmp_path, "a13n-envd", "0.0.0")
-    assert check_result.returncode == 0, check_result.stderr
-
-
-def test_a13n_service_release_does_not_version_harness_or_harness_ui(tmp_path: Path) -> None:
-    copy_release_files(tmp_path)
-
-    result = run_script(PREPARER, tmp_path, "a13n-service", "9.8.7")
-
-    assert result.returncode == 0, result.stderr
-    harness_result = run_script(CHECKER, tmp_path, "a13n-harness", "0.0.0")
-    assert harness_result.returncode == 0, harness_result.stderr
-    ui_result = run_script(CHECKER, tmp_path, "a13n-harness-ui", "0.0.0")
-    assert ui_result.returncode == 0, ui_result.stderr
-
-
-def test_a13n_service_release_does_not_version_a13n_envd_client(tmp_path: Path) -> None:
-    copy_release_files(tmp_path)
-
-    result = run_script(PREPARER, tmp_path, "a13n-service", "9.8.7")
-
-    assert result.returncode == 0, result.stderr
-    check_result = run_script(CHECKER, tmp_path, "a13n-envd", "0.0.0")
-    assert check_result.returncode == 0, check_result.stderr
-
-
-def test_a13n_envd_release_does_not_version_service_packages(tmp_path: Path) -> None:
-    copy_release_files(tmp_path)
-
-    result = run_script(PREPARER, tmp_path, "a13n-envd", "9.8.7")
-
-    assert result.returncode == 0, result.stderr
-    check_result = run_script(CHECKER, tmp_path, "a13n-service", "0.0.0")
-    assert check_result.returncode == 0, check_result.stderr
-
-
-def test_a13n_envd_release_does_not_version_harness_or_harness_ui(tmp_path: Path) -> None:
-    copy_release_files(tmp_path)
-
-    result = run_script(PREPARER, tmp_path, "a13n-envd", "9.8.7")
-
-    assert result.returncode == 0, result.stderr
-    harness_result = run_script(CHECKER, tmp_path, "a13n-harness", "0.0.0")
-    assert harness_result.returncode == 0, harness_result.stderr
-    ui_result = run_script(CHECKER, tmp_path, "a13n-harness-ui", "0.0.0")
-    assert ui_result.returncode == 0, ui_result.stderr
 
 
 @pytest.mark.parametrize(
@@ -574,8 +500,6 @@ def test_same_group_pins_preserve_extras(tmp_path: Path, version: str) -> None:
 
 @pytest.mark.parametrize("component", ["a13n-service", "a13n-harness-ui"])
 def test_consumer_contract_line_is_injected_without_changing_source_versions(tmp_path: Path, component: str) -> None:
-    import tomllib
-
     copy_release_files(tmp_path)
     source_path = tmp_path / f"packages/{component}/pyproject.toml"
     source = tomllib.loads(source_path.read_text())

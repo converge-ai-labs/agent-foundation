@@ -29,6 +29,7 @@ def source(root):
     return DirectLocalSource(
         DirectLocalEnvironmentConfiguration(
             root=DirectLocalRootConfiguration(path=root),
+            terminate_grace_seconds=0.1,
             shell_profiles=(DirectLocalShellProfile(profile_id="default", executable=Path("/bin/sh")),),
         ),
         environment_id="runtime-shell",
