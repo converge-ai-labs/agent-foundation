@@ -139,7 +139,10 @@ def postgres_url() -> Iterator[str]:
         .with_env("POSTGRES_HOST_AUTH_METHOD", "trust")
         # A disposable cluster needs no crash safety; skipping fsync starts it seconds sooner.
         .with_env("POSTGRES_INITDB_ARGS", "--no-sync")
-        .with_command("postgres -c fsync=off")
+        # Each worker holds a template and short-lived clones. Keep their catalog files off the runner disk;
+        # checkpoint well below the mount's size so WAL does not displace a live test database.
+        .with_kwargs(tmpfs={"/var/lib/postgresql/data": "rw,size=512m"})
+        .with_command("postgres -c fsync=off -c max_wal_size=128MB -c min_wal_size=32MB")
     )
     with container as postgres:
         yield postgres.get_connection_url()
@@ -334,6 +337,15 @@ class _DeferredMCP:
         await self.server(scope, receive, send)
 
 
+def http_app(distribution: Distribution = OSS, **options: Any) -> FastAPI:
+    """Preserve this distribution's real routes and schema, starting each MCP transport on demand."""
+    with pytest.MonkeyPatch.context() as patch:
+        for name in ("build_mcp", "build_platform_mcp"):
+            factory = getattr(app_module, name)
+            patch.setattr(app_module, name, lambda *args, factory=factory: _DeferredMCP(partial(factory, *args)))
+        return build_app(distribution, **options)
+
+
 @pytest.fixture(scope="session")
 def service_app() -> Callable[..., FastAPI]:
     """Compile fixed OSS definitions once per worker.
@@ -385,15 +397,11 @@ def service_app() -> Callable[..., FastAPI]:
 
         # Assembly is synchronous: restore the production builders before entering any asynchronous lifespan.
         with pytest.MonkeyPatch.context() as patch:
-            if defer_mcp:
-                patch.setattr(app_module, "build_mcp", lambda *args: _DeferredMCP(partial(assemble, *args)))
-                platform = app_module.build_platform_mcp
-                patch.setattr(app_module, "build_platform_mcp", lambda *args: _DeferredMCP(partial(platform, *args)))
-            else:
-                patch.setattr(app_module, "build_mcp", assemble)
+            patch.setattr(app_module, "build_mcp", assemble)
             patch.setattr(app_module, "heads", lambda _: expected)
             patch.setattr(FastAPI, "include_router", include_router)
-            app = build_app(distribution, role=role, settings=settings, console=console)
+            builder = http_app if defer_mcp else build_app
+            app = builder(distribution, role=role, settings=settings, console=console, apps=())
         # Schema generation must see the original included routes. Dispatch wrappers are only for requests.
         if defer_mcp:
             original_routes = app.routes.copy()

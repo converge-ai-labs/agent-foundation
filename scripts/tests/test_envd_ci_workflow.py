@@ -44,6 +44,7 @@ def test_clipboard_ci_prevents_xvfb_reset_between_serial_tests():
     step = next(step for step in job["steps"] if step["name"] == "Test native X11 clipboard under Xvfb")
     assert step["if"] == "matrix.linux && matrix.envd-variant == 'default'"
     assert 'xvfb-run -a -s "-screen 0 1280x1024x24 -noreset"' in step["run"]
+    assert '--no-default-features --features "${{ matrix.features }}"' in step["run"]
     assert "--lib clipboard -- --include-ignored --test-threads=1" in step["run"]
 
 
@@ -152,9 +153,18 @@ def test_native_accessibility_reuses_the_test_binary_without_standalone_rebuild(
         for step in jobs["daemon"]["steps"]
         if step["name"] == "Test native AT-SPI in an isolated desktop and user bus"
     )
+    assert accessibility["env"]["ENVD_CARGO_ARGS"] == "--no-default-features"
     assert accessibility["env"]["ENVD_BINARY"] == "${{ github.workspace }}/target/debug/a13n-envd"
     commands = subprocess.run(
-        ["make", "--dry-run", "accessibility-linux-test", "ENVD_CARGO_PROFILE=dev", "ENVD_BINARY=/tmp/prebuilt-envd"],
+        [
+            "make",
+            "--dry-run",
+            "accessibility-linux-test",
+            "ENVD_CARGO_PROFILE=dev",
+            "ENVD_CARGO_ARGS=--no-default-features",
+            "ENVD_FEATURES=desktop",
+            "ENVD_BINARY=/tmp/prebuilt-envd",
+        ],
         cwd=WORKFLOW.parents[2],
         capture_output=True,
         text=True,
@@ -162,6 +172,7 @@ def test_native_accessibility_reuses_the_test_binary_without_standalone_rebuild(
     ).stdout
     assert "cargo build" not in commands
     assert 'cargo test --profile "dev"' in commands
+    assert '--features "desktop" --lib accessibility::linux --no-default-features --' in commands
     assert 'A13N_ENVD_TEST_BINARY="/tmp/prebuilt-envd"' in commands
 
 

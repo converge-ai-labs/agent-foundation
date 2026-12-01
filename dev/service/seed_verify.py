@@ -174,7 +174,7 @@ def _resources(api: Api, index: dict[str, str]) -> Iterator[Check]:
 
 def _execution(api: Api, index: dict[str, str]) -> Iterator[Check]:
     threads = {thread["id"]: thread for thread in api.items("/api/v1/threads")}
-    runs = {run["id"]: run for thread in threads for run in api.items(f"/api/v1/threads/{thread}/runs")}
+    runs = {run["id"]: run for run in api.items("/api/v1/runs") if run["thread_id"] in threads}
 
     def run(name: str) -> Json:
         return runs[index[name]]

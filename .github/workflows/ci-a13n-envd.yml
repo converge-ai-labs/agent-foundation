@@ -493,7 +493,7 @@ jobs:
           set -o pipefail
           # Tests close every X client between cases; keep the server from
           # resetting while the next test connects.
-          xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" cargo test --locked --package a13n-envd --features "${{ matrix.features }}" --lib clipboard -- --include-ignored --test-threads=1 2>&1 | tee test-results/clipboard-x11.log
+          xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" cargo test --locked --package a13n-envd --no-default-features --features "${{ matrix.features }}" --lib clipboard -- --include-ignored --test-threads=1 2>&1 | tee test-results/clipboard-x11.log
 
       - name: Set up uv for native EIP tests
         uses: astral-sh/setup-uv@v6
@@ -508,6 +508,7 @@ jobs:
         env:
           ENVD_FEATURES: ${{ matrix.features }}
           ENVD_CARGO_PROFILE: dev
+          ENVD_CARGO_ARGS: --no-default-features
           # Reuse cargo test's binary; a standalone cargo build changes the
           # dev-dependency feature graph and needlessly rebuilds dependencies.
           ENVD_BINARY: ${{ github.workspace }}/target/debug/a13n-envd

@@ -163,10 +163,8 @@ async def peer(request, tmp_path):
         # Real shipped helper under an unprivileged local uid and deterministic umask.
         peer.controls.append(argv)
         process = await asyncio.create_subprocess_exec(
-            sys.executable,
-            "-c",
-            "import os,sys; os.umask(0o027); os.execv(sys.argv[1],sys.argv[1:])",
             *argv,
+            umask=0o027,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )

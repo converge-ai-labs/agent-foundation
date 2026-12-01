@@ -248,7 +248,8 @@ async def test_native_powershell_unicode_and_quoting(tmp_path: Path, shell: str)
         result = await processes.exec(
             CommandRequest(
                 command=ShellCommand(
-                    profile_id="powershell", script="Write-Output '中文 \"quoted\"'; Write-Error '中文 failure'; exit 7"
+                    profile_id="powershell",
+                    script=r"""'中文 "quoted"'; Microsoft.PowerShell.Utility\Write-Error '中文 failure'; exit 7""",
                 ),
                 environment=CommandEnvironment(
                     set={key: os.environ[key] for key in ("SYSTEMROOT", "PATH") if key in os.environ}
@@ -260,8 +261,9 @@ async def test_native_powershell_unicode_and_quoting(tmp_path: Path, shell: str)
         assert result.output.stdout.inline is not None
         assert result.output.stdout.inline.decode().strip() == '中文 "quoted"'
         assert result.output.stderr.inline is not None
-        assert "中文 failure" in result.output.stderr.inline.decode()
-        assert "CLIXML" not in result.output.stderr.inline.decode()
+        stderr = result.output.stderr.inline.decode()
+        assert "中文 failure" in stderr
+        assert "CLIXML" not in stderr and "CouldNotAutoLoadModule" not in stderr
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows signal contract")
@@ -382,9 +384,14 @@ async def test_powershell_argv_preserves_script_boundaries(tmp_path: Path) -> No
 @pytest.mark.parametrize(
     "script, code, stdout, stderr",
     [
-        ("Write-Error 'failed'", 1, "", "failed"),
+        (r"Microsoft.PowerShell.Utility\Write-Error 'failed'", 1, "", "failed"),
         ("Write-Error 'failed'`", 1, "", "failed"),
-        ("param([string]$Text = 'done'); Write-Error 'failed'; Write-Output $Text", 0, "done", "failed"),
+        (
+            r"param([string]$Text = 'done'); Microsoft.PowerShell.Utility\Write-Error 'failed'; $Text",
+            0,
+            "done",
+            "failed",
+        ),
         (" ", 0, "", ""),
         ("# comment", 0, "", ""),
     ],
@@ -405,7 +412,7 @@ async def test_native_powershell_exit_status_and_text(tmp_path, shell, script, c
     actual_stderr = (result.output.stderr.inline or b"").decode()
     assert actual_stdout == stdout
     assert stderr in actual_stderr if stderr else not actual_stderr
-    assert "CLIXML" not in actual_stderr
+    assert "CLIXML" not in actual_stderr and "CouldNotAutoLoadModule" not in actual_stderr
 
 
 @pytest.mark.parametrize("shell", ["pwsh", "powershell"])

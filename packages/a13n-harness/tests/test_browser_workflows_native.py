@@ -770,7 +770,8 @@ async def test_nested_scaled_cross_site_frames_with_shadow_form(native_browser, 
         frames = list(backend.page.frames.values())
         assert len(frames) == 4
         assert len({frame.session for frame in frames}) == (2 if mixed else 4)
-        for value in ("Ada", "Grace", "Lin"):
+        # Fill an empty field, then replace the existing value in the same frame.
+        for value in ("Ada", "Grace"):
             result = json.loads(
                 await call(
                     "browser_act",

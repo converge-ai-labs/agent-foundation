@@ -31,10 +31,8 @@ def guest_files(tmp_path):
     async def execute(argv, timeout):
         # Set a deterministic umask only in the child, preserving the test runner's process-wide mask.
         process = await asyncio.create_subprocess_exec(
-            sys.executable,
-            "-c",
-            "import os,sys; os.umask(0o027); os.execv(sys.argv[1], sys.argv[1:])",
             *argv,
+            umask=0o027,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )

@@ -53,4 +53,6 @@ make frontend-check-all
 
 The production build is emitted to `dist/`. The Service serves it with the API on one origin: `make a13n-service-assets` places it in the `a13n-service` package, and the Service image builds it in its own stage. The design system showcase remains in `frontend/packages/a13n-ui/dev`.
 
-Console tests use Node.js for `*.test.ts` and jsdom for browser/React `*.test.tsx` files. Only the latter load the DOM setup. Both run under `test`; use `--project=unit` or `--project=dom` for an explicit subset. Keep real keyboard interactions where they are under test; paste complete fixture URLs when only the resulting value matters. Timer behavior uses Vitest fake timers rather than waiting for wall-clock delays.
+Console tests use Node.js for `*.test.ts` and the Service client transport test. Browser and React `*.test.tsx` files use jsdom and load the DOM setup. The `test` command runs all projects. Use `--project='unit*'` for all Node.js tests or `--project=dom` for jsdom tests. The `unit-shared-modules` project reuses imports across selected Node.js suites whose mutable state stays local to each test. Keep suites that mock modules, change globals, or mutate shared state isolated.
+
+Keep real keyboard interactions where they are under test. Paste complete fixture URLs when only the resulting value matters. Use Vitest fake timers when testing timer behavior.

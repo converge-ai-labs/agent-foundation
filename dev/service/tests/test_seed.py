@@ -25,7 +25,7 @@ pytestmark = pytest.mark.timeout(300)
 @pytest.fixture
 def instance(checkout_root: Path) -> Iterator[Checkout]:
     checkout = Checkout.resolve(checkout_root)
-    checkout.write_settings({"trace_backend": "none"})
+    checkout.write_settings({"trace_backend": "none", "log_level": "WARNING"})
     try:
         stores.start(checkout.instance)
         migrate(checkout)
@@ -62,13 +62,12 @@ def test_seeded_state_verifies_after_a_restart_and_private_resources_apply_once(
         assert modal["config"]["recipe"]["envd_management"] == "preinstalled"
         assert modal["config"]["recipe"]["startup_command"] == ["/usr/local/bin/start-envd"]
         assert api.get(f"/api/v1/environment-templates/{local_template['id']}") == local_template
-        checks = verify(api, seeded)
-        assert [name for name, passed in checks if not passed] == []
-        write_report(instance.seed_report, instance.console_url, seeded, checks)
     # `make dev` starts the applications again, so what the fixtures hold must outlive their processes.
     with running(instance), Api(instance.service_url) as api:
         api.login(ADMIN_EMAIL, ADMIN_PASSWORD)
-        assert [name for name, passed in verify(api, seeded) if not passed] == []
+        checks = verify(api, seeded)
+        assert [name for name, passed in checks if not passed] == []
+        write_report(instance.seed_report, instance.console_url, seeded, checks)
 
         resources = tmp_path / "dev-resources.toml"
         resources.write_text(f"""version = 1

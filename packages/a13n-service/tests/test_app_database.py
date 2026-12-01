@@ -23,6 +23,8 @@ from click.testing import CliRunner
 from sqlalchemy import Column, ForeignKey, Integer, String, Table, create_engine, inspect, select, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
+from .conftest import http_app
+
 
 @pytest.fixture
 def app_database(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -411,7 +413,7 @@ async def test_installed_app_auto_migration_options(settings, app_database, monk
                 )
             }
         )
-        app = assembly.build_app(settings=config, apps=installed, role=role)
+        app = http_app(settings=config, apps=installed, role=role)
         with monkeypatch.context() as patch:
             patch.setattr(apps, "heads", lambda *args: pytest.fail("Reloaded installed migration heads"))
             with pytest.raises(StartupReached if prepared else RuntimeError):

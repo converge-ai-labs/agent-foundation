@@ -27,7 +27,6 @@ pytestmark = pytest.mark.anyio
 async def test_worker_post_run_seals_before_replay_and_publishes_in_app_db(
     app_database,  # noqa: F811
     settings,
-    service_app,
     scripted_model,
     runs_kit,
     monkeypatch,
@@ -97,7 +96,7 @@ async def test_worker_post_run_seals_before_replay_and_publishes_in_app_db(
 
     monkeypatch.setattr(_Factory, "create_plugin", lambda *_: Reports())
     worker = settings.worker.model_copy(update={"slots": 1})
-    async with _skill_service(settings.model_copy(update={"worker": worker}), service_app, "all") as service:
+    async with _skill_service(settings.model_copy(update={"worker": worker}), assembly.build_app, "all") as service:
         await toggle(service, True)
         provider = await service.client.post(
             f"{service.api}/model-providers",

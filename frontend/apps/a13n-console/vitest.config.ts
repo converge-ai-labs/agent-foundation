@@ -1,4 +1,18 @@
 import { defineConfig } from "vitest/config";
+
+// These suites share expensive imports and keep mutable state local to each test.
+// Keep suites that mock modules, change globals or mutate shared state isolated.
+const sharedModuleTests = [
+  "src/features/agents/{configuration,reviewer,transfer-dependencies,transfer}.test.ts",
+  "src/features/conversations/{api,format,lifecycle,projection,request,resubmit,timeline}.test.ts",
+  "src/features/conversations/transcript/{entry-language,items,thread-runs}.test.ts",
+  "src/features/{credentials/session-policy,environments/creation-notice,monitoring/labels}.test.ts",
+  "src/features/models/{provider-brand,provider-headers}.test.ts",
+  "src/features/schedules/{invocation-draft,json-draft}.test.ts",
+  "src/features/{traces/sorting,usage/values,web/credential-state}.test.ts",
+  "src/shared/quantity.test.ts",
+];
+
 export default defineConfig({
   // PromQL publishes both formats without exports; use its ESM entry like Vite.
   resolve: {
@@ -44,6 +58,16 @@ export default defineConfig({
         test: {
           name: "unit",
           include: ["src/**/*.test.ts", "src/service-client/**/*.test.mjs"],
+          exclude: sharedModuleTests,
+          environment: "node",
+        },
+      },
+      {
+        extends: true,
+        test: {
+          name: "unit-shared-modules",
+          include: sharedModuleTests,
+          isolate: false,
           environment: "node",
         },
       },

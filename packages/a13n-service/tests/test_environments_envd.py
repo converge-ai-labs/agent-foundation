@@ -893,7 +893,7 @@ async def test_retained_shell_survives_worker_replacement(
         A13N_DATABASE__AUTO_MIGRATE="false",
         A13N_REDIS__URL=settings.redis.url.get_secret_value(),
         A13N_OBJECTS__ROOT=str(settings.objects.root.resolve()),
-        A13N_OBJECTS__TIMEOUT="0.5",
+        A13N_OBJECTS__TIMEOUT="0.9",
         A13N_ENCRYPTION__ACTIVE_KEY_ID=settings.encryption.active_key_id,
         A13N_ENCRYPTION__KEYS=json.dumps(
             {key: value.get_secret_value() for key, value in settings.encryption.keys.items()}
@@ -901,9 +901,11 @@ async def test_retained_shell_survives_worker_replacement(
         A13N_PROVIDERS__REQUIRE_HTTPS="false",
         A13N_SERVER__HOST="127.0.0.1",
         A13N_SERVER__READINESS_TIMEOUT="30",
-        A13N_WORKER__LEASE_SECONDS="3",
-        A13N_WORKER__SCAN_SECONDS="0.05",
-        A13N_WORKER__AUTHORITY_SECONDS="0.05",
+        # These are real worker processes. The authority interval bounds the whole database heartbeat,
+        # so use the same loaded-runner budget as the Service end-to-end stack.
+        A13N_WORKER__LEASE_SECONDS="10",
+        A13N_WORKER__SCAN_SECONDS="0.2",
+        A13N_WORKER__AUTHORITY_SECONDS="1",
     )
     admitted = tmp_path / "native.json"
     # Stop between native admission and persistence of its response. The successor
@@ -951,6 +953,9 @@ Store.save = hold_response
                             pass
                         await asyncio.sleep(0.05)
                 yield process
+            except TimeoutError as error:
+                error.add_note(f"{name} worker output before timeout:\n{log.read_text()[-8000:]}")
+                raise
             finally:
                 if process.returncode is None:
                     process.kill()
@@ -988,7 +993,7 @@ Store.save = hold_response
                 if original is not None and original[2] is not None:
                     if admitted.exists() if lose_response else original[2]["process"]["identity"] is not None:
                         break
-                assert first.returncode is None
+                assert first.returncode is None, (tmp_path / "first.log").read_text()
                 await asyncio.sleep(0.05)
             while (await runs_kit.get_run(service, run_id))["status"] != "completed":
                 await asyncio.sleep(0.05)

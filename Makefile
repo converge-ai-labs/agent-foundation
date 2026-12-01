@@ -44,8 +44,8 @@ ENVD_PROFILE_DIR = $(if $(filter dev,$(ENVD_CARGO_PROFILE)),debug,$(ENVD_CARGO_P
 
 .PHONY: accessibility-linux-test
 accessibility-linux-test: ## Test Linux AT-SPI against disposable GTK and native D-Bus providers
-	$(if $(ENVD_BINARY),@test -x "$(ENVD_BINARY)",cargo build --profile "$(ENVD_CARGO_PROFILE)" --locked --package a13n-envd --features "$(ENVD_FEATURES)")
-	CARGO_HOME="$${CARGO_HOME:-$$HOME/.cargo}" RUSTUP_HOME="$${RUSTUP_HOME:-$$HOME/.rustup}" bash dev/fixtures/linux-desktop/test-accessibility.sh cargo test --profile "$(ENVD_CARGO_PROFILE)" --locked --package a13n-envd --features "$(ENVD_FEATURES)" --lib accessibility::linux -- --include-ignored --test-threads=1
+	$(if $(ENVD_BINARY),@test -x "$(ENVD_BINARY)",cargo build --profile "$(ENVD_CARGO_PROFILE)" --locked --package a13n-envd --features "$(ENVD_FEATURES)" $(ENVD_CARGO_ARGS))
+	CARGO_HOME="$${CARGO_HOME:-$$HOME/.cargo}" RUSTUP_HOME="$${RUSTUP_HOME:-$$HOME/.rustup}" bash dev/fixtures/linux-desktop/test-accessibility.sh cargo test --profile "$(ENVD_CARGO_PROFILE)" --locked --package a13n-envd --features "$(ENVD_FEATURES)" --lib accessibility::linux $(ENVD_CARGO_ARGS) -- --include-ignored --test-threads=1
 	A13N_ENVD_TEST_BINARY="$(if $(ENVD_BINARY),$(ENVD_BINARY),$(CURDIR)/target/$(ENVD_PROFILE_DIR)/a13n-envd)" bash dev/fixtures/linux-desktop/test-accessibility.sh uv run --locked --package a13n-harness --group test --no-default-groups pytest packages/a13n-harness/tests/test_accessibility_linux_native.py -q
 
 .PHONY: accessibility-chromium-test

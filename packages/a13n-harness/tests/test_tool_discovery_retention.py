@@ -621,7 +621,9 @@ async def test_search_noise_cannot_evict_a_called_tool(monkeypatch):
         [
             ("search_tools", {"queries": ["double"]}),
             ("double", {"value": 1}),
-            *[("search_tools", {"queries": ["triple"]}) for _ in range(39)],
+            # Two uncalled searches exceed the one-tool retention limit.
+            ("search_tools", {"queries": ["triple"]}),
+            ("search_tools", {"queries": ["triple"]}),
             ("summarize", {"content": "Continue"}),
         ],
     )

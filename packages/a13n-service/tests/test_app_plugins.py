@@ -30,7 +30,7 @@ from fastapi import Depends
 from sqlalchemy import select, update
 from sqlalchemy.exc import DBAPIError
 
-from .conftest import EMAIL, PASSWORD, if_match
+from .conftest import EMAIL, PASSWORD, http_app, if_match
 from .test_agents import HELPER, HELPER_REVISION, PLUGINS, config, resolved
 from .test_tenancy import join
 
@@ -105,7 +105,7 @@ async def apps_service(serve, monkeypatch, tmp_path):
     )
     monkeypatch.setattr(assembly, "discover_apps", lambda: installed)
     monkeypatch.setattr(assembly, "build_harness_plugin_factory_catalog", lambda **_: PLUGINS)
-    async with serve(distribution=OSS.extend(Distribution(name="apps-test"))) as service:
+    async with serve(service_app=http_app) as service:
         service.calls, service.apps = calls, installed
         yield service
     assert calls[-1] == "closed"
@@ -259,7 +259,7 @@ async def test_development_assets_override_only_the_selected_app(serve, monkeypa
     monkeypatch.setattr(assembly, "discover_apps", lambda: apps)
 
     def build(distribution, **kwargs):
-        return assembly.build_app(distribution, dev_app=APP_ID, dev_assets=tmp_path / "dev/static", **kwargs)
+        return http_app(distribution, dev_app=APP_ID, dev_assets=tmp_path / "dev/static", **kwargs)
 
     async with serve(service_app=build) as service:
         for app, cache, content in (
