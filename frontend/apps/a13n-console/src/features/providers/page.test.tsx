@@ -306,8 +306,8 @@ const deployment = {
   status: "ready",
   operation: "deploy",
   stage: "complete",
-  envd_version: "0.8.3",
-  target_envd_version: "0.8.4",
+  envd_version: "0.8.4",
+  target_envd_version: "0.8.5",
   envd_update_available: true,
   gateway_revision: 1,
   target_gateway_revision: 2,
@@ -415,7 +415,7 @@ it("keeps ready deployments in the table and gives admins reference-aware remova
   ).toBeNull();
   await user.click(screen.getByText(managedProvider.name));
   let dialog = await screen.findByRole("dialog");
-  expect(await within(dialog).findByText("0.8.3 · target 0.8.4")).toBeTruthy();
+  expect(await within(dialog).findByText("0.8.4 · target 0.8.5")).toBeTruthy();
   await user.click(
     within(dialog).getByRole("button", { name: "Remove deployment" }),
   );

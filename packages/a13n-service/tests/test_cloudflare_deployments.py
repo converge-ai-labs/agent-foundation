@@ -276,10 +276,10 @@ async def test_publication_and_retirement_are_durable_and_keep_secrets_separate(
         assert row.deployment_token is row.gateway_token is None
 
 
-@pytest.mark.parametrize("uploaded_version,available", [(None, True), ("0.8.3", True), ("0.8.4", False)])
+@pytest.mark.parametrize("uploaded_version,available", [(None, True), ("0.8.5", True), ("0.8.6", False)])
 async def test_envd_upgrade_compares_the_uploaded_version_only_when_known(service, uploaded_version, available):
     runtime = service.runtime
-    cloudflare = CloudflareProvisioning(image="ghcr.io/converge-ai-labs/a13n-sandbox:0.8.3-slim")
+    cloudflare = CloudflareProvisioning()
     provisioning = runtime.settings.provisioning.model_copy(update={"cloudflare": cloudflare})
     configured = replace(runtime, settings=runtime.settings.model_copy(update={"provisioning": provisioning}))
     row = DeploymentRow(
