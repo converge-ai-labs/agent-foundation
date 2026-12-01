@@ -278,7 +278,7 @@ async def test_native_project_revision_and_schedule_facades(service, app_runtime
                 "invocation": {
                     "agent_id": agent_id,
                     "agent_revision_id": None,
-                    "input": runs_kit.message(agent, "run")["input"],
+                    "payload": runs_kit.message(agent, "run")["input"],
                 },
                 "target": {"session_id": session_id},
             }
@@ -611,7 +611,7 @@ async def test_fresh_schedules_filter_instance_labels_and_count_archived_pending
                     "invocation": {
                         "agent_id": agent["id"],
                         "agent_revision_id": None,
-                        "input": runs_kit.message(agent, "run")["input"],
+                        "payload": runs_kit.message(agent, "run")["input"],
                     },
                 }
             )
@@ -1378,7 +1378,7 @@ async def test_app_schedule_stamps_occurrence_and_rejects_public_retarget(
             "invocation": {
                 "agent_id": agent["id"],
                 "agent_revision_id": None,
-                "input": runs_kit.message(agent, "roll up")["input"],
+                "payload": runs_kit.message(agent, "roll up")["input"],
             },
         }
     )
@@ -1501,7 +1501,7 @@ async def test_reusing_app_owned_targets_preserves_existing_context(
         scope = await app_workspace(db, app_runtime, workspace, "claw")
         actor = await app_actor(db, app_runtime, scope, runner)
         invocation = ScheduleInvocation.model_validate(
-            {"agent_id": agent["id"], "agent_revision_id": None, "input": message["input"]}
+            {"agent_id": agent["id"], "agent_revision_id": None, "payload": message["input"]}
         )
         for target, expected in (
             (ScheduleTarget(session_id=existing), (existing, None)),
@@ -1657,7 +1657,7 @@ async def test_app_list_filters_bind_pagination_to_exact_provenance(
         "invocation": {
             "agent_id": agent["id"],
             "agent_revision_id": None,
-            "input": runs_kit.message(agent, "report")["input"],
+            "payload": runs_kit.message(agent, "report")["input"],
         },
     }
     origin = {"application": "claw", "name": "Imported"}

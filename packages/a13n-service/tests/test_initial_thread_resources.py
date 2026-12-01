@@ -60,7 +60,7 @@ async def create_schedule(service, runs_kit, agent, fields, **extra):
             "invocation": {
                 "agent_id": agent["id"],
                 "agent_revision_id": None,
-                "input": {"content": [{"type": "text", "text": "Report today"}]},
+                "payload": {"content": [{"type": "text", "text": "Report today"}]},
                 **fields,
             },
             **extra,
