@@ -1,0 +1,63 @@
+name: SDK Test Environment CI
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths: &inputs
+      - .github/workflows/ci-sdk-test-env.yml
+      - dev/sdk_env/**
+      - dev/fixtures/scripted_model.py
+  push:
+    branches: [main]
+    paths: *inputs
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  sdk-test-env:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            dev/sdk_env
+            dev/fixtures
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - name: Unit tests
+        run: |
+          python3 -m venv "$RUNNER_TEMP/unit"
+          "$RUNNER_TEMP/unit/bin/python" -m pip install 'pytest>=9,<10' fastapi
+          "$RUNNER_TEMP/unit/bin/python" -m pytest -q -c /dev/null --rootdir . --confcutdir dev --import-mode=importlib dev/sdk_env/tests
+      - name: Smoke published 0.8.0 from a sparse checkout and check teardown
+        shell: bash
+        run: |
+          set -o pipefail
+          log="$RUNNER_TEMP/sdk-env-smoke.log"
+          python3 -m dev.sdk_env run --profile human --diagnostics "$RUNNER_TEMP/sdk-env" -- \
+            python3 -m dev.sdk_env.smoke 2>&1 | tee "$log"
+          project="$(sed -nE 's/^sdk-env: project (a13n-sdk-[a-f0-9]{32})$/\1/p' "$log")"
+          test -n "$project"
+          label="label=com.docker.compose.project=$project"
+          containers="$(docker container ls -aq --filter "$label")"
+          volumes="$(docker volume ls -q --filter "$label")"
+          networks="$(docker network ls -q --filter "$label")"
+          test -z "$containers$volumes$networks"
+          echo "Teardown verified: no containers, volumes, or networks remain for $project"
+      - name: Retain redacted diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sdk-env-diagnostics
+          path: ${{ runner.temp }}/sdk-env/
+          if-no-files-found: ignore
+          retention-days: 7
