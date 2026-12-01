@@ -187,7 +187,7 @@ def _host_tool_hint(available_tools: frozenset[str]) -> str | None:
             "(waits within the active prompt)."
         )
     if "post_to_inbox" in available_tools:
-        hints.append("Use harness-host post_to_inbox for Inbox outcomes and decision alerts.")
+        hints.append("Use the harness-host MCP server's post_to_inbox tool for Inbox outcomes and decision alerts.")
     return " ".join(hints) or None
 
 

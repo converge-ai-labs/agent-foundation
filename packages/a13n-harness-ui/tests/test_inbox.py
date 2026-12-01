@@ -173,6 +173,7 @@ async def test_reminder_follows_inputs_lost_context_and_long_unposted_runs(tmp_p
         long_run = await project(results, first)
         (long_reminder,) = long_run
         assert "10 minutes" in long_reminder.content
+        assert "Call post_to_inbox when" in long_reminder.content
         assert "pause for a decision" in long_reminder.content
         assert await project(results, (*first, *long_run)) == ()
         posted = await tools.post_to_inbox(context, "result", "Done", "Finished.")
