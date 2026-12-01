@@ -114,6 +114,10 @@ class ToolExecutionHeadRecord(Base):
     """One retained call and its independently settled completion input."""
 
     __tablename__ = "tool_execution"
+    __table_args__ = (
+        Index("ix_tool_execution_expiry", "expires_at", "execution_id"),
+        Index("ix_tool_execution_pending", "completion_state", "thread_id", "execution_id", "expires_at"),
+    )
 
     execution_id: Mapped[str] = mapped_column(String(_ID), primary_key=True)
     thread_id: Mapped[str] = mapped_column(String(_ID), nullable=False, index=True)
@@ -126,7 +130,7 @@ class ToolExecutionHeadRecord(Base):
     created_at: Mapped[datetime] = mapped_column(UtcDateTime(), nullable=False)
     foreground_released: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     delivery_acknowledged: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
-    completion_state: Mapped[str] = mapped_column(String(16), nullable=False, default="waiting", index=True)
+    completion_state: Mapped[str] = mapped_column(String(16), nullable=False, default="waiting")
 
 
 class ConnectorConfigurationRecord(Base):

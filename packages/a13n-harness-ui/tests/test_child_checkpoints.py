@@ -373,3 +373,61 @@ async def test_unavailable_and_recorded_terminal_child_keep_readable_progress(tm
                 )
             saved = await successor.saved_child_outputs(parent.thread_id, head.execution_id)
             assert "SURVIVING_PROGRESS" in saved.model_dump_json()
+
+
+async def test_child_terminal_sqlite_timeout_does_not_cancel_sibling(tmp_path, monkeypatch):
+    import sqlite3
+    from contextlib import closing
+
+    from a13n_harness_ui.settings import StorageSettings
+    from a13n_harness_ui.storage.database import is_sqlite_busy
+    from a13n_harness_ui.storage.runtime import open_local_store
+    from sqlalchemy.exc import OperationalError
+
+    release_first, release_second = Event(), Event()
+    entered = []
+
+    async def model(messages, info):
+        index = len(entered)
+        entered.append(index)
+        await (release_first, release_second)[index].wait()
+        yield "Child finished."
+
+    async with child_app(tmp_path, monkeypatch, model) as (app, parent, submit):
+        first = await submit()
+        with fail_after(10):
+            while len(entered) < 1:
+                await sleep(0.01)
+            sibling = await submit()
+            while len(entered) < 2:
+                await sleep(0.01)
+        layout = app._store.layout
+        async with open_local_store(StorageSettings(data_root=layout.root, busy_timeout_seconds=0.05)) as short_store:
+            repository = app._store.child_executions
+            finish = repository.finish
+            busy = []
+
+            async def finish_with_busy(**kwargs):
+                if kwargs["execution_id"] != first.execution_id:
+                    return await finish(**kwargs)
+                with closing(sqlite3.connect(layout.database)) as writer:
+                    writer.execute("BEGIN IMMEDIATE")
+                    try:
+                        return await short_store.child_executions.finish(**kwargs)
+                    except OperationalError as exc:
+                        busy.append(is_sqlite_busy(exc))
+                        raise
+
+            monkeypatch.setattr(repository, "finish", finish_with_busy)
+            release_first.set()
+            with fail_after(10):
+                while first.execution_id in await app._subagent_operator.active_execution_ids():
+                    await sleep(0.01)
+            assert busy == [True]
+            assert sibling.execution_id in await app._subagent_operator.active_execution_ids()
+            assert (await repository.get(first.execution_id)).status == "running"
+            release_second.set()
+            await app._subagent_operator.wait_executions(
+                parent_thread_id=parent.thread_id, execution_id=sibling.execution_id, timeout_seconds=10
+            )
+            assert (await repository.get(sibling.execution_id)).status == "succeeded"

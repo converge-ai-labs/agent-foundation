@@ -498,6 +498,20 @@ class MessageEditReceipt(SurfaceModel):
     continuation_id: str
 
 
+class RootOperationFailureSummary(SurfaceModel):
+    code: str = Field(min_length=1, max_length=256)
+    message: str = Field(min_length=1, max_length=_MAX_FAILURE_MESSAGE)
+
+
+class RootOperationSummary(SurfaceModel):
+    receipt: RootRunReceipt
+    status: RootOperationStatus
+    started_at: datetime | None = None
+    completed_at: datetime | None = None
+    failure: RootOperationFailureSummary | None = None
+    main_account: MainAccountSelection | None = None
+
+
 class RootOperationView(SurfaceModel):
     receipt: RootRunReceipt
     status: RootOperationStatus
@@ -865,7 +879,7 @@ class ThreadActivityView(SurfaceModel):
     agent_name: str = Field(min_length=1, max_length=256)
     environment_name: str = Field(min_length=1, max_length=256)
     pending_decision: PendingDecisionSummary | None = None
-    latest_operation: RootOperationView | None = None
+    latest_operation: RootOperationSummary | None = None
     children: ChildStatusCounts = Field(default_factory=ChildStatusCounts)
     latest_activity: ActivitySummary | None = None
     available_actions: tuple[Literal["open", "archive", "respond", "wait", "steer", "cancel"], ...] = ("open",)

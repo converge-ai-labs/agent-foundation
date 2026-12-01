@@ -24947,6 +24947,29 @@
         "title": "RootExecutionView",
         "type": "object"
       },
+      "RootOperationFailureSummary": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Code"
+          },
+          "message": {
+            "type": "string",
+            "maxLength": 32768,
+            "minLength": 1,
+            "title": "Message"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "code",
+          "message"
+        ],
+        "title": "RootOperationFailureSummary"
+      },
       "RootOperationStatus": {
         "enum": [
           "preparing",
@@ -24958,6 +24981,67 @@
         ],
         "title": "RootOperationStatus",
         "type": "string"
+      },
+      "RootOperationSummary": {
+        "properties": {
+          "receipt": {
+            "$ref": "#/components/schemas/RootRunReceipt"
+          },
+          "status": {
+            "$ref": "#/components/schemas/RootOperationStatus"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "completed_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Completed At"
+          },
+          "failure": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RootOperationFailureSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "main_account": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MainAccountSelection"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "receipt",
+          "status"
+        ],
+        "title": "RootOperationSummary"
       },
       "RootOperationView": {
         "additionalProperties": false,
@@ -27741,7 +27825,7 @@
           "latest_operation": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/RootOperationView"
+                "$ref": "#/components/schemas/RootOperationSummary"
               },
               {
                 "type": "null"
@@ -32296,6 +32380,7 @@
               "thread",
               "root_operation",
               "child_execution",
+              "tool_execution",
               "thread_work",
               "thread_links",
               "acp_commands",

@@ -24,7 +24,7 @@ from sqlalchemy import (
     update,
 )
 from sqlalchemy.dialects.sqlite import insert
-from sqlalchemy.orm import aliased
+from sqlalchemy.orm import aliased, defer
 
 from a13n_harness_ui.bot_models import BOT_THREAD_ID
 from a13n_harness_ui.conversation import ConversationExcerpt
@@ -862,8 +862,14 @@ class ThreadRepository:
         async with short_session(self._sessions) as session:
             by_project = project_id is not None or project_ids is not None or projectless
             configuration_join = ThreadConfigurationRecord.thread_id == ThreadRecord.thread_id
-            statement = select(ThreadRecord, ThreadConfigurationRecord).join(
-                ThreadConfigurationRecord, configuration_join, isouter=not by_project
+            statement = (
+                select(ThreadRecord, ThreadConfigurationRecord)
+                .options(
+                    defer(ThreadRecord.search_text, raiseload=True),
+                    defer(ThreadRecord.external_context_json, raiseload=True),
+                    defer(ThreadRecord.acp_state_json, raiseload=True),
+                )
+                .join(ThreadConfigurationRecord, configuration_join, isouter=not by_project)
             )
             count_statement = select(func.count()).select_from(ThreadRecord)
             if by_project:
@@ -1674,6 +1680,8 @@ class ChildExecutionRepository:
         if checkpoint is not None:
             _require_kind(checkpoint, ObjectKind.child_checkpoint)
         now = _utc(completed_at)
+        failure_json = None if failure is None else json.dumps(failure.model_dump(mode="json"), separators=(",", ":"))
+
         async with transaction(self._sessions) as session:
             record = await session.get(ChildExecutionRecord, execution_id)
             if record is None:
@@ -1692,9 +1700,7 @@ class ChildExecutionRepository:
             if checkpoint is not None:
                 record.selected_checkpoint_schema_version = checkpoint.object_schema_version
                 record.selected_checkpoint_digest = checkpoint.logical_digest
-            record.failure_json = (
-                None if failure is None else json.dumps(failure.model_dump(mode="json"), separators=(",", ":"))
-            )
+            record.failure_json = failure_json
             record.updated_at = now
             record.completed_at = now
             await session.flush()

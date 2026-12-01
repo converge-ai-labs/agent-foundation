@@ -5,6 +5,8 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+from collections.abc import Generator
+from contextlib import suppress
 from datetime import UTC, datetime
 from enum import StrEnum
 from functools import partial
@@ -313,6 +315,35 @@ class ImmutableObjectStore:
             if prefix == reference.logical_digest[:2] and self._path_for(reference) == path:
                 references.append(reference)
         return tuple(references)
+
+    def reference_entries(self, kind: ObjectKind) -> Generator[ObjectRef | None]:
+        """Yield one item per scanned directory entry for a bounded maintenance cursor."""
+
+        def scan(path: Path, parents: tuple[str, ...]) -> Generator[ObjectRef | None]:
+            with suppress(FileNotFoundError), os.scandir(path) as entries:
+                for entry in entries:
+                    if len(parents) < 2:
+                        yield None
+                        if entry.is_dir(follow_symlinks=False):
+                            yield from scan(Path(entry.path), (*parents, entry.name))
+                        continue
+                    version, prefix = parents
+                    name = entry.name
+                    if not name.startswith(prefix) or not name.endswith(".json.zst"):
+                        yield None
+                        continue
+                    try:
+                        reference = ObjectRef(
+                            object_kind=kind,
+                            object_schema_version=version,
+                            logical_digest=name.removesuffix(".json.zst"),
+                        )
+                    except ValueError:
+                        yield None
+                    else:
+                        yield reference if self._path_for(reference) == Path(entry.path) else None
+
+        yield from scan(self._layout.objects / kind.value, ())
 
     async def count(self) -> int:
         """Count valid object files without instantiating Pydantic models per file."""

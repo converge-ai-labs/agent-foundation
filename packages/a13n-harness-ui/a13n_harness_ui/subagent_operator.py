@@ -82,6 +82,7 @@ from pydantic_ai import ToolDenied
 from pydantic_ai.exceptions import ToolFailed
 from pydantic_ai.tools import DeferredToolApprovalResult, DeferredToolResults
 from pydantic_ai.usage import UsageLimits
+from sqlalchemy.exc import OperationalError
 
 from a13n_harness_ui.background_input import background_input
 from a13n_harness_ui.capability_runtime import production_run_bindings
@@ -147,6 +148,7 @@ from a13n_harness_ui.storage.contracts import (
     StoredDeferredInput,
     StoredPrincipal,
 )
+from a13n_harness_ui.storage.database import is_sqlite_busy
 from a13n_harness_ui.storage.repositories import ChildCompletionGuard
 from a13n_harness_ui.storage.tool_executions import execution_composition, state_completion_ids
 from a13n_harness_ui.surfaces import (
@@ -1564,7 +1566,16 @@ class HarnessUiSubagentOperator(SubagentOperator):
         ) as span:
             record_configuration(prepared.composition, prepared.reconstructed.definition_capability_ids)
             record_input(prepared.input, kind="resume" if prepared.head.resumed_from is not None else "delegation")
-            await self._execute_segment(prepared, active, span)
+            try:
+                await self._execute_segment(prepared, active, span)
+            except OperationalError as exc:
+                if not is_sqlite_busy(exc):
+                    raise
+                # A failed settlement leaves the saved head without local ownership.
+                # Never cancel sibling Runs because this child could not persist.
+                get_logger(__name__).warning(
+                    "Child execution storage unavailable: %s", prepared.head.execution_id, exc_info=True
+                )
 
     async def _execute_segment(self, prepared: _PreparedSegment, active: _ActiveSegment, span: Span) -> None:
         current = prepared
@@ -1649,6 +1660,8 @@ class HarnessUiSubagentOperator(SubagentOperator):
                     error_code=terminal_error.code if terminal_error is not None else None,
                 )
                 return
+        except OperationalError:
+            raise
         except BaseException as exc:
             finish_operation(
                 span,
@@ -1728,7 +1741,7 @@ class HarnessUiSubagentOperator(SubagentOperator):
                         self._signal_change_locked()
                     # Persisted terminal status precedes cleanup; publish again only
                     # after process-local activity is no longer observable as active.
-                    await self._publish_summary_by_execution(current.head.execution_id)
+                    await self._publish_summary(current.head)
 
     async def _finish_restart(
         self,
@@ -1929,6 +1942,8 @@ class HarnessUiSubagentOperator(SubagentOperator):
                         tool_completions=completions,
                     )
                     active.status = status
+            except OperationalError:
+                raise
             except BaseException as exc:
                 failure = await self._fail_terminal_persistence(
                     head.execution_id,
@@ -2182,10 +2197,10 @@ class HarnessUiSubagentOperator(SubagentOperator):
     async def _publish_summary(self, head: ChildExecutionHead) -> None:
         if self._summary_hub is None:
             return
-        child = await self._store.threads.get(head.child_thread_id)
-        if child is None:
-            return
         try:
+            child = await self._store.threads.get(head.child_thread_id)
+            if child is None:
+                return
             await self._summary_hub.publish(
                 kind="child_execution",
                 root_thread_id=await self._root_thread_id(child),

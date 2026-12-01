@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager, closing
 from dataclasses import dataclass
@@ -13,7 +14,7 @@ from alembic.util.exc import CommandError
 from anyio import CancelScope, Lock, Semaphore, fail_after, move_on_after, to_thread
 from anyio.lowlevel import checkpoint_if_cancelled
 from sqlalchemy import URL, event, text
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import OperationalError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import AsyncAdaptedQueuePool
 
@@ -136,6 +137,14 @@ async def transaction(factory: DatabaseSessions) -> AsyncGenerator[AsyncSession]
             raise
         else:
             await session.commit()
+
+
+def is_sqlite_busy(error: OperationalError) -> bool:
+    """Recognize SQLite contention, including extended BUSY and LOCKED codes."""
+    return isinstance(error.orig, sqlite3.OperationalError) and getattr(error.orig, "sqlite_errorcode", 0) & 0xFF in (
+        sqlite3.SQLITE_BUSY,
+        sqlite3.SQLITE_LOCKED,
+    )
 
 
 async def check_database(database: Database, *, timeout_seconds: float = 20.0) -> None:

@@ -409,3 +409,63 @@ async def test_mcp_handle_recovers_from_sqlite_without_replaying_tool(tmp_path, 
         saved = await second.tool_executions.get(record.thread_id, record.execution_id)
         assert saved.record.status == "succeeded" and saved.result == "server result"
         assert await second.tool_executions.pending(record.thread_id)
+
+
+@pytest.mark.parametrize("exhausted", [False, True])
+async def test_terminal_busy_retry_never_repeats_tool_and_releases_owner(tmp_path, monkeypatch, exhausted):
+    import sqlite3
+    from contextlib import closing
+
+    from a13n_harness.tool_execution import ToolExecutionRuntime
+    from a13n_harness_ui.storage.database import is_sqlite_busy
+    from sqlalchemy.exc import OperationalError
+
+    settings = StorageSettings(data_root=tmp_path, busy_timeout_seconds=0.05)
+    async with open_local_store(settings) as store, open_local_store(settings) as observer:
+        repo = store.tool_executions
+        runtime = ToolExecutionRuntime(store=repo)
+        first_id = None
+        terminal_attempts = effects = 0
+        save = repo._save
+
+        async def busy_terminal(item):
+            nonlocal terminal_attempts
+            if item.record.execution_id != first_id or not item.record.terminal:
+                return await save(item)
+            terminal_attempts += 1
+            if terminal_attempts == 2 and not exhausted:
+                return await save(item)
+            with closing(sqlite3.connect(store.layout.database)) as writer:
+                writer.execute("BEGIN IMMEDIATE")
+                try:
+                    return await save(item)
+                except OperationalError as exc:
+                    assert is_sqlite_busy(exc)
+                    raise
+
+        async def effect():
+            nonlocal effects
+            effects += 1
+            return "first result"
+
+        def admit(thread_id):
+            return runtime.admit(effect, thread_id=thread_id, run_id="run-a", tool_call_id="call-a", tool_name="tool")
+
+        monkeypatch.setattr(repo, "_save", busy_terminal)
+        first_id = admit("thread-a").execution_id
+        first = await runtime.wait("thread-a", first_id, timeout_seconds=5)
+        assert terminal_attempts == 2 and effects == 1
+        assert first.record.status == ("lost" if exhausted else "succeeded")
+        assert await observer.tool_executions.owners.acquire(first_id)
+        if exhausted:
+            assert (await observer.tool_executions.get("thread-a", first_id)).record.status == "running"
+            # The next owner can settle the existing durable identity; its result
+            # then supersedes the first runtime's process-local uncertainty.
+            await observer.tool_executions.save(execution(first_id))
+            assert (await runtime.result("thread-a", first_id)).record.status == "succeeded"
+        else:
+            await observer.tool_executions.owners.release(first_id)
+        sibling = admit("thread-b")
+        assert (await runtime.wait("thread-b", sibling.execution_id, timeout_seconds=5)).record.status == "succeeded"
+        assert effects == 2
+        await runtime.close()

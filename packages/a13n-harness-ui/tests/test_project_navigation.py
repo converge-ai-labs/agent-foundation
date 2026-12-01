@@ -132,3 +132,39 @@ async def test_many_project_filter_members_keep_cursors_bounded(tmp_path: Path) 
         with pytest.raises(ThreadError) as mismatch:
             await app.list_threads(project_ids=project_ids[:-1], cursor=first.next_cursor)
         assert mismatch.value.code == "thread_cursor_mismatch"
+
+
+async def test_activity_routes_summarize_recent_operation_but_exact_receipt_keeps_output(tmp_path, monkeypatch):
+    from a13n_harness_ui.model_runtime import HarnessUiModelResolver
+    from pydantic_ai.models.function import FunctionModel
+
+    output = "Retained output. " * 3000
+
+    async def stream(messages, info):
+        yield output
+
+    async def resolve(self, context, model_id):
+        return FunctionModel(stream_function=stream)
+
+    monkeypatch.setattr(HarnessUiModelResolver, "__call__", resolve)
+    configuration = _write_configuration(tmp_path, projects=(("project-main", "Main", tmp_path),))
+    async with (
+        listener_with_app(tmp_path, configuration_path=configuration) as (http, _, app),
+        httpx.AsyncClient(base_url=http, headers={"Authorization": "Bearer test-only-key"}, trust_env=False) as client,
+    ):
+        thread = await app.create_thread()
+        receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="Finish the synthetic task.")
+        assert (await app.wait_root_operation(receipt.receipt_id, timeout_seconds=10)).status == "completed"
+
+        response = await client.get("/api/threads/activity")
+        assert response.status_code == 200, response.text
+        summary = response.json()["rows"][0]["latest_operation"]
+        assert len(response.content) < len(output)
+        assert summary["receipt"]["receipt_id"] == receipt.receipt_id
+        assert summary["status"] == "completed"
+        assert set(summary) == {"receipt", "status", "started_at", "completed_at", "failure", "main_account"}
+
+        response = await client.post("/api/threads/activity/lookup", json={"thread_ids": [thread.thread_id]})
+        assert response.status_code == 200 and response.json()[0]["latest_operation"] == summary
+        exact = await client.get(f"/api/operations/{receipt.receipt_id}")
+        assert exact.status_code == 200 and exact.json()["outcome"]["execution"]["output"] == output

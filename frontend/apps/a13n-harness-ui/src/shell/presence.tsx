@@ -174,6 +174,22 @@ export function useLiveWorkbench(
         });
         return;
       }
+      if (event?.kind === "tool_execution") {
+        refresh((query) => {
+          const [kind, root, section, target] = query.queryKey;
+          const threadId = event.thread_id;
+          if (kind !== "thread" || !threadId) return false;
+          if (section !== "tool-executions") return false;
+          if (
+            target === "background" ||
+            target === "open-questions" ||
+            target === "output"
+          )
+            return root === threadId;
+          return (target ?? root) === threadId;
+        });
+        return;
+      }
       if (event?.kind === "thread_links") {
         refresh(
           (query) =>

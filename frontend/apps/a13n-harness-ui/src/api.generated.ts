@@ -8596,11 +8596,29 @@ export interface components {
                 [key: string]: components["schemas"]["JsonValue"];
             } | null;
         };
+        /** RootOperationFailureSummary */
+        RootOperationFailureSummary: {
+            /** Code */
+            code: string;
+            /** Message */
+            message: string;
+        };
         /**
          * RootOperationStatus
          * @enum {string}
          */
         RootOperationStatus: "preparing" | "running" | "completed" | "suspended" | "failed" | "cancelled";
+        /** RootOperationSummary */
+        RootOperationSummary: {
+            receipt: components["schemas"]["RootRunReceipt"];
+            status: components["schemas"]["RootOperationStatus"];
+            /** Started At */
+            started_at?: string | null;
+            /** Completed At */
+            completed_at?: string | null;
+            failure?: components["schemas"]["RootOperationFailureSummary"] | null;
+            main_account?: components["schemas"]["MainAccountSelection"] | null;
+        };
         /** RootOperationView */
         RootOperationView: {
             receipt: components["schemas"]["RootRunReceipt"];
@@ -9618,7 +9636,7 @@ export interface components {
             /** Environment Name */
             environment_name: string;
             pending_decision?: components["schemas"]["PendingDecisionSummary"] | null;
-            latest_operation?: components["schemas"]["RootOperationView"] | null;
+            latest_operation?: components["schemas"]["RootOperationSummary"] | null;
             children?: components["schemas"]["ChildStatusCounts"];
             latest_activity?: components["schemas"]["ActivitySummary"] | null;
             /**
@@ -11396,7 +11414,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "configuration" | "catalog" | "project" | "thread" | "root_operation" | "child_execution" | "thread_work" | "thread_links" | "acp_commands" | "acp_options" | "connector_offers" | "draft" | "inbox";
+            kind: "configuration" | "catalog" | "project" | "thread" | "root_operation" | "child_execution" | "tool_execution" | "thread_work" | "thread_links" | "acp_commands" | "acp_options" | "connector_offers" | "draft" | "inbox";
             /**
              * Root Thread Id
              * @default null

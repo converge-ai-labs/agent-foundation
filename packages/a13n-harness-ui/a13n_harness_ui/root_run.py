@@ -63,7 +63,9 @@ from a13n_harness_ui.surfaces import (
     RootActivityView,
     RootControlResult,
     RootExecutionView,
+    RootOperationFailureSummary,
     RootOperationStatus,
+    RootOperationSummary,
     RootOperationView,
     RootRunOutcomeView,
     RootRunReceipt,
@@ -874,9 +876,18 @@ class RootRunCoordinator:
         value = self._latest_terminal.get(thread_id)
         return None if value is None else value.model_copy(deep=True)
 
-    async def latest_many(self, thread_ids: tuple[str, ...]) -> dict[str, RootOperationView]:
+    async def latest_summaries(self, thread_ids: tuple[str, ...]) -> dict[str, RootOperationSummary]:
         return {
-            thread_id: value.model_copy(deep=True)
+            thread_id: RootOperationSummary(
+                receipt=value.receipt.model_copy(),
+                status=value.status,
+                started_at=value.started_at,
+                completed_at=value.completed_at,
+                failure=None
+                if value.failure is None
+                else RootOperationFailureSummary(code=value.failure.code, message=value.failure.message),
+                main_account=None if value.main_account is None else value.main_account.model_copy(deep=True),
+            )
             for thread_id in thread_ids
             if (value := self._latest_terminal.get(thread_id)) is not None
         }

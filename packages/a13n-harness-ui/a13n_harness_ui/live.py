@@ -8,6 +8,7 @@ from collections.abc import AsyncGenerator, AsyncIterator, Iterator, Sequence
 from contextlib import asynccontextmanager
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
+from itertools import chain
 from typing import Literal
 from uuid import uuid4
 
@@ -318,9 +319,6 @@ class _LiveSubscriber:
         self.gap = False
         self.uncovered_gap = False
 
-    def accepts(self, event: LiveEvent) -> bool:
-        return self.root_thread_id is None or self.root_thread_id == event.root_thread_id
-
 
 class LiveSubscription:
     """One App-owned best-effort detailed stream with an explicit cutover."""
@@ -442,7 +440,7 @@ class HarnessUiLiveHub:
         self._terminal_stream_bytes = terminal_stream_bytes
         self._ring_size = ring_size
         self._subscriber_buffer_size = subscriber_buffer_size
-        self._subscribers: set[_LiveSubscriber] = set()
+        self._subscribers: dict[str | None, set[_LiveSubscriber]] = {}
         self._sequence = 0
         self._closed = False
         self._lock = Lock()
@@ -494,6 +492,9 @@ class HarnessUiLiveHub:
         else:
             batches = [[(source, None, None)] for source in (*events, *supplements)]
         for batch in batches:
+            prepared = [
+                (source, position, reference, _bounded_payload(source)) for source, position, reference in batch
+            ]
             async with self._lock:
                 if self._closed:
                     return
@@ -508,21 +509,19 @@ class HarnessUiLiveHub:
                         current.apps.clear()
                     current.items.update((item.id, item) for item in display.items)
                     current.continuation = display.continuation
-                    for subscriber in self._subscribers:
-                        if subscriber.root_thread_id == thread_id:
-                            if subscriber.gap and subscriber.root_stream is not current:
-                                subscriber.uncovered_gap = True
-                            subscriber.root_stream = current
+                    for subscriber in self._subscribers.get(thread_id, ()):
+                        if subscriber.gap and subscriber.root_stream is not current:
+                            subscriber.uncovered_gap = True
+                        subscriber.root_stream = current
                     for item in display.items:
                         apps = item.content.get("mcp_apps")
                         if isinstance(apps, list):
                             for value in apps:
                                 reference = AppReference.model_validate(value, strict=False)
                                 current.apps[reference.app_id] = reference
-                for source, position, reference in batch:
+                for source, position, reference, (payload, omitted) in prepared:
                     stale: list[_LiveSubscriber] = []
                     self._sequence += 1
-                    payload, omitted = _bounded_payload(source)
                     event = LiveEvent(
                         epoch=self._epoch,
                         sequence=self._sequence,
@@ -554,9 +553,7 @@ class HarnessUiLiveHub:
                         ring.append(event)
                         self._root_ring_bytes[root_thread_id] += event._retained_bytes
                         self._root_rings.move_to_end(root_thread_id)
-                    for subscriber in self._subscribers:
-                        if not subscriber.accepts(event):
-                            continue
+                    for subscriber in chain(self._subscribers.get(None, ()), self._subscribers.get(root_thread_id, ())):
                         if is_progress:
                             stats = subscriber.send.statistics()
                             if subscriber.gap or stats.current_buffer_used >= stats.max_buffer_size // 2:
@@ -609,7 +606,7 @@ class HarnessUiLiveHub:
             expired, released = self._terminal_streams.popitem(last=False)
             size -= released
             self._root_streams.pop(expired, None)
-            if not any(sub.root_thread_id == expired for sub in self._subscribers):
+            if expired not in self._subscribers:
                 self._evict_root_ring(expired)
 
     def _evict_root_ring(self, root: str) -> None:
@@ -622,7 +619,7 @@ class HarnessUiLiveHub:
 
     def _trim_root_rings(self) -> None:
         pinned = self._root_streams.keys() - self._terminal_streams.keys()
-        pinned.update(sub.root_thread_id for sub in self._subscribers if sub.root_thread_id is not None)
+        pinned.update(root for root in self._subscribers if root is not None)
         idle = [root for root in self._root_rings if root not in pinned]
         size = sum(self._root_ring_bytes[root] for root in idle)
         for removed, root in enumerate(idle):
@@ -670,7 +667,7 @@ class HarnessUiLiveHub:
                 send.send_nowait(event)
                 del event
             replay.clear()
-            self._subscribers.add(subscriber)
+            self._subscribers.setdefault(root_thread_id, set()).add(subscriber)
             if root_thread_id is not None and root_thread_id not in self._root_rings:
                 self._root_rings[root_thread_id] = deque(maxlen=self._ring_size)
                 self._root_floors[root_thread_id] = start_sequence
@@ -721,7 +718,11 @@ class HarnessUiLiveHub:
 
     def _discard_subscriber(self, subscriber: _LiveSubscriber) -> None:
         subscriber.root_stream = None
-        self._subscribers.discard(subscriber)
+        scoped = self._subscribers.get(subscriber.root_thread_id)
+        if scoped is not None:
+            scoped.discard(subscriber)
+            if not scoped:
+                self._subscribers.pop(subscriber.root_thread_id)
         subscriber.send.close()
         subscriber.receive.close()
         self._trim_root_rings()
@@ -731,7 +732,7 @@ class HarnessUiLiveHub:
             if self._closed:
                 return
             self._closed = True
-            subscribers = tuple(self._subscribers)
+            subscribers = tuple(chain.from_iterable(self._subscribers.values()))
             self._subscribers.clear()
             self._ring.clear()
             self._root_streams.clear()
@@ -752,6 +753,7 @@ SummaryKind = Literal[
     "thread",
     "root_operation",
     "child_execution",
+    "tool_execution",
     "thread_work",
     "thread_links",
     "acp_commands",

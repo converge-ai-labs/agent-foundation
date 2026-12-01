@@ -288,8 +288,12 @@ class RootRunExecutor:
 
     async def _save_acp_state(self, thread_id: str, state: AcpSessionState) -> None:
         commands_changed = await self._store.threads.save_acp_state(thread_id, state.model_dump_json())
-        if commands_changed and self._summary_hub is not None:
-            await self._summary_hub.publish(kind="acp_commands", thread_id=thread_id)
+        if commands_changed:
+            self._publish_acp_commands(thread_id)
+
+    def _publish_acp_commands(self, thread_id: str) -> None:
+        if self._summary_hub is not None:
+            self._summary_hub.publish_nowait(kind="acp_commands", thread_id=thread_id)
 
     async def retire_idle_acp(self, thread_id: str) -> bool:
         saved = await self._store.threads.idle_acp_state(thread_id)
@@ -341,6 +345,7 @@ class RootRunExecutor:
             saved=saved,
             persist=partial(self._save_acp_state, thread_id),
             update_title=partial(self._set_acp_title, thread_id),
+            update_commands=partial(self._publish_acp_commands, thread_id),
             mark_completion_uncertain=partial(self._store.tool_executions.mark_uncertain, thread_id),
             restore_completion_unoffered=partial(self._store.tool_executions.restore_unoffered, thread_id),
             bind_environment=lambda context: AcpRunBinding(environment=context.environment),

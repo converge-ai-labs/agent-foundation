@@ -3401,11 +3401,7 @@ class HarnessUiApp:
             return execution_view(record)
 
     async def _tool_execution_changed(self, thread_id: str) -> None:
-        thread = await self._store.threads.get(thread_id)
-        if thread is not None:
-            await self._summary_hub.publish(
-                kind="thread", thread_id=thread_id, root_thread_id=await self._subagent_operator._root_thread_id(thread)
-            )
+        await self._summary_hub.publish(kind="tool_execution", thread_id=thread_id)
 
     async def _deliver_tool_completion(
         self, thread_id: str, prompt: str, execution_ids: tuple[str, ...]

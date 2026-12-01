@@ -592,3 +592,87 @@ def test_dynamic_source_blocks_constraint_downgrade_until_removed(tmp_path: Path
         migrator.verify_current()
     finally:
         engine.dispose()
+
+
+async def test_concurrent_database_open_serializes_upgrade(tmp_path, monkeypatch):
+    from threading import Barrier
+
+    path = tmp_path / "metadata.sqlite3"
+    migrator = DatabaseMigrator(path)
+    migrator._run(lambda config: command.upgrade(config, "0d735ebadfef"), write=True)
+    barrier = Barrier(2)
+    current_head = migrator._current_head
+
+    def synchronize_probes(connection):
+        current = current_head(connection)
+        if connection.engine.url.query.get("mode") == "ro":
+            barrier.wait(timeout=5)
+            assert current == "0d735ebadfef"
+        return current
+
+    monkeypatch.setattr(DatabaseMigrator, "_current_head", staticmethod(synchronize_probes))
+
+    async def open_one():
+        async with open_database(path, StorageSettings(data_root=tmp_path)) as database:
+            await check_database(database)
+
+    await asyncio.gather(open_one(), open_one())
+    assert migrator._heads() == ["c638efeca4ad"]
+
+
+def test_migration_rolls_back_stamp_on_foreign_key_violation(tmp_path):
+    import sqlite3
+    from contextlib import closing
+
+    path = tmp_path / "metadata.sqlite3"
+    migrator = DatabaseMigrator(path)
+    migrator._run(lambda config: command.upgrade(config, "0d735ebadfef"), write=True)
+    with closing(sqlite3.connect(path)) as connection, connection:
+        connection.execute("CREATE TABLE migration_parent (id INTEGER PRIMARY KEY)")
+        connection.execute("CREATE TABLE migration_child (parent_id INTEGER REFERENCES migration_parent(id))")
+        connection.execute("INSERT INTO migration_child VALUES (1)")
+
+    with pytest.raises(DatabaseSchemaError, match="invalid foreign keys"):
+        migrator.upgrade()
+    with closing(sqlite3.connect(path)) as connection:
+        assert connection.execute("SELECT version_num FROM alembic_version").fetchone() == ("0d735ebadfef",)
+        assert "ix_tool_execution_expiry" not in {
+            row[1] for row in connection.execute("PRAGMA index_list(tool_execution)")
+        }
+
+
+async def test_current_database_opens_while_another_connection_owns_writer(tmp_path):
+    import sqlite3
+    from contextlib import closing
+
+    path = tmp_path / "metadata.sqlite3"
+    settings = StorageSettings(data_root=tmp_path, busy_timeout_seconds=0.05)
+    DatabaseMigrator(path).upgrade()
+    with closing(sqlite3.connect(path)) as writer:
+        writer.execute("BEGIN IMMEDIATE")
+        async with open_database(path, settings):
+            assert writer.in_transaction
+
+
+def test_tool_retention_queries_use_composite_indexes(tmp_path):
+    import sqlite3
+    from contextlib import closing
+
+    path = tmp_path / "metadata.sqlite3"
+    DatabaseMigrator(path).upgrade()
+    with closing(sqlite3.connect(path)) as connection:
+        expiry = connection.execute(
+            "EXPLAIN QUERY PLAN SELECT execution_id FROM tool_execution WHERE expires_at <= ?"
+            " AND payload_digest IS NOT NULL ORDER BY expires_at, execution_id LIMIT 100",
+            ("2026-01-01",),
+        ).fetchall()
+        pending = connection.execute(
+            "EXPLAIN QUERY PLAN SELECT execution_id FROM tool_execution WHERE completion_state = ?"
+            " AND thread_id = ? AND execution_id > ? AND expires_at > ? ORDER BY execution_id LIMIT 100",
+            ("pending", "thread-a", "", "2026-01-01"),
+        ).fetchall()
+        assert any("ix_tool_execution_expiry" in row[3] for row in expiry)
+        assert any("ix_tool_execution_pending" in row[3] for row in pending)
+        assert "ix_tool_execution_completion_state" not in {
+            row[1] for row in connection.execute("PRAGMA index_list(tool_execution)")
+        }
