@@ -1,20 +1,20 @@
 ---
 title: 运行环境
-description: 在 Service 中配置 Docker、Kubernetes、E2B、Daytona、Modal、Vercel 和 Sprites 沙箱，管理模板并在线程上挂载持久化工作区。
+description: 在 Service 中配置 Docker、Kubernetes、E2B、Daytona、Modal、Vercel 和 Sprites 沙箱，支持直接配置或基于模板创建实例、管理空闲策略并在线程上挂载持久化工作区。
 ---
 
 当智能体任务需要读写文件、执行 Shell 命令或操作桌面时，为其分配运行环境。
 
 整个工作流围绕四个核心概念展开：
 
-| 概念     | 配置内容                                    | 作用                          |
-| -------- | ------------------------------------------- | ----------------------------- |
-| 提供方   | Docker 引擎、Kubernetes 集群或云账号        | 让 Service 能在该平台创建实例 |
-| 模板     | 镜像、CPU/内存、环境变量与空闲停止/删除策略 | 创建新实例的可复用配方        |
-| 实例     | 运行中、已停止或已预留的沙箱                | 承载工作区文件与进程          |
-| 线程挂载 | 实例、挂载名称、工作目录与权限              | 让后续运行可以访问该实例      |
+| 概念     | 配置内容                                    | 作用                           |
+| -------- | ------------------------------------------- | ------------------------------ |
+| 提供方   | Docker 引擎、Kubernetes 集群或云账号        | 让 Service 能在该平台创建实例  |
+| 模板     | 镜像、CPU/内存、环境变量与空闲停止/删除策略 | 可选的可复用配方，用于批量分配 |
+| 实例     | 运行中、已停止或已预留的沙箱                | 承载工作区文件、进程与生效策略 |
+| 线程挂载 | 实例、挂载名称、工作目录与权限              | 让后续运行可以访问该实例       |
 
-你也可以通过[出站 Envd](#connect-a-client-computer) 或[直连 HTTP](#register-an-external-target) 接入自有机器。
+托管实例既可以从已有模板分配，也可以直接选择提供方配置创建。你也可以通过[出站 Envd](#connect-a-client-computer) 或[直连 HTTP](#register-an-external-target) 接入自有机器。
 
 ## 工作区自动预置
 
@@ -63,7 +63,7 @@ curl -sS -X POST "$A13N_URL/api/v1/environment-templates" \
                  "stop_after_seconds":1800,"delete_after_seconds":604800}}'
 ```
 
-上述配置会在空闲 30 分钟后停止实例、7 天后删除实例（设为 `null` 可禁用对应策略）。空闲策略更新立即对已有实例生效；配方修改仅对新实例生效。
+上述配置会在空闲 30 分钟后停止实例、7 天后删除实例（设为 `null` 可禁用对应策略）。模板的空闲策略修改会自动应用于继承该模板的实例；已单独设置 `idle_policy` 覆盖项的实例保持各自计时器。模板配方修改仅作用于后续新建的实例。
 
 ### 默认环境变量
 
@@ -90,25 +90,47 @@ curl -sS -X POST "$A13N_URL/api/v1/environment-templates" \
 
 在 **Environments → Instances** 或通过 `GET /api/v1/environments` 查看实例状态：
 
-| 状态                   | 含义                               |
-| ---------------------- | ---------------------------------- |
-| `reserved`             | 已分配给线程，首次使用时启动       |
-| `creating`, `starting` | 正在创建或恢复                     |
-| `ready`                | 可用于运行任务                     |
-| `stopping`, `stopped`  | 已暂停并保留文件，下次运行自动恢复 |
-| `deleting`, `deleted`  | 已销毁，请选择其他实例             |
+| 状态                   | 含义                                     |
+| ---------------------- | ---------------------------------------- |
+| `reserved`             | 已分配给线程，首次使用时启动             |
+| `creating`, `starting` | 正在创建或恢复                           |
+| `ready`                | 可用于运行任务                           |
+| `stopping`, `stopped`  | 已暂停并保留文件，下次运行或手动启动恢复 |
+| `deleting`, `deleted`  | 已销毁，请选择其他实例                   |
 
-当提供方确认模板型 `workspace` 实例发生 `environment_lost` 时，下一次运行会自动按同一模板创建替代实例。若应用必须依赖原磁盘数据，请在会话上设置 `"auto_recreate_lost_environment": false`。
+当提供方确认托管 `workspace` 实例发生 `environment_lost` 时，下一次运行会自动按原模板或已接受的配方创建替代实例。若应用必须依赖原磁盘数据，请在会话上设置 `"auto_recreate_lost_environment": false`。
 
 ### 预创建托管环境
 
-提前创建实例以便检查或在多个线程间共享：
+提前创建实例以便检查或在多个线程间共享。可以从已有模板分配，也可以直接按提供方配置创建。
+
+#### 直接配置创建（无需模板）
+
+在 Console 打开 **Environments → Instances → Create environment → Configure directly**，选择运行时和提供方账号，配置资源规格与空闲策略后点击 **Create environment**。勾选 **Save as template** 可同时保存一份可复用模板。
+
+通过 API 直接创建（需要该提供方的 `write` 权限）：
 
 ```sh
 curl -sS -X POST "$A13N_URL/api/v1/environments" \
   -H "Authorization: Bearer $A13N_API_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"template_id":"envtpl_...","name":"Shared data"}'
+  -d '{"name":"Shared workbench","provider_id":"eprov_...",
+       "recipe":{"cpus":2,"memory_gb":4},
+       "idle_policy":{"stop_after_seconds":1800,"delete_after_seconds":null}}'
+```
+
+直接配置的实例独立持有自己的生命周期策略。同时省略 `idle_policy` 与 `reclamation` 时，Kubernetes 实例采用默认 `reclamation` 配置，其他提供方默认采用 `{"stop_after_seconds": 1800, "delete_after_seconds": null}`。
+
+#### 从模板创建
+
+基于已有模板创建实例（需要提供方 `run` 权限）。省略 `idle_policy` 会实时继承模板计时器，传入 `idle_policy` 则仅覆盖该实例的空闲策略：
+
+```sh
+curl -sS -X POST "$A13N_URL/api/v1/environments" \
+  -H "Authorization: Bearer $A13N_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"template_id":"envtpl_...","name":"Shared data",
+       "idle_policy":{"stop_after_seconds":3600,"delete_after_seconds":null}}'
 ```
 
 使用 E2B 模板时，可以在**创建环境**中指定已有卷，也可以在请求里传入 `"recipe_overrides":{"volume_mounts":{"/data":"project-123"}}`。键是 sandbox 内的绝对路径，值是卷名。省略此参数会沿用模板挂载，传入空映射会清空模板挂载。自动重建会保留实例指定的卷。删除实例后，在新实例挂载同一个卷即可继续使用文件。E2B 账号需要开通 Volumes。
@@ -157,17 +179,23 @@ curl -sS -X POST "$A13N_URL/api/v1/environments" \
 }
 ```
 
-### 停止、重命名和删除
+### 启动、停止、更新和删除
+
+<span id="stop-rename-and-delete"></span>
 
 操作时需在 `If-Match` 中携带环境当前的 ETag（需要 `write` 权限）：
 
-| 操作                                                         | 效果                           |
-| ------------------------------------------------------------ | ------------------------------ |
-| `PATCH /api/v1/environments/{id}` 携带 `{"name":"New name"}` | 重命名实例                     |
-| `POST /api/v1/environments/{id}/stop`                        | 停止托管实例并保留文件         |
-| `DELETE /api/v1/environments/{id}`                           | 销毁托管实例或移除外部环境注册 |
+| 操作                                                                                                             | 效果                                                 |
+| ---------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------- |
+| `PATCH /api/v1/environments/{id}` 携带 `{"name":"New name"}`                                                     | 重命名实例                                           |
+| `PATCH /api/v1/environments/{id}` 携带 `{"idle_policy":{"stop_after_seconds":3600,"delete_after_seconds":null}}` | 设置该实例独立的空闲计时器（字段设为 `null` 即禁用） |
+| `PATCH /api/v1/environments/{id}` 携带 `{"idle_policy":null}`                                                    | 让模板型实例恢复实时继承模板的空闲策略               |
+| `PATCH /api/v1/environments/{id}` 携带 `{"reclamation":{...}}`                                                   | 更新已就绪或已停止的回收策略型实例参数               |
+| `POST /api/v1/environments/{id}/start`                                                                           | 无需发起运行，直接唤醒已停止的托管实例               |
+| `POST /api/v1/environments/{id}/stop`                                                                            | 停止托管实例并保留文件                               |
+| `DELETE /api/v1/environments/{id}`                                                                               | 销毁托管实例或移除外部环境注册                       |
 
-删除实例前，请先结束活动运行并移除线程挂载。
+删除实例前，请先结束活动运行并移除线程挂载。在 Console 中可在 **Environments → Instances → Details → Effective retention policy** 查看或调整实例空闲策略，并在行菜单或详情面板触发 **Start**、**Stop** 和 **Delete**。
 
 ## 在线程上挂载环境
 

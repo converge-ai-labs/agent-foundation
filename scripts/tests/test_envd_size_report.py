@@ -117,14 +117,15 @@ post({github, context, core: {info() {}}, directory: process.cwd()})
 
 
 @pytest.mark.parametrize("copies", [0, 1, 7])
-def test_report_render_shows_vm_duplication_failure(copies):
-    report = REPORT | {"variant": "vm", "microsandbox_copies": copies}
+@pytest.mark.parametrize("asset, label", [("microsandbox_copies", "runtime"), ("guest_worker_copies", "guest worker")])
+def test_report_render_shows_vm_duplication_failure(copies, asset, label):
+    report = REPORT | {"variant": "vm", "microsandbox_copies": 1, asset: copies}
     program = "console.log(require(process.argv[1]).render([JSON.parse(process.argv[2])], {id: 1, head_sha: 'abc', run_attempt: 1}, {owner: 'o', repo: 'r'}))"
     result = subprocess.run(
         ["node", "-e", program, str(REPORTER), json.dumps(report)], capture_output=True, text=True, check=True
     )
     assert ("**FAIL**" in result.stdout) is (copies != 1)
-    assert (f"{copies} runtime copies (expected 1)" in result.stdout) is (copies != 1)
+    assert (f"{copies} {label} copies (expected 1)" in result.stdout) is (copies != 1)
 
 
 def test_report_render_distinguishes_slim_from_ordinary():

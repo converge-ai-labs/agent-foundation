@@ -3126,6 +3126,144 @@ it("blocks unavailable owners rather than silently creating an independent threa
   ).toBe(false);
 });
 
+it("shares cached ACP defaults across drafts, separately from overrides, and respects invalidation", async () => {
+  const user = userEvent.setup();
+  const acpKey = JSON.stringify(["acp-fixture", "project-one"]);
+  const baseKey = ["acp-agent-options", acpKey];
+  const storageKey = "a13n-harness-ui.new-draft";
+  let baseLabel = "Default model first";
+  let catalogIncomplete = false;
+  let rejectOverride = false;
+  let finishChange!: () => void;
+  const pendingChange = new Promise<void>(
+    (resolve) => (finishChange = resolve),
+  );
+  const getOptions = vi.fn(() => json(preview("default", {})));
+  const postOptions = vi.fn(async () => {
+    await pendingChange;
+    if (catalogIncomplete) return json({ ...preview("", {}), options: [] });
+    return rejectOverride
+      ? json(
+          {
+            error: { code: "acp_option_invalid", message: "Model unavailable" },
+          },
+          409,
+        )
+      : json(preview("draft", { model: "draft" }));
+  });
+  function preview(value: string, selections: Record<string, string>) {
+    return {
+      scope: "fixture-scope",
+      selections,
+      options: [
+        {
+          id: "model",
+          name: "Model",
+          category: "model",
+          value,
+          choices: [
+            { value: "default", name: baseLabel },
+            { value: "draft", name: "Draft model" },
+          ],
+        },
+      ],
+    };
+  }
+  const originalFetch = vi.mocked(globalThis.fetch).getMockImplementation()!;
+  vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const pathname = new URL(request.url).pathname;
+    if (pathname === "/api/selectors")
+      return json({
+        agents: [
+          { agent_id: "acp-fixture", kind: "acp_agent", name: "Fixture" },
+        ],
+        environments: [],
+        models: [],
+      });
+    if (pathname.endsWith("configuration-preview"))
+      return json({
+        configuration: {
+          project_id: "project-one",
+          agent_source: { kind: "acp_agent", id: "acp-fixture" },
+          environment_profile_id: "environment-native",
+        },
+      });
+    if (pathname === "/api/acp-agents/acp-fixture/options")
+      return request.method === "POST" ? postOptions() : getOptions();
+    return originalFetch(input, init);
+  });
+  const trigger = () =>
+    screen.getByRole("button", { name: "Agent & Model settings" });
+  const first = mount();
+  await waitFor(() => expect(trigger().textContent).toContain(baseLabel));
+  await user.click(trigger());
+  await user.click(await screen.findByRole("button", { name: "Model" }));
+  await user.click(screen.getByRole("button", { name: "Draft model" }));
+  await waitFor(() => expect(postOptions).toHaveBeenCalledOnce());
+  // A background default read must not cause a second POST for a confirmed edit.
+  await act(async () => queries.invalidateQueries({ queryKey: baseKey }));
+  await act(async () => finishChange());
+  await waitFor(() => expect(trigger().textContent).toContain("Draft model"));
+  const storedFirstDraft = localStorage.getItem(storageKey)!;
+  expect(postOptions).toHaveBeenCalledOnce();
+  expect(getOptions).toHaveBeenCalledTimes(2);
+  expect(queries.getQueryData(baseKey)).toEqual(preview("default", {}));
+
+  function switchDraft(view: ReturnType<typeof mount>, stored?: string) {
+    view.unmount();
+    creations.dispose();
+    if (stored) localStorage.setItem(storageKey, stored);
+    else localStorage.removeItem(storageKey);
+    creations = new NewDraftStore();
+  }
+  switchDraft(first);
+  const second = mount();
+  await waitFor(() => expect(trigger().textContent).toContain(baseLabel));
+  expect(getOptions).toHaveBeenCalledTimes(2);
+  expect(postOptions).toHaveBeenCalledOnce();
+
+  switchDraft(second);
+  baseLabel = "Default model after invalidation";
+  await queries.invalidateQueries({ queryKey: baseKey });
+  expect(getOptions).toHaveBeenCalledTimes(2); // No mounted observer.
+  const third = mount();
+  await waitFor(() => expect(trigger().textContent).toContain(baseLabel));
+  expect(getOptions).toHaveBeenCalledTimes(3);
+
+  switchDraft(third, storedFirstDraft);
+  const overrideKey = ["new-acp-options"];
+  queries.removeQueries({ queryKey: overrideKey });
+  catalogIncomplete = true;
+  mount();
+  await waitFor(() => expect(postOptions).toHaveBeenCalledTimes(2));
+  await waitFor(() =>
+    expect(queries.isFetching({ queryKey: overrideKey })).toBe(0),
+  );
+  expect(
+    JSON.parse(localStorage.getItem(storageKey)!).acp.selection.values,
+  ).toEqual({
+    model: "draft",
+  });
+  catalogIncomplete = false;
+  await user.click(trigger());
+  await waitFor(() => expect(trigger().textContent).toContain("Draft model"));
+  expect(getOptions).toHaveBeenCalledTimes(3);
+  expect(postOptions).toHaveBeenCalledTimes(3);
+
+  // Reject an explicit edit with a stale scope. The active replay also rejects,
+  // so dismissing the failed edit must leave the fresh default catalog visible.
+  rejectOverride = true;
+  await user.click(await screen.findByRole("button", { name: "Model" }));
+  await user.click(screen.getByRole("button", { name: baseLabel }));
+  await user.keyboard("{Escape}");
+  await user.click(await screen.findByRole("button", { name: "Keep current" }));
+  await waitFor(() => expect(trigger().textContent).toContain(baseLabel));
+  expect(postOptions).toHaveBeenCalledTimes(5);
+  expect(getOptions).toHaveBeenCalledTimes(4);
+  expect(JSON.parse(localStorage.getItem(storageKey)!).acp).toBeUndefined();
+}, 15_000);
+
 it("blocks sending while ACP options load, authenticate, update, or fail on New Chat and isolates agent switches", async () => {
   const user = userEvent.setup();
   let resolveOptions!: (response: Response) => void;

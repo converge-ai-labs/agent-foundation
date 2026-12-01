@@ -31,6 +31,7 @@ from a13n_service.runs.environments.lifecycle import (
     confirmed_loss,
     latest_replacement,
     reserve,
+    reserve_inline,
 )
 from a13n_service.runs.environments.read_views import mount_view
 from a13n_service.runs.environments.schemas import (
@@ -280,8 +281,10 @@ async def _recover_primary(
 ) -> None:
     scope = WorkspaceScope(thread.organization_id, thread.workspace_id)
     if confirmed_loss(latest) or _idle_retired_replacement(latest):
-        assert latest.template_id is not None
-        latest = await reserve(session, principal, scope, latest.template_id, limit=limit, replaces=latest)
+        if latest.template_id is None:
+            latest = await reserve_inline(session, principal, scope, latest, registry=runtime.registry, limit=limit)
+        else:
+            latest = await reserve(session, principal, scope, latest.template_id, limit=limit, replaces=latest)
         publish_event(session, runtime, latest, "recreated")
     require_usable(latest, principal.id)
     record(

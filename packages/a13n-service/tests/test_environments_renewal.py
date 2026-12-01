@@ -382,6 +382,38 @@ async def lose_sandbox(env, sandbox):
     assert (await environment(env, sandbox))["failure"]["code"] == "environment_lost"
 
 
+async def test_lost_inline_primary_recovers_with_its_accepted_recipe_and_policy(env):
+    provider = await env.client.post(f"{env.api}/environment-providers", json={"type": "expiring", "name": "Inline"})
+    assert provider.status_code == 201, provider.text
+    recipe = {"image": "pinned"}
+    policy = {"stop_after_seconds": None, "delete_after_seconds": 3600}
+    created = await env.client.post(
+        f"{env.api}/environments",
+        json={"name": "Inline", "provider_id": provider.json()["id"], "recipe": recipe, "idle_policy": policy},
+    )
+    assert created.status_code == 201, created.text
+    original = created.json()["id"]
+    await maintain_environments(env.runtime, owner="create")
+    await renew_environments(env.runtime)
+    assert BACKEND.renewals == [original]
+    first = await start(env, environments=[{"name": "workspace", "environment_id": original}])
+    await interrupt(env, first["run"]["id"])
+    await lose_sandbox(env, original)
+    followup = await follow_up(env, first["thread"]["id"], "recover")
+    assert followup.status_code == 201, followup.text
+    successor = followup.json()["run"]["environment_mounts"][0]["environment_id"]
+    assert successor != original
+    async with transaction(env.runtime.storage) as session:
+        row = await session.get_one(EnvironmentRow, successor)
+        assert row.replaces_environment_id == original
+        assert row.template_id is None and row.provider_id == provider.json()["id"]
+        assert row.accepted_recipe == recipe and row.idle_policy == policy
+        await lifecycle.begin(session, row, "creating")
+    await maintain_environments(env.runtime, owner="recreate")
+    assert (await environment(env, successor))["status"] == "ready"
+    assert BACKEND.instances == {successor: "running"}
+
+
 async def test_recovering_primary_preserves_offline_client_mount_settings(env):
     sandbox = await ready_sandbox(env)
     registered = await env.client.post(

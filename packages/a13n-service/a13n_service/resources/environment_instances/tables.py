@@ -63,7 +63,7 @@ class EnvironmentRow(AppOwned, Stamped, Base):
         CheckConstraint("kind IN ('managed', 'external_http', 'external')", name="kind"),
         CheckConstraint("status <> 'disabled' OR kind = 'external'", name="disabled"),
         CheckConstraint(
-            "template_id IS NULL OR status NOT IN ('ready', 'starting', 'stopping', 'stopped') OR handle IS NOT NULL",
+            "kind <> 'managed' OR status NOT IN ('ready', 'starting', 'stopping', 'stopped') OR handle IS NOT NULL",
             name="handle",
         ),
         CheckConstraint(
@@ -85,10 +85,18 @@ class EnvironmentRow(AppOwned, Stamped, Base):
         ),
         # External targets are connect-only: never created, started, stopped or destroyed by the Service.
         CheckConstraint("kind = 'managed' OR status IN ('ready', 'disabled', 'deleted')", name="connect_only"),
-        # Managed instances come from a template of a provider; external targets are only a device at an endpoint.
         CheckConstraint(
-            "(kind = 'managed') = (template_id IS NOT NULL) AND (template_id IS NULL) = (provider_id IS NULL)",
+            "(kind = 'managed') = (provider_id IS NOT NULL) AND (template_id IS NULL OR kind = 'managed')",
             name="managed",
+        ),
+        CheckConstraint(
+            "(kind <> 'managed' OR template_id IS NOT NULL OR accepted_recipe IS NOT NULL)",
+            name="accepted_recipe",
+        ),
+        CheckConstraint(
+            "(kind <> 'managed' OR template_id IS NOT NULL OR idle_policy IS NOT NULL OR reclamation IS NOT NULL)"
+            " AND (idle_policy IS NULL OR (kind = 'managed' AND reclamation IS NULL))",
+            name="idle_policy",
         ),
         CheckConstraint(
             "(kind <> 'managed') = (device_id IS NOT NULL) AND (kind = 'external_http') = (endpoint IS NOT NULL)"
@@ -108,7 +116,7 @@ class EnvironmentRow(AppOwned, Stamped, Base):
         ),
         # Only a ready managed sandbox is renewed.
         CheckConstraint(
-            "(renew_at IS NULL AND expires_at IS NULL) OR (status = 'ready' AND template_id IS NOT NULL)",
+            "(renew_at IS NULL AND expires_at IS NULL) OR (status = 'ready' AND kind = 'managed')",
             name="renewal",
         ),
         Index(
@@ -118,7 +126,7 @@ class EnvironmentRow(AppOwned, Stamped, Base):
         Index(
             "ix_environments_idle",
             "last_used_at",
-            postgresql_where=text("template_id IS NOT NULL AND status IN ('reserved', 'ready', 'stopped')"),
+            postgresql_where=text("kind = 'managed' AND status IN ('reserved', 'ready', 'stopped')"),
         ),
         Index("ix_environments_renewals", "renew_at", postgresql_where=text("renew_at IS NOT NULL")),
         Index(
@@ -150,9 +158,11 @@ class EnvironmentRow(AppOwned, Stamped, Base):
     # The non-secret provider type and backend locator that give `handle` meaning, frozen before a managed instance's
     # first dispatch and NULL until then; NULL for an external target.
     provider_identity: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
-    # NULL only for external targets, which are connect-only.
+    # NULL for directly configured instances and external targets.
     template_id: Mapped[str | None]
-    # Explicit instance inputs survive reservation, retries and idle retirement.
+    # Explicit provider recipe accepted before allocation; legacy template reservations may have no snapshot.
+    accepted_recipe: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
+    # Explicit instance overrides survive reservation, retries and idle retirement.
     recipe_overrides: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     # An external target's native device identity, which every connection expects; the tombstone keeps it.
     device_id: Mapped[str | None]
@@ -179,8 +189,9 @@ class EnvironmentRow(AppOwned, Stamped, Base):
     envd_bootstrap: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     # Secret-free final provider receipt, including retained storage identities, after the live handle is cleared.
     retirement_state: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
-    # Explicit instance policy; NULL preserves the existing live template idle policy.
+    # Instance policy takes precedence over the template's live timers.
     reclamation: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
+    idle_policy: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     preparation_deadline: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     preparation_failed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     debug_hold_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

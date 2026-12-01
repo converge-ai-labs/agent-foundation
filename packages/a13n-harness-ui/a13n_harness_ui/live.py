@@ -755,6 +755,7 @@ SummaryKind = Literal[
     "thread_work",
     "thread_links",
     "acp_commands",
+    "acp_options",
     "connector_offers",
     "draft",
     "inbox",

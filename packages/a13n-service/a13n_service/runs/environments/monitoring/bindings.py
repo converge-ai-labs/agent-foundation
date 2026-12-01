@@ -28,7 +28,7 @@ async def select_source(
         source = await find_row(session, actor, DataSourceRow, scope, source_id, "read")
         if not source.enabled:
             raise disabled(source.KIND, source.id)
-        if environment.template_id is None and not source.builtin:
+        if environment.kind != "managed" and not source.builtin:
             # External endpoints self-report Device identity. Only an administrator
             # may associate that identity with shared backend history. Apply this to
             # every custom source, including ones that gain query capability later.

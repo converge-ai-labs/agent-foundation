@@ -26,6 +26,32 @@ use zeroize::Zeroize;
 const GUEST_DIRECTORY: &str = "/opt/a13n-worker";
 const GUEST_BINARY: &str = "/opt/a13n-worker/envd";
 
+#[cfg(a13n_embedded_guest_worker)]
+static EMBEDDED_GUEST_WORKER_GZ: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/guest-worker.bin.gz"));
+
+async fn stage_guest_worker(destination: PathBuf, executable: Option<&Path>) -> io::Result<u64> {
+    if let Some(executable) = executable {
+        return tokio::fs::copy(executable, destination).await;
+    }
+    #[cfg(a13n_embedded_guest_worker)]
+    return tokio::task::spawn_blocking(move || {
+        let mut worker = flate2::read::GzDecoder::new(EMBEDDED_GUEST_WORKER_GZ);
+        io::copy(&mut worker, &mut fs::File::create(destination)?)
+    })
+    .await?;
+    #[cfg(not(a13n_embedded_guest_worker))]
+    tokio::fs::copy(std::env::current_exe()?, destination).await
+}
+
+#[cfg(test)]
+fn private_test_dir() -> tempfile::TempDir {
+    tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .unwrap()
+}
+
 // Observe abandonment only between SDK calls: dropping an in-flight SDK future
 // is not a barrier for its background filesystem work or process reaping.
 pub(crate) fn check_startup(deadline: tokio::time::Instant, abandoned: bool) -> io::Result<()> {
@@ -96,7 +122,7 @@ impl Plan {
         vm: &eip::VmIsolation,
         worker: WorkerConfig,
         directory: &Path,
-        executable: &Path,
+        executable: Option<&Path>,
         ceiling: &Sandbox,
         sources: &[GrantSource],
         protected: &[PathBuf],
@@ -217,8 +243,9 @@ impl Plan {
         let control = directory.join("control");
         fs::create_dir(&control)?;
         fs::set_permissions(&control, fs::Permissions::from_mode(0o755))?;
-        let worker_bytes = tokio::fs::copy(executable, control.join("envd")).await?;
-        fs::set_permissions(control.join("envd"), fs::Permissions::from_mode(0o555))?;
+        let guest_binary = control.join("envd");
+        let worker_bytes = stage_guest_worker(guest_binary.clone(), executable).await?;
+        fs::set_permissions(guest_binary, fs::Permissions::from_mode(0o555))?;
         let mut token = zeroize::Zeroizing::new([0; 32]);
         getrandom::fill(token.as_mut()).map_err(|error| io::Error::other(error.to_string()))?;
         let limits = worker.limits.clone();
@@ -286,7 +313,7 @@ impl Plan {
             .contains("no such file or directory");
         let advice = match stage {
             "bootstrap_copy" if cause.contains("No space left on device") => {
-                "guest bootstrap temporary storage is full; increase memory_mib or use a smaller worker executable"
+                "guest bootstrap storage is full; free storage for the VM or use a smaller worker executable"
             }
             "vm_start" if missing_file => {
                 "use a guest image with /bin/sleep and its required loader"
@@ -413,7 +440,6 @@ pub(crate) fn reclaim_generation(generation: &Path) -> io::Result<()> {
     if !directory.exists() {
         return Ok(());
     }
-    let directory = directory.to_path_buf();
     std::thread::spawn(move || {
         tokio::runtime::Builder::new_multi_thread()
             .enable_all()
@@ -438,7 +464,7 @@ pub(crate) fn reclaim_generation(generation: &Path) -> io::Result<()> {
                             Err(error) => return Err(error),
                         };
                         parsed_backend = Some(backend);
-                        let mut backend = Backend::new(backend, &session.join("runtime")).await?;
+                        let mut backend = Backend::reopen(backend, &session.join("runtime"))?;
                         backend.remove().await?;
                         staging::reclaim(&session)
                     }
@@ -474,13 +500,23 @@ pub(crate) enum Backend {
 }
 
 impl Backend {
-    pub async fn new(backend: eip::VmBackend, home: &Path) -> io::Result<Self> {
+    pub async fn new(backend: eip::VmBackend, _generation: &Path, home: &Path) -> io::Result<Self> {
+        #[cfg(feature = "vm-microsandbox")]
+        if backend == eip::VmBackend::Microsandbox {
+            return microsandbox::Backend::new(_generation, home)
+                .await
+                .map(Box::new)
+                .map(Self::Microsandbox);
+        }
+        Self::reopen(backend, home)
+    }
+
+    fn reopen(backend: eip::VmBackend, home: &Path) -> io::Result<Self> {
         match backend {
             #[cfg(feature = "vm-boxlite")]
             eip::VmBackend::Boxlite => boxlite::Backend::new(home).map(Box::new).map(Self::Boxlite),
             #[cfg(feature = "vm-microsandbox")]
-            eip::VmBackend::Microsandbox => microsandbox::Backend::new(home)
-                .await
+            eip::VmBackend::Microsandbox => microsandbox::Backend::reopen(home)
                 .map(Box::new)
                 .map(Self::Microsandbox),
             #[allow(unreachable_patterns)]

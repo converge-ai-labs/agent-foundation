@@ -5,3 +5,6 @@ host = "0.0.0.0"
 
 [objects]
 root = "/app/var/objects"
+
+[provisioning.cloudflare]
+enabled = true

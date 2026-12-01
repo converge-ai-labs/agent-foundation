@@ -25,14 +25,22 @@ function render(reports, run, repo) {
     if (keys.has(key)) throw new Error('Duplicate build report');
     keys.add(key);
     const mib = value => (value / 1048576).toFixed(2);
+    const assetFailures = [];
+    if (report.variant === 'vm') {
+      if (report.microsandbox_copies !== 1) {
+        assetFailures.push(`${Number(report.microsandbox_copies)} runtime copies (expected 1)`);
+      }
+      if (report.guest_worker_copies != null && report.guest_worker_copies !== 1) {
+        assetFailures.push(`${Number(report.guest_worker_copies)} guest worker copies (expected 1)`);
+      }
+    }
     const passed = report.binary_bytes <= report.binary_budget && report.archive_bytes <= report.archive_budget &&
-      (report.variant !== 'vm' || report.microsandbox_copies === 1);
+      assetFailures.length === 0;
     if (!passed) failed++;
-    const runtime = report.variant === 'vm' && report.microsandbox_copies !== 1
-      ? ` — ${Number(report.microsandbox_copies)} runtime copies (expected 1)` : '';
+    const assets = assetFailures.length ? ` — ${assetFailures.join('; ')}` : '';
     const build = ({default: 'Default', slim: 'Slim', vm: 'VM'})[report.variant];
     budgets.add(`${build}: ${mib(report.binary_budget)} / ${mib(report.archive_budget)} MiB`);
-    rows.push(`| ${targets.get(report.target)} | ${build} | ${mib(report.binary_bytes)} | ${mib(report.archive_bytes)} | ${passed ? 'Pass' : '**FAIL**'}${runtime} |`);
+    rows.push(`| ${targets.get(report.target)} | ${build} | ${mib(report.binary_bytes)} | ${mib(report.archive_bytes)} | ${passed ? 'Pass' : '**FAIL**'}${assets} |`);
   }
   rows.sort();
   const summary = failed
@@ -44,7 +52,7 @@ function render(reports, run, repo) {
     ...(rows.length < 9 ? [`${rows.length}/9 build reports available for this attempt; see CI for missing measurements. Successful jobs from earlier attempts are not remeasured by a failed-jobs-only rerun.`, ''] : []),
     '<details>', '<summary>Budgets and build details</summary>', '',
     `Limits (binary / archive): ${[...budgets].sort().join('; ')}.`, '',
-    'Measured from production release binaries, built independently of unoptimized behavior tests. VM builds must contain exactly one embedded Microsandbox runtime archive.', '',
+    'Measured from production release binaries, built independently of unoptimized behavior tests. VM builds must contain exactly one embedded Microsandbox runtime archive and, when built with a slim guest worker, exactly one guest worker archive.', '',
     '</details>', '',
     `\`${run.head_sha.slice(0, 7)}\` · [CI run](https://github.com/${repo.owner}/${repo.repo}/actions/runs/${run.id}) (attempt ${run.run_attempt}).`,
   ].join('\n');

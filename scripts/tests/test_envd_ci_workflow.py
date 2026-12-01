@@ -92,6 +92,9 @@ def test_production_size_builds_run_parallel_to_behavior_checks():
         'cargo build --release --locked --package a13n-envd --no-default-features --features "$FEATURES"'
         in build["run"]
     )
+    assert 'if [[ "$FEATURES" == vm ]]' in build["run"]
+    assert '--no-default-features --features ""' in build["run"]
+    assert 'A13N_ENVD_GUEST_WORKER_BINARY="$PWD/target/release/a13n-envd-guest-worker"' in build["run"]
     size = next(step for step in job["steps"] if step["name"] == "Measure release binary and archive size")
     assert "size" in jobs["validation"]["needs"]
     assert "target/release/" in size["run"]

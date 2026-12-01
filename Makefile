@@ -299,6 +299,7 @@ site-serve: frontend-sync ## Serve the landing page locally with live reload
 site-build: docs-build ## Build the public site: the landing page, with the documentation under /docs
 	@pnpm --dir frontend --filter a13n-site run build
 	@cp -R frontend/apps/a13n-docs/out frontend/apps/a13n-site/dist/docs
+	@cp frontend/apps/a13n-site/dist/docs/llms.txt frontend/apps/a13n-site/dist/llms.txt
 	@pnpm --dir frontend --filter a13n-site run build:sitemap
 
 .PHONY: verify
@@ -568,7 +569,18 @@ image-check-browser: sync ## Check retained Chromium, real viewer input, files a
 .PHONY: image-check-a13n-service
 image-check-a13n-service: ## Smoke-check the existing a13n-service container image
 	@test "$$(docker image inspect --format '{{.Config.User}}' "$(A13N_SERVICE_IMAGE)")" = "app"
-	@docker run --rm --entrypoint sh "$(A13N_SERVICE_IMAGE)" -c '! command -v node'
+	@printf '%s\n' \
+		'from pathlib import Path' \
+		'from subprocess import run' \
+		'from tempfile import TemporaryDirectory' \
+		'from a13n_service.runs.cloudflare.remote import tool_environment' \
+		'from a13n_service.settings import load_settings' \
+		'assert load_settings(Path("/app/service.toml")).provisioning.cloudflare.enabled' \
+		'with TemporaryDirectory() as directory:' \
+		'    env = tool_environment(Path(directory))' \
+		'    run(["/usr/local/bin/wrangler", "--version"], cwd=directory, env=env, check=True)' \
+		'    run(["/usr/local/bin/regctl", "version"], cwd=directory, env=env, check=True)' \
+		| docker run --rm -i --entrypoint python "$(A13N_SERVICE_IMAGE)" -
 	@docker run --rm "$(A13N_SERVICE_IMAGE)" a13n-service --config /app/service.toml run --help >/dev/null
 	@docker run --rm --entrypoint python "$(A13N_SERVICE_IMAGE)" -c 'from a13n_service.app import CONSOLE; assert (CONSOLE / "index.html").is_file()'
 	@test "$$(docker run --rm --user root "$(A13N_SERVICE_IMAGE)" sh -c 'id -u; grep ^CapEff /proc/self/status')" = "$$(printf '10001\nCapEff:\t0000000000000000')"

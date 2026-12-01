@@ -28,7 +28,7 @@ from a13n_service.infra.errors import ServiceError
 from a13n_service.infra.http import PageLimit
 from a13n_service.infra.ids import ObjectId
 from a13n_service.infra.labels import Labels
-from a13n_service.infra.reads import UnavailableConfiguration, tool_response
+from a13n_service.infra.reads import ReadView, UnavailableConfiguration, tool_response
 from a13n_service.resources.agents.schemas import AgentConfig, AgentOverride, AgentRevision
 from a13n_service.resources.connections.headers import normalize_headers
 from a13n_service.resources.memories.schemas import MemoryMount, MemoryMounts, SessionMemorySettings
@@ -517,6 +517,9 @@ class SessionQuery(_Frozen):
     """One page of the session list and its filters. Agent, status and trigger match the session's latest run,
     the one its preview shows."""
 
+    view: ReadView = "detailed"
+    title: str | None = Field(default=None, min_length=1, max_length=256, description="Literal title substring")
+    event_target: bool = Field(default=False, description="Only Sessions eligible for new-thread connector events")
     text_query: str | None = Field(
         default=None, max_length=1024, description="All search terms must match one run's retained user/assistant text"
     )
