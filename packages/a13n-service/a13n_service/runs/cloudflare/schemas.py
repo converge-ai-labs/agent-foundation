@@ -1,3 +1,4 @@
+from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
@@ -19,6 +20,15 @@ class DeploymentRetry(BaseModel):
     )
 
 
+UpgradeTarget = Literal["worker", "envd", "all"]
+DeploymentStatus = Literal["deploying", "ready", "upgrading", "retiring", "needs_attention", "retired"]
+DeploymentOperation = Literal["deploy", "upgrade", "retire"]
+
+
+class DeploymentUpgrade(DeploymentRetry):
+    target: UpgradeTarget
+
+
 class Deployment(BaseModel):
     id: str
     version: int
@@ -27,8 +37,22 @@ class Deployment(BaseModel):
     account_id: str
     worker_name: str
     source_image: str
-    status: Literal["deploying", "ready", "retiring", "needs_attention", "retired"]
-    operation: Literal["deploy", "retire"]
+    status: DeploymentStatus
+    operation: DeploymentOperation
+    created_at: datetime
+    updated_at: datetime
+    attempts: int
+    max_attempts: int
+    due_at: datetime
+    in_flight: bool
+    envd_version: str | None
+    target_envd_version: str | None
+    envd_update_available: bool
+    gateway_revision: int
+    target_gateway_revision: int
+    worker_update_available: bool
+    upgrade_target: UpgradeTarget | None
+    cancel_requested: bool
     stage: str
     endpoint: str | None
     error: str | None

@@ -6,11 +6,16 @@ export function useEnvironmentTypes(enabled = true) {
   return useProviderTypes("environment", enabled);
 }
 
-export function EnvironmentProviders() {
+export function EnvironmentProviders({
+  embedded = false,
+}: {
+  embedded?: boolean;
+}) {
   const { t } = useTranslation();
   return (
     <KindProviders
       kind="environment"
+      embeddedTitle={embedded ? t("Environment providers") : undefined}
       renderCatalog={(definitions, onChoose) => (
         <EnvironmentRuntimeCatalog
           searchable
@@ -23,7 +28,7 @@ export function EnvironmentProviders() {
       notice={
         <p className={providerStyles.notice}>
           {t(
-            "Local directories run on the worker. Docker providers use the engine and network access configured by your administrator.",
+            "Local directories run on the worker. Docker uses the administrator’s engine and network settings. Cloud providers run in their own accounts, including Cloudflare Containers.",
           )}
         </p>
       }

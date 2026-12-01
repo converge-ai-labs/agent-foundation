@@ -21,6 +21,7 @@ from a13n_harness.providers.endpoint_policy import EndpointPolicy
 from a13n_harness.providers.environment.docker.errors import engine_errors
 from a13n_harness.providers.environment.docker.provider import DOCKER, DockerConnectionConfiguration
 from a13n_harness.providers.environment.docker.runtime import DockerSDKEngine
+from a13n_harness.providers.environment.native.configuration import TokenCredential
 from a13n_harness.providers.memory import MemoryProviderDefinition, MemoryStoreError
 from a13n_harness.providers.model.definition import ModelProviderDefinition, ProviderOperationError
 from anyio import CancelScope, fail_after, move_on_after, to_thread
@@ -34,7 +35,7 @@ from a13n_service.providers.registry import ProviderKind, RegisteredProvider, Re
 type ProbeStatus = Literal["succeeded", "failed", "unsupported"]
 
 # The environment types whose account a read alone can check.
-_ENVIRONMENT_PROBES = frozenset({DOCKER.type, "kubernetes"})
+_ENVIRONMENT_PROBES = frozenset({DOCKER.type, "cloudflare", "kubernetes"})
 # Default memory namespaces are `a13n-` and a hash, so the probe's never holds a memory's records.
 PROBE_NAMESPACE = "a13n-probe"
 
@@ -118,6 +119,22 @@ async def probe(
         with fail_after(timeout):
             if isinstance(definition, EnvironmentManagementDefinition):
                 await registry.check_environment_endpoint(type_, config, policy)
+                endpoint = registry.environment_endpoint(type_, config)
+                if type_ == "cloudflare":
+                    assert endpoint is not None  # Required on a published Cloudflare account.
+                    token = TokenCredential.model_validate(credential).api_key.get_secret_value()
+                    try:
+                        async with open_http(policy, timeout=timeout, max_bytes=max_bytes) as client:
+                            answer = await client.get(
+                                f"{endpoint}/v1/environment",
+                                headers={"Authorization": f"Bearer {token}", "X-A13n-Environment": PROBE_NAMESPACE},
+                            )
+                    except (httpx2.HTTPError, ServiceError):
+                        return ProbeResult("failed", "cloudflare_gateway_unavailable")
+                    # The reserved ID never belongs to an Environment. This does not start a container.
+                    if answer.status_code == 200 and answer.json() == {"status": "absent"}:
+                        return ProbeResult("succeeded")
+                    return ProbeResult("failed", "cloudflare_gateway_unavailable")
                 if type_ == "kubernetes":
                     from a13n_harness.providers.environment.kubernetes.runtime import open_runtime
                     from kubernetes_asyncio.client.exceptions import ApiException
@@ -145,7 +162,6 @@ async def probe(
                         "Cluster authentication and namespace Pod listing succeeded; "
                         "creation permissions, admission, scheduling, storage and Envd require a smoke environment",
                     )
-                endpoint = registry.environment_endpoint(type_, config)
                 await _ping_engine(definition, config, endpoint, policy=policy, timeout=timeout, max_bytes=max_bytes)
             else:
                 async with open_http(policy, timeout=timeout, max_bytes=max_bytes) as client:

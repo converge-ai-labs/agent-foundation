@@ -7694,6 +7694,14 @@
             "title": "Account Id",
             "type": "string"
           },
+          "attempts": {
+            "title": "Attempts",
+            "type": "integer"
+          },
+          "cancel_requested": {
+            "title": "Cancel Requested",
+            "type": "boolean"
+          },
           "cleanup": {
             "additionalProperties": {
               "enum": [
@@ -7706,6 +7714,16 @@
             "title": "Cleanup",
             "type": "object"
           },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "due_at": {
+            "format": "date-time",
+            "title": "Due At",
+            "type": "string"
+          },
           "endpoint": {
             "anyOf": [
               {
@@ -7716,6 +7734,21 @@
               }
             ],
             "title": "Endpoint"
+          },
+          "envd_update_available": {
+            "title": "Envd Update Available",
+            "type": "boolean"
+          },
+          "envd_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Envd Version"
           },
           "error": {
             "anyOf": [
@@ -7728,9 +7761,21 @@
             ],
             "title": "Error"
           },
+          "gateway_revision": {
+            "title": "Gateway Revision",
+            "type": "integer"
+          },
           "id": {
             "title": "Id",
             "type": "string"
+          },
+          "in_flight": {
+            "title": "In Flight",
+            "type": "boolean"
+          },
+          "max_attempts": {
+            "title": "Max Attempts",
+            "type": "integer"
           },
           "name": {
             "title": "Name",
@@ -7739,6 +7784,7 @@
           "operation": {
             "enum": [
               "deploy",
+              "upgrade",
               "retire"
             ],
             "title": "Operation",
@@ -7767,12 +7813,49 @@
             "enum": [
               "deploying",
               "ready",
+              "upgrading",
               "retiring",
               "needs_attention",
               "retired"
             ],
             "title": "Status",
             "type": "string"
+          },
+          "target_envd_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Envd Version"
+          },
+          "target_gateway_revision": {
+            "title": "Target Gateway Revision",
+            "type": "integer"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          },
+          "upgrade_target": {
+            "anyOf": [
+              {
+                "enum": [
+                  "worker",
+                  "envd",
+                  "all"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Upgrade Target"
           },
           "version": {
             "title": "Version",
@@ -7781,6 +7864,10 @@
           "worker_name": {
             "title": "Worker Name",
             "type": "string"
+          },
+          "worker_update_available": {
+            "title": "Worker Update Available",
+            "type": "boolean"
           }
         },
         "required": [
@@ -7793,6 +7880,20 @@
           "source_image",
           "status",
           "operation",
+          "created_at",
+          "updated_at",
+          "attempts",
+          "max_attempts",
+          "due_at",
+          "in_flight",
+          "envd_version",
+          "target_envd_version",
+          "envd_update_available",
+          "gateway_revision",
+          "target_gateway_revision",
+          "worker_update_available",
+          "upgrade_target",
+          "cancel_requested",
           "stage",
           "endpoint",
           "error",
@@ -7907,6 +8008,41 @@
           }
         },
         "title": "DeploymentRetry",
+        "type": "object"
+      },
+      "DeploymentUpgrade": {
+        "additionalProperties": false,
+        "properties": {
+          "api_token": {
+            "anyOf": [
+              {
+                "format": "password",
+                "maxLength": 512,
+                "minLength": 1,
+                "type": "string",
+                "writeOnly": true
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Api Token",
+            "writeOnly": true
+          },
+          "target": {
+            "enum": [
+              "worker",
+              "envd",
+              "all"
+            ],
+            "title": "Target",
+            "type": "string"
+          }
+        },
+        "required": [
+          "target"
+        ],
+        "title": "DeploymentUpgrade",
         "type": "object"
       },
       "Description": {
@@ -37819,6 +37955,93 @@
         ]
       }
     },
+    "/api/v1/cloudflare-deployments/{deployment_id}/cancel-upgrade": {
+      "post": {
+        "operationId": "cancel_cloudflare_deployment_upgrade",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "deployment_id",
+            "required": true,
+            "schema": {
+              "title": "Deployment Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The resource's ETag: `\"{id}:{version}\"` of its current view, `\"{key}:{version}\"` for a model",
+            "in": "header",
+            "name": "If-Match",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 512,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The resource's ETag: `\"{id}:{version}\"` of its current view, `\"{key}:{version}\"` for a model",
+              "title": "If-Match",
+              "x-a13n-mcp-entity-tag": "expected_version"
+            }
+          },
+          {
+            "description": "The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden.",
+            "in": "header",
+            "name": "X-Workspace-ID",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 41,
+                  "pattern": "^[a-z][a-z0-9]{1,7}_[0-9a-f]{20,32}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden.",
+              "title": "X-Workspace-Id"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Deployment"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "apiKey": []
+          },
+          {
+            "csrf": [],
+            "loginSession": []
+          }
+        ],
+        "summary": "Cancel Cloudflare Deployment Upgrade",
+        "tags": [
+          "cloudflare-deployments"
+        ]
+      }
+    },
     "/api/v1/cloudflare-deployments/{deployment_id}/retire": {
       "post": {
         "operationId": "retire_cloudflare_deployment",
@@ -37998,6 +38221,103 @@
           }
         ],
         "summary": "Retry Cloudflare Deployment",
+        "tags": [
+          "cloudflare-deployments"
+        ]
+      }
+    },
+    "/api/v1/cloudflare-deployments/{deployment_id}/upgrade": {
+      "post": {
+        "operationId": "upgrade_cloudflare_deployment",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "deployment_id",
+            "required": true,
+            "schema": {
+              "title": "Deployment Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The resource's ETag: `\"{id}:{version}\"` of its current view, `\"{key}:{version}\"` for a model",
+            "in": "header",
+            "name": "If-Match",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 512,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The resource's ETag: `\"{id}:{version}\"` of its current view, `\"{key}:{version}\"` for a model",
+              "title": "If-Match",
+              "x-a13n-mcp-entity-tag": "expected_version"
+            }
+          },
+          {
+            "description": "The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden.",
+            "in": "header",
+            "name": "X-Workspace-ID",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 41,
+                  "pattern": "^[a-z][a-z0-9]{1,7}_[0-9a-f]{20,32}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden.",
+              "title": "X-Workspace-Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeploymentUpgrade"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Deployment"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "apiKey": []
+          },
+          {
+            "csrf": [],
+            "loginSession": []
+          }
+        ],
+        "summary": "Upgrade Cloudflare Deployment",
         "tags": [
           "cloudflare-deployments"
         ]

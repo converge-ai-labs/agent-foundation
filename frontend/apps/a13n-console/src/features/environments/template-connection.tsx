@@ -130,7 +130,7 @@ export function TemplateConnection({
               <PageActionsTarget value={null}>
                 <PageActionClaimed value={false}>
                   <PageEmptyAction value={null}>
-                    <EnvironmentProviders />
+                    <EnvironmentProviders embedded />
                   </PageEmptyAction>
                 </PageActionClaimed>
               </PageActionsTarget>

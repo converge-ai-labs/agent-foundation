@@ -12,11 +12,13 @@ import styles from "./providers.module.css";
 export function EnvironmentConnectionDelete({
   provider,
   etag,
+  retire,
   disabled,
   onDeleted,
 }: {
   provider: Schema["Provider"];
   etag?: string;
+  retire?: () => Promise<unknown>;
   disabled?: boolean;
   onDeleted: () => void;
 }) {
@@ -39,12 +41,15 @@ export function EnvironmentConnectionDelete({
   });
   const blocked =
     !refs.data || refs.data.template_count + refs.data.environment_count > 0;
+  const title = t(retire ? "Remove deployment" : "Delete provider");
   const deletion = useMutation({
-    mutationFn: () =>
-      http.DELETE("/api/v1/environment-providers/{provider_id}", {
-        params,
-        headers: ifMatch(etag),
-      }),
+    mutationFn:
+      retire ??
+      (() =>
+        http.DELETE("/api/v1/environment-providers/{provider_id}", {
+          params,
+          headers: ifMatch(etag),
+        })),
     onSuccess: () => {
       void cache.invalidateQueries({ queryKey: ["environment-providers"] });
       void cache.invalidateQueries({
@@ -63,13 +68,13 @@ export function EnvironmentConnectionDelete({
         setOpen(value);
         if (!deletion.isPending) deletion.reset();
       }}
-      title={t("Delete provider")}
+      title={title}
       description={provider.name}
       closeLabel={t("Close")}
       size="md"
       trigger={
         <Button type="button" variant="destructive" disabled={disabled}>
-          {t("Delete")}
+          {retire ? title : t("Delete")}
         </Button>
       }
       footer={
@@ -89,7 +94,7 @@ export function EnvironmentConnectionDelete({
             disabled={blocked || refs.isFetching || !!refs.error}
             onClick={() => deletion.mutate()}
           >
-            {t("Delete provider")}
+            {title}
           </Button>
         </>
       }
@@ -103,7 +108,9 @@ export function EnvironmentConnectionDelete({
               {t(
                 blocked
                   ? "This provider is in use and cannot be deleted. Disabled templates and historical environments also count as references."
-                  : "This provider has no references. Deleting it permanently removes its configuration and saved credentials.",
+                  : retire
+                    ? "Service will remove this deployment’s Cloudflare resources, provider, and saved credentials."
+                    : "This provider has no references. Deleting it permanently removes its configuration and saved credentials.",
               )}
             </p>
             <ReferenceList

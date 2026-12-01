@@ -1,21 +1,31 @@
-import { Button, FormField, Input, StatusPill } from "a13n-ui";
+import {
+  Button,
+  DisclosureSection,
+  FormField,
+  Input,
+  SettingsRow,
+} from "a13n-ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Link } from "react-router";
 import { useClient } from "../../auth/context";
 import { useWorkspace } from "../../layout/workspace";
 import { data, ifMatch, type Schema } from "../../shared/api";
 import { Confirm } from "../../shared/dialogs";
-import { ErrorNotice } from "../../shared/feedback";
+import { ErrorNotice, StatePill } from "../../shared/feedback";
 import { FormActions, FormSection } from "../../shared/forms";
+import { IconTile, ProviderIcon, CopyButton } from "../../shared/identity";
+import { EnvironmentConnectionDelete } from "./environment-connection-delete";
 import { ProviderEditor, ProviderName } from "./provider-editor";
 import styles from "./providers.module.css";
 
 type Deployment = Schema["Deployment"];
+type UpgradeTarget = Schema["DeploymentUpgrade"]["target"];
 const collection = "/api/v1/cloudflare-deployments";
-const active = (item: Deployment) =>
-  ["deploying", "retiring"].includes(item.status);
+const running = (item: Deployment) =>
+  ["deploying", "upgrading", "retiring"].includes(item.status);
+export const activeDeployment = (item: Deployment) =>
+  running(item) || item.status === "needs_attention";
 const header = (item: Deployment) => ifMatch(`"${item.id}:${item.version}"`);
 
 export function useCloudflareDeployments(enabled: boolean) {
@@ -29,7 +39,7 @@ export function useCloudflareDeployments(enabled: boolean) {
     queryFn: ({ signal }) => http.GET(collection, { signal }).then(data),
     enabled: enabled && can("admin"),
     refetchInterval: (state) =>
-      state.state.data?.items.some(active) ? 2000 : false,
+      state.state.data?.items.some(running) ? 2000 : false,
   });
   // A durable transition can happen after a dialog closes or another replica acts.
   const published = query.data?.items
@@ -72,6 +82,7 @@ export function CloudflareDeploymentForm({ close }: { close: () => void }) {
       http.POST(collection, { body }).then(data),
     gcTime: 0,
     onSuccess: () => {
+      setToken("");
       void refresh();
       close();
     },
@@ -80,14 +91,19 @@ export function CloudflareDeploymentForm({ close }: { close: () => void }) {
     <ProviderEditor
       onSubmit={(event) => {
         event.preventDefault();
-        if (!token || deploy.isPending) return;
+        if (
+          !name.trim() ||
+          !account.trim() ||
+          !token.trim() ||
+          deploy.isPending
+        )
+          return;
         deploy.mutate({
           name: name.trim(),
           account_id: account.trim().toLowerCase(),
           api_token: token.trim(),
           request_id: request,
         });
-        setToken("");
       }}
     >
       <ProviderName
@@ -135,20 +151,13 @@ export function CloudflareDeploymentForm({ close }: { close: () => void }) {
       <FormActions
         label={t("Deploy provider")}
         pending={deploy.isPending}
-        disabled={!name.trim() || !token.trim()}
+        disabled={!name.trim() || !account.trim() || !token.trim()}
         onCancel={close}
       />
     </ProviderEditor>
   );
 }
 
-const deploymentState = {
-  deploying: ["Deploying", "info"],
-  ready: ["Ready", "success"],
-  retiring: ["Removing", "info"],
-  needs_attention: ["Needs attention", "warning"],
-  retired: ["Removed", "neutral"],
-} as const;
 const stages: Record<string, string> = {
   preflight: "Checking Cloudflare account",
   image: "Copying sandbox image",
@@ -156,6 +165,14 @@ const stages: Record<string, string> = {
   smoke: "Checking container connectivity",
   remove_smoke: "Removing the verification container",
   publish: "Adding the environment provider",
+};
+const upgradeStages = {
+  preflight: "Checking Cloudflare resources",
+  image: stages.image,
+  worker: "Updating the gateway worker",
+  smoke: stages.smoke,
+  remove_smoke: stages.remove_smoke,
+  finalize_upgrade: "Recording the verified upgrade",
 };
 const cleanupStages: Record<string, string> = {
   smoke: "Removing the verification container",
@@ -165,7 +182,18 @@ const cleanupStages: Record<string, string> = {
   image: "Removing the registry tag",
   finish: "Removing the environment provider",
 };
+const layouts = {
+  deploy: stages,
+  upgrade: upgradeStages,
+  retire: cleanupStages,
+};
 const failures: Record<string, string> = {
+  smoke_container_timeout: "The sandbox did not finish starting in time.",
+  smoke_container_lost:
+    "Cloudflare stopped the verification container before the check finished.",
+  smoke_gateway_unavailable: "Service could not reach the Cloudflare gateway.",
+  smoke_envd_handshake_failed:
+    "The sandbox started, but Service could not connect to Envd.",
   cloudflare_authorization_required:
     "Cloudflare rejected the API token. Replace it with a token that can manage this account.",
   workers_subdomain_required:
@@ -184,7 +212,14 @@ export function CloudflareDeployments({
   controller: ReturnType<typeof useCloudflareDeployments>;
 }) {
   const { t } = useTranslation();
-  const items = controller.query.data?.items ?? [];
+  const items = controller.query.data?.items.filter(activeDeployment) ?? [];
+  const ticking = items.some(running);
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (!ticking) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [ticking]);
   return (
     <>
       <ErrorNotice
@@ -202,6 +237,7 @@ export function CloudflareDeployments({
               <DeploymentItem
                 key={item.id}
                 item={item}
+                now={now}
                 controller={controller}
               />
             ))}
@@ -212,15 +248,23 @@ export function CloudflareDeployments({
   );
 }
 
+function elapsed(milliseconds: number) {
+  const seconds = Math.max(0, Math.floor(milliseconds / 1000));
+  return [Math.floor(seconds / 60), seconds % 60]
+    .map((part) => String(part).padStart(2, "0"))
+    .join(":");
+}
+
 function DeploymentItem({
   item,
+  now,
   controller,
 }: {
   item: Deployment;
+  now: number;
   controller: ReturnType<typeof useCloudflareDeployments>;
 }) {
   const { t } = useTranslation();
-  const { basePath } = useWorkspace();
   const { http, refresh, query } = controller;
   const params = { path: { deployment_id: item.id } };
   const [token, setToken] = useState("");
@@ -236,38 +280,68 @@ function DeploymentItem({
         .then(data),
     gcTime: 0,
     onSuccess: () => {
+      setToken("");
       setRetryOpen(false);
       void refresh();
     },
   });
-  const [status, variant] = deploymentState[item.status];
-  const description = (item.operation === "deploy" ? stages : cleanupStages)[
-    item.stage
-  ];
-  const available = query.data?.available === true;
-  const canRetire =
-    available &&
-    item.operation === "deploy" &&
-    ["ready", "needs_attention"].includes(item.status);
+  const steps = Object.entries(layouts[item.operation]).filter(
+    ([stage]) => !(stage === "image" && item.upgrade_target === "worker"),
+  );
+  const step = steps.findIndex(([stage]) => stage === item.stage);
+  const attention = item.status === "needs_attention";
+  const available = query.data?.available === true && !item.cancel_requested;
+  const backoff = !attention && item.attempts > 0 && !item.in_flight;
+  const canRetry = available && (attention || backoff);
+  const initial = item.operation === "deploy";
+  const reason =
+    item.error && item.error !== "smoke_waiting"
+      ? t(
+          failures[item.error] ??
+            "This step did not complete. Retry to continue.",
+        )
+      : null;
+  const stop = initial && !attention;
+  const cancelUpgrade = item.operation === "upgrade";
   return (
     <li className={styles.cloudflareDeployment}>
+      <IconTile size={32}>
+        <ProviderIcon type="cloudflare" />
+      </IconTile>
       <div className={styles.cloudflareDeploymentIdentity}>
         <div>
           <strong>{item.name}</strong>
-          <StatusPill variant={variant}>{t(status)}</StatusPill>
+          <StatePill state={item.status} />
         </div>
         <p>
-          {item.status === "ready"
-            ? t("Verified sandbox connectivity")
-            : t(description ?? "Waiting for Service")}
+          {step >= 0
+            ? t("Step {{step}} of {{total}} · {{label}}", {
+                step: step + 1,
+                total: steps.length,
+                label: t(steps[step][1]),
+              })
+            : t("Waiting for Service")}
         </p>
-        {item.error && item.status === "needs_attention" && (
-          <p role="status">
-            {t(
-              failures[item.error] ??
-                "This step did not complete. Retry to continue.",
-            )}{" "}
-            <code>{item.error}</code>
+        {!attention && (
+          <p className={styles.deploymentTime}>
+            {t(initial ? "Elapsed {{time}}" : "Last update {{time}} ago", {
+              time: elapsed(
+                now - Date.parse(initial ? item.created_at : item.updated_at),
+              ),
+            })}
+            {" · "}
+            {t("Continues in the background")}
+          </p>
+        )}
+        {reason && (attention || item.attempts > 0) && (
+          <p className={styles.deploymentIssue} title={item.error ?? undefined}>
+            {reason}{" "}
+            {backoff &&
+              t("Retry in {{time}} · attempt {{attempt}} of {{total}}", {
+                time: elapsed(Date.parse(item.due_at) - now + 999),
+                attempt: Math.min(item.attempts + 1, item.max_attempts),
+                total: item.max_attempts,
+              })}
           </p>
         )}
         {item.operation === "retire" && (
@@ -282,58 +356,70 @@ function DeploymentItem({
         )}
       </div>
       <div className={styles.cloudflareDeploymentActions}>
-        {item.provider_id && item.status === "ready" && (
+        {canRetry && !retryOpen && (
           <Button
-            size="sm"
-            variant="outline"
-            render={
-              <Link
-                to={`${basePath}/environments/new?provider=${encodeURIComponent(item.provider_id)}`}
-              />
-            }
-          >
-            {t("Create template")}
-          </Button>
-        )}
-        {available && item.status === "needs_attention" && !retryOpen && (
-          <Button
+            type="button"
             size="sm"
             variant="outline"
             onClick={() => setRetryOpen(true)}
           >
-            {t("Retry deployment step")}
+            {t(attention ? "Retry" : "Retry now")}
           </Button>
         )}
-        {canRetire && (
-          <Confirm
-            title={t("Remove deployment")}
-            trigger={t("Remove deployment")}
-            triggerVariant="ghost"
-            danger
-            subject={item.name}
-            description={t(
-              "Remove the managed Cloudflare resources and their provider. Delete any environments and templates using it first.",
-            )}
-            action={() =>
-              http
-                .POST(`${collection}/{deployment_id}/retire`, {
-                  params,
-                  headers: header(item),
-                })
-                .then(data)
-            }
-            onSuccess={() => void refresh()}
-          />
+        {item.cancel_requested ? (
+          <Button type="button" size="sm" variant="ghost" disabled>
+            {t("Stopping…")}
+          </Button>
+        ) : (
+          ((available && initial) ||
+            (query.data?.available && cancelUpgrade)) && (
+            <Confirm
+              title={t(
+                cancelUpgrade
+                  ? "Cancel upgrade"
+                  : stop
+                    ? "Stop and remove"
+                    : "Remove deployment",
+              )}
+              trigger={t(
+                cancelUpgrade
+                  ? "Cancel upgrade"
+                  : stop
+                    ? "Stop and remove"
+                    : "Remove deployment",
+              )}
+              triggerVariant="ghost"
+              danger={!cancelUpgrade}
+              subject={item.name}
+              description={t(
+                cancelUpgrade
+                  ? "Stop the upgrade. Changes already sent to Cloudflare are kept, and the provider stays available."
+                  : "Stop the deployment and remove the Cloudflare resources it created.",
+              )}
+              action={() =>
+                (cancelUpgrade
+                  ? http.POST(`${collection}/{deployment_id}/cancel-upgrade`, {
+                      params,
+                      headers: header(item),
+                    })
+                  : http.POST(`${collection}/{deployment_id}/retire`, {
+                      params,
+                      headers: header(item),
+                    })
+                ).then(data)
+              }
+              onSuccess={() => void refresh()}
+              retry={() => void refresh()}
+            />
+          )
         )}
       </div>
-      {available && item.status === "needs_attention" && retryOpen && (
+      {retryOpen && available && (
         <form
           className={styles.cloudflareRetry}
           onSubmit={(event) => {
             event.preventDefault();
-            if (retry.isPending) return;
-            retry.mutate(token.trim());
-            setToken("");
+            if (canRetry && !retry.isPending) retry.mutate(token.trim());
           }}
         >
           <FormField label={t("New Cloudflare API token (optional)")}>
@@ -345,10 +431,11 @@ function DeploymentItem({
               onChange={(event) => setToken(event.target.value)}
             />
           </FormField>
-          <ErrorNotice error={retry.error} />
+          <ErrorNotice error={retry.error} retry={() => void refresh()} />
           <FormActions
-            label={t("Retry")}
+            label={t(attention ? "Retry" : "Retry now")}
             pending={retry.isPending}
+            disabled={!canRetry}
             onCancel={() => {
               setToken("");
               setRetryOpen(false);
@@ -357,5 +444,170 @@ function DeploymentItem({
         </form>
       )}
     </li>
+  );
+}
+
+export function CloudflareDeploymentDetails({
+  item,
+  controller,
+  disabled,
+  close,
+}: {
+  item: Deployment;
+  controller: ReturnType<typeof useCloudflareDeployments>;
+  disabled?: boolean;
+  close: () => void;
+}) {
+  const { t } = useTranslation();
+  const [token, setToken] = useState("");
+  const { http, refresh } = controller;
+  const upgrade = useMutation({
+    mutationFn: (target: UpgradeTarget) =>
+      http
+        .POST(`${collection}/{deployment_id}/upgrade`, {
+          params: { path: { deployment_id: item.id } },
+          headers: header(item),
+          body: {
+            target,
+            ...(token.trim() ? { api_token: token.trim() } : {}),
+          },
+        })
+        .then(data),
+    gcTime: 0,
+    onSuccess: () => {
+      setToken("");
+      void refresh();
+      close();
+    },
+  });
+  const actions: [UpgradeTarget, string][] = [];
+  if (item.worker_update_available && item.envd_update_available)
+    actions.push(["all", "Upgrade all"]);
+  if (item.worker_update_available) actions.push(["worker", "Upgrade worker"]);
+  if (item.envd_update_available) actions.push(["envd", "Upgrade Envd"]);
+  const version = (
+    current: number | string | null,
+    target: number | string | null,
+    updateAvailable: boolean,
+  ) =>
+    updateAvailable
+      ? t("{{current}} · target {{target}}", {
+          current: current ?? t("Unknown"),
+          target: target ?? t("Unknown"),
+        })
+      : (current ?? t("Unknown"));
+  function fact(label: string, value: string | number, copy = false) {
+    return (
+      <SettingsRow label={t(label)} stackOnNarrow={false}>
+        <span className={styles.fact}>
+          <span
+            className={copy ? styles.factMono : styles.factValue}
+            title={String(value)}
+          >
+            {value}
+          </span>
+          {copy && (
+            <CopyButton
+              iconOnly
+              value={String(value)}
+              copyLabel={t("Copy endpoint")}
+            />
+          )}
+        </span>
+      </SettingsRow>
+    );
+  }
+  return (
+    <FormSection title={t("Cloudflare deployment")}>
+      {fact("Account ID", item.account_id)}
+      {fact("Worker name", item.worker_name)}
+      {item.endpoint && fact("Endpoint", item.endpoint, true)}
+      {fact(
+        "Envd version",
+        version(
+          item.envd_version,
+          item.target_envd_version,
+          item.envd_update_available,
+        ),
+      )}
+      {fact(
+        "Gateway worker revision",
+        version(
+          item.gateway_revision,
+          item.target_gateway_revision,
+          item.worker_update_available,
+        ),
+      )}
+      {item.status === "ready" && actions.length > 0 && (
+        <div className={styles.deploymentUpgrade}>
+          <DisclosureSection
+            title={t("Replace the Cloudflare API token (optional)")}
+          >
+            <FormField label={t("New Cloudflare API token (optional)")}>
+              <Input
+                type="password"
+                autoComplete="new-password"
+                maxLength={512}
+                value={token}
+                onChange={(event) => setToken(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") event.preventDefault();
+                }}
+              />
+            </FormField>
+          </DisclosureSection>
+          <div className={styles.cloudflareDeploymentActions}>
+            {actions.map(([target, label]) => (
+              <Button
+                key={target}
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={disabled || upgrade.isPending}
+                loading={upgrade.isPending && upgrade.variables === target}
+                onClick={() => upgrade.mutate(target)}
+              >
+                {t(label)}
+              </Button>
+            ))}
+          </div>
+          <ErrorNotice error={upgrade.error} retry={() => void refresh()} />
+        </div>
+      )}
+    </FormSection>
+  );
+}
+
+export function CloudflareDeploymentRemove({
+  item,
+  provider,
+  controller,
+  disabled,
+  close,
+}: {
+  item: Deployment;
+  provider: Schema["Provider"];
+  controller: ReturnType<typeof useCloudflareDeployments>;
+  disabled?: boolean;
+  close: () => void;
+}) {
+  const { http, refresh, query } = controller;
+  return (
+    <EnvironmentConnectionDelete
+      provider={provider}
+      disabled={disabled || item.status !== "ready" || !query.data?.available}
+      retire={() =>
+        http
+          .POST(`${collection}/{deployment_id}/retire`, {
+            params: { path: { deployment_id: item.id } },
+            headers: header(item),
+          })
+          .then(data)
+      }
+      onDeleted={() => {
+        void refresh();
+        close();
+      }}
+    />
   );
 }

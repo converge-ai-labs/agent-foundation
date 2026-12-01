@@ -9,11 +9,12 @@ from functools import partial
 import httpx2
 from a13n_harness.environment.errors import EnvironmentProviderError
 from a13n_harness.providers.endpoint_policy import EndpointPolicy
+from a13n_logging import get_logger
 from pydantic import SecretStr
 from sqlalchemy import or_, select
 
 from a13n_service.infra.crypto import Envelope
-from a13n_service.infra.db import now, transaction
+from a13n_service.infra.db import now, short_session, transaction
 from a13n_service.infra.errors import ServiceError
 from a13n_service.infra.ids import new_object_id
 from a13n_service.infra.sweeps import Sweep
@@ -25,8 +26,22 @@ from a13n_service.runs.runtime import Runtime
 from a13n_service.tenancy.authorize import WorkspaceScope
 from a13n_service.tenancy.cloudflare_deployments import DeploymentRow
 
-from .remote import Cloud, CloudFailure
-from .service import ACTIVE, CLEANUP, LEASE, audit, location, remove_provider
+from .remote import GATEWAY_REVISION, Cloud, CloudFailure, DeploymentCancelled, current_worker_digest
+from .service import (
+    ACTIVE,
+    CLEANUP,
+    LEASE,
+    MAX_ATTEMPTS,
+    audit,
+    begin_retire,
+    finish_upgrade,
+    location,
+    remove_provider,
+)
+
+logger = get_logger(__name__)
+SMOKE_INTERVAL = timedelta(seconds=4)
+MAX_SMOKE_POLLS = 45
 
 
 @dataclass(slots=True)
@@ -42,6 +57,13 @@ async def claim(runtime: Runtime) -> Claim | None:
             select(DeploymentRow)
             .where(
                 DeploymentRow.status.in_(ACTIVE),
+                or_(
+                    DeploymentRow.operation != "upgrade",
+                    DeploymentRow.cancel_requested,
+                    DeploymentRow.stage.in_(("smoke", "remove_smoke", "finalize_upgrade")),
+                    (DeploymentRow.resources["pending_gateway_revision"].as_integer() == GATEWAY_REVISION)
+                    & (DeploymentRow.resources["pending_worker_digest"].as_string() == current_worker_digest()),
+                ),
                 DeploymentRow.due_at <= current,
                 or_(DeploymentRow.claim.is_(None), DeploymentRow.claim_until <= current),
             )
@@ -51,9 +73,29 @@ async def claim(runtime: Runtime) -> Claim | None:
         )
         if row is None:
             return None
+        # Persist the forward fence before dispatch: Wrangler can finish remotely even if its receipt is lost.
+        if row.operation == "upgrade" and row.stage == "worker" and not row.cancel_requested:
+            resources = dict(row.resources)
+            resources["uploaded_gateway_revision"] = GATEWAY_REVISION
+            if "pending_image_digest" in resources:
+                resources["image_digest"] = resources["pending_image_digest"]
+                resources["uploaded_envd_version"] = resources["pending_envd_version"] or (
+                    resources.get("uploaded_envd_version") or row.envd_version
+                )
+            row.resources = resources
         fence = new_object_id("op")
         row.claim, row.claim_until = fence, current + LEASE
         return Claim(row, fence)
+
+
+async def cancelled(runtime: Runtime, job: Claim) -> bool:
+    async with short_session(runtime.storage) as session:
+        status = await session.scalar(
+            select(DeploymentRow.cancel_requested).where(
+                DeploymentRow.id == job.row.id, DeploymentRow.claim == job.fence
+            )
+        )
+    return status is not False
 
 
 def reveal(runtime: Runtime, row: DeploymentRow, column: str) -> str:
@@ -83,6 +125,18 @@ async def remove_smoke(runtime: Runtime, row: DeploymentRow, factory: SmokeFacto
 async def provision(runtime: Runtime, row: DeploymentRow, cloud: Cloud, resources: dict, factory: SmokeFactory) -> str:
     match row.stage:
         case "preflight":
+            if row.operation == "upgrade":
+                if not await cloud.worker_exists():
+                    raise CloudFailure("worker_missing", terminal=True)
+                namespace = await cloud.namespace(resources["namespace_id"])
+                if not namespace or not await cloud.application(namespace, resources["application_id"]):
+                    raise CloudFailure("application_missing", terminal=True)
+                # An interrupted upgrade may still have a scratch container. Retain its ID until
+                # cleanup is confirmed before allocating another (it also has a provider-side idle limit).
+                if resources.get("smoke_id") and not resources.get("removed_smoke"):
+                    await remove_smoke(runtime, row, factory)
+                    resources["removed_smoke"] = True
+                return "image" if row.upgrade_target in {"envd", "all"} else "worker"
             resources["endpoint"] = await cloud.endpoint()
             if await cloud.worker_exists(owned=False) or await cloud.namespace() is not None:
                 raise CloudFailure("worker_name_in_use", terminal=True)
@@ -91,10 +145,20 @@ async def provision(runtime: Runtime, row: DeploymentRow, cloud: Cloud, resource
             resources["image_attempted"] = True
             return "image"
         case "image":
-            resources["image_digest"] = await cloud.mirror()
+            digest_key = "pending_image_digest" if row.operation == "upgrade" else "image_digest"
+            resources[digest_key] = await cloud.mirror()
             resources["worker_attempted"] = True
             return "worker"
         case "worker":
+            if row.operation == "upgrade":
+                await cloud.upload(
+                    reveal(runtime, row, "gateway_token"),
+                    resources["pending_service_origin"],
+                    resources.get("pending_image_digest", resources["image_digest"]),
+                )
+                resources.pop("removed_smoke", None)
+                resources.update(smoke_id=new_object_id("env"), smoke_polls=0, smoke_replacements=0)
+                return "smoke"
             namespace = await cloud.namespace() if await cloud.worker_exists() else None
             application = await cloud.application(namespace) if namespace else None
             route, _ = (
@@ -102,6 +166,7 @@ async def provision(runtime: Runtime, row: DeploymentRow, cloud: Cloud, resource
             )
             if not application or not isinstance(route, dict) or route.get("enabled") is not True:
                 await cloud.upload(reveal(runtime, row, "gateway_token"), row.service_origin, resources["image_digest"])
+                resources.update(gateway_revision=GATEWAY_REVISION, worker_digest=current_worker_digest())
                 if not await cloud.worker_exists():
                     raise CloudFailure("worker_creation_unconfirmed")
                 namespace = await cloud.namespace()
@@ -115,11 +180,14 @@ async def provision(runtime: Runtime, row: DeploymentRow, cloud: Cloud, resource
             await management.create()  # Stage the normal Provider's fixed Environment state.
             try:
                 if await management.create() is not None:
-                    raise CloudFailure("smoke_waiting")
+                    resources["smoke_polls"] = resources.get("smoke_polls", 0) + 1
+                    if resources["smoke_polls"] >= MAX_SMOKE_POLLS:
+                        raise CloudFailure("smoke_container_timeout", terminal=True)
+                    return "smoke"
             except EnvironmentProviderError as error:
-                if error.code != "environment_lost" or await management.inspect() != "absent":
+                if error.code != "environment_lost":
                     raise
-                # A lost Environment ID is terminal. Confirm and tombstone it before
+                # A lost Environment ID is terminal. Tombstone it before
                 # trying a new scratch ID; cap replacements so a bad image stays bounded.
                 if resources.get("smoke_replacements", 0) >= 2:
                     raise CloudFailure("smoke_container_lost", terminal=True) from None
@@ -131,7 +199,7 @@ async def provision(runtime: Runtime, row: DeploymentRow, cloud: Cloud, resource
         case "remove_smoke":
             await remove_smoke(runtime, row, factory)
             resources["removed_smoke"] = True
-            return "publish"
+            return "finalize_upgrade" if row.operation == "upgrade" else "publish"
         case _:
             raise RuntimeError("Unknown deployment stage")
 
@@ -188,7 +256,7 @@ async def cleanup(runtime: Runtime, row: DeploymentRow, cloud: Cloud, resources:
                             raise CloudFailure("worker_removal_unconfirmed")
             case "image":
                 if resources.get("image_attempted"):
-                    await cloud.remove_image(resources.get("image_digest"))
+                    await cloud.remove_image()
                 else:
                     resources[receipt] = "not_created"
             case _:
@@ -217,7 +285,23 @@ async def publish(runtime: Runtime, session, row: DeploymentRow) -> None:
         keys=runtime.keys,
     )
     row.provider_id, row.status, row.stage = provider.id, "ready", "complete"
+    resources = dict(row.resources)
+    row.gateway_revision = resources.pop("gateway_revision", row.gateway_revision)
+    row.worker_digest = resources.pop("worker_digest", row.worker_digest)
+    row.resources = resources
     audit(session, row, "ready")
+
+
+def finalize_upgrade(row: DeploymentRow) -> None:
+    resources = row.resources
+    if "pending_image_digest" in resources:
+        row.source_image = resources["pending_source_image"]
+        row.envd_version = resources["pending_envd_version"]
+        row.resources = {**resources, "image_digest": resources["pending_image_digest"]}
+    row.gateway_revision = resources["pending_gateway_revision"]
+    row.worker_digest = resources["pending_worker_digest"]
+    row.service_origin = resources["pending_service_origin"]
+    finish_upgrade(row)
 
 
 async def reconcile(runtime: Runtime, factory: SmokeFactory) -> None:
@@ -228,7 +312,9 @@ async def reconcile(runtime: Runtime, factory: SmokeFactory) -> None:
     next_stage = row.stage
     failure = None
     try:
-        if row.stage not in {"publish", "finish"}:
+        if row.cancel_requested:
+            raise DeploymentCancelled
+        if row.stage not in {"publish", "finalize_upgrade", "finish"}:
             async with asyncio.timeout(390), httpx2.AsyncClient(timeout=15, trust_env=False) as client:
                 cloud = Cloud(
                     client,
@@ -236,15 +322,31 @@ async def reconcile(runtime: Runtime, factory: SmokeFactory) -> None:
                     row.account_id,
                     row.worker_name,
                     row.id,
-                    row.source_image,
+                    resources.get("pending_source_image", row.source_image),
                     reveal(runtime, row, "deployment_token"),
+                    cancelled=partial(cancelled, runtime, job),
                 )
-                step = provision if row.operation == "deploy" else cleanup
+                step = cleanup if row.operation == "retire" else provision
                 next_stage = await step(runtime, row, cloud, resources, factory)
+    except DeploymentCancelled:
+        pass  # The fenced write below observes the durable cancellation request.
     except CloudFailure as error:
         failure = error
-    except EnvironmentProviderError:
-        failure = CloudFailure("smoke_gateway_unavailable")
+    except EnvironmentProviderError as error:
+        code = {
+            "cloudflare_envd_handshake_failed": "smoke_envd_handshake_failed",
+            "environment_lost": "smoke_container_lost",
+        }.get(error.code, "smoke_gateway_unavailable")
+        logger.warning(
+            "Cloudflare deployment probe failed",
+            extra={
+                "deployment_id": row.id,
+                "stage": row.stage,
+                "provider_error": error.code,
+                "category": error.category,
+            },
+        )
+        failure = CloudFailure(code)
     except ServiceError:
         failure = CloudFailure("deployment_encryption_unavailable", terminal=True)
     except TimeoutError:
@@ -263,11 +365,23 @@ async def reconcile(runtime: Runtime, factory: SmokeFactory) -> None:
         )
         if active is None:
             return
+        if active.cancel_requested:
+            active.resources = resources
+            if active.operation == "deploy":
+                begin_retire(active)
+            else:
+                finish_upgrade(active)
+            active.attempts, active.error, active.due_at = 0, None, current
+            active.claim = active.claim_until = None
+            return
         if failure is None:
             try:
                 async with session.begin_nested():
                     if row.stage == "publish":
                         await publish(runtime, session, active)
+                    elif row.stage == "finalize_upgrade":
+                        finalize_upgrade(active)
+                        audit(session, active, "upgraded")
                     elif row.stage == "finish":
                         await remove_provider(session, active)
                         active.status, active.stage = "retired", "complete"
@@ -281,12 +395,13 @@ async def reconcile(runtime: Runtime, factory: SmokeFactory) -> None:
         if failure is not None:
             active.attempts += 1
             active.error = failure.code
-            if failure.terminal or active.attempts >= (24 if row.stage == "smoke" else 6):
+            if failure.terminal or active.attempts >= MAX_ATTEMPTS:
                 active.status = "needs_attention"
                 audit(session, active, "needs_attention")
             active.due_at = current + timedelta(seconds=min(60, 2**active.attempts))
         else:
-            active.attempts, active.error, active.due_at = 0, None, current
+            due_at = current + SMOKE_INTERVAL if row.stage == "smoke" and next_stage == "smoke" else current
+            active.attempts, active.error, active.due_at = 0, None, due_at
         active.claim = active.claim_until = None
 
 

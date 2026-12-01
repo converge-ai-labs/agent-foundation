@@ -2,9 +2,10 @@
 
 from datetime import timedelta
 from secrets import token_hex, token_urlsafe
-from typing import Literal, cast
+from typing import cast
 from urllib.parse import urlsplit
 
+from packaging.version import Version
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -15,6 +16,8 @@ from a13n_service.infra.db import now, short_session, transaction
 from a13n_service.infra.errors import ServiceError, conflict, not_found
 from a13n_service.infra.http import require_match
 from a13n_service.infra.ids import new_object_id
+from a13n_service.providers.environment import envd_policy
+from a13n_service.providers.environment.envd_release import VERSION as ENVD_VERSION
 from a13n_service.resources.providers.tables import EnvironmentProviderRow
 from a13n_service.resources.rows import audit_row, record_update
 from a13n_service.runs.environments.provider_connections import _references
@@ -24,10 +27,22 @@ from a13n_service.tenancy.authorize import Principal, WorkspaceScope
 from a13n_service.tenancy.cloudflare_deployments import DeploymentRow
 from a13n_service.tenancy.tables import WorkspaceRow
 
-from .schemas import Deployment, DeploymentCreate, DeploymentList, DeploymentRetry
+from .remote import GATEWAY_REVISION, current_worker_digest
+from .schemas import (
+    Deployment,
+    DeploymentCreate,
+    DeploymentList,
+    DeploymentOperation,
+    DeploymentRetry,
+    DeploymentStatus,
+    DeploymentUpgrade,
+    UpgradeTarget,
+)
 
 CLEANUP = ("smoke", "application", "namespace", "worker", "image")
-ACTIVE = ("deploying", "retiring")
+OPERATION_STATUS = {"deploy": "deploying", "upgrade": "upgrading", "retire": "retiring"}
+ACTIVE = tuple(OPERATION_STATUS.values())
+MAX_ATTEMPTS = 6
 LEASE = timedelta(minutes=8)
 
 
@@ -35,7 +50,37 @@ def location(row: DeploymentRow, column: str) -> SecretLocation:
     return SecretLocation(row.organization_id, row.__tablename__, column, row.id)
 
 
-def view(row: DeploymentRow) -> Deployment:
+def service_origin(runtime: Runtime) -> str | None:
+    url = urlsplit(runtime.settings.server.public_url)
+    return f"https://{url.netloc}" if url.scheme == "https" else None
+
+
+def image_envd_version(image: str) -> str | None:
+    return None if "@" in image else image.rsplit(":", 1)[1].removesuffix("-slim")
+
+
+def upgrade_availability(runtime: Runtime, row: DeploymentRow) -> tuple[bool, bool]:
+    image = runtime.settings.provisioning.cloudflare.image
+    target = image_envd_version(image)
+    uploaded_version = row.resources.get("uploaded_envd_version") or row.envd_version
+    if target is None:
+        envd = image != row.source_image and uploaded_version in {None, ENVD_VERSION}
+    else:
+        envd = envd_policy.update_required(row.envd_version, target) and (
+            uploaded_version is None or Version(target) >= Version(uploaded_version)
+        )
+    if GATEWAY_REVISION < max(row.gateway_revision, row.resources.get("uploaded_gateway_revision", 0)):
+        return False, False
+    worker = row.gateway_revision < GATEWAY_REVISION or (
+        row.gateway_revision == GATEWAY_REVISION
+        and (row.worker_digest != current_worker_digest() or row.service_origin != service_origin(runtime))
+    )
+    return worker, envd
+
+
+def view(runtime: Runtime, row: DeploymentRow) -> Deployment:
+    available = runtime.settings.provisioning.cloudflare.enabled
+    worker, envd = upgrade_availability(runtime, row)
     return Deployment(
         id=row.id,
         version=row.version,
@@ -44,8 +89,22 @@ def view(row: DeploymentRow) -> Deployment:
         account_id=row.account_id,
         worker_name=row.worker_name,
         source_image=row.source_image,
-        status=cast(Literal["deploying", "ready", "retiring", "needs_attention", "retired"], row.status),
-        operation=cast(Literal["deploy", "retire"], row.operation),
+        status=cast(DeploymentStatus, row.status),
+        operation=cast(DeploymentOperation, row.operation),
+        created_at=row.created_at,
+        updated_at=row.updated_at,
+        attempts=row.attempts,
+        max_attempts=MAX_ATTEMPTS,
+        due_at=row.due_at,
+        in_flight=row.claim is not None,
+        envd_version=row.envd_version,
+        target_envd_version=image_envd_version(runtime.settings.provisioning.cloudflare.image),
+        envd_update_available=available and envd,
+        gateway_revision=row.gateway_revision,
+        target_gateway_revision=GATEWAY_REVISION,
+        worker_update_available=available and worker,
+        upgrade_target=cast(UpgradeTarget | None, row.upgrade_target),
+        cancel_requested=row.cancel_requested,
         stage=row.stage,
         endpoint=row.resources.get("endpoint"),
         error=row.error,
@@ -85,7 +144,7 @@ async def list_deployments(runtime: Runtime, actor: Principal, workspace_id: str
             .order_by(DeploymentRow.created_at.desc(), DeploymentRow.id)
         )
         return DeploymentList(
-            available=runtime.settings.provisioning.cloudflare.enabled, items=[view(row) for row in rows]
+            available=runtime.settings.provisioning.cloudflare.enabled, items=[view(runtime, row) for row in rows]
         )
 
 
@@ -102,7 +161,7 @@ async def find(session: AsyncSession, workspace_id: str, deployment_id: str, *, 
 async def get_deployment(runtime: Runtime, actor: Principal, workspace_id: str, deployment_id: str) -> Deployment:
     async with short_session(runtime.storage) as session:
         await workspace_scope(session, actor, workspace_id, "admin")
-        return view(await find(session, workspace_id, deployment_id))
+        return view(runtime, await find(session, workspace_id, deployment_id))
 
 
 async def create(runtime: Runtime, actor: Principal, workspace_id: str, body: DeploymentCreate) -> Deployment:
@@ -116,7 +175,7 @@ async def create(runtime: Runtime, actor: Principal, workspace_id: str, body: De
             require_enabled(runtime)
             workspace = await session.get_one(WorkspaceRow, workspace_id, with_for_update=True, populate_existing=True)
             refuse_archived(workspace)
-            public_url = urlsplit(runtime.settings.server.public_url)
+            image = runtime.settings.provisioning.cloudflare.image
             row = DeploymentRow(
                 id=new_object_id("cfd"),
                 workspace_id=workspace_id,
@@ -125,8 +184,11 @@ async def create(runtime: Runtime, actor: Principal, workspace_id: str, body: De
                 account_id=body.account_id,
                 name=body.name,
                 worker_name=f"a13n-env-{token_hex(16)}",
-                source_image=runtime.settings.provisioning.cloudflare.image,
-                service_origin=f"https://{public_url.netloc}" if public_url.scheme == "https" else None,
+                source_image=image,
+                service_origin=service_origin(runtime),
+                envd_version=image_envd_version(image),
+                gateway_revision=GATEWAY_REVISION,
+                worker_digest=current_worker_digest(),
                 status="deploying",
                 operation="deploy",
                 stage="preflight",
@@ -150,11 +212,11 @@ async def create(runtime: Runtime, actor: Principal, workspace_id: str, body: De
             )
             if created is not None:
                 audit(session, created, "create", actor)
-                return view(created)
+                return view(runtime, created)
             existing = (await session.scalars(query)).one()
         if (existing.name, existing.account_id) != (body.name, body.account_id):
             raise conflict(existing.KIND, existing.id, "deployment_request_changed")
-        return view(existing)
+        return view(runtime, existing)
 
 
 async def retry(
@@ -170,17 +232,98 @@ async def retry(
         require_enabled(runtime)
         row = await find(session, workspace_id, deployment_id, lock=True)
         require_match(if_match, row.id, row.version)
-        if row.status != "needs_attention":
+        if (
+            row.cancel_requested
+            or row.claim is not None
+            or not (
+                row.status == "needs_attention"
+                or (row.status in ACTIVE and (row.attempts > 0 or body.api_token is not None))
+            )
+        ):
             raise conflict(row.KIND, row.id, "deployment_not_waiting_for_retry")
-        if body.api_token is not None:
-            row.deployment_token = runtime.keys.protect(
-                body.api_token.get_secret_value().encode(), location(row, "deployment_token")
-            ).model_dump()
-        row.status = "deploying" if row.operation == "deploy" else "retiring"
+        replace_token(runtime, row, body)
+        row.status = OPERATION_STATUS[row.operation]
         row.attempts, row.error, row.due_at = 0, None, await now(session)
+        if row.stage == "smoke" and row.resources.get("smoke_polls"):
+            row.resources = {**row.resources, "smoke_polls": 0}
+
         audit(session, row, "retry", actor)
         await session.flush()
-        return view(row)
+        return view(runtime, row)
+
+
+def replace_token(runtime: Runtime, row: DeploymentRow, body: DeploymentRetry) -> None:
+    if body.api_token is not None:
+        row.deployment_token = runtime.keys.protect(
+            body.api_token.get_secret_value().encode(), location(row, "deployment_token")
+        ).model_dump()
+
+
+def begin_retire(row: DeploymentRow) -> None:
+    row.operation, row.status, row.stage = "retire", "retiring", "smoke"
+    row.cancel_requested = False
+
+
+def finish_upgrade(row: DeploymentRow) -> None:
+    row.operation, row.status, row.stage = "deploy", "ready", "complete"
+    row.upgrade_target = None
+    row.cancel_requested = False
+    row.resources = {key: value for key, value in row.resources.items() if not key.startswith("pending_")}
+
+
+async def upgrade(
+    runtime: Runtime,
+    actor: Principal,
+    workspace_id: str,
+    deployment_id: str,
+    body: DeploymentUpgrade,
+    if_match: str | None,
+) -> Deployment:
+    async with transaction(runtime.storage) as session:
+        await workspace_scope(session, actor, workspace_id, "admin")
+        require_enabled(runtime)
+        row = await find(session, workspace_id, deployment_id, lock=True)
+        require_match(if_match, row.id, row.version)
+        if row.status != "ready":
+            raise conflict(row.KIND, row.id, "deployment_in_progress")
+        worker, envd = upgrade_availability(runtime, row)
+        if (body.target in {"worker", "all"} and not worker) or (body.target in {"envd", "all"} and not envd):
+            raise conflict(row.KIND, row.id, "deployment_upgrade_unavailable")
+        replace_token(runtime, row, body)
+        row.resources = {
+            **row.resources,
+            "pending_gateway_revision": GATEWAY_REVISION,
+            "pending_worker_digest": current_worker_digest(),
+            "pending_service_origin": service_origin(runtime),
+        }
+        if body.target in {"envd", "all"}:
+            image = runtime.settings.provisioning.cloudflare.image
+            row.resources.update(pending_source_image=image, pending_envd_version=image_envd_version(image))
+        row.operation, row.status, row.stage = "upgrade", "upgrading", "preflight"
+        row.upgrade_target = body.target
+        row.attempts, row.error, row.due_at = 0, None, await now(session)
+        audit(session, row, "upgrade", actor)
+        await session.flush()
+        return view(runtime, row)
+
+
+async def cancel_upgrade(
+    runtime: Runtime, actor: Principal, workspace_id: str, deployment_id: str, if_match: str | None
+) -> Deployment:
+    async with transaction(runtime.storage) as session:
+        await workspace_scope(session, actor, workspace_id, "admin")
+        row = await find(session, workspace_id, deployment_id, lock=True)
+        require_match(if_match, row.id, row.version)
+        if row.operation != "upgrade":
+            raise conflict(row.KIND, row.id, "deployment_not_upgrading")
+        if row.claim is None:
+            finish_upgrade(row)
+            row.attempts, row.error, row.due_at = 0, None, await now(session)
+        else:
+            row.cancel_requested = True
+        audit(session, row, "cancel_upgrade", actor)
+        await session.flush()
+        return view(runtime, row)
 
 
 async def retire(
@@ -191,9 +334,9 @@ async def retire(
         row = await find(session, workspace_id, deployment_id, lock=True)
         require_match(if_match, row.id, row.version)
         if row.operation == "retire":
-            return view(row)
+            return view(runtime, row)
         require_enabled(runtime)
-        if row.status not in {"ready", "needs_attention"}:
+        if row.operation != "deploy" or row.status not in {"deploying", "ready", "needs_attention"}:
             raise conflict(row.KIND, row.id, "deployment_in_progress")
         if row.provider_id:
             # Serialize with ordinary Provider edits and new references before disabling it.
@@ -205,11 +348,14 @@ async def retire(
             if provider.enabled:
                 provider.enabled = False
                 record_update(session, actor, provider, ["enabled"])
-        row.operation, row.status, row.stage = "retire", "retiring", "smoke"
-        row.attempts, row.error, row.due_at = 0, None, await now(session)
+        if row.claim is None:
+            begin_retire(row)
+            row.attempts, row.error, row.due_at = 0, None, await now(session)
+        else:
+            row.cancel_requested = True
         audit(session, row, "retire", actor)
         await session.flush()
-        return view(row)
+        return view(runtime, row)
 
 
 async def remove_provider(session: AsyncSession, row: DeploymentRow) -> None:

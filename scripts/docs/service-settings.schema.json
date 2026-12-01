@@ -286,8 +286,8 @@
           "type": "string"
         },
         "image": {
-          "default": "ghcr.io/converge-ai-labs/a13n-sandbox@sha256:8a114d8a5651c507580634b76dcd005908457558c0eded13e74da28afcbdae5c",
-          "pattern": "^ghcr\\.io/converge-ai-labs/a13n-sandbox@sha256:[0-9a-f]{64}$",
+          "default": "ghcr.io/converge-ai-labs/a13n-sandbox:0.8.4-slim",
+          "pattern": "^ghcr\\.io/converge-ai-labs/a13n-sandbox(@sha256:[0-9a-f]{64}|:[0-9]+\\.[0-9]+\\.[0-9]+(-rc\\.[0-9]+)?-slim)$",
           "title": "Image",
           "type": "string"
         }

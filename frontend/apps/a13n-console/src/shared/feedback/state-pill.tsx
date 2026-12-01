@@ -5,6 +5,7 @@ const variants: Record<string, StatusPillVariant> = {
   active: "success",
   completed: "success",
   delivered: "success",
+  deploying: "info",
   dead: "danger",
   enabled: "success",
   error: "danger",
@@ -13,12 +14,15 @@ const variants: Record<string, StatusPillVariant> = {
   online: "success",
   connecting: "info",
   pending: "warning",
+  needs_attention: "warning",
   revoked: "danger",
+  retiring: "info",
   queued: "warning",
   ready: "success",
   reauthorization_required: "warning",
   running: "info",
   succeeded: "success",
+  upgrading: "info",
   waiting: "warning",
 };
 

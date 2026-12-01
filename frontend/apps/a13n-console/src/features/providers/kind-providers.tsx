@@ -1,11 +1,15 @@
 import {
+  activeDeployment,
+  CloudflareDeploymentDetails,
+  CloudflareDeploymentRemove,
   CloudflareDeployments,
   CloudflareDeploymentForm,
   useCloudflareDeployments,
 } from "./cloudflare-deployments";
 import { ProviderDelete } from "./provider-delete";
 import { PlusIcon } from "@phosphor-icons/react";
-import { Button } from "a13n-ui";
+import { Link } from "react-router";
+import { Button, MenuItem } from "a13n-ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
@@ -116,6 +120,7 @@ function schema(value: unknown): Record<string, unknown> {
 export function KindProviders({
   kind,
   notice,
+  embeddedTitle,
   addDescription,
   testDescription,
   renderCatalog,
@@ -126,14 +131,16 @@ export function KindProviders({
     onChoose: (type: string) => void,
   ) => ReactNode;
   notice?: ReactNode;
+  embeddedTitle?: string;
   /** What the catalog step asks the reader to choose, as a translation key. */
   addDescription: string;
   /** What testing a saved provider does, as a translation key. */
   testDescription: string;
 }) {
+  const { t } = useTranslation();
   const providerTypes = useProviderTypes(kind);
   const client = useClient(),
-    { can, workspace } = useWorkspace(),
+    { basePath, can, workspace } = useWorkspace(),
     page = useCursor(),
     api = providerApi(client, workspace.id, kind);
   const rows = useResourceRows<Schema["Provider"]>();
@@ -142,6 +149,11 @@ export function KindProviders({
     queryFn: ({ signal }) => api.providers(signal, page.cursor),
   });
   const cloudflare = useCloudflareDeployments(kind === "environment");
+  const deployments = can("admin") ? cloudflare.query.data?.items : undefined;
+  const deploymentFor = (item: Schema["Provider"]) =>
+    item.managed_deployment
+      ? deployments?.find((deployment) => deployment.provider_id === item.id)
+      : undefined;
   const manage = can("write");
   const connectable = (providerTypes.data?.items ?? []).filter(
     ({ type }) =>
@@ -166,6 +178,8 @@ export function KindProviders({
           key={rows.selected.id}
           kind={kind}
           provider={rows.selected}
+          cloudflare={cloudflare}
+          deployment={deploymentFor(rows.selected)}
           testDescription={testDescription}
           {...rows.control}
         />
@@ -178,6 +192,27 @@ export function KindProviders({
         page={page}
         nextCursor={query.data?.next_cursor}
         action={add}
+        embeddedTitle={embeddedTitle}
+        suppressEmpty={deployments?.some(activeDeployment)}
+        rowMenu={
+          !embeddedTitle && kind === "environment" && manage
+            ? (item) =>
+                item.managed_deployment &&
+                item.enabled && (
+                  <MenuItem
+                    nativeButton={false}
+                    render={
+                      <Link
+                        to={`${basePath}/environments/new?provider=${encodeURIComponent(item.id)}`}
+                      />
+                    }
+                  >
+                    <PlusIcon aria-hidden="true" />
+                    {t("Create template")}
+                  </MenuItem>
+                )
+            : undefined
+        }
         rowActionLabel={manage ? "Edit" : "View"}
         canActivateRow={() => kind === "environment" || manage}
         onRowActivate={rows.activate}
@@ -195,11 +230,17 @@ export function KindProviders({
         }
         row={(item) => {
           const definition = definitionFor(item.type);
+          const deployment = deploymentFor(item);
+          const updateAvailable =
+            deployment?.status === "ready" &&
+            (deployment.worker_update_available ||
+              deployment.envd_update_available);
           return {
             id: item.id,
             name: item.name,
             type: item.type,
             definition: definition?.display_name ?? item.type,
+            annotation: updateAvailable ? t("Update available") : undefined,
             credentials: item.credential_configured
               ? "configured"
               : !definition
@@ -295,6 +336,8 @@ function AddKindProvider({
 function EditKindProvider({
   kind,
   provider,
+  cloudflare,
+  deployment,
   testDescription,
   controlledOpen,
   onClose,
@@ -302,6 +345,8 @@ function EditKindProvider({
 }: ResourceEditorControl & {
   kind: ProviderKind;
   provider: Schema["Provider"];
+  cloudflare: ReturnType<typeof useCloudflareDeployments>;
+  deployment?: Schema["Deployment"];
   testDescription: string;
 }) {
   const client = useClient(),
@@ -318,8 +363,7 @@ function EditKindProvider({
   const definition = definitions.data?.items.find(
     (item) => item.type === provider.type,
   );
-  const readOnly =
-    !can("write") || !!(query.data?.value ?? provider).managed_deployment;
+  const readOnly = !can("write");
   return (
     <EditProviderDialog
       modalProps={state.modalProps}
@@ -354,6 +398,8 @@ function EditKindProvider({
             key={generation}
             kind={kind}
             initial={query.data}
+            cloudflare={cloudflare}
+            deployment={deployment}
             definitions={definitions.data?.items ?? []}
             testDescription={testDescription}
             close={() => state.setOpen(false)}
@@ -371,6 +417,8 @@ function EditKindProvider({
 export function ProviderForm({
   kind,
   initial,
+  cloudflare,
+  deployment,
   definition: chosen,
   createLabel,
   definitions,
@@ -380,6 +428,8 @@ export function ProviderForm({
 }: {
   kind: ProviderKind;
   initial?: Resource;
+  cloudflare?: ReturnType<typeof useCloudflareDeployments>;
+  deployment?: Schema["Deployment"];
   createLabel?: string;
   definition?: Definition;
   definitions: Definition[];
@@ -421,7 +471,7 @@ export function ProviderForm({
   }
   const save = useMutation({
     mutationFn: async () => {
-      const credential = section.payload();
+      const credential = internalCloudflare ? undefined : section.payload();
       if (credential) validateSettings(section.schema, credential);
       if (basis) {
         if (configChanged) validateSettings(configSchema, configuration);
@@ -535,6 +585,18 @@ export function ProviderForm({
           </CredentialRow>
         </ProviderGroup>
       )}
+      {deployment && cloudflare && (
+        <CloudflareDeploymentDetails
+          item={deployment}
+          controller={cloudflare}
+          disabled={
+            save.isPending ||
+            name !== basis.value.name ||
+            enabled !== basis.value.enabled
+          }
+          close={close}
+        />
+      )}
       {definition?.supports_test && testDescription && (
         <ConnectionTest
           action={async () =>
@@ -576,13 +638,25 @@ export function ProviderForm({
       <ErrorNotice error={save.error} retry={() => void reload()} />
       <FormActions
         beforeCancel={
-          <ProviderDelete
-            kind={kind}
-            provider={basis.value}
-            etag={basis.etag}
-            disabled={save.isPending}
-            onDeleted={close}
-          />
+          internalCloudflare ? (
+            deployment && cloudflare ? (
+              <CloudflareDeploymentRemove
+                item={deployment}
+                provider={basis.value}
+                controller={cloudflare}
+                disabled={save.isPending}
+                close={close}
+              />
+            ) : undefined
+          ) : (
+            <ProviderDelete
+              kind={kind}
+              provider={basis.value}
+              etag={basis.etag}
+              disabled={save.isPending}
+              onDeleted={close}
+            />
+          )
         }
         pending={save.isPending}
         onCancel={close}
