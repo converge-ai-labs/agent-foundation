@@ -44,7 +44,7 @@ function compareNames(a: string, b: string) {
   );
 }
 
-function splitGitPath(raw: string) {
+export function splitGitPath(raw: string) {
   const trailingSlash = raw.endsWith("/");
   const clean = trailingSlash ? raw.replace(/\/+$/, "") : raw;
   const segments = clean ? clean.split("/") : [raw];

@@ -796,32 +796,51 @@
   flex-wrap: wrap;
   font-size: var(--a13n-text-body);
 }
-.diffFileLabel {
-  display: inline-flex;
+.diffFileLabel,
+.diffPickerSlot {
+  display: flex;
   align-items: center;
-  gap: 6px;
   min-width: 0;
   flex: 1 1 140px;
+}
+.diffFileLabel {
+  gap: 6px;
   color: var(--a13n-text);
   font-weight: 500;
 }
-.diffFileLabel > span {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.diffFileLabel > svg {
+  flex-shrink: 0;
 }
 .diffPickerTrigger {
   flex: 0 1 auto;
   min-width: 0;
-  max-width: min(100%, 260px);
+  max-width: 100%;
+  justify-content: flex-start;
   padding-inline: 8px;
 }
-.diffPickerTrigger > span {
+.diffPath {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+}
+.diffPathName,
+.diffPathDirectory {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.diffPathName {
+  flex-shrink: 0;
+  max-width: 100%;
+}
+.diffPathDirectory {
+  color: var(--a13n-secondary);
+  font-weight: 400;
+  text-align: start;
 }
 .diffHeaderActions {
   display: flex;
@@ -1042,7 +1061,7 @@
   align-items: center;
   gap: 8px;
   min-height: 32px;
-  padding: 8px 0;
+  padding: 8px;
   list-style: none;
   cursor: pointer;
   font-size: var(--a13n-text-body);

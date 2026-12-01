@@ -43,6 +43,7 @@ import {
   Globe,
   GitBranch,
   GitDiff,
+  ListBullets,
   LinkSimple,
   X,
   ArrowClockwise,
@@ -392,23 +393,20 @@ export function NativeWorkspace({
     });
   };
   useEffect(() => {
-    if (!explorerPane || pane !== "changes") return;
-    const measure = () => {
-      const next =
-        explorerPane.getBoundingClientRect().width || explorerPane.clientWidth;
-      setWideChanges(next >= 720);
+    if (!explorerPane || pane !== "changes" || !supportingExpanded) return;
+    const measure = (width: number) => {
+      if (width > 0) setWideChanges(width >= 720);
     };
-    measure();
+    measure(
+      explorerPane.getBoundingClientRect().width || explorerPane.clientWidth,
+    );
     if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver((entries) => {
-      const entryWidth = entries[0]?.contentRect.width;
-      if (typeof entryWidth === "number" && entryWidth > 0)
-        setWideChanges(entryWidth >= 720);
-      else measure();
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry) measure(entry.contentRect.width);
     });
     observer.observe(explorerPane);
     return () => observer.disconnect();
-  }, [explorerPane, pane, singleView, sidebarCollapsed]);
+  }, [explorerPane, pane, singleView, supportingExpanded]);
   const changesSplit = pane === "changes" && wideChanges;
   const changesHasSplitContent =
     changesSplit && (selected !== null || diffChoices.length > 0);
@@ -1838,7 +1836,7 @@ export function NativeWorkspace({
                           aria-expanded={changesTreeOpen}
                           onClick={toggleChangesTree}
                         >
-                          <SidebarSimple mirrored />
+                          <ListBullets />
                         </Button>
                       )}
                     </div>
@@ -1979,6 +1977,11 @@ export function NativeWorkspace({
                           selected={selected}
                           highlighted={lastSelected}
                           returnRequest={changesReturnRequest}
+                          scrollSelectionIntoView={
+                            supportingExpanded &&
+                            changesHasSplitContent &&
+                            changesTreeOpen
+                          }
                           onChoices={setDiffChoices}
                           select={stableSelectChange}
                           openFile={stableOpenFile}

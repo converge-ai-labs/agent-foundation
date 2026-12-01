@@ -2344,20 +2344,22 @@ it("keeps only Chat details in the reserved Bot Activity actions", async () => {
   expect(screen.queryByRole("menuitem", { name: "Rename" })).toBeNull();
 });
 
-it("keeps the selected diff mounted and focused across the Changes split breakpoint", async () => {
+it("keeps the selected diff across the Changes split breakpoint and retains the split when the pane is hidden", async () => {
   localStorage.setItem("a13n-harness-ui.native-panel.current", "open");
+  let explorerWidth = 800;
   const rectSpy = vi
     .spyOn(HTMLElement.prototype, "getBoundingClientRect")
     .mockImplementation(function (this: HTMLElement) {
-      const wide = this.getAttribute("aria-label") === "File explorer";
+      const width =
+        this.getAttribute("aria-label") === "File explorer" ? explorerWidth : 0;
       return {
         x: 0,
         y: 0,
         top: 0,
         left: 0,
         bottom: 600,
-        right: wide ? 800 : 0,
-        width: wide ? 800 : 0,
+        right: width,
+        width,
         height: 600,
         toJSON: () => ({}),
       };
@@ -2419,6 +2421,21 @@ it("keeps the selected diff mounted and focused across the Changes split breakpo
     expect(screen.getByTestId("mock-diff-view")).toBe(diff);
     expect(document.activeElement).toBe(diffAction);
     expect(diff.getAttribute("data-picker")).toBe("false");
+
+    explorerWidth = 0;
+    fireEvent.click(
+      screen.getByRole("button", { name: "Close supporting panel" }),
+    );
+    resize(0);
+    fireEvent.click(
+      screen.getByRole("button", { name: "Open supporting panel" }),
+    );
+    // Before the observer delivers the next real width, keep the existing layout.
+    expect(screen.getByTestId("mock-diff-view")).toBe(diff);
+    expect(diff.getAttribute("data-picker")).toBe("false");
+    expect(
+      screen.queryByRole("button", { name: "Back to changes" }),
+    ).toBeNull();
 
     // Clicking another change updates DiffView in place.
     fireEvent.click(screen.getByRole("button", { name: "Select staged diff" }));

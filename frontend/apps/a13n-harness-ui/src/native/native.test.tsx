@@ -607,6 +607,7 @@ it("renders Changes in a compacted tree view by default, switches to list view, 
           select={setSelection}
           openFile={() => {}}
           onChoices={setChoices}
+          scrollSelectionIntoView
         />
         {selection && (
           <DiffView
@@ -614,6 +615,7 @@ it("renders Changes in a compacted tree view by default, switches to list view, 
             choices={choices}
             openFile={() => {}}
             navigate={setSelection}
+            showFilePicker={false}
           />
         )}
       </>
@@ -687,6 +689,23 @@ it("renders Changes in a compacted tree view by default, switches to list view, 
   ).toBeTruthy();
   // In list view, README.md is first so renamed.tsx becomes 3 / 3.
   expect(screen.getByText("3 / 3")).toBeTruthy();
+  const label = within(
+    screen.getByRole("region", { name: "Reviewed Git diff" }),
+  ).getByTitle("frontend/apps/a13n-harness-ui/src/native/renamed.tsx");
+  expect(within(label).getByText("renamed.tsx")).toBeTruthy();
+  expect(
+    within(label).getByText("frontend/apps/a13n-harness-ui/src/native"),
+  ).toBeTruthy();
+
+  const changesRow = screen.getByRole("button", {
+    name: /^frontend\/apps\/a13n-harness-ui\/src\/native\/changes\.tsx\s*M$/,
+  });
+  const scroll = vi.fn();
+  changesRow.scrollIntoView = scroll;
+  const previous = screen.getByRole("button", { name: "Previous file" });
+  await user.click(previous);
+  expect(scroll).toHaveBeenCalledWith({ block: "nearest" });
+  expect(document.activeElement).toBe(previous);
 });
 
 it("restores the default collapse of a large committed group after filtering", async () => {
@@ -755,7 +774,7 @@ it("restores the default collapse of a large committed group after filtering", a
   expect(screen.queryByText("change-50.ts")).toBeNull();
 });
 
-it("scopes directory collapse state per repository root, jumps via DiffView file-tree popover, and restores focus on return", async () => {
+it("keeps the review sequence when filtering the picker and restores focus in a collapsed group", async () => {
   const f = fixture();
   const repoFor = (root: string) => ({
     root,
@@ -795,6 +814,10 @@ it("scopes directory collapse state per repository root, jumps via DiffView file
               kind: "ordinary",
               index_status: ".",
               worktree_status: "M",
+            },
+            {
+              path: "notes.md",
+              kind: "untracked",
             },
           ],
         },
@@ -848,10 +871,10 @@ it("scopes directory collapse state per repository root, jumps via DiffView file
               selection={selected}
               choices={choices}
               openFile={() => {}}
-              navigate={(next, nextChoices) => {
+              navigate={(next: DiffSelection, nextChoices = choices) => {
                 setSelected(next);
                 setLastSelected(next);
-                if (nextChoices) setChoices(nextChoices);
+                setChoices(nextChoices);
               }}
             />
           </>
@@ -891,22 +914,52 @@ it("scopes directory collapse state per repository root, jumps via DiffView file
   expect(srcDirB.getAttribute("aria-expanded")).toBe("true");
   expect(screen.getByRole("button", { name: /^alpha\.ts\s*M$/ })).toBeTruthy();
 
-  // Open docs/guide.md, then jump directly to src/alpha.ts via the DiffView file-tree popover.
-  await user.click(screen.getByRole("button", { name: /^guide\.md\s*M$/ }));
-  expect(screen.getByText("1 / 2")).toBeTruthy();
+  const untracked = screen.getByText("Untracked");
+  await user.click(untracked);
+  expect(
+    screen.queryByRole("button", { name: /^notes\.md\s*New$/ }),
+  ).toBeNull();
 
-  await user.click(screen.getByRole("button", { name: "Switch changed file" }));
-  const alphaInPopover = await screen.findByRole("button", {
-    name: /^alpha\.ts\s*M$/,
+  const panelFilter = screen.getByRole("searchbox", {
+    name: "Filter loaded changes by path",
   });
-  await user.click(alphaInPopover);
-  await waitFor(() => expect(screen.getByText("2 / 2")).toBeTruthy());
+  await user.type(panelFilter, ".");
+  expect(
+    screen.getByRole("button", { name: /^notes\.md\s*New$/ }),
+  ).toBeTruthy();
+  await user.click(untracked);
+  expect(
+    screen.queryByRole("button", { name: /^notes\.md\s*New$/ }),
+  ).toBeNull();
 
-  // Returning via Back to changes keeps alpha.ts highlighted and focused.
+  await user.click(screen.getByRole("button", { name: /^guide\.md\s*M$/ }));
+  expect(screen.getByText("1 / 3")).toBeTruthy();
+
+  const picker = screen.getByRole("button", { name: "Switch changed file" });
+  expect(picker.getAttribute("title")).toBe("docs/guide.md");
+  expect(within(picker).getByText("guide.md")).toBeTruthy();
+  expect(within(picker).getByText("docs")).toBeTruthy();
+  await user.click(picker);
+  const pickerFilter = screen.getByRole("searchbox", {
+    name: "Filter loaded changes by path",
+  });
+  await waitFor(() => expect(document.activeElement).toBe(pickerFilter));
+  await user.type(pickerFilter, "alpha");
+  expect(screen.queryByRole("button", { name: /^guide\.md\s*M$/ })).toBeNull();
+  await user.click(screen.getByRole("button", { name: /^alpha\.ts\s*M$/ }));
+  expect(screen.getByText("2 / 3")).toBeTruthy();
+
+  await user.click(screen.getByRole("button", { name: "Next file" }));
+  expect(screen.getByText("3 / 3")).toBeTruthy();
+  // Returning to the list reveals and focuses the selected file in the collapsed group.
   await user.click(screen.getByRole("button", { name: "Back to changes" }));
-  const returnedRow = screen.getByRole("button", { name: /^alpha\.ts\s*M$/ });
+  const returnedRow = screen.getByRole("button", { name: /^notes\.md\s*New$/ });
   expect(returnedRow.getAttribute("data-selected-change")).toBe("true");
   expect(document.activeElement).toBe(returnedRow);
+  await user.clear(panelFilter);
+  expect(screen.getByRole("button", { name: /^notes\.md\s*New$/ })).toBe(
+    returnedRow,
+  );
 });
 
 it("nonstandard source separators offer only explicit whole-source capture, for Files and Changes", async () => {

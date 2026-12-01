@@ -44,11 +44,12 @@ import { ErrorNotice, SearchField } from "../shell/ui";
 import { DebugOnly } from "../shell/debug";
 import { readPreference, writePreference } from "../shell/preferences";
 import { PatchEditor } from "./patch-editor";
-import { basename, gitPath } from "./buffer";
+import { gitPath } from "./buffer";
 import {
   ancestorDirectoryPaths,
   buildChangeTree,
   flattenChangeTree,
+  splitGitPath,
   type ChangePathEntry,
   type ChangeTreeFileNode,
   type ChangeTreeNode,
@@ -271,6 +272,10 @@ function selectionKey(selection: DiffSelection) {
   return `${selection.repository_path}:${selection.comparison}:${selection.path}`;
 }
 
+function scrollSelectedRow(row: HTMLButtonElement | null) {
+  row?.scrollIntoView?.({ block: "nearest" });
+}
+
 export const Changes = memo(function Changes({
   path,
   openFile,
@@ -280,6 +285,7 @@ export const Changes = memo(function Changes({
   onChoices,
   variant = "panel",
   returnRequest = 0,
+  scrollSelectionIntoView = variant === "picker",
 }: {
   path: string;
   openFile: (path: string) => void;
@@ -289,6 +295,7 @@ export const Changes = memo(function Changes({
   onChoices?: (choices: DiffSelection[]) => void;
   variant?: "panel" | "picker";
   returnRequest?: number;
+  scrollSelectionIntoView?: boolean;
 }) {
   const activeSelection = selected ?? highlighted ?? null;
   const { t } = useTranslation();
@@ -410,17 +417,23 @@ export const Changes = memo(function Changes({
   useEffect(() => {
     if (!root || !selectedPath || !selectedComparison || selectedRepo !== root)
       return;
-    const ancestors = ancestorDirectoryPaths(selectedPath);
-    if (!ancestors.length) return;
-    const keys = ancestors.map((dir) => `${root}:${selectedComparison}:${dir}`);
-    const reveal = (previous: Set<string>) => {
+    const group = `${root}:${selectedComparison}`;
+    const directories = ancestorDirectoryPaths(selectedPath).map(
+      (dir) => `${group}:${dir}`,
+    );
+    const reveal = (previous: Set<string>, keys: string[]) => {
       if (!keys.some((key) => previous.has(key))) return previous;
       const next = new Set(previous);
       for (const key of keys) next.delete(key);
       return next;
     };
-    setCollapsed(reveal);
-    setFilterCollapsed(reveal);
+    setCollapsed((previous) => reveal(previous, directories));
+    setFilterCollapsed((previous) =>
+      reveal(previous, [`group:${group}`, ...directories]),
+    );
+    setGroupOpenOverrides((previous) =>
+      previous[group] === false ? { ...previous, [group]: true } : previous,
+    );
   }, [root, selectedComparison, selectedPath, selectedRepo]);
   useLayoutEffect(() => {
     if (handledReturn.current === returnRequest) return;
@@ -681,6 +694,11 @@ export const Changes = memo(function Changes({
                             type="button"
                             className={`${styles.changeRow} ${isSelected ? styles.selected : ""}`}
                             data-selected-change={isSelected || undefined}
+                            ref={
+                              isSelected && scrollSelectionIntoView
+                                ? scrollSelectedRow
+                                : undefined
+                            }
                             key={entry.path}
                             title={changeRowTitle(entry)}
                             onClick={(event) =>
@@ -724,6 +742,11 @@ export const Changes = memo(function Changes({
                           type="button"
                           className={`${styles.changeRow} ${isSelected ? styles.selected : ""}`}
                           data-selected-change={isSelected || undefined}
+                          ref={
+                            isSelected && scrollSelectionIntoView
+                              ? scrollSelectedRow
+                              : undefined
+                          }
                           key={entry.path}
                           title={changeRowTitle(entry)}
                           onClick={(event) =>
@@ -778,7 +801,9 @@ export const Changes = memo(function Changes({
                   }
                 >
                   <ChangeEntryIcon path={node.entry.path} />
-                  <span>{node.name}</span>
+                  <span className={styles.changeLabel}>
+                    <span className={styles.changeName}>{node.name}</span>
+                  </span>
                   <small>{t("Open in Files")}</small>
                 </button>
               )}
@@ -826,6 +851,24 @@ export const Changes = memo(function Changes({
     </div>
   );
 });
+
+function DiffFileIdentity({ path }: { path: string }) {
+  const { dir, name } = splitGitPath(path);
+  return (
+    <>
+      <ChangeEntryIcon path={path} />
+      <span className={styles.diffPath}>
+        <bdi className={styles.diffPathName}>{name}</bdi>
+        {dir && (
+          <span className={styles.diffPathDirectory} dir="rtl">
+            <bdi>{dir}</bdi>
+          </span>
+        )}
+      </span>
+    </>
+  );
+}
+
 export function DiffView({
   selection,
   threadId,
@@ -838,7 +881,7 @@ export function DiffView({
   threadId?: string;
   openFile: (path: string, line?: number) => void;
   choices?: DiffSelection[];
-  navigate?: (selection: DiffSelection, choices?: DiffSelection[]) => void;
+  navigate?: (selection: DiffSelection) => void;
   showFilePicker?: boolean;
 }) {
   const { t } = useTranslation();
@@ -870,47 +913,47 @@ export function DiffView({
     <section className={styles.file} aria-label={t("Reviewed Git diff")}>
       <div className={styles.diffHeader}>
         {canPick ? (
-          <Popover open={pickerOpen} onOpenChange={setPickerOpen}>
-            <PopoverTrigger
-              render={
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  className={styles.diffPickerTrigger}
-                  aria-label={t("Switch changed file")}
-                  title={selection.path}
-                />
-              }
-            >
-              <ChangeEntryIcon path={selection.path} />
-              <span>{basename(selection.path)}</span>
-              <CaretDown size={12} aria-hidden />
-            </PopoverTrigger>
-            <PopoverPopup align="start" className={styles.changePickerPopup}>
-              {pickerOpen && (
-                <div className={`${styles.changePickerBody} a13n-scrollbar`}>
-                  <Changes
-                    variant="picker"
-                    path={selection.repository_path}
-                    selected={selection}
-                    select={(next, nextChoices) => {
-                      if (!next) return;
-                      navigate(next, nextChoices);
-                      setPickerOpen(false);
-                    }}
-                    openFile={(target) => {
-                      setPickerOpen(false);
-                      openFile(target);
-                    }}
+          <div className={styles.diffPickerSlot}>
+            <Popover open={pickerOpen} onOpenChange={setPickerOpen}>
+              <PopoverTrigger
+                render={
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className={styles.diffPickerTrigger}
+                    aria-label={t("Switch changed file")}
+                    title={selection.path}
                   />
-                </div>
-              )}
-            </PopoverPopup>
-          </Popover>
+                }
+              >
+                <DiffFileIdentity path={selection.path} />
+                <CaretDown size={12} aria-hidden />
+              </PopoverTrigger>
+              <PopoverPopup align="start" className={styles.changePickerPopup}>
+                {pickerOpen && (
+                  <div className={`${styles.changePickerBody} a13n-scrollbar`}>
+                    <Changes
+                      variant="picker"
+                      path={selection.repository_path}
+                      selected={selection}
+                      select={(next) => {
+                        if (!next) return;
+                        navigate(next);
+                        setPickerOpen(false);
+                      }}
+                      openFile={(target) => {
+                        setPickerOpen(false);
+                        openFile(target);
+                      }}
+                    />
+                  </div>
+                )}
+              </PopoverPopup>
+            </Popover>
+          </div>
         ) : (
           <div className={styles.diffFileLabel} title={selection.path}>
-            <ChangeEntryIcon path={selection.path} />
-            <span>{selection.path}</span>
+            <DiffFileIdentity path={selection.path} />
           </div>
         )}
         <div className={styles.diffHeaderActions}>
