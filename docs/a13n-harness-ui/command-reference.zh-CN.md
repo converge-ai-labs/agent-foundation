@@ -120,11 +120,12 @@ a13n-harness-ui run "Reply with one short sentence." --format json
 
 ### `acp`
 
-在 macOS 和 Linux 上通过标准输入与标准输出提供 [Agent Client Protocol v1](agent-client-protocol.md) 服务（诊断信息写入标准错误）。
+在 macOS、Linux 和 Windows 上通过标准输入与标准输出提供 [Agent Client Protocol v1](agent-client-protocol.md) 服务（诊断信息写入标准错误）。
 
-| 选项           | 默认值 | 用途                                                       |
-| -------------- | ------ | ---------------------------------------------------------- |
-| `--unattended` | 关闭   | 过滤需要人工输入的工具，不向客户端发送单次工具权限审批请求 |
+| 选项           | 默认值 | 用途                                                          |
+| -------------- | ------ | ------------------------------------------------------------- |
+| `--unattended` | 关闭   | 过滤需要人工输入的工具，不向客户端发送单次工具权限审批请求    |
+| `--setup`      | 关闭   | 打开交互式 `setup` 以连接 Model。不可与 `--unattended` 同用。 |
 
 在 `acp` 之前可使用全局参数 `--config`、`--data-root` 和 `--no-update-check`；`--resume`、`--agent`、`--environment-mode` 与 `--environment-profile` 会被拒绝，因为 ACP 通过协议选择 Thread，并直接使用配置中的默认 Agent 与 Environment。
 

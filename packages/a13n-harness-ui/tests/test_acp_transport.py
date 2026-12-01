@@ -22,6 +22,47 @@ from .test_interactive import _seed
 pytestmark = pytest.mark.usefixtures("migrated_databases")
 
 
+@pytest.mark.anyio
+@pytest.mark.parametrize("output", ["closed", "blocked"])
+async def test_windows_stdio_pipe_transport(output):
+    from a13n_harness_ui.acp_stdio import _windows_stdio
+
+    stdin_fd, input_fd = os.pipe()
+    output_fd, stdout_fd = os.pipe()
+    with (
+        os.fdopen(stdin_fd, "rb", buffering=0),
+        os.fdopen(input_fd, "wb", buffering=0) as peer_writer,
+        os.fdopen(output_fd, "rb", buffering=0) as peer_reader,
+        os.fdopen(stdout_fd, "wb", buffering=0),
+    ):
+        async with asyncio.timeout(5):
+            async with _windows_stdio(stdin_fd, stdout_fd) as (reader, writer, disconnected):
+                frame = '"字"\n'.encode()
+                peer_writer.write(frame)
+                assert await reader.readline() == frame
+                writer.write(frame)
+                await writer.drain()
+                assert peer_reader.read(len(frame)) == frame
+
+                if output == "closed":
+                    peer_reader.close()
+                    writer.write(frame)
+                    with pytest.raises(ConnectionError):
+                        await writer.drain()
+                    return
+
+                # Keep the read end open but do not drain the pending frame.
+                writer.write(b"x" * (2 * 1024 * 1024))
+                draining = asyncio.create_task(writer.drain())
+                peer_writer.close()
+                await disconnected.wait()
+                assert await reader.read() == b""
+                assert not draining.done()
+            await draining
+            assert writer.is_closing()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Exercises POSIX stdio backpressure")
 @pytest.mark.xdist_group("harness-ui-acp-input-backpressure")
 @pytest.mark.anyio
 async def test_large_initialize_and_input_burst_keep_connection(tmp_path, monkeypatch):

@@ -86,10 +86,6 @@ async def _run(request: CliRequest) -> int:
     if request.command == "acp":
         from a13n_harness_ui.acp_stdio import serve
 
-        if any((request.thread_id, request.agent_id, request.environment_mode, request.environment_profile_id)):
-            raise click.UsageError(
-                "ACP selects Threads over the protocol and uses Environment and Agent configuration defaults."
-            )
         await serve(app_factory(), unattended=request.unattended)
         return 0
 
