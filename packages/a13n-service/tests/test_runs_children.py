@@ -282,7 +282,7 @@ async def test_a_child_result_waits_for_room_and_is_delivered_once(serve, settin
             assert deferred is not None and deferred > timedelta(seconds=FULL_INBOX_SECONDS - 5)
             await session.execute(update(OutboxRow).where(OutboxRow.id == row.id).values(available_at=func.now()))
         assert [entry["kind"] for entry in await runs_kit.inbox(service, thread_id)] == ["message", "message"]
-        interrupted = await service.client.post(f"{service.api}/runs/{busy.json()['run']['id']}/interrupt")
+        interrupted = await service.client.post(f"{service.api}/runs/{busy.json()['run']['id']}/cancel")
         assert interrupted.status_code == 200, interrupted.text
 
         # A sender whose lease ran out and was claimed again delivers nothing; the new claim delivers it once.

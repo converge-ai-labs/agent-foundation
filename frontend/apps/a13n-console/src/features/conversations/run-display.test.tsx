@@ -150,7 +150,6 @@ const items = (
     run_id: "run_one",
     first,
     items: shown,
-    continuation: null,
     complete,
   },
 });
@@ -167,7 +166,28 @@ const delta = (
     attempt: 1,
     sequence,
     event,
-    item: { id: item, kind, state: "in_progress" },
+    item: {
+      changes: [
+        kind === "observation"
+          ? {
+              op: "create",
+              item: {
+                ...message("", `1-${sequence}`),
+                kind,
+                id: item,
+                ordinal: sequence,
+                state: "completed",
+                content: event,
+              },
+            }
+          : {
+              op: "update",
+              id: item,
+              fields: { last_stream_id: `1-${sequence}` },
+              append: [{ path: ["text"], text: String(event.delta ?? "") }],
+            },
+      ],
+    },
   },
 });
 const text = (sequence: number, value: string) =>

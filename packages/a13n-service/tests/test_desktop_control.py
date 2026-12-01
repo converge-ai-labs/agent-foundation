@@ -621,7 +621,7 @@ async def test_abandoned_computer_call_does_not_poison_later_takeover_or_retirem
     assert (
         await control.get(service.runtime, desktop[2], service.tenant.workspace_id, desktop[1])
     ).control == "automation"
-    response = await service.client.post(f"{service.api}/runs/{lease.run_id}/interrupt")
+    response = await service.client.post(f"{service.api}/runs/{lease.run_id}/cancel")
     assert response.status_code == 200, response.text
     async with transaction(service.runtime.storage) as session:
         assert await session.scalar(select(lifecycle.in_use(mount.environment_id)))
@@ -777,17 +777,17 @@ async def test_handback_delivers_once_across_retake(service, desktop, runs_kit):
     async with transaction(service.runtime.storage) as session:
         entry = await session.get_one(InboxEntryRow, entries[0]["id"])
         run = await session.get_one(RunRow, lease.run_id)
-        assert entry.payload["mount"] == mount.model_dump(mode="json")
+        assert entry.input["mount"] == mount.model_dump(mode="json")
         assert inbox.steers_into(entry, run, run)
         await require_notice(session, service.runtime, entry)
         environment = await session.get_one(EnvironmentRow, desktop[1])
         state = Handle.model_validate(environment.handle).state
         registrations = list(await session.scalars(select(DesktopBlockedRow)))
         assert len(registrations) == 1
-        assert registrations[0].episode == entry.payload["episode"]
+        assert registrations[0].episode == entry.input["episode"]
     current = await project(service.runtime.storage, {mount.name: state})
     assert current[0]["admission"] == "human_control"
-    assert current[0]["episode"] == entry.payload["episode"] + 1
+    assert current[0]["episode"] == entry.input["episode"] + 1
     assert await admission.register_handback(service.runtime, lease, mount.name, state)
     async with transaction(service.runtime.storage) as session:
         registrations = list(await session.scalars(select(DesktopBlockedRow).order_by(DesktopBlockedRow.episode)))
@@ -876,7 +876,7 @@ async def test_notice_locks_browser_before_desktop_targets(service, desktop, run
         headers=runs_kit.if_match(thread),
     )
     assert response.status_code == 200, response.text
-    await service.client.post(f"{service.api}/runs/{first['id']}/interrupt")
+    await service.client.post(f"{service.api}/runs/{first['id']}/cancel")
     response = await runs_kit.submit(
         service, thread["id"], runs_kit.message({"id": first["agent_id"]}, "Use both targets")
     )

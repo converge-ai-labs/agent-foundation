@@ -11,7 +11,7 @@ from typing import Any, cast
 
 from a13n_harness import HarnessEvent, HarnessStreamEvent
 from a13n_harness.state import AgentContextStateSnapshot, CapabilityState, HarnessState, decode_messages
-from a13n_stream_protocol.display import DisplayContinuation, DisplayFold, Item, Observed, StreamPosition
+from a13n_stream_protocol.display import DisplayContinuation, DisplayFold, Item, ItemUpdate, Observed, StreamPosition
 from a13n_stream_protocol.observer import TOOL_PROGRESS_EVENT
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
@@ -139,11 +139,12 @@ def detach_display_history(state: HarnessState) -> tuple[HarnessState, DisplayHi
 
 @dataclass(frozen=True)
 class DisplayPublication:
-    """One producer cut: raw suffix, changed immutable rows and detached parser state."""
+    """One producer cut: raw suffix, changed immutable rows and their cut position."""
 
     observations: tuple[Observed, ...]
     items: tuple[Item, ...]
-    continuation: DisplayContinuation
+    position: StreamPosition
+    response_group: str | None = None
     reset: bool = False
     progress: tuple[Observed, ...] = ()
 
@@ -217,14 +218,14 @@ class DisplayHistoryCollector:
             if self._reset:
                 return
             if observation.event.get("name") == TOOL_PROGRESS_EVENT:
-                if observation.item is not None:
-                    key = observation.item.id
+                if observation.item is not None and isinstance(change := observation.item.changes[0], ItemUpdate):
+                    key = change.id
                     self._progress.pop(key, None)
                     if len(self._progress) >= 32:
                         del self._progress[next(iter(self._progress))]
                     self._progress[key] = observation
                 continue
-            size = len(_OBSERVATION_JSON.dump_json(observation.event))
+            size = len(observation.model_dump_json().encode("utf-8"))
             # Smaller than the default live subscriber buffer. Loss replaces the
             # entire suffix with an explicit reset, never a partial raw journal.
             if len(self._observations) >= 32 or self._observation_bytes + size > 256 * 1024:
@@ -243,7 +244,8 @@ class DisplayHistoryCollector:
         publication = DisplayPublication(
             observations=tuple(self._observations),
             items=items,
-            continuation=fold.export_continuation(),
+            position=fold.position,
+            response_group=fold.response_groups.get("root"),
             reset=self._reset,
             progress=tuple(
                 self._progress[item.id] for item in items if item.id in self._progress and "progress" in item.content

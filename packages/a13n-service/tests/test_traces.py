@@ -196,7 +196,7 @@ async def started_attempt(service: SimpleNamespace) -> tuple[str, str]:
     )
     agent = await post(service, f"{service.api}/agents", {"name": "Traced", "config": {"model": model["key"]}})
     message = NewThread.model_validate(
-        {"payload": {"content": [{"type": "text", "text": "hi"}]}, "agent_id": agent["id"]}
+        {"input": {"content": [{"type": "text", "text": "hi"}]}, "agent_id": agent["id"]}
     )
     await create_thread(service.runtime, admin(service), service.tenant.workspace_id, message, request_key="trace-1")
     [lease] = await claim(service.runtime, worker_id="worker", worker_build="test", limit=1)

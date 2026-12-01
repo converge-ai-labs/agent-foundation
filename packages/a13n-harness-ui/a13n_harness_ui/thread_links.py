@@ -16,6 +16,7 @@ from anyio import CancelScope, CapacityLimiter
 from anyio.abc import TaskGroup
 from pydantic import AnyHttpUrl, TypeAdapter, ValidationError
 
+from a13n_harness_ui.environment_bindings import default_local_root
 from a13n_harness_ui.errors import HarnessUiError, ThreadError
 from a13n_harness_ui.github_link_status import GitHubLinkStatus
 from a13n_harness_ui.host_git import GitRepository, HostGit
@@ -88,20 +89,6 @@ def _target(kind: ThreadLinkKind, value: str) -> str:
     return _path(value) if kind == "worktree" else _url(value)
 
 
-def _default_local_root(roots: tuple[str, ...], default_environment: str | None) -> str | None:
-    if not roots:
-        return None
-    if default_environment is None or default_environment == "workspace":
-        return roots[0]
-    if default_environment.startswith("workspace-"):
-        suffix = default_environment.removeprefix("workspace-")
-        if suffix.isdigit():
-            index = int(suffix) - 1
-            if 1 <= index < len(roots):
-                return roots[index]
-    return None
-
-
 class ThreadLinks:
     def __init__(self, threads: ThreadRepository, host_git: HostGit, *, changed: Callable[[str], None]) -> None:
         self._threads = threads
@@ -153,7 +140,7 @@ class ThreadLinks:
         roots: tuple[str, ...],
         default_environment: str | None = None,
     ) -> None:
-        root = _default_local_root(roots, default_environment)
+        root = default_local_root(roots, default_environment)
         if (
             thread.configuration.project_id
             and environment_profile_id == "environment-native"
@@ -278,7 +265,7 @@ class ThreadLinks:
     ) -> tuple[tuple[WorktreeLinkView, ...], bool]:
         native = self._native_git(thread)
         root = (
-            _default_local_root(thread.configuration.local_roots, thread.configuration.default_environment)
+            default_local_root(thread.configuration.local_roots, thread.configuration.default_environment)
             if native
             else None
         )

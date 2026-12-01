@@ -1,6 +1,6 @@
 """A thread's queued input: append under capacity, pending-only edits, steer assignment and disposition.
 
-Every function here runs inside the caller's transaction, which already holds the thread lock. Input usage
+Writes run inside the caller's transaction with the thread lock held. Input usage
 is the count and bytes of pending plus assigned entries; `_overflow` is the only place that compares it with
 the thread's limits.
 """
@@ -12,8 +12,9 @@ from datetime import datetime, timedelta
 from typing import Literal
 
 from pydantic import BaseModel, JsonValue
-from sqlalchemy import and_, exists, func, select, text, tuple_, update
+from sqlalchemy import Select, and_, case, exists, func, or_, select, text, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from a13n_service.execution_policy import matches
 from a13n_service.infra.db import after_commit, now
@@ -21,7 +22,15 @@ from a13n_service.infra.errors import IDEMPOTENCY_KEY_REUSED, ServiceError, conf
 from a13n_service.infra.ids import new_object_id
 from a13n_service.infra.telemetry import meter
 from a13n_service.resources.agents import stored
-from a13n_service.runs.schemas import EntryUpdate, Failure, Message, RequestContext, RunOptions, canonical_json
+from a13n_service.runs.schemas import (
+    EntryUpdate,
+    EntryView,
+    Failure,
+    Message,
+    RequestContext,
+    RunOptions,
+    canonical_json,
+)
 from a13n_service.runs.tables import InboxEntryRow, RunRow, ThreadRow, ToolExecutionRow
 from a13n_service.settings import Control
 from a13n_service.tenancy.authorize import ExecutionAuthority
@@ -29,6 +38,7 @@ from a13n_service.tenancy.authorize import ExecutionAuthority
 type RequestKind = Literal["thread", "message", "fork", "child_message"]
 
 OUTSTANDING = ("pending", "assigned")
+PAUSED_RUN_STATUSES = ("failed", "cancelled")
 WAIT = meter.create_histogram(
     "a13n.inbox.wait",
     unit="s",
@@ -48,7 +58,11 @@ class Request:
 
     @classmethod
     def of(cls, key: str, kind: RequestKind, target: str, body: BaseModel) -> "Request":
-        digest = hashlib.sha256(canonical_json([kind, target, body.model_dump(mode="json")])).hexdigest()
+        # Keep the digest encoding stable for existing idempotency keys across wire schema changes.
+        fields = body.model_dump(mode="json")
+        if isinstance(body, Message):
+            fields["payload"] = fields.pop("input")
+        digest = hashlib.sha256(canonical_json([kind, target, fields])).hexdigest()
         return cls(key=key, kind=kind, target=target, digest=digest)
 
     @classmethod
@@ -128,7 +142,7 @@ async def append_message(
     schedule_occurrence_id: str | None = None,
     app_id: str | None = None,
 ) -> InboxEntryRow:
-    payload = message.payload.model_dump(mode="json")
+    payload = message.input.model_dump(mode="json")
     size = payload_size(payload)
     await require_capacity(session, thread.id, control, adding=1, growth=size)
     entry = InboxEntryRow(
@@ -143,7 +157,7 @@ async def append_message(
         position=await _next_position(session, thread.id),
         principal_id=principal_id,
         authority=authority.model_dump(mode="json"),
-        payload=payload,
+        input=payload,
         size=size,
         agent_id=message.agent_id,
         agent_revision_id=message.agent_revision_id,
@@ -184,7 +198,7 @@ async def append_child_result(
         position=await _next_position(session, thread.id),
         principal_id=origin_run.principal_id,
         authority=origin_run.authority,
-        payload=payload,
+        input=payload,
         size=payload_size(payload),
         options={},
         child_run_id=child_run.id,
@@ -246,7 +260,7 @@ async def _append_notice(
         position=await _next_position(session, thread.id),
         principal_id=origin.principal_id,
         authority=origin.authority,
-        payload=payload,
+        input=payload,
         size=payload_size(payload),
         options={},
         origin_run_id=origin.id,
@@ -294,7 +308,7 @@ def edited(entry: InboxEntryRow, change: EntryUpdate) -> Message:
     return Message.model_validate(
         {
             "delivery": change.delivery or entry.delivery,
-            "payload": change.payload or entry.payload,
+            "input": change.input or entry.input,
             "agent_id": entry.agent_id,
             "agent_revision_id": change.agent_revision_id if set_revision else entry.agent_revision_id,
             "options": change.options or entry.options,
@@ -306,10 +320,10 @@ async def edit_entry(
     session: AsyncSession, thread: ThreadRow, entry: InboxEntryRow, message: Message, *, control: Control
 ) -> None:
     """Replace an editable entry's content with `message`; its payload bytes are rechecked against capacity."""
-    payload = message.payload.model_dump(mode="json")
+    payload = message.input.model_dump(mode="json")
     size = payload_size(payload)
     await require_capacity(session, thread.id, control, adding=0, growth=size - entry.size)
-    entry.payload, entry.size, entry.delivery = payload, size, message.delivery
+    entry.input, entry.size, entry.delivery = payload, size, message.delivery
     entry.agent_revision_id, entry.options = message.agent_revision_id, message.options.model_dump(mode="json")
     await session.flush()
 
@@ -362,7 +376,48 @@ def auto_startable():
 
 
 def external_response():
-    return and_(InboxEntryRow.kind == "tool_result", InboxEntryRow.payload["external_notice"].as_string().is_not(None))
+    return and_(InboxEntryRow.kind == "tool_result", InboxEntryRow.input["external_notice"].as_string().is_not(None))
+
+
+def entry_view_query() -> Select[tuple[InboxEntryRow, str | None]]:
+    # An active Run occupies the Thread normally. Only an idle waiting or paused Run blocks its inbox.
+    previous = aliased(RunRow)
+    blocker = case(
+        (
+            and_(
+                InboxEntryRow.status == "pending",
+                ThreadRow.archived_at.is_(None),
+                ThreadRow.current_run_id.is_(None),
+                or_(
+                    previous.status == "waiting",
+                    and_(previous.status.in_(PAUSED_RUN_STATUSES), ~and_(auto_startable(), external_response())),
+                ),
+            ),
+            previous.id,
+        ),
+        else_=None,
+    )
+    return (
+        select(InboxEntryRow, blocker)
+        .join(ThreadRow, ThreadRow.id == InboxEntryRow.thread_id)
+        .outerjoin(previous, previous.id == ThreadRow.last_run_id)
+        .execution_options(populate_existing=True)
+    )
+
+
+def entry_view(entry: InboxEntryRow, blocked_by_run_id: str | None) -> EntryView:
+    return stored.read(EntryView, entry, kind="inbox_entry", id=entry.id).model_copy(
+        update={"blocked_by_run_id": blocked_by_run_id}
+    )
+
+
+async def read_entry_view(session: AsyncSession, thread_id: str, entry_id: str) -> EntryView:
+    query = entry_view_query().where(InboxEntryRow.thread_id == thread_id, InboxEntryRow.id == entry_id)
+    row = (await session.execute(query)).one_or_none()
+    if row is None:
+        raise not_found("inbox_entry", entry_id)
+    entry, blocker = row
+    return entry_view(entry, blocker)
 
 
 async def pending_entries(
@@ -427,8 +482,8 @@ def steers_into(entry: InboxEntryRow, run: RunRow, origin: RunRow | None) -> boo
             and (
                 origin.browser_binding == run.browser_binding
                 if entry.kind == "browser_handback"
-                else entry.payload["mount"] in origin.environment_mounts
-                and entry.payload["mount"] in run.environment_mounts
+                else entry.input["mount"] in origin.environment_mounts
+                and entry.input["mount"] in run.environment_mounts
             )
         )
     if entry.kind in {"child_result", "child_message", "tool_result"}:
@@ -540,7 +595,7 @@ async def consume(
             InboxEntryRow.id.in_(entry_ids),
         )
         .values(status="consumed", incorporated_checkpoint_seq=checkpoint_seq, finished_at=at)
-        .returning(InboxEntryRow.thread_id, InboxEntryRow.kind, InboxEntryRow.payload)
+        .returning(InboxEntryRow.thread_id, InboxEntryRow.kind, InboxEntryRow.input)
     )
     results = [(thread_id, payload["execution_id"]) for thread_id, kind, payload in consumed if kind == "tool_result"]
     if results:

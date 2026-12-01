@@ -11,6 +11,8 @@ from a13n_harness_ui.interactive.theme import resolve_theme
 from a13n_harness_ui.surfaces import QuestionOptionView, QuestionView, StructuredQuestionRequestView
 from prompt_toolkit.utils import get_cwidth
 
+from .display_test_support import render_snapshot
+
 
 @pytest.fixture
 def renderer():
@@ -94,11 +96,7 @@ def display_events(renderer, events, *, run_id="response-run", snapshot=False):
         if not snapshot:
             renderer.ingest(event["type"], event, run_id=run_id, display_position=fold.position, item=observation.item)
     if snapshot:
-        renderer.ingest(
-            "CUSTOM",
-            {"name": "a13n.display.snapshot", "value": fold.export().model_dump(mode="json")},
-            run_id=run_id,
-        )
+        render_snapshot(renderer, fold)
 
 
 def question_result_event(value, *, native=False, outcome="success"):

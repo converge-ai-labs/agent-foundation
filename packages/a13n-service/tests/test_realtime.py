@@ -1514,7 +1514,7 @@ async def test_approval_close_straddles_dispatch_gate(
                     await ws.send('{"type":"approval","call_id":"call_order","approve":true}')
                 await (dispatched if after_dispatch else gate).wait()
                 if after_dispatch:
-                    response = await service.client.post(f"{service.api}/runs/{ticket['run_id']}/interrupt")
+                    response = await service.client.post(f"{service.api}/runs/{ticket['run_id']}/cancel")
                     assert response.status_code == 200
                     await runs_kit.sealed(service, ticket["run_id"])
             run = await runs_kit.sealed(service, ticket["run_id"])

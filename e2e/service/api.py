@@ -25,7 +25,7 @@ def expect(response: httpx2.Response, status: int) -> Any:
 
 
 def message(agent: dict, text: str, **fields: Any) -> dict[str, Any]:
-    return {"agent_id": agent["id"], "payload": {"content": [{"type": "text", "text": text}]}, **fields}
+    return {"agent_id": agent["id"], "input": {"content": [{"type": "text", "text": text}]}, **fields}
 
 
 class Workspace:
@@ -83,7 +83,7 @@ class Workspace:
         return await self.client.post(f"/api/v1/runs/{run_id}/resume", json=results, headers={"idempotency-key": key})
 
     async def interrupt(self, run_id: str) -> httpx2.Response:
-        return await self.client.post(f"/api/v1/runs/{run_id}/interrupt")
+        return await self.client.post(f"/api/v1/runs/{run_id}/cancel")
 
     async def thread(self, thread_id: str) -> dict:
         return expect(await self.client.get(f"/api/v1/threads/{thread_id}"), 200)

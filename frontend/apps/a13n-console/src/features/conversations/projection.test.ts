@@ -130,10 +130,29 @@ it("resolves live steering through Service metadata rather than the Harness inpu
     attempt: 1,
     sequence: 18,
     item: {
-      id: "itm_steer",
-      kind: "text_message",
-      state: "completed",
-      ordinal: 2,
+      changes: [
+        {
+          op: "create",
+          item: {
+            id: "itm_steer",
+            kind: "text_message",
+            state: "completed",
+            ordinal: 2,
+            first_stream_id: "1-18",
+            last_stream_id: "1-18",
+            started_at: "2026-09-20T10:00:01Z",
+            content: {
+              role: "user",
+              text: "Use revised numbers",
+              input_source: "steering",
+              metadata: {
+                display: true,
+                source_id: "inb_abcdef1234567890abcdef123456",
+              },
+            },
+          },
+        },
+      ],
     },
     event: {
       type: "CUSTOM",

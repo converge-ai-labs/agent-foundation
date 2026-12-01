@@ -122,7 +122,7 @@ Every conditional route declares the `If-Match` header (at most 512 characters).
 - the public account flows, which a password, a one-use token or an uninitialized Service authorizes;
 - a grant's role change and removal, where the grant ID is the precondition because a role change replaces the grant ([03](03-tenancy.md#grants));
 - ending a login session, changing one's password and disabling one's own account, which name one session or check the current password;
-- interrupt, whose outcome follows from the run's state ([05](05-runs.md#waiting-interrupt-and-fork));
+- Run cancellation, whose outcome follows from the run's state ([05](05-runs.md#waiting-cancel-and-fork));
 - webhook redelivery, which requires a dead delivery ([07](07-facts-and-delivery.md#lifecycle-webhooks));
 - provider and connection tests, validation checks and preparing a managed Agent preset.
 
@@ -379,7 +379,7 @@ Retained-execution list, detail and bounded-result queries are admitted to MCP u
 | `/realtime`                             | GET                | [09](09-runtime.md#realtime-conversations)        |
 | `/realtime/sessions`                    | POST               | [09](09-runtime.md#realtime-conversations)        |
 | `/threads/{thread}`                     | GET, PATCH         | [05](05-runs.md#reads)                            |
-| `/threads/{thread}/archive`             | POST               | [05](05-runs.md#waiting-interrupt-and-fork)       |
+| `/threads/{thread}/archive`             | POST               | [05](05-runs.md#waiting-cancel-and-fork)          |
 | `/threads/{thread}/runs`                | GET                | [05](05-runs.md#reads)                            |
 | `/threads/{thread}/stream`              | GET                | [07](07-facts-and-delivery.md#the-thread-stream)  |
 | `/threads/{thread}/inbox`               | GET, POST          | [05](05-runs.md#submit-and-accept)                |
@@ -387,9 +387,9 @@ Retained-execution list, detail and bounded-result queries are admitted to MCP u
 | `/threads/{thread}/inbox/{entry}`       | GET, PATCH, DELETE | [05](05-runs.md#editing-queued-input)             |
 | `/runs/{run}`                           | GET, PATCH         | [05](05-runs.md#reads)                            |
 | `/runs`                                 | GET                | [05](05-runs.md#reads)                            |
-| `/runs/{run}/interrupt`                 | POST               | [05](05-runs.md#waiting-interrupt-and-fork)       |
-| `/runs/{run}/fork`                      | POST               | [05](05-runs.md#waiting-interrupt-and-fork)       |
-| `/runs/{run}/resume`                    | POST               | [05](05-runs.md#waiting-interrupt-and-fork)       |
+| `/runs/{run}/cancel`                    | POST               | [05](05-runs.md#waiting-cancel-and-fork)          |
+| `/runs/{run}/fork`                      | POST               | [05](05-runs.md#waiting-cancel-and-fork)          |
+| `/runs/{run}/resume`                    | POST               | [05](05-runs.md#waiting-cancel-and-fork)          |
 | `/runs/{run}/items`                     | GET                | [05](05-runs.md#reads)                            |
 | `/runs/{run}/items/{item}/content`      | GET                | [05](05-runs.md#reads)                            |
 | `/runs/{run}/contents/{content}`        | GET                | [05](05-runs.md#reads)                            |

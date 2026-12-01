@@ -114,7 +114,7 @@ async def test_generic_finder_launch_is_routed_to_managed_analysis_and_copies_re
     head, path, _ = await prepared(service, "finding-agent")
     rejected = await service.client.post(
         "/api/v1/threads",
-        json={"agent_id": head.json()["id"], "payload": {"content": [{"type": "text", "text": "Generic chat"}]}},
+        json={"agent_id": head.json()["id"], "input": {"content": [{"type": "text", "text": "Generic chat"}]}},
         headers={"Idempotency-Key": "generic-finder"},
     )
     assert rejected.status_code == 400, rejected.text

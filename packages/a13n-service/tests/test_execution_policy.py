@@ -26,7 +26,7 @@ def test_sparse_layers_and_patch_resets():
 
 def test_execution_choices_affect_request_identity_but_not_other_options_digest():
     plain = Message.model_validate(
-        {"agent_id": "agt_000000000000000000000000", "payload": {"content": [{"type": "text", "text": "hi"}]}}
+        {"agent_id": "agt_000000000000000000000000", "input": {"content": [{"type": "text", "text": "hi"}]}}
     )
     choice = plain.model_copy(update={"options": RunOptions(execution=ExecutionOverride(steering="boundary"))})
     assert plain.options.digest() == choice.options.digest()
@@ -122,7 +122,7 @@ async def test_steer_cannot_change_execution_but_next_run_can(skill_service, scr
         refused = await runs_kit.submit(
             service, thread_id, runs_kit.message(agent, "change", options={"execution": policy})
         )
-        assert refused.status_code == 409 and "execution_policy_immutable" in refused.text
+        assert refused.status_code == 409 and "steer_incompatible" in refused.text
     same = await runs_kit.submit(
         service, thread_id, runs_kit.message(agent, "same", options={"execution": {"tools": {"mode": "inline"}}})
     )
@@ -132,7 +132,7 @@ async def test_steer_cannot_change_execution_but_next_run_can(skill_service, scr
         json={"options": {"execution": {"steering": "immediate"}}},
         headers=runs_kit.if_match(await runs_kit.get_thread(service, thread_id)),
     )
-    assert edited.status_code == 409 and "execution_policy_immutable" in edited.text
+    assert edited.status_code == 409 and "steer_incompatible" in edited.text
     later = await runs_kit.submit(
         service,
         thread_id,
@@ -306,7 +306,7 @@ async def test_environment_freezes_at_acceptance_and_thread_map_replacement(skil
         thread_id,
         runs_kit.message(agent, "changed", options={"execution": {"environment": {"MODE": "different"}}}),
     )
-    assert changed.status_code == 409 and "execution_policy_immutable" in changed.text
+    assert changed.status_code == 409 and changed.json()["error"]["details"]["reason"] == "steer_incompatible"
     queued = await runs_kit.submit(
         service,
         thread_id,

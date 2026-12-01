@@ -15,7 +15,7 @@ Read-only tracks can share stable inputs. Treat validation that writes generated
 
 ## Assign Ownership Before Launch
 
-Give concurrent writers in the same repository separate, accessible worktrees and branches or equivalent isolated checkouts. A worker Thread does not provide checkout isolation. Isolate shared test resources such as databases and ports, or schedule those checks serially. If isolation is unavailable, serialize writes and parallelize only read-only tracks.
+Give concurrent writers in the same repository separate, accessible worktrees and branches or equivalent isolated checkouts. A worker Thread does not provide checkout isolation. Isolate shared test resources such as databases and ports, or schedule those checks serially. If isolation is unavailable, serialize writes and parallelize only read-only tracks. Match each track to an allowed `agent_id` or `model` that fits its workload when specialized agents are available.
 
 Give each worker a short brief:
 
@@ -23,18 +23,22 @@ Give each worker a short brief:
 - Owned write scope, boundaries and interfaces to preserve, and any authorized publication.
 - Acceptance checks and handoff evidence: findings with references, or a commit or patch with validation results.
 
-Assign a single integration owner. If a worker needs to cross its boundary, have it report the dependency before editing outside its scope.
+Assign a single integration owner when tracks must combine. If a worker needs to cross its boundary, have it report the dependency before editing outside its scope.
 
 ## Reconcile Reports and Notices
 
-Keep one compact roster with each track's worker, checkout and base, required or optional status, last verified result, and next action. On a report, Host notice, or user update, inspect relevant saved outcomes and reconcile once. A report and a later notice can refer to the same operation. When only waiting remains, record the next check and end the turn without promising a wake-up.
+Keep one compact roster with each track's worker, checkout and base, required or optional status, last verified result, and next action. On a report, Host notice, or user update, inspect relevant saved outcomes and reconcile once—a report and a later notice can refer to the same operation. When no independent Coordinator work remains, summarize active tracks and end the turn immediately so worker reports and buffered follow-ups can land without polling or sleeping.
 
-If a steer is rejected while a worker is settling, it will not automatically start a new Run. Use `get_thread` once to check what landed and whether the worker is available before resending.
+An active ACP worker may queue follow-up messages (`mode='queued'`) for a subsequent Run instead of rejecting live steering. Only when a send is rejected or has an uncertain outcome, inspect the worker once with `get_thread` to check what landed and whether it is available before resending.
 
-When the user starts work directly, reconcile the admitted task instead of redispatching it. If the user changes a track's scope or base, review the impact before assigning more work. For failed, cancelled, or suspended tracks, inspect saved results and actual side effects before retrying or reassigning. The Coordinator has no force-cancel tool for workers; if a worker must stop, direct the user to that worker's stop control and verify the outcome before reassigning its checkout.
+For failed, cancelled, or user-stopped tracks, inspect saved outcomes and actual disk side effects before retrying or reassigning their checkout. The Coordinator has no force-cancel tool for workers; if a worker must stop, direct the user to that worker's stop control and verify what landed before reusing its worktree.
 
-## Integrate Once
+## Synthesize or Integrate
 
-Integrate verified outputs in dependency order. Keep one writer on the integration checkout and assign any cross-track conflict to a named owner. Check contracts and generated artifacts even when Git reports no textual conflict. Run cross-track validation on the combined revision.
+Match fan-in to the shape of the tracks:
 
-Report the integrated result, retained independent work, and any missing tracks or failed checks. Make clear whether a missing track blocks the requested outcome.
+- **Investigations and audits:** synthesize findings across tracks, reconcile conflicting evidence against primary sources, and flag unverified gaps.
+- **Independent deliverables:** verify each track's scope and acceptance evidence separately rather than forcing unrelated branches together; link active worktrees or PRs with `link_thread_resource` when helpful.
+- **Combined changes:** integrate verified outputs onto one checkout in dependency order with a single writer, assign any cross-track conflict to a named owner, check contracts and generated artifacts even without textual Git conflicts, and run cross-track validation on the combined revision.
+
+Report the combined outcome, retained independent work, and any missing tracks or failed checks, making clear whether a missing track blocks the requested goal.

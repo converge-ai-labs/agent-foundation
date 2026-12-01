@@ -41,12 +41,12 @@ description: 掌握 Service 执行 API：固定智能体版本、幂等提交收
 
 ## 提交消息
 
-向 `POST /api/v1/threads/{thread_id}/inbox` 发送 `agent_id`、`payload`、可选 `delivery` 与新的 `Idempotency-Key` 继续对话：
+向 `POST /api/v1/threads/{thread_id}/inbox` 发送 `agent_id`、`input`、可选 `delivery` 与新的 `Idempotency-Key` 继续对话：
 
-- **`delivery: "steer"`（默认）：** 在下一个模型边界并入兼容的活动运行（若线程空闲则直接启动新运行）。
+- **`delivery: "steer"`（默认）：** 并入兼容的活动运行。Agent、修订或运行选项不兼容时，返回 HTTP 409（`reason: "steer_incompatible"`）；需要单独运行时使用 `next_run`。线程空闲时，`steer` 可以启动新运行。
 - **`delivery: "next_run"`：** 在收件箱排队，等待当前运行结束后单独启动新运行。
 
-携带线程 `If-Match` 可对 `pending` 消息执行 `PATCH` / `DELETE /api/v1/threads/{thread_id}/inbox/{entry_id}` 或 `PUT .../inbox/order` 调整顺序。通过 `options` 传递单次运行限额或覆盖项：
+如果一条 `pending` 消息带有 `blocked_by_run_id`，该字段指向正在等待输入或使线程暂停的运行。携带线程 `If-Match` 可对 `pending` 消息执行 `PATCH` / `DELETE /api/v1/threads/{thread_id}/inbox/{entry_id}` 或 `PUT .../inbox/order` 调整顺序。通过 `options` 传递单次运行限额或覆盖项：
 
 ```json
 {
@@ -63,7 +63,7 @@ description: 掌握 Service 执行 API：固定智能体版本、幂等提交收
 
 ### 附加文件
 
-单个 `payload` 支持 1–32 个片段（`text`、已上传的[工作区资产 `asset`](files-and-webhooks.md#assets)、HTTP(S) URL 或 JSON）：
+单个 `input` 支持 1–32 个片段（`text`、已上传的[工作区资产 `asset`](files-and-webhooks.md#assets)、HTTP(S) URL 或 JSON）：
 
 ```json
 {"content": [{"type": "text", "text": "Summarize this report."}, {"type": "asset", "asset_id": "ast_..."}]}
@@ -107,7 +107,7 @@ sequenceDiagram
 
 | 目标                       | 端点                                                            |
 | -------------------------- | --------------------------------------------------------------- |
-| 停止活动或排队中的运行     | `POST /api/v1/runs/{run_id}/interrupt`                          |
+| 停止活动或排队中的运行     | `POST /api/v1/runs/{run_id}/cancel`                             |
 | 从已结束的运行分叉出新线程 | `POST /api/v1/runs/{run_id}/fork`（可选 `fresh_environments`）  |
 | 永久归档关闭线程           | `POST /api/v1/threads/{thread_id}/archive`（需携带 `If-Match`） |
 

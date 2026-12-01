@@ -802,7 +802,7 @@ async def serve(root: Path, port: int):
     HarnessUiModelResolver.resolve = resolve
     model_catalog.fetch_directory = directory
 
-    async def subscription_dictation(self, request, source):
+    async def subscription_dictation(self, request, source, *, reference):
         # Exercise real recording and one final insertion without provider I/O.
         await asyncio.sleep(3)
         return DictationResult(text="Add a regression test for dictation.")

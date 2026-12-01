@@ -150,7 +150,7 @@ it("says what it is waiting for instead of opening the rows", () => {
             "open",
             "shell_exec",
             { command: "echo approved > marker.txt" },
-            { state: "interrupted" },
+            { state: "waiting" },
           ),
         ],
         "waiting",

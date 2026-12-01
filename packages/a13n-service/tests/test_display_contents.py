@@ -621,7 +621,10 @@ async def test_post_end_reply_citations_survive_tail_restore_and_page_retirement
             }
         ]
     )
-    assert delta.item is not None and delta.item.id == before.id and len(delta.item.citations) == 5
+    from a13n_stream_protocol.display import apply_item_patch
+
+    [updated] = apply_item_patch({before.id: before}, delta.item)
+    assert len(updated.content["citations"]) == 5 and resumed.items[before.id] == updated
     assert before.id in {item.id for item in resumed.snapshot().tail.items}
     resumed.fold([lifecycle("completed", 0)])
     settled = resumed.snapshot()

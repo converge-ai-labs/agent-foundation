@@ -119,11 +119,18 @@ A Host persists incrementally from the values returned by live `observe()` calls
 
 The shared display fold consumes converted, post-processor events and maintains ordered text, reasoning, tool-call and observation items. Stable identity includes inline scope; argument completion does not imply tool success. Host-assigned coverage records the position that created and last changed each item. Hosts choose value retention independently of item identity and observation selection. Items support inline values, truncation metadata and Host-owned content references; storage and authorized retrieval belong to the Host. Service owns its [display persistence](../a13n-service/07-facts-and-delivery.md#checkpoints-and-display).
 
-Raw AG-UI events remain the live wire representation. A Host may attach stream position and item identity, ordinal, state, response grouping or native failure metadata; that envelope does not replace events with item set/append commands. Hosts coalesce unpublished adjacent fragments before allocating display sequences and flush them before freezing a checkpoint. Published events are never rewritten.
+Each observed frame delivers raw AG-UI, a Host stream position, and a nullable `item` patch. `ItemPatch.changes` applies in order by stable item ID. One event can create an observation and change several existing items. An incomplete fragment emits no patch; reassembly emits the change at the completing frame. Hosts coalesce unpublished adjacent fragments before allocating display sequences and flush them before freezing a checkpoint. Published events are immutable.
+
+| Operation | Meaning                                                                                                                                                                                  |
+| --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `create`  | Insert the complete initial `item`, including its ordinal.                                                                                                                               |
+| `update`  | Modify an existing `id`. `fields` replaces item-level fields. `unset` removes content keys, `set` replaces content values, and `append` adds `text` at a content-relative object `path`. |
+
+Apply an update in `fields`, `set`, `unset`, `append` order. An append extends a local inline string; a field represented by a retained reference keeps its preview until a later replacement or snapshot. Replacing or removing a field clears its reference. A consumer without the item baseline recovers it from the Host before applying further patches. A model call named by a Run’s deferred outcome is `waiting`; other unfinished items at the terminal boundary are `interrupted`. A completed or failed item retains its own outcome.
 
 The fold supports detached changed-item capture with parser continuation for Host checkpoints. Its change tracking is independent of live delivery draining: consuming live updates cannot hide checkpoint changes, and capturing a checkpoint cannot consume live updates. A previously captured value remains unchanged when the producer later revises an item. Complete export remains available.
 
-A compact baseline and its parser continuation plus an intact raw-event suffix reconstruct the same items as the fold. It is not execution history, a terminal authority, or a promise that uncommitted output survives transport loss. The memory target is retained display content plus active conversion state and bounded delivery buffers, not constant total conversation memory.
+A compact baseline and an intact sequence of item patches reconstruct the fold’s display under the Host’s live value policy. Replacing the baseline reconciles committed output, attempt replacement, or a delivery gap. Display is presentation state; execution history and terminal authority remain with the Host. The memory target is retained display content plus active conversion state and bounded delivery buffers.
 
 ### Live tool progress
 
@@ -133,7 +140,7 @@ The display fold attaches the latest update to the matching `in_progress` tool c
 
 ### Reply memory sources
 
-At `TEXT_MESSAGE_END`, assistant text items receive `content.memory_sources` from automatic memory delivery observations seen in their own inline scope during this Run. The corresponding live item reference carries the same `memory_sources` array once, rather than repeating it on each text delta. Sources are historical delivery evidence, not model citations, a promise that all supplied content remains in the current model context, or an inventory of inherited history and explicit memory tool reads.
+At `TEXT_MESSAGE_END`, assistant text items receive `content.memory_sources` from automatic memory delivery observations seen in their own inline scope during this Run. The corresponding patch sets `memory_sources` once, rather than repeating it on each text delta. Sources are historical delivery evidence, not model citations, a promise that all supplied content remains in the current model context, or an inventory of inherited history and explicit memory tool reads.
 
 Each source contains `kind` (`file` or `record`), mount name `memory`, nullable Host-enriched `memory_id`, delivery `status`, `records: [{id, sha256}]`, `files: [{path, sha256, bytes, truncated}]`, nullable change-feed `cursor`, and `sources_truncated`. Record status is `recalled`, `failed` or `timeout`; file status is `full`, `changes`, `unchanged`, `omitted` or `unavailable`. Empty arrays do not turn unavailable or omitted delivery into successful loading. Digests identify the delivered text or file prefix; they are neither retrievable content nor proof of model use. The Harness memory contracts own delivery selection and source bounds.
 
@@ -145,7 +152,7 @@ The fold retains current delivery evidence per inline scope in continuation, rep
 
 An optional anchor has `kind` (`content` or `marker`), `start`, and `end`. Offsets are zero-based, half-open Unicode code-point indices into the item's full `text`, with `0 <= start < end`. A content range identifies the cited claim; a marker range identifies a written citation token. An absent or out-of-range anchor keeps the source without an inline placement. Consumers treat provider URLs as untrusted and never infer source URLs for unresolved markers.
 
-Citations can arrive with the text part's end or in a later annotation delta before the model request ends. The fold adds citation metadata and advances stream coverage without changing the text item's state, ordinal, or timestamps. Live item references carry the current `citations` array on updates; saved items keep it in `content.citations`. Displays retain cited and uncited assistant text from open model requests in the revisable tail until the request settles, preserving late annotations across checkpoint cuts. The next request can be announced while the previous native stream is still draining.
+Citations can arrive with the text part's end or in a later annotation delta before the model request ends. The fold adds citation metadata and advances stream coverage without changing the text item's state, ordinal, or timestamps. Live item patches set the current `citations` array on updates; saved items keep it in `content.citations`. Displays retain cited and uncited assistant text from open model requests in the revisable tail until the request settles, preserving late annotations across checkpoint cuts. The next request can be announced while the previous native stream is still draining.
 
 ## Standard Event Conversion
 
@@ -241,7 +248,7 @@ Continuation includes the next ordinal and semantic position, response grouping,
 
 For every supported ordered event cut, normalizing the full stream equals restoring the exported prefix and normalizing the intact suffix. Equality covers content, identities, ordering and lifecycle, not original token boundaries. Interleaved inline scopes and fragmented custom events obey the same invariant. Host page retirement must preserve the next ordinal and may retire only immutable blocks; a historical window alone is not a resumable baseline.
 
-Restoring display state does not resume provider generation or execution. The Host owns attempt replacement and terminal/interruption policy separately. Raw AG-UI remains the live event vocabulary; compact checkpoints do not require a public set/append operation protocol.
+Restoring display state does not resume provider generation or execution. The Host owns attempt replacement and terminal/interruption policy separately. The parser continuation belongs to the producer. Display consumers use compact items and patches.
 
 ## Failure and Schema Boundary
 

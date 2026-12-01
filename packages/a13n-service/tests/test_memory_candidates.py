@@ -283,7 +283,7 @@ async def test_cancelled_generation_can_be_discarded_but_never_applied(service, 
     _, organization = await candidate(service, scripted_model, runs_kit)
     run = await runs_kit.get_run(service, organization["run_id"])
     response = await service.client.post(
-        f"{service.api}/runs/{run['id']}/interrupt", headers={"If-Match": f'"{run["id"]}:{run["version"]}"'}
+        f"{service.api}/runs/{run['id']}/cancel", headers={"If-Match": f'"{run["id"]}:{run["version"]}"'}
     )
     assert response.status_code == 200, response.text
     value = await preview(service, organization)

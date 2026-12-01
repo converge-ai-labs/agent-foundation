@@ -8,6 +8,8 @@ import json
 import pytest
 from a13n_harness_ui.interactive.rendering import Status, StreamRenderer
 
+from .display_test_support import render_snapshot
+
 
 @pytest.fixture
 def renderer():
@@ -393,9 +395,8 @@ def test_tool_result_envelopes_preserve_one_row_and_semantics(
     for event in [native, protocol] if native_first else [protocol, native]:
         emit(event)
     if delivery == "snapshot":
-        snapshot = {"name": "a13n.display.snapshot", "value": fold.export().model_dump(mode="json")}
-        renderer.ingest("CUSTOM", snapshot)
-        renderer.ingest("CUSTOM", snapshot)
+        render_snapshot(renderer, fold)
+        render_snapshot(renderer, fold)
     assert len(renderer.transcript.blocks) == 1
     assert render(renderer) == expected
     details = render(renderer, detailed=True)
@@ -572,24 +573,10 @@ def test_compact_snapshot_completes_original_row_after_many_active_calls(rendere
     fold = DisplayFold("root", full_content=True)
     fold.fold([{"type": "TOOL_CALL_START", "toolCallId": str(index), "toolCallName": "edit"} for index in range(129)])
 
-    def snapshot():
-        renderer.begin_display_snapshot()
-        renderer.ingest(
-            "CUSTOM",
-            {
-                "name": "a13n.display.snapshot",
-                "value": {
-                    "items": [item.model_dump(mode="json") for item in fold.items.values()],
-                    "continuation": fold.export_continuation().model_dump(mode="json"),
-                },
-            },
-            run_id="root",
-        )
-
-    snapshot()
+    render_snapshot(renderer, fold)
     first_block = next(iter(renderer.transcript.blocks))
     fold.fold([{"type": "TOOL_CALL_RESULT", "toolCallId": "0", "messageId": "result", "content": "done"}])
-    snapshot()
-    snapshot()
+    render_snapshot(renderer, fold)
+    render_snapshot(renderer, fold)
     assert len(renderer.transcript.blocks) == 129
     assert "running" not in renderer.transcript.blocks[first_block].source

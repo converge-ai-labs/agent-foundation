@@ -33,14 +33,14 @@ import { ContinueWithoutFeedback } from "./continuation";
 import { PendingRequests, RunFeedback } from "./pending-request";
 import {
   useInteractiveThread,
-  useInterruptRun,
+  useCancelRun,
   useRunAcceptance,
 } from "./run-actions";
 import debug from "./debug/debug.module.css";
 import styles from "./transcript.module.css";
 
 export interface PendingMessage {
-  payload: Schema["MessagePayload"];
+  input: Schema["MessagePayload"];
   /** Keep the optimistic message until navigation displays this accepted Run. */
   runId?: string;
 }
@@ -157,7 +157,7 @@ export function RunDock({
   });
   const entry = steerStatus.data ?? steer;
   const { accepted, refresh } = useRunAcceptance(run, thread);
-  const interrupt = useInterruptRun(run, refresh);
+  const cancel = useCancelRun(run, refresh);
   const canStop = interactive && active && can("run");
   const stop = canStop && (
     <Button
@@ -166,8 +166,8 @@ export function RunDock({
       className={styles.stopButton}
       aria-label={t("Stop")}
       title={t("Stop")}
-      loading={interrupt.isPending}
-      onClick={() => interrupt.mutate()}
+      loading={cancel.isPending}
+      onClick={() => cancel.mutate()}
     >
       <SquareIcon size={13} weight="fill" />
     </Button>
@@ -209,7 +209,7 @@ export function RunDock({
     return (
       <div className={styles.dockControls}>
         {above}
-        <ErrorNotice error={interrupt.error} />
+        <ErrorNotice error={cancel.error} />
         <div className={styles.dockNotice}>
           <span>{t("Analysis results and controls")}</span>
           <Link
@@ -232,7 +232,7 @@ export function RunDock({
     );
   return (
     <>
-      <ErrorToast error={interrupt.error} />
+      <ErrorToast error={cancel.error} />
 
       {/* Debug answers a wait in a card beside the runs. */}
       {feedback && level === "debug" ? (
@@ -305,7 +305,7 @@ export function RunDock({
                 }
               >
                 <Composer
-                  initial={resubmit?.payload}
+                  initial={resubmit?.input}
                   agentName={agentName}
                   label={t(
                     active
@@ -328,10 +328,10 @@ export function RunDock({
                     availability.isEnabled && availability.isPending
                   }
                   options={controls}
-                  stop={canStop ? () => interrupt.mutate() : undefined}
-                  stopping={interrupt.isPending}
-                  submit={async (payload) => {
-                    if (!active) onSubmissionChange?.({ payload });
+                  stop={canStop ? () => cancel.mutate() : undefined}
+                  stopping={cancel.isPending}
+                  submit={async (input) => {
+                    if (!active) onSubmissionChange?.({ input });
                     try {
                       const nextOptions =
                         !active &&
@@ -342,7 +342,7 @@ export function RunDock({
                       const body: Schema["Message"] = {
                         kind: "message",
                         delivery: active ? "steer" : "next_run",
-                        payload,
+                        input,
                         agent_id: run.agent_id,
                         ...(run.revision_selection === "snapshot"
                           ? { agent_revision_id: null, options: run.options }
@@ -384,7 +384,7 @@ export function RunDock({
                       if (receipt.run) {
                         if (!active)
                           onSubmissionChange?.({
-                            payload,
+                            input,
                             runId: receipt.run.id,
                           });
                         accepted(receipt.run, receipt.thread);

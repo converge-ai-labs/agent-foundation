@@ -5332,7 +5332,6 @@ export interface components {
         Citation: {
             /** Sources */
             sources: components["schemas"]["CitationSource"][];
-            /** @default null */
             anchor?: components["schemas"]["CitationAnchor"] | null;
         };
         /**
@@ -6071,15 +6070,9 @@ export interface components {
              * @enum {string}
              */
             kind: "document";
-            /**
-             * Document Id
-             * @default null
-             */
+            /** Document Id */
             document_id?: string | null;
-            /**
-             * Title
-             * @default null
-             */
+            /** Title */
             title?: string | null;
             /**
              * Excerpts
@@ -10902,10 +10895,7 @@ export interface components {
             kind: "web";
             /** Url */
             url: string;
-            /**
-             * Title
-             * @default null
-             */
+            /** Title */
             title?: string | null;
             /**
              * Excerpts
@@ -11109,14 +11099,22 @@ export interface components {
              */
             after?: string | null;
         };
-        /** FileSource */
-        FileSource: {
-            /** Path */
-            path: string;
-            /** Sha256 */
-            sha256: string;
-            /** Bytes */
-            bytes: number;
+        /**
+         * ContentRef
+         * @description An immutable Host-owned value, loaded through that Host's authorized content API.
+         */
+        ContentRef: {
+            /** Id */
+            id: string;
+            /** Size Bytes */
+            size_bytes: number;
+            /**
+             * Media Type
+             * @enum {string}
+             */
+            media_type: "text/plain" | "application/json";
+            /** Preview */
+            preview: string;
             /**
              * Truncated
              * @default false
@@ -11186,47 +11184,100 @@ export interface components {
             /** Brief */
             brief: string;
         };
+        /** Item */
+        Item: {
+            /** Id */
+            id: string;
+            /** Ordinal */
+            ordinal: number;
+            kind: components["schemas"]["ItemKind"];
+            state: components["schemas"]["ItemState"];
+            /** First Stream Id */
+            first_stream_id: string;
+            /** Last Stream Id */
+            last_stream_id: string;
+            /**
+             * Started At
+             * Format: date-time
+             */
+            started_at: string;
+            /**
+             * Ended At
+             * @default null
+             */
+            ended_at?: string | null;
+            /** Content */
+            content: {
+                [key: string]: components["schemas"]["JsonValue"];
+            };
+            /** Content Refs */
+            content_refs?: {
+                [key: string]: components["schemas"]["ContentRef"];
+            };
+        };
+        /** ItemAppend */
+        ItemAppend: {
+            /** Path */
+            path: string[];
+            /** Text */
+            text: string;
+        };
+        ItemChange: components["schemas"]["ItemCreation"] | components["schemas"]["ItemUpdate"];
+        /** ItemCreation */
+        ItemCreation: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            op: "create";
+            item: components["schemas"]["Item"];
+        };
+        /** ItemFields */
+        ItemFields: {
+            kind?: components["schemas"]["ItemKind"];
+            state?: components["schemas"]["ItemState"];
+            /** Last Stream Id */
+            last_stream_id?: string;
+            /** Ended At */
+            ended_at?: string | null;
+        };
         /** @enum {string} */
         ItemKind: "text_message" | "reasoning_message" | "tool_call" | "observation";
         /**
-         * ItemRef
-         * @description The item a live event changed, and its state after the event.
+         * ItemPatch
+         * @description The ordered display changes produced by one event.
          */
-        ItemRef: {
-            /** Id */
-            id: string;
-            kind: components["schemas"]["ItemKind"];
-            state: components["schemas"]["ItemState"];
-            /**
-             * Ordinal
-             * @default null
-             */
-            ordinal?: number | null;
-            /**
-             * Response Group
-             * @default null
-             */
-            response_group?: string | null;
-            /**
-             * Failure
-             * @default null
-             */
-            failure?: {
-                [key: string]: components["schemas"]["JsonValue"];
-            } | null;
-            /**
-             * Memory Sources
-             * @default null
-             */
-            memory_sources?: components["schemas"]["MemorySource"][] | null;
-            /**
-             * Citations
-             * @default null
-             */
-            citations?: components["schemas"]["Citation"][] | null;
+        ItemPatch: {
+            /** Changes */
+            changes: components["schemas"]["ItemChange"][];
         };
         /** @enum {string} */
-        ItemState: "in_progress" | "completed" | "interrupted" | "failed";
+        ItemState: "in_progress" | "waiting" | "completed" | "interrupted" | "failed";
+        /** ItemUpdate */
+        ItemUpdate: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            op: "update";
+            /** Id */
+            id: string;
+            fields?: components["schemas"]["ItemFields"];
+            /** Set */
+            set?: {
+                [key: string]: components["schemas"]["JsonValue"];
+            };
+            /**
+             * Append
+             * @default []
+             */
+            append?: components["schemas"]["ItemAppend"][];
+            /**
+             * Unset
+             * @default []
+             */
+            unset?: string[];
+        };
         /**
          * LiveEvent
          * @description Detached bounded AG-UI event correlated to one complete root lineage.
@@ -11268,57 +11319,7 @@ export interface components {
             /** @default null */
             display_position?: components["schemas"]["StreamPosition"] | null;
             /** @default null */
-            item?: components["schemas"]["ItemRef"] | null;
-        };
-        /**
-         * MemorySource
-         * @description One automatic delivery in this Run; content remains in the memory or execution archive.
-         */
-        MemorySource: {
-            /**
-             * Kind
-             * @enum {string}
-             */
-            kind: "record" | "file";
-            /** Memory */
-            memory: string;
-            /**
-             * Memory Id
-             * @default null
-             */
-            memory_id?: string | null;
-            /**
-             * Status
-             * @enum {string}
-             */
-            status: "recalled" | "failed" | "timeout" | "full" | "changes" | "unchanged" | "omitted" | "unavailable";
-            /**
-             * Records
-             * @default []
-             */
-            records?: components["schemas"]["RecordSource"][];
-            /**
-             * Files
-             * @default []
-             */
-            files?: components["schemas"]["FileSource"][];
-            /**
-             * Cursor
-             * @default null
-             */
-            cursor?: string | null;
-            /**
-             * Sources Truncated
-             * @default false
-             */
-            sources_truncated?: boolean;
-        };
-        /** RecordSource */
-        RecordSource: {
-            /** Id */
-            id: string;
-            /** Sha256 */
-            sha256: string;
+            item?: components["schemas"]["ItemPatch"] | null;
         };
         /** ResetFrame */
         ResetFrame: {
@@ -12148,6 +12149,10 @@ export interface components {
             audio: string;
             /** Thread Id */
             thread_id?: string | null;
+            /** Project Id */
+            project_id?: string | null;
+            /** Focus Names */
+            focus_names?: string[];
             /**
              * Title
              * @default

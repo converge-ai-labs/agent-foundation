@@ -34,7 +34,7 @@ async def test_new_block_replaces_only_suppressed_registration(service, runs_kit
         old_id = (await session.scalars(select(BrowserBlockedRow))).one().id
     attempt = AttemptControl(deadline=asyncio.get_running_loop().time() + 60)
     if cause == "stop":
-        response = await service.client.post(f"{service.api}/runs/{first.run_id}/interrupt")
+        response = await service.client.post(f"{service.api}/runs/{first.run_id}/cancel")
         assert response.status_code == 200, response.text
         attempt.stopped.set()  # Deliver the supervisor's cancellation signal to this directly driven attempt.
     else:

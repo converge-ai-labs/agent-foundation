@@ -49,7 +49,7 @@ export function Composer({
   initial?: Schema["MessagePayload"];
   /** Return false when a cancelled submission should keep the draft. */
   submit: (
-    payload: Schema["MessagePayload"],
+    input: Schema["MessagePayload"],
     key: string,
   ) => Promise<void | false>;
   /** Names the action: Send, Add guidance, Send message. */

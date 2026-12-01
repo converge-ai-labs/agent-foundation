@@ -323,7 +323,7 @@ async def test_human_control_allows_real_files_shell_and_new_codeact_scripts(
         )
         first = connected[0]["run"]
         # Change the desired mount through its API, then freeze it in a normal successor.
-        await service.client.post(f"{service.api}/runs/{first['id']}/interrupt")
+        await service.client.post(f"{service.api}/runs/{first['id']}/cancel")
         thread = await runs_kit.get_thread(service, first["thread_id"])
         mount = {"permission_ceiling": descriptor.permissions.model_dump(mode="json")}
         response = await service.client.patch(
@@ -427,7 +427,7 @@ async def test_handback_reaches_live_child_without_resurrecting_settled_child(
     from .test_runs_children import _child_run
 
     first, environment_id, actor, *_ = connected
-    response = await service.client.post(f"{service.api}/runs/{first['run']['id']}/interrupt")
+    response = await service.client.post(f"{service.api}/runs/{first['run']['id']}/cancel")
     assert response.status_code == 200, response.text
     from .conftest import add_agent
 

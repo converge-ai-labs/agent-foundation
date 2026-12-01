@@ -307,7 +307,7 @@ it("pauses an unresolved call while the run waits for a person", () => {
   });
   const execution = fixtureExecution();
   execution.steps = execution.steps.map((step) =>
-    step.kind === "llm" ? step : { ...step, state: "running", endedAt: null },
+    step.kind === "llm" ? step : { ...step, state: "waiting", endedAt: null },
   );
   show({ run, timeline: fixtureTimeline({ run, execution }) });
   // The call is paused, not interrupted, and the run says what it waits for.

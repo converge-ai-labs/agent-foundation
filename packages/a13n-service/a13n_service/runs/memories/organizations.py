@@ -117,7 +117,7 @@ async def admit(
     message = Message(
         agent_id=agent_id,
         agent_revision_id=revision_id,
-        payload=MessagePayload(content=(TextPart(type="text", text=request.instructions),)),
+        input=MessagePayload(content=(TextPart(type="text", text=request.instructions),)),
         options=RunOptions(max_usage=UsageLimit(requests=200)),
     )
     revision, overrides, options = await validate_message(

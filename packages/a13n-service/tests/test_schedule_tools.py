@@ -63,7 +63,7 @@ async def test_schedule_discovery_selection_and_group_scope(service, scripted_mo
         http.headers["x-workspace-id"] = "ws_another"
         assert (await platform_rpc(http, "tools/list")).status_code == 403
         del http.headers["x-workspace-id"]
-        assert (await http.post(f"/api/v1/runs/{lease.run_id}/interrupt")).status_code == 403
+        assert (await http.post(f"/api/v1/runs/{lease.run_id}/cancel")).status_code == 403
 
     group = next(item for item in catalog().items if item.key == "schedules")
     assert group.platform and not group.default_enabled
