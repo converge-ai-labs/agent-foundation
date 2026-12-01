@@ -11,6 +11,7 @@ const http = vi.hoisted(() => ({
   PATCH: vi.fn(),
 }));
 vi.mock("../../auth/context", () => ({
+  useAuth: () => ({ data: { user: { value: { id: "usr_test" } } } }),
   useClient: () => ({ http, workspace: () => http }),
 }));
 vi.mock("../../layout/workspace", () => ({

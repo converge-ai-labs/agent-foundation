@@ -660,6 +660,7 @@ class HarnessRunStream[OutputT](AsyncIterator[HarnessStreamEvent[OutputT]]):
             _toolset_instructions_override=bindings.toolset_instructions,
             instruction_reference_root=bindings.instruction_reference_root,
             model_context=bindings.model_context,
+            task_summary_reminder=bindings.task_summary_reminder,
             model_call_check=bindings.model_call_check,
             usage_reporter=bindings.usage_reporter,
             _inherited_model_cost=bindings._inherited_model_cost,

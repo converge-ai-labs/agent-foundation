@@ -5,17 +5,19 @@ from collections.abc import Sequence
 
 from sqlalchemy import ColumnElement, Select, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import load_only
 
 from a13n_service.app_provenance import AppProvenance
-from a13n_service.infra import cursors
+from a13n_service.infra import cursors, reads
 from a13n_service.infra.db import Storage, short_session, transaction
-from a13n_service.infra.errors import ServiceError, conflict, not_found
+from a13n_service.infra.errors import ServiceError, conflict, invalid, not_found
 from a13n_service.infra.http import require_match
 from a13n_service.infra.ids import OBJECT_ID_PATTERN, new_object_id
 from a13n_service.infra.labels import label_filter
 from a13n_service.resources.agents.tables import AgentRow
 from a13n_service.runs.memories.session_memory import configure
 from a13n_service.runs.previews import input_text
+from a13n_service.runs.read_views import SessionSummary, SessionSummaryPage
 from a13n_service.runs.schedules.tables import ScheduleRow
 from a13n_service.runs.schemas import (
     SessionCreate,
@@ -158,8 +160,12 @@ async def find_session(session: AsyncSession, workspace_id: str, session_id: str
     return found
 
 
-async def list_sessions(storage: Storage, actor: Principal, workspace_id: str, filters: SessionQuery) -> SessionPage:
+async def list_sessions(
+    storage: Storage, actor: Principal, workspace_id: str, filters: SessionQuery
+) -> SessionPage | SessionSummaryPage:
     """Sort the authorized, filtered collection before taking a bounded page."""
+    if filters.view == "compact" and filters.sort != "updated_at":
+        raise invalid("sort", "Compact Sessions require updated_at ordering")
     match = predicate(RunRow.search_vector, filters.text_query)
     async with short_session(storage) as session:
         scope = await workspace_scope(session, actor, workspace_id, "read")
@@ -168,6 +174,21 @@ async def list_sessions(storage: Storage, actor: Principal, workspace_id: str, f
             SessionRow.purpose == "conversation",
             label_filter(SessionRow.labels, list(filters.label)),
         )
+        if filters.view == "compact":
+            query = query.options(
+                load_only(
+                    SessionRow.id,
+                    SessionRow.workspace_id,
+                    SessionRow.title,
+                    SessionRow.created_at,
+                    SessionRow.updated_at,
+                    raiseload=True,
+                )
+            )
+        if filters.event_target:
+            query = query.where(SessionRow.app_id.is_(None))
+        if filters.title:
+            query = query.where(SessionRow.title.icontains(filters.title.strip(), autoescape=True))
         if filters.q and (needle := filters.q.strip()):
             by_thread = select(ThreadRow.session_id).where(
                 ThreadRow.workspace_id == scope.workspace_id, ThreadRow.id == needle
@@ -218,8 +239,13 @@ async def list_sessions(storage: Storage, actor: Principal, workspace_id: str, f
                 SessionRow.id.in_(select(RunRow.session_id).where(RunRow.workspace_id == scope.workspace_id, match))
             )
         fingerprint = filters.model_dump(exclude={"limit", "cursor"})
-        if filters.app_id is None:
-            del fingerprint["app_id"]
+        for name in ("app_id", "title"):
+            if fingerprint[name] is None:
+                del fingerprint[name]
+        if filters.view == "detailed":
+            del fingerprint["view"]
+        if not filters.event_target:
+            del fingerprint["event_target"]
         owner = cursors.query_owner(scope.workspace_id, fingerprint)
         if filters.sort == "updated_at":
             rows, next_cursor = await cursors.keyset_page(
@@ -248,6 +274,13 @@ async def list_sessions(storage: Storage, actor: Principal, workspace_id: str, f
                 query = query.outerjoin(costs, costs.c.session_id == SessionRow.id)
                 metric = costs.c.cost
             rows, next_cursor = await _metric_page(session, query, metric, filters, owner)
+        if filters.view == "compact":
+            items = [SessionSummary.model_validate(row) for row in rows]
+            count = reads.fit_count(items)
+            if count < len(items):
+                last = items[count - 1]
+                next_cursor = cursors.encode("sessions", owner, last.updated_at.isoformat(), last.id)
+            return SessionSummaryPage(items=items[:count], next_cursor=next_cursor)
         return SessionPage(items=await _views(session, rows), next_cursor=next_cursor)
 
 

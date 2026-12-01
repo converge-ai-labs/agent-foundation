@@ -843,6 +843,26 @@ export function ResourceFields({
                     />
                   </SettingsRow>
                 </SettingsSection>
+                <SettingsSection variant="grouped" title={t("Context")}>
+                  <SettingsRow
+                    label={t("Suggest summarizing before a new task")}
+                    controlId="new-run-summary-reminder"
+                    stackOnNarrow={false}
+                    description={t(
+                      "When a new run starts with a long history, let the agent decide whether to summarize it before working on the message.",
+                    )}
+                  >
+                    <Switch
+                      id="new-run-summary-reminder"
+                      checked={
+                        get(["webui", "new_run_summary_reminder"]) === true
+                      }
+                      onCheckedChange={(enabled) =>
+                        set(["webui", "new_run_summary_reminder"], enabled)
+                      }
+                    />
+                  </SettingsRow>
+                </SettingsSection>
                 <SettingsSection variant="grouped" title={t("Chat titles")}>
                   <SettingsRow
                     label={t("Automatically generate chat titles")}

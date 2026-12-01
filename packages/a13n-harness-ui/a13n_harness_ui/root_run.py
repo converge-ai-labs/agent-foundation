@@ -541,6 +541,7 @@ class RootRunCoordinator:
         reject_deferred: bool = False,
         authorize: Callable[[], Awaitable[None]] | None = None,
         bot_input: bool = False,
+        task_input: bool = False,
         strict_inputs: StrictRootInputs | None = None,
         run_capabilities: tuple[AbstractCapability[AgentContext], ...] = (),
         on_admitted: Callable[[RootRunReceipt], None] | None = None,
@@ -560,6 +561,7 @@ class RootRunCoordinator:
             touch=touch,
             goal=goal,
             human_input=human_input,
+            task_input=task_input,
             reject_deferred=reject_deferred,
             authorize=authorize,
             strict_inputs=strict_inputs,
@@ -624,6 +626,7 @@ class RootRunCoordinator:
         environment: EnvironmentSelectionPatch | None = None,
         goal: GoalView | None = None,
         human_input: bool = False,
+        task_input: bool = False,
         organization: MemoryOrganizationRun | None = None,
         reject_deferred: bool = False,
         authorize: Callable[[], Awaitable[None]] | None = None,
@@ -709,6 +712,8 @@ class RootRunCoordinator:
                     organization=organization,
                     rewind=rewind,
                 )
+                if human_input or task_input:
+                    admission = replace(admission, task_input=True)
                 # Additional source authority must survive lock, touch and capture
                 # waits. Nothing suspends between this guard and registration.
                 if authorize is not None:

@@ -44,6 +44,7 @@ export function EnvironmentRuntimeCatalog({
   searchable = false,
 }: {
   definitions: readonly ProviderDefinition[];
+  /** Pass an empty string when no runtime is selected in a selection catalog. */
   selected?: string;
   onChoose: (type: string) => void;
   searchable?: boolean;
@@ -144,7 +145,9 @@ export function EnvironmentRuntimeCatalog({
                 <button
                   key={item.type}
                   type="button"
-                  aria-pressed={selected === item.type}
+                  aria-pressed={
+                    selected === undefined ? undefined : selected === item.type
+                  }
                   className={styles.runtimeChoice}
                   onClick={() => {
                     remembered.current[group.key] = item.type;
@@ -160,7 +163,7 @@ export function EnvironmentRuntimeCatalog({
                       <small>{t("Development only")}</small>
                     )}
                   </span>
-                  {selected === item.type && (
+                  {selected !== undefined && (
                     <CheckIcon
                       aria-hidden="true"
                       className={styles.runtimeCheck}

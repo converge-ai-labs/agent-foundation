@@ -74,7 +74,7 @@ export function readAuthorization(): AuthorizationContext | null {
       !value ||
       typeof value.connectionId !== "string" ||
       typeof value.returnPath !== "string" ||
-      !/^\/workspace\/[a-z0-9-]+\/connections$/.test(value.returnPath) ||
+      !/^\/workspace\/[a-z0-9_-]+\/connections$/.test(value.returnPath) ||
       typeof value.expiresAt !== "string" ||
       !(Date.parse(value.expiresAt) > Date.now())
     )

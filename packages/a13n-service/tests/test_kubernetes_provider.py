@@ -464,6 +464,43 @@ async def test_sdk_raw_response_and_auth_refresh_contract(native):
         assert client.request.call_args.kwargs["_request_timeout"] == native.runtime.profile.request_timeout_seconds
 
 
+async def test_inline_kubernetes_reservations_require_reclamation(service, native):
+    from dataclasses import replace
+
+    from a13n_service.distribution import OSS
+    from a13n_service.providers.registry import Registry
+    from a13n_service.resources.environment_templates.schemas import Reclamation
+
+    from .conftest import pause_sweeps
+
+    await pause_sweeps(service)
+    definition = kubernetes({"test": native.runtime.profile})
+    service.runtime = replace(
+        service.runtime,
+        registry=Registry.of((*[p for p in OSS.providers if p.type != "kubernetes"], definition)),
+    )
+    service.app.state.runtime = service.runtime
+    provider = await service.client.post(
+        f"{service.api}/environment-providers",
+        json={"type": "kubernetes", "name": "Cluster", "config": {"cluster": "test", "namespace": "sandboxes"}},
+    )
+    assert provider.status_code == 201, provider.text
+    url = f"{service.api}/environments"
+    body = {"name": "Pod", "provider_id": provider.json()["id"], "recipe": recipe().model_dump(mode="json")}
+    refused = await service.client.post(url, json=body | {"idle_policy": {"stop_after_seconds": None}})
+    assert refused.status_code == 400, refused.text
+    assert refused.json()["error"]["details"] == {
+        "field": "idle_policy",
+        "reason": "Kubernetes environments use reclamation",
+    }
+
+    accepted = await service.client.post(url, json=body)
+    assert accepted.status_code == 201, accepted.text
+    assert accepted.json()["idle_policy"] is None
+    assert accepted.json()["reclamation"] == Reclamation().model_dump(mode="json")
+    assert native.requests == []
+
+
 async def test_service_freezes_private_bootstrap_retries_and_retirement_receipt(service, native, monkeypatch):
     from dataclasses import replace
 

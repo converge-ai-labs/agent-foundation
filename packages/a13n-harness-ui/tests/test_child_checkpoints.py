@@ -5,10 +5,13 @@ from contextlib import asynccontextmanager
 
 import httpx
 import pytest
+import yaml
+from a13n_harness.content import request_input_content
 from a13n_harness_ui.errors import ThreadError
 from a13n_harness_ui.storage import ObjectKind, StoredChildCheckpoint
 from a13n_harness_ui.webui import create_webui
 from anyio import Event, fail_after, sleep
+from pydantic_ai.messages import ModelRequest
 from pydantic_ai.models.function import DeltaToolCall
 
 from .test_dynamic_subagents import new_thread, open_app, returned
@@ -17,7 +20,7 @@ pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("migrated_databases")]
 
 
 @asynccontextmanager
-async def child_app(tmp_path, monkeypatch, child_model):
+async def child_app(tmp_path, monkeypatch, child_model, *, summary_reminder=False):
     actions, receipts = [], []
 
     async def model(messages, info):
@@ -31,7 +34,21 @@ async def child_app(tmp_path, monkeypatch, child_model):
             receipts.append(returned(messages)[-1].content)
             yield "Parent finished."
 
-    async with await open_app(tmp_path, monkeypatch, model) as app:
+    application = await open_app(tmp_path, monkeypatch, model)
+    if summary_reminder:
+        root = tmp_path / "a13n-harness-ui.yaml"
+        config = yaml.safe_load(root.read_text())
+        config["webui"] = {"new_run_summary_reminder": True}
+        root.write_text(yaml.safe_dump(config))
+        agent = tmp_path / "agents/main.yaml"
+        agent.write_text(
+            agent.read_text()
+            + "capabilities:\n  - capability: handoff\n    configuration: {summary_reminder_tokens: 1}\n"
+        )
+        model_path = tmp_path / "models/main.yaml"
+        model_path.write_text(model_path.read_text() + "model_characteristics: {context_window_tokens: 200000}\n")
+
+    async with application as app:
         # These tests drive the parent explicitly; an automatic result copy
         # would wake it between submissions.
         app._tool_executions.deliver_subagent = None
@@ -46,6 +63,28 @@ async def child_app(tmp_path, monkeypatch, child_model):
             return await app._store.child_executions.get(receipts[-1]["execution_id"])
 
         yield app, parent, submit
+
+
+async def test_linked_child_resume_gets_its_own_summary_reminder(tmp_path, monkeypatch):
+    reminders = []
+
+    async def child_model(messages, info):
+        request = messages[-1]
+        assert isinstance(request, ModelRequest)
+        reminders.append(any(item.metadata.source_id == "a13n.handoff" for item in request_input_content(request)))
+        yield "Child finished."
+
+    async with child_app(tmp_path, monkeypatch, child_model, summary_reminder=True) as (app, parent, submit):
+        first = await submit("delegate", subagent_name="explorer", prompt="First task")
+        await app._subagent_operator.wait_executions(
+            parent_thread_id=parent.thread_id, execution_id=first.execution_id, timeout_seconds=10
+        )
+        second = await submit("resume_subagent", execution_id=first.execution_id, prompt="Next task")
+        await app._subagent_operator.wait_executions(
+            parent_thread_id=parent.thread_id, execution_id=second.execution_id, timeout_seconds=10
+        )
+
+    assert reminders == [False, True]
 
 
 @asynccontextmanager

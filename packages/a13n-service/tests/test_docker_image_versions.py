@@ -16,7 +16,6 @@ from a13n_service.infra.db import transaction
 from a13n_service.providers.environment.recipes.docker import DockerRecipe
 from a13n_service.providers.environments.docker import DEFAULT_SANDBOX_IMAGE, default_image, docker
 from a13n_service.providers.environments.docker.management import DockerManagement
-from a13n_service.resources.environment_templates.tables import EnvironmentTemplateRow
 from a13n_service.runs.environments.adapters import execution_connector
 from a13n_service.runs.environments.lifecycle import claim
 from a13n_service.runs.environments.schemas import Handle
@@ -213,11 +212,11 @@ async def test_a_recipe_rejected_by_the_new_definition_records_a_durable_refusal
     await select_release(service, monkeypatch, "0.1.0")
     configured = await template(service, {})
     instance = await reserve(service, configured["id"])
-    # A persisted template can outlive the schema that accepted it. Validation must fail the operation, not the sweep.
+    # An accepted recipe can outlive its provider schema. Validation must fail the operation, not the sweep.
     async with transaction(service.runtime.storage) as session:
-        row = await session.get(EnvironmentTemplateRow, configured["id"])
+        row = await session.get(EnvironmentRow, instance["id"])
         assert row is not None
-        row.config = {**row.config, "recipe": {"image": ""}}
+        row.accepted_recipe = {"image": ""}
     assert await claim(service.runtime, instance["id"], owner="test") is None
     async with transaction(service.runtime.storage) as session:
         row = await session.get(EnvironmentRow, instance["id"])

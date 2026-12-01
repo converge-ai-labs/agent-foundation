@@ -1063,9 +1063,9 @@ dependencies = [
 
 [[package]]
 name = "boxlite"
-version = "0.11.0"
+version = "0.14.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0ce36a3ba65cc81bd83c31c2f1397d5e42735248754b3347c722f5d5c54a1f8a"
+checksum = "1d938bda36722543470d2e9ad655886dfa09299c0f0afa897bd24b90fb203118"
 dependencies = [
  "anyhow",
  "async-stream",
@@ -1085,6 +1085,7 @@ dependencies = [
  "fuse-backend-rs",
  "futures",
  "hex",
+ "http",
  "http-body-util",
  "hyper",
  "hyper-util",
@@ -1136,11 +1137,12 @@ dependencies = [
 
 [[package]]
 name = "boxlite-shared"
-version = "0.11.0"
+version = "0.14.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0c5ce9532367f4d917c83b6e609557d6b95ade29b1e80ff2091b243793236564"
+checksum = "827ed22d558cf06624b9b206785834eefac3955115bc8fb045cf7172e3f8d6bd"
 dependencies = [
  "futures",
+ "nix 0.29.0",
  "prost 0.13.5",
  "serde",
  "serde_json",

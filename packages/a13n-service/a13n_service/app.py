@@ -214,6 +214,10 @@ async def open_runtime(
     await asyncio.to_thread(initialize)
     storage = open_storage(config.database)
     stack.push_async_callback(storage.close)
+    supervisor_storage = None
+    if executes:
+        supervisor_storage = open_storage(config.database.model_copy(update={"pool_size": 2}))
+        stack.push_async_callback(supervisor_storage.close)
     databases = app_databases(apps)
     if databases:
         async with asyncio.timeout(config.server.readiness_timeout):
@@ -280,6 +284,7 @@ async def open_runtime(
     access = distribution.access()
     runtime = Runtime(
         storage=storage,
+        supervisor_storage=supervisor_storage,
         objects=objects,
         cleanup_objects=cleanup_objects,
         tasks=tasks,

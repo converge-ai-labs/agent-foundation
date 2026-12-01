@@ -117,6 +117,7 @@ _FILE_CONTEXT_OPEN = '<file-context source="a13n-harness">'
 _FILE_CONTEXT_CLOSE = "</file-context>"
 _HANDOFF_REMINDER_OPEN = '<context-reminder source="a13n.handoff">'
 _HANDOFF_REMINDER_CLOSE = "</context-reminder>"
+_NEW_TASK_SUMMARY_THRESHOLD_CEILING = 64_000
 
 
 class RuntimeContextConfiguration(BaseModel):
@@ -781,20 +782,39 @@ class HandoffCapability(AbstractModelContextCapability):
         handler: ModelContextNext,
     ) -> ModelContextProjection:
         projection = await handler(request)
-        if request.kind is not ModelContextRequestKind.TOOL_RESULTS or not self.configuration.include_summary_reminder:
+        if not self.configuration.include_summary_reminder:
             return projection
-        latest_request_tokens = _latest_request_tokens(ctx.messages)
-        threshold = self.configuration.summary_reminder_tokens
-        if threshold > 0 and (latest_request_tokens is None or latest_request_tokens < threshold):
-            return projection
-        content = (
-            f"{_HANDOFF_REMINDER_OPEN}\n"
-            "Use `summarize` when the current phase should continue from a fresh context. Reconcile current notes "
-            "and tasks first. Preserve the narrative continuity and immediate "
-            "next step without mechanically duplicating structured state.\n"
-            f"{_HANDOFF_REMINDER_CLOSE}"
+        initial_input = (
+            request.kind is ModelContextRequestKind.INPUT
+            and ctx.run_step == 1
+            and ctx.deps.task_summary_reminder == "initial_input"
+            and ctx.deps.deferred_resume is None
+            and ctx.deps._model_input.source == "user"
+            and ctx.deps._model_input.content is not None
         )
+        threshold = self.configuration.summary_reminder_tokens
+        if initial_input:
+            # The implicit zero for legacy tool-result reminders is not a known initial-input threshold.
+            if "summary_reminder_tokens" not in self.configuration.model_fields_set:
+                return projection
+            reminder = _new_task_summary_reminder(ctx, min(threshold, _NEW_TASK_SUMMARY_THRESHOLD_CEILING))
+            if reminder is None:
+                return projection
+        elif request.kind is ModelContextRequestKind.TOOL_RESULTS:
+            latest_request_tokens = _latest_request_tokens(ctx.messages)
+            if threshold > 0 and (latest_request_tokens is None or latest_request_tokens < threshold):
+                return projection
+            reminder = (
+                "Use `summarize` when the current phase should continue from a fresh context. Reconcile current notes "
+                "and tasks first. Preserve the narrative continuity and immediate "
+                "next step without mechanically duplicating structured state."
+            )
+        else:
+            return projection
+        content = f"{_HANDOFF_REMINDER_OPEN}\n{reminder}\n{_HANDOFF_REMINDER_CLOSE}"
         if len(content.encode("utf-8")) > self.configuration.max_reminder_bytes:
+            if initial_input:
+                return projection
             raise DefinitionError(
                 "Handoff reminder byte limit cannot encode its minimum projection.",
                 code="handoff_reminder_limit_invalid",
@@ -1657,6 +1677,24 @@ def _xml_attribute(value: str) -> str:
     element = Element("value", {"path": value})
     rendered = tostring(element, encoding="unicode")
     return rendered.split('path="', 1)[1].split('"', 1)[0]
+
+
+def _new_task_summary_reminder(ctx: RunContext[AgentContext], threshold: int) -> str | None:
+    tool = ctx.tools.get("summarize")
+    if tool is None or (tool.metadata or {}).get(HANDOFF_TOOL_METADATA_KEY) is not True:
+        return None
+    characteristics = ctx.deps.model_characteristics
+    configured_window = characteristics.context_window_tokens if characteristics is not None else None
+    window = configured_window or ctx.model.context_window
+    tokens = _latest_request_tokens(ctx.messages)
+    if window is None or tokens is None or tokens < threshold:
+        return None
+    return (
+        f"Last observed context: {tokens:,} tokens. Model context window: {window:,} tokens ({tokens / window:.0%}).\n"
+        "If the new input starts a multi-step task and only a few prior findings, constraints, or artifacts still "
+        "matter, use `summarize` first and keep those details. Proceed directly for a short follow-up or when the "
+        "task still depends on specific evidence from the conversation."
+    )
 
 
 def _latest_request_tokens(messages: list[ModelMessage]) -> int | None:

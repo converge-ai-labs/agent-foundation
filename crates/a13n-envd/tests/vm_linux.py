@@ -1,8 +1,7 @@
 """Opt-in public EIP VM integration: python3 vm_linux.py BINARY BACKEND.
 
-Requires Linux KVM and the selected SDK feature. The 1 GiB guest budget covers
-bootstrap of release binaries with both embedded runtimes. Strip debug binaries
-before testing: BoxLite stages bootstrap artifacts in guest temporary storage.
+Requires Linux KVM and the selected SDK feature. The test allocates 1 GiB of
+guest memory. Strip debug binaries before testing to reduce bootstrap I/O.
 """
 
 import argparse

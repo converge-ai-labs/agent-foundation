@@ -2,9 +2,9 @@
 
 A template names a provider usable in its workspace and a recipe that provider type validates.
 Creating one, or changing its provider or recipe, directs that provider's backend, so it needs `write` on the
-provider; the idle policy alone needs only to read it. An instance keeps the recipe current at its first
-dispatch, which its provider state is bound to; the idle policy is read live. A disabled template refuses new
-environments.
+provider; the idle policy alone needs only to read it. An instance keeps the recipe accepted at reservation.
+Instances without their own lifecycle policy read the template idle timers live. A disabled template refuses
+new environments.
 """
 
 from datetime import datetime

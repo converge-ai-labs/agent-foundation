@@ -8,7 +8,7 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 from time import monotonic
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 from uuid import uuid4
 
 from pydantic import JsonValue
@@ -160,6 +160,9 @@ class RequestContext:
         object.__setattr__(self, "headers", MappingProxyType(headers))
 
 
+type TaskSummaryReminderMode = Literal["initial_input", "inline_children"]
+
+
 @dataclass(frozen=True, slots=True)
 class RunBindings:
     """Fresh trusted authority and optional advanced integrations supplied by the caller."""
@@ -188,6 +191,7 @@ class RunBindings:
     client_toolsets: tuple[ClientToolsetDefinition, ...] | None = None
     metadata: Mapping[str, JsonValue] = field(default_factory=dict)
     model_context: ModelContextMiddleware | None = None
+    task_summary_reminder: TaskSummaryReminderMode | None = field(default=None, kw_only=True)
     model_call_check: ModelCallCheck | None = None
     usage_reporter: UsageReporter | UsageDeltaReporter | None = None
     observation: HarnessObservationContext | None = None
@@ -287,6 +291,7 @@ class RunBindings:
         deferred_tools_supported: bool = True,
         unattended: bool = False,
         model_context: ModelContextMiddleware | None = None,
+        task_summary_reminder: TaskSummaryReminderMode | None = None,
         model_call_check: ModelCallCheck | None = None,
         usage_reporter: UsageReporter | UsageDeltaReporter | None = None,
         capabilities: Sequence[AbstractCapability[AgentContext]] = (),
@@ -326,6 +331,7 @@ class RunBindings:
             deferred_tools_supported=deferred_tools_supported,
             unattended=unattended,
             model_context=model_context,
+            task_summary_reminder=task_summary_reminder,
             model_call_check=model_call_check,
             usage_reporter=usage_reporter,
             capabilities=tuple(capabilities),
@@ -477,6 +483,7 @@ class AgentContext:
     _model_recovery: ModelRecoveryState = field(default_factory=ModelRecoveryState, repr=False, compare=False)
     _model_input: ModelInputState = field(default_factory=ModelInputState, repr=False, compare=False)
     model_context: ModelContextMiddleware | None = None
+    task_summary_reminder: TaskSummaryReminderMode | None = field(default=None, kw_only=True)
     model_call_check: ModelCallCheck | None = None
     usage_reporter: UsageReporter | UsageDeltaReporter | None = None
     _inherited_model_cost: AbstractModelCostCapability | None = field(

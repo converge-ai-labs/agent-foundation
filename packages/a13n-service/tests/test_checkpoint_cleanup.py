@@ -333,3 +333,51 @@ def test_checkpoint_bytes_keep_standard_subclass_serialization(subclass):
             update={"harness": state.harness.model_copy(update={"message_history_json": b"[1]"})}
         )
         assert unchecked.to_json_bytes() == state.to_json_bytes()
+
+
+@pytest.mark.parametrize("fail", [True, False], ids=["delete_error", "deadline"])
+async def test_explicit_cleanup_joins_deletes_before_retry(runtime, tenant, monkeypatch, fail) -> None:
+    runtime = replace(
+        runtime,
+        settings=runtime.settings.model_copy(
+            update={"objects": runtime.settings.objects.model_copy(update={"timeout": 1 if fail else 0.05})}
+        ),
+        cleanup_objects=None,
+    )
+    previous, current = _committed(tenant, 1), _committed(tenant, 2)
+    started, stopped = asyncio.Event(), asyncio.Event()
+    tasks: set[asyncio.Task] = set()
+
+    async def delete(key: str) -> None:
+        task = asyncio.current_task()
+        assert task is not None
+        tasks.add(task)
+        if key == previous.state.key:
+            await started.wait()
+            if fail:
+                raise OSError("delete failed")
+            await asyncio.Event().wait()
+        else:
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                await asyncio.sleep(0)
+                stopped.set()
+
+    monkeypatch.setattr(runtime.objects, "delete", delete)
+    async with transaction(runtime.storage) as session:
+        checkpoints.retire(session, _run(tenant, current), previous, current)
+    try:
+        async with asyncio.timeout(5):
+            await _deliver(runtime)
+        assert started.is_set() and stopped.is_set()
+        assert len(tasks) == 2 and all(task.done() for task in tasks)
+        async with short_session(runtime.storage) as session:
+            row = await session.scalar(select(OutboxRow).where(OutboxRow.kind == CLEANUP))
+            assert row.status == "pending" and row.attempts == 1
+    finally:
+        lingering = [task for task in tasks if not task.done()]
+        for task in lingering:
+            task.cancel()
+        await asyncio.gather(*lingering, return_exceptions=True)

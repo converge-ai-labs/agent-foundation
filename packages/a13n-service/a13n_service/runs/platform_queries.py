@@ -44,7 +44,9 @@ class ItemReadPage(BaseModel):
     content: dict[str, dict[str, str]]
 
 
-async def list_sessions(ctx: ToolContext, *, filters: Annotated[SessionQuery, Query()]) -> SessionPage:
+async def list_sessions(
+    ctx: ToolContext, *, filters: Annotated[SessionQuery, Query()]
+) -> SessionPage | read_views.SessionSummaryPage:
     """List accessible sessions with the supplied filters and cursor; use get_session for a selected session."""
     return await sessions.list_sessions(ctx.runtime.storage, ctx.actor, ctx.workspace_id, filters)
 
@@ -91,6 +93,11 @@ async def list_session_threads(
 async def list_threads(
     ctx: ToolContext,
     *,
+    view: reads.View = "detailed",
+    q: Annotated[
+        str | None, Query(min_length=1, max_length=72, description="Exact Thread ID, or an ID prefix within session_id")
+    ] = None,
+    event_target: bool = False,
     session_id: str | None = None,
     occurrence_id: str | None = None,
     origin: Annotated[list[Literal["new", "fork", "child"]] | None, Query(max_length=3)] = None,
@@ -99,12 +106,15 @@ async def list_threads(
     label: Annotated[list[str] | None, Query()] = None,
     limit: PageLimit = 50,
     cursor: str | None = None,
-) -> ThreadPage:
+) -> ThreadPage | read_views.ThreadSummaryPage:
     """Find threads by session, schedule occurrence, origin, text or labels; continue with the returned cursor."""
     return await threads.list_threads(
         ctx.runtime.storage,
         ctx.actor,
         ctx.workspace_id,
+        view=view,
+        q=q,
+        event_target=event_target,
         session_id=session_id,
         occurrence_id=occurrence_id,
         origins=origin or [],

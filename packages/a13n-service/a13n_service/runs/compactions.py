@@ -229,6 +229,14 @@ async def fail(runtime: Runtime, owner: Owner, code: str) -> None:
 
 
 async def observe(runtime: Runtime, thread_id: str) -> Observation | None:
+    async with short_session(runtime.storage) as session:
+        has_unsettled = await session.scalar(
+            select(CompactionRow.id)
+            .where(CompactionRow.thread_id == thread_id, CompactionRow.settled_at.is_(None))
+            .limit(1)
+        )
+    if has_unsettled is None:
+        return None
     while True:
         async with transaction(runtime.storage) as session:
             thread = await lock(session, ThreadRow, thread_id)
