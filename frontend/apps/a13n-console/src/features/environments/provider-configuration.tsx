@@ -40,6 +40,7 @@ export function ProviderConfiguration({
   text,
   onChange,
   readOnly = false,
+  allowJson = true,
   error,
   note,
   variant = "default",
@@ -49,6 +50,7 @@ export function ProviderConfiguration({
   text: string;
   onChange: (value: string) => void;
   readOnly?: boolean;
+  allowJson?: boolean;
   error?: string;
   /** Provider-specific guidance, read as the group's description. */
   note?: string;
@@ -90,6 +92,7 @@ export function ProviderConfiguration({
         text={text}
         onChange={onChange}
         readOnly={readOnly}
+        allowJson={allowJson}
         error={error}
       >
         {children}
@@ -370,7 +373,7 @@ export function ProviderConfiguration({
     );
   };
   const fieldsAvailable = !!schema && !!value;
-  const jsonMode = mode === "json" || !fieldsAvailable;
+  const jsonMode = allowJson && (mode === "json" || !fieldsAvailable);
   function desktopControls() {
     if (!value) return null;
     return (
@@ -599,19 +602,21 @@ export function ProviderConfiguration({
       description={note}
       actions={
         <>
-          <SegmentedControl
-            label={t("Configuration editor")}
-            value={jsonMode ? "json" : "fields"}
-            onValueChange={setMode}
-            options={[
-              {
-                value: "fields",
-                label: t("Fields"),
-                disabled: !fieldsAvailable,
-              },
-              { value: "json", label: "JSON" },
-            ]}
-          />
+          {allowJson && (
+            <SegmentedControl
+              label={t("Configuration editor")}
+              value={jsonMode ? "json" : "fields"}
+              onValueChange={setMode}
+              options={[
+                {
+                  value: "fields",
+                  label: t("Fields"),
+                  disabled: !fieldsAvailable,
+                },
+                { value: "json", label: "JSON" },
+              ]}
+            />
+          )}
           {!readOnly && (
             <Button
               type="button"

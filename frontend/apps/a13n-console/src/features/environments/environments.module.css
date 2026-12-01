@@ -78,6 +78,19 @@
   gap: 8px;
   min-width: 0;
 }
+.factGroupHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 20px;
+}
+.factGroupActions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
 .factGroup h3 {
   margin: 0;
   color: var(--a13n-secondary);
@@ -145,6 +158,11 @@
   justify-content: flex-end;
   gap: 8px;
 }
+.stackedFields {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
 /* A group's own action sits at its content width. */
 .groupAction {
   justify-self: start;
@@ -175,6 +193,19 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.creationMode.creationMode {
+  display: grid;
+  width: 100%;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-items: stretch;
+}
+.creationMode.creationMode button {
+  height: auto;
+  min-height: 28px;
+  padding: 4px 6px;
+  white-space: normal;
 }
 
 /* Continuous template creation ------------------------------------------ */

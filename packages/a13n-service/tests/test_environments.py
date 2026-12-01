@@ -517,6 +517,122 @@ async def test_a_thread_mounts_a_bounded_number_of_environments(env) -> None:  #
     assert refused.status_code == 409 and reason(refused.json()) == "mount_limit", refused.text
 
 
+@pytest.mark.parametrize("disable", [False, True])
+async def test_template_recipe_is_accepted_at_reservation(env, disable):
+    sandbox = await reserve(env, env.template["id"])
+    template = f"{env.api}/environment-templates/{env.template['id']}"
+    etag = (await env.client.get(template)).headers["etag"]
+    patched = await env.client.patch(
+        template, headers={"if-match": etag}, json={"enabled": not disable, "config": {"recipe": {"image": "new"}}}
+    )
+    assert patched.status_code == 200, patched.text
+    operation = await claim(env.runtime, sandbox["id"], owner="test")
+    if disable:
+        assert operation is None
+        failure = (await environment(env, sandbox["id"]))["failure"]
+        assert failure["code"] == "environment_template_disabled" and failure["permanent"]
+    else:
+        assert operation.target.recipe["image"] == "base"
+        newer = await reserve(env, env.template["id"])
+        assert (await claim(env.runtime, newer["id"], owner="test")).target.recipe["image"] == "new"
+
+
+async def test_inline_creation_shares_the_managed_quota_and_requires_a_valid_recipe(env):
+    limits = env.runtime.settings.environments.model_copy(update={"managed_count": 1})
+    env.runtime = replace(env.runtime, settings=env.runtime.settings.model_copy(update={"environments": limits}))
+    env.app.state.runtime = env.runtime
+    url = f"{env.api}/environments"
+    body = {"name": "Custom", "provider_id": env.provider["id"]}
+    invalid = await env.client.post(url, json=body | {"recipe": {"unknown": True}})
+    assert invalid.status_code == 400, invalid.text
+    assert invalid.json()["error"]["details"]["field"] == "recipe"
+    invalid = await env.client.post(url, json=body | {"idle_policy": {}, "reclamation": {}})
+    assert invalid.status_code == 400, invalid.text
+    created = await env.client.post(url, json=body | {"recipe": {"image": "custom"}})
+    assert created.status_code == 201, created.text
+    value = created.json()
+    assert (value["kind"], value["template_id"], value["idle_policy"]) == (
+        "managed",
+        None,
+        {"stop_after_seconds": 1800, "delete_after_seconds": None},
+    )
+    assert "accepted_recipe" not in value
+    refused = await env.client.post(url, json={"template_id": env.template["id"]})
+    assert refused.status_code == 409 and reason(refused.json()) == "environment_limit"
+    operation = await claim(env.runtime, value["id"], owner="test")
+    assert operation.target.recipe["image"] == "custom"
+    await publish(env.runtime, operation, await perform(env.runtime, operation))
+    assert (await environment(env, value["id"]))["status"] == "ready"
+    assert (await act(env, "DELETE", value["id"]))[0] == 202
+    await maintain_environments(env.runtime, owner="sweep")
+    assert (await environment(env, value["id"]))["status"] == "deleted"
+    assert (await reserve(env, env.template["id"]))["status"] == "creating"
+
+
+async def test_instance_idle_timers_override_and_reset_to_live_template(env):
+    template_id = env.template["id"]
+    inherited = await reserve(env, template_id)
+    overridden = await reserve(env, template_id, idle_policy={"stop_after_seconds": None, "delete_after_seconds": None})
+    inline = await env.client.post(
+        f"{env.api}/environments",
+        json={"name": "Custom", "provider_id": env.provider["id"], "idle_policy": {"delete_after_seconds": 60}},
+    )
+    assert inline.status_code == 201, inline.text
+    inline_id = inline.json()["id"]
+    assert inherited["idle_policy"] is None
+    await maintain_environments(env.runtime, owner="create")
+    for sandbox in (inherited["id"], overridden["id"], inline_id):
+        await backdate(env, sandbox, last_used_at=timedelta(hours=4))
+    template = f"{env.api}/environment-templates/{template_id}"
+    change = await env.client.patch(
+        template,
+        headers={"if-match": (await env.client.get(template)).headers["etag"]},
+        json={"config": {"stop_after_seconds": 60}},
+    )
+    assert change.status_code == 200, change.text
+    await maintain_environments(env.runtime, owner="idle")
+    assert (await environment(env, inherited["id"]))["status"] == "stopped"
+    assert (await environment(env, overridden["id"]))["status"] == "ready"
+    assert (await environment(env, inline_id))["status"] == "deleted"
+    url = f"{env.api}/environments/{overridden['id']}"
+    reset = await env.client.patch(
+        url, json={"idle_policy": None}, headers={"if-match": (await env.client.get(url)).headers["etag"]}
+    )
+    assert reset.status_code == 200 and reset.json()["idle_policy"] is None, reset.text
+    await maintain_environments(env.runtime, owner="idle")
+    assert (await environment(env, overridden["id"]))["status"] == "stopped"
+
+
+async def test_manual_start_requires_a_current_etag_and_dispatches_saved_handle(env):
+    inline = await env.client.post(
+        f"{env.api}/environments", json={"name": "Custom", "provider_id": env.provider["id"]}
+    )
+    assert inline.status_code == 201, inline.text
+    instance = inline.json()["id"]
+    url = f"{env.api}/environments/{instance}"
+    code, body = await act(env, "POST", f"{instance}/start")
+    assert (code, reason(body)) == (409, "environment_creating")
+    clear = await env.client.patch(url, json={"idle_policy": None}, headers={"if-match": inline.headers["etag"]})
+    assert clear.status_code == 400, clear.text
+    await maintain_environments(env.runtime, owner="create")
+    ready = await env.client.get(url)
+    code, body = await act(env, "POST", f"{instance}/start")
+    assert (code, reason(body)) == (409, "environment_ready")
+    assert (await act(env, "POST", f"{instance}/stop"))[0] == 202
+    await maintain_environments(env.runtime, owner="stop")
+    stopped = await env.client.get(url)
+    assert stopped.json()["status"] == "stopped"
+    assert (await env.client.post(url + "/start")).status_code == 428
+    stale = await env.client.post(url + "/start", headers={"if-match": ready.headers["etag"]})
+    assert stale.status_code == 412, stale.text
+    fresh = await env.client.post(url + "/start", headers={"if-match": stopped.headers["etag"]})
+    assert fresh.status_code == 202, fresh.text
+    assert fresh.json()["status"] == "starting" and fresh.json()["operation_id"]
+    await maintain_environments(env.runtime, owner="start")
+    assert (await environment(env, instance))["status"] == "ready"
+    assert BACKEND.instances == {instance: "running"}
+
+
 async def test_a_template_moved_to_another_provider_fails_its_uncreated_sandboxes(env) -> None:  # type: ignore[no-untyped-def]
     """A reservation keeps its provider; the recipe of another provider's template is never built on it."""
     sandbox = await reserve(env, env.template["id"])
@@ -903,6 +1019,14 @@ async def test_authorization_and_private_devices(env) -> None:  # type: ignore[n
         f"{env.api}/environments/{environment_id}/stop", headers={**bearers["runner"], "if-match": etag}
     )
     assert stop.status_code == 403
+    start_refusal = await client.post(
+        f"{env.api}/environments/{environment_id}/start", headers={**bearers["runner"], "if-match": etag}
+    )
+    assert start_refusal.status_code == 403
+    inline = await client.post(
+        f"{env.api}/environments", json=body | {"recipe": {"image": "custom"}}, headers=bearers["runner"]
+    )
+    assert inline.status_code == 403, inline.text
 
     # An external target registered by the administrator is private to them.
     device = f"env_{uuid4().hex}"
@@ -943,6 +1067,8 @@ async def test_authorization_and_private_devices(env) -> None:  # type: ignore[n
     assert len((await client.get(threads)).json()["items"]) == 1
     assert (await client.post(mounts, json=attach, headers={"if-match": version})).status_code == 201
     code, body = await act(env, "POST", f"{device}/stop")
+    assert (code, reason(body)) == (409, "connect_only")
+    code, body = await act(env, "POST", f"{device}/start")
     assert (code, reason(body)) == (409, "connect_only")
 
     # Reserving a sandbox for threads is a run operation, like the reservation acceptance makes.

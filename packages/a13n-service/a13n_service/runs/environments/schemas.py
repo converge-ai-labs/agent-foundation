@@ -29,7 +29,7 @@ from a13n_service.providers import envd
 from a13n_service.resources.environment_instances.session_configuration import (
     SessionConfiguration as SessionConfiguration,
 )
-from a13n_service.resources.environment_templates.schemas import Reclamation
+from a13n_service.resources.environment_templates.schemas import IdlePolicy, Reclamation
 from a13n_service.resources.metrics_data_sources.schemas import Labels
 
 # Desired mounts one thread holds at most; a run freezes them, plus a primary sandbox its agent reserves.
@@ -162,6 +162,7 @@ class EnvironmentView(BaseModel):
     metrics_application: MetricsApplication | None = None
     retirement_state: EnvironmentState | None = None
     reclamation: Reclamation | None = None
+    idle_policy: IdlePolicy | None = None
     preparation_deadline: datetime | None = None
     preparation_failed_at: datetime | None = None
     debug_hold_until: datetime | None = None
@@ -197,6 +198,20 @@ class ManagedEnvironmentCreate(BaseModel):
     metrics_labels: Labels = Field(default_factory=dict)
     # Defaults to the template's name.
     name: EnvironmentName | None = None
+    idle_policy: IdlePolicy | None = None
+
+
+class InlineEnvironmentCreate(BaseModel):
+    """A workspace-managed instance configured directly against a provider."""
+
+    model_config = ConfigDict(extra="forbid")
+    provider_id: ObjectId
+    name: EnvironmentName
+    recipe: dict[str, JsonValue] = Field(default_factory=dict)
+    idle_policy: IdlePolicy | None = None
+    reclamation: Reclamation | None = None
+    metrics_data_source_id: ObjectId | None = None
+    metrics_labels: Labels = Field(default_factory=dict)
 
 
 class DebugHold(BaseModel):
@@ -219,13 +234,15 @@ class ExternalTargetCreate(BaseModel):
 
 
 class EnvironmentUpdate(BaseModel):
-    """Fields left out stay unchanged. Only an external target has an endpoint and token; a new endpoint comes with
-    its token, so a stored token never reaches an endpoint it was not entered for."""
+    """Omitted fields stay unchanged. Null idle_policy restores template inheritance. A new external endpoint
+    requires its token."""
 
     model_config = ConfigDict(extra="forbid")
     name: EnvironmentName | None = None
     endpoint: EnvdEndpoint | None = None
     token: EnvdToken | None = None
+    idle_policy: IdlePolicy | None = None
+    reclamation: Reclamation | None = None
 
 
 class SessionBindingUpdate(BaseModel):

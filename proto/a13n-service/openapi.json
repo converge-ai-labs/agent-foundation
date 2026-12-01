@@ -9608,7 +9608,7 @@
       },
       "EnvironmentUpdate": {
         "additionalProperties": false,
-        "description": "Fields left out stay unchanged. Only an external target has an endpoint and token; a new endpoint comes with\nits token, so a stored token never reaches an endpoint it was not entered for.",
+        "description": "Omitted fields stay unchanged. Null idle_policy restores template inheritance. A new external endpoint\nrequires its token.",
         "properties": {
           "endpoint": {
             "anyOf": [
@@ -9623,6 +9623,16 @@
             ],
             "title": "Endpoint"
           },
+          "idle_policy": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/IdlePolicy"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "name": {
             "anyOf": [
               {
@@ -9635,6 +9645,16 @@
               }
             ],
             "title": "Name"
+          },
+          "reclamation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Reclamation"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "token": {
             "anyOf": [
@@ -9752,6 +9772,16 @@
           "id": {
             "title": "Id",
             "type": "string"
+          },
+          "idle_policy": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/IdlePolicy"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "kind": {
             "enum": [
@@ -12355,6 +12385,41 @@
         "title": "IceServer",
         "type": "object"
       },
+      "IdlePolicy": {
+        "additionalProperties": false,
+        "description": "Idle stop and deletion thresholds in seconds. Null disables the corresponding timer.",
+        "properties": {
+          "delete_after_seconds": {
+            "anyOf": [
+              {
+                "maximum": 31536000.0,
+                "minimum": 60.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Delete After Seconds"
+          },
+          "stop_after_seconds": {
+            "anyOf": [
+              {
+                "maximum": 2592000.0,
+                "minimum": 60.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": 1800,
+            "title": "Stop After Seconds"
+          }
+        },
+        "title": "IdlePolicy",
+        "type": "object"
+      },
       "ImageInputPolicy": {
         "additionalProperties": false,
         "description": "Preparation limits for one model's image input, not native ModelSettings.",
@@ -12458,6 +12523,84 @@
           "status"
         ],
         "title": "InitialRun",
+        "type": "object"
+      },
+      "InlineEnvironmentCreate": {
+        "additionalProperties": false,
+        "description": "A workspace-managed instance configured directly against a provider.",
+        "properties": {
+          "idle_policy": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/IdlePolicy"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "metrics_data_source_id": {
+            "anyOf": [
+              {
+                "maxLength": 41,
+                "pattern": "^[a-z][a-z0-9]{1,7}_[0-9a-f]{20,32}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Metrics Data Source Id"
+          },
+          "metrics_labels": {
+            "maxProperties": 16,
+            "patternProperties": {
+              "^[a-zA-Z_][a-zA-Z0-9_]*$": {
+                "maxLength": 256,
+                "type": "string"
+              }
+            },
+            "propertyNames": {
+              "maxLength": 128
+            },
+            "title": "Metrics Labels",
+            "type": "object"
+          },
+          "name": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "provider_id": {
+            "maxLength": 41,
+            "pattern": "^[a-z][a-z0-9]{1,7}_[0-9a-f]{20,32}$",
+            "title": "Provider Id",
+            "type": "string"
+          },
+          "recipe": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "title": "Recipe",
+            "type": "object"
+          },
+          "reclamation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Reclamation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "provider_id",
+          "name"
+        ],
+        "title": "InlineEnvironmentCreate",
         "type": "object"
       },
       "InstanceDiagnostics": {
@@ -13488,6 +13631,16 @@
         "additionalProperties": false,
         "description": "A workspace-managed sandbox reserved from a template, for threads to mount; maintenance creates it.",
         "properties": {
+          "idle_policy": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/IdlePolicy"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "metrics_data_source_id": {
             "anyOf": [
               {
@@ -28973,7 +29126,7 @@
       },
       "TemplateUpdate": {
         "additionalProperties": false,
-        "description": "Fields left out stay unchanged; `description: null` clears it.\n\nA new provider or recipe needs `write` on the provider and applies to environments created afterwards;\nexisting ones keep what they were built with, and the idle policy applies to all of them. `enabled: false`\nrefuses new environments, including reserved ones never created; created ones keep working.",
+        "description": "Fields left out stay unchanged; `description: null` clears it.\n\nA new provider or recipe needs `write` on the provider and applies to environments created afterwards;\nexisting ones keep their accepted recipe. Idle timers apply live to instances that inherit them. `enabled: false`\nrefuses new environments, including reserved ones never created; created ones keep working.",
         "properties": {
           "config": {
             "anyOf": [
@@ -43349,7 +43502,7 @@
         "x-a13n-mcp": true
       },
       "post": {
-        "description": "Reserve a managed sandbox from a template (`creating`), or register an external envd target (`ready`).",
+        "description": "Create a managed instance from a template or provider recipe, or register an external envd target.",
         "operationId": "create_environment",
         "parameters": [
           {
@@ -43380,6 +43533,9 @@
                 "anyOf": [
                   {
                     "$ref": "#/components/schemas/ManagedEnvironmentCreate"
+                  },
+                  {
+                    "$ref": "#/components/schemas/InlineEnvironmentCreate"
                   },
                   {
                     "$ref": "#/components/schemas/ExternalTargetCreate"
@@ -44989,6 +45145,94 @@
           }
         ],
         "summary": "Retry Environment Creation",
+        "tags": [
+          "environments"
+        ],
+        "x-a13n-mcp": true
+      }
+    },
+    "/api/v1/environments/{environment_id}/start": {
+      "post": {
+        "operationId": "start_environment",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "environment_id",
+            "required": true,
+            "schema": {
+              "title": "Environment Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The resource's ETag: `\"{id}:{version}\"` of its current view, `\"{key}:{version}\"` for a model",
+            "in": "header",
+            "name": "If-Match",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 512,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The resource's ETag: `\"{id}:{version}\"` of its current view, `\"{key}:{version}\"` for a model",
+              "title": "If-Match",
+              "x-a13n-mcp-entity-tag": "expected_version"
+            }
+          },
+          {
+            "description": "The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden.",
+            "in": "header",
+            "name": "X-Workspace-ID",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 41,
+                  "pattern": "^[a-z][a-z0-9]{1,7}_[0-9a-f]{20,32}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden.",
+              "title": "X-Workspace-Id"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnvironmentView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "apiKey": []
+          },
+          {
+            "csrf": [],
+            "loginSession": []
+          }
+        ],
+        "summary": "Start Environment",
         "tags": [
           "environments"
         ],
