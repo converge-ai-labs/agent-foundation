@@ -163,12 +163,13 @@ def test_prepares_only_component_files_and_is_idempotent(
     assert {path for path in RELEASE_FILES if before[path] != after[path]} == changed_paths
 
     # The shared lock may change, but releases may only advance this group's workspace packages.
-    for package in tomllib.loads(after[Path("uv.lock")].decode())["package"]:
+    expected_lock = tomllib.loads(before[Path("uv.lock")].decode())
+    for package in expected_lock["package"]:
         source = package["source"]
         directory = source.get("editable") or source.get("virtual")
-        if directory is not None:
-            versioned = Path(directory) / "pyproject.toml" in changed_paths
-            assert package["version"] == ("9.8.7" if versioned else "0.0.0"), package["name"]
+        if directory is not None and Path(directory) / "pyproject.toml" in changed_paths:
+            package["version"] = "9.8.7"
+    assert tomllib.loads(after[Path("uv.lock")].decode()) == expected_lock
 
     check_result = run_script(CHECKER, tmp_path, component, "9.8.7")
     assert check_result.returncode == 0, check_result.stderr
