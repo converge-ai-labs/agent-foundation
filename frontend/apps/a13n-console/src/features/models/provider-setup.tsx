@@ -1,5 +1,5 @@
 import { PlusIcon } from "@phosphor-icons/react";
-import { StatusPill } from "a13n-ui";
+import { StatePill } from "../../shared/feedback";
 import { useTranslation } from "react-i18next";
 import { type Schema } from "../../shared/api";
 import {
@@ -88,11 +88,7 @@ export function ProviderChoice({
             name={provider.name}
             detail={providerDetail(provider, definitions)}
             disabled={!provider.enabled}
-            meta={
-              provider.enabled ? undefined : (
-                <StatusPill variant="neutral">{t("Disabled")}</StatusPill>
-              )
-            }
+            meta={provider.enabled ? undefined : <StatePill state="disabled" />}
             onClick={() => onSelect(provider.id)}
           />
         ))}

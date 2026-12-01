@@ -10,6 +10,7 @@ from typing import cast
 
 import pytest
 from a13n_harness.acp import (
+    AcpEnvironmentClient,
     AcpError,
     AcpHostToolBridge,
     AcpRunBinding,
@@ -139,6 +140,47 @@ async def test_unselected_models_survive_session_setup(tmp_path, mode, flag):
             assert next(item for item in acp.config_options if item.id == "model").current_value == "b"
 
 
+@pytest.mark.parametrize("mode", ["legacy", "load", "resume"])
+async def test_legacy_mode_falls_back_to_session_modes_and_updates(tmp_path, mode):
+    changes = []
+    client = AcpEnvironmentClient(on_config_options_change=lambda: changes.append(mode_option().current_value))
+    saved = "fixture-session" if mode != "legacy" else None
+    async with asyncio.timeout(10), AcpSessionRuntime.open(local(tmp_path, mode, "legacy-modes"), client=client) as acp:
+        await acp.open_session(setup(tmp_path), saved_session_id=saved)
+
+        def mode_option():
+            return next(item for item in acp.config_options if item.category == "mode")
+
+        option = mode_option()
+        assert isinstance(option, schema.SessionConfigOptionSelect)
+        assert (option.id, option.name, option.current_value) == ("mode", "Mode", "chat")
+        assert [(item.value, item.name, item.description) for item in option.options] == [
+            ("chat", "Chat", None),
+            ("plan", "Plan", "Plan before acting"),
+        ]
+        await acp.set_config_option("mode", "plan")
+        assert mode_option().current_value == "plan"
+        assert not changes
+        await acp.connection.ext_method("fixture/announce_mode", {"modeId": "chat"})
+        await acp.connection.ext_method("fixture/announce_mode", {"modeId": "chat"})
+        assert mode_option().current_value == "chat"
+        assert changes == ["chat"]
+
+
+async def test_standard_mode_option_takes_precedence_over_legacy_modes(tmp_path):
+    changes = []
+    client = AcpEnvironmentClient(on_config_options_change=lambda: changes.append(True))
+    async with asyncio.timeout(10), AcpSessionRuntime.open(local(tmp_path, "ui", "legacy-modes"), client=client) as acp:
+        await acp.open_session(setup(tmp_path))
+        (mode,) = [option for option in acp.config_options if option.category == "mode"]
+        assert mode.name == "Session mode"
+        await acp.connection.ext_method("fixture/announce_mode", {"modeId": "plan"})
+        assert acp.config_options[0].current_value == "chat"
+        assert not changes
+        await acp.set_config_option("mode", "plan")
+        assert acp.config_options[0].current_value == "plan"
+
+
 @pytest.mark.parametrize("flag", ["null-model", "missing-model"])
 async def test_unselected_models_survive_async_config_update(tmp_path, flag):
     async with asyncio.timeout(10), AcpSessionRuntime.open(local(tmp_path, "update", flag)) as acp:
@@ -147,6 +189,72 @@ async def test_unselected_models_survive_async_config_update(tmp_path, flag):
         await acp.connection.ext_method("fixture/announce_options", {})
         await acp.wait_for_model_option(1)
         assert [(item.id, item.current_value) for item in acp.config_options] == [("mode", "chat"), ("model", "")]
+
+
+async def test_close_session_clears_state_and_reopens_on_same_connection(tmp_path):
+    async with (
+        asyncio.timeout(10),
+        AcpSessionRuntime.open(
+            local(tmp_path, "ui", "unique-session", "close-session", "null-model", "usage-on-open")
+        ) as runtime,
+    ):
+        first = await runtime.open_session(setup(tmp_path))
+        await runtime.set_config_option("model", "b")
+        await runtime.client.session_update(
+            first, schema.SessionInfoUpdate(session_update="session_info_update", title="First")
+        )
+        assert runtime.client.context_window == (12, 1000)
+        assert runtime.client.available_commands
+        assert await runtime.close_session()
+        assert runtime.connected and runtime.session_id is None
+        assert runtime.config_options == ()
+        assert (
+            runtime.client.session_title is runtime.client.available_commands is runtime.client.context_window is None
+        )
+        assert runtime.client.context_window_version == 0
+
+        second = await runtime.open_session(setup(tmp_path))
+        assert second != first
+        assert {option.id: option.current_value for option in runtime.config_options} == {"model": "", "mode": "chat"}
+        assert runtime.client.context_window_version == 1
+        await runtime.client.session_update(
+            first, schema.SessionInfoUpdate(session_update="session_info_update", title="Late")
+        )
+        assert runtime.client.session_title is None
+
+
+async def test_close_session_unsupported_keeps_open_session(tmp_path):
+    async with asyncio.timeout(10), AcpSessionRuntime.open(local(tmp_path, "ui", "null-model")) as runtime:
+        session_id = await runtime.open_session(setup(tmp_path))
+        assert not await runtime.close_session()
+        assert runtime.connected and runtime.session_id == session_id
+        await runtime.set_config_option("model", "b")
+        assert any(option.current_value == "b" for option in runtime.config_options)
+
+
+async def test_config_options_callback_only_fires_for_changed_catalog(tmp_path):
+    seen = []
+    client = AcpEnvironmentClient(lambda: seen.append(tuple(client.config_options)))
+    async with (
+        asyncio.timeout(10),
+        AcpSessionRuntime.open(local(tmp_path, "ui", "null-model"), client=client) as runtime,
+    ):
+        await runtime.open_session(setup(tmp_path))
+        await runtime.connection.ext_method("fixture/announce_options", {})
+        assert not seen
+        await runtime.connection.ext_method("fixture/announce_catalog", {})
+        await runtime.connection.ext_method("fixture/announce_catalog", {})
+        assert seen == [runtime.config_options]
+        model = next(
+            option
+            for option in seen[0]
+            if isinstance(option, schema.SessionConfigOptionSelect) and option.id == "model"
+        )
+        assert [choice.value for choice in model.options if isinstance(choice, schema.SessionConfigSelectOption)] == [
+            "a",
+            "b",
+            "c",
+        ]
 
 
 async def test_vendor_system_prompt_and_legacy_model_selection(tmp_path):

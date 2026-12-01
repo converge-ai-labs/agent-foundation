@@ -299,6 +299,7 @@ site-serve: frontend-sync ## Serve the landing page locally with live reload
 site-build: docs-build ## Build the public site: the landing page, with the documentation under /docs
 	@pnpm --dir frontend --filter a13n-site run build
 	@cp -R frontend/apps/a13n-docs/out frontend/apps/a13n-site/dist/docs
+	@cp frontend/apps/a13n-site/dist/docs/llms.txt frontend/apps/a13n-site/dist/llms.txt
 	@pnpm --dir frontend --filter a13n-site run build:sitemap
 
 .PHONY: verify
@@ -432,6 +433,25 @@ rust-test: ## Run Rust workspace tests
 rust-build: ## Build the Rust workspace without optional VM backends
 	@cargo build --workspace --locked
 
+VM_FEATURES ?= vm
+vm_comma := ,
+.PHONY: rust-vm-build rust-vm-test rust-vm-preflight
+rust-vm-build rust-vm-test: rust-vm-preflight
+rust-vm-build rust-vm-test: export BOXLITE_DEPS_STUB = 2
+rust-vm-build rust-vm-test: export BOXLITE_EMBED_RUNTIME = 1
+
+rust-vm-build: ## Build a13n-envd with VM_FEATURES=vm, vm-boxlite or vm-microsandbox
+	@cargo build --locked --package a13n-envd --features "$(VM_FEATURES)"
+
+rust-vm-test: ## Run a13n-envd VM unit tests with the selected VM_FEATURES
+	@cargo test --locked --package a13n-envd --features "$(VM_FEATURES)" --lib vm
+
+rust-vm-preflight:
+ifneq ($(filter vm vm-boxlite,$(subst $(vm_comma), ,$(VM_FEATURES))),)
+	@protoc --version 2>/dev/null | awk '/^libprotoc [0-9]+\.[0-9]+/ { split($$2, v, "."); ok = v[1] > 3 || (v[1] == 3 && v[2] >= 12) } END { exit !ok }' || { \
+		echo 'BoxLite requires protoc >= 3.12 on PATH. Install protobuf-compiler (Debian/Ubuntu) or protobuf (Homebrew).' >&2; exit 1; }
+endif
+
 .PHONY: rust-package
 rust-package: ## Verify the a13n-envd crates.io package
 	@cargo package --locked --allow-dirty --package a13n-envd
@@ -549,7 +569,18 @@ image-check-browser: sync ## Check retained Chromium, real viewer input, files a
 .PHONY: image-check-a13n-service
 image-check-a13n-service: ## Smoke-check the existing a13n-service container image
 	@test "$$(docker image inspect --format '{{.Config.User}}' "$(A13N_SERVICE_IMAGE)")" = "app"
-	@docker run --rm --entrypoint sh "$(A13N_SERVICE_IMAGE)" -c '! command -v node'
+	@printf '%s\n' \
+		'from pathlib import Path' \
+		'from subprocess import run' \
+		'from tempfile import TemporaryDirectory' \
+		'from a13n_service.runs.cloudflare.remote import tool_environment' \
+		'from a13n_service.settings import load_settings' \
+		'assert load_settings(Path("/app/service.toml")).provisioning.cloudflare.enabled' \
+		'with TemporaryDirectory() as directory:' \
+		'    env = tool_environment(Path(directory))' \
+		'    run(["/usr/local/bin/wrangler", "--version"], cwd=directory, env=env, check=True)' \
+		'    run(["/usr/local/bin/regctl", "version"], cwd=directory, env=env, check=True)' \
+		| docker run --rm -i --entrypoint python "$(A13N_SERVICE_IMAGE)" -
 	@docker run --rm "$(A13N_SERVICE_IMAGE)" a13n-service --config /app/service.toml run --help >/dev/null
 	@docker run --rm --entrypoint python "$(A13N_SERVICE_IMAGE)" -c 'from a13n_service.app import CONSOLE; assert (CONSOLE / "index.html").is_file()'
 	@test "$$(docker run --rm --user root "$(A13N_SERVICE_IMAGE)" sh -c 'id -u; grep ^CapEff /proc/self/status')" = "$$(printf '10001\nCapEff:\t0000000000000000')"

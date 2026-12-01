@@ -579,7 +579,8 @@ jobs:
     needs: changes
     if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.size == 'true'
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 20
+    # VM builds compile both the guest worker and the host daemon.
+    timeout-minutes: ${{ matrix.envd-variant == 'vm' && 30 || 20 }}
     env:
       BOXLITE_DEPS_STUB: "2"
       BOXLITE_EMBED_RUNTIME: "1"
@@ -660,7 +661,13 @@ jobs:
         shell: bash
         env:
           FEATURES: ${{ matrix.features }}
-        run: cargo build --release --locked --package a13n-envd --no-default-features --features "$FEATURES"
+        run: |
+          if [[ "$FEATURES" == vm ]]; then
+            cargo build --release --locked --package a13n-envd --no-default-features --features ""
+            cp target/release/a13n-envd target/release/a13n-envd-guest-worker
+            export A13N_ENVD_GUEST_WORKER_BINARY="$PWD/target/release/a13n-envd-guest-worker"
+          fi
+          cargo build --release --locked --package a13n-envd --no-default-features --features "$FEATURES"
 
       - name: Measure release binary and archive size
         if: ${{ !cancelled() }}

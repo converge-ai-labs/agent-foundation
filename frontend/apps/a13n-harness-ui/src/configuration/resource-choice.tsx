@@ -14,6 +14,7 @@ export function ResourceChoice({
   description,
   placeholder,
   loading = false,
+  disabled = false,
   row = true,
   actions,
 }: {
@@ -24,6 +25,7 @@ export function ResourceChoice({
   description?: ReactNode;
   placeholder?: string;
   loading?: boolean;
+  disabled?: boolean;
   row?: boolean;
   actions?: ReactNode;
 }) {
@@ -52,8 +54,9 @@ export function ResourceChoice({
       }
       value={value}
       disabled={
-        !unresolved &&
-        !choices.some((choice) => !choice.disabled && choice.value !== value)
+        disabled ||
+        (!unresolved &&
+          !choices.some((choice) => !choice.disabled && choice.value !== value))
       }
       onValueChange={onValueChange}
       aria-describedby={description ? `${id}-description` : undefined}

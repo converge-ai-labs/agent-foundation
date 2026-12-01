@@ -74,6 +74,7 @@ from a13n_harness_ui.acp_sessions import (
     acp_commands,
     acp_current_model_id,
     acp_options_scope,
+    apply_acp_options,
 )
 from a13n_harness_ui.configuration.models import AcpAgentPreset, AcpAgentResource
 from a13n_harness_ui.conversation import input_excerpt
@@ -178,7 +179,13 @@ def _format_acp_skills_index(catalog: BoundSkillCatalog | None) -> str | None:
 
 
 def _host_tool_hint(available_tools: frozenset[str]) -> str | None:
-    hints: list[str] = []
+    if not available_tools:
+        return None
+    hints = [
+        "Harness UI host tools referenced in these instructions or runtime context blocks are exposed through the "
+        "harness-host MCP server. Call each one by its exact declared name in your tool catalog "
+        "(typically prefixed with harness-host by your client)."
+    ]
     if "ask_user_question_async" in available_tools:
         hints.append("Use harness-host ask_user_question_async for structured choices the user can answer later.")
     if "ask_user_question" in available_tools:
@@ -187,8 +194,8 @@ def _host_tool_hint(available_tools: frozenset[str]) -> str | None:
             "(waits within the active prompt)."
         )
     if "post_to_inbox" in available_tools:
-        hints.append("Use harness-host post_to_inbox for Inbox outcomes and decision alerts.")
-    return " ".join(hints) or None
+        hints.append("Use the harness-host MCP server's post_to_inbox tool for Inbox outcomes and decision alerts.")
+    return " ".join(hints)
 
 
 def _merge_delivered_context(
@@ -988,11 +995,21 @@ class AcpTurn(AbstractHarnessPlugin):
                     if (
                         self.prewarm
                         or (saved is not None and saved.options)
-                        or (opened_fresh_session and self.resource.preset == "antigravity")
+                        or (
+                            opened_fresh_session
+                            and (self.resource.default_options or self.resource.preset == "antigravity")
+                        )
                     ):
                         await runtime.wait_for_model_option(MODEL_OPTION_GRACE_SECONDS)
-                    if saved is not None:
-                        strict = saved.explicit_options if not self.prewarm else frozenset()
+                    strict = saved.explicit_options if saved is not None and not self.prewarm else frozenset()
+                    if opened_fresh_session and (saved is None or not saved.prompted):
+                        await apply_acp_options(
+                            runtime,
+                            defaults=self.resource.default_options,
+                            overrides=saved.options if saved is not None else {},
+                            strict=strict,
+                        )
+                    elif saved is not None:
                         if resuming:
                             strict |= frozenset(key for key, value in saved.options.items() if value != "")
                         await runtime.restore_options(saved.options, strict=strict)
@@ -1000,8 +1017,10 @@ class AcpTurn(AbstractHarnessPlugin):
                     # Replay choices that prewarm could not apply, plus explicit first-turn selections.
                     keys = resident.unrestored_options | saved.explicit_options
                     if keys:
-                        await runtime.restore_options(
-                            {key: value for key, value in saved.options.items() if key in keys},
+                        await apply_acp_options(
+                            runtime,
+                            defaults={},
+                            overrides={key: value for key, value in saved.options.items() if key in keys},
                             strict=saved.explicit_options,
                         )
                     resident.unrestored_options = frozenset()
@@ -1010,8 +1029,13 @@ class AcpTurn(AbstractHarnessPlugin):
                 commands = acp_commands(runtime)
                 options = {option.id: option.current_value for option in runtime.config_options}
                 if self.prewarm and saved is not None:
-                    resident.unrestored_options = frozenset(saved.options.keys() - options.keys())
-                    options = saved.options | options
+                    # Keep unconfirmed explicit choices for strict validation on the first turn.
+                    resident.unrestored_options = frozenset(saved.options.keys() - options.keys()) | frozenset(
+                        key
+                        for key in saved.explicit_options & saved.options.keys()
+                        if options.get(key) != saved.options[key]
+                    )
+                    options.update({key: saved.options[key] for key in resident.unrestored_options})
                 initial_context_window = (
                     runtime.client.context_window
                     if runtime.client.context_window_version > 0 or runtime.client.context_window is not None
@@ -1019,6 +1043,7 @@ class AcpTurn(AbstractHarnessPlugin):
                 )
                 active = AcpSessionState(
                     digest=self.digest,
+                    options_scope=acp_options_scope(self.resource, self.setup.cwd),
                     thread_id=context.thread_id,
                     session_id=session_id,
                     prompted=saved is not None and saved.prompted,

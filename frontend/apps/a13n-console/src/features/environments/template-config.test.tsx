@@ -10,6 +10,7 @@ const state = vi.hoisted(() => ({
   POST: vi.fn(),
   PATCH: vi.fn(),
   close: vi.fn(),
+  admin: false,
 }));
 vi.mock("../../auth/context", () => ({
   useClient: () => ({
@@ -21,7 +22,7 @@ vi.mock("../../layout/workspace", () => ({
   useWorkspace: () => ({
     organization: { id: "org_test" },
     workspace: { id: "ws_test" },
-    can: (verb: string) => verb !== "admin",
+    can: (verb: string) => verb !== "admin" || state.admin,
   }),
 }));
 vi.mock("react-i18next", () => ({
@@ -153,6 +154,7 @@ let unmountEditor: (() => void) | undefined;
 
 beforeEach(() => {
   vi.resetAllMocks();
+  state.admin = false;
   state.GET.mockImplementation(async (path: string) => ({
     data: {
       items:
@@ -536,7 +538,7 @@ it("saves an existing template's recipe and idle policy against its ETag", async
   await waitFor(() => expect(state.close).toHaveBeenCalledOnce());
 });
 
-function mountCreationPage() {
+function mountCreationPage(initialProviderId?: string) {
   unmountEditor?.();
   render(
     <QueryClientProvider
@@ -546,7 +548,11 @@ function mountCreationPage() {
         })
       }
     >
-      <TemplateConfig standalone close={state.close} />
+      <TemplateConfig
+        standalone
+        close={state.close}
+        initialProviderId={initialProviderId}
+      />
     </QueryClientProvider>,
   );
 }
@@ -949,6 +955,186 @@ it("distinguishes loading and failure from no matching enabled provider", async 
   expect(
     screen.getByRole<HTMLInputElement>("textbox", { name: "Name" }).value,
   ).toBe("Draft");
+});
+
+const cloudflareDeployments = "/api/v1/cloudflare-deployments";
+
+function mountCloudflare({
+  admin = true,
+  providerEnabled,
+  initialProviderId,
+  lookup = async () => ({ data: { available: true, items: [] } }),
+}: {
+  admin?: boolean;
+  providerEnabled?: boolean;
+  initialProviderId?: string;
+  lookup?: () => Promise<unknown>;
+} = {}) {
+  state.admin = admin;
+  state.GET.mockImplementation(async (path: string) => {
+    if (path === cloudflareDeployments) return lookup();
+    return {
+      data: {
+        items:
+          path === "/api/v1/provider-types/{kind}"
+            ? [
+                { type: "cloudflare", display_name: "Cloudflare Containers" },
+                { type: "e2b", display_name: "E2B" },
+              ]
+            : providerEnabled === undefined
+              ? []
+              : [
+                  {
+                    id: "eprov_cloudflare",
+                    type: "cloudflare",
+                    name: "Managed Cloudflare sandbox",
+                    enabled: providerEnabled,
+                  },
+                ],
+        next_cursor: null,
+      },
+    };
+  });
+  mountCreationPage(initialProviderId);
+}
+
+const cloudflareChoice = { name: "Cloudflare Containers" };
+
+async function chooseCloudflare(
+  options?: Parameters<typeof mountCloudflare>[0],
+) {
+  mountCloudflare(options);
+  await userEvent
+    .setup()
+    .click(await screen.findByRole("button", cloudflareChoice));
+}
+
+it("hides Cloudflare for non-admins without an existing provider", async () => {
+  const lookup = vi.fn();
+  mountCloudflare({ admin: false, lookup });
+  await screen.findByRole("button", { name: "E2B" });
+  expect(screen.queryByRole("button", cloudflareChoice)).toBeNull();
+  expect(lookup).not.toHaveBeenCalled();
+});
+
+it("keeps a preselected disabled Cloudflare provider visible to non-admins", async () => {
+  const lookup = vi.fn();
+  mountCloudflare({
+    admin: false,
+    providerEnabled: false,
+    initialProviderId: "eprov_cloudflare",
+    lookup,
+  });
+  expect(
+    (await screen.findByRole("button", cloudflareChoice)).getAttribute(
+      "aria-pressed",
+    ),
+  ).toBe("true");
+  expect(
+    await screen.findByText(
+      /Only workspace administrators.*Settings → Providers/,
+    ),
+  ).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Manage providers" })).toBeTruthy();
+  expect(lookup).not.toHaveBeenCalled();
+});
+
+it.each([false, true])(
+  "keeps Cloudflare hidden while loading and only adds it if enabled (%s)",
+  async (available) => {
+    let finish!: (result: {
+      data: { available: boolean; items: never[] };
+    }) => void;
+    const pending = new Promise<{
+      data: { available: boolean; items: never[] };
+    }>((resolve) => {
+      finish = resolve;
+    });
+    const lookup = vi.fn(() => pending);
+    mountCloudflare({ lookup });
+    await screen.findByRole("button", { name: "E2B" });
+    await waitFor(() => expect(lookup).toHaveBeenCalledOnce());
+    expect(screen.queryByRole("button", cloudflareChoice)).toBeNull();
+    await act(async () => {
+      finish({ data: { available, items: [] } });
+      await pending;
+    });
+    if (available)
+      expect(await screen.findByRole("button", cloudflareChoice)).toBeTruthy();
+    else expect(screen.queryByRole("button", cloudflareChoice)).toBeNull();
+  },
+);
+
+it("keeps existing deployments visible when provisioning is disabled without offering a retry", async () => {
+  await chooseCloudflare({
+    lookup: async () => ({
+      data: { available: false, items: [{ status: "needs_attention" }] },
+    }),
+  });
+  expect(
+    await screen.findByText(
+      /deployment is disabled.*review existing providers or deployments/,
+    ),
+  ).toBeTruthy();
+  expect(screen.queryByText(/review and retry/)).toBeNull();
+  expect(screen.getByRole("button", { name: "Manage providers" })).toBeTruthy();
+});
+
+it.each([
+  [
+    null,
+    /deploy Cloudflare Containers with your Cloudflare Account ID and API token/,
+  ],
+  ["deploying", /deployment is in progress.*view its progress/],
+  ["needs_attention", /deployment needs attention.*review and retry/],
+  ["retiring", /deployment is being removed.*view its progress/],
+] as const)(
+  "guides admins to the next Cloudflare action (%s)",
+  async (status, message) => {
+    await chooseCloudflare({
+      lookup: async () => ({
+        data: { available: true, items: status ? [{ status }] : [] },
+      }),
+    });
+    expect(await screen.findByText(message)).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "Manage providers" }),
+    ).toBeTruthy();
+  },
+);
+
+it("lets an administrator retry a failed availability lookup for an existing disabled provider", async () => {
+  let rejectLookup!: (reason: Error) => void;
+  const first = new Promise<never>((_, reject) => {
+    rejectLookup = reject;
+  });
+  const lookup = vi
+    .fn()
+    .mockReturnValueOnce(first)
+    .mockResolvedValue({
+      data: { available: true, items: [] },
+    });
+  await chooseCloudflare({ providerEnabled: false, lookup });
+  await waitFor(() => expect(lookup).toHaveBeenCalledOnce());
+  expect(screen.getByText("Loading…")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Manage providers" })).toBeTruthy();
+  rejectLookup(new Error("Cloudflare availability lookup failed"));
+  await userEvent
+    .setup()
+    .click(await screen.findByRole("button", { name: "Reload" }));
+  expect(
+    await screen.findByText(/No enabled Cloudflare Containers provider/),
+  ).toBeTruthy();
+  expect(lookup).toHaveBeenCalledTimes(2);
+});
+
+it("allows an existing enabled Cloudflare provider without looking up deployments", async () => {
+  const lookup = vi.fn();
+  await chooseCloudflare({ providerEnabled: true, lookup });
+  expect(
+    (await screen.findByRole("combobox", { name: "Provider" })).textContent,
+  ).toContain("Managed Cloudflare sandbox");
+  expect(lookup).not.toHaveBeenCalled();
 });
 
 it("manages connections in place without losing the template draft", async () => {

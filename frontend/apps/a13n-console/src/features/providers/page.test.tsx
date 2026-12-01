@@ -5,6 +5,7 @@ import {
   render,
   renderHook,
   screen,
+  within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router";
@@ -16,14 +17,16 @@ import { useProviderTypes } from "./kind-providers";
 const state = vi.hoisted(() => ({
   GET: vi.fn(),
   POST: vi.fn(),
+  PATCH: vi.fn(),
   organizationWrite: true,
   hasWorkspace: true,
   manage: true,
+  admin: true,
 }));
 vi.mock("../../auth/context", () => ({
   useClient: () => ({
     http: { GET: state.GET },
-    workspace: () => ({ GET: state.GET, POST: state.POST }),
+    workspace: () => ({ GET: state.GET, POST: state.POST, PATCH: state.PATCH }),
   }),
 }));
 vi.mock("../../layout/workspace", () => ({
@@ -33,7 +36,9 @@ vi.mock("../../layout/workspace", () => ({
       : undefined,
     organization: { id: "org_test", name: "Acme" },
     organizationCan: () => state.organizationWrite,
-    can: () => state.manage,
+    basePath: "/workspace/research",
+    can: (permission: string) =>
+      state.manage && (permission !== "admin" || state.admin),
   }),
 }));
 function Location() {
@@ -82,6 +87,7 @@ afterEach(async () => {
   state.organizationWrite = true;
   state.hasWorkspace = true;
   state.manage = true;
+  state.admin = true;
 });
 it("restores category, then switches domains without losing workspace context", async () => {
   const user = userEvent.setup();
@@ -151,9 +157,42 @@ it.each([false, true])(
       ).toBeNull();
     } else {
       expect(cloudflare).toBeNull();
+      expect(
+        within(screen.getByRole("dialog")).queryByText(/Cloudflare Containers/),
+      ).toBeNull();
     }
   },
 );
+
+it("omits Cloudflare from the Add provider catalog for non-admins", async () => {
+  state.admin = false;
+  state.GET.mockImplementation(async (path) => ({
+    data: {
+      items:
+        path === "/api/v1/provider-types/{kind}"
+          ? [
+              { type: "cloudflare", display_name: "Cloudflare Containers" },
+              { type: "e2b", display_name: "E2B" },
+            ]
+          : [],
+      next_cursor: null,
+    },
+  }));
+  const user = userEvent.setup();
+  mount("category=environments");
+  await user.click(await screen.findByRole("button", { name: "Add provider" }));
+  expect(await screen.findByRole("button", { name: "E2B" })).toBeTruthy();
+  expect(
+    within(screen.getByRole("dialog")).queryByText(/Cloudflare Containers/),
+  ).toBeNull();
+  expect(
+    screen.queryByRole("button", { name: "Cloudflare Containers" }),
+  ).toBeNull();
+  expect(screen.queryByLabelText("Gateway URL")).toBeNull();
+  expect(state.GET.mock.calls.map(([path]) => path)).not.toContain(
+    "/api/v1/cloudflare-deployments",
+  );
+});
 
 it("localizes built-in browser and environment type labels without refetching or rewriting cached definitions", async () => {
   const cache = new QueryClient();
@@ -244,4 +283,178 @@ it("offers managed deployment with a separate write-only account token", async (
       request_id: expect.stringMatching(/^[0-9a-f-]{36}$/),
     },
   });
+});
+
+const managedProvider = {
+  id: "ep_clf",
+  type: "cloudflare",
+  name: "Managed sandbox",
+  managed_deployment: true,
+  enabled: true,
+  credential_configured: true,
+  config: {},
+};
+
+const deployment = {
+  id: "cfd_fixture",
+  version: 7,
+  provider_id: managedProvider.id,
+  name: managedProvider.name,
+  account_id: "a".repeat(32),
+  worker_name: "a13n-env-fixture",
+  endpoint: "https://fixture.example.com",
+  status: "ready",
+  operation: "deploy",
+  stage: "complete",
+  envd_version: "0.8.3",
+  target_envd_version: "0.8.4",
+  envd_update_available: true,
+  gateway_revision: 1,
+  target_gateway_revision: 2,
+  worker_update_available: true,
+  created_at: new Date().toISOString(),
+  updated_at: new Date().toISOString(),
+  attempts: 0,
+  max_attempts: 6,
+};
+
+function mockCloudflare(items: object[], providers = [managedProvider]) {
+  state.GET.mockImplementation(async (path) => {
+    switch (path) {
+      case "/api/v1/provider-types/{kind}":
+        return {
+          data: {
+            items: [
+              {
+                type: "cloudflare",
+                display_name: "Cloudflare Containers",
+                supports_test: true,
+                configuration_schema: {},
+                credential_schema: null,
+                authentication: { mode: "forbidden" },
+              },
+            ],
+          },
+        };
+      case "/api/v1/cloudflare-deployments":
+        return { data: { available: true, items } };
+      case "/api/v1/environment-providers/{provider_id}":
+        return {
+          data: managedProvider,
+          response: new Response(null, { headers: { ETag: '"ep_clf:3"' } }),
+        };
+      case "/api/v1/environment-providers/{provider_id}/references":
+        return {
+          data: {
+            template_count: 1,
+            environment_count: 0,
+            templates: [
+              {
+                id: "tpl_blocker",
+                name: "Blocking template",
+                status: "enabled",
+              },
+            ],
+            environments: [],
+          },
+        };
+      default:
+        return { data: { items: providers, next_cursor: null } };
+    }
+  });
+}
+
+it("lets a workspace writer edit and test a managed provider without loading deployment metadata", async () => {
+  state.admin = false;
+  mockCloudflare([deployment]);
+  state.PATCH.mockResolvedValue({ data: managedProvider });
+  state.POST.mockResolvedValue({ data: { status: "succeeded" } });
+  const user = userEvent.setup();
+  mount("category=environments");
+  await user.click(await screen.findByText(managedProvider.name));
+  const dialog = await screen.findByRole("dialog");
+  expect(await within(dialog).findByLabelText("Name")).toBeTruthy();
+  await user.click(
+    within(dialog).getByRole("button", { name: "Check connection" }),
+  );
+  expect(state.POST).toHaveBeenCalledWith(
+    "/api/v1/environment-providers/{provider_id}/test",
+    { params: { path: { provider_id: managedProvider.id } } },
+  );
+  expect(within(dialog).queryByText("Cloudflare deployment")).toBeNull();
+  expect(
+    state.GET.mock.calls.some(
+      ([path]) => path === "/api/v1/cloudflare-deployments",
+    ),
+  ).toBe(false);
+  await user.clear(within(dialog).getByLabelText("Name"));
+  await user.type(within(dialog).getByLabelText("Name"), "Renamed sandbox");
+  await user.click(
+    within(dialog).getByRole("button", { name: "Save changes" }),
+  );
+  expect(state.PATCH).toHaveBeenCalledWith(
+    "/api/v1/environment-providers/{provider_id}",
+    {
+      params: { path: { provider_id: managedProvider.id } },
+      headers: { "If-Match": '"ep_clf:3"' },
+      body: { name: "Renamed sandbox", enabled: true },
+    },
+  );
+});
+
+it("keeps ready deployments in the table and gives admins reference-aware removal and versioned upgrades", async () => {
+  mockCloudflare([deployment]);
+  state.POST.mockResolvedValue({
+    data: { ...deployment, status: "upgrading" },
+  });
+  const user = userEvent.setup();
+  mount("category=environments");
+  await screen.findByText("Update available");
+  expect(
+    screen.queryByRole("region", { name: "Cloudflare deployments" }),
+  ).toBeNull();
+  await user.click(screen.getByText(managedProvider.name));
+  let dialog = await screen.findByRole("dialog");
+  expect(await within(dialog).findByText("0.8.3 · target 0.8.4")).toBeTruthy();
+  await user.click(
+    within(dialog).getByRole("button", { name: "Remove deployment" }),
+  );
+  const confirmation = await screen.findByRole("dialog", {
+    name: "Remove deployment",
+  });
+  expect(
+    await within(confirmation).findByText("Blocking template"),
+  ).toBeTruthy();
+  expect(
+    within(confirmation).getByRole("button", { name: "Remove deployment" }),
+  ).toHaveProperty("disabled", true);
+  await user.click(
+    within(confirmation).getByRole("button", { name: "Cancel" }),
+  );
+  dialog = await screen.findByRole("dialog", {
+    name: /Managed sandbox/,
+  });
+  await user.click(within(dialog).getByRole("button", { name: "Upgrade all" }));
+  expect(state.POST).toHaveBeenCalledWith(
+    "/api/v1/cloudflare-deployments/{deployment_id}/upgrade",
+    {
+      params: { path: { deployment_id: deployment.id } },
+      headers: { "If-Match": '"cfd_fixture:7"' },
+      body: { target: "all" },
+    },
+  );
+});
+
+it("keeps add available without an empty panel when a deployment is in progress", async () => {
+  mockCloudflare(
+    [{ ...deployment, provider_id: null, status: "deploying", stage: "image" }],
+    [],
+  );
+  mount("category=environments");
+  expect(
+    await screen.findByText("Step 2 of 6 · Copying sandbox image"),
+  ).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Add provider" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Stop and remove" })).toBeTruthy();
+  expect(screen.queryByText("No environment providers yet")).toBeNull();
 });

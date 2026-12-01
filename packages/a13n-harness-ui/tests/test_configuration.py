@@ -719,13 +719,48 @@ async def test_acp_resources_participate_in_validated_mutation(tmp_path: Path) -
     original = await load_harness_ui_configuration(root)
     path = "acp_agents/antigravity.yaml"
     request = ResourceMutationRequest(
-        content='schema_version: "1"\nkind: acp_agent\nid: acp-agy\nname: Antigravity\npreset: antigravity\n'
+        content=(
+            'schema_version: "1"\nkind: acp_agent\nid: acp-agy\nname: Antigravity\npreset: antigravity\n'
+            "command: /not-installed/acp\ndefault_options:\n  model: unprobed\n  fast: false\n"
+        )
     )
     result = await mutate_configuration_source(root, path, request)
     assert result.action == "created"
-    assert result.configuration.acp_agents["acp-agy"].argv() == ("agy", "acp")
+    resource = result.configuration.acp_agents["acp-agy"]
+    assert resource.argv() == ("/not-installed/acp", "acp")
+    assert resource.default_options == {"model": "unprobed", "fast": False}
+    assert "default_options" not in resource.model_copy(update={"default_options": {}}).model_dump()
     assert not result.configuration.agents
     assert result.configuration.source_digest != original.source_digest
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        {"": "a"},
+        {"a ": "a"},
+        {" a": "a"},
+        {"a\tb": "a"},
+        {"a\x85b": "a"},
+        {"x" * 129: "a"},
+        {"a": ""},
+        {"a": 0},
+        {0: "a"},
+        {str(index): True for index in range(65)},
+    ],
+)
+async def test_acp_resource_rejects_invalid_default_options(tmp_path: Path, values) -> None:
+    import yaml
+
+    document = dict(schema_version="1", kind="acp_agent", id="acp-agy", name="Agent", preset="antigravity")
+    root = _write_source_tree(
+        tmp_path,
+        resources={
+            "acp_agents/custom.yaml": yaml.safe_dump({**document, "default_options": values}),
+        },
+    )
+    with pytest.raises(ConfigurationError):
+        await load_harness_ui_configuration(root)
 
 
 async def test_acp_resource_rejects_missing_custom_command(tmp_path: Path) -> None:

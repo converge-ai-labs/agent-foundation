@@ -268,12 +268,12 @@ async def update_provider[R: ProviderRow](
             raise conflict(row.KIND, row.id, "provider_changed")
         managed = None
         if isinstance(row, EnvironmentProviderRow) and row.type == "cloudflare":
-            managed = await session.scalar(select(DeploymentRow.status).where(DeploymentRow.provider_id == row.id))
+            managed = await session.scalar(select(DeploymentRow.operation).where(DeploymentRow.provider_id == row.id))
             if body.config is not None or replaces_credential or body.extra_headers:
                 raise conflict(row.KIND, row.id, "cloudflare_connection_is_read_only")
             if body.enabled is True:
                 _require_managed_cloudflare(row, managed_deployment=managed is not None)
-                if managed != "ready":
+                if managed == "retire":
                     raise conflict(row.KIND, row.id, "managed_cloudflare_provider")
         headers = _updated_headers(keys, row, body.extra_headers)
         config = row.config if body.config is None else body.config

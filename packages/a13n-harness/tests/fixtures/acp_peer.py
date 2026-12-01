@@ -48,6 +48,30 @@ MODEL = {
 }
 if "null-model" in FLAGS:
     MODEL["currentValue"] = None
+if "option-defaults" in FLAGS:
+    MODEL["currentValue"] = "a"
+    CONFIG_OPTIONS.append(MODEL)
+    CONFIG_OPTIONS[0]["options"][1]["description"] = "Plan before acting"
+    CONFIG_OPTIONS.append(
+        dict(
+            id="reasoning_effort",
+            name="Thinking",
+            type="select",
+            currentValue="low",
+            options=[dict(value="low", name="Low")],
+        )
+    )
+if "thought-level" in FLAGS:
+    CONFIG_OPTIONS.append(
+        dict(
+            id="thought_level",
+            name="Thinking",
+            category="thought_level",
+            type="select",
+            currentValue="high",
+            options=[dict(value="high", name="High reasoning")],
+        )
+    )
 MODEL_GATE = next((Path(arg.removeprefix("model-gate=")) for arg in FLAGS if arg.startswith("model-gate=")), None)
 MODEL_ON_OPEN = bool({"null-model", "missing-model"} & FLAGS or MODEL_GATE) and "delayed-model" not in FLAGS
 MCP = None
@@ -89,6 +113,13 @@ def send(**data):
 
 def update(update_type, **fields):
     send(method="session/update", params={"sessionId": SESSION, "update": {"sessionUpdate": update_type, **fields}})
+
+
+def announce_late_model(session_id):
+    sleep(0.25)
+    if SESSION == session_id:
+        MODEL["options"].append({"value": "c", "name": "Model C"})
+        update("config_option_update", configOptions=CONFIG_OPTIONS)
 
 
 def text(value):
@@ -172,6 +203,8 @@ for line in sys.stdin.buffer:
     if method in {
         "initialize",
         "session/new",
+        "session/close",
+        "session/set_config_option",
         "session/resume",
         "session/load",
         "session/prompt",
@@ -202,6 +235,8 @@ for line in sys.stdin.buffer:
             caps["_meta"] = {"antigravity": {"systemPrompt": {"append": True}}}
         if STEERING:
             caps["sessionCapabilities"] = {"resume": {}, "systemPrompt": {}, "additionalDirectories": {}}
+        if "close-session" in FLAGS:
+            caps.setdefault("sessionCapabilities", {})["close"] = {}
         send(
             id=ident,
             result={
@@ -283,6 +318,14 @@ for line in sys.stdin.buffer:
             if MODEL_ON_OPEN and (MODEL_GATE is None or MODEL_GATE.exists()) and MODEL not in CONFIG_OPTIONS:
                 CONFIG_OPTIONS.append(MODEL)
             response["configOptions"] = CONFIG_OPTIONS
+        if "legacy-modes" in FLAGS:
+            response["modes"] = {
+                "currentModeId": "chat",
+                "availableModes": [
+                    {"id": "chat", "name": "Chat"},
+                    {"id": "plan", "name": "Plan", "description": "Plan before acting"},
+                ],
+            }
         if MODE == "legacy":
             response["models"] = {
                 "currentModelId": "a",
@@ -301,9 +344,39 @@ for line in sys.stdin.buffer:
             sleep(0.05)
             CONFIG_OPTIONS.append(MODEL)
             update("config_option_update", configOptions=CONFIG_OPTIONS)
+    elif method == "session/close" and "close-session" in FLAGS:
+        assert params["sessionId"] == SESSION
+        if "reject-close" in FLAGS:
+            send(id=ident, error={"code": -32601, "message": "Close unavailable"})
+            continue
+        CONFIG_OPTIONS[0]["currentValue"] = "chat"
+        if "option-defaults" in FLAGS:
+            MODEL["currentValue"] = "a"
+            CONFIG_OPTIONS[2].update(currentValue="low", options=[dict(value="low", name="Low")])
+        elif "null-model" in FLAGS:
+            MODEL["currentValue"] = None
+        else:
+            MODEL.pop("currentValue", None)
+        if "late-catalog" in FLAGS:
+            MODEL["options"] = [choice for choice in MODEL["options"] if choice["value"] != "c"]
+        send(id=ident, result={})
     elif method == "_fixture/announce_options":
-        CONFIG_OPTIONS.append(MODEL)
+        if MODEL not in CONFIG_OPTIONS:
+            CONFIG_OPTIONS.append(MODEL)
         update("config_option_update", configOptions=CONFIG_OPTIONS)
+        send(id=ident, result={})
+    elif method == "_fixture/announce_catalog":
+        if not any(choice["value"] == "c" for choice in MODEL["options"]):
+            MODEL["options"].append({"value": "c", "name": "Model C"})
+        update("config_option_update", configOptions=CONFIG_OPTIONS)
+        send(id=ident, result={})
+    elif method == "_fixture/exit":
+        break
+    elif method == "session/set_mode" and "legacy-modes" in FLAGS:
+        assert params == {"sessionId": SESSION, "modeId": "plan"}
+        send(id=ident, result={})
+    elif method == "_fixture/announce_mode":
+        update("current_mode_update", currentModeId=params["modeId"])
         send(id=ident, result={})
     elif method == "session/set_model" and MODE == "legacy":
         assert params == {"sessionId": SESSION, "modelId": "b"}
@@ -338,11 +411,24 @@ for line in sys.stdin.buffer:
     elif method == "session/set_config_option" and MODE == "ui":
         option = next(item for item in CONFIG_OPTIONS if item["id"] == params["configId"])
         assert params["value"] in {choice["value"] for choice in option["options"]}, params
+        if "reject-mode-option" in FLAGS and option is CONFIG_OPTIONS[0]:
+            send(id=ident, error={"code": -32602, "message": "Mode unavailable"})
+            continue
+        if "option-defaults" in FLAGS and option is MODEL:
+            level = "low" if params["value"] == "a" else "medium"
+            choices = [dict(value=level, name=level.title())]
+            if params["value"] == "b":
+                choices.append(dict(value="high", name="High"))
+            CONFIG_OPTIONS[2].update(currentValue=level, options=choices)
         rejected = "unconfirmed-model-change" in FLAGS and option is MODEL and params["value"] == "b"
         option["currentValue"] = None if rejected else params["value"]
+        if "sticky-model-mode" in FLAGS and option is MODEL and params["value"] == "a":
+            CONFIG_OPTIONS[0]["currentValue"] = "plan"
         if "usage-on-model-change" in FLAGS and option is MODEL and not rejected:
             update("usage_update", used=5, size=2000)
         send(id=ident, result={"configOptions": CONFIG_OPTIONS})
+        if "late-catalog" in FLAGS and option is MODEL:
+            Thread(target=announce_late_model, args=(SESSION,), daemon=True).start()
         if "late-model-on-mode-change" in FLAGS and MODEL not in CONFIG_OPTIONS and MODEL_GATE.exists():
             CONFIG_OPTIONS.append(MODEL)
             update("config_option_update", configOptions=CONFIG_OPTIONS)

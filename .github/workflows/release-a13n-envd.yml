@@ -214,7 +214,12 @@ jobs:
           suffix=""
           if [[ "$ENVD_VARIANT" != default ]]; then suffix="-$ENVD_VARIANT"; fi
           if [[ "$ENVD_VARIANT" == slim ]]; then features=""; fi
-          if [[ "$ENVD_VARIANT" == vm ]]; then features=vm; fi
+          if [[ "$ENVD_VARIANT" == vm ]]; then
+            features=vm
+            cargo build --release --locked --package a13n-envd --no-default-features --features "" --target "$TARGET"
+            cp "target/$TARGET/release/a13n-envd" "target/$TARGET/release/a13n-envd-guest-worker"
+            export A13N_ENVD_GUEST_WORKER_BINARY="$PWD/target/$TARGET/release/a13n-envd-guest-worker"
+          fi
           cargo build --release --locked --package a13n-envd --no-default-features --features "$features" --target "$TARGET"
           mkdir -p staging
           cp "target/$TARGET/release/a13n-envd" staging/a13n-envd

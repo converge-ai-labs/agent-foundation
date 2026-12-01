@@ -22,6 +22,10 @@ import management from "./management.module.css";
 import layout from "./settings.module.css";
 import { AddModelButton } from "./models";
 import { AgentSelectionField } from "./agent-selection";
+import {
+  AcpDefaultOptions,
+  type AcpOptionsSource,
+} from "./acp-default-options";
 import { ModelSelectionField } from "./model-selection";
 import { Button, FormField, Input, Switch, Textarea } from "a13n-ui";
 import { ResourceChoice } from "./resource-choice";
@@ -52,8 +56,10 @@ export function ResourceFields({
   group,
   liveAvailable,
   onReady,
+  acpOptionsSource,
 }: {
   onReady?: (ready: boolean) => void;
+  acpOptionsSource?: AcpOptionsSource;
   connectionsOnly?: boolean;
   group?: RootSettingsGroup;
   liveAvailable?: boolean;
@@ -502,6 +508,12 @@ export function ResourceFields({
                   })) ?? [],
                 )}
               </SettingsSection>
+              <AcpDefaultOptions
+                source={source}
+                saved={acpOptionsSource}
+                preset={presetValue}
+                onChange={onChange}
+              />
               <SettingsSection variant="plain" title={t("Instructions")}>
                 <Textarea
                   aria-label={t("Additional instructions")}

@@ -9,6 +9,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { MemoryRouter } from "react-router";
 import { TransportContext } from "../transport/context";
 import type { Schema, Transport } from "../transport/client";
 import type { DisplayBlock } from "./stream";
@@ -61,6 +62,83 @@ const props = {
 };
 const readingAnchor = (node: HTMLElement) =>
   node.closest<HTMLElement>("[data-reading-anchor]")?.dataset.readingAnchor;
+
+it.each(["saved history", "live output"])(
+  "shows only the successful Inbox retry as a card in %s",
+  (source) => {
+    const args = {
+      kind: "result",
+      title: "Review complete",
+      message: "The review is ready.",
+    };
+    const error = 'unknown tool: "post_to_inbox" — check spelling';
+    const attempts = [
+      {
+        id: "call-failed",
+        acp: { title: "Run post_to_inbox", status: "failed" },
+        outcome: "failed",
+        result: error,
+      },
+      {
+        id: "call-posted",
+        acp: {
+          title: "Run mcp_harness-host_post_to_inbox",
+          status: "completed",
+        },
+        outcome: "success",
+        result: '{"ok":true,"item_id":"inbox-review"}',
+      },
+    ] as const;
+    const entries: Schema<"TranscriptEntry">[] = attempts.map(
+      ({ id, acp, outcome, result }, index) => {
+        const identity = {
+          tool_call_id: id,
+          tool_name: "post_to_inbox",
+          metadata: { acp },
+        };
+        return {
+          position: index + 1,
+          message_kind: "response",
+          parts: [
+            { kind: "tool_call", ...identity, value: args },
+            { kind: "tool_result", ...identity, outcome, value: result },
+          ],
+        };
+      },
+    );
+    const blocks: DisplayBlock[] = attempts.map(({ id, ...attempt }) => ({
+      id,
+      kind: "tool",
+      name: "post_to_inbox",
+      toolCallId: id,
+      text: JSON.stringify(args),
+      done: true,
+      ...attempt,
+    }));
+    const saved = source === "saved history";
+    render(
+      <MemoryRouter>
+        <ConversationTranscript
+          {...props}
+          entries={saved ? [input, ...entries] : [input]}
+          turns={[{ ...turn, end_position: saved ? 3 : 1 }]}
+          blocks={saved ? [] : blocks}
+          running={!saved}
+        />
+      </MemoryRouter>,
+    );
+
+    const cards = screen.getAllByRole("region", { name: "Inbox post" });
+    expect(cards).toHaveLength(1);
+    expect(cards[0].dataset.inboxCall).toBe("call-posted");
+    expect(screen.getByText("Sent to Inbox")).toBeTruthy();
+    expect(screen.queryByText(error)).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: /Work log/ }));
+    fireEvent.click(screen.getByRole("button", { name: /post_to_inbox/ }));
+    expect(screen.getByText(error)).toBeTruthy();
+  },
+);
 
 it("shows response time only on the final reply of a completed run", () => {
   const timestamp = "2026-11-11T05:57:43.000Z";

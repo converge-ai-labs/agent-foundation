@@ -19,15 +19,7 @@ from mcp.types import ElicitRequestFormParams
 from pydantic import BaseModel, Field, model_validator
 
 from a13n_harness_ui.acp_inputs import AcpInputs
-from a13n_harness_ui.acp_sessions import (
-    MODEL_OPTION_GRACE_SECONDS,
-    AcpOptionPreviewChange,
-    AcpOptionsPreview,
-    acp_commands,
-    acp_options,
-    acp_options_scope,
-    local_transport,
-)
+from a13n_harness_ui.acp_sessions import MODEL_OPTION_GRACE_SECONDS, apply_acp_options, local_transport
 from a13n_harness_ui.configuration.models import AcpAgentCandidate, AcpAgentResource
 from a13n_harness_ui.errors import HarnessUiError
 from a13n_harness_ui.mcp_runtime.inputs import Inputs
@@ -145,43 +137,6 @@ async def _agy_browser_login(command: str, transport: LocalStdioTransport, inter
                 await process.wait()
 
 
-async def preview_acp_options(
-    resource: AcpAgentResource, cwd: str, request: AcpOptionPreviewChange | None
-) -> AcpOptionsPreview:
-    scope = acp_options_scope(resource, cwd)
-    selections = {} if request is None else dict(request.selection.values)
-    if request is not None and request.selection.scope != scope:
-        raise HarnessUiError("The ACP Agent or workspace changed. Select its options again.", code="acp_option_invalid")
-    try:
-        async with asyncio.timeout(15), AcpSessionRuntime.open(local_transport(resource, cwd)) as runtime:
-            session_id = await runtime.open_session(AcpSessionSetup(cwd=cwd))
-            try:
-                await runtime.wait_for_model_option(MODEL_OPTION_GRACE_SECONDS)
-                if request is not None and request.change is not None:
-                    change = request.change
-                    selections[change.id] = change.value
-                    model = next((option for option in acp_options(runtime) if option.is_model), None)
-                    strict = frozenset({change.id}) if model and change.id == model.id else frozenset(selections)
-                else:
-                    strict = frozenset(selections)
-                await runtime.restore_options(selections, strict=strict)
-                options = acp_options(runtime)
-                return AcpOptionsPreview(
-                    scope=scope,
-                    options=options,
-                    commands=acp_commands(runtime) or (),
-                    selections={item.id: item.value for item in options if selections.get(item.id) == item.value},
-                )
-            finally:
-                capabilities = runtime.capabilities.session_capabilities
-                if capabilities is not None and capabilities.close is not None:
-                    await runtime.connection.close_session(session_id)
-    except AcpError as exc:
-        raise HarnessUiError(str(exc), code=exc.code) from exc
-    except (RequestError, ConnectionError, OSError, TimeoutError) as exc:
-        raise HarnessUiError("Could not read the external ACP options.", code="acp_session_unavailable") from exc
-
-
 async def acp_auth(
     resource: AcpAgentResource, cwd: Path, request: AcpAuthRequest, inputs: Inputs | None, *, scope: str | None = None
 ) -> AcpAuthStatus:
@@ -244,14 +199,15 @@ async def acp_auth(
                 )
                 if request.action == "probe":
                     try:
-                        session_id = await runtime.open_session(AcpSessionSetup(cwd=str(cwd)))
+                        await runtime.open_session(AcpSessionSetup(cwd=str(cwd)))
                     except AcpError as exc:
                         if exc.code != "acp_auth_required":
                             raise
                         return status
-                    session_capabilities = runtime.capabilities.session_capabilities
-                    if session_capabilities is not None and session_capabilities.close is not None:
-                        await runtime.connection.close_session(session_id)
+                    await runtime.wait_for_model_option(MODEL_OPTION_GRACE_SECONDS)
+                    await apply_acp_options(
+                        runtime, defaults=resource.default_options, overrides={}, strict=frozenset()
+                    )
                     model = next(
                         (
                             option
@@ -274,6 +230,7 @@ async def acp_auth(
                             ),
                             model.current_value,
                         )
+                    await runtime.close_session()
                     return status.model_copy(update={"state": "ready", "default_model": default_model})
                 if request.action == "logout":
                     await runtime.logout()

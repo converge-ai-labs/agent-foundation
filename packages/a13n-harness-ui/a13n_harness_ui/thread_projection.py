@@ -44,7 +44,7 @@ from pydantic_ai.messages import (
     UserPromptPart,
 )
 
-from a13n_harness_ui.acp_sessions import AcpSessionState
+from a13n_harness_ui.acp_sessions import AcpOption, AcpSessions, AcpSessionState, acp_options_scope, acp_session_digest
 from a13n_harness_ui.background_input import ACTIVITY_SOURCES
 from a13n_harness_ui.composition import CompositionAcceptanceService
 from a13n_harness_ui.composition.models import ResolvedAcpNode, ResolvedRunComposition
@@ -56,7 +56,8 @@ from a13n_harness_ui.conversation import (
     input_excerpt,
 )
 from a13n_harness_ui.display_history import DisplayHistory
-from a13n_harness_ui.errors import StoreConflictError, ThreadError
+from a13n_harness_ui.environment_profiles import FULL_CONTROL_PROFILE_ID
+from a13n_harness_ui.errors import StoreConflictError, StoreIntegrityError, ThreadError
 from a13n_harness_ui.mcp_apps.models import AppReference
 from a13n_harness_ui.mcp_apps.snapshots import app_references
 from a13n_harness_ui.storage import (
@@ -68,6 +69,7 @@ from a13n_harness_ui.storage import (
     Thread,
     ThreadConfiguration,
 )
+from a13n_harness_ui.storage.continuations import ContinuationPayload
 from a13n_harness_ui.storage.contracts import ChildExecutionHead, Coordinator
 from a13n_harness_ui.storage.display import read_display_windows
 from a13n_harness_ui.storage.inspection import InspectionData, InspectionHeader, InspectionTurn
@@ -85,6 +87,7 @@ from a13n_harness_ui.surfaces import (
     TaskView,
     ThreadConfigurationView,
     ThreadDetail,
+    ThreadModelDisplay,
     ThreadPage,
     ThreadSummary,
     TranscriptEntry,
@@ -93,6 +96,7 @@ from a13n_harness_ui.surfaces import (
     TranscriptPart,
     TranscriptTurn,
 )
+from a13n_harness_ui.thread_files import ThreadFiles
 from a13n_harness_ui.tool_evidence import applied_edit
 from a13n_harness_ui.tool_images import tool_image_unavailable, tool_images
 
@@ -184,11 +188,15 @@ class ThreadProjectionService:
         *,
         store: LocalStore,
         configurations: CompositionAcceptanceService,
+        acp_sessions: AcpSessions,
+        thread_files: ThreadFiles | None = None,
         root_activity: RootActivityLookup | None = None,
         root_activities: RootActivityBatchLookup | None = None,
     ) -> None:
         self._store = store
         self._configurations = configurations
+        self._acp_sessions = acp_sessions
+        self._thread_files = thread_files
         self._root_activity = root_activity
         self._root_activities = root_activities
         self._inspection_loads: WeakValueDictionary[str, Lock] = WeakValueDictionary()
@@ -390,6 +398,71 @@ class ThreadProjectionService:
             continuation_id=continuation_id,
             deferred_requests=requests,
             available_actions=() if thread.memory_scope is not None else tuple(actions),
+            model_display=await self._acp_model_display(thread)
+            if thread.configuration.agent_source.kind == "acp_agent"
+            else None,
+        )
+
+    async def _acp_model_display(self, thread: Thread) -> ThreadModelDisplay:
+        configuration = thread.configuration
+        agent_id = configuration.agent_source.id
+        source = await self._configurations.current()
+        resource = source.acp_agents.get(agent_id) if source is not None else None
+        display = ThreadModelDisplay(
+            agent_name=resource.name if resource is not None else agent_id,
+            model_identity=resource.preset if resource is not None and resource.preset != "custom" else None,
+        )
+        if (
+            resource is None
+            or configuration.environment_profile_id != FULL_CONTROL_PROFILE_ID
+            or configuration.environment_bindings
+        ):
+            return display
+        cwd = configuration.local_roots[0] if configuration.local_roots else str(self._store.settings.data_root)
+        scope = acp_options_scope(resource, cwd)
+        options = self._acp_sessions.options(thread.thread_id, scope=scope)
+        model_name = thinking_summary = None
+        if options:
+            model = next((item for item in options if item.is_model), None)
+            thinking = next(
+                (
+                    item
+                    for item in options
+                    if item.category == "thought_level" or item.id in {"thought_level", "reasoning_effort"}
+                ),
+                None,
+            )
+            model_name = _acp_option_label(model)
+            thinking_summary = _acp_option_label(thinking)
+        elif (raw := await self._store.threads.acp_state(thread.thread_id)) is not None:
+            saved = AcpSessionState.model_validate_json(raw)
+            if (saved.options_scope or saved.digest) == scope or (
+                saved.options_scope is None
+                and saved.session_id is not None
+                and await self._legacy_acp_options_match(thread, saved, scope)
+            ):
+                model_name = _nonblank(saved.options.get("model"))
+                thinking_summary = _nonblank(
+                    saved.options.get("thought_level") or saved.options.get("reasoning_effort")
+                )
+        return display.model_copy(update={"model_name": model_name, "thinking_summary": thinking_summary})
+
+    async def _legacy_acp_options_match(self, thread: Thread, saved: AcpSessionState, scope: str) -> bool:
+        # Older sessions retain only the execution digest; verify it against the selected Run.
+        if thread.continuation is None:
+            return False
+        try:
+            manifest = (await self._store.objects.read_model(thread.continuation, ContinuationPayload)).root
+            composition = await self._store.objects.read_model(manifest.run_composition, ResolvedRunComposition)
+        except StoreIntegrityError:
+            return False
+        if composition.thread_id != thread.thread_id or not isinstance(composition.root, ResolvedAcpNode):
+            return False
+        roots = composition.project_roots
+        cwd = roots[0] if roots else str(self._store.settings.data_root)
+        files = self._thread_files.directory(thread.thread_id) if self._thread_files is not None else None
+        return acp_options_scope(composition.root.resource, cwd) == scope and (
+            acp_session_digest(composition.root, cwd, roots[1:], files, composition.role) == saved.digest
         )
 
     async def retains_mcp_app(self, reference: AppReference) -> bool:
@@ -1164,6 +1237,16 @@ def _transcript_turns(
             )
         )
     return tuple(turns)
+
+
+def _nonblank(value: str | bool | None) -> str | None:
+    return value if isinstance(value, str) and value.strip() else None
+
+
+def _acp_option_label(option: AcpOption | None) -> str | None:
+    if option is None or (value := _nonblank(option.value)) is None:
+        return None
+    return next((_nonblank(choice.name) or value for choice in option.choices if choice.value == value), value)
 
 
 def _configuration(value: ThreadConfiguration) -> ThreadConfigurationView:

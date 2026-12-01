@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import time
 from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager, nullcontext
 from copy import deepcopy
@@ -50,7 +49,6 @@ from a13n_harness_ui.acp_auth import (
     AcpPresetAuthRequest,
     acp_auth,
     auth_input_scope,
-    preview_acp_options,
 )
 from a13n_harness_ui.acp_sessions import (
     AcpCommand,
@@ -61,7 +59,6 @@ from a13n_harness_ui.acp_sessions import (
     AcpOptionsPreview,
     AcpSessions,
     AcpSessionState,
-    acp_options_scope,
 )
 from a13n_harness_ui.background_input import background_input
 from a13n_harness_ui.browser import (
@@ -569,7 +566,6 @@ class HarnessUiApp:
         self._mcp_connections = mcp_connections or (mcp_apps.connections if mcp_apps else None)
         self._mcp_inputs = mcp_inputs
         self._acp_auth_active: set[str] = set()
-        self._acp_options_cache: dict[str, tuple[float, AcpOptionsPreview]] = {}
         self._mcp_operations = mcp_operations
         self._mcp_app_owners = (
             mcp_operations.owners
@@ -1081,6 +1077,7 @@ class HarnessUiApp:
             )
             if published:
                 candidate = await load_harness_ui_configuration(path, content_plugin_root=self._content_plugin_root)
+            previous = await self._configurations.current()
             current = await self._store.configurations.current_digest()
             if candidate.source_digest != current:
                 await self._configurations.accept(
@@ -1088,6 +1085,9 @@ class HarnessUiApp:
                     expected_current_digest=current,
                 )
                 generation_changed = True
+                await self._acp_sessions.clear_previews()
+                if previous is None or previous.acp_agents != candidate.acp_agents:
+                    await self._summary_hub.publish(kind="acp_options")
                 self._memory_organizer.configuration_changed(candidate)
                 await self._refresh_mcp_configuration(candidate)
             self._devices.update_monitoring_sources(candidate.devices.values())
@@ -2030,18 +2030,7 @@ class HarnessUiApp:
                 source, RootThreadDefaults(agent_id=agent_id, project_id=project_id)
             )
             cwd = self._threads.acp_workspace(configuration)
-            scope = acp_options_scope(resource, cwd)
-            now = time.monotonic()
-            if request is None and (cached := self._acp_options_cache.get(scope)) is not None:
-                if now - cached[0] < 60.0:
-                    return cached[1]
-                self._acp_options_cache.pop(scope, None)
-            result = await preview_acp_options(resource, cwd, request)
-            if request is None and any(option.is_model for option in result.options):
-                if len(self._acp_options_cache) >= 32:
-                    self._acp_options_cache.pop(next(iter(self._acp_options_cache)))
-                self._acp_options_cache[scope] = (time.monotonic(), result)
-            return result
+            return await self._acp_sessions.preview_options(resource, cwd, request)
 
     async def acp_auth(self, agent_id: str, request: AcpAuthRequest) -> AcpAuthStatus:
         async with self._operation():
@@ -2066,7 +2055,9 @@ class HarnessUiApp:
         finally:
             self._acp_auth_active.discard(scope)
             if request.action != "probe":
-                self._acp_options_cache.clear()
+                with CancelScope(shield=True):
+                    await self._acp_sessions.clear_previews()
+                    await self._summary_hub.publish(kind="acp_options")
 
     async def acp_auth_inputs(self, agent_id: str) -> tuple[McpInputRequestView, ...]:
         return await self._acp_input_requests(auth_input_scope(agent_id))
@@ -4340,6 +4331,7 @@ class HarnessUiApp:
                 configuration=await load_harness_ui_configuration(path, content_plugin_root=self._content_plugin_root),
             )
         await self._devices.synchronize_registrations(result.configuration.devices.values())
+        previous = await self._configurations.current()
         expected = await self._store.configurations.current_digest()
         try:
             await self._configurations.accept(
@@ -4352,6 +4344,10 @@ class HarnessUiApp:
                 await self._summary_hub.publish(kind="configuration")
             raise
         self._replace_candidate_error(None)
+        if result.configuration.source_digest != expected:
+            await self._acp_sessions.clear_previews()
+            if previous is None or previous.acp_agents != result.configuration.acp_agents:
+                await self._summary_hub.publish(kind="acp_options")
         self._devices.update_monitoring_sources(result.configuration.devices.values())
         self._memory_organizer.configuration_changed(result.configuration)
         await self._refresh_mcp_configuration(result.configuration)
@@ -5142,6 +5138,8 @@ async def open_harness_ui_app(
             projections = ThreadProjectionService(
                 store=store,
                 configurations=configurations,
+                acp_sessions=root_executor.acp_sessions,
+                thread_files=thread_files,
                 root_activity=root_runs.activity,
                 root_activities=root_runs.activities,
             )

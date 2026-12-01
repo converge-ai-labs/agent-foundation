@@ -42,6 +42,10 @@ def _is_model_option(option: ConfigOption) -> bool:
     return option.category == "model" or option.id == "model"
 
 
+def _is_mode_option(option: ConfigOption) -> bool:
+    return option.category == "mode" or option.id == "mode"
+
+
 def _separate_text_blocks(blocks: Sequence[PromptBlock]) -> list[PromptBlock]:
     """Keep adjacent text blocks cleanly separated for peers that concatenate them directly."""
     result = list(blocks)
@@ -75,8 +79,9 @@ class AcpSessionSetup:
 class _SessionWire:
     """Adapt lifecycle fields and authentication defaults for the pinned SDK."""
 
-    def __init__(self, channel: AcpChannel) -> None:
+    def __init__(self, channel: AcpChannel, client: AcpEnvironmentClient) -> None:
         self.channel = channel
+        self.client = client
         self.system_prompt: Literal["standard", "antigravity"] | None = None
         self.instructions: tuple[str, ...] = ()
         self._initialize_id: object = object()
@@ -87,6 +92,7 @@ class _SessionWire:
         self.prompt_rejected_before_progress = False
         self.disconnected = False
         self.legacy_model: schema.SessionConfigOptionSelect | None = None
+        self.legacy_mode: schema.SessionConfigOptionSelect | None = None
         self.session_id: str | None = None
         self.error: Exception | None = None
 
@@ -177,16 +183,30 @@ class _SessionWire:
             kind = update.get("sessionUpdate")
             if kind == "config_option_update":
                 _normalize_config_options(update)
+            if (
+                kind == "current_mode_update"
+                and isinstance(params, dict)
+                and params.get("sessionId") == self.session_id
+            ):
+                mode_id = update.get("currentModeId")
+                legacy = self.legacy_mode
+                if legacy is not None and isinstance(mode_id, str) and mode_id != legacy.current_value:
+                    self.legacy_mode = legacy.model_copy(update={"current_value": mode_id})
+                    if not any(map(_is_mode_option, self.client.config_options)):
+                        self.client._notify_config_options_change()
             if kind != "current_model_update":
                 break
             model_id = update.get("currentModelId") or update.get("modelId")
             if (
                 self.legacy_model is not None
                 and isinstance(model_id, str)
+                and model_id != self.legacy_model.current_value
                 and isinstance(params, dict)
                 and params.get("sessionId") == self.session_id
             ):
                 self.legacy_model = self.legacy_model.model_copy(update={"current_value": model_id})
+                if not any(map(_is_model_option, self.client.config_options)):
+                    self.client._notify_config_options_change()
         if message.get("id") == self._initialize_id and "result" in message:
             result = message["result"]
             if isinstance(result, dict):
@@ -295,7 +315,7 @@ class AcpSessionRuntime:
         client = client or AcpEnvironmentClient()
         manager = transport.open() if isinstance(transport, AcpTransport) else _provided_channel(transport)
         async with manager as channel:
-            wire = _SessionWire(channel)
+            wire = _SessionWire(channel, client)
             connection = connect_to_agent(cast(Client, client), wire, use_unstable_protocol=True)
             async with connection, wire.report_errors():
                 capabilities = capabilities or schema.ClientCapabilities(
@@ -341,11 +361,23 @@ class AcpSessionRuntime:
         return not self._broken and not self._wire.disconnected
 
     @property
+    def session_idle(self) -> bool:
+        return (
+            self.connected
+            and self.session_id is not None
+            and self._turn is None
+            and self.client.binding is None
+            and not self._initializing
+        )
+
+    @property
     def config_options(self) -> tuple[ConfigOption, ...]:
         options = tuple(self.client.config_options)
-        legacy = self._wire.legacy_model
-        if legacy is not None and not any(map(_is_model_option, options)):
-            return (legacy, *options)
+        model, mode = self._wire.legacy_model, self._wire.legacy_mode
+        if model is not None and not any(map(_is_model_option, options)):
+            options = (model, *options)
+        if mode is not None and not any(map(_is_mode_option, options)):
+            options = (*options, mode)
         return options
 
     async def wait_for_model_option(self, timeout: float) -> None:
@@ -407,6 +439,18 @@ class AcpSessionRuntime:
                 raise AcpError("acp_resume_unsupported", "This agent cannot recover its saved ACP session.")
             self._wire.session_id = self.client.session_id = session_id
             self.client.config_options = list(response.config_options or ()) if response is not None else []
+            if response is not None and (modes := response.modes) is not None:
+                self._wire.legacy_mode = schema.SessionConfigOptionSelect(
+                    type="select",
+                    id="mode",
+                    name="Mode",
+                    category="mode",
+                    current_value=modes.current_mode_id,
+                    options=[
+                        schema.SessionConfigSelectOption(value=mode.id, name=mode.name, description=mode.description)
+                        for mode in modes.available_modes
+                    ],
+                )
             for (notified_session, _), update in updates.items():
                 if notified_session == session_id:
                     self.client._remember_session_update(update)
@@ -421,6 +465,32 @@ class AcpSessionRuntime:
             self._initializing = False
             self._wire.instructions = ()
             self.client.opening_updates = None
+
+    async def close_session(self) -> bool:
+        """Close this idle session without closing its connection, if advertised."""
+        session_id = self._idle_session()
+        capabilities = self.capabilities.session_capabilities
+        if capabilities is None or capabilities.close is None:
+            return False
+        self._initializing = True
+        try:
+            await self.connection.close_session(session_id)
+        finally:
+            self._initializing = False
+        self._wire.session_id = self.client.session_id = None
+        self._wire.legacy_model = None
+        self._wire.legacy_mode = None
+        self._wire._options_request = object()
+        self._wire.prompt_turn_id = None
+        self.prompt_rejected_before_progress = self._wire.prompt_rejected_before_progress = False
+        self._initial_instructions = ()
+        self.client.config_options = []
+        self.client._config_options_changed.clear()
+        self.client.available_commands = None
+        self.client.session_title = None
+        self.client.context_window = None
+        self.client.context_window_version = 0
+        return True
 
     async def restore_options(self, values: dict[str, str | bool], *, strict: frozenset[str] = frozenset()) -> None:
         # A model change may add or replace the remaining options.
@@ -457,7 +527,7 @@ class AcpSessionRuntime:
             raise AcpError("acp_connection_closed", "Recover the session on a new ACP connection.")
         if self.session_id is None:
             raise AcpError("acp_session_missing", "Open an ACP session before running a prompt.")
-        if self._turn is not None or self.client.binding is not None or self._initializing:
+        if not self.session_idle:
             raise AcpError("acp_session_busy", "The ACP session already has an active operation.")
         return self.session_id
 
@@ -476,6 +546,16 @@ class AcpSessionRuntime:
                 await self.connection.ext_method("session/set_model", {"sessionId": session_id, "modelId": value})
                 if self._wire.legacy_model is legacy:
                     self._wire.legacy_model = legacy.model_copy(update={"current_value": value})
+            elif (
+                config_id == "mode"
+                and (mode := self._wire.legacy_mode) is not None
+                and not any(map(_is_mode_option, self.client.config_options))
+            ):
+                if not isinstance(value, str):
+                    raise AcpError("acp_option_invalid", "A legacy ACP mode selection requires a mode ID.")
+                await self.connection.set_session_mode(session_id=session_id, mode_id=value)
+                if self._wire.legacy_mode is mode:
+                    self._wire.legacy_mode = mode.model_copy(update={"current_value": value})
             else:
                 response = await self.connection.set_config_option(
                     config_id=config_id, session_id=session_id, value=value

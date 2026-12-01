@@ -11688,6 +11688,17 @@
           "name": {
             "type": "string",
             "title": "Name"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
           }
         },
         "additionalProperties": false,
@@ -11732,6 +11743,16 @@
             },
             "type": "object",
             "title": "Selections"
+          },
+          "peer_model": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AcpOptionValue"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": false,
@@ -32278,6 +32299,7 @@
               "thread_work",
               "thread_links",
               "acp_commands",
+              "acp_options",
               "connector_offers",
               "draft",
               "inbox"

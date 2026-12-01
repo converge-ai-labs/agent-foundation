@@ -47,7 +47,7 @@ impl Backend {
             })
             .collect();
         let options = BoxOptions {
-            cpus: Some(plan.cpus),
+            cpus: Some(f64::from(plan.cpus)),
             memory_mib: Some(plan.memory_mib),
             rootfs: RootfsSpec::Image(plan.image.clone()),
             volumes,
@@ -115,7 +115,13 @@ impl Backend {
             });
         }
         self.output.spawn(async move {
-            let _ = execution.wait().await;
+            let message = match execution.wait().await {
+                Ok(result) if result.success() => return,
+                Ok(result) => format!("worker exited: {}", result.exit_code),
+                Err(error) => format!("worker wait failed: {error}"),
+            };
+            let mut remaining = 4096;
+            super::report_worker_output("boxlite", &message, &mut remaining);
         });
         Ok(())
     }

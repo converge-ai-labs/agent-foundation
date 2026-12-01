@@ -66,6 +66,11 @@
   white-space: nowrap;
   font-size: var(--a13n-text-sm);
 }
+.factValue {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: end;
+}
 .factMono {
   font-family: var(--a13n-mono);
   font-size: var(--a13n-text-xs);
@@ -184,36 +189,52 @@
   margin-top: 4px;
 }
 
+.embeddedToolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.embeddedToolbar h3 {
+  margin: 0;
+  font-size: var(--a13n-text-lg);
+  font-weight: 500;
+}
+.rowAnnotation {
+  color: var(--a13n-secondary);
+  background: var(--a13n-surface);
+  border-radius: var(--a13n-radius-chip);
+  flex: none;
+  white-space: nowrap;
+  padding: 1px 6px;
+  font-size: var(--a13n-text-2xs);
+  line-height: 16px;
+}
 .cloudflareDeployments {
   display: grid;
   gap: 8px;
-  margin-block: 24px 16px;
 }
 .cloudflareDeployments h2 {
   margin: 0;
-  font-size: 15px;
+  font-size: var(--a13n-text-lg);
   font-weight: 500;
 }
 .cloudflareDeployments ul {
   list-style: none;
   margin: 0;
   padding: 0;
-  border: 1px solid var(--a13n-border-soft);
-  border-radius: 12px;
+  border: 1px solid var(--a13n-border);
+  border-radius: var(--a13n-radius-group);
 }
 .cloudflareDeployment {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px 14px;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 10px 12px;
   padding: 12px 14px;
 }
 .cloudflareDeployment + .cloudflareDeployment {
   border-top: 1px solid var(--a13n-border-soft);
-}
-.cloudflareDeploymentIdentity {
-  min-width: 0;
 }
 .cloudflareDeploymentIdentity > div,
 .cloudflareDeploymentActions {
@@ -225,14 +246,37 @@
 .cloudflareDeploymentIdentity strong {
   overflow-wrap: anywhere;
   font-weight: 500;
+  font-size: var(--a13n-text-md);
 }
 .cloudflareDeploymentIdentity p {
   margin: 2px 0 0;
   color: var(--a13n-secondary);
-  font-size: 12px;
+  font-size: var(--a13n-text-xs);
+}
+.cloudflareDeploymentIdentity .deploymentIssue {
+  color: var(--warning-foreground);
+}
+.deploymentTime,
+.deploymentIssue {
+  font-variant-numeric: tabular-nums;
 }
 .cloudflareRetry {
-  width: 100%;
+  grid-column: 2 / -1;
   display: grid;
   gap: 10px;
+}
+.deploymentUpgrade {
+  display: grid;
+  gap: 12px;
+  margin-block: 4px;
+  border-top: 1px solid var(--a13n-border-soft);
+  padding-top: 12px;
+}
+@media (max-width: 600px) {
+  .cloudflareDeployment {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+  .cloudflareDeployment > .cloudflareDeploymentActions {
+    grid-column: 2;
+  }
 }

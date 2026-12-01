@@ -5,25 +5,39 @@ from __future__ import annotations
 import asyncio
 import os
 import shutil
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from time import monotonic
+from typing import TYPE_CHECKING
 
-from a13n_harness.acp import AcpChannel, AcpError, AcpHostToolBridge, AcpSessionRuntime, LocalStdioTransport
+from a13n_harness.acp import (
+    AcpChannel,
+    AcpEnvironmentClient,
+    AcpError,
+    AcpHostToolBridge,
+    AcpSessionRuntime,
+    AcpSessionSetup,
+    LocalStdioTransport,
+)
+from a13n_logging import get_logger
 from acp import RequestError, schema
 from anyio import CancelScope
 from pydantic import BaseModel, Field
 
 from a13n_harness_ui.configuration import canonical_digest
 from a13n_harness_ui.configuration.models import ACP_AGENT_PRESETS, AcpAgentPreset, AcpAgentResource
-from a13n_harness_ui.errors import ThreadError
-from a13n_harness_ui.surfaces import SurfaceModel
+from a13n_harness_ui.errors import HarnessUiError, ThreadError
+from a13n_harness_ui.surfaces import SurfaceModel, ThreadRole
+
+if TYPE_CHECKING:
+    from a13n_harness_ui.composition.models import ResolvedAcpNode
 
 # A short grace period for peers that publish their model selector after session setup.
 MODEL_OPTION_GRACE_SECONDS = 0.5
 IDLE_SESSION_LIMIT = 16
+PREVIEW_SESSION_LIMIT = 2
 _IDLE_SESSION_SECONDS = 300.0
 
 
@@ -47,6 +61,7 @@ def acp_commands(runtime: AcpSessionRuntime) -> tuple[AcpCommand, ...] | None:
 
 class AcpSessionState(BaseModel):
     digest: str
+    options_scope: str | None = Field(default=None, exclude_if=lambda value: value is None)
     thread_id: str | None = None
     session_id: str | None = None
     prompted: bool = True
@@ -63,6 +78,7 @@ class AcpSessionState(BaseModel):
 class AcpOptionValue(SurfaceModel):
     value: str
     name: str
+    description: str | None = None
 
 
 class AcpOption(SurfaceModel):
@@ -88,6 +104,7 @@ class AcpOptionsPreview(SurfaceModel):
     options: tuple[AcpOption, ...]
     commands: tuple[AcpCommand, ...] = ()
     selections: dict[str, str | bool] = Field(default_factory=dict)
+    peer_model: AcpOptionValue | None = None
 
 
 class AcpOptionSelection(SurfaceModel):
@@ -101,7 +118,24 @@ class AcpOptionPreviewChange(SurfaceModel):
 
 
 def acp_options_scope(resource: AcpAgentResource, cwd: str) -> str:
-    return canonical_digest({"resource": resource.model_dump(mode="json"), "cwd": cwd})
+    return canonical_digest({"resource": resource.model_dump(mode="json", exclude={"default_options"}), "cwd": cwd})
+
+
+def acp_session_digest(
+    node: ResolvedAcpNode,
+    cwd: str,
+    additional_directories: tuple[str, ...],
+    thread_files: Path | None,
+    role: ThreadRole | None,
+) -> str:
+    payload = {
+        "root": node.model_dump(mode="json", exclude={"resource": {"default_options"}}),
+        "cwd": cwd,
+        "additional_directories": (*additional_directories, *((str(thread_files),) if thread_files else ())),
+    }
+    if role != "ordinary":
+        payload["role"] = role
+    return canonical_digest(payload)
 
 
 # These variables belong to the Host's stdio MCP child, not the ACP executable.
@@ -212,7 +246,7 @@ def acp_options(runtime: AcpSessionRuntime) -> tuple[AcpOption, ...]:
             category=item.category,
             value=item.current_value,
             choices=tuple(
-                AcpOptionValue(value=value.value, name=value.name)
+                AcpOptionValue(value=value.value, name=value.name, description=value.description)
                 for choice in item.options
                 for value in (choice.options if isinstance(choice, schema.SessionConfigSelectGroup) else (choice,))
             )
@@ -223,9 +257,59 @@ def acp_options(runtime: AcpSessionRuntime) -> tuple[AcpOption, ...]:
     )
 
 
+async def apply_acp_options(
+    runtime: AcpSessionRuntime,
+    *,
+    defaults: Mapping[str, str | bool],
+    overrides: Mapping[str, str | bool],
+    strict: frozenset[str],
+) -> None:
+    desired = {**defaults, **overrides}
+    options = {option.id: option for option in acp_options(runtime)}
+    for key in sorted(desired, key=lambda key: not (key in options and options[key].is_model)):
+        value = desired[key]
+        option = options.get(key)
+        offered = option is not None and (
+            isinstance(value, bool)
+            if isinstance(option.value, bool)
+            else isinstance(value, str) and bool(value) and any(choice.value == value for choice in option.choices)
+        )
+        error = None
+        if offered and option is not None:
+            if option.value == value:
+                continue
+            try:
+                await runtime.set_config_option(key, value)
+            except (AcpError, RequestError, TimeoutError) as exc:
+                if not runtime.connected:
+                    raise ConnectionError("The ACP option connection closed.") from exc
+                error = exc
+            options = {option.id: option for option in acp_options(runtime)}
+            if error is None and (current := options.get(key)) is not None and current.value == value:
+                continue
+        if key in strict:
+            raise AcpError(
+                "acp_option_invalid", "The ACP Agent could not confirm the selected options. Select them again."
+            ) from error
+        get_logger(__name__).warning("ACP Agent could not apply option %r; using the peer's current value", key)
+    if any(key not in options or options[key].value != desired.get(key) for key in strict):
+        raise AcpError("acp_option_invalid", "The ACP Agent could not confirm the selected options. Select them again.")
+
+
+def _peer_model(runtime: AcpSessionRuntime) -> AcpOptionValue | None:
+    for option in acp_options(runtime):
+        if option.is_model and isinstance(option.value, str) and option.value:
+            return next(
+                (choice for choice in option.choices if choice.value == option.value),
+                AcpOptionValue(value=option.value, name=option.value),
+            )
+    return None
+
+
 @dataclass(slots=True)
 class _Resident:
     digest: str
+    options_scope: str
     runtime: AcpSessionRuntime
     host_tools: AcpHostToolBridge
     resources: AsyncExitStack
@@ -253,12 +337,230 @@ class _ThreadSession:
             await resident.resources.aclose()
 
 
-class AcpSessions:
-    """Keep one connection per Thread and retire it when its authority changes."""
+@dataclass(slots=True)
+class _PreviewResident:
+    runtime: AcpSessionRuntime
+    resources: AsyncExitStack
+    applied: dict[str, str | bool] = field(default_factory=dict)
+    peer_model: AcpOptionValue | None = None
+    needs_reset: bool = False
 
-    def __init__(self) -> None:
+    async def reset(self, setup: AcpSessionSetup) -> bool:
+        try:
+            async with asyncio.timeout(15):
+                if not await self.runtime.close_session():
+                    return False
+                await self.runtime.open_session(setup)
+                await self.runtime.wait_for_model_option(MODEL_OPTION_GRACE_SECONDS)
+        except (AcpError, RequestError, ConnectionError, OSError, TimeoutError):
+            return False
+        self.applied.clear()
+        self.peer_model = _peer_model(self.runtime)
+        self.needs_reset = False
+        return True
+
+
+@dataclass(slots=True)
+class _PreviewSession:
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    resident: _PreviewResident | None = None
+    last_used: float = field(default_factory=monotonic)
+    users: int = 0
+
+    @asynccontextmanager
+    async def use(self) -> AsyncIterator[None]:
+        # A queued request still owns a place when the lock hands off its holder.
+        self.users += 1
+        try:
+            async with self.lock:
+                yield
+        finally:
+            self.users -= 1
+
+    async def retire(self) -> None:
+        if self.resident is not None:
+            resident, self.resident = self.resident, None
+            with CancelScope(shield=True):
+                await resident.resources.aclose()
+
+
+class AcpSessions:
+    """Own separate resident connections for Threads and new-chat previews."""
+
+    def __init__(self, on_options_change: Callable[[str | None], None] | None = None) -> None:
         self._threads: dict[str, _ThreadSession] = {}
+        self._previews: dict[tuple[str, str], _PreviewSession] = {}
+        self._on_options_change = on_options_change
         self._closed = False
+
+    async def preview_options(
+        self, resource: AcpAgentResource, cwd: str, request: AcpOptionPreviewChange | None = None
+    ) -> AcpOptionsPreview:
+        scope = acp_options_scope(resource, cwd)
+        key = (scope, canonical_digest(resource.default_options))
+        if request is not None and request.selection.scope != scope:
+            raise HarnessUiError(
+                "The ACP Agent or workspace changed. Select its options again.", code="acp_option_invalid"
+            )
+        selections = request.selection.values if request is not None else {}
+        change = request.change if request is not None else None
+        target = {**selections, change.id: change.value} if change is not None else selections
+        setup = AcpSessionSetup(cwd=cwd)
+
+        while True:
+            if self._closed:
+                raise HarnessUiError("The ACP session owner is closed.", code="acp_session_unavailable")
+            entry = self._previews.setdefault(key, _PreviewSession())
+            try:
+                async with entry.use():
+                    if self._closed:
+                        raise HarnessUiError("The ACP session owner is closed.", code="acp_session_unavailable")
+                    if self._previews.get(key) is not entry:
+                        continue
+                    try:
+                        result = await self._read_preview(entry, scope, resource, setup, target, change)
+                        if not any(option.is_model for option in result.options):
+                            await entry.retire()
+                    except AcpError as exc:
+                        resident = entry.resident
+                        if (
+                            exc.code != "acp_option_invalid"
+                            or resident is None
+                            or not any(option.is_model for option in acp_options(resident.runtime))
+                        ):
+                            await entry.retire()
+                        raise
+                    except BaseException:
+                        await entry.retire()
+                        raise
+                    finally:
+                        if entry.resident is None:
+                            del self._previews[key]
+                        else:
+                            entry.last_used = monotonic()
+            except AcpError as exc:
+                await self.prune_idle_previews(keep=key)
+                raise HarnessUiError(str(exc), code=exc.code) from exc
+            if entry.resident is not None:
+                await self.prune_idle_previews(keep=key)
+            return result
+
+    async def _read_preview(
+        self,
+        entry: _PreviewSession,
+        scope: str,
+        resource: AcpAgentResource,
+        setup: AcpSessionSetup,
+        target: dict[str, str | bool],
+        change: AcpOptionChange | None,
+    ) -> AcpOptionsPreview:
+        def make_client() -> AcpEnvironmentClient:
+            def options_changed() -> None:
+                current = entry.resident
+                if (
+                    self._on_options_change is not None
+                    and current is not None
+                    and current.runtime.client is client
+                    and current.runtime.session_idle
+                    and not entry.lock.locked()
+                ):
+                    self._on_options_change(None)
+
+            client = AcpEnvironmentClient(on_config_options_change=options_changed)
+            return client
+
+        defaults = resource.default_options
+        desired = {**defaults, **target}
+        while True:
+            resident = entry.resident
+            if resident is not None:
+                model = next((option for option in acp_options(resident.runtime) if option.is_model), None)
+                # A changed model must see the merged options from a clean session when
+                # resource defaults may already have affected model-dependent settings.
+                changing_model = model is not None and model.id in target and target[model.id] != model.value
+                reusable = (
+                    not resident.needs_reset
+                    and not (defaults and changing_model)
+                    and all(desired.get(key) == value for key, value in resident.applied.items())
+                )
+                if not resident.runtime.connected or (not reusable and not await resident.reset(setup)):
+                    await entry.retire()
+                    resident = None
+            reused = resident is not None
+            try:
+                async with asyncio.timeout(15):
+                    if resident is None:
+                        async with AsyncExitStack() as resources:
+                            runtime = await resources.enter_async_context(
+                                AcpSessionRuntime.open(
+                                    local_transport(resource, setup.cwd),
+                                    client=make_client(),
+                                )
+                            )
+                            await runtime.open_session(setup)
+                            await runtime.wait_for_model_option(MODEL_OPTION_GRACE_SECONDS)
+                            resident = entry.resident = _PreviewResident(
+                                runtime, resources.pop_all(), peer_model=_peer_model(runtime)
+                            )
+                    runtime = resident.runtime
+                    if desired:
+                        model = next((option for option in acp_options(runtime) if option.is_model), None)
+                        strict = (
+                            frozenset({change.id}) if change and model and change.id == model.id else frozenset(target)
+                        )
+                        resident.needs_reset = True
+                        try:
+                            await apply_acp_options(runtime, defaults=defaults, overrides=target, strict=strict)
+                        except AcpError as exc:
+                            # A cold catalog may still be discovering a saved option.
+                            options = acp_options(runtime)
+                            if (
+                                exc.code != "acp_option_invalid"
+                                or change is not None
+                                or any(option.is_model for option in options)
+                                or target.keys() <= {option.id for option in options}
+                            ):
+                                raise
+                    if not runtime.connected:
+                        raise ConnectionError("The ACP preview connection closed.")
+                    options = acp_options(runtime)
+                    resident.applied = {item.id: item.value for item in options if desired.get(item.id) == item.value}
+                    resident.needs_reset = False
+                    return AcpOptionsPreview(
+                        scope=scope,
+                        options=options,
+                        commands=acp_commands(runtime) or (),
+                        selections={key: value for key, value in resident.applied.items() if key in target},
+                        peer_model=resident.peer_model,
+                    )
+            except (RequestError, ConnectionError, OSError, TimeoutError) as exc:
+                await entry.retire()
+                if not reused:
+                    raise HarnessUiError(
+                        "Could not read the external ACP options.", code="acp_session_unavailable"
+                    ) from exc
+
+    async def prune_idle_previews(self, *, keep: tuple[str, str] | None = None) -> None:
+        candidates = sorted(
+            (entry.last_used, scope, entry)
+            for scope, entry in self._previews.items()
+            if scope != keep and not entry.users
+        )
+        for last_used, scope, entry in candidates:
+            if len(self._previews) <= PREVIEW_SESSION_LIMIT and monotonic() - last_used < _IDLE_SESSION_SECONDS:
+                break
+            if self._previews.get(scope) is entry and not entry.users and entry.last_used == last_used:
+                await self.retire_preview(scope)
+
+    async def retire_preview(self, scope: tuple[str, str]) -> None:
+        if (entry := self._previews.get(scope)) is not None:
+            async with entry.use():
+                if self._previews.get(scope) is entry:
+                    await entry.retire()
+                    del self._previews[scope]
+
+    async def clear_previews(self) -> None:
+        await asyncio.gather(*(self.retire_preview(scope) for scope in tuple(self._previews)))
 
     @asynccontextmanager
     async def lease(
@@ -289,6 +591,18 @@ class AcpSessions:
             if resident is None:
                 bridge = AcpHostToolBridge(())
                 transport = local_transport(resource, cwd) if channel is None else channel
+
+                def options_changed() -> None:
+                    current = entry.resident
+                    if (
+                        self._on_options_change is not None
+                        and current is not None
+                        and current.runtime.client is client
+                        and current.runtime.session_idle
+                    ):
+                        self._on_options_change(thread_id)
+
+                client = AcpEnvironmentClient(on_config_options_change=options_changed)
                 async with AsyncExitStack() as resources:
                     capabilities = schema.ClientCapabilities(
                         fs=schema.FileSystemCapabilities(read_text_file=True, write_text_file=True),
@@ -304,10 +618,16 @@ class AcpSessions:
                     )
                     runtime = await resources.enter_async_context(
                         AcpSessionRuntime.open(
-                            transport, host_tools=bridge, same_network=channel is None, capabilities=capabilities
+                            transport,
+                            client=client,
+                            host_tools=bridge,
+                            same_network=channel is None,
+                            capabilities=capabilities,
                         )
                     )
-                    resident = entry.resident = _Resident(digest, runtime, bridge, resources.pop_all())
+                    resident = entry.resident = _Resident(
+                        digest, acp_options_scope(resource, cwd), runtime, bridge, resources.pop_all()
+                    )
             try:
                 yield resident
             except BaseException as exc:
@@ -369,11 +689,14 @@ class AcpSessions:
             and resident.runtime.session_id == session_id
         )
 
-    def options(self, thread_id: str) -> tuple[AcpOption, ...]:
+    def options(self, thread_id: str, *, scope: str | None = None) -> tuple[AcpOption, ...]:
         entry = self._threads.get(thread_id)
-        if entry is None or entry.resident is None:
+        resident = entry.resident if entry is not None else None
+        if resident is None or (
+            scope is not None and (scope != resident.options_scope or not resident.runtime.connected)
+        ):
             return ()
-        return acp_options(entry.resident.runtime)
+        return acp_options(resident.runtime)
 
     def commands(self, thread_id: str) -> tuple[AcpCommand, ...] | None:
         entry = self._threads.get(thread_id)
@@ -435,4 +758,4 @@ class AcpSessions:
 
     async def close(self) -> None:
         self._closed = True
-        await asyncio.gather(*(self.retire(thread_id) for thread_id in tuple(self._threads)))
+        await asyncio.gather(self.clear_previews(), *(self.retire(thread_id) for thread_id in tuple(self._threads)))

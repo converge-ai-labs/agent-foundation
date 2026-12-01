@@ -19,6 +19,14 @@ import {
 } from "./composer-settings";
 import panelStyles from "./composer-settings.module.css";
 
+export function acpOptionsKey(
+  threadId: string,
+  agentId?: string,
+  continuation?: string | null,
+) {
+  return ["thread", threadId, "acp-options", agentId, continuation] as const;
+}
+
 export function useAcpOptions(
   threadId: string,
   enabled: boolean,
@@ -27,17 +35,12 @@ export function useAcpOptions(
   continuation?: string | null,
 ) {
   const { client } = useTransport();
-  return useQuery({
-    queryKey: [
-      "thread",
-      threadId,
-      "acp-options",
-      agentId,
-      continuation,
-    ] as const,
+  return useQuery<Schema<"AcpOption">[]>({
+    queryKey: acpOptionsKey(threadId, agentId, continuation),
     enabled: enabled && !active,
     retry: false,
     refetchOnWindowFocus: false,
+    staleTime: ({ state }) => (acpModelOption(state.data) ? Infinity : 0),
     queryFn: ({ signal }) =>
       result(
         client.GET("/api/threads/{thread_id}/acp-options", {
@@ -69,13 +72,7 @@ export function useAcpOptionChange(
       change: Schema<"AcpOptionChange">;
       threadId: string;
       scopeKey: string;
-      queryKey: readonly [
-        "thread",
-        string,
-        "acp-options",
-        string | undefined,
-        string | null | undefined,
-      ];
+      queryKey: ReturnType<typeof acpOptionsKey>;
     }) =>
       result(
         transport.client.PUT("/api/threads/{thread_id}/acp-options", {
@@ -105,13 +102,7 @@ export function useAcpOptionChange(
       change,
       threadId,
       scopeKey,
-      queryKey: [
-        "thread",
-        threadId,
-        "acp-options",
-        agentId,
-        continuation,
-      ] as const,
+      queryKey: acpOptionsKey(threadId, agentId, continuation),
     });
   };
   const retry = () => {
@@ -130,6 +121,7 @@ export function useAcpOptionChange(
 export function acpRunBlock({
   agentName,
   hasData,
+  hasModel,
   isFetching,
   isError,
   error,
@@ -143,6 +135,7 @@ export function acpRunBlock({
 }: {
   agentName: string;
   hasData: boolean;
+  hasModel: boolean;
   isFetching: boolean;
   isError: boolean;
   error: unknown;
@@ -175,7 +168,7 @@ export function acpRunBlock({
     };
   // Check isFetching before isError so TanStack Query v5 retries immediately
   // transition back to loading while a prior error is still retained.
-  if (isFetching || (!hasData && !isError))
+  if ((isFetching && (!hasModel || isError)) || (!hasData && !isError))
     return {
       kind: "loading",
       message: hasData
@@ -263,7 +256,11 @@ export function AcpOptions({
     <AcpOptionFields
       options={options.data}
       preset={preset}
-      loading={options.isFetching}
+      loading={
+        select.isPending ||
+        (options.isFetching &&
+          (options.isError || !acpModelOption(options.data)))
+      }
       disabled={active || select.isPending}
       error={select.error ?? options.error}
       onChange={select.mutate}
@@ -299,9 +296,10 @@ export function AcpOptionFields({
     const model = isModelOption(option);
     return (option.choices ?? [])
       .filter(({ value }) => value !== "")
-      .map(({ name, value }) => ({
+      .map(({ name, value, description }) => ({
         label: name,
         value,
+        description: description ?? undefined,
         icon: model ? (
           <ModelIcon
             name={name}

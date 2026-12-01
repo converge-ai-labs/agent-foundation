@@ -3892,6 +3892,8 @@ export interface components {
             value: string;
             /** Name */
             name: string;
+            /** Description */
+            description?: string | null;
         };
         /** AcpOptionsPreview */
         AcpOptionsPreview: {
@@ -3908,6 +3910,7 @@ export interface components {
             selections?: {
                 [key: string]: string | boolean;
             };
+            peer_model?: components["schemas"]["AcpOptionValue"] | null;
         };
         /** AcpPresetView */
         AcpPresetView: {
@@ -11393,7 +11396,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "configuration" | "catalog" | "project" | "thread" | "root_operation" | "child_execution" | "thread_work" | "thread_links" | "acp_commands" | "connector_offers" | "draft" | "inbox";
+            kind: "configuration" | "catalog" | "project" | "thread" | "root_operation" | "child_execution" | "thread_work" | "thread_links" | "acp_commands" | "acp_options" | "connector_offers" | "draft" | "inbox";
             /**
              * Root Thread Id
              * @default null

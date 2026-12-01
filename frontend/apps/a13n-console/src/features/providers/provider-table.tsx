@@ -16,6 +16,7 @@ import { ProviderIcon } from "../../shared/identity";
 import styles from "../../shared/shared.module.css";
 import { providerCategory, type ProviderCategoryValue } from "./categories";
 import { CredentialsPill, type CredentialState } from "./credentials-pill";
+import providerStyles from "./providers.module.css";
 
 /**
  * What every provider category has in common. Category modules translate their
@@ -27,6 +28,7 @@ export interface ProviderRow {
   name: string;
   /** Definition display name, shown as the secondary line. */
   definition?: string | null;
+  annotation?: string;
   /** Brand identity for the tile. */
   type: string;
   credentials?: CredentialState;
@@ -54,6 +56,8 @@ export function ProviderTable<T extends { id: string }>({
   action,
   notice,
   emptyAction,
+  embeddedTitle,
+  suppressEmpty = false,
 }: {
   category: ProviderCategoryValue;
   items?: readonly T[];
@@ -75,15 +79,27 @@ export function ProviderTable<T extends { id: string }>({
    */
   action?: ReactNode;
   emptyAction?: ReactNode;
+  embeddedTitle?: string;
+  suppressEmpty?: boolean;
 }) {
   const { t } = useTranslation();
   const entry = providerCategory(category);
+  const actions = embeddedTitle ? (
+    action && (
+      <div className={providerStyles.embeddedToolbar}>
+        <h3>{embeddedTitle}</h3>
+        {action}
+      </div>
+    )
+  ) : (
+    <PageActions>{action}</PageActions>
+  );
   const opens = (item: T) =>
     !!onRowActivate && (canActivateRow?.(item) ?? true);
   if (error && !items?.length)
     return (
       <div className={styles.stack}>
-        <PageActions>{action}</PageActions>
+        {actions}
         {notice}
         <ErrorNotice error={error} />
       </div>
@@ -91,9 +107,19 @@ export function ProviderTable<T extends { id: string }>({
   if (isPending)
     return (
       <div className={styles.stack}>
-        <PageActions>{action}</PageActions>
+        {actions}
         {notice}
         <Loading variant="table" columns={4} />
+      </div>
+    );
+  if (!items?.length && (suppressEmpty || embeddedTitle))
+    return (
+      <div className={styles.stack}>
+        {actions}
+        {notice}
+        {!suppressEmpty && (
+          <p className={providerStyles.notice}>{t(entry.emptyTitle)}</p>
+        )}
       </div>
     );
   if (!items?.length)
@@ -110,7 +136,7 @@ export function ProviderTable<T extends { id: string }>({
     );
   return (
     <div className={styles.stack}>
-      <PageActions>{action}</PageActions>
+      {actions}
       {notice}
       <ResourceTable
         items={items}
@@ -144,6 +170,13 @@ export function ProviderTable<T extends { id: string }>({
                   icon={<ProviderIcon type={value.type} />}
                   name={value.name}
                   description={value.definition ?? undefined}
+                  badge={
+                    value.annotation && (
+                      <small className={providerStyles.rowAnnotation}>
+                        {value.annotation}
+                      </small>
+                    )
+                  }
                   resourceId={value.id}
                 />
               );

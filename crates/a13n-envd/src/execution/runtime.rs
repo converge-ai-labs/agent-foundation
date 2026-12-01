@@ -66,7 +66,6 @@ impl Runtime {
         let directory = tempfile::Builder::new()
             .prefix("session-")
             .tempdir_in(parent)?;
-        let executable = std::env::current_exe()?;
         protected.push(state.generation().to_path_buf());
         super::vm::persist_backend(directory.path(), vm.backend)?;
         let directory = directory.keep();
@@ -89,35 +88,36 @@ impl Runtime {
                 stage.send_replace(next);
                 Ok(())
             };
-            let connected =
-                async {
-                    check("prepare")?;
-                    let mut plan = Plan::prepare(
-                        &vm,
-                        worker,
-                        &directory,
-                        &executable,
-                        &config.sandbox,
-                        &config.grant_sources,
-                        &protected,
-                    )
-                    .await?;
-                    check("runtime_create")?;
-                    backend = Some(Backend::new(plan.backend, &plan.home).await.map_err(
-                        |error| {
+            let connected = async {
+                check("prepare")?;
+                let mut plan = Plan::prepare(
+                    &vm,
+                    worker,
+                    &directory,
+                    None,
+                    &config.sandbox,
+                    &config.grant_sources,
+                    &protected,
+                )
+                .await?;
+                check("runtime_create")?;
+                backend = Some(
+                    Backend::new(plan.backend, state.generation(), &plan.home)
+                        .await
+                        .map_err(|error| {
                             if error.kind() == io::ErrorKind::Unsupported {
                                 error
                             } else {
                                 plan.failure("runtime_create", error)
                             }
-                        },
-                    )?);
-                    check("vm_start")?;
-                    backend.as_mut().unwrap().start(&plan, &check).await?;
-                    check("worker_connect")?;
-                    plan.connect().await
-                }
-                .await;
+                        })?,
+                );
+                check("vm_start")?;
+                backend.as_mut().unwrap().start(&plan, &check).await?;
+                check("worker_connect")?;
+                plan.connect(deadline).await
+            }
+            .await;
             match connected {
                 Ok(client) => {
                     let mut closed = client.closed();

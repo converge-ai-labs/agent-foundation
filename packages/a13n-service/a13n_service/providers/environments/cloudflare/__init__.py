@@ -42,6 +42,7 @@ class Management(ManagementBackend):
         state: EnvironmentState | None,
         runtime: Gateway | None,
         operation_id: str,
+        smoke: bool = False,
     ) -> None:
         super().__init__(state)
         self.configuration = configuration
@@ -50,6 +51,7 @@ class Management(ManagementBackend):
             raise TypeError("Cloudflare requires a gateway")
         self.runtime = runtime
         self.operation_id = operation_id
+        self.smoke = smoke
 
     @property
     def environment_id(self) -> str:
@@ -145,6 +147,8 @@ class Management(ManagementBackend):
                 async with self.runtime.session(self.environment_id):
                     pass
             except EnvironmentProviderError as error:
+                if self.smoke:
+                    raise provider_error(KEY, "cloudflare_envd_handshake_failed", Category.UNAVAILABLE) from error
                 if error.category not in {Category.UNAVAILABLE, Category.TIMEOUT}:
                     raise
                 return Pending(self.state, settled=True)
@@ -179,6 +183,7 @@ def smoke_gateway(endpoint: str, environment_id: str, secret: SecretStr, policy:
         state=None,
         runtime=Gateway(account, secret),
         operation_id=environment_id,
+        smoke=True,
     )
 
 

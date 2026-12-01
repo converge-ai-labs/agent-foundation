@@ -20,11 +20,37 @@ use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
-use tokio::io::AsyncWriteExt;
+use tokio::{io::AsyncWriteExt, time::Instant};
 use zeroize::Zeroize;
 
 const GUEST_DIRECTORY: &str = "/opt/a13n-worker";
 const GUEST_BINARY: &str = "/opt/a13n-worker/envd";
+
+#[cfg(a13n_embedded_guest_worker)]
+static EMBEDDED_GUEST_WORKER_GZ: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/guest-worker.bin.gz"));
+
+async fn stage_guest_worker(destination: PathBuf, executable: Option<&Path>) -> io::Result<u64> {
+    if let Some(executable) = executable {
+        return tokio::fs::copy(executable, destination).await;
+    }
+    #[cfg(a13n_embedded_guest_worker)]
+    return tokio::task::spawn_blocking(move || {
+        let mut worker = flate2::read::GzDecoder::new(EMBEDDED_GUEST_WORKER_GZ);
+        io::copy(&mut worker, &mut fs::File::create(destination)?)
+    })
+    .await?;
+    #[cfg(not(a13n_embedded_guest_worker))]
+    tokio::fs::copy(std::env::current_exe()?, destination).await
+}
+
+#[cfg(test)]
+fn private_test_dir() -> tempfile::TempDir {
+    tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .unwrap()
+}
 
 // Observe abandonment only between SDK calls: dropping an in-flight SDK future
 // is not a barrier for its background filesystem work or process reaping.
@@ -84,6 +110,7 @@ pub(crate) struct Plan {
     cpus: u8,
     memory_mib: u32,
     worker_bytes: u64,
+    started_at: Instant,
     mounts: Vec<Mount>,
     token: zeroize::Zeroizing<[u8; 32]>,
     limits: crate::config::DaemonLimits,
@@ -95,11 +122,12 @@ impl Plan {
         vm: &eip::VmIsolation,
         worker: WorkerConfig,
         directory: &Path,
-        executable: &Path,
+        executable: Option<&Path>,
         ceiling: &Sandbox,
         sources: &[GrantSource],
         protected: &[PathBuf],
     ) -> io::Result<Self> {
+        let started_at = Instant::now();
         guest::validate(&worker)?;
         fs::set_permissions(directory, fs::Permissions::from_mode(0o700))?;
         let cpus = u8::try_from(vm.cpus)
@@ -215,8 +243,9 @@ impl Plan {
         let control = directory.join("control");
         fs::create_dir(&control)?;
         fs::set_permissions(&control, fs::Permissions::from_mode(0o755))?;
-        let worker_bytes = tokio::fs::copy(executable, control.join("envd")).await?;
-        fs::set_permissions(control.join("envd"), fs::Permissions::from_mode(0o555))?;
+        let guest_binary = control.join("envd");
+        let worker_bytes = stage_guest_worker(guest_binary.clone(), executable).await?;
+        fs::set_permissions(guest_binary, fs::Permissions::from_mode(0o555))?;
         let mut token = zeroize::Zeroizing::new([0; 32]);
         getrandom::fill(token.as_mut()).map_err(|error| io::Error::other(error.to_string()))?;
         let limits = worker.limits.clone();
@@ -259,6 +288,7 @@ impl Plan {
             cpus,
             memory_mib: vm.memory_mib,
             worker_bytes,
+            started_at,
             mounts,
             token,
             limits,
@@ -273,14 +303,25 @@ impl Plan {
             serde_json::json!({
                 "level": "warn", "event": "a13n-envd.vm_start_failed",
                 "backend": self.backend, "stage": stage,
+                "elapsed_ms": self.started_at.elapsed().as_millis(),
                 "memory_mib": self.memory_mib, "worker_bytes": self.worker_bytes,
                 "error": cause.chars().take(2048).collect::<String>(),
             })
         );
-        let advice = if stage == "bootstrap_copy" && cause.contains("No space left on device") {
-            "guest bootstrap temporary storage is full; increase memory_mib or use a smaller worker executable"
-        } else {
-            "inspect the Envd vm_start_failed diagnostic for the SDK cause"
+        let missing_file = cause
+            .to_ascii_lowercase()
+            .contains("no such file or directory");
+        let advice = match stage {
+            "bootstrap_copy" if cause.contains("No space left on device") => {
+                "guest bootstrap storage is full; free storage for the VM or use a smaller worker executable"
+            }
+            "vm_start" if missing_file => {
+                "use a guest image with /bin/sleep and its required loader"
+            }
+            "worker_exec" if missing_file => {
+                "use a guest image that can run the Envd worker for this architecture, including its executable loader"
+            }
+            _ => "inspect the Envd vm_start_failed diagnostic for the SDK cause",
         };
         io::Error::other(format!(
             "{:?} VM {stage} failed (memory_mib={}, worker_bytes={}): {advice}",
@@ -296,8 +337,10 @@ impl Plan {
         Ok(())
     }
 
-    pub async fn connect(&mut self) -> io::Result<Client> {
-        let connected = tokio::time::timeout(Duration::from_secs(30), async {
+    pub async fn connect(&mut self, deadline: Instant) -> io::Result<Client> {
+        let now = Instant::now();
+        let deadline = deadline.min(now + Duration::from_secs(30));
+        let connected = tokio::time::timeout_at(deadline, async {
             loop {
                 // A forwarding listener can accept before the guest listener exists.
                 // Retry bootstrap only; no EIP operation has been admitted yet.
@@ -331,7 +374,10 @@ impl Plan {
         .map_err(|_| {
             io::Error::new(
                 io::ErrorKind::TimedOut,
-                "VM worker_connect timed out after 30 seconds",
+                format!(
+                    "VM worker_connect timed out after {} ms",
+                    deadline.saturating_duration_since(now).as_millis()
+                ),
             )
         })
         .and_then(|result| result);
@@ -394,21 +440,22 @@ pub(crate) fn reclaim_generation(generation: &Path) -> io::Result<()> {
     if !directory.exists() {
         return Ok(());
     }
-    let directory = directory.to_path_buf();
     std::thread::spawn(move || {
         tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()?
             .block_on(async {
                 let mut first_error = None;
-                for entry in fs::read_dir(directory)? {
+                for entry in fs::read_dir(&directory)? {
+                    let session = entry
+                        .as_ref()
+                        .map_or_else(|_| directory.clone(), |entry| entry.path());
+                    let mut parsed_backend = None;
                     let result = async {
-                        let entry = entry?;
-                        if !entry.file_type()?.is_dir() {
+                        if !entry?.file_type()?.is_dir() {
                             return Err(io::Error::other("invalid VM state directory"));
                         }
-                        let manifest = entry.path().join("backend.json");
-                        let backend = match fs::read(&manifest) {
+                        let backend = match fs::read(session.join("backend.json")) {
                             Ok(bytes) => {
                                 serde_json::from_slice(&bytes).map_err(io::Error::other)?
                             }
@@ -416,10 +463,10 @@ pub(crate) fn reclaim_generation(generation: &Path) -> io::Result<()> {
                             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
                             Err(error) => return Err(error),
                         };
-                        let mut backend =
-                            Backend::new(backend, &entry.path().join("runtime")).await?;
+                        parsed_backend = Some(backend);
+                        let mut backend = Backend::reopen(backend, &session.join("runtime"))?;
                         backend.remove().await?;
-                        staging::reclaim(&entry.path())
+                        staging::reclaim(&session)
                     }
                     .await;
                     if let Err(error) = result {
@@ -427,6 +474,7 @@ pub(crate) fn reclaim_generation(generation: &Path) -> io::Result<()> {
                             "{}",
                             serde_json::json!({
                                 "level": "error", "event": "a13n-envd.vm_generation_cleanup_failed",
+                                "directory": session.to_string_lossy(), "backend": parsed_backend,
                                 "error": error.to_string().chars().take(2048).collect::<String>(),
                             })
                         );
@@ -452,13 +500,23 @@ pub(crate) enum Backend {
 }
 
 impl Backend {
-    pub async fn new(backend: eip::VmBackend, home: &Path) -> io::Result<Self> {
+    pub async fn new(backend: eip::VmBackend, _generation: &Path, home: &Path) -> io::Result<Self> {
+        #[cfg(feature = "vm-microsandbox")]
+        if backend == eip::VmBackend::Microsandbox {
+            return microsandbox::Backend::new(_generation, home)
+                .await
+                .map(Box::new)
+                .map(Self::Microsandbox);
+        }
+        Self::reopen(backend, home)
+    }
+
+    fn reopen(backend: eip::VmBackend, home: &Path) -> io::Result<Self> {
         match backend {
             #[cfg(feature = "vm-boxlite")]
             eip::VmBackend::Boxlite => boxlite::Backend::new(home).map(Box::new).map(Self::Boxlite),
             #[cfg(feature = "vm-microsandbox")]
-            eip::VmBackend::Microsandbox => microsandbox::Backend::new(home)
-                .await
+            eip::VmBackend::Microsandbox => microsandbox::Backend::reopen(home)
                 .map(Box::new)
                 .map(Self::Microsandbox),
             #[allow(unreachable_patterns)]

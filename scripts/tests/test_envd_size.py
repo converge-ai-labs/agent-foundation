@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import gzip
 import importlib.util
 import json
 import subprocess
@@ -43,7 +44,26 @@ def test_vm_archive_must_have_one_complete_copy(tmp_path, copies):
     archive.write_bytes(b"compressed")
     report = size.measure(binary, archive, "x86_64-unknown-linux-gnu", "vm", tmp_path)
     assert report["microsandbox_copies"] == copies
+    assert report["guest_worker_copies"] is None
     assert report["passed"] is (copies == 1)
+
+
+@pytest.mark.parametrize("copies", [0, 1, 2])
+def test_vm_guest_worker_must_have_one_complete_copy_when_built(tmp_path, copies):
+    output = tmp_path / "build/a13n-envd-test/out"
+    output.mkdir(parents=True)
+    runtime = b"Microsandbox runtime archive bytes"
+    worker = gzip.compress(b"slim Envd ELF")
+    (output / "microsandbox-runtime.tar.gz").write_bytes(runtime)
+    (output / "guest-worker.bin.gz").write_bytes(worker)
+    binary, archive = tmp_path / "binary", tmp_path / "archive"
+    binary.write_bytes(b"ELF" + runtime + worker * copies)
+    archive.write_bytes(b"compressed")
+    report = size.measure(binary, archive, "x86_64-unknown-linux-gnu", "vm", tmp_path)
+    assert report["microsandbox_copies"] == 1
+    assert report["guest_worker_copies"] == copies
+    assert report["passed"] is (copies == 1)
+    assert report["errors"] == ([] if copies == 1 else ["Expected exactly one embedded guest worker archive"])
 
 
 @pytest.mark.parametrize("extension", ["tar.gz", "zip"])

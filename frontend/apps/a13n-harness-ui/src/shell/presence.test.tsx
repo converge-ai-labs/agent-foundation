@@ -1,11 +1,16 @@
 // @vitest-environment jsdom
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  QueryClient,
+  QueryClientProvider,
+  QueryObserver,
+} from "@tanstack/react-query";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
 import { createTransport, type Schema } from "../transport/client";
 import { TransportContext } from "../transport/context";
+import * as events from "../transport/events";
 import { useLiveWorkbench } from "./presence";
 
 afterEach(() => {
@@ -120,3 +125,109 @@ it.each([true, false])(
     }
   },
 );
+
+it("routes ACP option invalidations to the matching active queries without prewarming idle chats", async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(
+      async () =>
+        new Response(JSON.stringify({ sources: [] }), {
+          headers: { "Content-Type": "application/json" },
+        }),
+    ),
+  );
+  let receive!: (event?: Schema<"SummaryInvalidation">) => void;
+  vi.spyOn(events, "watchSummary").mockImplementation(
+    (_transport, invalidate) => {
+      receive = invalidate;
+      return Object.assign(vi.fn(), { restart: vi.fn(), retry: vi.fn() });
+    },
+  );
+  const queries = new QueryClient({
+    defaultOptions: { queries: { staleTime: Infinity } },
+  });
+  const preview = {
+    queryKey: ["acp-agent-options", "scope"],
+    queryFn: vi.fn(async () => ({})),
+  };
+  const override = {
+    queryKey: ["new-acp-options", "draft", "scope"],
+    queryFn: vi.fn(async () => ({})),
+  };
+  const active = {
+    queryKey: ["thread", "active", "acp-options"],
+    queryFn: vi.fn(async () => []),
+  };
+  const idle = {
+    queryKey: ["thread", "idle", "acp-options"],
+    queryFn: vi.fn(async () => []),
+  };
+  const detail = {
+    queryKey: ["thread", "active", "detail"],
+    queryFn: vi.fn(async () => ({})),
+  };
+  const observers: (() => void)[] = [];
+  for (const query of [preview, override, active, idle, detail]) {
+    await queries.fetchQuery(query);
+    if (query !== idle)
+      observers.push(
+        new QueryObserver(queries, {
+          ...query,
+          enabled: query !== preview,
+        }).subscribe(() => {}),
+      );
+  }
+  const unauthorized = vi.fn();
+  const transport = createTransport("fixture", unauthorized);
+  const view = renderHook(
+    () =>
+      useLiveWorkbench(
+        { display_name: "Owner", color: "#2563eb" },
+        false,
+        unauthorized,
+      ),
+    {
+      wrapper: ({ children }: { children: ReactNode }) => (
+        <QueryClientProvider client={queries}>
+          <TransportContext value={transport}>
+            <MemoryRouter>{children}</MemoryRouter>
+          </TransportContext>
+        </QueryClientProvider>
+      ),
+    },
+  );
+  try {
+    await act(async () => {
+      receive({
+        kind: "acp_options",
+        epoch: "epoch",
+        sequence: 1,
+        thread_id: "active",
+      });
+      await vi.advanceTimersByTimeAsync(200);
+    });
+    expect(active.queryFn).toHaveBeenCalledTimes(2);
+    expect(detail.queryFn).toHaveBeenCalledTimes(2);
+    expect(preview.queryFn).toHaveBeenCalledOnce();
+    expect(override.queryFn).toHaveBeenCalledOnce();
+    expect(queries.getQueryState(idle.queryKey)?.isInvalidated).toBe(false);
+
+    await act(async () => {
+      receive({ kind: "acp_options", epoch: "epoch", sequence: 2 });
+      await vi.advanceTimersByTimeAsync(200);
+    });
+    expect(active.queryFn).toHaveBeenCalledTimes(3);
+    expect(override.queryFn).toHaveBeenCalledTimes(2);
+    expect(preview.queryFn).toHaveBeenCalledOnce();
+    expect(queries.getQueryState(preview.queryKey)?.isInvalidated).toBe(true);
+    expect(idle.queryFn).toHaveBeenCalledOnce();
+    expect(queries.getQueryState(idle.queryKey)?.isInvalidated).toBe(true);
+    expect(detail.queryFn).toHaveBeenCalledTimes(2);
+  } finally {
+    view.unmount();
+    for (const stop of observers) stop();
+    transport.close();
+    queries.clear();
+  }
+});

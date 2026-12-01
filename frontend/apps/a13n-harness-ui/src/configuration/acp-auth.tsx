@@ -1,4 +1,4 @@
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button } from "a13n-ui";
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
@@ -13,8 +13,16 @@ import { useTransport } from "../transport/context";
 import { result, type Schema } from "../transport/client";
 import { McpInput } from "../conversations/mcp-inputs";
 
+export type AcpConnectionStatus =
+  Schema<"AcpAuthStatus">["state"] | "checking" | "unavailable";
+
 type AcpAuthTarget =
-  | { agentId: string; candidate?: never }
+  | {
+      agentId: string;
+      candidate?: never;
+      revision?: string;
+      onStatus?: (status: AcpConnectionStatus) => void;
+    }
   | {
       agentId?: never;
       candidate: Schema<"AcpAgentCandidate">;
@@ -27,6 +35,7 @@ export function AcpAuth(target: AcpAuthTarget) {
   const { agentId, candidate } = target;
   const { t } = useTranslation();
   const { client } = useTransport();
+  const queries = useQueryClient();
   const navigate = useNavigate();
   const [search] = useSearchParams();
   const returnThread = search.get("returnThread");
@@ -51,7 +60,11 @@ export function AcpAuth(target: AcpAuthTarget) {
           }),
         );
   const probe = useQuery({
-    queryKey: ["acp-auth", agentId ?? candidate],
+    queryKey: [
+      "acp-auth",
+      agentId ?? candidate,
+      target.candidate ? undefined : target.revision,
+    ],
     queryFn: ({ signal }) => request({ action: "probe" }, signal),
     enabled: !target.candidate || target.detected,
     refetchOnMount: "always",
@@ -65,7 +78,18 @@ export function AcpAuth(target: AcpAuthTarget) {
     },
     onSuccess: async () => {
       setReauth(false);
-      await probe.refetch();
+      await Promise.all([
+        probe.refetch(),
+        queries.invalidateQueries(
+          {
+            predicate: ({ queryKey: [kind, , section] }) =>
+              kind === "acp-agent-options" ||
+              kind === "new-acp-options" ||
+              (kind === "thread" && section === "acp-options"),
+          },
+          { cancelRefetch: false },
+        ),
+      ]);
     },
   });
   const start = useMutation({
@@ -85,6 +109,16 @@ export function AcpAuth(target: AcpAuthTarget) {
       navigate(`/threads/${encodeURIComponent(thread.thread_id)}?compose=1`),
   });
   const status = probe.data;
+  const onStatus = target.candidate ? undefined : target.onStatus;
+  const readiness =
+    auth.isPending || probe.isPending || probe.isFetching
+      ? "checking"
+      : probe.isError
+        ? "unavailable"
+        : (status?.state ?? "unavailable");
+  useEffect(() => {
+    onStatus?.(readiness);
+  }, [onStatus, readiness]);
   const ready = status?.state === "ready";
   const canContinue =
     !auth.isPending &&

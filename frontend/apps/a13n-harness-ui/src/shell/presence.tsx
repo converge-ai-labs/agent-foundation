@@ -161,6 +161,19 @@ export function useLiveWorkbench(
         });
         return;
       }
+      if (event?.kind === "acp_options") {
+        refresh((query) => {
+          const [kind, id, section] = query.queryKey;
+          return event.thread_id
+            ? kind === "thread" &&
+                id === event.thread_id &&
+                (section === "acp-options" || section === "detail")
+            : (kind === "acp-agent-options" && id !== "settings") ||
+                kind === "new-acp-options" ||
+                (kind === "thread" && section === "acp-options");
+        });
+        return;
+      }
       if (event?.kind === "thread_links") {
         refresh(
           (query) =>

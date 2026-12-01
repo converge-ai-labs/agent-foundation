@@ -1,12 +1,15 @@
 """Cloudflare account-scoped operations and the bundled gateway compiler inputs."""
 
 import asyncio
+import hashlib
 import json
 import os
 import re
 import shutil
 import signal
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from functools import cache
 from importlib.resources import files
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -21,6 +24,9 @@ REGISTRY = "registry.cloudflare.com"
 DO_CLASS = "Environment"
 MARKER = "A13N_DEPLOYMENT_ID"
 IMAGE_MARKER = "dev.a13n.deployment"
+SOURCE_DIGEST_MARKER = "dev.a13n.source_digest"
+# Increase this revision when changing the bundled Worker or its Wrangler configuration.
+GATEWAY_REVISION = 1
 MANIFEST_TYPES = ", ".join(
     (
         "application/vnd.oci.image.manifest.v1+json",
@@ -29,6 +35,21 @@ MANIFEST_TYPES = ", ".join(
         "application/vnd.docker.distribution.manifest.list.v2+json",
     )
 )
+
+
+type CancellationCheck = Callable[[], Awaitable[bool]]
+
+
+class DeploymentCancelled(Exception):
+    """A durable cancellation request stopped a deployment subprocess."""
+
+
+@cache
+def current_worker_digest() -> str:
+    bundle = files(__package__)
+    return hashlib.sha256(
+        bundle.joinpath("worker.mjs").read_bytes() + bundle.joinpath("wrangler.jsonc").read_bytes()
+    ).hexdigest()
 
 
 class CloudFailure(Exception):
@@ -51,10 +72,20 @@ def checked_id(value: Any) -> str:
 
 
 async def command(
-    binary: Path, *args: str, cwd: Path, env: dict[str, str], stdin: bytes | None = None, seconds: int, code: str
-) -> None:
+    binary: Path,
+    *args: str,
+    cwd: Path,
+    env: dict[str, str],
+    stdin: bytes | None = None,
+    seconds: int,
+    code: str,
+    cancelled: CancellationCheck | None = None,
+    capture: bool = False,
+) -> bytes | None:
     if not binary.is_absolute():
         raise CloudFailure("deployment_tool_unavailable", terminal=True)
+    if cancelled is not None and await cancelled():
+        raise DeploymentCancelled
     try:
         process = await asyncio.create_subprocess_exec(
             binary,
@@ -63,25 +94,31 @@ async def command(
             env=env,
             stdin=asyncio.subprocess.DEVNULL if stdin is None else asyncio.subprocess.PIPE,
             start_new_session=True,
-            stdout=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE if capture else asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.DEVNULL,
         )
     except OSError:
         raise CloudFailure("deployment_tool_unavailable", terminal=True) from None
+    output = asyncio.create_task(process.communicate(stdin))
     try:
         async with asyncio.timeout(seconds):
-            await process.communicate(stdin)
-    except (TimeoutError, asyncio.CancelledError) as error:
+            if cancelled is not None:
+                while not (await asyncio.wait({output}, timeout=2))[0]:
+                    if await cancelled():
+                        raise DeploymentCancelled
+            stdout, _ = await asyncio.shield(output)
+    except BaseException as error:
         try:
             os.killpg(process.pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
-        await process.wait()
-        if isinstance(error, asyncio.CancelledError):
-            raise
-        raise CloudFailure(code) from None
+        await output
+        if isinstance(error, TimeoutError):
+            raise CloudFailure(code) from None
+        raise
     if process.returncode:
         raise CloudFailure(code)
+    return stdout
 
 
 def tool_environment(directory: Path) -> dict[str, str]:
@@ -107,6 +144,7 @@ class Cloud:
     deployment: str
     image: str
     api_token: str = field(repr=False)
+    cancelled: CancellationCheck | None = field(default=None, repr=False)
 
     @property
     def script(self) -> str:
@@ -255,7 +293,7 @@ class Cloud:
             raise CloudFailure("registry_invalid_digest")
         return value
 
-    async def owned_image(self, password: str, expected: str | None = None) -> str | None:
+    async def owned_image(self, password: str) -> tuple[str, str | None] | None:
         response = await self.registry("GET", password)
         if response.status_code == 404:
             return None
@@ -269,18 +307,44 @@ class Cloud:
             or not isinstance(manifest.get("annotations"), dict)
             or manifest["annotations"].get(IMAGE_MARKER) != self.deployment
             or not re.fullmatch(r"sha256:[a-f0-9]{64}", digest)
-            or (expected is not None and digest != expected)
         ):
             raise CloudFailure("image_ownership_mismatch", terminal=True)
-        return digest
+        return digest, manifest["annotations"].get(SOURCE_DIGEST_MARKER)
 
     async def mirror(self) -> str:
         password = await self.registry_password()
-        if digest := await self.owned_image(password):
-            return digest
         with TemporaryDirectory(prefix="a13n-cloudflare-") as temp:
             directory = Path(temp)
             env = tool_environment(directory)
+            repository, pinned, source_digest = self.image.partition("@")
+            if not pinned:
+                repository, _ = self.image.rsplit(":", 1)
+                source_digest = (
+                    (
+                        await command(
+                            self.settings.regctl,
+                            "manifest",
+                            "digest",
+                            "--platform",
+                            "linux/amd64",
+                            self.image,
+                            cwd=directory,
+                            env=env,
+                            seconds=30,
+                            code="image_source_unavailable",
+                            cancelled=self.cancelled,
+                            capture=True,
+                        )
+                        or b""
+                    )
+                    .decode(errors="replace")
+                    .strip()
+                )
+            if not re.fullmatch(r"sha256:[a-f0-9]{64}", source_digest):
+                raise CloudFailure("image_source_invalid_digest")
+            existing = await self.owned_image(password)
+            if existing is not None and existing[1] == source_digest:
+                return existing[0]
             await command(
                 self.settings.regctl,
                 "registry",
@@ -294,24 +358,29 @@ class Cloud:
                 stdin=password.encode(),
                 seconds=10,
                 code="registry_login_failed",
+                cancelled=self.cancelled,
             )
             await command(
                 self.settings.regctl,
                 "image",
                 "mod",
-                self.image,
+                f"{repository}@{source_digest}",
                 "--create",
                 f"{REGISTRY}/{self.image_repo}:gateway",
                 "--annotation",
                 f"{IMAGE_MARKER}={self.deployment}",
+                "--annotation",
+                f"{SOURCE_DIGEST_MARKER}={source_digest}",
                 cwd=directory,
                 env=env,
                 seconds=240,
                 code="image_copy_failed",
+                cancelled=self.cancelled,
             )
-        if not (digest := await self.owned_image(password)):
+        result = await self.owned_image(password)
+        if result is None or result[1] != source_digest:
             raise CloudFailure("image_digest_unconfirmed")
-        return digest
+        return result[0]
 
     async def upload(self, gateway_token: str, service_origin: str | None, digest: str) -> None:
         await self.worker_exists()
@@ -340,6 +409,7 @@ class Cloud:
                 env={**tool_environment(directory), "CLOUDFLARE_API_TOKEN": self.api_token},
                 seconds=340,
                 code="worker_deploy_failed",
+                cancelled=self.cancelled,
             )
 
     async def remove_namespace(self) -> None:
@@ -364,13 +434,13 @@ class Cloud:
             },
         )
 
-    async def remove_image(self, expected: str | None) -> None:
+    async def remove_image(self) -> None:
         password = await self.registry_password()
-        digest = await self.owned_image(password, expected)
-        if digest is None:
+        owned = await self.owned_image(password)
+        if owned is None:
             return
         # Cloudflare leaves tags present on digest DELETE. Only unlink the
         # deployment-owned tag; never delete shared layers or run registry GC.
-        await self.registry("DELETE", password, expected=digest)
+        await self.registry("DELETE", password, expected=owned[0])
         if await self.image_digest(password) is not None:
             raise CloudFailure("image_removal_unconfirmed")

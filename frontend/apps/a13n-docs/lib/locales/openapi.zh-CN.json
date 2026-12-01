@@ -604,6 +604,8 @@
   "List Cloudflare Deployments": "列出 Cloudflare 部署",
   "Create Cloudflare Deployment": "创建 Cloudflare 部署",
   "Get Cloudflare Deployment": "获取 Cloudflare 部署",
+  "Upgrade Cloudflare Deployment": "升级 Cloudflare 部署",
+  "Cancel Cloudflare Deployment Upgrade": "取消 Cloudflare 部署升级",
   "Retire Cloudflare Deployment": "停用 Cloudflare 部署",
   "Retry Cloudflare Deployment": "重试 Cloudflare 部署",
   "Context Usage": "上下文用量",

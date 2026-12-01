@@ -11,6 +11,7 @@ from inspect import isawaitable
 from typing import Any, Concatenate
 from uuid import uuid4
 
+from a13n_logging import get_logger
 from acp import RequestError, schema
 
 from a13n_harness.environment.commands import (
@@ -107,8 +108,9 @@ def _scoped_environment_callback[**P, T](
 class AcpEnvironmentClient:
     """The session may outlive each binding; callbacks never reuse a stale binding."""
 
-    def __init__(self) -> None:
+    def __init__(self, on_config_options_change: Callable[[], None] | None = None) -> None:
         self.session_id: str | None = None
+        self._on_config_options_change = on_config_options_change
         self.opening_updates: dict[tuple[str, str], AcpUpdate] | None = None
         self.binding: AcpRunBinding | None = None
         self.config_options: list[ConfigOption] = []
@@ -180,10 +182,22 @@ class AcpEnvironmentClient:
         self.context_window = None
         self.context_window_version += 1
 
+    def _notify_config_options_change(self) -> None:
+        self._config_options_changed.set()
+        if self._on_config_options_change is not None:
+            try:
+                self._on_config_options_change()
+            except Exception:
+                get_logger(__name__).exception("ACP config options callback failed")
+
     def _remember_session_update(self, update: AcpUpdate) -> None:
         if isinstance(update, schema.ConfigOptionUpdate):
+            changed = update.config_options != self.config_options
             self.config_options = update.config_options
-            self._config_options_changed.set()
+            if changed:
+                self._notify_config_options_change()
+            else:
+                self._config_options_changed.set()
         elif isinstance(update, schema.AvailableCommandsUpdate):
             self.available_commands = tuple(update.available_commands)
         elif isinstance(update, schema.SessionInfoUpdate) and update.title and update.title.strip():

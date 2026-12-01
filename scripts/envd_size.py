@@ -29,7 +29,7 @@ def package(binary: Path, license_path: Path, archive: Path) -> None:
 def measure(binary: Path, archive: Path, target: str, variant: str, build_dir: Path) -> dict:
     binary_budget, archive_budget = BUDGETS[variant]
     binary_bytes, archive_bytes = binary.stat().st_size, archive.stat().st_size
-    copies = None
+    microsandbox_copies = guest_worker_copies = None
     errors = []
     if binary_bytes > binary_budget:
         errors.append("Binary exceeds size budget")
@@ -40,9 +40,14 @@ def measure(binary: Path, archive: Path, target: str, variant: str, build_dir: P
         # catches repeated include_bytes! constants independently of size budgets.
         data = binary.read_bytes()
         bundles = list(build_dir.glob("build/a13n-envd-*/out/microsandbox-runtime.tar.gz"))
-        copies = max((data.count(bundle.read_bytes()) for bundle in bundles), default=0)
-        if copies != 1:
+        microsandbox_copies = max((data.count(bundle.read_bytes()) for bundle in bundles), default=0)
+        if microsandbox_copies != 1:
             errors.append("Expected exactly one embedded Microsandbox runtime archive")
+        workers = list(build_dir.glob("build/a13n-envd-*/out/guest-worker.bin.gz"))
+        if workers:
+            guest_worker_copies = max(data.count(worker.read_bytes()) for worker in workers)
+            if guest_worker_copies != 1:
+                errors.append("Expected exactly one embedded guest worker archive")
     return {
         "target": target,
         "variant": variant,
@@ -50,7 +55,8 @@ def measure(binary: Path, archive: Path, target: str, variant: str, build_dir: P
         "archive_bytes": archive_bytes,
         "binary_budget": binary_budget,
         "archive_budget": archive_budget,
-        "microsandbox_copies": copies,
+        "microsandbox_copies": microsandbox_copies,
+        "guest_worker_copies": guest_worker_copies,
         "passed": not errors,
         "errors": errors,
     }
@@ -79,6 +85,7 @@ def main() -> int:
         f"Binary: {report['binary_bytes'] / MIB:.2f} MiB / {report['binary_budget'] / MIB:.0f} MiB; "
         f"archive: {report['archive_bytes'] / MIB:.2f} MiB / {report['archive_budget'] / MIB:.0f} MiB.\n"
         f"Microsandbox archive copies: {report['microsandbox_copies']}; "
+        f"guest worker archive copies: {report['guest_worker_copies']}; "
         f"budget check: {'PASS' if report['passed'] else 'FAIL'}.\n"
     )
     print(summary)
