@@ -375,7 +375,7 @@ async fn bootstrap_failure_reports_stage_resources_and_remedy_without_echoing_sd
     .unwrap();
     let error = plan.failure(
         "bootstrap_copy",
-        "failed to write temp file: No space left on device (os error 28)",
+        "failed to unpack file: No space left on device (os error 28)",
     );
     assert_eq!(error.kind(), io::ErrorKind::Other);
     let message = error.to_string();
@@ -384,7 +384,7 @@ async fn bootstrap_failure_reports_stage_resources_and_remedy_without_echoing_sd
         "bootstrap_copy",
         "memory_mib=512",
         "worker_bytes=6",
-        "increase memory_mib",
+        "use a smaller worker executable",
     ] {
         assert!(message.contains(expected), "{message}");
     }
