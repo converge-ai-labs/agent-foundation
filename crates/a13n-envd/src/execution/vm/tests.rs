@@ -88,6 +88,9 @@ fn generation_recovery_reclaims_sessions_before_deleting_shared_assets() {
     assert!(!stage.exists());
     assert!(assets.exists());
     assert!(home.join("db/msb.db").is_file());
+    // The SDK catalog must finish removing its sidecars before directory reclamation.
+    assert!(!home.join("db/msb.db-wal").exists());
+    assert!(!home.join("db/msb.db-shm").exists());
     assert_eq!(fs::read(home.join("config.json")).unwrap(), config);
     assert!(!generation.join("vm-assets/microsandbox").exists());
     let cache = generation.join("vm-assets/microsandbox-images");

@@ -61,6 +61,7 @@ pub(crate) struct Backend {
     context: LocalContext,
     image_cache: Option<PathBuf>,
     sandbox: Option<Sandbox>,
+    removed: bool,
     output: JoinSet<()>,
     _path: RuntimePath,
 }
@@ -115,6 +116,7 @@ impl Backend {
             context,
             image_cache,
             sandbox: None,
+            removed: false,
             output: JoinSet::new(),
             _path: path,
         })
@@ -256,24 +258,35 @@ impl Backend {
     }
 
     pub async fn remove(&mut self) -> io::Result<()> {
+        if self.removed {
+            return Ok(());
+        }
         self.output.abort_all();
         while self.output.join_next().await.is_some() {}
         let sandboxes = self.context.sandboxes();
-        let sandbox = match sandboxes.get("worker").await {
-            Ok(sandbox) => sandbox,
-            Err(microsandbox::MicrosandboxError::SandboxNotFound(_)) => return Ok(()),
+        match sandboxes.get("worker").await {
+            Ok(sandbox) => {
+                if sandbox
+                    .stop_with_timeout(std::time::Duration::from_secs(4))
+                    .await
+                    .is_err()
+                {
+                    sandbox.kill().await.map_err(io::Error::other)?;
+                    sandbox.stop().await.map_err(io::Error::other)?;
+                }
+                sandboxes.remove("worker").await.map_err(io::Error::other)?;
+            }
+            Err(microsandbox::MicrosandboxError::SandboxNotFound(_)) => {}
             Err(error) => return Err(io::Error::other(error)),
-        };
-        if sandbox
-            .stop_with_timeout(std::time::Duration::from_secs(4))
-            .await
-            .is_err()
-        {
-            sandbox.kill().await.map_err(io::Error::other)?;
-            sandbox.stop().await.map_err(io::Error::other)?;
         }
-        sandboxes.remove("worker").await.map_err(io::Error::other)?;
         self.sandbox.take();
+        // Dropping the SDK context alone lets SQLite remove WAL sidecars after
+        // Envd has already started recursively deleting the private home.
+        let db = self.context.db().await.map_err(io::Error::other)?;
+        for connection in [db.read().inner(), db.write().inner()] {
+            connection.get_sqlite_connection_pool().close().await;
+        }
+        self.removed = true;
         Ok(())
     }
 }
