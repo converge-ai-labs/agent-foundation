@@ -1,6 +1,6 @@
 import { useTranslation } from "../i18n";
 import { acpPresetBrand, ModelIdentity } from "../shell/model-identity";
-import { useContext, useEffect, useState } from "react";
+import { useCallback, useContext, useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import {
@@ -26,7 +26,7 @@ import { inlineLabel } from "../shell/text";
 import { ConfirmAction } from "../shell/confirm-action";
 import { SourceEditor } from "./editor";
 import { McpTools } from "./mcp-tools";
-import { AcpAuth } from "./acp-auth";
+import { AcpAuth, type AcpConnectionStatus } from "./acp-auth";
 import { ResourceFields, type RootSettingsGroup } from "./fields";
 import { BrowserConfigurationFields } from "./browser-runtime";
 import {
@@ -623,7 +623,14 @@ export function SourceDocument({
         replacement: false,
       });
       setNotice("Saved");
-      void queries.invalidateQueries();
+      const savingAcp = readDocument(submitted)?.get("kind") === "acp_agent";
+      void queries.invalidateQueries({
+        // The new ACP source revision refreshes auth first, then its Settings catalog.
+        predicate: ({ queryKey: [kind, context] }) =>
+          !savingAcp ||
+          (kind !== "acp-auth" &&
+            !(kind === "acp-agent-options" && context === "settings")),
+      });
       if (isNew)
         navigate(`/settings/source?path=${encodeURIComponent(path)}`, {
           replace: true,
@@ -647,10 +654,36 @@ export function SourceDocument({
     !!draft &&
     !!writable &&
     (source.data?.content_available || isNew || draft.replacement);
+  const draftDocument = readDocument(draft?.content ?? "");
+  const savedDocument = readDocument(source.data?.content ?? "");
+  const acpAgentId =
+    source.data?.resource_kind === "acp_agent"
+      ? source.data.resource_ids[0]
+      : undefined;
+  const acpRevision = source.data?.source_digest ?? "";
+  const executableDirty =
+    !!acpAgentId &&
+    ["id", "preset", "command", "args"].some((key) => {
+      const fallback = key === "preset" ? "custom" : null;
+      return (
+        JSON.stringify(draftDocument?.get(key, false) ?? fallback) !==
+        JSON.stringify(savedDocument?.get(key, false) ?? fallback)
+      );
+    });
+  const [acpStatus, setAcpStatus] = useState<{
+    key: string;
+    status: AcpConnectionStatus;
+  }>();
+  const acpKey = `${acpAgentId}:${acpRevision}`;
+  const onAcpStatus = useCallback(
+    (status: AcpConnectionStatus) => {
+      setAcpStatus({ key: acpKey, status });
+    },
+    [acpKey],
+  );
   const resourceLabel = inlineLabel(
-    resourceKinds.find(
-      (item) => item.value === readDocument(draft?.content ?? "")?.get("kind"),
-    )?.label ?? (path.endsWith(".md") ? "subagent" : "configuration"),
+    resourceKinds.find((item) => item.value === draftDocument?.get("kind"))
+      ?.label ?? (path.endsWith(".md") ? "subagent" : "configuration"),
   );
   return (
     <div
@@ -729,10 +762,15 @@ export function SourceDocument({
         </div>
       )}
       {!canEdit &&
+        !(writable && source.data?.content_available) &&
         source.data?.resource_kind === "acp_agent" &&
         !dirty &&
         source.data.resource_ids.map((id) => (
-          <AcpAuth key={`${id}:${source.data?.source_digest}`} agentId={id} />
+          <AcpAuth
+            key={`${id}:${acpRevision}`}
+            agentId={id}
+            revision={acpRevision}
+          />
         ))}
       {source.data?.resource_kind === "mcp_server" &&
         !draft?.replacement &&
@@ -769,14 +807,14 @@ export function SourceDocument({
       )}
       {canEdit && (
         <div className={styles.configurationForm}>
-          {source.data?.resource_kind === "acp_agent" &&
-            !dirty &&
-            source.data.resource_ids.map((id) => (
-              <AcpAuth
-                key={`${id}:${source.data?.source_digest}`}
-                agentId={id}
-              />
-            ))}
+          {acpAgentId && !executableDirty && (
+            <AcpAuth
+              key={acpKey}
+              agentId={acpAgentId}
+              revision={acpRevision}
+              onStatus={onAcpStatus}
+            />
+          )}
           {section === "browser" ? (
             <BrowserConfigurationFields
               source={draft!.content}
@@ -809,6 +847,20 @@ export function SourceDocument({
                 ]) === true
               }
               onReady={setModelReady}
+              acpOptionsSource={
+                acpAgentId
+                  ? {
+                      agentId: acpAgentId,
+                      revision: acpRevision,
+                      content: source.data?.content ?? "",
+                      executableDirty,
+                      status:
+                        acpStatus?.key === acpKey
+                          ? acpStatus.status
+                          : "checking",
+                    }
+                  : undefined
+              }
               connectionsOnly={section === "connections"}
               source={draft!.content}
               onChange={(content) => update({ ...draft!, content })}

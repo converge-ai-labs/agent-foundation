@@ -19,7 +19,7 @@ from mcp.types import ElicitRequestFormParams
 from pydantic import BaseModel, Field, model_validator
 
 from a13n_harness_ui.acp_inputs import AcpInputs
-from a13n_harness_ui.acp_sessions import local_transport
+from a13n_harness_ui.acp_sessions import MODEL_OPTION_GRACE_SECONDS, apply_acp_options, local_transport
 from a13n_harness_ui.configuration.models import AcpAgentCandidate, AcpAgentResource
 from a13n_harness_ui.errors import HarnessUiError
 from a13n_harness_ui.mcp_runtime.inputs import Inputs
@@ -204,6 +204,10 @@ async def acp_auth(
                         if exc.code != "acp_auth_required":
                             raise
                         return status
+                    await runtime.wait_for_model_option(MODEL_OPTION_GRACE_SECONDS)
+                    await apply_acp_options(
+                        runtime, defaults=resource.default_options, overrides={}, strict=frozenset()
+                    )
                     model = next(
                         (
                             option

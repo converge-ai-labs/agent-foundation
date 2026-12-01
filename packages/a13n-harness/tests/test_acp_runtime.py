@@ -140,6 +140,47 @@ async def test_unselected_models_survive_session_setup(tmp_path, mode, flag):
             assert next(item for item in acp.config_options if item.id == "model").current_value == "b"
 
 
+@pytest.mark.parametrize("mode", ["legacy", "load", "resume"])
+async def test_legacy_mode_falls_back_to_session_modes_and_updates(tmp_path, mode):
+    changes = []
+    client = AcpEnvironmentClient(on_config_options_change=lambda: changes.append(mode_option().current_value))
+    saved = "fixture-session" if mode != "legacy" else None
+    async with asyncio.timeout(10), AcpSessionRuntime.open(local(tmp_path, mode, "legacy-modes"), client=client) as acp:
+        await acp.open_session(setup(tmp_path), saved_session_id=saved)
+
+        def mode_option():
+            return next(item for item in acp.config_options if item.category == "mode")
+
+        option = mode_option()
+        assert isinstance(option, schema.SessionConfigOptionSelect)
+        assert (option.id, option.name, option.current_value) == ("mode", "Mode", "chat")
+        assert [(item.value, item.name, item.description) for item in option.options] == [
+            ("chat", "Chat", None),
+            ("plan", "Plan", "Plan before acting"),
+        ]
+        await acp.set_config_option("mode", "plan")
+        assert mode_option().current_value == "plan"
+        assert not changes
+        await acp.connection.ext_method("fixture/announce_mode", {"modeId": "chat"})
+        await acp.connection.ext_method("fixture/announce_mode", {"modeId": "chat"})
+        assert mode_option().current_value == "chat"
+        assert changes == ["chat"]
+
+
+async def test_standard_mode_option_takes_precedence_over_legacy_modes(tmp_path):
+    changes = []
+    client = AcpEnvironmentClient(on_config_options_change=lambda: changes.append(True))
+    async with asyncio.timeout(10), AcpSessionRuntime.open(local(tmp_path, "ui", "legacy-modes"), client=client) as acp:
+        await acp.open_session(setup(tmp_path))
+        (mode,) = [option for option in acp.config_options if option.category == "mode"]
+        assert mode.name == "Session mode"
+        await acp.connection.ext_method("fixture/announce_mode", {"modeId": "plan"})
+        assert acp.config_options[0].current_value == "chat"
+        assert not changes
+        await acp.set_config_option("mode", "plan")
+        assert acp.config_options[0].current_value == "plan"
+
+
 @pytest.mark.parametrize("flag", ["null-model", "missing-model"])
 async def test_unselected_models_survive_async_config_update(tmp_path, flag):
     async with asyncio.timeout(10), AcpSessionRuntime.open(local(tmp_path, "update", flag)) as acp:

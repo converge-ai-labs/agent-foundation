@@ -3892,6 +3892,8 @@ export interface components {
             value: string;
             /** Name */
             name: string;
+            /** Description */
+            description?: string | null;
         };
         /** AcpOptionsPreview */
         AcpOptionsPreview: {
@@ -3908,6 +3910,7 @@ export interface components {
             selections?: {
                 [key: string]: string | boolean;
             };
+            peer_model?: components["schemas"]["AcpOptionValue"] | null;
         };
         /** AcpPresetView */
         AcpPresetView: {

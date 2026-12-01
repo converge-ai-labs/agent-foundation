@@ -9,6 +9,7 @@ import re
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Annotated, Literal, Self, get_args, get_origin
+from unicodedata import category
 from urllib.parse import unquote_plus, urlsplit
 
 from a13n_harness import RunConfiguration, ToolExecutionConfig
@@ -1272,6 +1273,21 @@ class AcpAgentResource(ConfigurationModel):
     args: tuple[str, ...] | None = Field(default=None, max_length=128)
     instructions: str = Field(default="", max_length=1024 * 1024)
     mcp_servers: tuple[ResourceId, ...] | None = None
+    default_options: dict[str, str | bool] = Field(
+        default_factory=dict, max_length=64, exclude_if=lambda value: not value
+    )
+
+    @field_validator("default_options")
+    @classmethod
+    def _valid_default_options(cls, options: dict[str, str | bool]) -> dict[str, str | bool]:
+        for key, value in options.items():
+            if not 1 <= len(key) <= 128 or key != key.strip() or any(category(char) == "Cc" for char in key):
+                raise ValueError(
+                    "ACP option IDs must be 1 to 128 characters without surrounding whitespace or control characters"
+                )
+            if value == "":
+                raise ValueError("ACP option values must be non-empty strings or booleans")
+        return options
 
     @model_validator(mode="after")
     def _valid_resource(self) -> Self:

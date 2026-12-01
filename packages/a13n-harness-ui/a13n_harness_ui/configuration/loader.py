@@ -375,6 +375,11 @@ def _parse_complete_tree(
                     _insert_unique(run_extensions, resource.id, resource, source_path)
             else:
                 model_type = _RESOURCE_TYPES[directory]
+                if directory == "acp_agents":
+                    # JSON serialization would silently coerce numeric YAML keys to strings.
+                    defaults = raw.get("default_options")
+                    if isinstance(defaults, dict) and any(not isinstance(key, str) for key in defaults):
+                        raise _error("configuration_resource_invalid", "ACP option IDs must be strings.", source_path)
                 resource = _validate_model(
                     model_type,
                     raw,

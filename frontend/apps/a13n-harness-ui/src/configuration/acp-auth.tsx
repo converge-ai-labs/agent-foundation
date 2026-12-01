@@ -13,8 +13,16 @@ import { useTransport } from "../transport/context";
 import { result, type Schema } from "../transport/client";
 import { McpInput } from "../conversations/mcp-inputs";
 
+export type AcpConnectionStatus =
+  Schema<"AcpAuthStatus">["state"] | "checking" | "unavailable";
+
 type AcpAuthTarget =
-  | { agentId: string; candidate?: never }
+  | {
+      agentId: string;
+      candidate?: never;
+      revision?: string;
+      onStatus?: (status: AcpConnectionStatus) => void;
+    }
   | {
       agentId?: never;
       candidate: Schema<"AcpAgentCandidate">;
@@ -52,7 +60,11 @@ export function AcpAuth(target: AcpAuthTarget) {
           }),
         );
   const probe = useQuery({
-    queryKey: ["acp-auth", agentId ?? candidate],
+    queryKey: [
+      "acp-auth",
+      agentId ?? candidate,
+      target.candidate ? undefined : target.revision,
+    ],
     queryFn: ({ signal }) => request({ action: "probe" }, signal),
     enabled: !target.candidate || target.detected,
     refetchOnMount: "always",
@@ -97,6 +109,16 @@ export function AcpAuth(target: AcpAuthTarget) {
       navigate(`/threads/${encodeURIComponent(thread.thread_id)}?compose=1`),
   });
   const status = probe.data;
+  const onStatus = target.candidate ? undefined : target.onStatus;
+  const readiness =
+    auth.isPending || probe.isPending || probe.isFetching
+      ? "checking"
+      : probe.isError
+        ? "unavailable"
+        : (status?.state ?? "unavailable");
+  useEffect(() => {
+    onStatus?.(readiness);
+  }, [onStatus, readiness]);
   const ready = status?.state === "ready";
   const canContinue =
     !auth.isPending &&

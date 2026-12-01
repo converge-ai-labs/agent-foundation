@@ -51,6 +51,19 @@ a13n-harness-ui --agent agent-coder
 
 如需设为默认智能体，在 `a13n-harness-ui.yaml` 中设置 `defaults: {agent: agent-coder}`。
 
+## 设置外部 ACP Agent 的默认选项
+
+在 WebUI 的 **设置 → 智能体** 中打开已保存的 ACP Agent，等待连接检查完成。在**默认选项**中，可以从 Agent 实时提供的选项中选择。切换模型后，思考级别等依赖该模型的选项会随之刷新。选择 **Agent 默认值**可清除对应设置，最后保存更改。
+
+也可以直接编辑 `acp_agents/` 下资源文件中的 `default_options`。键和值都使用 Agent 提供的标识符，例如：
+
+```yaml
+default_options:
+  mode: plan
+```
+
+这些默认选项用于 WebUI 和终端中的新会话，也适用于为工作线程启动的会话。某个聊天单独设置的选项优先生效；已发送过消息的聊天继续使用自己的已保存选项。如果 Agent 不再提供某个已配置的值，新会话就沿用 Agent 当前的选项值。
+
 ## 内置子智能体
 
 Harness UI 内置三个辅助角色，在**根配置文件**（`a13n-harness-ui.yaml`）中按需启用：
