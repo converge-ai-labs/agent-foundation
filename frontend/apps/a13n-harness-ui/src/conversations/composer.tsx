@@ -1791,6 +1791,14 @@ export function Composer({
                 target={dictation}
                 disabled={preparing || pending || queuedInput?.locked}
                 onActive={setDictating}
+                readFocusNames={() =>
+                  selections.slice(0, 8).flatMap(({ key }, index) => {
+                    const name =
+                      attachments[index].data?.name ??
+                      draft.uploads.get(key)?.file.name;
+                    return name ? [name] : [];
+                  })
+                }
                 readDraft={() => {
                   const view = editor.current;
                   if (!view) return;

@@ -23,6 +23,7 @@ export function Dictation({
   disabled,
   onActive,
   readDraft,
+  readFocusNames,
   insert,
 }: {
   target: DictationTarget;
@@ -30,6 +31,7 @@ export function Dictation({
   disabled?: boolean;
   onActive: (active: boolean) => void;
   readDraft: () => DictationDraft | undefined;
+  readFocusNames?: () => readonly string[];
   insert: (text: string, restoreFocus: boolean) => void;
 }) {
   const { t } = useTranslation();
@@ -142,7 +144,12 @@ export function Dictation({
     onActive(true);
     setPhase("requesting");
     try {
-      const context = dictationSnapshot(target, quote, draft);
+      const context = dictationSnapshot(
+        target,
+        quote,
+        draft,
+        target.words ? readFocusNames?.() : undefined,
+      );
       let sequence = 0;
       let smoothedLevel = 0;
       const stop = await recordAudio(
@@ -171,6 +178,7 @@ export function Dictation({
             audio,
             title: target.title ?? "",
             thread_id: target.threadId,
+            project_id: target.words ? target.projectId : undefined,
             ...context,
           };
           await transcribe();

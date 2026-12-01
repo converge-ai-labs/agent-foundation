@@ -37,6 +37,20 @@ def validate_local_roots(roots: tuple[str, ...]) -> tuple[str, ...]:
 type LocalRoots = Annotated[tuple[str, ...], Field(max_length=64), AfterValidator(validate_local_roots)]
 
 
+def default_local_root(roots: tuple[str, ...], default_environment: str | None) -> str | None:
+    if not roots:
+        return None
+    if default_environment is None or default_environment == "workspace":
+        return roots[0]
+    if default_environment.startswith("workspace-"):
+        suffix = default_environment.removeprefix("workspace-")
+        if suffix.isdigit():
+            index = int(suffix) - 1
+            if 1 <= index < len(roots):
+                return roots[index]
+    return None
+
+
 class EnvironmentBindingSelection(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 

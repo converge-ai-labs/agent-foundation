@@ -34141,6 +34141,26 @@
             ],
             "title": "Thread Id"
           },
+          "project_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project Id"
+          },
+          "focus_names": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 8,
+            "title": "Focus Names"
+          },
           "title": {
             "type": "string",
             "maxLength": 1024,

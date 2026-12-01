@@ -26,6 +26,12 @@ import {
 } from "./new-conversation";
 import { NewDraftStore } from "./new-draft";
 import { i18n } from "../i18n";
+import { recordAudio } from "./dictation-audio";
+
+vi.mock("./dictation-audio", () => ({
+  recordAudio: vi.fn(),
+  encodeAudio: async () => "test-audio",
+}));
 import { ConversationPage } from "./conversation";
 import { ConversationNavigation } from "./navigation";
 import { ChatSearchProvider } from "./chat-search";
@@ -49,6 +55,7 @@ let focusPaused: Promise<void> | undefined;
 let focusUnavailable = false;
 let focused: Schema<"ThreadFocusSnapshot"> | undefined;
 let gitProject = false;
+let dictationEnabled = false;
 const threadDetail: Schema<"ThreadDetail"> = {
   thread: {
     thread_id: id,
@@ -97,6 +104,7 @@ beforeEach(() => {
   focused = undefined;
   focusUnavailable = false;
   gitProject = false;
+  dictationEnabled = false;
   vi.spyOn(Realtime.prototype, "subscribe").mockImplementation(
     (subscription) => {
       let active = true;
@@ -243,6 +251,7 @@ beforeEach(() => {
         if (pathname === "/api/devices") return json([]);
         if (pathname === "/api/selectors")
           return json({
+            ...(dictationEnabled ? { dictation: { context_words: 2000 } } : {}),
             agents: [
               { agent_id: "agent-one", name: "Writer", model_id: "model-one" },
               {
@@ -383,6 +392,7 @@ beforeEach(() => {
       if (pathname === "/api/threads/activity/lookup")
         throw new Error(`Unexpected read ${url}`);
       writes.push(request.clone());
+      if (pathname === "/api/dictation") return json({ text: "Example names" });
       if (pathname === "/api/threads") {
         createdOwner = (await request.clone().json()).coordinator_thread_id;
         await paused;
@@ -520,6 +530,37 @@ async function fill(projectName = "Example project") {
   ).toContain(projectName);
   act(() => drafts.get(id)!.doc.getText("text").insert(0, "Build this"));
 }
+
+it.each([false, true])(
+  "dictates locally with the Project only when the draft scope matches (override: %s)",
+  async (override) => {
+    dictationEnabled = true;
+    vi.mocked(recordAudio).mockResolvedValue(async () => new Blob());
+    const view = mount();
+    await fill();
+    if (override)
+      act(() => {
+        drafts.get(id)!.environment = { local_roots: ["/custom"] };
+      });
+    fireEvent.change(view.container.querySelector('input[type="file"]')!, {
+      target: {
+        files: [new File(["notes"], "notes.txt", { type: "text/plain" })],
+      },
+    });
+    await screen.findByRole("button", { name: "notes.txt - ready to upload" });
+    fireEvent.click(screen.getByRole("button", { name: "Voice input" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Stop recording" }),
+    );
+    await waitFor(() => expect(writes).toHaveLength(1));
+    expect(new URL(writes[0].url).pathname).toBe("/api/dictation");
+    const body = await writes[0].json();
+    expect(body.project_id).toBe(override ? undefined : "project-one");
+    expect(body.thread_id).toBeUndefined();
+    expect(body.focus_names).toEqual(["notes.txt"]);
+    expect(reads.some((path) => path.includes("/attachments/"))).toBe(false);
+  },
+);
 
 it("keeps the blank composer and files local, then creates, uploads, synchronizes and sends exactly once", async () => {
   const capture = vi.spyOn(ThreadDraft.prototype, "capture");

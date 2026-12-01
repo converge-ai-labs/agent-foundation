@@ -342,6 +342,22 @@ function NewConversation({
         ? composerDraft.environment.default_environment
         : effective?.default_environment,
   });
+  const dictationProject = projects.data?.find(
+    (item) => item.project_id === effective?.project_id,
+  );
+  const projectScope =
+    dictationProject &&
+    effectiveRoots.length === dictationProject.roots.length &&
+    effectiveRoots.every(
+      (path, index) => path === dictationProject.roots[index],
+    ) &&
+    effectiveDefault ===
+      selectedWorkingDirectory({
+        local_roots: dictationProject.roots,
+        default_environment: dictationProject.defaults?.default_environment,
+      }) &&
+    (composerDraft.environment?.environment_profile_id ??
+      effective?.environment_profile_id) === effective?.environment_profile_id;
   const effectiveRoot = effectiveRoots.find(
     (_, index) => localAlias(index) === effectiveDefault,
   );
@@ -744,7 +760,12 @@ function NewConversation({
             routeForModel={runChoices.routeForModel}
             dictation={
               selectors.data?.dictation
-                ? { words: selectors.data.dictation.context_words ?? 2000 }
+                ? {
+                    words: selectors.data.dictation.context_words ?? 2000,
+                    projectId: projectScope
+                      ? (effective?.project_id ?? undefined)
+                      : undefined,
+                  }
                 : undefined
             }
             autoFocus={pageReady}
