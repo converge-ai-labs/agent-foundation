@@ -48,6 +48,19 @@ MODEL = {
 }
 if "null-model" in FLAGS:
     MODEL["currentValue"] = None
+if "option-defaults" in FLAGS:
+    MODEL["currentValue"] = "a"
+    CONFIG_OPTIONS.append(MODEL)
+    CONFIG_OPTIONS[0]["options"][1]["description"] = "Plan before acting"
+    CONFIG_OPTIONS.append(
+        dict(
+            id="reasoning_effort",
+            name="Thinking",
+            type="select",
+            currentValue="low",
+            options=[dict(value="low", name="Low")],
+        )
+    )
 if "thought-level" in FLAGS:
     CONFIG_OPTIONS.append(
         dict(
@@ -305,6 +318,14 @@ for line in sys.stdin.buffer:
             if MODEL_ON_OPEN and (MODEL_GATE is None or MODEL_GATE.exists()) and MODEL not in CONFIG_OPTIONS:
                 CONFIG_OPTIONS.append(MODEL)
             response["configOptions"] = CONFIG_OPTIONS
+        if "legacy-modes" in FLAGS:
+            response["modes"] = {
+                "currentModeId": "chat",
+                "availableModes": [
+                    {"id": "chat", "name": "Chat"},
+                    {"id": "plan", "name": "Plan", "description": "Plan before acting"},
+                ],
+            }
         if MODE == "legacy":
             response["models"] = {
                 "currentModelId": "a",
@@ -329,7 +350,10 @@ for line in sys.stdin.buffer:
             send(id=ident, error={"code": -32601, "message": "Close unavailable"})
             continue
         CONFIG_OPTIONS[0]["currentValue"] = "chat"
-        if "null-model" in FLAGS:
+        if "option-defaults" in FLAGS:
+            MODEL["currentValue"] = "a"
+            CONFIG_OPTIONS[2].update(currentValue="low", options=[dict(value="low", name="Low")])
+        elif "null-model" in FLAGS:
             MODEL["currentValue"] = None
         else:
             MODEL.pop("currentValue", None)
@@ -348,6 +372,12 @@ for line in sys.stdin.buffer:
         send(id=ident, result={})
     elif method == "_fixture/exit":
         break
+    elif method == "session/set_mode" and "legacy-modes" in FLAGS:
+        assert params == {"sessionId": SESSION, "modeId": "plan"}
+        send(id=ident, result={})
+    elif method == "_fixture/announce_mode":
+        update("current_mode_update", currentModeId=params["modeId"])
+        send(id=ident, result={})
     elif method == "session/set_model" and MODE == "legacy":
         assert params == {"sessionId": SESSION, "modelId": "b"}
         update("current_model_update", currentModelId="b")
@@ -381,6 +411,15 @@ for line in sys.stdin.buffer:
     elif method == "session/set_config_option" and MODE == "ui":
         option = next(item for item in CONFIG_OPTIONS if item["id"] == params["configId"])
         assert params["value"] in {choice["value"] for choice in option["options"]}, params
+        if "reject-mode-option" in FLAGS and option is CONFIG_OPTIONS[0]:
+            send(id=ident, error={"code": -32602, "message": "Mode unavailable"})
+            continue
+        if "option-defaults" in FLAGS and option is MODEL:
+            level = "low" if params["value"] == "a" else "medium"
+            choices = [dict(value=level, name=level.title())]
+            if params["value"] == "b":
+                choices.append(dict(value="high", name="High"))
+            CONFIG_OPTIONS[2].update(currentValue=level, options=choices)
         rejected = "unconfirmed-model-change" in FLAGS and option is MODEL and params["value"] == "b"
         option["currentValue"] = None if rejected else params["value"]
         if "sticky-model-mode" in FLAGS and option is MODEL and params["value"] == "a":

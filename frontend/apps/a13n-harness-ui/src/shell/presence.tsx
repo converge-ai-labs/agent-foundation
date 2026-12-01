@@ -168,7 +168,7 @@ export function useLiveWorkbench(
             ? kind === "thread" &&
                 id === event.thread_id &&
                 (section === "acp-options" || section === "detail")
-            : kind === "acp-agent-options" ||
+            : (kind === "acp-agent-options" && id !== "settings") ||
                 kind === "new-acp-options" ||
                 (kind === "thread" && section === "acp-options");
         });

@@ -425,7 +425,12 @@ class ThreadProjectionService:
         if options:
             model = next((item for item in options if item.is_model), None)
             thinking = next(
-                (item for item in options if item.category == "thought_level" or item.id == "thought_level"), None
+                (
+                    item
+                    for item in options
+                    if item.category == "thought_level" or item.id in {"thought_level", "reasoning_effort"}
+                ),
+                None,
             )
             model_name = _acp_option_label(model)
             thinking_summary = _acp_option_label(thinking)
@@ -437,7 +442,9 @@ class ThreadProjectionService:
                 and await self._legacy_acp_options_match(thread, saved, scope)
             ):
                 model_name = _nonblank(saved.options.get("model"))
-                thinking_summary = _nonblank(saved.options.get("thought_level"))
+                thinking_summary = _nonblank(
+                    saved.options.get("thought_level") or saved.options.get("reasoning_effort")
+                )
         return display.model_copy(update={"model_name": model_name, "thinking_summary": thinking_summary})
 
     async def _legacy_acp_options_match(self, thread: Thread, saved: AcpSessionState, scope: str) -> bool:

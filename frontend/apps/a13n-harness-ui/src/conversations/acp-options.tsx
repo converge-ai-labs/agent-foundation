@@ -296,9 +296,10 @@ export function AcpOptionFields({
     const model = isModelOption(option);
     return (option.choices ?? [])
       .filter(({ value }) => value !== "")
-      .map(({ name, value }) => ({
+      .map(({ name, value, description }) => ({
         label: name,
         value,
+        description: description ?? undefined,
         icon: model ? (
           <ModelIcon
             name={name}

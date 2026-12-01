@@ -1077,6 +1077,7 @@ class HarnessUiApp:
             )
             if published:
                 candidate = await load_harness_ui_configuration(path, content_plugin_root=self._content_plugin_root)
+            previous = await self._configurations.current()
             current = await self._store.configurations.current_digest()
             if candidate.source_digest != current:
                 await self._configurations.accept(
@@ -1085,6 +1086,8 @@ class HarnessUiApp:
                 )
                 generation_changed = True
                 await self._acp_sessions.clear_previews()
+                if previous is None or previous.acp_agents != candidate.acp_agents:
+                    await self._summary_hub.publish(kind="acp_options")
                 self._memory_organizer.configuration_changed(candidate)
                 await self._refresh_mcp_configuration(candidate)
             self._devices.update_monitoring_sources(candidate.devices.values())
@@ -4328,6 +4331,7 @@ class HarnessUiApp:
                 configuration=await load_harness_ui_configuration(path, content_plugin_root=self._content_plugin_root),
             )
         await self._devices.synchronize_registrations(result.configuration.devices.values())
+        previous = await self._configurations.current()
         expected = await self._store.configurations.current_digest()
         try:
             await self._configurations.accept(
@@ -4342,6 +4346,8 @@ class HarnessUiApp:
         self._replace_candidate_error(None)
         if result.configuration.source_digest != expected:
             await self._acp_sessions.clear_previews()
+            if previous is None or previous.acp_agents != result.configuration.acp_agents:
+                await self._summary_hub.publish(kind="acp_options")
         self._devices.update_monitoring_sources(result.configuration.devices.values())
         self._memory_organizer.configuration_changed(result.configuration)
         await self._refresh_mcp_configuration(result.configuration)

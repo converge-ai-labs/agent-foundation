@@ -51,6 +51,19 @@ a13n-harness-ui --agent agent-coder
 
 To make it the default Agent, set `defaults: {agent: agent-coder}` in `a13n-harness-ui.yaml`.
 
+## Set defaults for an external ACP Agent
+
+In WebUI, open **Settings → Agents**, select the saved ACP Agent, and wait for its connection check. Under **Default options**, choose from the Agent's live catalog. Changing the model refreshes dependent options such as thinking levels. Choose **Agent default** to remove a setting, then save changes.
+
+You can also edit `default_options` in the resource under `acp_agents/`. Use IDs and values reported by your Agent, for example:
+
+```yaml
+default_options:
+  mode: plan
+```
+
+The defaults seed new sessions in WebUI and the terminal, including sessions started for workers. Chat-specific choices take precedence, and previously prompted chats keep their saved choices. If the Agent no longer offers a default, a new session uses the peer's current value for that option.
+
 ## Built-in subagents
 
 Harness UI ships three built-in helpers configured in your **root YAML** (`a13n-harness-ui.yaml`):

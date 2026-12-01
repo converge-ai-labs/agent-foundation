@@ -385,7 +385,12 @@ async def test_native_coordinator_creates_and_runs_an_acp_worker(tmp_path: Path)
     root = coordinator_configuration(tmp_path)
     resources = tmp_path / "acp_agents"
     resources.mkdir()
-    resource = _resource().model_copy(update={"args": (str(_PEER), "ui")})
+    resource = _resource().model_copy(
+        update={
+            "args": (str(_PEER), "ui", "option-defaults"),
+            "default_options": {"model": "b", "reasoning_effort": "high"},
+        }
+    )
     (resources / "fixture.yaml").write_text(json.dumps(resource.model_dump(mode="json", exclude_none=True)))
     async with open_harness_ui_app(_settings(tmp_path / "data"), configuration_path=root, host_mode="webui") as app:
         lead = await create_coordinator(app)
@@ -412,7 +417,10 @@ async def test_native_coordinator_creates_and_runs_an_acp_worker(tmp_path: Path)
         assert worker.configuration.agent_source.kind == "acp_agent" and worker.configuration.default_model_id is None
         outcome = await app.wait_root_operation(created["receipt"]["receipt_id"])
         assert outcome.status == "completed", outcome.failure
-        assert (await app.get_thread(worker.thread_id)).thread.excerpt.latest_reply == "done:worker task"
+        detail = await app.get_thread(worker.thread_id)
+        assert detail.thread.excerpt.latest_reply == "done:worker task"
+        assert detail.model_display is not None
+        assert (detail.model_display.model_name, detail.model_display.thinking_summary) == ("Model B", "High")
 
 
 async def test_agent_and_self_creation_work_without_allowed_models_while_model_override_requires_allowlist(
