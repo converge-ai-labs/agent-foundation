@@ -22,6 +22,14 @@ COPY frontend/packages/a13n-ui/ ./packages/a13n-ui/
 COPY proto/a13n-service/openapi.json /src/proto/a13n-service/openapi.json
 RUN pnpm --filter a13n-console build
 
+# Wrangler's Node runtime and native dependencies must match the target image.
+FROM node:24-bookworm-slim AS cloudflare-tools
+RUN --mount=type=cache,id=a13n-wrangler-npm,target=/root/.npm \
+    npm install --global --no-audit --no-fund wrangler@4.164.0 \
+    && find /usr/local/lib/node_modules/wrangler -perm /022 -exec chmod go-w {} +
+
+FROM ghcr.io/regclient/regctl:v0.11.3 AS regctl
+
 FROM ghcr.io/astral-sh/uv:python3.13-bookworm-slim AS builder
 
 ENV UV_COMPILE_BYTECODE=1 \
@@ -75,6 +83,11 @@ RUN apt-get update \
     && test -r /etc/ssl/certs/ca-certificates.crt \
     && groupadd --gid 10001 app \
     && useradd --uid 10001 --gid app --create-home app
+
+COPY --from=cloudflare-tools --chown=root:root --chmod=755 /usr/local/bin/node /usr/local/bin/node
+COPY --from=cloudflare-tools --chown=root:root /usr/local/lib/node_modules/wrangler /usr/local/lib/node_modules/wrangler
+COPY --from=regctl --chown=root:root --chmod=755 /regctl /usr/local/bin/regctl
+RUN ln -s ../lib/node_modules/wrangler/bin/wrangler.js /usr/local/bin/wrangler
 
 WORKDIR /app
 COPY --from=builder --chown=root:root /app /app

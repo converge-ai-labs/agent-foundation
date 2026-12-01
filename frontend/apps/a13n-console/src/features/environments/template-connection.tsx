@@ -1,8 +1,10 @@
 import { Button, ChoiceField, ModalFrame } from "a13n-ui";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
+import { useWorkspace } from "../../layout/workspace";
 import type { Schema } from "../../shared/api";
-import { InlineLoading } from "../../shared/feedback";
+import { ErrorNotice, InlineLoading } from "../../shared/feedback";
+import type { useCloudflareDeployments } from "../providers/cloudflare-deployments";
 import { EnvironmentProviders } from "./providers";
 import {
   PageActionsTarget,
@@ -14,22 +16,68 @@ import styles from "./environments.module.css";
 /** Manage providers without discarding the surrounding template draft. */
 export function TemplateConnection({
   definition,
+  cloudflare,
   providers,
   pending,
   value,
   onChange,
 }: {
   definition: Schema["ProviderType"];
+  cloudflare?: ReturnType<typeof useCloudflareDeployments>["query"];
   providers?: readonly Schema["Provider"][];
   pending: boolean;
   value: string;
   onChange: (id: string) => void;
 }) {
   const { t } = useTranslation();
+  const { can } = useWorkspace();
+  const admin = can("admin");
   const [managing, setManaging] = useState(false);
-  const choices = (providers ?? []).filter(
-    (item) => item.enabled && item.type === definition.type,
+  const matching = (providers ?? []).filter(
+    (item) => item.type === definition.type,
   );
+  const choices = matching.filter((item) => item.enabled);
+  const existing = admin ? (cloudflare?.data?.items ?? []) : [];
+  const canDeploy = admin && cloudflare?.data?.available === true;
+  const showManage =
+    !cloudflare ||
+    matching.length > 0 ||
+    existing.length > 0 ||
+    (canDeploy && !cloudflare?.isError);
+
+  function emptyConnection() {
+    if (!cloudflare)
+      return t(
+        "No enabled provider for this runtime yet. Open Manage providers to add one; your template draft stays here.",
+      );
+    if (!admin)
+      return t(
+        "Only workspace administrators can deploy Cloudflare Containers in Settings → Providers.",
+      );
+    if (!canDeploy)
+      return t(
+        "Automatic Cloudflare Containers deployment is disabled on this Service. Open Manage providers to review existing providers or deployments.",
+      );
+    if (existing.some((item) => item.status === "deploying"))
+      return t(
+        "A Cloudflare Containers deployment is in progress. Open Manage providers to view its progress.",
+      );
+    if (existing.some((item) => item.status === "needs_attention"))
+      return t(
+        "A Cloudflare Containers deployment needs attention. Open Manage providers to review and retry it.",
+      );
+    if (existing.some((item) => item.status === "retiring"))
+      return t(
+        "A Cloudflare Containers deployment is being removed. Open Manage providers to view its progress.",
+      );
+    if (matching.length)
+      return t(
+        "No enabled Cloudflare Containers provider. Open Manage providers to review existing providers.",
+      );
+    return t(
+      "Open Manage providers to deploy Cloudflare Containers with your Cloudflare Account ID and API token.",
+    );
+  }
   return (
     <div className={styles.connectionBlock}>
       <div className={styles.connectionRow}>
@@ -48,38 +96,47 @@ export function TemplateConnection({
               label: item.name,
             }))}
           />
-        ) : providers ? (
-          <p className={styles.panelNote}>
-            {t(
-              "No enabled provider for this runtime yet. Open Manage providers to add one; your template draft stays here.",
+        ) : !providers ? null : admin && cloudflare?.error ? (
+          <ErrorNotice
+            error={cloudflare.error}
+            retry={() => void cloudflare.refetch()}
+          />
+        ) : admin && cloudflare?.isPending ? (
+          <InlineLoading width="12rem" />
+        ) : (
+          <p className={styles.panelNote}>{emptyConnection()}</p>
+        )}
+        {(showManage || managing) && (
+          <ModalFrame
+            open={managing}
+            onOpenChange={setManaging}
+            trigger={
+              <Button type="button" variant="outline">
+                {t("Manage providers")}
+              </Button>
+            }
+            title={t("Manage providers")}
+            description={
+              cloudflare
+                ? t("Your template draft stays here.")
+                : t(
+                    "View and edit providers, or delete unused ones. Your template draft stays here.",
+                  )
+            }
+            closeLabel={t("Close")}
+            size="lg"
+          >
+            {managing && (
+              <PageActionsTarget value={null}>
+                <PageActionClaimed value={false}>
+                  <PageEmptyAction value={null}>
+                    <EnvironmentProviders />
+                  </PageEmptyAction>
+                </PageActionClaimed>
+              </PageActionsTarget>
             )}
-          </p>
-        ) : null}
-        <ModalFrame
-          open={managing}
-          onOpenChange={setManaging}
-          trigger={
-            <Button type="button" variant="outline">
-              {t("Manage providers")}
-            </Button>
-          }
-          title={t("Manage providers")}
-          description={t(
-            "View and edit providers, or delete unused ones. Your template draft stays here.",
-          )}
-          closeLabel={t("Close")}
-          size="lg"
-        >
-          {managing && (
-            <PageActionsTarget value={null}>
-              <PageActionClaimed value={false}>
-                <PageEmptyAction value={null}>
-                  <EnvironmentProviders />
-                </PageEmptyAction>
-              </PageActionClaimed>
-            </PageActionsTarget>
-          )}
-        </ModalFrame>
+          </ModalFrame>
+        )}
       </div>
     </div>
   );
