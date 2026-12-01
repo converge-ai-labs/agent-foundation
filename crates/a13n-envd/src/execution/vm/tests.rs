@@ -56,7 +56,7 @@ fn generation_recovery_preserves_invalid_records_and_ignores_unstarted_preparati
 
 #[cfg(feature = "vm-microsandbox")]
 #[test]
-fn generation_recovery_reclaims_sessions_before_deleting_shared_runtime() {
+fn generation_recovery_reclaims_sessions_before_deleting_shared_assets() {
     let parent = private_test_dir();
     let generation = parent.path().join("generation-stale");
     let session = generation.join("vms/session-stale");
@@ -88,9 +88,27 @@ fn generation_recovery_reclaims_sessions_before_deleting_shared_runtime() {
     assert!(!stage.exists());
     assert!(assets.exists());
     assert!(home.join("db/msb.db").is_file());
+    // The SDK catalog must finish removing its sidecars before directory reclamation.
+    assert!(!home.join("db/msb.db-wal").exists());
+    assert!(!home.join("db/msb.db-shm").exists());
     assert_eq!(fs::read(home.join("config.json")).unwrap(), config);
     assert!(!generation.join("vm-assets/microsandbox").exists());
+    let cache = generation.join("vm-assets/microsandbox-images");
+    assert!(!cache.exists()); // Reopening a Session does not create the cache.
+    fs::create_dir(&cache).unwrap();
+    fs::write(cache.join("backend.json"), b"not a VM journal").unwrap();
+    reclaim_generation(&generation).unwrap();
+    assert_eq!(
+        fs::read(cache.join("backend.json")).unwrap(),
+        b"not a VM journal"
+    );
+
+    let stage = staging::register(&mount, &session, 0).unwrap();
+    let stage = workspace.path().join(stage.directory.file_name().unwrap());
+    fs::write(stage.join("incomplete"), b"staged data").unwrap();
     let state = crate::runtime::RuntimeState::prepare(parent.path()).unwrap();
+    assert!(!stage.exists());
+    assert!(!cache.exists());
     assert!(!generation.exists());
     assert!(state.generation().exists());
     assert_eq!(
