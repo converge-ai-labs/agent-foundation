@@ -21,6 +21,7 @@ from a13n_harness import (
     ModelCapability,
     ModelRecoveryPolicy,
     RunBindings,
+    TaskSummaryReminder,
 )
 from a13n_harness._context_history import (
     _COMPACTION_PROMPT,
@@ -1893,6 +1894,73 @@ async def test_file_context_caches_live_failures_after_activation(tmp_path: Path
             )
         assert environment.select_files("AGENTS.md") != initial
     assert calls == ["read", "list"]
+
+
+@pytest.mark.parametrize(
+    ("tokens", "window", "ratio", "initial_input", "expected"),
+    [
+        (64_000, 200_000, 0.65, True, True),
+        (63_999, 200_000, 0.65, True, False),
+        (20_800, 32_000, 0.65, True, True),
+        (82_000, 200_000, None, True, False),
+        (82_000, None, 0.65, True, False),
+        (82_000, 200_000, 0.65, False, False),
+        (0, 200_000, 0.65, True, False),
+    ],
+)
+async def test_new_task_summary_reminder_only_precedes_the_first_request(
+    tokens: int, window: int | None, ratio: float | None, initial_input: bool, expected: bool
+) -> None:
+    seen: list[str] = []
+
+    async def stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str | DeltaToolCalls]:
+        del info
+        seen.append(_user_text([messages[-1]]))
+        if len(seen) == 1 and expected:
+            yield {
+                0: DeltaToolCall(
+                    name="summarize",
+                    json_args=json.dumps({"content": "Keep the verified result."}),
+                    tool_call_id="summary-1",
+                )
+            }
+            return
+        yield "done"
+
+    executable = HarnessBuilder().build(
+        HarnessAgentSpec(
+            model_characteristics=HarnessModelCharacteristics(
+                context_window_tokens=window, proactive_context_management_threshold=ratio
+            )
+        ),
+        output_type=str,
+        model=FunctionModel(stream_function=stream),
+        capabilities=(HandoffCapability(),),
+    )
+    previous_state = HarnessState.new(
+        message_history=(
+            ModelRequest(parts=[UserPromptPart("Earlier task")]),
+            ModelResponse(parts=[TextPart("Earlier result")], usage=RequestUsage(input_tokens=tokens)),
+        )
+    )
+    result = await executable.run(
+        "New assignment",
+        previous_state=previous_state,
+        bindings=RunBindings.embedded(
+            task_summary_reminder=TaskSummaryReminder(max_threshold_tokens=64_000, initial_input=initial_input)
+        ),
+    )
+
+    assert result.output_or_raise() == "done"
+    assert ('<context-reminder source="a13n.handoff">' in seen[0]) is expected
+    if expected:
+        assert window is not None
+        assert f"Last observed context: {tokens:,} tokens." in seen[0]
+        assert f"Model context window: {window:,} tokens ({tokens / window:.0%})." in seen[0]
+        assert len(seen) == 2
+        assert "Keep the verified result." in seen[1]
+        assert "New assignment" in seen[1]
+        assert "<context-reminder" not in seen[1]
 
 
 async def test_notes_workspace_and_file_context_are_input_only_while_runtime_and_handoff_follow_tools(

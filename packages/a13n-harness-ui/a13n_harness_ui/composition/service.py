@@ -264,6 +264,7 @@ class RunCompositionService:
             subagents=parent.subagents,
             tool_execution=parent.tool_execution,
             memory_enabled=parent.memory_enabled,
+            new_run_summary_reminder=parent.new_run_summary_reminder,
             background_compaction=parent.background_compaction,
             media_understanding=parent.media_understanding,
             web_providers=parent.web_providers,

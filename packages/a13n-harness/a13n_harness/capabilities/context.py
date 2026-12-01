@@ -732,6 +732,7 @@ class HandoffCapability(AbstractModelContextCapability):
         self.configuration = (configuration or HandoffConfiguration()).model_copy(deep=True)
         self._context: AgentContext | None = None
         self._toolset: HandoffToolset | None = None
+        self._initial_reminder_pending = False
 
     def get_ordering(self) -> CapabilityOrdering:
         return CapabilityOrdering(
@@ -746,6 +747,10 @@ class HandoffCapability(AbstractModelContextCapability):
             return existing
         replacement = HandoffCapability(self.configuration)
         replacement._context = ctx.deps
+        reminder = ctx.deps.task_summary_reminder
+        replacement._initial_reminder_pending = bool(
+            reminder is not None and reminder.initial_input and ctx.deps.deferred_resume is None
+        )
         restored = await ctx.deps.state.read(
             HANDOFF_CAPABILITY_ID,
             _HandoffState,
@@ -781,20 +786,30 @@ class HandoffCapability(AbstractModelContextCapability):
         handler: ModelContextNext,
     ) -> ModelContextProjection:
         projection = await handler(request)
-        if request.kind is not ModelContextRequestKind.TOOL_RESULTS or not self.configuration.include_summary_reminder:
+        initial_input = self._initial_reminder_pending and request.kind is ModelContextRequestKind.INPUT
+        self._initial_reminder_pending = False
+        if not self.configuration.include_summary_reminder:
             return projection
-        latest_request_tokens = _latest_request_tokens(ctx.messages)
-        threshold = self.configuration.summary_reminder_tokens
-        if threshold > 0 and (latest_request_tokens is None or latest_request_tokens < threshold):
+        if initial_input:
+            reminder = _new_task_summary_reminder(ctx)
+            if reminder is None:
+                return projection
+        elif request.kind is ModelContextRequestKind.TOOL_RESULTS:
+            latest_request_tokens = _latest_request_tokens(ctx.messages)
+            threshold = self.configuration.summary_reminder_tokens
+            if threshold > 0 and (latest_request_tokens is None or latest_request_tokens < threshold):
+                return projection
+            reminder = (
+                "Use `summarize` when the current phase should continue from a fresh context. Reconcile current notes "
+                "and tasks first. Preserve the narrative continuity and immediate "
+                "next step without mechanically duplicating structured state."
+            )
+        else:
             return projection
-        content = (
-            f"{_HANDOFF_REMINDER_OPEN}\n"
-            "Use `summarize` when the current phase should continue from a fresh context. Reconcile current notes "
-            "and tasks first. Preserve the narrative continuity and immediate "
-            "next step without mechanically duplicating structured state.\n"
-            f"{_HANDOFF_REMINDER_CLOSE}"
-        )
+        content = f"{_HANDOFF_REMINDER_OPEN}\n{reminder}\n{_HANDOFF_REMINDER_CLOSE}"
         if len(content.encode("utf-8")) > self.configuration.max_reminder_bytes:
+            if initial_input:
+                return projection
             raise DefinitionError(
                 "Handoff reminder byte limit cannot encode its minimum projection.",
                 code="handoff_reminder_limit_invalid",
@@ -816,6 +831,8 @@ class HandoffCapability(AbstractModelContextCapability):
     ) -> ModelRequestContext:
         if ctx.deps._compacting:
             return request_context
+        if self._initial_reminder_pending and _requires_exact_boundary(ctx, request_context.messages):
+            self._initial_reminder_pending = False
         prepared = await self._restore_history(ctx, request_context)
         if prepared is not request_context:
             from a13n_harness.tools.discovery import finish_discovery_replacement
@@ -832,6 +849,7 @@ class HandoffCapability(AbstractModelContextCapability):
         response: ModelResponse,
     ) -> ModelResponse:
         del request_context
+        self._initial_reminder_pending = False
         from a13n_harness.recovery import is_primary_output_limit
 
         if is_primary_output_limit(ctx, response):
@@ -1657,6 +1675,30 @@ def _xml_attribute(value: str) -> str:
     element = Element("value", {"path": value})
     rendered = tostring(element, encoding="unicode")
     return rendered.split('path="', 1)[1].split('"', 1)[0]
+
+
+def _new_task_summary_reminder(ctx: RunContext[AgentContext]) -> str | None:
+    from a13n_harness.spec import HarnessModelCharacteristics
+
+    policy = ctx.deps.task_summary_reminder
+    tool = ctx.tools.get("summarize")
+    if policy is None or tool is None or (tool.metadata or {}).get(HANDOFF_TOOL_METADATA_KEY) is not True:
+        return None
+    characteristics = ctx.deps.model_characteristics or HarnessModelCharacteristics()
+    ratio = characteristics.proactive_context_management_threshold
+    window = ctx.model.context_window if ctx.model is not None else None
+    window = window or characteristics.context_window_tokens
+    tokens = _latest_request_tokens(ctx.messages)
+    if ratio is None or window is None or tokens is None:
+        return None
+    if tokens < min(policy.max_threshold_tokens, int(window * ratio)):
+        return None
+    return (
+        f"Last observed context: {tokens:,} tokens. Model context window: {window:,} tokens ({tokens / window:.0%}).\n"
+        "If the new input starts a multi-step task and only a few prior findings, constraints, or artifacts still "
+        "matter, use `summarize` first and keep those details. Proceed directly for a short follow-up or when the "
+        "task still depends on specific evidence from the conversation."
+    )
 
 
 def _latest_request_tokens(messages: list[ModelMessage]) -> int | None:

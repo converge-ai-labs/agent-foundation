@@ -19,11 +19,13 @@ from a13n_harness import (
     HarnessBuilder,
     HarnessEvent,
     HarnessExtensionEvent,
+    HarnessModelCharacteristics,
     HarnessRunResult,
     HarnessRunResultEvent,
     HarnessState,
     RunBindings,
     SubagentDefinition,
+    TaskSummaryReminder,
 )
 from a13n_harness import AgentSpec as HarnessAgentSpec
 from a13n_harness.capabilities import (
@@ -42,6 +44,7 @@ from a13n_harness.environment.advanced import (
     EmptyEnvironmentRuntime,
 )
 from a13n_harness.errors import StateError
+from a13n_harness.model_context import user_prompt_content
 from a13n_harness.plugins import (
     PluginRunExchange,
     PluginRunNext,
@@ -68,6 +71,7 @@ from pydantic_ai.messages import (
     ModelRequest,
     ModelResponse,
     RetryPromptPart,
+    TextContent,
     ToolReturnPart,
     UserPromptPart,
 )
@@ -545,6 +549,50 @@ def _delegating_executable():
             subagent_capability=_inline_subagents(),
         )
     )
+
+
+async def test_inline_child_receives_summary_reminder_on_linked_resume() -> None:
+    reminders: list[bool] = []
+
+    async def child_stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
+        del info
+        final_request = messages[-1]
+        assert isinstance(final_request, ModelRequest)
+        reminders.append(
+            any(
+                "Last observed context:" in item.content
+                for part in final_request.parts
+                if isinstance(part, UserPromptPart)
+                for item in user_prompt_content(part)
+                if isinstance(item, TextContent)
+            )
+        )
+        yield "child-done"
+
+    child = AgentDefinition(
+        agent=HarnessAgentSpec(
+            model_characteristics=HarnessModelCharacteristics(
+                context_window_tokens=200_000, proactive_context_management_threshold=0
+            )
+        ),
+        output_type=str,
+        definition_id="child-definition-v1",
+        model=FunctionModel(stream_function=child_stream),
+        capabilities=(HandoffCapability(),),
+    )
+    parent = HarnessBuilder().build(_parent_definition(child, FunctionModel(stream_function=_delegating_parent)))
+    reminder = TaskSummaryReminder(max_threshold_tokens=64_000)
+    first = await parent.run(
+        "First delegated task", bindings=replace(_bindings_factory(), task_summary_reminder=reminder)
+    )
+    second = await parent.run(
+        "Next delegated task",
+        bindings=replace(_bindings_factory(), task_summary_reminder=reminder),
+        previous_state=first.state,
+    )
+
+    assert first.output_or_raise() == second.output_or_raise() == "parent-done"
+    assert reminders == [False, True]
 
 
 async def test_inline_delegation_persists_child_thread_and_forwards_events() -> None:

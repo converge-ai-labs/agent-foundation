@@ -201,7 +201,7 @@ class DelegationToolset:
                             "delegation.continuation": continuation,
                         },
                     )
-                    bindings = _create_inline_child_bindings(ctx, child, reserved_id)
+                    bindings = _create_inline_child_bindings(ctx, child, reserved_id, continuation=continuation)
                     bindings = await _finalize_child_bindings(ctx, child, bindings)
                     result = await self._run_child(
                         ctx,
@@ -556,11 +556,14 @@ def _create_inline_child_bindings(
     ctx: RunContext[AgentContext],
     child: BuiltSubagent,
     child_instance_id: str,
+    *,
+    continuation: bool,
 ) -> RunBindings:
     from a13n_harness.builder import derive_child_identity
     from a13n_harness.tools.policy import INVOCATION_POLICY_CAPABILITY_ID, InvocationPolicyCapability
 
     parent = ctx.deps
+    summary_reminder = parent.task_summary_reminder
     identity = derive_child_identity(
         parent.identity,
         child.definition.definition_id,
@@ -589,6 +592,9 @@ def _create_inline_child_bindings(
         model_call_check=parent.model_call_check,
         usage_reporter=parent.usage_reporter,
         toolset_instructions=parent._toolset_instructions_override,
+        task_summary_reminder=(
+            replace(summary_reminder, initial_input=continuation) if summary_reminder is not None else None
+        ),
         deferred_tools_supported=False,
         unattended=parent.unattended,
         capabilities=(invocation_policy,) if invocation_policy is not None else (),

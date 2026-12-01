@@ -452,6 +452,9 @@ class AgentCompositionResolver:
             memory_enabled=source.document.memory.enabled,
             inbox_enabled=source.document.inbox.enabled,
             can_create_threads=can_create_threads,
+            new_run_summary_reminder=(
+                source.document.webui.new_run_summary_reminder and not isinstance(root, ResolvedAcpNode)
+            ),
             background_compaction=source.document.background_compaction.model_copy(update={"enabled": False})
             if isinstance(root, ResolvedAcpNode)
             else source.document.background_compaction,

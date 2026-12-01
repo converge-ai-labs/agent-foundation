@@ -18,6 +18,7 @@ from a13n_harness import (
     ModelRecoveryPolicy,
     RunConfiguration,
     SubagentDefinition,
+    TaskSummaryReminder,
 )
 from a13n_harness.capabilities import (
     AsyncUserInteractionCapability,
@@ -122,6 +123,12 @@ class ReconstructedAgent:
     web_providers: tuple[WebProviderResource, ...] = ()
     web_configuration: WebConfiguration | None = None
     api_keys: ApiKeyStore | None = None
+    new_run_summary_reminder: bool = False
+
+    def task_summary_reminder(self, *, initial_input: bool) -> TaskSummaryReminder | None:
+        if not self.new_run_summary_reminder:
+            return None
+        return TaskSummaryReminder(max_threshold_tokens=64_000, initial_input=initial_input)
 
     def fresh_web_binding(self) -> WebBinding | None:
         if self.web_configuration is None:
@@ -513,6 +520,7 @@ class AgentReconstructor:
             ) from exc
         return ReconstructedAgent(
             run_configuration=composition.run_configuration,
+            new_run_summary_reminder=composition.new_run_summary_reminder,
             web_providers=composition.web_providers,
             web_configuration=next(
                 (item.configuration for item in definition.capabilities if isinstance(item, WebCapability)),

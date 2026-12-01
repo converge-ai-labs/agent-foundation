@@ -180,6 +180,7 @@ class RootRunAdmission:
     organization: MemoryOrganizationRun | None = None
     resume_usage: bool = False
     resume_from_restart: bool = False
+    task_input: bool = False
     display: DisplayArchive | None = None
     browser_binding: str | None = None
     browser_unavailable: str = ""
@@ -445,6 +446,7 @@ class RootRunExecutor:
                     host_refs={"thread_id": thread_id},
                 ),
                 configuration=reconstructed.run_configuration,
+                task_summary_reminder=reconstructed.task_summary_reminder(initial_input=False),
                 model_resolver=reconstructed.model_resolver,
                 unattended=self._unattended,
             )
@@ -991,6 +993,9 @@ class RootRunExecutor:
                 configuration=reconstructed.run_configuration,
                 environment=None if environment is None else environment.runtime,
                 instruction_reference_root=None if environment is None else environment.instruction_reference_root,
+                task_summary_reminder=reconstructed.task_summary_reminder(
+                    initial_input=admission.task_input and deferred_resume is None
+                ),
                 tool_result_directory=None if environment is None else environment.tool_result_directory,
                 retained_history_directory=None if environment is None else environment.retained_history_directory,
                 model_resolver=reconstructed.model_resolver,

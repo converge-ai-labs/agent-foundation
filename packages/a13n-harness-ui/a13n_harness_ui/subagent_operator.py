@@ -1238,6 +1238,7 @@ class HarnessUiSubagentOperator(SubagentOperator):
                 reconstructed=reconstructed,
                 input=input,
                 deferred_resume=accepted,
+                task_input=automatic_completion is None,
                 usage_limits=usage_limits,
                 identity=identity,
                 state=checkpoint.harness_state,
@@ -1461,6 +1462,7 @@ class HarnessUiSubagentOperator(SubagentOperator):
         agent_instance_id: str,
         deferred_resume: DeferredToolResume | None = None,
         resume_usage: bool = False,
+        task_input: bool = False,
     ) -> tuple[HarnessRunStream[Any], ExternalContext]:
         external_context = await self._store.threads.external_context(state.thread_id)
         bindings = RunBindings(
@@ -1469,6 +1471,9 @@ class HarnessUiSubagentOperator(SubagentOperator):
             tool_execution=self._tool_executions.runtime if self._tool_executions is not None else None,
             codeact_state=self._tool_executions.state(state.thread_id) if self._tool_executions is not None else None,
             configuration=reconstructed.run_configuration,
+            task_summary_reminder=reconstructed.task_summary_reminder(
+                initial_input=task_input and deferred_resume is None
+            ),
             instance=AgentInstanceContext(
                 identity=identity,
                 agent_instance_id=agent_instance_id,
