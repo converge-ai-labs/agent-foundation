@@ -6,7 +6,6 @@ from typing import TYPE_CHECKING
 
 from a13n_harness.content import ContentMetadata
 
-from a13n_harness_ui.acp_sessions import AcpSessionState
 from a13n_harness_ui.errors import HarnessUiError
 from a13n_harness_ui.guest_tool_privacy import private_tool_name, private_tool_payload, uncorrelated_tool_observation
 from a13n_harness_ui.live import LiveEvent, RootStreamEvent
@@ -208,7 +207,11 @@ class Sharing:
         thread = detail.thread
         if grant.scope == "thread" and thread.thread_id == grant.target_id and thread.coordinator_thread_id is not None:
             thread = thread.model_copy(update={"coordinator_thread_id": None})
-        model_display = await self._model_display(thread_id, detail.thread) if include_display else None
+        model_display = detail.model_display
+        if not include_display:
+            model_display = None
+        elif thread.configuration.agent_source.kind != "acp_agent":
+            model_display = await self._model_display(thread_id, thread)
         return detail.model_copy(
             update={"thread": thread, "available_actions": actions, "model_display": model_display}
         )
@@ -216,24 +219,6 @@ class Sharing:
     async def _model_display(self, thread_id: str, thread: ThreadSummary) -> ThreadModelDisplay | None:
         source = await self._app.current_configuration()
         agent_source = thread.configuration.agent_source
-        if agent_source.kind == "acp_agent":
-            acp = source.acp_agents.get(agent_source.id) if source is not None else None
-            agent_name = acp.name if acp is not None else agent_source.id
-            preset = None if acp is None or acp.preset == "custom" else acp.preset
-            raw = await self._app._store.threads.acp_state(thread_id)
-            saved = AcpSessionState.model_validate_json(raw) if raw is not None else None
-            selected_model = saved.options.get("model") if saved is not None else None
-            selected_thinking = saved.options.get("thought_level") if saved is not None else None
-            model_name = selected_model if isinstance(selected_model, str) and selected_model.strip() else None
-            thinking_summary = (
-                selected_thinking if isinstance(selected_thinking, str) and selected_thinking.strip() else None
-            )
-            return ThreadModelDisplay(
-                agent_name=agent_name,
-                model_name=model_name,
-                model_identity=preset,
-                thinking_summary=thinking_summary,
-            )
         agent = source.agents.get(agent_source.id) if source is not None and agent_source.kind == "agent" else None
         agent_name = agent.name if agent is not None else agent_source.id
         captured_agent = None

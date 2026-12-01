@@ -156,21 +156,22 @@ async def test_expiry_and_missing_target_stop_access(tmp_path):
 
 
 async def test_sharing_thread_model_display_is_opt_in_and_summarizes_native_and_acp(tmp_path):
-    from a13n_harness_ui.acp_sessions import AcpSessionState
+    from a13n_harness_ui.acp_sessions import AcpSessionState, acp_options_scope
     from a13n_harness_ui.configuration.models import AcpAgentResource
 
     path = _write_configuration(tmp_path)
     acp_dir = tmp_path / "acp_agents"
     acp_dir.mkdir(exist_ok=True)
+    claude = AcpAgentResource(
+        schema_version="1",
+        kind="acp_agent",
+        id="acp-claude",
+        name="Claude Code",
+        preset="claude_code",
+        command="claude",
+    )
     (acp_dir / "claude.yaml").write_text(
-        AcpAgentResource(
-            schema_version="1",
-            kind="acp_agent",
-            id="acp-claude",
-            name="Claude Code",
-            preset="claude_code",
-            command="claude",
-        ).model_dump_json(exclude_none=True),
+        claude.model_dump_json(exclude_none=True),
         encoding="utf-8",
     )
     settings = _settings(tmp_path / "data").model_copy(update={"pricing_auto_update": False})
@@ -180,7 +181,7 @@ async def test_sharing_thread_model_display_is_opt_in_and_summarizes_native_and_
         await app._store.threads.save_acp_state(
             acp.thread_id,
             AcpSessionState(
-                digest="digest-1",
+                digest=acp_options_scope(claude, acp.configuration.local_roots[0]),
                 options={"model": "sonnet", "thought_level": "high"},
             ).model_dump_json(),
         )

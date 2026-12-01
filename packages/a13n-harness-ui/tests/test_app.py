@@ -2955,7 +2955,9 @@ async def test_oversized_history_is_indexed_once_and_hot_inspections_never_decod
         await app.context_usage(thread.thread_id)
         await app.inspect_thread_configuration(thread.thread_id)
         # A fresh projection owner reuses the database, not an in-memory history.
-        fresh = ThreadProjectionService(store=app._store, configurations=app._configurations)
+        fresh = ThreadProjectionService(
+            store=app._store, configurations=app._configurations, acp_sessions=app._acp_sessions
+        )
         assert (await fresh.transcript(thread_id=thread.thread_id, limit=1)).entries == page.entries[-1:]
         assert native_reads == 1
         assert not app._projections._inspection_loads

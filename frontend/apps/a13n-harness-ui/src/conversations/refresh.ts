@@ -105,7 +105,7 @@ export function refreshThread(
 ) {
   const sections: Record<ThreadRefresh, readonly string[]> = {
     reconcile: [],
-    configuration: ["detail", "configuration", "skills"],
+    configuration: ["detail", "configuration", "skills", "acp-options"],
     metadata: ["detail"],
     lifecycle: [
       "work",
@@ -115,6 +115,7 @@ export function refreshThread(
       "operation",
       "status",
       "acp-commands",
+      "acp-options",
       "usage",
       "context-usage",
       "mcp-inputs",
