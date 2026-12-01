@@ -555,6 +555,7 @@ class ChildExecutionRecord(Base):
             name="resume_link",
         ),
         UniqueConstraint("child_thread_id", "segment_index", name="segment"),
+        Index("ix_child_execution_parent_status", "parent_thread_id", "status", "execution_id"),
     )
 
     execution_id: Mapped[str] = mapped_column(String(80), primary_key=True)

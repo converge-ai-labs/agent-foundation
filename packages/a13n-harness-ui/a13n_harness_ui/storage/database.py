@@ -48,7 +48,8 @@ class DatabaseSessions(async_sessionmaker[AsyncSession]):
     def __init__(self, engine: AsyncEngine) -> None:
         super().__init__(engine, expire_on_commit=False, autoflush=False)
         self.write_lock = Lock()
-        self.connection_slots = Semaphore(_POOL_SIZE + _MAX_OVERFLOW)
+        # The writer lock owns the remaining pool slot.
+        self.read_slots = Semaphore(_POOL_SIZE + _MAX_OVERFLOW - 1)
 
 
 @dataclass(frozen=True, slots=True)
@@ -105,19 +106,23 @@ async def open_database(path: Path, settings: StorageSettings) -> AsyncGenerator
 
 
 @asynccontextmanager
+async def _admitted_session(factory: DatabaseSessions) -> AsyncGenerator[AsyncSession]:
+    # Shield driver I/O through connection return, never admission waits.
+    with CancelScope(shield=True):
+        session = factory()
+        try:
+            yield session
+        finally:
+            await session.close()
+
+
+@asynccontextmanager
 async def short_session(factory: DatabaseSessions) -> AsyncGenerator[AsyncSession]:
-    """Own one short session and return its connection before cancellation propagates."""
+    """Own one short read session and return its connection before cancellation propagates."""
 
     await checkpoint_if_cancelled()
-    async with factory.connection_slots:
-        # Repeated AnyIO cancellation during aiosqlite I/O can interrupt driver
-        # invalidation itself. Shield only admitted work, never admission waits.
-        with CancelScope(shield=True):
-            session = factory()
-            try:
-                yield session
-            finally:
-                await session.close()
+    async with factory.read_slots, _admitted_session(factory) as session:
+        yield session
 
 
 @asynccontextmanager
@@ -125,18 +130,18 @@ async def transaction(factory: DatabaseSessions) -> AsyncGenerator[AsyncSession]
     """Own one short transaction and its session through commit or rollback."""
 
     await checkpoint_if_cancelled()
-    # SQLite has one writer. Queue locally before checking out a connection,
-    # leaving the pool available to readers and cancelled waiters free to exit.
-    # BEGIN IMMEDIATE still arbitrates writers from other App processes.
-    async with factory.write_lock, short_session(factory) as session:
-        await session.execute(text("BEGIN IMMEDIATE"))
-        try:
-            yield session
-        except BaseException:
-            await session.rollback()
-            raise
-        else:
-            await session.commit()
+    # Queue locally for the reserved slot; BEGIN IMMEDIATE arbitrates other Apps.
+    async with factory.write_lock:
+        await checkpoint_if_cancelled()
+        async with _admitted_session(factory) as session:
+            await session.execute(text("BEGIN IMMEDIATE"))
+            try:
+                yield session
+            except BaseException:
+                await session.rollback()
+                raise
+            else:
+                await session.commit()
 
 
 def is_sqlite_busy(error: OperationalError) -> bool:

@@ -9,19 +9,23 @@ from pathlib import Path
 import pytest
 from a13n_harness_ui.errors import StoreIntegrityError
 from a13n_harness_ui.settings import StorageSettings
+from a13n_harness_ui.storage import ObjectKind, ObjectRef
 from a13n_harness_ui.storage import database as database_module
 from a13n_harness_ui.storage.database import check_database, open_database, short_session, transaction
 from a13n_harness_ui.storage.metadata import harness_ui_metadata
 from a13n_harness_ui.storage.migration import DatabaseMigrator, DatabaseSchemaError
 from a13n_harness_ui.storage.models import AcceptedConfigurationRecord
+from a13n_harness_ui.storage.repositories import ChildExecutionRepository, ThreadRepository
 from alembic import command
 from alembic.autogenerate import compare_metadata
 from alembic.config import Config
 from alembic.migration import MigrationContext
-from anyio import fail_after, sleep_forever
-from sqlalchemy import DateTime, Engine, bindparam, create_engine, event, inspect, select, text
+from anyio import Event, create_task_group, fail_after, sleep_forever, wait_all_tasks_blocked
+from sqlalchemy import Connection, DateTime, Engine, bindparam, create_engine, event, inspect, select, text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncEngine
+
+from .test_thread_repository import _configuration, _initial
 
 pytestmark = pytest.mark.anyio
 
@@ -96,6 +100,120 @@ async def test_database_waits_for_external_writer(
         # Exhausting an explicit short budget must not leak a connection or lock.
         async with transaction(database.sessions) as session:
             await session.execute(text("DELETE FROM planned_restart"))
+
+
+async def test_writer_can_commit_while_read_connections_are_saturated(tmp_path: Path) -> None:
+    settings = StorageSettings(data_root=tmp_path)
+    async with open_database(tmp_path / "metadata.sqlite3", settings) as database:
+        release_readers = Event()
+        started = [Event() for _ in range(database_module._POOL_SIZE + database_module._MAX_OVERFLOW - 1)]
+
+        async def read(ready: Event) -> None:
+            async with short_session(database.sessions) as session:
+                await session.execute(text("SELECT 1"))
+                ready.set()
+                await release_readers.wait()
+
+        async with create_task_group() as group:
+            queued_reader = Event()
+            try:
+                with fail_after(5):
+                    for ready in started:
+                        group.start_soon(read, ready)
+                    for ready in started:
+                        await ready.wait()
+                    group.start_soon(read, queued_reader)
+                    await wait_all_tasks_blocked()
+                    async with transaction(database.sessions) as session:
+                        await session.execute(text("CREATE TABLE writer_slot_probe (value INTEGER)"))
+                    assert not queued_reader.is_set()
+            finally:
+                release_readers.set()
+            with fail_after(5):
+                await queued_reader.wait()
+
+
+@pytest.mark.parametrize("include_children", [False, True])
+async def test_thread_id_lookup_uses_primary_key(tmp_path: Path, include_children: bool) -> None:
+    settings = StorageSettings(data_root=tmp_path)
+    async with open_database(tmp_path / "metadata.sqlite3", settings) as database:
+        repository = ThreadRepository(database.sessions)
+        await repository.create(thread_id="thread-0", configuration=_configuration(), initial_state=_initial())
+        await repository.create(
+            thread_id="thread-1", parent_thread_id="thread-0", configuration=_configuration(), initial_state=_initial()
+        )
+        await repository.create(
+            thread_id="thread-2", memory_scope="memory", configuration=_configuration(), initial_state=_initial()
+        )
+        plans: list[str] = []
+
+        @event.listens_for(database.engine.sync_engine, "before_cursor_execute")
+        def explain(conn: Connection, _cursor, statement: str, parameters, _context, _executemany) -> None:
+            if statement.startswith("SELECT thread."):
+                plans.extend(row[3] for row in conn.exec_driver_sql("EXPLAIN QUERY PLAN " + statement, parameters))
+
+        threads, _ = await repository.list(
+            thread_ids=tuple(f"thread-{index}" for index in range(100)),
+            include_children=include_children,
+            count="none",
+            limit=100,
+        )
+        assert {thread.thread_id for thread in threads} == (
+            {"thread-0", "thread-1"} if include_children else {"thread-0"}
+        )
+        assert any("SEARCH thread USING INDEX sqlite_autoindex_thread_1 (thread_id=?)" in plan for plan in plans), plans
+
+
+async def test_child_activity_seeks_roots_and_uses_covering_index(tmp_path: Path) -> None:
+    settings = StorageSettings(data_root=tmp_path)
+    async with open_database(tmp_path / "metadata.sqlite3", settings) as database:
+        threads = ThreadRepository(database.sessions)
+        executions = ChildExecutionRepository(database.sessions)
+        for identity, parent in (
+            ("thread-0", None),
+            ("thread-1", None),
+            ("thread-child", "thread-0"),
+            ("thread-grandchild", "thread-child"),
+            ("thread-other-child", "thread-0"),
+        ):
+            await threads.create(
+                thread_id=identity, parent_thread_id=parent, configuration=_configuration(), initial_state=_initial()
+            )
+        composition = ObjectRef(
+            object_kind=ObjectKind.run_composition, object_schema_version="1", logical_digest="a" * 64
+        )
+        for execution, parent, child in (
+            ("exec-z", "thread-0", "thread-child"),
+            ("exec-a", "thread-child", "thread-grandchild"),
+            ("exec-cancelled", "thread-0", "thread-other-child"),
+        ):
+            await executions.create(
+                execution_id=execution,
+                parent_thread_id=parent,
+                child_thread_id=child,
+                child_run_id=f"run-{child}",
+                run_composition=composition,
+            )
+        await executions.finish(
+            execution_id="exec-cancelled", status="cancelled", expected_checkpoint=None, checkpoint=None
+        )
+        plans: list[str] = []
+
+        @event.listens_for(database.engine.sync_engine, "before_cursor_execute")
+        def explain(conn: Connection, _cursor, statement: str, parameters, _context, _executemany) -> None:
+            if statement.startswith("WITH RECURSIVE thread_lineage"):
+                plans.extend(row[3] for row in conn.exec_driver_sql("EXPLAIN QUERY PLAN " + statement, parameters))
+
+        root_ids = ("thread-0", "thread-child", *(f"thread-{index}" for index in range(1, 99)))
+        counts, running = await executions.status_counts_for_roots(root_ids)
+        assert counts == {root_id: {} for root_id in root_ids} | {"thread-0": {"running": 2, "cancelled": 1}}
+        assert running == dict.fromkeys(root_ids, ()) | {"thread-0": ("exec-a", "exec-z")}
+        assert any("SEARCH thread USING INDEX sqlite_autoindex_thread_1 (thread_id=?)" in plan for plan in plans), plans
+        assert any(
+            "SEARCH child_execution USING COVERING INDEX ix_child_execution_parent_status (parent_thread_id=?)" in plan
+            for plan in plans
+        ), plans
+        assert not any(plan.startswith("SCAN child_execution") for plan in plans), plans
 
 
 def test_migration_history_clean_upgrade_and_schema_parity(tmp_path: Path) -> None:
@@ -599,7 +717,7 @@ async def test_concurrent_database_open_serializes_upgrade(tmp_path, monkeypatch
 
     path = tmp_path / "metadata.sqlite3"
     migrator = DatabaseMigrator(path)
-    migrator._run(lambda config: command.upgrade(config, "0d735ebadfef"), write=True)
+    migrator._run(lambda config: command.upgrade(config, "c638efeca4ad"), write=True)
     barrier = Barrier(2)
     current_head = migrator._current_head
 
@@ -607,7 +725,7 @@ async def test_concurrent_database_open_serializes_upgrade(tmp_path, monkeypatch
         current = current_head(connection)
         if connection.engine.url.query.get("mode") == "ro":
             barrier.wait(timeout=5)
-            assert current == "0d735ebadfef"
+            assert current == "c638efeca4ad"
         return current
 
     monkeypatch.setattr(DatabaseMigrator, "_current_head", staticmethod(synchronize_probes))
@@ -615,9 +733,11 @@ async def test_concurrent_database_open_serializes_upgrade(tmp_path, monkeypatch
     async def open_one():
         async with open_database(path, StorageSettings(data_root=tmp_path)) as database:
             await check_database(database)
+            async with short_session(database.sessions) as session:
+                version = (await session.execute(text("SELECT version_num FROM alembic_version"))).scalar_one()
+                assert [version] == migrator._heads()
 
     await asyncio.gather(open_one(), open_one())
-    assert migrator._heads() == ["c638efeca4ad"]
 
 
 def test_migration_rolls_back_stamp_on_foreign_key_violation(tmp_path):
