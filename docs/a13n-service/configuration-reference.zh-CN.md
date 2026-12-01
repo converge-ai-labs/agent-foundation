@@ -273,7 +273,7 @@ description: Service 设置的每个字段，及其环境变量、类型、范�
 | `provisioning.cloudflare.enabled`  | `A13N_PROVISIONING__CLOUDFLARE` (JSON field `enabled`)  | 布尔值                | default=false                                                                                                                                                                          |
 | `provisioning.cloudflare.wrangler` | `A13N_PROVISIONING__CLOUDFLARE` (JSON field `wrangler`) | 字符串                | format="path"; default="/usr/local/bin/wrangler"                                                                                                                                       |
 | `provisioning.cloudflare.regctl`   | `A13N_PROVISIONING__CLOUDFLARE` (JSON field `regctl`)   | 字符串                | format="path"; default="/usr/local/bin/regctl"                                                                                                                                         |
-| `provisioning.cloudflare.image`    | `A13N_PROVISIONING__CLOUDFLARE` (JSON field `image`)    | 字符串                | `pattern="^ghcr\\.io/converge-ai-labs/a13n-sandbox(@sha256:[0-9a-f]{64}\|:[0-9]+\\.[0-9]+\\.[0-9]+(-rc\\.[0-9]+)?-slim)$"`; default="ghcr.io/converge-ai-labs/a13n-sandbox:0.8.4-slim" |
+| `provisioning.cloudflare.image`    | `A13N_PROVISIONING__CLOUDFLARE` (JSON field `image`)    | 字符串                | `pattern="^ghcr\\.io/converge-ai-labs/a13n-sandbox(@sha256:[0-9a-f]{64}\|:[0-9]+\\.[0-9]+\\.[0-9]+(-rc\\.[0-9]+)?-slim)$"`; default="ghcr.io/converge-ai-labs/a13n-sandbox:0.8.5-slim" |
 
 ## `memory`
 
