@@ -1,8 +1,8 @@
 """A controllable OpenAI-compatible model process: each request is answered by a turn a test scripted for it.
 
 Tests drive it over `/fixture/*`. A request takes the first scripted turn it matches: a turn scripted `to` a
-marker matches only requests whose body contains that marker, so concurrent agents each get their own turns,
-and a `repeat` turn answers every matching request instead of being used up. A turn that `hold`s a gate answers
+marker matches the request body (or only its latest user input with `latest_user`), so concurrent agents can
+get their own turns, and a `repeat` turn answers every matching request instead of being used up. A turn that `hold`s a gate answers
 only after the test opens it; a request whose client disconnects first is recorded as abandoned. Every request
 body is kept with what became of it, so tests can assert exactly what the model was asked.
 """
@@ -19,11 +19,19 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-from .process import add_listener_arguments, serve_fixture
-
 # How long a request waits for a matching turn before the fixture answers with an error.
 TURN_WAIT_SECONDS = 30
 POLL_SECONDS = 0.05
+RUNTIME_CONTEXT = (
+    "Current Environment mounts (trusted dynamic context)",
+    "Tool executions requiring attention (",
+    "Tool execution changes (",
+    "<agent-context ",
+    "<runtime-context ",
+    "<memory-context ",
+    "<service-context ",
+    "<file-context ",
+)
 
 
 class ToolCall(BaseModel):
@@ -34,6 +42,8 @@ class ToolCall(BaseModel):
 
 class Turn(BaseModel):
     to: str | None = None
+    latest_user: bool = False
+    error_status: int | None = Field(default=None, ge=400, le=599)
     hold: str | None = None
     repeat: bool = False
     text: str | None = None
@@ -51,6 +61,8 @@ class Observed(BaseModel):
 
 
 app = FastAPI()
+app.state.default_turn = None
+app.state.record_requests = True
 turns: dict[int, Turn] = {}
 observed: list[Observed] = []
 gates: dict[str, asyncio.Event] = {}
@@ -84,14 +96,18 @@ async def requests(marker: str | None = None) -> dict[str, list[Observed]]:
 async def complete(request: Request):
     body = await request.json()
     record = Observed(index=len(observed), body=body)
-    observed.append(record)
-    text = json.dumps(body)
-    turn_id = await _wait(request, lambda: _match(text), timeout=TURN_WAIT_SECONDS)
-    if turn_id is None:
-        record.status = "abandoned" if await request.is_disconnected() else "unscripted"
-        return JSONResponse({"error": {"message": "No scripted turn matched", "type": "server_error"}}, 503)
-    turn = turns[turn_id] if turns[turn_id].repeat else turns.pop(turn_id)
-    record.turn = turn_id
+    if app.state.record_requests:
+        observed.append(record)
+    if app.state.default_turn is not None:
+        turn = app.state.default_turn(body)
+    else:
+        text, (_, latest) = json.dumps(body), latest_user_input(body)
+        turn_id = await _wait(request, lambda: _match(text, latest), timeout=TURN_WAIT_SECONDS)
+        if turn_id is None:
+            record.status = "abandoned" if await request.is_disconnected() else "unscripted"
+            return JSONResponse({"error": {"message": "No scripted turn matched", "type": "server_error"}}, 503)
+        turn = turns[turn_id] if turns[turn_id].repeat else turns.pop(turn_id)
+        record.turn = turn_id
     if turn.hold is not None:
         record.status = "held"
         gate = gates.setdefault(turn.hold, asyncio.Event())
@@ -99,14 +115,36 @@ async def complete(request: Request):
             record.status = "abandoned"
             return JSONResponse({"error": {"message": "The client left", "type": "server_error"}}, 503)
     record.status = "answered"
+    if turn.error_status is not None:
+        kind = "server_error" if turn.error_status >= 500 else "invalid_request_error"
+        return JSONResponse(
+            {"error": {"message": "Intentional scripted model failure", "type": kind}}, turn.error_status
+        )
     if not body.get("stream"):
         return _message(turn)
     usage = bool(body.get("stream_options", {}).get("include_usage"))
     return StreamingResponse(_stream(turn, include_usage=usage), media_type="text/event-stream")
 
 
-def _match(body: str) -> int | None:
-    return next((key for key, turn in turns.items() if turn.to is None or turn.to in body), None)
+def latest_user_input(body: dict[str, Any]) -> tuple[int, str]:
+    """Index and text of the latest user message, excluding automatic runtime context."""
+    messages = body.get("messages", [])
+    for index in range(len(messages) - 1, -1, -1):
+        entry = messages[index]
+        if entry["role"] != "user":
+            continue
+        content = entry.get("content") or []
+        parts = [content] if isinstance(content, str) else [part.get("text", "") for part in content]
+        if text := "\n".join(part for part in parts if part and not part.startswith(RUNTIME_CONTEXT)):
+            return index, text
+    return -1, ""
+
+
+def _match(body: str, latest: str) -> int | None:
+    return next(
+        (key for key, turn in turns.items() if turn.to is None or turn.to in (latest if turn.latest_user else body)),
+        None,
+    )
 
 
 async def _wait[T](request: Request, ready: Callable[[], T], *, timeout: float | None) -> T | None:
@@ -181,6 +219,8 @@ def _message(turn: Turn) -> dict[str, Any]:
 
 
 if __name__ == "__main__":
+    from .process import add_listener_arguments, serve_fixture
+
     parser = argparse.ArgumentParser(description=__doc__)
     add_listener_arguments(parser)
     args = parser.parse_args()

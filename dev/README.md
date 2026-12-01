@@ -3,6 +3,7 @@
 | Directory                                      | Responsibility                                                            |
 | ---------------------------------------------- | ------------------------------------------------------------------------- |
 | [service](service/README.md)                   | Per-checkout local Service, Console and stores with empty or seeded state |
+| [sdk_env](sdk_env/README.md)                   | Disposable Service for integration tests in independent SDK repositories  |
 | [harness](harness/README.md)                   | Harness SDK development environment and observation scenarios             |
 | [harness-ui](harness-ui/README.md)             | CLI/App development environment and scripted smoke workflow               |
 | fixtures                                       | Shared scripted model, MCP, OAuth, Composio and mem0 development fixtures |
