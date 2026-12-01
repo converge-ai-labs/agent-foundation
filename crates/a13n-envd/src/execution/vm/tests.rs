@@ -109,6 +109,51 @@ fn isolation(backend: eip::VmBackend) -> eip::VmIsolation {
     .unwrap()
 }
 
+#[tokio::test]
+async fn default_guest_worker_stages_exact_bytes_and_is_read_only() {
+    use io::Read;
+
+    let directory = tempfile::tempdir().unwrap();
+    let plan = Plan::prepare(
+        &isolation(eip::VmBackend::Boxlite),
+        worker(),
+        directory.path(),
+        None,
+        &Sandbox::Disabled {},
+        &[],
+        &[],
+    )
+    .await
+    .unwrap();
+    let executable = plan.control.join("envd");
+    let mut staged = fs::File::open(executable).unwrap();
+    let metadata = staged.metadata().unwrap();
+    assert_eq!(metadata.len(), plan.worker_bytes);
+    assert_eq!(metadata.permissions().mode() & 0o7777, 0o555);
+
+    #[cfg(a13n_embedded_guest_worker)]
+    {
+        let mut expected = Vec::new();
+        flate2::read::GzDecoder::new(EMBEDDED_GUEST_WORKER_GZ)
+            .read_to_end(&mut expected)
+            .unwrap();
+        assert_eq!(plan.worker_bytes, expected.len() as u64);
+        let mut actual = Vec::new();
+        staged.read_to_end(&mut actual).unwrap();
+        assert!(actual == expected);
+    }
+    #[cfg(not(a13n_embedded_guest_worker))]
+    {
+        let mut current = fs::File::open(std::env::current_exe().unwrap()).unwrap();
+        assert_eq!(plan.worker_bytes, current.metadata().unwrap().len());
+        // The test ELF can be hundreds of MiB; compare the first page only.
+        let (mut actual, mut expected) = ([0; 4096], [0; 4096]);
+        staged.read_exact(&mut actual).unwrap();
+        current.read_exact(&mut expected).unwrap();
+        assert_eq!(actual, expected);
+    }
+}
+
 async fn shell(client: &Client, script: &str) -> io::Result<serde_json::Value> {
     let readiness = client.request(serde_json::json!({
         "jsonrpc": "2.0", "id": 0, "eip_session": "ses_vmtest", "eip_owner_epoch": 1,
@@ -151,7 +196,7 @@ async fn smoke(kind: eip::VmBackend, image: Option<&str>) {
         &isolation,
         worker(),
         directory.path(),
-        &executable,
+        Some(&executable),
         &Sandbox::Disabled {},
         &[],
         &[],
@@ -246,7 +291,7 @@ async fn mounts_read_only_and_read_write(kind: eip::VmBackend) {
         &isolation,
         worker(),
         directory.path(),
-        &executable,
+        Some(&executable),
         &Sandbox::Disabled {},
         &[],
         &[],
@@ -343,7 +388,7 @@ async fn protected_transport_credentials_cannot_be_exported_to_a_vm() {
         &vm,
         worker(),
         directory.path(),
-        Path::new("unused"),
+        Some(Path::new("unused")),
         &Sandbox::Disabled {},
         &[],
         &[credential],
@@ -366,13 +411,14 @@ async fn bootstrap_failure_reports_stage_resources_and_remedy_without_echoing_sd
         &isolation(eip::VmBackend::Boxlite),
         worker(),
         directory.path(),
-        &executable,
+        Some(&executable),
         &Sandbox::Disabled {},
         &[],
         &[],
     )
     .await
     .unwrap();
+    assert_eq!(fs::read(plan.control.join("envd")).unwrap(), b"worker");
     let error = plan.failure(
         "bootstrap_copy",
         "failed to write temp file: No space left on device (os error 28)",
@@ -411,7 +457,7 @@ async fn invalid_vm_resources_fail_before_bootstrap_copy() {
             &vm,
             worker(),
             directory.path(),
-            Path::new("unused"),
+            Some(Path::new("unused")),
             &Sandbox::Disabled {},
             &[],
             &[],

@@ -521,6 +521,8 @@ def test_sandbox_source_and_development_builds_select_optional_vm_backends():
     step = next(step for step in job["steps"] if "cargo build" in step.get("run", ""))
     assert '--features "$features"' in step["run"]
     assert "features=vm" in step["run"]
+    assert '--features "" --target "$TARGET"' in step["run"]
+    assert 'A13N_ENVD_GUEST_WORKER_BINARY="$PWD/target/$TARGET/release/a13n-envd-guest-worker"' in step["run"]
     assert set(job["strategy"]["matrix"]["envd-variant"]) == {"default", "slim", "vm"}
     assert step["env"]["BOXLITE_DEPS_STUB"] == "2"
     assert step["env"]["BOXLITE_EMBED_RUNTIME"] == "1"
@@ -528,6 +530,9 @@ def test_sandbox_source_and_development_builds_select_optional_vm_backends():
     dockerfile = (ROOT / "deploy/docker/images/sandbox/Dockerfile").read_text()
     assert "ARG ENVD_VARIANT=auto" in dockerfile
     assert "vm) features=vm" in dockerfile
+    assert 'if [ "$variant" = vm ]' in dockerfile
+    assert '--no-default-features --features ""' in dockerfile
+    assert 'A13N_ENVD_GUEST_WORKER_BINARY="$PWD/target/release/a13n-envd-guest-worker"' in dockerfile
     assert "ENV BOXLITE_DEPS_STUB=2 BOXLITE_EMBED_RUNTIME=1" in dockerfile
     assert "protobuf-compiler" in dockerfile
 
@@ -543,6 +548,9 @@ def test_shared_sandbox_binary_is_source_keyed_and_required_by_ci_consumers():
     build = next(step for step in steps if "cargo build" in step.get("run", ""))
     assert "--release --locked" in build["run"]
     assert '--no-default-features --features "$features"' in build["run"]
+    assert 'if [[ "$ENVD_VARIANT" == vm ]]' in build["run"]
+    assert '--no-default-features --features ""' in build["run"]
+    assert 'A13N_ENVD_GUEST_WORKER_BINARY="$PWD/target/release/a13n-envd-guest-worker"' in build["run"]
     assert "inputs.variant" in cache["with"]["key"]
     assert workflow[True]["workflow_call"]["inputs"]["variant"]["default"] == "default"
     assert workflow["env"]["BOXLITE_DEPS_STUB"] == "2"

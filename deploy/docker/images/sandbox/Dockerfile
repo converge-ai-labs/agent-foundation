@@ -30,6 +30,11 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
          if [ "$SANDBOX_VARIANT" = desktop ]; then variant=default; else variant=slim; fi; \
        fi \
     && case "$variant" in default) features=desktop ;; slim) features="" ;; vm) features=vm ;; *) exit 1 ;; esac \
+    && if [ "$variant" = vm ]; then \
+         cargo build --release --locked --package a13n-envd --no-default-features --features "" \
+         && cp target/release/a13n-envd target/release/a13n-envd-guest-worker \
+         && export A13N_ENVD_GUEST_WORKER_BINARY="$PWD/target/release/a13n-envd-guest-worker"; \
+       fi \
     && cargo build --release --locked --package a13n-envd --no-default-features --features "$features" \
     && install -D target/release/a13n-envd /out/a13n-envd
 

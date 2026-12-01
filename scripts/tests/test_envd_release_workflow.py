@@ -184,9 +184,13 @@ def test_linux_release_archives_select_embedded_vm_backends(jobs, tmp_path, monk
     step = next(step for step in job["steps"] if step["name"] == "Build Unix binary archive")
     cargo = tmp_path / "cargo"
     cargo.write_text(
-        '#!/bin/sh\nset -eu\nprintf "%s\\n" "$*" > cargo-args\n'
+        '#!/bin/sh\nset -eu\nprintf "%s\\n" "$*" >> cargo-args\n'
         'test "$BOXLITE_DEPS_STUB" = 2\ntest "$BOXLITE_EMBED_RUNTIME" = 1\n'
-        'mkdir -p "target/$TARGET/release"\nprintf vm-enabled > "target/$TARGET/release/a13n-envd"\n'
+        'mkdir -p "target/$TARGET/release"\n'
+        'case "$*" in\n'
+        '  *"--features vm "*) test "$(cat "$A13N_ENVD_GUEST_WORKER_BINARY")" = slim-binary ;;\n'
+        '  *"--features  "*) printf slim-binary > "target/$TARGET/release/a13n-envd"; exit ;;\n'
+        'esac\nprintf host-binary > "target/$TARGET/release/a13n-envd"\n'
     )
     cargo.chmod(0o755)
     (tmp_path / "LICENSE").write_text("license")
@@ -195,27 +199,17 @@ def test_linux_release_archives_select_embedded_vm_backends(jobs, tmp_path, monk
         monkeypatch.setenv(key, value)
     result = run_step(step["run"], tmp_path)
     assert result.returncode == 0, result.stderr
-    # The default still passes an explicit empty feature argument.
-    args = (tmp_path / "cargo-args").read_text().strip()
-    assert args == " ".join(
-        [
-            "build",
-            "--release",
-            "--locked",
-            "--package",
-            "a13n-envd",
-            "--no-default-features",
-            "--features",
-            {"default": "desktop", "slim": "", "vm": "vm"}[variant],
-            "--target",
-            target,
-        ]
-    )
+    args = (tmp_path / "cargo-args").read_text().splitlines()
+    features = {"default": ["desktop"], "slim": [""], "vm": ["", "vm"]}[variant]
+    assert args == [
+        f"build --release --locked --package a13n-envd --no-default-features --features {feature} --target {target}"
+        for feature in features
+    ]
     suffix = "" if variant == "default" else f"-{variant}"
     with tarfile.open(tmp_path / f"a13n-envd-1.2.3-{target}{suffix}.tar.gz") as archive:
         binary = archive.extractfile("a13n-envd")
         assert binary is not None
-        assert binary.read() == b"vm-enabled"
+        assert binary.read() == (b"slim-binary" if variant == "slim" else b"host-binary")
 
 
 @pytest.mark.skipif(shutil.which("pwsh") is None, reason="PowerShell is required to execute the Windows release step")

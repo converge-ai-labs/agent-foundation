@@ -9,6 +9,7 @@ use prost_types::FileDescriptorSet;
 use sha2::{Digest, Sha256};
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     const DESCRIPTOR_PATH: &str = "protocol/eip/v1/descriptor.pb";
+    println!("cargo:rustc-check-cfg=cfg(a13n_embedded_guest_worker)");
     println!("cargo:rerun-if-changed={DESCRIPTOR_PATH}");
     println!("cargo:rerun-if-changed=build_support/mod.rs");
 
@@ -28,10 +29,43 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         build_support::render(&pool).map_err(std::io::Error::other)?
     );
     fs::write(output_dir.join("eip_wire.rs"), wire)?;
+    #[cfg(any(feature = "vm-boxlite", feature = "vm-microsandbox"))]
+    if env::var("CARGO_CFG_TARGET_OS")? == "linux" {
+        stage_guest_worker(&output_dir)?;
+    }
     #[cfg(feature = "vm-microsandbox")]
     if env::var("CARGO_CFG_TARGET_OS")? == "linux" {
         stage_microsandbox_runtime(&output_dir)?;
     }
+    Ok(())
+}
+
+#[cfg(any(feature = "vm-boxlite", feature = "vm-microsandbox"))]
+fn stage_guest_worker(output: &std::path::Path) -> std::io::Result<()> {
+    use flate2::{Compression, write::GzEncoder};
+    use std::io;
+
+    const SOURCE_ENV: &str = "A13N_ENVD_GUEST_WORKER_BINARY";
+    println!("cargo:rerun-if-env-changed={SOURCE_ENV}");
+    let Some(source) = env::var_os(SOURCE_ENV).map(PathBuf::from) else {
+        return Ok(());
+    };
+    if !fs::metadata(&source)?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "{SOURCE_ENV} must point to a regular file: {}",
+                source.display()
+            ),
+        ));
+    }
+    println!("cargo:rerun-if-changed={}", source.display());
+    let mut binary = fs::File::open(source)?;
+    let archive = fs::File::create(output.join("guest-worker.bin.gz"))?;
+    let mut encoder = GzEncoder::new(archive, Compression::default());
+    io::copy(&mut binary, &mut encoder)?;
+    encoder.finish()?;
+    println!("cargo:rustc-cfg=a13n_embedded_guest_worker");
     Ok(())
 }
 

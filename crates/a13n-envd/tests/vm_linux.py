@@ -1,8 +1,9 @@
 """Opt-in public EIP VM integration: python3 vm_linux.py BINARY BACKEND.
 
-Requires Linux KVM and the selected SDK feature. The 1 GiB guest budget covers
-bootstrap of release binaries with both embedded runtimes. Strip debug binaries
-before testing: BoxLite stages bootstrap artifacts in guest temporary storage.
+Requires Linux KVM and the selected SDK feature. The 1 GiB default covers
+bootstrap of builds that stage the running daemon; use --memory-mib 512 to test
+an embedded slim worker in a smaller guest. Strip debug binaries before testing:
+BoxLite stages bootstrap artifacts in guest temporary storage.
 """
 
 import argparse
@@ -41,7 +42,7 @@ def wait_until(predicate, description, timeout=60):
     raise AssertionError(description)
 
 
-def verify(binary, backend):
+def verify(binary, backend, memory_mib):
     with tempfile.TemporaryDirectory(prefix="a13n-vm-public-") as temporary:
         root = Path(temporary)
         device = Device(
@@ -62,7 +63,7 @@ def verify(binary, backend):
                     "backend": backend,
                     "image": "mirror.gcr.io/library/ubuntu:24.04",
                     "cpus": 1,
-                    "memory_mib": 1024,
+                    "memory_mib": memory_mib,
                     "mounts": [],
                 },
             }
@@ -204,5 +205,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("binary")
     parser.add_argument("backend", choices=["boxlite", "microsandbox"])
+    parser.add_argument("--memory-mib", type=int, default=1024)
     arguments = parser.parse_args()
-    verify(str(Path(arguments.binary).resolve()), arguments.backend)
+    verify(str(Path(arguments.binary).resolve()), arguments.backend, arguments.memory_mib)
