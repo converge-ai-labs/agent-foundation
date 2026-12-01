@@ -75,8 +75,9 @@ class AcpSessionSetup:
 class _SessionWire:
     """Adapt lifecycle fields and authentication defaults for the pinned SDK."""
 
-    def __init__(self, channel: AcpChannel) -> None:
+    def __init__(self, channel: AcpChannel, client: AcpEnvironmentClient) -> None:
         self.channel = channel
+        self.client = client
         self.system_prompt: Literal["standard", "antigravity"] | None = None
         self.instructions: tuple[str, ...] = ()
         self._initialize_id: object = object()
@@ -183,10 +184,13 @@ class _SessionWire:
             if (
                 self.legacy_model is not None
                 and isinstance(model_id, str)
+                and model_id != self.legacy_model.current_value
                 and isinstance(params, dict)
                 and params.get("sessionId") == self.session_id
             ):
                 self.legacy_model = self.legacy_model.model_copy(update={"current_value": model_id})
+                if not any(map(_is_model_option, self.client.config_options)):
+                    self.client._notify_config_options_change()
         if message.get("id") == self._initialize_id and "result" in message:
             result = message["result"]
             if isinstance(result, dict):
@@ -295,7 +299,7 @@ class AcpSessionRuntime:
         client = client or AcpEnvironmentClient()
         manager = transport.open() if isinstance(transport, AcpTransport) else _provided_channel(transport)
         async with manager as channel:
-            wire = _SessionWire(channel)
+            wire = _SessionWire(channel, client)
             connection = connect_to_agent(cast(Client, client), wire, use_unstable_protocol=True)
             async with connection, wire.report_errors():
                 capabilities = capabilities or schema.ClientCapabilities(
@@ -339,6 +343,16 @@ class AcpSessionRuntime:
     @property
     def connected(self) -> bool:
         return not self._broken and not self._wire.disconnected
+
+    @property
+    def session_idle(self) -> bool:
+        return (
+            self.connected
+            and self.session_id is not None
+            and self._turn is None
+            and self.client.binding is None
+            and not self._initializing
+        )
 
     @property
     def config_options(self) -> tuple[ConfigOption, ...]:
@@ -422,6 +436,31 @@ class AcpSessionRuntime:
             self._wire.instructions = ()
             self.client.opening_updates = None
 
+    async def close_session(self) -> bool:
+        """Close this idle session without closing its connection, if advertised."""
+        session_id = self._idle_session()
+        capabilities = self.capabilities.session_capabilities
+        if capabilities is None or capabilities.close is None:
+            return False
+        self._initializing = True
+        try:
+            await self.connection.close_session(session_id)
+        finally:
+            self._initializing = False
+        self._wire.session_id = self.client.session_id = None
+        self._wire.legacy_model = None
+        self._wire._options_request = object()
+        self._wire.prompt_turn_id = None
+        self.prompt_rejected_before_progress = self._wire.prompt_rejected_before_progress = False
+        self._initial_instructions = ()
+        self.client.config_options = []
+        self.client._config_options_changed.clear()
+        self.client.available_commands = None
+        self.client.session_title = None
+        self.client.context_window = None
+        self.client.context_window_version = 0
+        return True
+
     async def restore_options(self, values: dict[str, str | bool], *, strict: frozenset[str] = frozenset()) -> None:
         # A model change may add or replace the remaining options.
         models = [item.id for item in self.config_options if _is_model_option(item)]
@@ -457,7 +496,7 @@ class AcpSessionRuntime:
             raise AcpError("acp_connection_closed", "Recover the session on a new ACP connection.")
         if self.session_id is None:
             raise AcpError("acp_session_missing", "Open an ACP session before running a prompt.")
-        if self._turn is not None or self.client.binding is not None or self._initializing:
+        if not self.session_idle:
             raise AcpError("acp_session_busy", "The ACP session already has an active operation.")
         return self.session_id
 

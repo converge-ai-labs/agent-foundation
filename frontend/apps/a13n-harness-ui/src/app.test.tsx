@@ -12,6 +12,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { parse } from "yaml";
 import { BrowserApp } from "./app";
+import { ThreadDraft } from "./conversations/draft";
 import { i18n } from "./i18n";
 import { Realtime } from "./transport/realtime";
 import * as push from "./shell/push";
@@ -204,6 +205,15 @@ it.each(["saved", "new"] as const)(
     await i18n.changeLanguage("en");
     localStorage.setItem("a13n-harness-ui.api-key", "retained-key");
     const saved = chat === "saved";
+    if (saved) {
+      vi.spyOn(ThreadDraft.prototype, "connect").mockImplementation(function (
+        this: ThreadDraft,
+      ) {
+        this.status = "Connected";
+        this.notify();
+        return { close() {}, presence() {} };
+      });
+    }
     const threadPath = "/api/threads/external";
     const optionsPath = saved
       ? `${threadPath}/acp-options`
@@ -224,12 +234,19 @@ it.each(["saved", "new"] as const)(
       category: "model",
       name: "Model",
       value: "",
-      choices: [{ value: "model-a", name: "Fixture Model A" }],
+      choices: [
+        { value: "model-a", name: "Fixture Model A" },
+        { value: "model-b", name: "Fixture Model B" },
+      ],
     };
     let now = Date.now();
     vi.spyOn(Date, "now").mockImplementation(() => now);
     let reads = 0;
     let staleRead: AbortSignal | undefined;
+    let finishBackgroundRead!: () => void;
+    const backgroundReadReady = new Promise<void>(
+      (resolve) => (finishBackgroundRead = resolve),
+    );
     let finishWrite!: () => void;
     let finishStaleRead!: () => void;
     const writeReady = new Promise<void>((resolve) => (finishWrite = resolve));
@@ -253,7 +270,7 @@ it.each(["saved", "new"] as const)(
         return json({ configuration });
       if (path === threadPath)
         return json({
-          available_actions: [],
+          available_actions: ["run"],
           thread: {
             configuration,
             thread_id: "external",
@@ -277,14 +294,32 @@ it.each(["saved", "new"] as const)(
         if (request.method === "GET") {
           const options = ++reads === 1 ? [mode] : [mode, model];
           if (saved && reads === 3) {
+            await backgroundReadReady;
+            return json([mode, { ...model, value: "model-b" }]);
+          }
+          if (saved && reads === 4) {
             staleRead = request.signal;
             await staleReadReady;
+            return json([mode, { ...model, value: "model-b" }]);
           }
           return json(saved ? options : { scope: "fixture", options });
         }
         writes.push(await request.json());
         if (saved) await writeReady;
-        const options = [mode, { ...model, value: "model-a" }];
+        const refreshed = !saved && writes.length > 1;
+        const options = [
+          mode,
+          {
+            ...model,
+            value: "model-a",
+            choices: refreshed
+              ? [
+                  { value: "model-a", name: "Refreshed Model A" },
+                  model.choices[1],
+                ]
+              : model.choices,
+          },
+        ];
         return json(
           saved
             ? options
@@ -310,13 +345,51 @@ it.each(["saved", "new"] as const)(
     expect(panel.textContent).toContain("No model selected");
     expect(reads).toBe(2);
     await user.keyboard("{Escape}");
-    await user.click(panel);
-    const cachedRow = await screen.findByRole("button", { name: "Model" });
-    expect(within(cachedRow).getByText("Not selected")).toBeTruthy();
-    expect(reads).toBe(2);
-    // Age the successful read before the existing stale-read/write race.
+    // A complete catalog stays fresh past both the workbench polling interval
+    // and the normal query stale time.
     now += 60_000;
-    await user.click(cachedRow);
+    await user.click(panel);
+    expect(
+      within(await screen.findByRole("button", { name: "Model" })).getByText(
+        "Not selected",
+      ),
+    ).toBeTruthy();
+    expect(reads).toBe(2);
+    const summary = vi
+      .mocked(Realtime.prototype.subscribe)
+      .mock.calls.find(([stream]) => stream.stream === "summary")?.[0];
+    const invalidateOptions = (sequence: number) =>
+      act(() =>
+        summary!.receive({
+          kind: "invalidation",
+          resume_cursor: `epoch:${sequence}`,
+          event: {
+            kind: "acp_options",
+            epoch: "epoch",
+            sequence,
+            ...(saved ? { thread_id: "external" } : {}),
+          },
+        }),
+      );
+    if (saved) {
+      await user.keyboard("{Escape}");
+      const composer = screen.getByRole("region", { name: "Message composer" });
+      await user.type(within(composer).getByRole("textbox"), "Draft message");
+      const send = screen.getByRole<HTMLButtonElement>("button", {
+        name: "Send",
+      });
+      await waitFor(() => expect(send.disabled).toBe(false));
+      invalidateOptions(2);
+      await waitFor(() => expect(reads).toBe(3));
+      expect(panel.querySelector("[data-acp-loading]")).toBeNull();
+      expect(send.disabled).toBe(false);
+      await act(async () => finishBackgroundRead());
+      await waitFor(() =>
+        expect(panel.textContent).toContain("Fixture Model B"),
+      );
+      await user.click(panel);
+    }
+    await user.click(await screen.findByRole("button", { name: "Model" }));
     await user.click(screen.getByRole("button", { name: "Fixture Model A" }));
     if (saved) {
       await waitFor(() => expect(writes).toHaveLength(1));
@@ -325,7 +398,11 @@ it.each(["saved", "new"] as const)(
         expect(panel.getAttribute("aria-expanded")).toBe("false"),
       );
       await user.click(panel);
-      await waitFor(() => expect(reads).toBe(3));
+      expect(reads).toBe(3);
+      // A genuinely concurrent read may still be admitted by an observation.
+      // The successful PUT must cancel it before updating the cache.
+      invalidateOptions(3);
+      await waitFor(() => expect(reads).toBe(4));
       finishWrite();
     }
     await waitFor(() => expect(panel.textContent).toContain("Fixture Model A"));
@@ -338,7 +415,19 @@ it.each(["saved", "new"] as const)(
     expect(writes).toEqual([
       saved ? change : { selection: { scope: "fixture" }, change },
     ]);
+    if (!saved) {
+      invalidateOptions(2);
+      await waitFor(() =>
+        expect(panel.textContent).toContain("Refreshed Model A"),
+      );
+      expect(reads).toBe(2);
+      expect(writes).toEqual([
+        { selection: { scope: "fixture" }, change },
+        { selection: { scope: "fixture", values: { engine: "model-a" } } },
+      ]);
+    }
   },
+  15_000,
 );
 
 it("observes Memory with the shared Thread viewer and scoped files without mounting an editor", async () => {

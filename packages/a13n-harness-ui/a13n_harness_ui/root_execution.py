@@ -227,7 +227,7 @@ class RootRunExecutor:
         acp_inputs: Inputs | None = None,
     ) -> None:
         self._acp_inputs = acp_inputs
-        self.acp_sessions = AcpSessions()
+        self.acp_sessions = AcpSessions(on_options_change=self._publish_acp_options)
         self._unattended = unattended
         self._browsers = browsers
         self._compaction = compaction
@@ -277,6 +277,10 @@ class RootRunExecutor:
         self, publisher: Callable[[DisplayPublication | None, bool, str | None], Awaitable[None]]
     ) -> None:
         self._bot_display_publisher = publisher
+
+    def _publish_acp_options(self, thread_id: str | None) -> None:
+        if self._summary_hub is not None:
+            self._summary_hub.publish_nowait(kind="acp_options", thread_id=thread_id)
 
     async def _read_acp_state(self, thread_id: str) -> AcpSessionState | None:
         value = await self._store.threads.acp_state(thread_id)

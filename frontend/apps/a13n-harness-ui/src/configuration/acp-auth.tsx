@@ -1,4 +1,4 @@
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button } from "a13n-ui";
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
@@ -27,6 +27,7 @@ export function AcpAuth(target: AcpAuthTarget) {
   const { agentId, candidate } = target;
   const { t } = useTranslation();
   const { client } = useTransport();
+  const queries = useQueryClient();
   const navigate = useNavigate();
   const [search] = useSearchParams();
   const returnThread = search.get("returnThread");
@@ -65,7 +66,18 @@ export function AcpAuth(target: AcpAuthTarget) {
     },
     onSuccess: async () => {
       setReauth(false);
-      await probe.refetch();
+      await Promise.all([
+        probe.refetch(),
+        queries.invalidateQueries(
+          {
+            predicate: ({ queryKey: [kind, , section] }) =>
+              kind === "acp-agent-options" ||
+              kind === "new-acp-options" ||
+              (kind === "thread" && section === "acp-options"),
+          },
+          { cancelRefetch: false },
+        ),
+      ]);
     },
   });
   const start = useMutation({

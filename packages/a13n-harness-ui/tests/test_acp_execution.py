@@ -16,7 +16,14 @@ from a13n_harness.acp import AcpSessionRuntime, AcpSessionSetup, acp_host_tool_t
 from a13n_harness.context import AgentContext
 from a13n_harness_ui.acp_auth import AcpAuthRequest, acp_auth, auth_input_scope
 from a13n_harness_ui.acp_execution import AcpTurn, _host_tool_hint, _prior_conversation
-from a13n_harness_ui.acp_sessions import AcpOptionChange, AcpSessions, AcpSessionState, local_transport
+from a13n_harness_ui.acp_sessions import (
+    AcpOptionChange,
+    AcpOptionPreviewChange,
+    AcpOptionSelection,
+    AcpSessions,
+    AcpSessionState,
+    local_transport,
+)
 from a13n_harness_ui.configuration.models import AcpAgentResource
 from a13n_harness_ui.errors import HarnessUiError
 from a13n_harness_ui.mcp_runtime.inputs import Inputs, McpInputResponse
@@ -138,6 +145,304 @@ async def test_acp_auth_probe_and_browser_login(tmp_path: Path) -> None:
         assert (await acp_auth(resource, tmp_path, AcpAuthRequest(action="logout"), inputs)).state == "logout_completed"
     finally:
         await inputs.close()
+
+
+def _preview_resource(*flags: str) -> AcpAgentResource:
+    return _resource().model_copy(update={"args": (str(_PEER), "ui", "null-model", "unique-session", *flags)})
+
+
+def _selection(scope: str, **values: str) -> AcpOptionSelection:
+    return AcpOptionSelection(scope=scope, values=values)
+
+
+async def test_acp_preview_reuses_process_and_resets_dropped_or_partial_choices(tmp_path: Path) -> None:
+    sessions = AcpSessions()
+    journal = tmp_path / "journal"
+    resource = _preview_resource("close-session", f"steer-journal={journal}")
+    cwd = str(tmp_path)
+    try:
+        base = await sessions.preview_options(resource, cwd)
+        scope = base.scope
+        assert await sessions.preview_options(resource, cwd) == base
+        assert {option.id: option.value for option in base.options} == {"model": "", "mode": "chat"}
+        model = await sessions.preview_options(
+            resource,
+            cwd,
+            AcpOptionPreviewChange(selection=_selection(scope), change=AcpOptionChange(id="model", value="b")),
+        )
+        assert model.selections == {"model": "b"}
+        edited = await sessions.preview_options(
+            resource,
+            cwd,
+            AcpOptionPreviewChange(
+                selection=_selection(scope, model="b"), change=AcpOptionChange(id="mode", value="plan")
+            ),
+        )
+        assert edited.selections == {"model": "b", "mode": "plan"}
+        assert [json.loads(line)["kind"] for line in journal.read_text().splitlines()] == [
+            "initialize",
+            "session/new",
+            "session/set_config_option",
+            "session/set_config_option",
+        ]
+
+        other_draft = await sessions.preview_options(
+            resource, cwd, AcpOptionPreviewChange(selection=_selection(scope, mode="plan"))
+        )
+        assert {option.id: option.value for option in other_draft.options} == {"model": "", "mode": "plan"}
+        assert await sessions.preview_options(resource, cwd) == base
+        with pytest.raises(HarnessUiError) as invalid:
+            await sessions.preview_options(
+                resource, cwd, AcpOptionPreviewChange(selection=_selection(scope, model="b", mode="unavailable"))
+            )
+        assert invalid.value.code == "acp_option_invalid"
+        assert await sessions.preview_options(resource, cwd) == base
+        methods = [json.loads(line)["kind"] for line in journal.read_text().splitlines()]
+        assert methods.count("initialize") == 1
+        assert methods.count("session/new") == 4
+        assert methods.count("session/close") == 3
+    finally:
+        await sessions.close()
+
+
+@pytest.mark.parametrize("same_draft", [False, True])
+async def test_acp_preview_overwrite_replays_from_clean_defaults(tmp_path: Path, same_draft: bool) -> None:
+    journal = tmp_path / "journal"
+    resource = _preview_resource("close-session", "sticky-model-mode", f"steer-journal={journal}")
+    sessions = AcpSessions()
+    cwd = str(tmp_path)
+    try:
+        base = await sessions.preview_options(resource, cwd)
+        first = await sessions.preview_options(
+            resource, cwd, AcpOptionPreviewChange(selection=_selection(base.scope, model="a"))
+        )
+        assert {option.id: option.value for option in first.options} == {"model": "a", "mode": "plan"}
+        selection = _selection(base.scope, **({"model": "a"} if same_draft else {}))
+        second = await sessions.preview_options(
+            resource, cwd, AcpOptionPreviewChange(selection=selection, change=AcpOptionChange(id="model", value="b"))
+        )
+        assert second.selections == {"model": "b"}
+        assert {option.id: option.value for option in second.options} == {"model": "b", "mode": "chat"}
+        methods = [json.loads(line)["kind"] for line in journal.read_text().splitlines()]
+        assert methods.count("initialize") == 1
+        assert methods.count("session/new") == 2
+        assert methods.count("session/close") == 1
+    finally:
+        await sessions.close()
+
+
+async def test_acp_preview_can_retry_an_incomplete_restored_selection(tmp_path: Path) -> None:
+    gate = tmp_path / "model-ready"
+    resource = _preview_resource(f"model-gate={gate}")
+    sessions = AcpSessions()
+    cwd = str(tmp_path)
+    try:
+        base = await sessions.preview_options(resource, cwd)
+        request = AcpOptionPreviewChange(selection=_selection(base.scope, model="a"))
+        incomplete = await sessions.preview_options(resource, cwd, request)
+        assert incomplete.selections == {} and not any(option.is_model for option in incomplete.options)
+        assert base.scope not in sessions._previews
+        gate.touch()
+        assert (await sessions.preview_options(resource, cwd, request)).selections == {"model": "a"}
+    finally:
+        await sessions.close()
+
+
+@pytest.mark.parametrize("failure", ["unsupported", "rejected", "disconnected"])
+async def test_acp_preview_falls_back_to_fresh_process(tmp_path: Path, failure: str) -> None:
+    notifications: list[str | None] = []
+    sessions = AcpSessions(on_options_change=notifications.append)
+    journal = tmp_path / "journal"
+    flags = () if failure == "unsupported" else ("close-session",)
+    if failure == "rejected":
+        flags += ("reject-close",)
+    resource = _preview_resource(*flags, f"steer-journal={journal}")
+    cwd = str(tmp_path)
+    try:
+        base = await sessions.preview_options(resource, cwd)
+        assert (
+            await sessions.preview_options(
+                resource, cwd, AcpOptionPreviewChange(selection=_selection(base.scope, model="a"))
+            )
+        ).selections == {"model": "a"}
+        retired = sessions._previews[base.scope].resident
+        assert retired is not None
+        if failure == "disconnected":
+            with pytest.raises(ConnectionError):
+                await retired.runtime.connection.ext_method("fixture/exit", {})
+        assert await sessions.preview_options(resource, cwd) == base
+        retired.runtime.client._notify_config_options_change()
+        assert notifications == []
+        methods = [json.loads(line)["kind"] for line in journal.read_text().splitlines()]
+        assert methods.count("initialize") == 2
+        assert methods.count("session/new") == 2
+        assert methods.count("session/close") == (failure == "rejected")
+    finally:
+        await sessions.close()
+
+
+async def test_acp_preview_prune_and_waiting_read_open_new_entry(tmp_path: Path) -> None:
+    sessions = AcpSessions()
+    resource = _preview_resource("close-session")
+    cwd = str(tmp_path)
+    try:
+        base = await sessions.preview_options(resource, cwd)
+        entry = sessions._previews[base.scope]
+        resident = entry.resident
+        assert resident is not None
+        entry.last_used -= 600
+        closing, can_close = asyncio.Event(), asyncio.Event()
+
+        async def pause_close() -> None:
+            closing.set()
+            await can_close.wait()
+
+        resident.resources.push_async_callback(pause_close)
+        async with asyncio.timeout(10), asyncio.TaskGroup() as group:
+            group.create_task(sessions.prune_idle_previews())
+            await closing.wait()
+            read = group.create_task(sessions.preview_options(resource, cwd))
+            await asyncio.sleep(0)
+            can_close.set()
+        assert read.result() == base
+        assert sessions._previews[base.scope] is not entry
+    finally:
+        await sessions.close()
+
+
+async def test_acp_preview_pruning_does_not_wait_on_queued_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sessions = AcpSessions()
+    resource = _preview_resource("close-session")
+    paths = [tmp_path / name for name in ("a", "b", "c")]
+    for path in paths:
+        path.mkdir()
+    read = sessions._read_preview
+    started = [asyncio.Event() for _ in range(4)]
+    release = [asyncio.Event() for _ in range(4)]
+    gate = iter(range(4))
+
+    async def gated_read(*args: Any) -> Any:
+        index = next(gate)
+        started[index].set()
+        await release[index].wait()
+        return await read(*args)
+
+    try:
+        a, b = [await sessions.preview_options(resource, str(path)) for path in paths[:2]]
+        entry = sessions._previews[a.scope]
+        monkeypatch.setattr(sessions, "_read_preview", gated_read)
+        async with asyncio.timeout(10), asyncio.TaskGroup() as group:
+            reads = []
+            for index, path in enumerate(paths):
+                reads.append(group.create_task(sessions.preview_options(resource, str(path))))
+                await started[index].wait()
+            second_a = group.create_task(sessions.preview_options(resource, str(paths[0])))
+            await asyncio.sleep(0)
+            release[0].set()
+            release[1].set()
+            await started[3].wait()
+            assert reads[1].done() and reads[1].result() == b
+            release[3].set()
+            assert await second_a == a
+            release[2].set()
+        assert sessions._previews[a.scope] is entry
+    finally:
+        await sessions.close()
+
+
+async def test_acp_idle_catalog_updates_publish_through_app(tmp_path: Path) -> None:
+    from a13n_harness_ui.app import open_harness_ui_app
+    from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
+
+    config = _ui_peer_config(tmp_path, "close-session", "null-model")
+    settings = HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data"), pricing_auto_update=False)
+    async with open_harness_ui_app(settings, configuration_path=config, instrumentation=None) as app:
+        base = await app.acp_agent_options("acp-fixture", None)
+        thread = await app.create_thread()
+        assert await app.acp_options(thread.thread_id)
+        sessions = app._acp_sessions
+        preview = sessions._previews[base.scope].resident
+        thread_resident = sessions._threads[thread.thread_id].resident
+        assert preview is not None and thread_resident is not None
+        async with app.summary_events() as events, asyncio.timeout(10):
+            for runtime, thread_id in ((preview.runtime, None), (thread_resident.runtime, thread.thread_id)):
+                await runtime.connection.ext_method("fixture/announce_catalog", {})
+                while (event := await events.receive()).kind != "acp_options":
+                    pass
+                assert event.thread_id == thread_id
+                options = (
+                    (await app.acp_agent_options("acp-fixture", None)).options
+                    if thread_id is None
+                    else await app.acp_options(thread_id)
+                )
+                model = next(option for option in options if option.is_model)
+                assert [choice.value for choice in model.choices] == ["a", "b", "c"]
+        assert sessions._previews[base.scope].resident is preview
+
+
+async def test_acp_late_idle_catalog_refresh_preserves_active_preview_selection(tmp_path: Path) -> None:
+    from a13n_harness_ui.app import open_harness_ui_app
+    from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
+
+    journal = tmp_path / "journal"
+    config = _ui_peer_config(
+        tmp_path, "close-session", "null-model", "unique-session", "late-catalog", f"steer-journal={journal}"
+    )
+    settings = HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data"), pricing_auto_update=False)
+    async with open_harness_ui_app(settings, configuration_path=config, instrumentation=None) as app:
+        base = await app.acp_agent_options("acp-fixture", None)
+        saved = _selection(base.scope, model="a")
+        async with app.summary_events() as events, asyncio.timeout(10):
+            selected = await app.acp_agent_options("acp-fixture", None, AcpOptionPreviewChange(selection=saved))
+            assert [choice.value for option in selected.options if option.is_model for choice in option.choices] == [
+                "a",
+                "b",
+            ]
+            while (event := await events.receive()).kind != "acp_options":
+                pass
+            assert event.thread_id is None
+            refreshed = await app.acp_agent_options("acp-fixture", None, AcpOptionPreviewChange(selection=saved))
+        assert refreshed.selections == {"model": "a"}
+        assert [choice.value for option in refreshed.options if option.is_model for choice in option.choices] == [
+            "a",
+            "b",
+            "c",
+        ]
+        assert [json.loads(line)["kind"] for line in journal.read_text().splitlines()] == [
+            "initialize",
+            "session/new",
+            "session/set_config_option",
+        ]
+
+
+async def test_acp_auth_and_configuration_changes_clear_preview_residents(tmp_path: Path) -> None:
+    from a13n_harness_ui.app import open_harness_ui_app
+    from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
+
+    config = _ui_peer_config(tmp_path)
+    resource = _resource().model_copy(update={"args": (str(_PEER), "auth", "close-session", "null-model")})
+    definition = tmp_path / "acp_agents" / "fixture.yaml"
+    definition.write_text(resource.model_dump_json(exclude_none=True))
+    settings = HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data"), pricing_auto_update=False)
+    async with open_harness_ui_app(settings, configuration_path=config, instrumentation=None) as app:
+        await app.acp_agent_options(resource.id, None)
+        sessions = app._acp_sessions
+        assert len(sessions._previews) == 1
+        assert (await app.acp_auth(resource.id, AcpAuthRequest(action="probe"))).state == "ready"
+        assert len(sessions._previews) == 1
+        async with app.summary_events() as events, asyncio.timeout(10):
+            assert (await app.acp_auth(resource.id, AcpAuthRequest(action="logout"))).state == "logout_completed"
+            while (event := await events.receive()).kind != "acp_options":
+                pass
+            assert event.thread_id is None
+            assert not sessions._previews
+        await app.acp_agent_options(resource.id, None)
+        assert len(sessions._previews) == 1
+        definition.write_text(resource.model_copy(update={"name": "Renamed"}).model_dump_json(exclude_none=True))
+        await app.reload_configuration()
+        assert not sessions._previews
 
 
 async def test_acp_turn_runs_in_harness_and_reuses_session(tmp_path: Path) -> None:
@@ -1046,7 +1351,7 @@ async def test_acp_thread_fork_branch_and_bidirectional_agent_switching(
 
 
 @pytest.mark.anyio
-async def test_acp_presets_resolve_npx_adapters_and_options_cache_ttl_expires(
+async def test_acp_presets_resolve_npx_adapters_and_peer_updates_preserve_order(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import asyncio
@@ -1103,7 +1408,7 @@ async def test_acp_presets_resolve_npx_adapters_and_options_cache_ttl_expires(
             path=str(fake_bin),
         ) == ("codex-acp",)
 
-    # 2. Options preview cache honors TTL expiry, and concurrent updates preserve arrival order across async persistence.
+    # Concurrent updates preserve arrival order across async persistence.
     root = tmp_path / "a13n-harness-ui.yaml"
     root.write_text('schema_version: "1"\ndefaults:\n  project: project-main\n  agent: acp-fixture\n')
     projects = tmp_path / "projects"
@@ -1124,13 +1429,6 @@ async def test_acp_presets_resolve_npx_adapters_and_options_cache_ttl_expires(
     )
     settings = HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data"), pricing_auto_update=False)
     async with open_harness_ui_app(settings, configuration_path=root, instrumentation=None) as app:
-        first_preview = await app.acp_agent_options("acp-fixture", "project-main")
-        assert len(app._acp_options_cache) == 1
-        scope = next(iter(app._acp_options_cache))
-        app._acp_options_cache[scope] = (app._acp_options_cache[scope][0] - 120.0, first_preview)
-        refreshed_preview = await app.acp_agent_options("acp-fixture", "project-main")
-        assert refreshed_preview.options == first_preview.options
-
         ordered_thread = await app.create_thread()
         commands_entered = asyncio.Event()
         release_commands = asyncio.Event()

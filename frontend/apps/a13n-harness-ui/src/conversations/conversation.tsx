@@ -1194,6 +1194,7 @@ function ConversationContent({
             acpAgent ??
             "",
           hasData: acpOptions.data !== undefined,
+          hasModel: !!acpModelOption(acpOptions.data),
           isFetching: acpOptions.isFetching,
           isError: acpOptions.isError,
           error: acpOptions.error,
@@ -1777,6 +1778,7 @@ function ConversationContent({
                         if (
                           acpOptionsEnabled &&
                           !acpActive &&
+                          !acpChange.isPending &&
                           (!modelOption ||
                             acpOptions.isStale ||
                             acpOptions.isError)
