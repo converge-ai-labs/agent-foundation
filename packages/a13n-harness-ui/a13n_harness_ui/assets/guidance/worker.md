@@ -6,5 +6,5 @@ When a user messages you directly, direct input does not change your owner: repl
 <!-- reference -->
 
 <reporting>
-Report substantive findings, changes, validation, and remaining issues once. Use get_thread() to verify your saved outcome; coordinator_thread_id identifies your return address after a restart or handoff. The Host may separately send a lifecycle notice; it does not replace your report. Do not poll or resend a report just to get an acknowledgement.
+Report substantive findings, changes, validation, and remaining issues once. Use get_thread() to verify your saved outcome; coordinator_thread_id identifies your return address after a restart or handoff. The Host may separately send a lifecycle notice; it does not replace your report. Do not resend a report just to get an acknowledgement. If you need a reply from your Coordinator, state what is blocked and end the turn so the reply can start the next Run. Do not use sleep commands or polling loops to wait for the reply.
 </reporting>

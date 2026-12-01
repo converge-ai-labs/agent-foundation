@@ -313,7 +313,8 @@ async def test_direct_human_work_notifies_owner_without_changing_admission(
     root = coordinator_configuration(tmp_path)
     notices = []
 
-    async def deliver(self, *, thread_id, prompt):
+    async def deliver(self, *, thread_id, prompt, lifecycle_notice):
+        assert lifecycle_notice is not None
         notices.append((thread_id, str(prompt)))
         if delivery == "error":
             raise RuntimeError("Notification unavailable")
@@ -419,20 +420,27 @@ async def test_busy_non_steering_coordinator_receives_one_consolidated_followup_
             w2 = await app._root_runs.submit_prompt(thread_id=second_worker.thread_id, prompt="Task 2")
             assert (await app.wait_root_operation(w1.receipt_id)).status is RootOperationStatus.completed
             assert (await app.wait_root_operation(w2.receipt_id)).status is RootOperationStatus.completed
-            while (
-                "Multiple managed worker operations updated"
-                not in app._thread_tools._deferred_coordinator_notices.get(lead_id, ("", ""))[1]
-            ):
-                from anyio import sleep
+            from anyio import sleep
 
+            pending = app._thread_tools._pending_followups
+            while True:
+                entry = pending.get(lead_id)
+                buffer = entry.buffers.get(initial.receipt_id) if entry is not None else None
+                if (
+                    buffer is not None
+                    and buffer.lifecycle_notice is not None
+                    and "Multiple managed worker operations updated" in buffer.lifecycle_notice.text
+                ):
+                    break
                 await sleep(0.01)
-            assert app._thread_tools._deferred_coordinator_notices[lead_id][0] == initial.receipt_id
-            assert len(app._thread_tools._deferred_coordinator_notices) == 1
+            assert not buffer.messages
+            assert list(pending) == [lead_id]
+            assert list(pending[lead_id].buffers) == [initial.receipt_id]
             if cancelled:
                 await app.cancel_root_operation(initial.receipt_id)
                 assert (await app.wait_root_operation(initial.receipt_id)).status is RootOperationStatus.cancelled
                 await lead_settled.wait()
-                assert lead_id not in app._thread_tools._deferred_coordinator_notices
+                assert lead_id not in pending
                 assert await app._root_runs.active(lead_id) is None
                 assert seen_notices == []
             else:
@@ -450,6 +458,7 @@ async def test_deferred_coordinator_notice_binds_exact_receipt_across_interleave
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from a13n_harness_ui.surfaces import RootOperationView, RootRunReceipt
+    from a13n_harness_ui.thread_capability import _LifecycleNotice
 
     from .test_app import _CompletedReconstructor
 
@@ -463,7 +472,10 @@ async def test_deferred_coordinator_notice_binds_exact_receipt_across_interleave
         )
 
         # 1. Old cancelled receipt settling after a successor receipt took over must not clear the successor's notice.
-        app._thread_tools._deferred_coordinator_notices[lead.thread_id] = ("receipt-new", "Successor notice")
+        tools = app._thread_tools
+        notice = _LifecycleNotice(text="Successor notice", consolidated_text="Consolidated successor notice")
+        tools._buffer_followup(lead.thread_id, "receipt-new", (notice.content(),), notice)
+        successor = tools._pending_followups[lead.thread_id].buffers["receipt-new"]
         stale_cancelled = RootOperationView(
             receipt=RootRunReceipt(
                 receipt_id="receipt-old",
@@ -472,22 +484,21 @@ async def test_deferred_coordinator_notice_binds_exact_receipt_across_interleave
             ),
             status=RootOperationStatus.cancelled,
         )
-        await app._thread_tools._flush_coordinator_followup(stale_cancelled)
-        assert app._thread_tools._deferred_coordinator_notices.get(lead.thread_id) == (
-            "receipt-new",
-            "Successor notice",
-        )
-        app._thread_tools._deferred_coordinator_notices.clear()
+        await tools._flush_pending_followups(stale_cancelled)
+        assert tools._pending_followups[lead.thread_id].buffers == {"receipt-new": successor}
+        assert successor.lifecycle_notice == notice
+        tools._pending_followups.clear()
 
         # 2. A rejected steer returning after its target receipt already cancelled must not resurrect a notice.
         cancelled_run = await app.submit_thread(thread_id=lead.thread_id, prompt="Quick run")
         await app.wait_root_operation(cancelled_run.receipt_id)
         app._root_runs._operations[cancelled_run.receipt_id].status = RootOperationStatus.cancelled
 
-        async def late_rejected_steer(*, thread_id: str, prompt, retain_run: bool = False):
-            return {"ok": False, "mode": "steer", "receipt_id": cancelled_run.receipt_id, "accepted": False}
+        async def previous_active(thread_id: str):
+            assert thread_id == lead.thread_id
+            return await app.get_root_operation(cancelled_run.receipt_id)
 
-        monkeypatch.setattr(app._thread_tools, "_run_or_steer", late_rejected_steer)
+        monkeypatch.setattr(app._root_runs, "active", previous_active)
         worker_done = RootOperationView(
             receipt=RootRunReceipt(
                 receipt_id="receipt-worker",
@@ -497,4 +508,4 @@ async def test_deferred_coordinator_notice_binds_exact_receipt_across_interleave
             status=RootOperationStatus.completed,
         )
         await app._thread_tools.notify_coordinator("project-main", worker_done)
-        assert lead.thread_id not in app._thread_tools._deferred_coordinator_notices
+        assert lead.thread_id not in tools._pending_followups

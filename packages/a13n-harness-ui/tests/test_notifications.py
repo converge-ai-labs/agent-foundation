@@ -144,11 +144,9 @@ async def test_root_notices_follow_host_settlement_and_replay_without_new_histor
 
     async def capture_project(**kwargs):
         admission = await capture(**kwargs)
-        admission.published.value = SimpleNamespace(
-            project_id="project-captured",
-            origin_browser_id="browser_" + "a" * 32,
-            coordinator_thread_id=coordinator_thread_id,
-        )
+        admission.published.value.project_id = "project-captured"
+        admission.published.value.origin_browser_id = "browser_" + "a" * 32
+        admission.published.value.coordinator_thread_id = coordinator_thread_id
         return admission
 
     async def on_settled(project_id, operation):
