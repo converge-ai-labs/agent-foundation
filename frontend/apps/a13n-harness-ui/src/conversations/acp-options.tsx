@@ -19,6 +19,14 @@ import {
 } from "./composer-settings";
 import panelStyles from "./composer-settings.module.css";
 
+export function acpOptionsKey(
+  threadId: string,
+  agentId?: string,
+  continuation?: string | null,
+) {
+  return ["thread", threadId, "acp-options", agentId, continuation] as const;
+}
+
 export function useAcpOptions(
   threadId: string,
   enabled: boolean,
@@ -28,13 +36,7 @@ export function useAcpOptions(
 ) {
   const { client } = useTransport();
   return useQuery<Schema<"AcpOption">[]>({
-    queryKey: [
-      "thread",
-      threadId,
-      "acp-options",
-      agentId,
-      continuation,
-    ] as const,
+    queryKey: acpOptionsKey(threadId, agentId, continuation),
     enabled: enabled && !active,
     retry: false,
     refetchOnWindowFocus: false,
@@ -70,13 +72,7 @@ export function useAcpOptionChange(
       change: Schema<"AcpOptionChange">;
       threadId: string;
       scopeKey: string;
-      queryKey: readonly [
-        "thread",
-        string,
-        "acp-options",
-        string | undefined,
-        string | null | undefined,
-      ];
+      queryKey: ReturnType<typeof acpOptionsKey>;
     }) =>
       result(
         transport.client.PUT("/api/threads/{thread_id}/acp-options", {
@@ -106,13 +102,7 @@ export function useAcpOptionChange(
       change,
       threadId,
       scopeKey,
-      queryKey: [
-        "thread",
-        threadId,
-        "acp-options",
-        agentId,
-        continuation,
-      ] as const,
+      queryKey: acpOptionsKey(threadId, agentId, continuation),
     });
   };
   const retry = () => {

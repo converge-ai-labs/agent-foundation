@@ -5132,6 +5132,8 @@ async def open_harness_ui_app(
             projections = ThreadProjectionService(
                 store=store,
                 configurations=configurations,
+                acp_sessions=root_executor.acp_sessions,
+                thread_files=thread_files,
                 root_activity=root_runs.activity,
                 root_activities=root_runs.activities,
             )

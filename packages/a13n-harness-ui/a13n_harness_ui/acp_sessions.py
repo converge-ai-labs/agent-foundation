@@ -10,6 +10,7 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from time import monotonic
+from typing import TYPE_CHECKING
 
 from a13n_harness.acp import (
     AcpChannel,
@@ -27,7 +28,10 @@ from pydantic import BaseModel, Field
 from a13n_harness_ui.configuration import canonical_digest
 from a13n_harness_ui.configuration.models import ACP_AGENT_PRESETS, AcpAgentPreset, AcpAgentResource
 from a13n_harness_ui.errors import HarnessUiError, ThreadError
-from a13n_harness_ui.surfaces import SurfaceModel
+from a13n_harness_ui.surfaces import SurfaceModel, ThreadRole
+
+if TYPE_CHECKING:
+    from a13n_harness_ui.composition.models import ResolvedAcpNode
 
 # A short grace period for peers that publish their model selector after session setup.
 MODEL_OPTION_GRACE_SECONDS = 0.5
@@ -56,6 +60,7 @@ def acp_commands(runtime: AcpSessionRuntime) -> tuple[AcpCommand, ...] | None:
 
 class AcpSessionState(BaseModel):
     digest: str
+    options_scope: str | None = Field(default=None, exclude_if=lambda value: value is None)
     thread_id: str | None = None
     session_id: str | None = None
     prompted: bool = True
@@ -111,6 +116,23 @@ class AcpOptionPreviewChange(SurfaceModel):
 
 def acp_options_scope(resource: AcpAgentResource, cwd: str) -> str:
     return canonical_digest({"resource": resource.model_dump(mode="json"), "cwd": cwd})
+
+
+def acp_session_digest(
+    node: ResolvedAcpNode,
+    cwd: str,
+    additional_directories: tuple[str, ...],
+    thread_files: Path | None,
+    role: ThreadRole | None,
+) -> str:
+    payload = {
+        "root": node.model_dump(mode="json"),
+        "cwd": cwd,
+        "additional_directories": (*additional_directories, *((str(thread_files),) if thread_files else ())),
+    }
+    if role != "ordinary":
+        payload["role"] = role
+    return canonical_digest(payload)
 
 
 # These variables belong to the Host's stdio MCP child, not the ACP executable.
@@ -235,6 +257,7 @@ def acp_options(runtime: AcpSessionRuntime) -> tuple[AcpOption, ...]:
 @dataclass(slots=True)
 class _Resident:
     digest: str
+    options_scope: str
     runtime: AcpSessionRuntime
     host_tools: AcpHostToolBridge
     resources: AsyncExitStack
@@ -534,7 +557,9 @@ class AcpSessions:
                             capabilities=capabilities,
                         )
                     )
-                    resident = entry.resident = _Resident(digest, runtime, bridge, resources.pop_all())
+                    resident = entry.resident = _Resident(
+                        digest, acp_options_scope(resource, cwd), runtime, bridge, resources.pop_all()
+                    )
             try:
                 yield resident
             except BaseException as exc:
@@ -596,11 +621,14 @@ class AcpSessions:
             and resident.runtime.session_id == session_id
         )
 
-    def options(self, thread_id: str) -> tuple[AcpOption, ...]:
+    def options(self, thread_id: str, *, scope: str | None = None) -> tuple[AcpOption, ...]:
         entry = self._threads.get(thread_id)
-        if entry is None or entry.resident is None:
+        resident = entry.resident if entry is not None else None
+        if resident is None or (
+            scope is not None and (scope != resident.options_scope or not resident.runtime.connected)
+        ):
             return ()
-        return acp_options(entry.resident.runtime)
+        return acp_options(resident.runtime)
 
     def commands(self, thread_id: str) -> tuple[AcpCommand, ...] | None:
         entry = self._threads.get(thread_id)

@@ -48,6 +48,17 @@ MODEL = {
 }
 if "null-model" in FLAGS:
     MODEL["currentValue"] = None
+if "thought-level" in FLAGS:
+    CONFIG_OPTIONS.append(
+        dict(
+            id="thought_level",
+            name="Thinking",
+            category="thought_level",
+            type="select",
+            currentValue="high",
+            options=[dict(value="high", name="High reasoning")],
+        )
+    )
 MODEL_GATE = next((Path(arg.removeprefix("model-gate=")) for arg in FLAGS if arg.startswith("model-gate=")), None)
 MODEL_ON_OPEN = bool({"null-model", "missing-model"} & FLAGS or MODEL_GATE) and "delayed-model" not in FLAGS
 MCP = None

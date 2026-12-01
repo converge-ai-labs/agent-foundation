@@ -417,6 +417,59 @@ async def test_acp_late_idle_catalog_refresh_preserves_active_preview_selection(
         ]
 
 
+async def test_acp_thread_model_display_reads_live_and_saved_options_without_starting_peer(tmp_path: Path) -> None:
+    from a13n_harness_ui.app import open_harness_ui_app
+    from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
+    from a13n_harness_ui.share_models import ShareCreate
+
+    journal = tmp_path / "journal"
+    config = _ui_peer_config(tmp_path, "null-model", "thought-level", f"steer-journal={journal}")
+    settings = HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data"), pricing_auto_update=False)
+    resource_path = tmp_path / "acp_agents" / "fixture.yaml"
+    resource = AcpAgentResource.model_validate_json(resource_path.read_text())
+    resource_path.write_text(resource.model_copy(update={"preset": "antigravity"}).model_dump_json(exclude_none=True))
+    async with open_harness_ui_app(settings, configuration_path=config, instrumentation=None) as app:
+        base = await app.acp_agent_options(resource.id, None)
+        thread = await app.create_thread(acp_options=_selection(base.scope, model="a", thought_level="high"))
+        thread_id = thread.thread_id
+        preview_only = journal.read_text()
+        detail = await app.get_thread(thread_id)
+        display = detail.model_display
+        assert display is not None and display.model_identity == "antigravity"
+        assert (display.model_name, display.thinking_summary) == ("a", "high")
+        assert journal.read_text() == preview_only and thread_id not in app._acp_sessions._threads
+
+        receipt = await app.submit_thread(thread_id=thread_id, prompt="Hello")
+        assert (await app.wait_root_operation(receipt.receipt_id)).status == "completed"
+        live = (await app.get_thread(thread_id)).model_display
+        assert live is not None and (live.model_name, live.thinking_summary) == ("Model A", "High reasoning")
+        assert live.model_identity == "antigravity"
+        before_read = journal.read_text()
+        share = await app.sharing.create(ShareCreate(scope="thread", target_id=thread_id))
+        guest = await app.sharing.thread(share.grant.share_id, thread_id, include_display=True)
+        assert guest.model_display == live
+        raw = await app._store.threads.acp_state(thread_id)
+        assert raw is not None
+        saved = AcpSessionState.model_validate_json(raw)
+        assert saved.options_scope == base.scope
+        assert await app._acp_sessions.retire_idle(thread_id, saved)
+        for options_scope in (saved.options_scope, None):
+            # Existing checkpoints without a display scope are still verifiable.
+            state = saved.model_copy(update={"options_scope": options_scope})
+            await app._store.threads.save_acp_state(thread_id, state.model_dump_json())
+            stored = (await app.get_thread(thread_id)).model_display
+            assert stored is not None and (stored.model_name, stored.thinking_summary) == ("a", "high")
+        assert journal.read_text() == before_read and not app._acp_sessions.options(thread_id)
+
+        changed = resource.model_copy(update={"preset": "antigravity", "name": "Updated Fixture"})
+        resource_path.write_text(changed.model_dump_json(exclude_none=True))
+        await app.reload_configuration()
+        stale = (await app.get_thread(thread_id)).model_display
+        assert stale is not None and stale.agent_name == "Updated Fixture"
+        assert stale.model_name is None and stale.thinking_summary is None
+        assert journal.read_text() == before_read
+
+
 async def test_acp_auth_and_configuration_changes_clear_preview_residents(tmp_path: Path) -> None:
     from a13n_harness_ui.app import open_harness_ui_app
     from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings

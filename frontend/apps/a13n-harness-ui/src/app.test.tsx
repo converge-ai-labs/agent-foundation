@@ -430,6 +430,123 @@ it.each(["saved", "new"] as const)(
   15_000,
 );
 
+it.each(["inactive", "running"] as const)(
+  "shows retained ACP choices in a cold %s Thread without prewarming the peer",
+  async (state) => {
+    await i18n.changeLanguage("en");
+    localStorage.setItem("a13n-harness-ui.api-key", "retained-key");
+    window.history.replaceState(null, "", "/threads/external");
+    vi.spyOn(ThreadDraft.prototype, "connect").mockImplementation(function (
+      this: ThreadDraft,
+    ) {
+      this.status = "Connected";
+      this.notify();
+      return { close() {}, presence() {} };
+    });
+    const agent = {
+      agent_id: "external",
+      name: "Fixture Agent",
+      kind: "acp_agent",
+      preset: "antigravity",
+    };
+    let reads = 0;
+    let finishCatalog!: () => void;
+    const catalogReady = new Promise<void>(
+      (resolve) => (finishCatalog = resolve),
+    );
+    vi.mocked(fetch).mockImplementation(async (input) => {
+      const request = input as Request;
+      const path = new URL(request.url).pathname;
+      if (path === "/api/setup") return json({ needed: false });
+      if (path === "/api/selectors")
+        return json({ agents: [agent], environments: [], models: [] });
+      if (path === "/api/threads/external")
+        return json({
+          available_actions: state === "inactive" ? ["run"] : ["cancel"],
+          model_display: {
+            agent_name: agent.name,
+            model_name: "Gemini 3 Pro",
+            thinking_summary: "High reasoning",
+          },
+          thread: {
+            configuration: {
+              agent_source: { kind: "acp_agent", id: agent.agent_id },
+              version: 1,
+            },
+            thread_id: "external",
+            title: "Retained ACP chat",
+            root_activity:
+              state === "inactive"
+                ? { state }
+                : { state, receipt_id: "receipt-one", run_id: "run-one" },
+            archived: false,
+            metadata_version: 1,
+            role: "ordinary",
+          },
+        });
+      if (path.endsWith("/transcript") || path.endsWith("/inputs"))
+        return json({ entries: [], turns: [], next_cursor: null });
+      if (path.endsWith("/children"))
+        return json({ executions: [], next_cursor: null });
+      if (path.endsWith("/work"))
+        return json({ tasks: { completed: 0, total: 0 }, notes: { total: 0 } });
+      if (path === "/api/operations/receipt-one")
+        return json(
+          state === "inactive"
+            ? null
+            : {
+                receipt: { receipt_id: "receipt-one", thread_id: "external" },
+                status: "running",
+                run_id: "run-one",
+                available_actions: ["cancel"],
+              },
+        );
+      if (path === "/api/threads/external/acp-options") {
+        reads++;
+        await catalogReady;
+        return json([
+          {
+            id: "model",
+            name: "Model",
+            value: "gemini-3-pro",
+            choices: [{ value: "gemini-3-pro", name: "Gemini 3 Pro (live)" }],
+          },
+        ]);
+      }
+      return fixture(request);
+    });
+    render(<BrowserApp />);
+    const panel = await screen.findByRole("button", {
+      name: "Agent & Model settings",
+    });
+    await waitFor(() => expect(panel.textContent).toContain("Gemini 3 Pro"));
+    expect(panel.textContent).toContain("High reasoning");
+    const user = userEvent.setup();
+    if (state === "running") {
+      await user.click(panel);
+      expect(reads).toBe(0);
+      return;
+    }
+    const composer = screen.getByRole("region", { name: "Message composer" });
+    await user.type(within(composer).getByRole("textbox"), "Follow-up");
+    const send = screen.getByRole<HTMLButtonElement>("button", {
+      name: "Send",
+    });
+    await waitFor(() => expect(send.disabled).toBe(false));
+    expect(reads).toBe(0);
+    await user.click(panel);
+    await screen.findByText("Loading Agent options…");
+    expect(reads).toBe(1);
+    expect(send.disabled).toBe(false);
+    await act(async () => finishCatalog());
+    await waitFor(() =>
+      expect(panel.textContent).toContain("Gemini 3 Pro (live)"),
+    );
+    expect(reads).toBe(1);
+  },
+  15_000,
+);
+
 it("observes Memory with the shared Thread viewer and scoped files without mounting an editor", async () => {
   localStorage.setItem("a13n-harness-ui.api-key", "retained-key");
   window.history.replaceState(null, "", "/memory");

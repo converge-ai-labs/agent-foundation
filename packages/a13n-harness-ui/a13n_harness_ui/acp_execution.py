@@ -1019,6 +1019,7 @@ class AcpTurn(AbstractHarnessPlugin):
                 )
                 active = AcpSessionState(
                     digest=self.digest,
+                    options_scope=acp_options_scope(self.resource, self.setup.cwd),
                     thread_id=context.thread_id,
                     session_id=session_id,
                     prompted=saved is not None and saved.prompted,

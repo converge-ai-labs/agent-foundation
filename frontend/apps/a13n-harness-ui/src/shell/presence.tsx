@@ -167,7 +167,7 @@ export function useLiveWorkbench(
           return event.thread_id
             ? kind === "thread" &&
                 id === event.thread_id &&
-                section === "acp-options"
+                (section === "acp-options" || section === "detail")
             : kind === "acp-agent-options" ||
                 kind === "new-acp-options" ||
                 (kind === "thread" && section === "acp-options");

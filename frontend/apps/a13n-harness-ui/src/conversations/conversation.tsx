@@ -66,6 +66,7 @@ import {
   AcpOptions,
   acpModelOption,
   acpOptionLabel,
+  acpOptionsKey,
   acpRunBlock,
   useAcpOptionChange,
   useAcpOptions,
@@ -930,12 +931,35 @@ function ConversationContent({
   const acpActive = thread?.root_activity.state !== "inactive";
   const acpOptionsEnabled =
     !!acpAgent && !guest && !readOnly && !thread?.archived;
+  const savedExternalModel =
+    detail.data?.model_display?.model_name ?? undefined;
+  const savedExternalThinking =
+    detail.data?.model_display?.thinking_summary ?? undefined;
+  const optionsKey = acpOptionsKey(
+    threadId,
+    acpAgent,
+    detail.data?.continuation_id,
+  );
+  const acpOptionsScope = JSON.stringify(optionsKey);
+  const [acpPickerScope, setAcpPickerScope] = useState<string>();
+  useEffect(() => setAcpPickerScope(undefined), [acpOptionsScope]);
+  const acpPickerOpened = acpPickerScope === acpOptionsScope;
+  const acpOptionsFetchEnabled =
+    acpOptionsEnabled &&
+    !acpActive &&
+    (!savedExternalModel ||
+      acpPickerOpened ||
+      queries.getQueryData(optionsKey) !== undefined);
   const acpOptions = useAcpOptions(
     threadId,
-    acpOptionsEnabled,
+    acpOptionsFetchEnabled,
     acpActive,
     acpAgent,
     detail.data?.continuation_id,
+  );
+  const modelOption = acpModelOption(acpOptions.data);
+  const thinkingOption = acpOptions.data?.find(
+    (item) => item.category === "thought_level" || item.id === "thought_level",
   );
   const acpChange = useAcpOptionChange(
     threadId,
@@ -964,11 +988,6 @@ function ConversationContent({
         }),
       ),
   });
-  const acpOptionsScope = JSON.stringify([
-    threadId,
-    acpAgent,
-    detail.data?.continuation_id,
-  ]);
   const lastAcpOptions = useRef({
     scope: acpOptionsScope,
     updatedAt: acpOptions.dataUpdatedAt,
@@ -1185,28 +1204,27 @@ function ConversationContent({
         return [{ attachment_id: attachment.attachment_id }];
       return part.text && part.text !== "[Attachment]" ? [part.text] : [];
     }) ?? [];
-  const acpBlock =
-    acpOptionsEnabled && !acpActive
-      ? acpRunBlock({
-          agentName:
-            selectors.data?.agents.find((item) => item.agent_id === acpAgent)
-              ?.name ??
-            acpAgent ??
-            "",
-          hasData: acpOptions.data !== undefined,
-          hasModel: !!acpModelOption(acpOptions.data),
-          isFetching: acpOptions.isFetching,
-          isError: acpOptions.isError,
-          error: acpOptions.error,
-          onRetryLoad: () => void acpOptions.refetch(),
-          updating: acpChange.isPending,
-          updateError: acpChange.error,
-          onRetryUpdate: acpChange.retry,
-          onDismissUpdateError: acpChange.reset,
-          acpAuthPath,
-          t,
-        })
-      : null;
+  const acpBlock = acpOptionsFetchEnabled
+    ? acpRunBlock({
+        agentName:
+          selectors.data?.agents.find((item) => item.agent_id === acpAgent)
+            ?.name ??
+          acpAgent ??
+          "",
+        hasData: !!savedExternalModel || acpOptions.data !== undefined,
+        hasModel: !!savedExternalModel || !!modelOption,
+        isFetching: acpOptions.isFetching,
+        isError: acpOptions.isError,
+        error: acpOptions.error,
+        onRetryLoad: () => void acpOptions.refetch(),
+        updating: acpChange.isPending,
+        updateError: acpChange.error,
+        onRetryUpdate: acpChange.retry,
+        onDismissUpdateError: acpChange.reset,
+        acpAuthPath,
+        t,
+      })
+    : null;
   const runBlock: ComposerBlock | null =
     !detail.data && !detail.isError
       ? { kind: "loading", message: t("Loading chat…") }
@@ -1758,70 +1776,59 @@ function ConversationContent({
                   }
                 />
               ) : thread?.configuration.agent_source.kind === "live" ? null : (
-                (() => {
-                  const modelOption = acpModelOption(acpOptions.data);
-                  return (
-                    <ThreadRunChoices
-                      catalog={selectors.data}
-                      agentId={thread?.configuration.agent_source.id ?? ""}
-                      defaultModelId={thread?.configuration.default_model_id}
-                      modelId={draft.modelId}
-                      controls={runChoices.effectiveControls}
-                      onControlsChange={runChoices.onControlsChange}
-                      disabled={
-                        !thread ||
-                        agentSelection.isPending ||
-                        draft.submission.kind === "pending" ||
-                        draft.submission.kind === "unknown"
+                <ThreadRunChoices
+                  catalog={selectors.data}
+                  agentId={thread?.configuration.agent_source.id ?? ""}
+                  defaultModelId={thread?.configuration.default_model_id}
+                  modelId={draft.modelId}
+                  controls={runChoices.effectiveControls}
+                  onControlsChange={runChoices.onControlsChange}
+                  disabled={
+                    !thread ||
+                    agentSelection.isPending ||
+                    draft.submission.kind === "pending" ||
+                    draft.submission.kind === "unknown"
+                  }
+                  onExternalOptionsOpen={() => {
+                    setAcpPickerScope(acpOptionsScope);
+                    if (
+                      acpOptionsFetchEnabled &&
+                      !acpChange.isPending &&
+                      (!modelOption || acpOptions.isStale || acpOptions.isError)
+                    )
+                      void acpOptions.refetch({ cancelRefetch: false });
+                  }}
+                  externalLoading={acpBlock?.kind === "loading"}
+                  externalModel={
+                    acpOptionLabel(modelOption, t("No model selected")) ??
+                    savedExternalModel
+                  }
+                  externalModelId={
+                    (modelOption && modelOption.value !== ""
+                      ? String(modelOption.value)
+                      : undefined) ?? savedExternalModel
+                  }
+                  externalThinking={
+                    acpOptionLabel(thinkingOption) ?? savedExternalThinking
+                  }
+                  externalOptions={
+                    <AcpOptions
+                      threadId={threadId}
+                      active={acpActive}
+                      agentId={acpAgent}
+                      preset={
+                        selectors.data?.agents.find(
+                          (item) => item.agent_id === acpAgent,
+                        )?.preset
                       }
-                      onExternalOptionsOpen={() => {
-                        if (
-                          acpOptionsEnabled &&
-                          !acpActive &&
-                          !acpChange.isPending &&
-                          (!modelOption ||
-                            acpOptions.isStale ||
-                            acpOptions.isError)
-                        )
-                          void acpOptions.refetch({ cancelRefetch: false });
-                      }}
-                      externalLoading={acpBlock?.kind === "loading"}
-                      externalModel={acpOptionLabel(
-                        modelOption,
-                        t("No model selected"),
-                      )}
-                      externalModelId={
-                        modelOption && modelOption.value !== ""
-                          ? String(modelOption.value)
-                          : undefined
-                      }
-                      externalThinking={acpOptionLabel(
-                        acpOptions.data?.find(
-                          (item) =>
-                            item.category === "thought_level" ||
-                            item.id === "thought_level",
-                        ),
-                      )}
-                      externalOptions={
-                        <AcpOptions
-                          threadId={threadId}
-                          active={acpActive}
-                          agentId={acpAgent}
-                          preset={
-                            selectors.data?.agents.find(
-                              (item) => item.agent_id === acpAgent,
-                            )?.preset
-                          }
-                          options={acpOptions}
-                          change={acpChange}
-                          continuation={detail.data?.continuation_id}
-                        />
-                      }
-                      onAgentChange={(value) => agentSelection.mutate(value)}
-                      onModelChange={runChoices.onModelChange}
+                      options={acpOptions}
+                      change={acpChange}
+                      continuation={detail.data?.continuation_id}
                     />
-                  );
-                })()
+                  }
+                  onAgentChange={(value) => agentSelection.mutate(value)}
+                  onModelChange={runChoices.onModelChange}
+                />
               )
             }
             profile={profile}

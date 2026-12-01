@@ -208,6 +208,7 @@ it("routes ACP option invalidations to the matching active queries without prewa
       await vi.advanceTimersByTimeAsync(200);
     });
     expect(active.queryFn).toHaveBeenCalledTimes(2);
+    expect(detail.queryFn).toHaveBeenCalledTimes(2);
     expect(preview.queryFn).toHaveBeenCalledOnce();
     expect(override.queryFn).toHaveBeenCalledOnce();
     expect(queries.getQueryState(idle.queryKey)?.isInvalidated).toBe(false);
@@ -222,7 +223,7 @@ it("routes ACP option invalidations to the matching active queries without prewa
     expect(queries.getQueryState(preview.queryKey)?.isInvalidated).toBe(true);
     expect(idle.queryFn).toHaveBeenCalledOnce();
     expect(queries.getQueryState(idle.queryKey)?.isInvalidated).toBe(true);
-    expect(detail.queryFn).toHaveBeenCalledOnce();
+    expect(detail.queryFn).toHaveBeenCalledTimes(2);
   } finally {
     view.unmount();
     for (const stop of observers) stop();
