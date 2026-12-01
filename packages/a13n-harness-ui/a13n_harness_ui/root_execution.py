@@ -341,6 +341,8 @@ class RootRunExecutor:
             saved=saved,
             persist=partial(self._save_acp_state, thread_id),
             update_title=partial(self._set_acp_title, thread_id),
+            mark_completion_uncertain=partial(self._store.tool_executions.mark_uncertain, thread_id),
+            restore_completion_unoffered=partial(self._store.tool_executions.restore_unoffered, thread_id),
             bind_environment=lambda context: AcpRunBinding(environment=context.environment),
         )
 

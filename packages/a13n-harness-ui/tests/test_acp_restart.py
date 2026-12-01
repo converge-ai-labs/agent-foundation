@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 from a13n_harness.acp import AcpSessionRuntime
+from a13n_harness_ui.acp_execution import AcpTurn
 from a13n_harness_ui.app import open_harness_ui_app
 from a13n_harness_ui.configuration.models import AcpAgentResource
 from a13n_harness_ui.goal import GoalCapability, saved_goal
@@ -18,6 +19,7 @@ from anyio import Event, create_task_group, fail_after, sleep
 from pydantic_ai.messages import ModelResponse, TextPart, UserPromptPart
 
 from .test_app import _write_configuration
+from .test_external_tool_executions import admit, answer, wait_until
 from .test_restart_recovery import install_model, release_during_shutdown
 
 pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("migrated_databases")]
@@ -147,6 +149,62 @@ async def test_acp_shutdown_reopens_session_without_repeating_user_input(tmp_pat
     text = str(resumed["params"]["prompt"])
     assert "The host application restarted" in text and "retained outputs" in text and _PROMPT not in text
     assert "Undispatched restart steering" not in text
+
+
+@pytest.mark.parametrize("phase", ["queued", "idle"])
+async def test_undispatched_tool_completion_is_offered_once_after_acp_restart(tmp_path, monkeypatch, phase):
+    settings, config, journal = configure(tmp_path, behavior="early" if phase == "idle" else "interrupt")
+    received, release = Event(), Event()
+    if phase == "idle":
+        run_prompt = AcpTurn._run_prompt
+
+        async def pause_before_dispatch(self, *args, **kwargs):
+            if len(protocol(journal, "session/prompt")) == 1 and not received.is_set():
+                received.set()
+                await release.wait()
+            return await run_prompt(self, *args, **kwargs)
+
+        monkeypatch.setattr(AcpTurn, "_run_prompt", pause_before_dispatch)
+    async with (
+        create_task_group() as group,
+        open_harness_ui_app(settings, configuration_path=config, host_mode="webui") as app,
+    ):
+        thread_id = (await new_acp_thread(app)).thread_id
+        receipt = await app.submit_thread(thread_id=thread_id, prompt=_PROMPT)
+        await wait_for_prompt(journal)
+        if phase == "idle":
+            assert (await app.wait_root_operation(receipt.receipt_id)).status is RootOperationStatus.completed
+        else:
+            deliver = app._tool_executions.deliver
+
+            async def observe_offer(*args):
+                outcome = await deliver(*args)
+                if outcome is True:
+                    received.set()
+                return outcome
+
+            app._tool_executions.deliver = observe_offer
+        record = await admit(app, thread_id)
+        await answer(app, thread_id, record.execution_id)
+        with fail_after(10):
+            await received.wait()
+        assert "Private answer" not in journal.read_text()
+        if phase == "idle":
+            group.start_soon(release_during_shutdown, app, release)
+
+    assert await saved_batch(settings) is not None
+    async with open_local_store(settings.storage) as store:
+        assert [item.execution_id for item in await store.tool_executions.pending(thread_id)] == [record.execution_id]
+    async with open_harness_ui_app(settings, configuration_path=config, host_mode="webui") as app:
+        repository = app._store.tool_executions
+
+        async def consumed():
+            execution = await repository.get(thread_id, record.execution_id)
+            return execution.record.delivery_acknowledged
+
+        await wait_until(consumed)
+        assert await repository.pending(thread_id) == ()
+    assert sum("Private answer" in str(frame) for frame in protocol(journal, "session/prompt")) == 1
 
 
 async def test_acp_natural_completion_during_drain_is_not_replayed(tmp_path):

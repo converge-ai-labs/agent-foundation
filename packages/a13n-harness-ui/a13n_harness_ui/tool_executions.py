@@ -361,26 +361,27 @@ class ToolExecutions:
                 # Pop before awaiting: racing completions receive their own hint.
                 execution_ids = self._pending.pop(thread_id)
                 records = [await self.runtime.info(thread_id, key) for key in sorted(execution_ids)]
-                completed = [record for record in records if record is not None and not record.delivery_acknowledged]
-                if not completed:
-                    return
-                notices = []
-                for record in completed:
+                completion_notices: dict[str, str] = {}
+                for record in records:
+                    if record is None or record.delivery_acknowledged:
+                        continue
                     if record.external_kind is not None:
                         execution = await self.runtime.result(thread_id, record.execution_id)
                         if execution is not None and execution.external is not None:
-                            notices.append(format_external_completion_notice(execution))
+                            completion_notices[record.execution_id] = format_external_completion_notice(execution)
                     else:
-                        notices.append(
-                            format_execution_header(
-                                "Tool notification",
-                                record.tool_name,
-                                record.execution_id,
-                                "finished" if record.status == "succeeded" else record.status,
-                            )
+                        completion_notices[record.execution_id] = format_execution_header(
+                            "Tool notification",
+                            record.tool_name,
+                            record.execution_id,
+                            "finished" if record.status == "succeeded" else record.status,
                         )
-                prompt = "Tool executions completed. Inspect or retrieve their retained results:\n" + "\n".join(notices)
-                ids = tuple(record.execution_id for record in completed)
+                if not completion_notices:
+                    return
+                prompt = "Tool executions completed. Inspect or retrieve their retained results:\n" + "\n".join(
+                    completion_notices.values()
+                )
+                ids = tuple(completion_notices)
                 self._offered.setdefault(thread_id, set()).update(ids)
                 delivery = await self.deliver(thread_id, prompt, ids)
                 if delivery == "unknown":
