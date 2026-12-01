@@ -1,4 +1,4 @@
-import { FormSection } from "../../shared/forms";
+import { DurationField, FormSection } from "../../shared/forms";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Button,
@@ -559,19 +559,16 @@ function SourceEditor({
                     setProtocol(value === "grpc" ? "grpc" : "http/protobuf")
                   }
                 />
-                <FormField
+                <DurationField
                   data-field-layout="stacked"
-                  label={t("Export interval (seconds)")}
-                >
-                  <Input
-                    type="number"
-                    min={5}
-                    max={300}
-                    readOnly={readonly}
-                    value={interval}
-                    onChange={(e) => setInterval(Number(e.target.value))}
-                  />
-                </FormField>
+                  label={t("Export interval")}
+                  min={5}
+                  max={300}
+                  required
+                  readOnly={readonly}
+                  value={Number.isNaN(interval) ? undefined : interval}
+                  onValueChange={(next) => setInterval(next ?? NaN)}
+                />
               </div>
               {!readonly && exportUrl && (
                 <CredentialEditor

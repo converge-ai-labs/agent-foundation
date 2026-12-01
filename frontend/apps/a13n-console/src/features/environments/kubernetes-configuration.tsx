@@ -131,6 +131,19 @@ export function KubernetesConfiguration({
   ];
   return (
     <FormSection
+      afterFields={
+        !(allowJson && advanced) &&
+        schema &&
+        recipe &&
+        !empty && (
+          <EnvdSettings
+            schema={schema}
+            recipe={recipe}
+            onChange={change}
+            readOnly={readOnly}
+          />
+        )
+      }
       title={t("Configuration")}
       actions={
         allowJson && (
@@ -502,14 +515,6 @@ export function KubernetesConfiguration({
             )}
             {children}
           </ConfigurationGroup>
-          {schema && recipe && !empty && (
-            <EnvdSettings
-              schema={schema}
-              recipe={recipe}
-              onChange={change}
-              readOnly={readOnly}
-            />
-          )}
         </>
       )}
       {error && (

@@ -36,7 +36,7 @@ describe("environment trends", () => {
     expect(percent(null)).toBe("—");
     expect(bytes(0)).toBe("0 B");
     expect(bytes(undefined)).toBe("—");
-    expect(bytes(1024 ** 3)).toBe("1.0 GiB");
+    expect(bytes(1024 ** 3)).toBe("1 GiB");
   });
 });
 

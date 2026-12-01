@@ -7,12 +7,14 @@ export function FormSection({
   title,
   description,
   actions,
+  afterFields,
   children,
 }: {
   title?: string;
   description?: ReactNode;
   /** Controls that belong to the group, aligned with its heading. */
   actions?: ReactNode;
+  afterFields?: ReactNode;
   children: ReactNode;
 }) {
   const headingId = useId();
@@ -32,6 +34,7 @@ export function FormSection({
         </div>
       )}
       <div className={`${styles.fields} ${styles.fieldRows}`}>{children}</div>
+      {afterFields}
     </section>
   );
 }

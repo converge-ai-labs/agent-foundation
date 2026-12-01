@@ -12,6 +12,7 @@ import {
   useTranslation,
 } from "../src/app-plugins/bridge";
 import { controlsPage } from "./app-plugin-controls";
+import { quantitiesPage } from "./app-plugin-quantities";
 
 function Overview() {
   const app = useApp();
@@ -65,6 +66,7 @@ export default {
   bridge: 1,
   pages: [
     controlsPage,
+    quantitiesPage,
     { id: "overview", label: "Reports", component: Overview },
     { id: "failure", label: "Failure", component: Failure },
     { id: "stateful", label: "Stateful", component: Stateful },

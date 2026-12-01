@@ -1,7 +1,10 @@
-import { FormField, Input } from "a13n-ui";
-import { useState } from "react";
+import Decimal from "decimal.js-light";
 import { useTranslation } from "react-i18next";
-import { formSectionStyles, SwitchField } from "../../../shared/forms";
+import {
+  formSectionStyles,
+  SwitchField,
+  UnitNumberField,
+} from "../../../shared/forms";
 import type { AgentDraft } from "./draft";
 
 export function CompactionSection({
@@ -16,9 +19,6 @@ export function CompactionSection({
   const { t } = useTranslation();
   const policy = draft.backgroundCompaction;
   const enabled = policy.enabled ?? false;
-  const [threshold, setThreshold] = useState(
-    String(Number(((policy.blocking_threshold ?? 0.95) * 100).toFixed(10))),
-  );
   return (
     <div data-slot="compaction-fields" className={formSectionStyles.fieldRows}>
       <SwitchField
@@ -29,37 +29,41 @@ export function CompactionSection({
           draft.setBackgroundCompaction({ ...policy, enabled })
         }
       />
-      <FormField
+      <UnitNumberField
         data-field-layout="setting"
-        label={t("Wait for compaction at (%)")}
+        label={t("Wait for compaction at")}
+        suffix="%"
         description={
-          !error &&
-          t(
-            "Wait when input uses this much of the context window. The model may wait sooner to leave room for its reply. Empty uses 95%.",
-          )
+          error
+            ? undefined
+            : t(
+                "Wait when input uses this much of the context window. The model may wait sooner to leave room for its reply. Empty uses 95%.",
+              )
         }
-        error={error}
+        validationError={error}
         readOnly={readOnly}
-      >
-        <Input
-          type="number"
-          min={0}
-          max={100}
-          step="any"
-          placeholder="95"
-          disabled={!enabled}
-          value={threshold}
-          onChange={(event) => {
-            const value = event.target.value;
-            setThreshold(value);
-            draft.setBackgroundCompaction({
-              ...policy,
-              blocking_threshold:
-                value === "" ? undefined : Number(value) / 100,
-            });
-          }}
-        />
-      </FormField>
+        disabled={!enabled}
+        allowFloat
+        min={0}
+        max={100}
+        defaultValue={95}
+        value={
+          policy.blocking_threshold === undefined
+            ? readOnly
+              ? 95
+              : undefined
+            : new Decimal(policy.blocking_threshold).times(100).toNumber()
+        }
+        onValueChange={(next) =>
+          draft.setBackgroundCompaction({
+            ...policy,
+            blocking_threshold:
+              next === undefined
+                ? undefined
+                : new Decimal(next).div(100).toNumber(),
+          })
+        }
+      />
     </div>
   );
 }

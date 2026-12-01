@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, expect, it, vi } from "vitest";
@@ -309,4 +309,104 @@ it("retains JSON editing for nullable array items", () => {
   }) as HTMLTextAreaElement;
   expect(JSON.parse(input.value)).toEqual([null, ""]);
   expect(screen.queryByRole("button", { name: "Add item" })).toBeNull();
+});
+
+it("edits provider byte, MiB, and duration fields in human units without changing their wire keys or units", () => {
+  const settings = {
+    properties: {
+      max_file_bytes: {
+        type: "integer",
+        title: "Max file bytes",
+        default: 4 * 1024 ** 3,
+      },
+      memory: { type: "integer", description: "Memory in MiB", default: 1024 },
+      tolerationSeconds: {
+        type: "integer",
+        title: "Toleration (seconds)",
+        default: 30,
+      },
+      grace_minutes: { type: "integer", default: 60 },
+      memory_gb: { type: "number", title: "Memory capacity (GB)", default: 2 },
+    },
+  };
+  const onChange = vi.fn();
+  render(<SchemaFields schema={settings} value={{}} onChange={onChange} />);
+  const input = screen.getByRole<HTMLInputElement>("spinbutton", {
+    name: "Max file",
+  });
+  expect(input.value).toBe("4");
+  fireEvent.paste(input, { clipboardData: { getData: () => "512 MiB" } });
+  expect(onChange).toHaveBeenLastCalledWith({
+    max_file_bytes: 512 * 1024 ** 2,
+  });
+  fireEvent.input(screen.getByRole("spinbutton", { name: "Memory" }), {
+    target: { value: "2" },
+  });
+  expect(onChange).toHaveBeenLastCalledWith({ memory: 2048 });
+  fireEvent.paste(screen.getByRole("spinbutton", { name: "Toleration" }), {
+    clipboardData: { getData: () => "2m" },
+  });
+  expect(onChange).toHaveBeenLastCalledWith({ tolerationSeconds: 120 });
+  fireEvent.input(screen.getByRole("spinbutton", { name: "Grace" }), {
+    target: { value: "2" },
+  });
+  expect(onChange).toHaveBeenLastCalledWith({ grace_minutes: 120 });
+  expect(screen.getByText("GB")).toBeTruthy();
+});
+
+it("uses the schema's exclusive bounds for measured integer and decimal fields", () => {
+  const measurementSchema = {
+    properties: {
+      max_file_bytes: {
+        type: "integer",
+        title: "Max file bytes",
+        exclusiveMinimum: 0,
+        exclusiveMaximum: 3,
+      },
+      memory_gb: {
+        type: "number",
+        title: "Memory capacity (GB)",
+        exclusiveMinimum: 0.5,
+        exclusiveMaximum: 2.5,
+      },
+    },
+  };
+  const onChange = vi.fn();
+  function Editor() {
+    const [value, setValue] = useState<Record<string, unknown>>({});
+    return (
+      <SchemaFields
+        schema={measurementSchema}
+        value={value}
+        onChange={(next) => {
+          setValue(next);
+          onChange(next);
+        }}
+      />
+    );
+  }
+  render(<Editor />);
+  const size = screen.getByRole<HTMLInputElement>("spinbutton", {
+    name: "Max file",
+  });
+  const memory = screen.getByRole<HTMLInputElement>("spinbutton", {
+    name: "Memory capacity",
+  });
+  for (const [input, invalid] of [
+    [size, ["0", "3"]],
+    [memory, ["0.5", "2.5"]],
+  ] as const) {
+    for (const value of invalid) {
+      fireEvent.input(input, { target: { value } });
+      expect(input.checkValidity()).toBe(false);
+    }
+  }
+  fireEvent.input(size, { target: { value: "2" } });
+  fireEvent.input(memory, { target: { value: "1.5" } });
+  expect(size.checkValidity()).toBe(true);
+  expect(memory.checkValidity()).toBe(true);
+  expect(onChange).toHaveBeenLastCalledWith({
+    max_file_bytes: 2,
+    memory_gb: 1.5,
+  });
 });

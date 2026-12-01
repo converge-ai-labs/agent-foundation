@@ -689,18 +689,41 @@ it("keeps invalid custom Heartbeat intervals out of the YAML draft", async () =>
   renderFields(
     'schema_version: "1"\nwebui:\n  bot: {enabled: true, interval_seconds: 90}\n',
   );
-  const input = screen.getByRole("spinbutton", { name: "Interval (minutes)" });
-  for (const value of ["", "0", "0.5", "1441"]) {
-    fireEvent.change(input, { target: { value } });
+  const input = screen.getByRole<HTMLInputElement>("spinbutton", {
+    name: "Custom interval",
+  });
+  expect(input.value).toBe("1.5");
+  for (const value of ["", "0", "0.5", "1.01", "1441"]) {
+    fireEvent.input(input, { target: { value } });
+    expect(input.checkValidity()).toBe(false);
     expect(
       parse(screen.getByTestId("source").textContent!).webui.bot
         .interval_seconds,
     ).toBe(90);
   }
-  fireEvent.change(input, { target: { value: "2.5" } });
+  fireEvent.paste(input, { clipboardData: { getData: () => "2.5m" } });
+  expect(input.checkValidity()).toBe(true);
   expect(
     parse(screen.getByTestId("source").textContent!).webui.bot.interval_seconds,
   ).toBe(150);
+});
+
+it("stores foreground waits as seconds when editing or pasting other units", () => {
+  renderFields('schema_version: "1"\n');
+  const input = screen.getByRole<HTMLInputElement>("spinbutton", {
+    name: "Foreground wait",
+  });
+  expect(input.value).toBe("5");
+  const source = () => parse(screen.getByTestId("source").textContent!);
+  fireEvent.input(input, { target: { value: "-1" } });
+  expect(input.checkValidity()).toBe(false);
+  expect(source()).not.toHaveProperty("tools");
+  fireEvent.paste(input, { clipboardData: { getData: () => "0.025m" } });
+  expect(input.checkValidity()).toBe(true);
+  expect(
+    screen.getByRole("combobox", { name: "Foreground wait unit" }).textContent,
+  ).toBe("min");
+  expect(source().tools.execution.foreground_wait_seconds).toBe(1.5);
 });
 
 it("edits shared creation models and subagent controls through the root document", async () => {

@@ -306,8 +306,8 @@ it("saves count and timing policy, retains it across unrelated edits, and switch
   );
   for (const [label, value] of [
     ["Changes per round", "12"],
-    ["Check interval (seconds)", "60"],
-    ["Cooldown (seconds)", "900"],
+    ["Check interval", "60"],
+    ["Cooldown", "15"],
   ]) {
     const field = screen.getByRole("spinbutton", { name: label });
     await user.clear(field);

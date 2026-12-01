@@ -176,7 +176,7 @@ it("shares zoom and cursor across charts, pins history through refresh and retur
   expect(axes()).toEqual(pinned);
   fireEvent.keyDown(cpu, { key: "ArrowLeft" });
   expect(within(cpuSection).getByText("12.0%")).toBeTruthy();
-  expect(within(memorySection).getByText("12.0 KiB")).toBeTruthy();
+  expect(within(memorySection).getByText("12 KiB")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Back to live" }));
   expect(
     screen.getByRole<HTMLSelectElement>("combobox", { name: "Time range" })
@@ -273,7 +273,7 @@ it("switches resource views and keeps rates per source with unavailable daemon t
     screen.getByRole("combobox", { name: "History interface" }),
     { target: { value: "eth1" } },
   );
-  expect(screen.getByText("2.0 KiB/s")).toBeTruthy();
+  expect(screen.getByText("2 KiB/s")).toBeTruthy();
   expect(screen.queryByText("512 B/s")).toBeNull();
   expect(screen.getByText(/2 sources exceed the history limit/)).toBeTruthy();
   expect(

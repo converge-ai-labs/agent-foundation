@@ -1,6 +1,6 @@
-import { Button, FormField, Input } from "a13n-ui";
+import { Button } from "a13n-ui";
 import { useTranslation } from "react-i18next";
-import { SwitchField } from "../../../shared/forms";
+import { SwitchField, UnitNumberField } from "../../../shared/forms";
 import { FieldHelp } from "../../../shared/forms/field-help";
 import {
   subagentLimitsError,
@@ -15,7 +15,7 @@ const extraLimits = [
   ["total_tokens_limit", "Total token limit"],
   ["per_request_input_tokens_limit", "Input tokens per request"],
   ["tool_calls_limit", "Tool call limit"],
-  ["cost_limit", "Cost limit (USD)"],
+  ["cost_limit", "Cost limit"],
 ] as const;
 
 export function SubagentUsageLimits({
@@ -31,7 +31,10 @@ export function SubagentUsageLimits({
 }) {
   const { t } = useTranslation();
   const unsupported = mode === "async" && subagentLimitsError(mode, value);
-  function field(key: keyof SubagentLimits, label: string) {
+  function field(
+    key: Exclude<keyof SubagentLimits, "count_tokens_before_request">,
+    label: string,
+  ) {
     const count =
       key === "request_limit"
         ? value?.request_limit === undefined
@@ -39,7 +42,7 @@ export function SubagentUsageLimits({
           : value.request_limit
         : value?.[key];
     return (
-      <FormField
+      <UnitNumberField
         key={key}
         label={t(label)}
         readOnly={readOnly}
@@ -53,22 +56,14 @@ export function SubagentUsageLimits({
             </FieldHelp>
           ) : undefined
         }
-      >
-        <Input
-          type="number"
-          min={0}
-          step={key === "cost_limit" ? "any" : 1}
-          placeholder={t("No limit")}
-          value={count == null ? "" : String(count)}
-          onChange={(event) =>
-            onChange({
-              ...value,
-              [key]:
-                event.target.value === "" ? null : Number(event.target.value),
-            })
-          }
-        />
-      </FormField>
+        min={0}
+        allowFloat={key === "cost_limit"}
+        suffix={key === "cost_limit" ? "USD" : undefined}
+        placeholder={t("No limit")}
+        emptyLabel={t("No limit")}
+        value={count == null ? undefined : Number(count)}
+        onValueChange={(next) => onChange({ ...value, [key]: next ?? null })}
+      />
     );
   }
   return (

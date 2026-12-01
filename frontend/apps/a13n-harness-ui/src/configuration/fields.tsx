@@ -38,6 +38,7 @@ import styles from "../shell/workbench.module.css";
 import { SelectionField } from "./selection";
 import { useRootConfiguration } from "./root-configuration";
 import { BotFields } from "./bot-fields";
+import { DurationInput } from "./quantity-input";
 import { DictationFields } from "./dictation-fields";
 import { ModelFields } from "./model-editor";
 import { WebProviderFields } from "./web-providers";
@@ -1299,17 +1300,22 @@ export function ResourceFields({
                       }
                     />
                     <SettingsRow
-                      label={t("Foreground wait (seconds)")}
+                      label={t("Foreground wait")}
                       controlId="tool-foreground-wait"
                       description={t(
                         "Tools still running after this wait continue in the background if eligible.",
                       )}
                     >
-                      <Input
+                      <DurationInput
                         id="tool-foreground-wait"
-                        type="number"
+                        label={t("Foreground wait")}
+                        aria-describedby="tool-foreground-wait-description"
+                        className="w-32 max-w-full"
                         min={0}
-                        step="any"
+                        units={["s", "min"]}
+                        allowFloat
+                        required
+                        validValuesOnly
                         value={Number(
                           get([
                             "tools",
@@ -1317,9 +1323,8 @@ export function ResourceFields({
                             "foreground_wait_seconds",
                           ]) ?? 5,
                         )}
-                        onChange={(event) => {
-                          const seconds = event.target.valueAsNumber;
-                          if (Number.isFinite(seconds) && seconds >= 0)
+                        onValueChange={(seconds) => {
+                          if (seconds !== undefined)
                             set(
                               ["tools", "execution", "foreground_wait_seconds"],
                               seconds,

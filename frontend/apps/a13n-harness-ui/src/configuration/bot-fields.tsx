@@ -1,6 +1,6 @@
 import { useId, useState } from "react";
 import { Link } from "react-router";
-import { FormField, Input, Switch, Textarea } from "a13n-ui";
+import { FormField, Switch, Textarea } from "a13n-ui";
 import { useTranslation } from "../i18n";
 import { useSelectors } from "../transport/context";
 import { ModelIcon } from "../shell/model-identity";
@@ -11,6 +11,7 @@ import {
 } from "../shell/settings";
 import { ConfirmAction } from "../shell/confirm-action";
 import { ResourceChoice } from "./resource-choice";
+import { DurationInput } from "./quantity-input";
 import { ErrorNotice } from "../shell/ui";
 import { readDocument, updateDocument } from "./documents";
 import styles from "../shell/workbench.module.css";
@@ -228,24 +229,23 @@ export function BotFields({
               />
               {custom && (
                 <SettingsRow
-                  label={t("Interval (minutes)")}
+                  label={t("Custom interval")}
                   controlId={`${id}-interval`}
                 >
-                  <Input
+                  <DurationInput
                     id={`${id}-interval`}
-                    type="number"
-                    min={1}
-                    max={1440}
-                    step="any"
-                    value={interval / 60}
-                    onChange={(event) => {
-                      const minutes = Number(event.target.value);
-                      if (
-                        Number.isFinite(minutes) &&
-                        minutes >= 1 &&
-                        minutes <= 1440
-                      )
-                        set("interval_seconds", Math.round(minutes * 60));
+                    label={t("Custom interval")}
+                    className="w-32 max-w-full"
+                    min={60}
+                    max={86400}
+                    units={["s", "min", "hr", "d"]}
+                    defaultUnit="min"
+                    value={interval}
+                    required
+                    validValuesOnly
+                    onValueChange={(seconds) => {
+                      if (seconds !== undefined)
+                        set("interval_seconds", seconds);
                     }}
                   />
                 </SettingsRow>

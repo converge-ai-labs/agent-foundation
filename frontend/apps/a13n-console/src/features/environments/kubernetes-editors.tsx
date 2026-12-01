@@ -39,6 +39,7 @@ export function Fields({
   return (
     <fieldset disabled={readOnly} className={styles.fields}>
       <SchemaFields
+        readOnly={readOnly}
         schema={{ properties, required }}
         value={value}
         onChange={onChange}

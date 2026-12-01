@@ -8,6 +8,7 @@ import { result } from "../transport/client";
 import { ErrorNotice, PageHeader } from "../shell/ui";
 import { SourceDocument } from "./sources";
 import { useEnvdStatus } from "./envd-fields";
+import { envdDownloadLabel } from "./envd-download";
 import styles from "../shell/workbench.module.css";
 import layout from "./runtime.module.css";
 
@@ -61,7 +62,7 @@ const confirmationLabels = {
 };
 
 export function EnvdRuntime() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { client } = useTransport();
   const queries = useQueryClient();
   const runtime = useEnvdStatus();
@@ -151,12 +152,7 @@ export function EnvdRuntime() {
   const progress = checkingSandbox
     ? t("Checking Sandbox isolation…")
     : state?.phase === "downloading"
-      ? t("Downloading envd - {{downloaded}} MB{{total}}", {
-          downloaded: ((state.downloaded_bytes ?? 0) / 1048576).toFixed(1),
-          total: state.total_bytes
-            ? ` / ${(state.total_bytes / 1048576).toFixed(1)} MB`
-            : "",
-        })
+      ? envdDownloadLabel(state, t, i18n.resolvedLanguage)
       : state?.phase === "verifying"
         ? t("Verifying runtime…")
         : action.variables === "stop"

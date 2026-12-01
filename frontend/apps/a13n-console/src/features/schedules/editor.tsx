@@ -1,7 +1,7 @@
 import { FormSection } from "../../shared/forms";
 import { ClockIcon, PencilSimpleIcon, PlusIcon } from "@phosphor-icons/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import type { TFunction } from "i18next";
+import { formatDurationHuman } from "../../shared/quantity";
 import {
   Button,
   Checkbox,
@@ -23,6 +23,7 @@ import { ErrorNotice } from "../../shared/feedback";
 import {
   FormActions,
   DateTimeField,
+  DurationField,
   TextAreaField,
   scheduleInvocation,
 } from "../../shared/forms";
@@ -43,15 +44,6 @@ import { JsonDraftSyntaxError } from "./json-draft";
 import { invocationFields, type InvocationDraft } from "./invocation-draft";
 import { ScheduleRevisionField } from "./revision-field";
 import { TimeZonePicker, ZonedTime, describeCron } from "./timing";
-
-/** A whole number of the largest unit that divides the seconds exactly. */
-function duration(seconds: number, t: TFunction) {
-  if (seconds % 3600 === 0)
-    return t("{{count}} hours", { count: seconds / 3600 });
-  if (seconds % 60 === 0)
-    return t("{{count}} minutes", { count: seconds / 60 });
-  return t("{{count}} seconds", { count: seconds });
-}
 
 export function ScheduleEditor({
   schedule,
@@ -336,7 +328,7 @@ function ScheduleForm({
             <FormField
               label={t("Cron expression")}
               description={
-                describeCron(expression, t, i18n.resolvedLanguage) ??
+                describeCron(expression, t, i18n?.resolvedLanguage) ??
                 t("Minute, hour, day, month and weekday.")
               }
             >
@@ -396,30 +388,31 @@ function ScheduleForm({
             ))}
           </ol>
         )}
-        <FormField
-          label={t("Maximum delay (seconds)")}
+        <DurationField
+          label={t("Maximum delay")}
           description={
             Number.isInteger(lateness) && lateness > 0
               ? t(
                   "Skip a trigger that cannot be submitted within {{duration}}.",
                   {
-                    duration: duration(lateness, t),
+                    duration: formatDurationHuman(
+                      lateness,
+                      "seconds",
+                      t,
+                      i18n?.resolvedLanguage,
+                    ),
                   },
                 )
               : t(
                   "Skip a trigger when it cannot be submitted within this time.",
                 )
           }
-        >
-          <Input
-            type="number"
-            min={60}
-            max={86400}
-            required
-            value={lateness}
-            onChange={(event) => setLateness(event.target.valueAsNumber)}
-          />
-        </FormField>
+          min={60}
+          max={86400}
+          required
+          value={Number.isNaN(lateness) ? undefined : lateness}
+          onValueChange={(next) => setLateness(next ?? NaN)}
+        />
       </FormSection>
       <FormSection title={t("Delivery target")}>
         <SegmentedControl

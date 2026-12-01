@@ -329,22 +329,27 @@ it("offers only providers of an offered type and the idle policy their type supp
   await selectProvider(user, "Local");
   await user.click(screen.getByRole("button", { name: "Lifecycle" }));
   const stop = screen.getByRole("spinbutton", {
-    name: "Stop after idle seconds",
+    name: "Stop after idle",
   }) as HTMLInputElement;
   const destroy = screen.getByRole("spinbutton", {
-    name: "Delete after idle seconds",
+    name: "Delete after idle",
   }) as HTMLInputElement;
   expect(stop.disabled).toBe(true);
   expect(destroy.disabled).toBe(true);
   await selectProvider(user, "E2B");
   await user.click(screen.getByRole("button", { name: "Lifecycle" }));
+  const supportedStop = screen.getByRole<HTMLInputElement>("spinbutton", {
+    name: "Stop after idle",
+  });
+  expect(supportedStop.disabled).toBe(false);
+  expect(supportedStop.value).toBe("");
   expect(
-    (
-      screen.getByRole("spinbutton", {
-        name: "Stop after idle seconds",
-      }) as HTMLInputElement
-    ).disabled,
-  ).toBe(false);
+    within(
+      supportedStop.closest('[data-slot="quantity-control"]') as HTMLElement,
+    ).getByRole("combobox").textContent,
+  ).toBe("min");
+  await user.type(supportedStop, "30");
+  expect(supportedStop.checkValidity()).toBe(true);
 });
 
 it("retains per-provider drafts and advanced JSON while switching fields", async () => {
@@ -506,10 +511,10 @@ it("saves an existing template's recipe and idle policy against its ETag", async
   expect(save.hasAttribute("disabled")).toBe(true);
   await user.click(screen.getByRole("button", { name: "Lifecycle" }));
   const stop = screen.getByRole("spinbutton", {
-    name: "Stop after idle seconds",
+    name: "Stop after idle",
   });
   await user.clear(stop);
-  await user.type(stop, "900");
+  await user.type(stop, "15");
   await user.click(save);
   await waitFor(() =>
     expect(state.PATCH).toHaveBeenCalledWith(
@@ -1261,13 +1266,13 @@ it("preserves legacy timers when editing an opted-in template's reclamation poli
   await screen.findByRole("button", { name: "Official default" });
   await user.click(screen.getByRole("button", { name: "Lifecycle" }));
   expect(
-    screen.queryByRole("spinbutton", { name: "Stop after idle seconds" }),
+    screen.queryByRole("spinbutton", { name: "Stop after idle" }),
   ).toBeNull();
   const idle = screen.getByRole("spinbutton", {
-    name: "Delete after idle seconds",
+    name: "Delete after idle",
   });
   await user.clear(idle);
-  await user.type(idle, "900");
+  await user.type(idle, "15");
   await user.click(screen.getByRole("button", { name: "Save changes" }));
   await waitFor(() =>
     expect(state.PATCH).toHaveBeenCalledWith(
@@ -1303,12 +1308,12 @@ it("saves Kubernetes idle-delete and preparation policy without VM stop timers",
   );
   await user.click(screen.getByRole("button", { name: "Lifecycle" }));
   expect(
-    screen.queryByRole("spinbutton", { name: "Stop after idle seconds" }),
+    screen.queryByRole("spinbutton", { name: "Stop after idle" }),
   ).toBeNull();
   const idle = screen.getByRole("spinbutton", {
-    name: "Delete after idle seconds",
+    name: "Delete after idle",
   }) as HTMLInputElement;
-  expect(idle.value).toBe("1800");
+  expect(idle.value).toBe("30");
   await user.clear(idle);
   await user.click(screen.getByRole("button", { name: "Create template" }));
   await waitFor(() =>

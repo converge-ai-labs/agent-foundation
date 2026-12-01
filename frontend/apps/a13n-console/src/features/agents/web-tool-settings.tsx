@@ -12,7 +12,7 @@ import { useTranslation } from "react-i18next";
 import { useWorkspace } from "../../layout/workspace";
 import type { Schema } from "../../shared/api";
 import { ErrorNotice, InlineLoading } from "../../shared/feedback";
-import { FieldHelp } from "../../shared/forms";
+import { ByteSizeField, FieldHelp } from "../../shared/forms";
 import { ProviderIcon } from "../../shared/identity";
 import { providersPath } from "../providers/navigation";
 import {
@@ -284,32 +284,66 @@ export function WebToolSettings({
           </div>
         </div>
       </div>
-      <FormField
-        readOnly={readOnly}
-        label={t(
-          operation === "search" ? "Maximum results" : "Maximum content bytes",
-        )}
-      >
-        <Input
-          type="number"
-          min={1}
-          max={operation === "search" ? 10 : 4194304}
-          value={Number(
-            config[
-              operation === "search" ? "max_results" : "max_content_bytes"
-            ] ?? (operation === "search" ? 5 : 524288),
-          )}
-          onChange={(event) =>
-            onChange({
-              ...config,
-              [operation === "search" ? "max_results" : "max_content_bytes"]:
-                Number(event.target.value),
-            })
-          }
+      {operation === "search" ? (
+        <FormField readOnly={readOnly} label={t("Maximum results")}>
+          <Input
+            type="number"
+            min={1}
+            max={10}
+            value={Number(config.max_results ?? 5)}
+            onChange={(event) =>
+              onChange({ ...config, max_results: Number(event.target.value) })
+            }
+          />
+        </FormField>
+      ) : (
+        <WebContentSize
+          config={config}
+          onChange={onChange}
+          readOnly={readOnly}
+          defaultValue={524288}
+          max={4194304}
         />
-      </FormField>
+      )}
+
       <DomainSettings config={config} onChange={onChange} readOnly={readOnly} />
     </>
+  );
+}
+
+function WebContentSize({
+  config,
+  onChange,
+  readOnly,
+  defaultValue,
+  max,
+}: {
+  config: Config;
+  onChange: (config: Config) => void;
+  readOnly: boolean;
+  defaultValue: number;
+  max: number;
+}) {
+  const { t } = useTranslation();
+  const value =
+    typeof config.max_content_bytes === "number"
+      ? config.max_content_bytes
+      : undefined;
+  return (
+    <ByteSizeField
+      label={t("Maximum content size")}
+      min={1}
+      max={max}
+      readOnly={readOnly}
+      value={readOnly ? (value ?? defaultValue) : value}
+      defaultValue={defaultValue}
+      onValueChange={(next) => {
+        const draft = { ...config };
+        if (next === undefined) delete draft.max_content_bytes;
+        else draft.max_content_bytes = next;
+        onChange(draft);
+      }}
+    />
   );
 }
 
@@ -334,20 +368,13 @@ export function WebLocalSettings({
   return (
     <>
       {tool === "fetch" && (
-        <FormField readOnly={readOnly} label={t("Maximum content bytes")}>
-          <Input
-            type="number"
-            min={1}
-            max={262144}
-            value={Number(config.max_content_bytes ?? 262144)}
-            onChange={(event) =>
-              onChange({
-                ...config,
-                max_content_bytes: Number(event.target.value),
-              })
-            }
-          />
-        </FormField>
+        <WebContentSize
+          config={config}
+          onChange={onChange}
+          readOnly={readOnly}
+          defaultValue={262144}
+          max={262144}
+        />
       )}
       <DomainSettings config={config} onChange={onChange} readOnly={readOnly} />
     </>

@@ -121,8 +121,8 @@ it("keeps execution edits across disclosure toggles and opens invalid JSON on sa
       .textContent,
   ).toBe("Immediately");
   expect(screen.queryByText("Inherit")).toBeNull();
-  fireEvent.change(
-    screen.getByLabelText("Wait before backgrounding (seconds)"),
+  fireEvent.input(
+    screen.getByRole("spinbutton", { name: "Wait before backgrounding" }),
     {
       target: { value: "12" },
     },
@@ -131,9 +131,9 @@ it("keeps execution edits across disclosure toggles and opens invalid JSON on sa
   fireEvent.click(execution);
   expect(
     (
-      screen.getByLabelText(
-        "Wait before backgrounding (seconds)",
-      ) as HTMLInputElement
+      screen.getByRole("spinbutton", {
+        name: "Wait before backgrounding",
+      }) as HTMLInputElement
     ).value,
   ).toBe("12");
   const json = execution;
@@ -232,13 +232,13 @@ it("saves an opt-in background compaction policy with a percentage threshold", (
     name: "Enabled",
   });
   const threshold = screen.getByRole("spinbutton", {
-    name: "Wait for compaction at (%)",
+    name: "Wait for compaction at",
   }) as HTMLInputElement;
   expect(toggle.getAttribute("aria-checked")).toBe("false");
-  expect(threshold.value).toBe("95");
+  expect(threshold.placeholder).toBe("95");
   expect(threshold.disabled).toBe(true);
   fireEvent.click(toggle);
-  fireEvent.change(threshold, { target: { value: "0" } });
+  fireEvent.input(threshold, { target: { value: "0" } });
   fireEvent.submit(document.getElementById("compaction-form")!);
   expect(submit).not.toHaveBeenCalled();
   expect(
@@ -249,7 +249,7 @@ it("saves an opt-in background compaction policy with a percentage threshold", (
     document.getElementById(threshold.getAttribute("aria-describedby")!)
       ?.textContent,
   ).toBe("Enter a percentage greater than 0 and at most 100.");
-  fireEvent.change(threshold, { target: { value: "" } });
+  fireEvent.input(threshold, { target: { value: "" } });
   expect(threshold.value).toBe("");
   expect(threshold.getAttribute("aria-invalid")).not.toBe("true");
   expect(
@@ -259,7 +259,7 @@ it("saves an opt-in background compaction policy with a percentage threshold", (
   expect(
     submit.mock.lastCall?.[0].background_compaction.blocking_threshold,
   ).toBeUndefined();
-  fireEvent.change(threshold, { target: { value: "92.5" } });
+  fireEvent.input(threshold, { target: { value: "92.5" } });
   fireEvent.submit(document.getElementById("compaction-form")!);
   expect(submit.mock.lastCall?.[0]).toEqual(
     expect.objectContaining({
@@ -280,7 +280,7 @@ it("saves an opt-in background compaction policy with a percentage threshold", (
   expect(inspection.queryByRole("switch")).toBeNull();
   expect(inspection.queryByRole("spinbutton")).toBeNull();
   expect(inspection.getByText("Off")).toBeTruthy();
-  expect(inspection.getByText("92.5")).toBeTruthy();
+  expect(inspection.getByText("92.5%")).toBeTruthy();
 });
 
 it("saves the summarize tool selection and shows it in read-only inspection", () => {

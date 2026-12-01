@@ -25,8 +25,12 @@ it("edits independent sizes, resets them, and reports persistence failure", asyn
       <AppearanceSettings />
     </AppearanceProvider>,
   );
-  const code = screen.getByRole("spinbutton", { name: "Code" });
-  fireEvent.change(code, { target: { value: "18" } });
+  const code = () =>
+    screen.getByRole<HTMLInputElement>("spinbutton", { name: "Code" });
+  expect(code().closest('[data-slot="quantity-control"]')?.textContent).toBe(
+    "px",
+  );
+  fireEvent.input(code(), { target: { value: "18" } });
   expect(store.getSnapshot().appearance.sizes.code).toBe(18);
   expect(
     (
@@ -35,13 +39,20 @@ it("edits independent sizes, resets them, and reports persistence failure", asyn
       }) as HTMLInputElement
     ).value,
   ).toBe("15");
-  fireEvent.change(code, { target: { value: "99" } });
-  fireEvent.blur(code);
-  expect((code as HTMLInputElement).value).toBe("18");
+  code().focus();
+  fireEvent.input(code(), { target: { value: "99" } });
+  expect(code().checkValidity()).toBe(false);
+  expect(store.getSnapshot().appearance.sizes.code).toBe(18);
+  await userEvent.keyboard("{Enter}");
+  expect(code().value).toBe("18");
+  expect(document.activeElement).toBe(code());
+  fireEvent.input(code(), { target: { value: "99" } });
+  fireEvent.blur(code());
+  expect(code().value).toBe("18");
   await userEvent.click(
     screen.getByRole("button", { name: "Reset Code font size" }),
   );
-  expect((code as HTMLInputElement).value).toBe("12");
+  expect(code().value).toBe("12");
   vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
     throw new Error("quota");
   });

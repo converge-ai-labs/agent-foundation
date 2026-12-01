@@ -598,6 +598,21 @@ export function ProviderConfiguration({
   }
   return (
     <FormSection
+      afterFields={
+        !jsonMode &&
+        value &&
+        schema && (
+          <EnvdSettings
+            schema={schema}
+            recipe={value}
+            onChange={change}
+            readOnly={readOnly}
+            checkInheritedLimits={
+              variant !== "docker" || executionMode(value) !== "native"
+            }
+          />
+        )
+      }
       title={t("Configuration")}
       description={note}
       actions={
@@ -744,6 +759,7 @@ export function ProviderConfiguration({
                 }
                 {modalUsesCustom && (
                   <SchemaFields
+                    readOnly={readOnly}
                     schema={{
                       ...schema,
                       properties: {
@@ -815,6 +831,7 @@ export function ProviderConfiguration({
                 }
                 {daytonaUsesCustom && (
                   <SchemaFields
+                    readOnly={readOnly}
                     schema={{
                       ...schema,
                       properties: {
@@ -883,6 +900,7 @@ export function ProviderConfiguration({
                 )}
                 {vercelUsesCustom && !nativeExecution && (
                   <SchemaFields
+                    readOnly={readOnly}
                     schema={{
                       ...schema,
                       properties: {
@@ -909,6 +927,7 @@ export function ProviderConfiguration({
             )}
             {!builtIn && image.length > 0 && (
               <SchemaFields
+                readOnly={readOnly}
                 schema={{ ...schema, properties: Object.fromEntries(image) }}
                 value={value}
                 onChange={change}
@@ -985,6 +1004,7 @@ export function ProviderConfiguration({
                   </div>
                   {e2bUsesCustomTemplate ? (
                     <SchemaFields
+                      readOnly={readOnly}
                       schema={{
                         ...schema,
                         properties: {
@@ -1070,6 +1090,7 @@ export function ProviderConfiguration({
               </p>
             )}
             <SchemaFields
+              readOnly={readOnly}
               schema={{ ...schema, properties: Object.fromEntries(common) }}
               value={value}
               onChange={change}
@@ -1079,6 +1100,7 @@ export function ProviderConfiguration({
             <DisclosureSection title={t("Mounts")}>
               <fieldset disabled={readOnly}>
                 <SchemaFields
+                  readOnly={readOnly}
                   schema={{
                     ...schema,
                     properties: Object.fromEntries(mounts),
@@ -1096,6 +1118,7 @@ export function ProviderConfiguration({
             >
               <fieldset disabled={readOnly}>
                 <SchemaFields
+                  readOnly={readOnly}
                   schema={{
                     ...schema,
                     properties: Object.fromEntries(advanced),
@@ -1149,6 +1172,7 @@ export function ProviderConfiguration({
                 {desktopControls()}
                 {!builtIn && execution.length > 0 && (
                   <SchemaFields
+                    readOnly={readOnly}
                     schema={{
                       ...schema,
                       properties: Object.fromEntries(execution),
@@ -1191,6 +1215,7 @@ export function ProviderConfiguration({
                 )}
 
                 <SchemaFields
+                  readOnly={readOnly}
                   schema={{
                     ...schema,
                     properties: Object.fromEntries(features),
@@ -1205,6 +1230,7 @@ export function ProviderConfiguration({
                 >
                   <fieldset disabled={readOnly}>
                     <SchemaFields
+                      readOnly={readOnly}
                       schema={{
                         ...schema,
                         properties: Object.fromEntries(integration),
@@ -1219,14 +1245,6 @@ export function ProviderConfiguration({
           )}
           {children}
         </ConfigurationGroup>
-      )}
-      {!jsonMode && value && schema && (
-        <EnvdSettings
-          schema={schema}
-          recipe={value}
-          onChange={change}
-          readOnly={readOnly}
-        />
       )}
       {jsonMode && children}
     </FormSection>

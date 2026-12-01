@@ -1,3 +1,4 @@
+import { formatBytes, formatCount } from "../quantity";
 import {
   ArrowLeftIcon,
   SidebarSimpleIcon,
@@ -214,7 +215,7 @@ export function FileHeader({
   onViewChange?: (view: FileView) => void;
   actions?: ReactNode;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const navigation = useContext(FileNavigation);
   return (
     <header className={styles.documentHeader}>
@@ -223,8 +224,12 @@ export function FileHeader({
         <span className={styles.documentPath}>
           <span title={path}>{path}</span>
           {size !== undefined && (
-            <small>
-              {t("{{size}} bytes", { size: size.toLocaleString() })}
+            <small
+              title={t("{{size}} bytes", {
+                size: formatCount(size, i18n?.resolvedLanguage),
+              })}
+            >
+              {formatBytes(size, i18n?.resolvedLanguage)}
             </small>
           )}
           {marker}

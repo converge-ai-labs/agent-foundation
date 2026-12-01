@@ -67,3 +67,13 @@ export {
 } from "./patterns/mcp-elicitation";
 
 export { OrderedList } from "./patterns/ordered-list";
+
+export * from "./lib/quantity";
+export {
+  QuantityInput,
+  UnitInput,
+  type QuantityInputProps,
+  type UnitInputProps,
+  type QuantityMessages,
+  type QuantityUnitOption,
+} from "./patterns/quantity-input";

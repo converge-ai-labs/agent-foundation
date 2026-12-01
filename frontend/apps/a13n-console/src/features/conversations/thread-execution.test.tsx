@@ -86,7 +86,7 @@ it("clears inherited leaves under the original ETag and reloads a conflicting po
   );
   await user.clear(
     screen.getByRole("spinbutton", {
-      name: "Wait before backgrounding (seconds)",
+      name: "Wait before backgrounding",
     }),
   );
   await user.click(screen.getByRole("button", { name: "Save changes" }));

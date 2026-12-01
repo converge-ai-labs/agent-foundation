@@ -3,6 +3,11 @@ import { Button, ChoiceField, FormField, Input, Textarea } from "a13n-ui";
 import { useId, useState, type ReactNode } from "react";
 
 import { useTranslation } from "react-i18next";
+import {
+  ByteSizeField,
+  DurationField,
+  UnitNumberField,
+} from "./quantity-input";
 import { SwitchField } from "./switch-field";
 import styles from "./forms.module.css";
 import {
@@ -11,23 +16,22 @@ import {
   object,
   objectVariants,
 } from "./schema-definition";
-import { humanize, translatedFieldLabel } from "./labels";
+import { fieldLabel, humanize, translatedFieldLabel } from "./labels";
 import { jsonValue } from "./validation";
 
 /** An all-caps enum value (X_SMALL) reads as words too. */
 function optionWords(value: string) {
   return humanize(value === value.toUpperCase() ? value.toLowerCase() : value);
 }
-/** A byte limit also reads as a size, such as 16 MiB. */
-function byteSize(value: number) {
-  let size = value,
-    unit = "B";
-  for (const next of ["KiB", "MiB", "GiB"]) {
-    if (size < 1024) break;
-    size /= 1024;
-    unit = next;
-  }
-  return `${new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 }).format(size)} ${unit}`;
+function withoutUnit(label: string) {
+  return (
+    label
+      .replace(
+        /\s*(?:[（(](?:bytes?|mib|gb|seconds?|minutes?|milliseconds?|ms|字节|秒|分钟|毫秒|बाइट|बाइट्स|सेकंड|मिनट|मिलीसेकंड|जीबी)[）)]|\s+(?:bytes?|mib|gb|seconds?|minutes?|milliseconds?|ms))$/i,
+        "",
+      )
+      .trim() || label
+  );
 }
 function visible(
   field: Record<string, unknown>,
@@ -97,6 +101,7 @@ export function SchemaFields({
   onChange,
   secret = false,
   descriptions = true,
+  readOnly = false,
   requireFields = true,
   autoFocus = false,
   labelAction,
@@ -106,6 +111,7 @@ export function SchemaFields({
   onChange: (value: Record<string, unknown>) => void;
   secret?: boolean;
   descriptions?: boolean;
+  readOnly?: boolean;
   /** A replacement draft requires its fields; a kept secret does not. */
   requireFields?: boolean;
   /** The first field is where a catalog step lands. */
@@ -142,6 +148,7 @@ export function SchemaFields({
           onChange={onChange}
           secret={secret}
           descriptions={descriptions}
+          readOnly={readOnly}
           requireFields={requireFields}
           autoFocus={autoFocus}
           labelAction={labelAction}
@@ -172,21 +179,10 @@ export function SchemaFields({
             Array.isArray(schema.required) &&
             schema.required.includes(key);
         const current = Object.hasOwn(value, key) ? value[key] : field.default;
-        const size =
-          key.endsWith("_bytes") &&
-          typeof current === "number" &&
-          current >= 1024
-            ? byteSize(current)
-            : undefined;
         const description =
-          [
-            descriptions && typeof field.description === "string"
-              ? t(field.description)
-              : undefined,
-            size,
-          ]
-            .filter(Boolean)
-            .join(" · ") || undefined;
+          descriptions && typeof field.description === "string"
+            ? t(field.description)
+            : undefined;
         if (
           Object.hasOwn(field, "const") ||
           !visible(field, withSchemaValues(schema, value))
@@ -256,6 +252,7 @@ export function SchemaFields({
                 onChange={(next) => change(key, next)}
                 secret={secret}
                 descriptions={descriptions}
+                readOnly={readOnly}
                 requireFields={requireFields}
                 autoFocus={first && autoFocus}
                 {...(first ? { labelAction } : {})}
@@ -291,6 +288,79 @@ export function SchemaFields({
               />
             </FormField>
           );
+        if (field.type === "integer" || field.type === "number") {
+          const hint = `${field.title ?? ""} ${field.description ?? ""}`;
+          const bytes =
+            field["x-envd-unit"] === "bytes" || key.endsWith("_bytes");
+          const memoryMiB = key === "memory" && /\bMiB\b/i.test(hint);
+          const baseUnit =
+            field["x-envd-unit"] === "milliseconds" || key.endsWith("_ms")
+              ? "milliseconds"
+              : key.endsWith("_seconds") ||
+                  key === "tolerationSeconds" ||
+                  (key === "timeout" && /\bseconds?\b/i.test(hint))
+                ? "seconds"
+                : key.endsWith("_minutes")
+                  ? "minutes"
+                  : undefined;
+          if (bytes || memoryMiB || key === "memory_gb" || baseUnit) {
+            const title =
+              typeof field.title === "string" ? field.title : humanize(key);
+            const cleanTitle = withoutUnit(title);
+            const cleanLabel = translated(cleanTitle);
+            const minimum =
+              typeof field.minimum === "number" ? field.minimum : undefined;
+            const maximum =
+              typeof field.maximum === "number" ? field.maximum : undefined;
+            const exclusiveMin =
+              typeof field.exclusiveMinimum === "number"
+                ? field.exclusiveMinimum
+                : undefined;
+            const exclusiveMax =
+              typeof field.exclusiveMaximum === "number"
+                ? field.exclusiveMaximum
+                : undefined;
+            const integer = field.type === "integer";
+            const props = {
+              label:
+                cleanLabel === fieldLabel(cleanTitle)
+                  ? withoutUnit(label)
+                  : cleanLabel,
+              description,
+              readOnly,
+              labelAction: first ? labelAction : undefined,
+              value: typeof current === "number" ? current : undefined,
+              min:
+                integer && exclusiveMin !== undefined
+                  ? Math.max(minimum ?? -Infinity, Math.floor(exclusiveMin) + 1)
+                  : minimum,
+              max:
+                integer && exclusiveMax !== undefined
+                  ? Math.min(maximum ?? Infinity, Math.ceil(exclusiveMax) - 1)
+                  : maximum,
+              exclusiveMin: integer ? undefined : exclusiveMin,
+              exclusiveMax: integer ? undefined : exclusiveMax,
+              required,
+              autoFocus: first && autoFocus,
+              name: key,
+              allowFloat: field.type === "number",
+              onValueChange: (next: number | undefined) =>
+                change(key, next ?? (field.default == null ? undefined : "")),
+            };
+            if (bytes || memoryMiB)
+              return (
+                <ByteSizeField
+                  key={key}
+                  {...props}
+                  baseUnit={memoryMiB ? "mib" : "bytes"}
+                  units={memoryMiB ? ["MiB", "GiB"] : undefined}
+                />
+              );
+            if (baseUnit)
+              return <DurationField key={key} {...props} baseUnit={baseUnit} />;
+            return <UnitNumberField key={key} {...props} suffix="GB" />;
+          }
+        }
         if (["string", "number", "integer"].includes(String(field.type)))
           return (
             <FormField

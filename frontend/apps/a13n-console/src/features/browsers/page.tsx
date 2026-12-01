@@ -1,3 +1,4 @@
+import { formatDurationHuman } from "../../shared/quantity";
 import { GlobeIcon, PlusIcon } from "@phosphor-icons/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button, ChoiceField, FormField, Input, ModalFrame } from "a13n-ui";
@@ -33,6 +34,7 @@ import {
   Timestamp,
 } from "../../shared/feedback";
 import {
+  DurationField,
   FormActions,
   SchemaFields,
   withSchemaValues,
@@ -323,38 +325,31 @@ function CreateBrowserForm({
         />
       )}
       {definition?.supports_stop && (
-        <FormField
-          label={t("Stop after idle (seconds)")}
+        <DurationField
+          label={t("Stop after idle")}
           description={t(
             "Stopping keeps cookies and storage. Blank keeps it running.",
           )}
-        >
-          <Input
-            type="number"
-            min={60}
-            max={604800}
-            value={stop}
-            onChange={(event) => setStop(event.target.value)}
-          />
-        </FormField>
+          min={60}
+          max={604800}
+          value={stop === "" ? undefined : Number(stop)}
+          onValueChange={(next) => setStop(next?.toString() ?? "")}
+        />
       )}
       {definition && (
-        <FormField
-          label={t("Delete after idle (seconds)")}
+        <DurationField
+          label={t("Delete after idle")}
           description={t(
             definition.supports_stop
               ? "Deleting removes the profile. Blank keeps it until you delete it."
               : "Deletes the browser. Default: 30 minutes.",
           )}
-        >
-          <Input
-            type="number"
-            min={60}
-            max={604800}
-            value={remove}
-            onChange={(event) => setRemove(event.target.value)}
-          />
-        </FormField>
+          min={60}
+          max={604800}
+          value={remove === "" ? undefined : Number(remove)}
+          onValueChange={(next) => setRemove(next?.toString() ?? "")}
+          defaultValue={definition.supports_stop ? undefined : 1800}
+        />
       )}
       {provider && types.isPending && <Loading />}
       <ErrorNotice error={types.error} retry={() => void types.refetch()} />
@@ -370,7 +365,7 @@ function CreateBrowserForm({
 }
 
 function BrowserDetails({ id, onClose }: { id: string; onClose: () => void }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const query = useBrowser(id);
   const terminalIdle =
     query.data?.idle_seconds ?? query.data?.delete_after_seconds;
@@ -394,19 +389,25 @@ function BrowserDetails({ id, onClose }: { id: string; onClose: () => void }) {
           <dl className="grid grid-cols-2 gap-3 text-sm">
             <dt className="text-muted-foreground">{t("Stop after idle")}</dt>
             <dd>
-              {query.data.stop_after_seconds === null
+              {query.data.stop_after_seconds == null
                 ? t("Never")
-                : t("{{seconds}} seconds", {
-                    seconds: query.data.stop_after_seconds,
-                  })}
+                : formatDurationHuman(
+                    query.data.stop_after_seconds,
+                    "seconds",
+                    t,
+                    i18n?.resolvedLanguage,
+                  )}
             </dd>
             <dt className="text-muted-foreground">{t("Delete after idle")}</dt>
             <dd>
               {terminalIdle == null
                 ? t("Never")
-                : t("{{seconds}} seconds", {
-                    seconds: terminalIdle,
-                  })}
+                : formatDurationHuman(
+                    terminalIdle,
+                    "seconds",
+                    t,
+                    i18n?.resolvedLanguage,
+                  )}
             </dd>
           </dl>
           {query.data.failure && (

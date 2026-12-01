@@ -9,14 +9,8 @@
   align-items: center;
   gap: 8px;
 }
-.sizeControl [data-slot="input-control"] {
+.sizeControl [data-slot="quantity-control"] {
   width: 76px;
-}
-.sizeControl input {
-  font-variant-numeric: tabular-nums;
-}
-.unit {
-  color: var(--a13n-secondary);
 }
 .previewSection {
   min-width: 0;

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
 import { EnvdSettings } from "./envd-settings";
@@ -60,6 +60,12 @@ const schema = {
           "x-envd-group": "lifecycle",
           "x-envd-unit": "milliseconds",
         },
+        max_lifetime_ms: {
+          anyOf: [{ type: "integer", exclusiveMinimum: 0 }, { type: "null" }],
+          default: null,
+          "x-envd-group": "lifecycle",
+          "x-envd-unit": "milliseconds",
+        },
       },
     },
     Limits: limits,
@@ -81,21 +87,23 @@ it("keeps unrelated recipe fields, converts durations, and removes cleared overr
     );
   }
   render(<Editor />);
-  await user.click(screen.getByRole("button", { name: "Capacity" }));
+  await user.click(screen.getByRole("button", { name: /^Capacity/ }));
   expect(JSON.parse(screen.getByTestId("recipe").textContent!)).toEqual({
     image: "custom",
     environment: { APP: "kept" },
   });
   const transfers = screen.getByRole("spinbutton", {
-    name: "Max concurrent file transfers",
+    name: "Concurrent file transfers — Per session",
   });
   await user.type(transfers, "32");
   await user.click(
-    screen.getByRole("button", { name: "Session lifetime defaults" }),
+    screen.getByRole("button", { name: /^Session lifetime defaults/ }),
   );
-  await user.type(
-    screen.getByRole("spinbutton", { name: "Idle timeout" }),
-    "1.001",
+  fireEvent.paste(
+    screen.getByRole("spinbutton", { name: "Idle session timeout" }),
+    {
+      clipboardData: { getData: () => "1001ms" },
+    },
   );
   expect(JSON.parse(screen.getByTestId("recipe").textContent!)).toEqual({
     image: "custom",
@@ -106,7 +114,9 @@ it("keeps unrelated recipe fields, converts durations, and removes cleared overr
     },
   });
   await user.clear(transfers);
-  await user.clear(screen.getByRole("spinbutton", { name: "Idle timeout" }));
+  await user.clear(
+    screen.getByRole("spinbutton", { name: "Idle session timeout" }),
+  );
   expect(JSON.parse(screen.getByTestId("recipe").textContent!)).toEqual({
     image: "custom",
     environment: { APP: "kept" },
@@ -120,17 +130,17 @@ it("enforces the protocol frame minimum from the schema", async () => {
     return <EnvdSettings schema={schema} recipe={recipe} onChange={onChange} />;
   }
   render(<Editor />);
-  await user.click(screen.getByRole("button", { name: "Protocol sizing" }));
+  await user.click(screen.getByRole("button", { name: /^Protocol sizing/ }));
   const frame = screen.getByRole("spinbutton", {
-    name: "Max transfer frame bytes",
+    name: "Transfer frame size",
   }) as HTMLInputElement;
-  fireEvent.change(frame, { target: { value: "25" } });
+  fireEvent.paste(frame, { clipboardData: { getData: () => "25 B" } });
   expect(frame.checkValidity()).toBe(false);
-  fireEvent.change(frame, { target: { value: "26" } });
+  fireEvent.input(frame, { target: { value: "26" } });
   expect(frame.checkValidity()).toBe(true);
 });
 
-it("shows Envd settings for native execution and keeps read-only controls disabled", async () => {
+it("shows inherited Envd defaults as text in native read-only configuration", async () => {
   const user = userEvent.setup();
   render(
     <ProviderConfiguration
@@ -141,12 +151,11 @@ it("shows Envd settings for native execution and keeps read-only controls disabl
     />,
   );
 
-  await user.click(screen.getByRole("button", { name: "Capacity" }));
+  await user.click(screen.getByRole("button", { name: /^Capacity/ }));
+  expect(screen.queryByRole("spinbutton", { name: "Max sessions" })).toBeNull();
   expect(
-    screen
-      .getByRole("spinbutton", { name: "Max sessions" })
-      .matches(":disabled"),
-  ).toBe(true);
+    screen.getByRole("group", { name: "Max sessions" }).textContent,
+  ).toContain("128");
 });
 
 it("edits each setting under its owner without a second legacy Envd input", async () => {
@@ -184,16 +193,14 @@ it("edits each setting under its owner without a second legacy Envd input", asyn
   const platform = screen.getByRole("region", {
     name: "Provider platform settings",
   });
-  await user.click(screen.getByRole("button", { name: "Capacity" }));
+  await user.click(screen.getByRole("button", { name: /^Capacity/ }));
   const daemon = screen.getByRole("region", { name: "Envd settings" });
   const features = screen.getByRole("region", { name: "Runtime settings" });
   expect(
     platform.contains(screen.getByRole("textbox", { name: "Container image" })),
   ).toBe(true);
   expect(
-    platform.contains(
-      screen.getByRole("spinbutton", { name: "Timeout seconds" }),
-    ),
+    platform.contains(screen.getByRole("spinbutton", { name: "Timeout" })),
   ).toBe(true);
   expect(
     daemon.contains(screen.getByRole("spinbutton", { name: "Max sessions" })),
@@ -212,7 +219,7 @@ it("edits each setting under its owner without a second legacy Envd input", asyn
   expect(
     features.contains(
       screen.getByRole("spinbutton", {
-        name: "Request timeout seconds",
+        name: "Request timeout",
       }),
     ),
   ).toBe(true);
@@ -264,12 +271,12 @@ it("switches the whole recipe between grouped fields and one JSON editor", async
     },
   });
   await user.click(screen.getByRole("button", { name: "Fields" }));
-  await user.click(screen.getByRole("button", { name: "Capacity" }));
+  await user.click(screen.getByRole("button", { name: /^Capacity/ }));
   const sessions = screen.getByRole("spinbutton", {
     name: "Max sessions",
   }) as HTMLInputElement;
   expect(sessions.value).toBe("16");
-  fireEvent.change(sessions, { target: { value: "12" } });
+  fireEvent.input(sessions, { target: { value: "12" } });
   await user.click(screen.getByRole("button", { name: "JSON" }));
   expect(
     JSON.parse(
@@ -280,4 +287,120 @@ it("switches the whole recipe between grouped fields and one JSON editor", async
       ).value,
     ),
   ).toEqual({ ...initial, envd: { limits: { max_sessions: 12 } } });
+});
+
+it("validates paired budgets against inherited values and resets only their overrides", async () => {
+  function Editor() {
+    const [recipe, setRecipe] = useState<Record<string, unknown>>({
+      envd: { idle_timeout_ms: 1000 },
+    });
+    return (
+      <form>
+        <EnvdSettings schema={schema} recipe={recipe} onChange={setRecipe} />
+        <output>{JSON.stringify(recipe)}</output>
+      </form>
+    );
+  }
+  const user = userEvent.setup();
+  render(<Editor />);
+  await user.click(screen.getByRole("button", { name: /^Capacity/ }));
+  const session = screen.getByRole<HTMLInputElement>("spinbutton", {
+    name: "Concurrent file transfers — Per session",
+  });
+  const device = screen.getByRole<HTMLInputElement>("spinbutton", {
+    name: "Concurrent file transfers — Device total",
+  });
+  expect(session.placeholder).toBe("64");
+  expect(device.placeholder).toBe("128");
+  fireEvent.input(device, { target: { value: "32" } });
+  expect(device.checkValidity()).toBe(false);
+  expect(
+    screen.getByText("The per-session budget cannot exceed the device total."),
+  ).toBeTruthy();
+  fireEvent.input(session, { target: { value: "16" } });
+  expect(device.checkValidity()).toBe(true);
+  await user.click(screen.getByRole("button", { name: "Reset Capacity" }));
+  expect(
+    screen.getByRole<HTMLInputElement>("spinbutton", {
+      name: "Concurrent file transfers — Per session",
+    }).value,
+  ).toBe("");
+  expect(screen.getByText('{"envd":{"idle_timeout_ms":1000}}')).toBeTruthy();
+});
+
+it.each([
+  [{ execution: "native", envd: { idle_timeout_ms: 1000 } }, true],
+  [{ execution: "native", envd: { limits: {} } }, false],
+  [{ execution: "envd_http" }, false],
+])(
+  "checks Docker Envd launch limits only where the provider does (%j)",
+  (recipe, valid) => {
+    const output = {
+      type: "integer",
+      default: 16 * 1024 ** 2,
+      "x-envd-unit": "bytes",
+      "x-envd-group": "sizes",
+    };
+    const dockerSchema = {
+      properties: {
+        ...schema.properties,
+        execution: { type: "string", enum: ["native", "envd_http"] },
+        max_output_bytes_per_stream: output,
+        max_spool_bytes: { ...output, default: 1024 ** 3 },
+      },
+      $defs: {
+        ...schema.$defs,
+        Limits: {
+          ...limits,
+          properties: {
+            ...limits.properties,
+            max_output_bytes_per_stream: output,
+            max_spool_bytes: { ...output, "x-envd-group": "capacity" },
+          },
+        },
+      },
+    };
+    const result = render(
+      <form>
+        <ProviderConfiguration
+          variant="docker"
+          schema={dockerSchema}
+          text={JSON.stringify({ max_spool_bytes: 16 * 1024 ** 2, ...recipe })}
+          onChange={() => {}}
+        />
+      </form>,
+    );
+    act(() => {
+      expect(result.container.querySelector("form")?.checkValidity()).toBe(
+        valid,
+      );
+    });
+    expect(
+      screen
+        .getByRole("button", { name: /^File and output sizes/ })
+        .getAttribute("aria-expanded"),
+    ).toBe(String(!valid));
+  },
+);
+
+it("starts an inherited, unlimited session lifetime in hours", async () => {
+  const user = userEvent.setup();
+  const change = vi.fn();
+  render(<EnvdSettings schema={schema} recipe={{}} onChange={change} />);
+  await user.click(
+    screen.getByRole("button", { name: /^Session lifetime defaults/ }),
+  );
+  const lifetime = screen.getByRole<HTMLInputElement>("spinbutton", {
+    name: "Maximum session lifetime",
+  });
+  expect(lifetime.value).toBe("");
+  expect(lifetime.placeholder).toBe("No limit");
+  expect(
+    screen.getByRole("combobox", { name: "Maximum session lifetime unit" })
+      .textContent,
+  ).toBe("hr");
+  fireEvent.input(lifetime, { target: { value: "2" } });
+  expect(change).toHaveBeenLastCalledWith({
+    envd: { max_lifetime_ms: 7_200_000 },
+  });
 });

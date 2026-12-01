@@ -1,5 +1,6 @@
+import { DurationField } from "./quantity-input";
 import formStyles from "./forms.module.css";
-import { ChoiceField, FormField, Input, ReadOnlyField } from "a13n-ui";
+import { ChoiceField, ReadOnlyField } from "a13n-ui";
 import { useId } from "react";
 import { useTranslation } from "react-i18next";
 import type { Schema } from "../api";
@@ -174,46 +175,32 @@ export function ExecutionFields({
           }
         />
       )}
-      {readOnly ? (
-        <ReadOnlyField
-          data-field-layout="setting"
-          label={t("Wait before backgrounding (seconds)")}
-        >
-          {value.tools?.foreground_wait_seconds ??
-            (agentDefaults ? t("Default") : inheritedLabel)}
-        </ReadOnlyField>
-      ) : (
-        <FormField
-          data-field-layout="setting"
-          label={t("Wait before backgrounding (seconds)")}
-          description={t(
-            agentDefaults
-              ? "Wait before letting a tool continue in the background. Applies to Auto and process-backed shell commands; does not stop the tool. Empty uses the default (normally 5 seconds)."
-              : "Wait before letting a tool continue in the background. Applies to Auto and process-backed shell commands; does not stop the tool. Empty uses the parent settings.",
-          )}
-        >
-          <Input
-            type="number"
-            min={0}
-            max={300}
-            step="any"
-            placeholder={agentDefaults ? t("Default") : inheritedLabel}
-            value={value.tools?.foreground_wait_seconds ?? ""}
-            onChange={(event) =>
-              onChange?.({
-                ...value,
-                tools: {
-                  ...value.tools,
-                  foreground_wait_seconds:
-                    event.target.value === ""
-                      ? null
-                      : Number(event.target.value),
-                },
-              })
-            }
-          />
-        </FormField>
-      )}
+      <DurationField
+        data-field-layout="setting"
+        label={t("Wait before backgrounding")}
+        readOnly={readOnly}
+        min={0}
+        max={300}
+        allowFloat
+        description={
+          readOnly
+            ? undefined
+            : t(
+                agentDefaults
+                  ? "Wait before letting a tool continue in the background. Applies to Auto and process-backed shell commands; does not stop the tool. Empty uses the default (normally 5 seconds)."
+                  : "Wait before letting a tool continue in the background. Applies to Auto and process-backed shell commands; does not stop the tool. Empty uses the parent settings.",
+              )
+        }
+        emptyLabel={agentDefaults ? t("Default") : inheritedLabel}
+        placeholder={agentDefaults ? t("Default") : inheritedLabel}
+        value={value.tools?.foreground_wait_seconds ?? undefined}
+        onValueChange={(next) =>
+          onChange?.({
+            ...value,
+            tools: { ...value.tools, foreground_wait_seconds: next ?? null },
+          })
+        }
+      />
     </div>
   );
 }

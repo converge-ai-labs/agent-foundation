@@ -61,6 +61,8 @@ Groups follow identity, connection/storage, behavior and advanced controls. Use 
 | Long text / JSON                          | Label above, full writing width; borderless soft surface with bounded internal scroll                            |
 | Choice trigger                            | Content width within readable bounds, one trailing chevron; long selected names truncate, menus may be wider     |
 
+Measured values follow the shared [Measured Values and Units](design-system.md#measured-values-and-units) contract.
+
 Schema choice fields occupy the full row because their label and control already form two columns. Below 420px of container width, choices stack their label, control and explanation; short numeric fields may still share a row.
 
 Labels are 13px medium; help is 12px secondary. Question-mark help controls sit immediately beside their labels, with both centered against the field control; they do not occupy the far edge of the label column. Validation names the correction without discarding input. Optional labels say “(optional)”; required fields have no asterisk. Schema fields use property names, not schema type names. Read-only long content retains its surface; short values have no box; model values retain brand, name and key.

@@ -77,6 +77,14 @@ Harness owns `--a13n-identity-1` through `--a13n-identity-8`: clean, saturated c
 - Isolated action results and dismissible reminders use top-center toasts. Persistent recovery has one owner in the affected view; field validation stays beside its field. A failed view replaces dependent loading/error UI while preserving unsent input. Product contracts own exact placement and recovery semantics.
 - Tooltips use a compact dark surface in both themes, wrap within 320px and the viewport, open after 150ms, close after 80ms and fade over 100ms. Reduced motion removes animation. Reference popovers retain selectable values and a connected hover path with a short closing delay; ID/Key labels copy their value with a “Click to copy” hint.
 
+## Measured Values and Units
+
+Present byte sizes, durations and other measurements in human-readable units. Conversion preserves the exact value in the application's wire unit. Storage, memory and transfer controls use binary IEC units (`B`, `KiB`, `MiB`, `GiB`, `TiB`); duration controls offer units (`ms`, `s`, `min`, `hr`, `d`) suited to the range and precision of the field.
+
+Use one framed numeric control with an inline unit picker or fixed prefix or suffix. Accept recognized amount-and-unit pastes when the pasted unit is supported. Changing units reinterprets an entered amount without editing its digits. An empty optional field starts with a sensible unit; changing it re-expresses any inherited placeholder and leaves the override unset.
+
+Validate precision and inclusive or exclusive bounds in wire units. Give the correction in human-readable units and preserve the draft for editing. Read-only measurements appear as formatted text with their units; missing values use the surrounding view's empty-value treatment.
+
 ## Scrolling and States
 
 `ScrollArea` and `a13n-scrollbar` share tokens. Use a content-sized `ScrollArea` for bounded readers and pickers. Applications can opt native scroll owners into the same thumb treatment with `a13n-scrollbars` on the document root. Textareas, pickers and readers bound their own scrolling; ordinary pages use their product's page-scroll anatomy. Fixed controls never hide essential content. Long names and narrow viewports retain readable values and reachable actions.

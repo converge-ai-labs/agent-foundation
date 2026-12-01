@@ -26,6 +26,7 @@ import {
   runOverride,
   TextAreaField,
 } from "../../../shared/forms";
+import { firstInvalidInput } from "../../../shared/forms/validation";
 import { environmentTemplates } from "../../environments/api";
 import { WorkingDirectory } from "../../environments/working-directory";
 import { modelApi } from "../../models/api";
@@ -339,6 +340,8 @@ export function RunOptionsDialog({
     { workspace } = useWorkspace();
   const [validation, setValidation] = useState<unknown>();
   const [configurationOpen, setConfigurationOpen] = useState(false);
+  const [executionOpen, setExecutionOpen] = useState(false);
+  const executionFields = useRef<HTMLDivElement>(null);
   const [hostValidationAttempt, setHostValidationAttempt] = useState(0);
   const hostRulesField = useRef<HTMLTextAreaElement>(null);
   const initialHostRestriction = useRef(
@@ -349,6 +352,7 @@ export function RunOptionsDialog({
     if (open) {
       setValidation(undefined);
       setConfigurationOpen(initialHostRestriction.current);
+      setExecutionOpen(false);
       setHostValidationAttempt(0);
     }
   }, [open]);
@@ -475,6 +479,13 @@ export function RunOptionsDialog({
                   setHostValidationAttempt((attempt) => attempt + 1);
                   return;
                 }
+                const invalid = firstInvalidInput(executionFields.current);
+                if (invalid) {
+                  setExecutionOpen(true);
+                  if (executionOpen) invalid.reportValidity();
+                  setValidation(new Error(invalid.validationMessage));
+                  return;
+                }
                 try {
                   options.build({ realtime });
                   setValidation(undefined);
@@ -579,11 +590,16 @@ export function RunOptionsDialog({
           <DisclosureSection
             className={styles.settingsGroup}
             title={t("Execution policy")}
+            open={executionOpen}
+            onOpenChange={setExecutionOpen}
+            keepMounted
           >
-            <ExecutionFields
-              value={options.execution}
-              onChange={options.setExecution}
-            />
+            <div ref={executionFields}>
+              <ExecutionFields
+                value={options.execution}
+                onChange={options.setExecution}
+              />
+            </div>
           </DisclosureSection>
           <DisclosureSection
             className={styles.settingsGroup}

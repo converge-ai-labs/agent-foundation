@@ -7,7 +7,7 @@ it("uses default-on preparation and preserves omission or explicit null", () => 
     enabled: true,
     supportGif: true,
     maxImages: "20",
-    maxSizeMiB: "5",
+    maxImageBytes: "5242880",
   });
   expect(imageInputPolicy(imageInputDraft())).toBeUndefined();
   expect(imageInputDraft(null).enabled).toBe(false);
@@ -38,11 +38,11 @@ it.each([0, 1, 1234567, 5242881, 8000000, Number.MAX_SAFE_INTEGER])(
   },
 );
 
-it("converts MiB without rounding and keeps hidden policy members", () => {
+it("keeps byte values exact and keeps hidden policy members", () => {
   expect(
     imageInputPolicy({
       ...imageInputDraft({ image_split_overlap: 99 }),
-      maxSizeMiB: "2.5",
+      maxImageBytes: "2621440",
       maxImages: "0",
     }),
   ).toEqual({
@@ -66,7 +66,7 @@ it.each(["", " ", "-1", "NaN", "Infinity", "0.0000001", "9007199254740992"])(
   "rejects invalid image sizes: %s",
   (value) => {
     expect(() =>
-      imageInputPolicy({ ...imageInputDraft(), maxSizeMiB: value }),
+      imageInputPolicy({ ...imageInputDraft(), maxImageBytes: value }),
     ).toThrow("whole bytes");
   },
 );
