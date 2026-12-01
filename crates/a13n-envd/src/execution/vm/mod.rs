@@ -20,7 +20,7 @@ use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
-use tokio::io::AsyncWriteExt;
+use tokio::{io::AsyncWriteExt, time::Instant};
 use zeroize::Zeroize;
 
 const GUEST_DIRECTORY: &str = "/opt/a13n-worker";
@@ -84,6 +84,7 @@ pub(crate) struct Plan {
     cpus: u8,
     memory_mib: u32,
     worker_bytes: u64,
+    started_at: Instant,
     mounts: Vec<Mount>,
     token: zeroize::Zeroizing<[u8; 32]>,
     limits: crate::config::DaemonLimits,
@@ -100,6 +101,7 @@ impl Plan {
         sources: &[GrantSource],
         protected: &[PathBuf],
     ) -> io::Result<Self> {
+        let started_at = Instant::now();
         guest::validate(&worker)?;
         fs::set_permissions(directory, fs::Permissions::from_mode(0o700))?;
         let cpus = u8::try_from(vm.cpus)
@@ -259,6 +261,7 @@ impl Plan {
             cpus,
             memory_mib: vm.memory_mib,
             worker_bytes,
+            started_at,
             mounts,
             token,
             limits,
@@ -273,14 +276,25 @@ impl Plan {
             serde_json::json!({
                 "level": "warn", "event": "a13n-envd.vm_start_failed",
                 "backend": self.backend, "stage": stage,
+                "elapsed_ms": self.started_at.elapsed().as_millis(),
                 "memory_mib": self.memory_mib, "worker_bytes": self.worker_bytes,
                 "error": cause.chars().take(2048).collect::<String>(),
             })
         );
-        let advice = if stage == "bootstrap_copy" && cause.contains("No space left on device") {
-            "guest bootstrap temporary storage is full; increase memory_mib or use a smaller worker executable"
-        } else {
-            "inspect the Envd vm_start_failed diagnostic for the SDK cause"
+        let missing_file = cause
+            .to_ascii_lowercase()
+            .contains("no such file or directory");
+        let advice = match stage {
+            "bootstrap_copy" if cause.contains("No space left on device") => {
+                "guest bootstrap temporary storage is full; increase memory_mib or use a smaller worker executable"
+            }
+            "vm_start" if missing_file => {
+                "use a guest image with /bin/sleep and its required loader"
+            }
+            "worker_exec" if missing_file => {
+                "use a guest image that can run the Envd worker for this architecture, including its executable loader"
+            }
+            _ => "inspect the Envd vm_start_failed diagnostic for the SDK cause",
         };
         io::Error::other(format!(
             "{:?} VM {stage} failed (memory_mib={}, worker_bytes={}): {advice}",
@@ -296,8 +310,10 @@ impl Plan {
         Ok(())
     }
 
-    pub async fn connect(&mut self) -> io::Result<Client> {
-        let connected = tokio::time::timeout(Duration::from_secs(30), async {
+    pub async fn connect(&mut self, deadline: Instant) -> io::Result<Client> {
+        let now = Instant::now();
+        let deadline = deadline.min(now + Duration::from_secs(30));
+        let connected = tokio::time::timeout_at(deadline, async {
             loop {
                 // A forwarding listener can accept before the guest listener exists.
                 // Retry bootstrap only; no EIP operation has been admitted yet.
@@ -331,7 +347,10 @@ impl Plan {
         .map_err(|_| {
             io::Error::new(
                 io::ErrorKind::TimedOut,
-                "VM worker_connect timed out after 30 seconds",
+                format!(
+                    "VM worker_connect timed out after {} ms",
+                    deadline.saturating_duration_since(now).as_millis()
+                ),
             )
         })
         .and_then(|result| result);
@@ -401,14 +420,16 @@ pub(crate) fn reclaim_generation(generation: &Path) -> io::Result<()> {
             .build()?
             .block_on(async {
                 let mut first_error = None;
-                for entry in fs::read_dir(directory)? {
+                for entry in fs::read_dir(&directory)? {
+                    let session = entry
+                        .as_ref()
+                        .map_or_else(|_| directory.clone(), |entry| entry.path());
+                    let mut parsed_backend = None;
                     let result = async {
-                        let entry = entry?;
-                        if !entry.file_type()?.is_dir() {
+                        if !entry?.file_type()?.is_dir() {
                             return Err(io::Error::other("invalid VM state directory"));
                         }
-                        let manifest = entry.path().join("backend.json");
-                        let backend = match fs::read(&manifest) {
+                        let backend = match fs::read(session.join("backend.json")) {
                             Ok(bytes) => {
                                 serde_json::from_slice(&bytes).map_err(io::Error::other)?
                             }
@@ -416,10 +437,10 @@ pub(crate) fn reclaim_generation(generation: &Path) -> io::Result<()> {
                             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
                             Err(error) => return Err(error),
                         };
-                        let mut backend =
-                            Backend::new(backend, &entry.path().join("runtime")).await?;
+                        parsed_backend = Some(backend);
+                        let mut backend = Backend::new(backend, &session.join("runtime")).await?;
                         backend.remove().await?;
-                        staging::reclaim(&entry.path())
+                        staging::reclaim(&session)
                     }
                     .await;
                     if let Err(error) = result {
@@ -427,6 +448,7 @@ pub(crate) fn reclaim_generation(generation: &Path) -> io::Result<()> {
                             "{}",
                             serde_json::json!({
                                 "level": "error", "event": "a13n-envd.vm_generation_cleanup_failed",
+                                "directory": session.to_string_lossy(), "backend": parsed_backend,
                                 "error": error.to_string().chars().take(2048).collect::<String>(),
                             })
                         );
