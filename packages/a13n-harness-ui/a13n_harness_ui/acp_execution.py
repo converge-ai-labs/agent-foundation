@@ -178,7 +178,13 @@ def _format_acp_skills_index(catalog: BoundSkillCatalog | None) -> str | None:
 
 
 def _host_tool_hint(available_tools: frozenset[str]) -> str | None:
-    hints: list[str] = []
+    if not available_tools:
+        return None
+    hints = [
+        "Harness UI host tools referenced in these instructions or runtime context blocks are exposed through the "
+        "harness-host MCP server. Call each one by its exact declared name in your tool catalog "
+        "(typically prefixed with harness-host by your client)."
+    ]
     if "ask_user_question_async" in available_tools:
         hints.append("Use harness-host ask_user_question_async for structured choices the user can answer later.")
     if "ask_user_question" in available_tools:
@@ -188,7 +194,7 @@ def _host_tool_hint(available_tools: frozenset[str]) -> str | None:
         )
     if "post_to_inbox" in available_tools:
         hints.append("Use the harness-host MCP server's post_to_inbox tool for Inbox outcomes and decision alerts.")
-    return " ".join(hints) or None
+    return " ".join(hints)
 
 
 def _merge_delivered_context(

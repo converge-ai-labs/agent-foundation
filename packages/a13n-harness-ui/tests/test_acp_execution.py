@@ -68,6 +68,15 @@ def test_acp_host_tool_hint_follows_available_channels(question: bool, inbox: bo
     assert ("the harness-host MCP server's post_to_inbox tool for Inbox outcomes and decision alerts" in hint) == inbox
 
 
+def test_acp_host_tool_hint_covers_a_catalog_without_interaction_tools() -> None:
+    hint = _host_tool_hint(frozenset({"get_thread"}))
+    assert hint is not None
+    assert "instructions or runtime context blocks are exposed through the harness-host MCP server." in hint
+    assert "Call each one by its exact declared name in your tool catalog" in hint
+    assert "ask_user_question" not in hint
+    assert "post_to_inbox" not in hint
+
+
 def test_new_acp_session_prior_conversation_omits_retained_text_preview():
     metadata = {
         "preview": "Authored content belongs to the file",
@@ -1507,6 +1516,10 @@ async def test_acp_prompt_context_deduplication_pruning_and_compaction_reset(tmp
         system_prompt = json.loads(await reply("echo-instructions"))
         joined_instructions = "\n".join(block["text"] for block in system_prompt["content"])
         assert "Global Harness UI guidance." in joined_instructions
+        assert "instructions or runtime context blocks are exposed through the harness-host MCP server." in (
+            joined_instructions
+        )
+        assert "Call each one by its exact declared name in your tool catalog" in joined_instructions
         assert "Use the harness-host MCP server's post_to_inbox tool for Inbox outcomes" in joined_instructions
         assert "Use the harness-host MCP server's post_to_inbox tool as a cross-chat alert" in joined_instructions
         assert "Use post_to_inbox" not in joined_instructions
