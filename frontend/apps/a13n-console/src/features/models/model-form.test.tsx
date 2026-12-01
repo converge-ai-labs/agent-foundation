@@ -440,7 +440,11 @@ it("updates the entire catalog draft when selecting a different model", async ()
     "9",
   );
   expect(
-    (screen.getByLabelText("Max image size (MiB)") as HTMLInputElement).value,
+    (
+      screen.getByRole("spinbutton", {
+        name: "Max image size",
+      }) as HTMLInputElement
+    ).value,
   ).toBe("2.5");
   await user.click(screen.getByRole("button", { name: "Add model" }));
   await waitFor(() =>
@@ -1007,8 +1011,12 @@ it("edits image input controls while preserving exact bytes, hidden policy and o
       .getAttribute("aria-checked"),
   ).toBe("true");
   expect(
-    (screen.getByLabelText("Max image size (MiB)") as HTMLInputElement).value,
-  ).toBe(String(1234567 / 1048576));
+    (
+      screen.getByRole("spinbutton", {
+        name: "Max image size",
+      }) as HTMLInputElement
+    ).value,
+  ).toBe("1234567");
   await user.click(screen.getByRole("switch", { name: "Support GIF" }));
   fireEvent.change(screen.getByLabelText("Max images"), {
     target: { value: "7" },
@@ -1079,8 +1087,8 @@ it("keeps invalid image input visible and does not submit it", async () => {
   fireEvent.change(screen.getByLabelText("Max images"), {
     target: { value: "20" },
   });
-  fireEvent.change(screen.getByLabelText("Max image size (MiB)"), {
-    target: { value: "2.5" },
+  fireEvent.paste(screen.getByRole("spinbutton", { name: "Max image size" }), {
+    clipboardData: { getData: () => "2.5 MiB" },
   });
   await user.click(screen.getByRole("button", { name: "Save changes" }));
   await waitFor(() => expect(state.PATCH).toHaveBeenCalled());

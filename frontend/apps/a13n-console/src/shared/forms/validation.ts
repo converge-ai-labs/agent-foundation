@@ -3,6 +3,13 @@ import addFormats from "ajv-formats";
 import Ajv from "ajv/dist/2020";
 import type { Schema } from "../api";
 
+/** Read constraints without dispatching another invalid event while revealing a field. */
+export function firstInvalidInput(container: ParentNode | null) {
+  return Array.from(container?.querySelectorAll("input") ?? []).find(
+    (input) => input.willValidate && !input.validity.valid,
+  );
+}
+
 const ajv = new Ajv({ strict: false, allErrors: true });
 addFormats(ajv);
 ajv.addFormat("password", true);

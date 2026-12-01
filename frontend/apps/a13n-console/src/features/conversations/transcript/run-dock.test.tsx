@@ -552,14 +552,16 @@ it("keeps retry identity until the message or execution policy changes", async (
 
   await user.click(screen.getByRole("button", { name: "Run options" }));
   await user.click(screen.getByRole("button", { name: "Execution policy" }));
-  fireEvent.change(
-    screen.getByRole("spinbutton", {
-      name: "Wait before backgrounding (seconds)",
-    }),
-    {
-      target: { value: "2" },
-    },
-  );
+  const wait = screen.getByRole<HTMLInputElement>("spinbutton", {
+    name: "Wait before backgrounding",
+  });
+  fireEvent.input(wait, { target: { value: "2" } });
+  fireEvent.input(wait, { target: { value: "-10000000000000000" } });
+  await user.click(screen.getByRole("button", { name: "Execution policy" }));
+  await user.click(screen.getByRole("button", { name: "Apply" }));
+  expect(screen.getByRole("button", { name: "Apply" })).toBeTruthy();
+  expect(wait.checkValidity()).toBe(false);
+  fireEvent.input(wait, { target: { value: "2" } });
   await user.click(screen.getByRole("button", { name: "Apply" }));
   await user.click(screen.getByRole("button", { name: "Send message" }));
   await waitFor(() => expect(posts).toHaveLength(3));

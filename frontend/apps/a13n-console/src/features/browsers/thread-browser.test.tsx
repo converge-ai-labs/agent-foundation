@@ -36,10 +36,10 @@ vi.mock("../../layout/workspace", () => ({
 }));
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
-    t: (key: string, values?: { seconds?: number }) =>
-      values?.seconds === undefined
-        ? key
-        : key.replace("{{seconds}}", String(values.seconds)),
+    t: (key: string, values?: Record<string, unknown>) =>
+      key.replace(/{{(\w+)}}/g, (_, name: string) =>
+        String(values?.[name] ?? name),
+      ),
     i18n: { resolvedLanguage: "en" },
   }),
 }));
@@ -324,7 +324,7 @@ it("shows the legacy terminal idle timeout in Browser details", async () => {
   );
   await userEvent.click(await screen.findByText("Retained browser"));
   await screen.findByText("Delete after idle");
-  expect(screen.getByText("1800 seconds")).toBeTruthy();
+  expect(screen.getByText("30 minutes")).toBeTruthy();
   expect(screen.getAllByText("Never")).toHaveLength(1);
 });
 it("stops the observed generation and keeps deletion on the resource surface", async () => {
@@ -348,8 +348,8 @@ it("does not offer stop when the provider cannot retain a stopped profile", asyn
   expect(screen.getByRole("button", { name: "Delete browser" })).toBeTruthy();
 });
 
-it.each(["", "3600"])(
-  "uses the non-stop provider policy for delete value %s",
+it.each(["", "60"])(
+  "uses the non-stop provider policy for delete value %s minutes",
   async (remove) => {
     supportsStop = false;
     const user = userEvent.setup();
@@ -364,10 +364,12 @@ it.each(["", "3600"])(
     await user.type(screen.getByLabelText("Name"), "Example");
     await user.click(await screen.findByRole("combobox", { name: "Provider" }));
     await user.click(await screen.findByRole("option", { name: "Fake" }));
-    expect(screen.queryByLabelText("Stop after idle (seconds)")).toBeNull();
+    expect(
+      screen.queryByRole("spinbutton", { name: "Stop after idle" }),
+    ).toBeNull();
     if (remove)
       await user.type(
-        screen.getByLabelText("Delete after idle (seconds)"),
+        screen.getByRole("spinbutton", { name: "Delete after idle" }),
         remove,
       );
     await user.click(screen.getByRole("button", { name: "Create browser" }));
@@ -405,9 +407,10 @@ it("renders provider recipe defaults and submits edited values", async () => {
   expect((screen.getByLabelText("Region") as HTMLInputElement).value).toBe(
     "us-west",
   );
-  const timeout = screen.getByLabelText("Timeout seconds");
+  const timeout = screen.getByRole("spinbutton", { name: "Timeout" });
+  expect(timeout).toHaveProperty("value", "5");
   await user.clear(timeout);
-  await user.type(timeout, "120");
+  await user.type(timeout, "2");
   await user.click(screen.getByRole("button", { name: "Create browser" }));
   await waitFor(() => expect(requests).toHaveLength(1));
   expect(await requests[0].json()).toMatchObject({

@@ -23,6 +23,7 @@ import {
 import { ErrorNotice, Loading } from "../../../shared/feedback";
 import { TextAreaField } from "../../../shared/forms";
 import { FieldHelp } from "../../../shared/forms/field-help";
+import { firstInvalidInput } from "../../../shared/forms/validation";
 import { OptionsRefresh } from "../../../shared/forms/options-refresh";
 import { environmentTemplates } from "../../environments/api";
 import { useAgentChoices } from "../choices";
@@ -114,7 +115,7 @@ export function SubagentSettings({
     setError(undefined);
     setAttempted(false);
   }
-  function apply(event: FormEvent) {
+  function apply(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     event.stopPropagation();
     setAttempted(true);
@@ -137,6 +138,13 @@ export function SubagentSettings({
     // Keep existing pins usable during catalog failures; new choices require a concrete version.
     if (!child.revision_id && !initial) {
       setError(new Error(t("Choose a published version.")));
+      return;
+    }
+    const invalid = firstInvalidInput(event.currentTarget);
+    if (invalid) {
+      setAdvanced(true);
+      if (advanced) invalid.reportValidity();
+      setError(new Error(invalid.validationMessage));
       return;
     }
     onApply(name, child);
@@ -360,6 +368,7 @@ export function SubagentSettings({
               title={t("Advanced settings")}
               open={advanced}
               onOpenChange={setAdvanced}
+              keepMounted
             >
               <ChoiceField
                 label={t("Parent task")}

@@ -1,3 +1,4 @@
+import { formatDurationHuman } from "../../shared/quantity";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button } from "a13n-ui";
 import { useState } from "react";
@@ -32,7 +33,7 @@ export function EnvironmentPolicy({
 }) {
   const client = useClient();
   const cache = useQueryClient();
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const managed = environment.kind === "managed";
   const reclamation = environment.reclamation;
   const policy = environment.idle_policy ?? inherited;
@@ -171,13 +172,27 @@ export function EnvironmentPolicy({
           {reclamation ? (
             <dl className={styles.facts}>
               <Fact label={t("Delete after idle")}>
-                {idleLimit(reclamation.idle_delete_seconds, t)}
+                {idleLimit(
+                  reclamation.idle_delete_seconds,
+                  t,
+                  i18n?.resolvedLanguage,
+                )}
               </Fact>
-              <Fact label={t("Preparation deadline (seconds)")}>
-                {reclamation.preparation_seconds}
+              <Fact label={t("Preparation time limit")}>
+                {formatDurationHuman(
+                  reclamation.preparation_seconds ?? 600,
+                  "seconds",
+                  t,
+                  i18n?.resolvedLanguage,
+                )}
               </Fact>
-              <Fact label={t("Failed instance retention (seconds)")}>
-                {reclamation.failed_retention_seconds}
+              <Fact label={t("Failed instance retention")}>
+                {formatDurationHuman(
+                  reclamation.failed_retention_seconds ?? 3600,
+                  "seconds",
+                  t,
+                  i18n?.resolvedLanguage,
+                )}
               </Fact>
               {environment.preparation_deadline && (
                 <Fact label={t("Preparation deadline")}>
@@ -195,10 +210,18 @@ export function EnvironmentPolicy({
                 </Fact>
               )}
               <Fact label={t("Stop after idle")}>
-                {idleLimit(policy?.stop_after_seconds, t)}
+                {idleLimit(
+                  policy?.stop_after_seconds,
+                  t,
+                  i18n?.resolvedLanguage,
+                )}
               </Fact>
               <Fact label={t("Delete after idle")}>
-                {idleLimit(policy?.delete_after_seconds, t)}
+                {idleLimit(
+                  policy?.delete_after_seconds,
+                  t,
+                  i18n?.resolvedLanguage,
+                )}
               </Fact>
             </dl>
           )}

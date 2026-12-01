@@ -1,3 +1,4 @@
+import { formatBytes } from "../../../shared/quantity";
 import {
   DownloadSimpleIcon,
   ArchiveIcon,
@@ -65,16 +66,6 @@ function fileIcon(contentType: string) {
   }
 }
 
-function formatBytes(bytes: number, locale?: string) {
-  const units = ["B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"];
-  let unit = 0;
-  while (bytes >= 1024 && unit < units.length - 1) {
-    unit += 1;
-    bytes /= 1024;
-  }
-  return `${new Intl.NumberFormat(locale, { maximumFractionDigits: 1 }).format(bytes)} ${units[unit]}`;
-}
-
 function UsageNumbers({
   usage,
 }: {
@@ -95,7 +86,7 @@ function UsageNumbers({
       {metrics.map(([label, bytes]) => (
         <div key={label}>
           <dt>{label}</dt>
-          <dd>{formatBytes(bytes, i18n.resolvedLanguage)}</dd>
+          <dd>{formatBytes(bytes, i18n?.resolvedLanguage)}</dd>
         </div>
       ))}
     </dl>
@@ -177,7 +168,7 @@ export function WorkspaceFiles() {
   });
   const stale = retire.error instanceof ApiError && retire.error.status === 412;
   const count = files.data?.total_count;
-  const number = new Intl.NumberFormat(i18n.resolvedLanguage);
+  const number = new Intl.NumberFormat(i18n?.resolvedLanguage);
   const filtering = Boolean(
     filters.query || filters.source_kind || creator || status !== "all",
   );
@@ -334,7 +325,7 @@ export function WorkspaceFiles() {
                     align: "right",
                     render: (asset) => (
                       <span className="whitespace-nowrap tabular-nums">
-                        {formatBytes(asset.size, i18n.resolvedLanguage)}
+                        {formatBytes(asset.size, i18n?.resolvedLanguage)}
                       </span>
                     ),
                   },

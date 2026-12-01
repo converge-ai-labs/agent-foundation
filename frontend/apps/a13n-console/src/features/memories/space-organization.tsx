@@ -1,3 +1,4 @@
+import { formatDurationHuman } from "../../shared/quantity";
 import { ArrowRightIcon, ArrowsClockwiseIcon } from "@phosphor-icons/react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button } from "a13n-ui";
@@ -30,7 +31,7 @@ export function SpaceOrganization({ space }: { space: Schema["MemorySpace"] }) {
   const client = useClient(),
     cache = useQueryClient(),
     { workspace, basePath, can } = useWorkspace(),
-    { t } = useTranslation();
+    { t, i18n } = useTranslation();
   const queries = spaceQueries(client, workspace.id),
     page = useCursor(space.id);
   const status = useQuery(queries.status(space.id)),
@@ -133,18 +134,28 @@ export function SpaceOrganization({ space }: { space: Schema["MemorySpace"] }) {
                   </div>
                   <div>
                     <dt className="text-muted-foreground">
-                      {t("Check interval (seconds)")}
+                      {t("Check interval")}
                     </dt>
                     <dd className="mt-1 tabular-nums">
-                      {space.organization.check_interval_seconds ?? 10}
+                      {formatDurationHuman(
+                        space.organization.check_interval_seconds ?? 10,
+                        "seconds",
+                        t,
+                        i18n?.resolvedLanguage,
+                      )}
                     </dd>
                   </div>
                   <div>
-                    <dt className="text-muted-foreground">
-                      {t("Cooldown (seconds)")}
-                    </dt>
+                    <dt className="text-muted-foreground">{t("Cooldown")}</dt>
                     <dd className="mt-1 tabular-nums">
-                      {space.organization.cooldown_seconds ?? 300}
+                      {space.organization.cooldown_seconds === 0
+                        ? t("No cooldown")
+                        : formatDurationHuman(
+                            space.organization.cooldown_seconds ?? 300,
+                            "seconds",
+                            t,
+                            i18n?.resolvedLanguage,
+                          )}
                     </dd>
                   </div>
                 </dl>

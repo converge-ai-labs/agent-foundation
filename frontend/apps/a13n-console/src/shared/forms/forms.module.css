@@ -95,7 +95,7 @@
 .schemaFields > .short {
   grid-column: auto;
 }
-@container (width < 420px) {
+@container (width < 500px) {
   .schemaFields > .short {
     grid-column: 1 / -1;
   }

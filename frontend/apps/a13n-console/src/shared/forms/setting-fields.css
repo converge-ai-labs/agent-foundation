@@ -56,7 +56,8 @@
     [data-slot="select-button"],
     [data-slot="combobox-trigger"][role="combobox"],
     [data-slot="read-only-value"],
-    [data-slot="input-control"]
+    [data-slot="input-control"],
+    [data-slot="quantity-control"]
   ) {
     grid-column: 2;
     grid-row: 1 / span 2;
@@ -72,6 +73,10 @@
   }
   > [data-slot="input-control"] {
     width: 8rem;
+    max-width: 100%;
+  }
+  > [data-slot="quantity-control"] {
+    width: 11rem;
     max-width: 100%;
   }
   > [data-slot="field-description"] {
@@ -107,6 +112,25 @@
 
   /* Short numeric settings keep room for their explanation on small screens. */
   @media (width < 640px) {
+    &[data-field-layout="setting"]:has(> [data-slot="quantity-control"]) {
+      grid-template-columns: minmax(0, 1fr);
+      > :is(
+        [data-slot="field-label"],
+        [data-slot="field-label-row"],
+        [data-slot="quantity-control"],
+        [data-slot="field-description"]
+      ) {
+        grid-column: 1;
+        grid-row: auto;
+        justify-self: start;
+      }
+      > [data-slot="quantity-control"] {
+        order: 1;
+      }
+      > [data-slot="field-error"] {
+        order: 2;
+      }
+    }
     &[data-field-layout="setting"] {
       > [data-slot="input-control"] {
         grid-row: 1;

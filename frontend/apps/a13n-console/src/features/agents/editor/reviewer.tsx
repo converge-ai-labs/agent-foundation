@@ -1,3 +1,4 @@
+import { DurationField } from "../../../shared/forms";
 import formStyles from "../../../shared/forms/forms.module.css";
 import {
   Button,
@@ -14,7 +15,7 @@ import {
   SheetPanel,
   SheetFooter,
 } from "a13n-ui";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ErrorNotice } from "../../../shared/feedback";
 import {
@@ -224,6 +225,7 @@ export function ReviewerSettings({
     String(initial?.timeout_seconds ?? 120),
   );
   const [advanced, setAdvanced] = useState(false);
+  const timeoutField = useRef<HTMLDivElement>(null);
   const [selector, setSelector] = useState("");
   const [error, setError] = useState(validation);
   const translatedRisks = risks.map((item) => ({
@@ -249,6 +251,12 @@ export function ReviewerSettings({
     patch({ rules });
   }
   function apply() {
+    const input = timeoutField.current?.querySelector("input");
+    if (input && !input.validity.valid) {
+      setAdvanced(true);
+      requestAnimationFrame(() => input.reportValidity());
+      return;
+    }
     try {
       if (!value.model)
         throw new Error(
@@ -421,6 +429,7 @@ export function ReviewerSettings({
             ))}
             <DisclosureSection
               title={t("Advanced settings")}
+              keepMounted
               open={advanced}
               onOpenChange={setAdvanced}
             >
@@ -451,17 +460,20 @@ export function ReviewerSettings({
                       patch({ on_error: action as Reviewer["on_error"] })
                     }
                   />
-                  <FormField label={t("Review timeout (seconds)")}>
-                    <Input
+                  <div ref={timeoutField}>
+                    <DurationField
+                      label={t("Review timeout")}
                       readOnly={readOnly}
-                      type="number"
+                      required
                       min={0.001}
                       max={120}
-                      step="any"
-                      value={timeout}
-                      onChange={(event) => setTimeout(event.target.value)}
+                      allowFloat
+                      value={timeout === "" ? undefined : Number(timeout)}
+                      onValueChange={(next) =>
+                        setTimeout(next?.toString() ?? "")
+                      }
                     />
-                  </FormField>
+                  </div>
                 </div>
                 <TextAreaField
                   readOnly={readOnly}

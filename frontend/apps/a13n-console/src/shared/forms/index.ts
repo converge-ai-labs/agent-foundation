@@ -20,6 +20,15 @@ export { fieldLabel } from "./labels";
 export { SwitchField } from "./switch-field";
 export { EnabledField } from "./enabled-field";
 export { ProviderKeyLink } from "./provider-key-link";
+export {
+  ByteSizeField,
+  ByteSizeInput,
+  DurationField,
+  DurationInput,
+  QuantityInput,
+  UnitInput,
+  UnitNumberField,
+} from "./quantity-input";
 export { SchemaFields, withSchemaValues } from "./schema-fields";
 export { SecretReveal } from "./secret-reveal";
 export { useSuggestedName } from "./suggested-name";

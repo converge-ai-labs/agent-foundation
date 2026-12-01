@@ -12,7 +12,7 @@ import { useTranslation } from "react-i18next";
 import { useClient } from "../../auth/context";
 import { useWorkspace } from "../../layout/workspace";
 import { ErrorNotice } from "../../shared/feedback";
-import { TextAreaField } from "../../shared/forms";
+import { DurationField, TextAreaField } from "../../shared/forms";
 import { workspaceModelsQuery } from "../models/api";
 import type { PolicyDraft } from "./organization-form";
 import { OrganizationHistoryField } from "./organization-history-field";
@@ -111,42 +111,39 @@ export function OrganizationPolicyFields({
           </FormField>
         )}
         <div className="grid gap-4 sm:grid-cols-2">
-          <FormField
-            label={t("Check interval (seconds)")}
+          <DurationField
+            label={t("Check interval")}
             readOnly={readOnly}
             description={t(
               "How often to check for eligible changes. Minimum 10 seconds.",
             )}
-          >
-            <Input
-              type="number"
-              min={10}
-              max={86400}
-              step={1}
-              required
-              value={draft.checkInterval}
-              onChange={(event) =>
-                change({ checkInterval: event.target.value })
-              }
-            />
-          </FormField>
-          <FormField
-            label={t("Cooldown (seconds)")}
+            min={10}
+            max={86400}
+            required
+            value={
+              draft.checkInterval === ""
+                ? undefined
+                : Number(draft.checkInterval)
+            }
+            onValueChange={(next) =>
+              change({ checkInterval: next?.toString() ?? "" })
+            }
+          />
+          <DurationField
+            label={t("Cooldown")}
             readOnly={readOnly}
             description={t(
               "Wait after a round ends before starting another. Use 0 for no cooldown.",
             )}
-          >
-            <Input
-              type="number"
-              min={0}
-              max={604800}
-              step={1}
-              required
-              value={draft.cooldown}
-              onChange={(event) => change({ cooldown: event.target.value })}
-            />
-          </FormField>
+            min={0}
+            max={604800}
+            required
+            value={draft.cooldown === "" ? undefined : Number(draft.cooldown)}
+            onValueChange={(next) =>
+              change({ cooldown: next?.toString() ?? "" })
+            }
+            zeroLabel={t("No cooldown")}
+          />
         </div>
         <p className="text-muted-foreground text-xs">
           {t(

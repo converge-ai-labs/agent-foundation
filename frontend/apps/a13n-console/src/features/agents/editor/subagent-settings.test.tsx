@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, expect, it, vi } from "vitest";
@@ -148,4 +148,28 @@ it("keeps unavailable saved references inspectable in read-only configurations",
   expect(screen.getByText("ar_missing")).toBeTruthy();
   expect(screen.getByText("Keep me")).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Apply to draft" })).toBeNull();
+});
+
+it("blocks Apply when a quantity draft cannot be represented on the wire", async () => {
+  const { user, onApply, onClose } = setup({
+    initialName: "researcher",
+    initial: {
+      agent_id: child.id,
+      revision_id: "ar_pinned",
+      usage_limits: { request_limit: 50 },
+    },
+  });
+  await user.click(screen.getByRole("button", { name: "Advanced settings" }));
+  const limit = screen.getByRole<HTMLInputElement>("spinbutton", {
+    name: "Model request limit",
+  });
+  fireEvent.input(limit, { target: { value: "-10000000000000000" } });
+  expect(limit.checkValidity()).toBe(false);
+  await user.click(screen.getByRole("button", { name: "Advanced settings" }));
+  await user.click(screen.getByRole("button", { name: "Apply to draft" }));
+  expect(onApply).not.toHaveBeenCalled();
+  expect(onClose).not.toHaveBeenCalled();
+  expect(screen.getByRole("spinbutton", { name: "Model request limit" })).toBe(
+    limit,
+  );
 });

@@ -1,4 +1,5 @@
-import { FormField, Input } from "a13n-ui";
+import { DurationField } from "../../shared/forms";
+import { formatDurationHuman } from "../../shared/quantity";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import type { Schema } from "../../shared/api";
@@ -10,16 +11,14 @@ type Capabilities = Pick<
   "supports_stop" | "supports_destroy"
 >;
 
-/** An idle limit in the largest whole unit: 1800 seconds reads as 30 minutes. */
-export function idleLimit(seconds: number | null | undefined, t: TFunction) {
-  if (seconds == null) return t("Disabled");
-  if (seconds % 86400 === 0)
-    return t("{{count}} days", { count: seconds / 86400 });
-  if (seconds % 3600 === 0)
-    return t("{{count}} hours", { count: seconds / 3600 });
-  if (seconds % 60 === 0)
-    return t("{{count}} minutes", { count: seconds / 60 });
-  return t("{{count}} seconds", { count: seconds });
+export function idleLimit(
+  seconds: number | null | undefined,
+  t: TFunction,
+  locale?: string,
+) {
+  return seconds == null
+    ? t("Disabled")
+    : formatDurationHuman(seconds, "seconds", t, locale);
 }
 
 export function idleDraft(value?: Schema["IdlePolicy"]) {
@@ -76,42 +75,36 @@ export function IdleTimerFields({
     <div
       className={stacked ? environmentStyles.stackedFields : styles.twoColumns}
     >
-      <FormField
+      <DurationField
         className="min-w-0 w-full"
         data-field-layout={layout}
-        label={t("Stop after idle seconds")}
+        label={t("Stop after idle")}
         description={t("Leave empty to disable automatic stopping.")}
         disabled={capabilities?.supports_stop === false}
-      >
-        <Input
-          type="number"
-          min={60}
-          max={2592000}
-          step={1}
-          value={value.stop}
-          readOnly={readOnly}
-          onChange={(event) => onChange({ ...value, stop: event.target.value })}
-        />
-      </FormField>
-      <FormField
+        min={60}
+        max={2592000}
+        value={value.stop === "" ? undefined : Number(value.stop)}
+        readOnly={readOnly}
+        onValueChange={(next) =>
+          onChange({ ...value, stop: next?.toString() ?? "" })
+        }
+        emptyLabel={t("Disabled")}
+      />
+      <DurationField
         className="min-w-0 w-full"
         data-field-layout={layout}
-        label={t("Delete after idle seconds")}
+        label={t("Delete after idle")}
         description={t("Leave empty to disable automatic deletion.")}
         disabled={capabilities?.supports_destroy === false}
-      >
-        <Input
-          type="number"
-          min={60}
-          max={31536000}
-          step={1}
-          value={value.destroy}
-          readOnly={readOnly}
-          onChange={(event) =>
-            onChange({ ...value, destroy: event.target.value })
-          }
-        />
-      </FormField>
+        min={60}
+        max={31536000}
+        value={value.destroy === "" ? undefined : Number(value.destroy)}
+        readOnly={readOnly}
+        onValueChange={(next) =>
+          onChange({ ...value, destroy: next?.toString() ?? "" })
+        }
+        emptyLabel={t("Disabled")}
+      />
     </div>
   );
 }
@@ -133,60 +126,50 @@ export function ReclamationFields({
     <div
       className={stacked ? environmentStyles.stackedFields : styles.twoColumns}
     >
-      <FormField
+      <DurationField
         className="min-w-0 w-full"
         data-field-layout={layout}
-        label={t("Delete after idle seconds")}
+        label={t("Delete after idle")}
         description={t("Leave empty to disable automatic deletion.")}
-      >
-        <Input
-          type="number"
-          min={60}
-          max={31536000}
-          step={1}
-          readOnly={readOnly}
-          value={value.idleDelete}
-          onChange={(event) =>
-            onChange({ ...value, idleDelete: event.target.value })
-          }
-        />
-      </FormField>
-      <FormField
+        min={60}
+        max={31536000}
+        readOnly={readOnly}
+        value={value.idleDelete === "" ? undefined : Number(value.idleDelete)}
+        onValueChange={(next) =>
+          onChange({ ...value, idleDelete: next?.toString() ?? "" })
+        }
+        emptyLabel={t("Disabled")}
+      />
+      <DurationField
         className="min-w-0 w-full"
         data-field-layout={layout}
-        label={t("Preparation deadline (seconds)")}
-      >
-        <Input
-          type="number"
-          required
-          min={30}
-          max={86400}
-          step={1}
-          readOnly={readOnly}
-          value={value.preparation}
-          onChange={(event) =>
-            onChange({ ...value, preparation: event.target.value })
-          }
-        />
-      </FormField>
-      <FormField
+        label={t("Preparation deadline")}
+        required
+        min={30}
+        max={86400}
+        readOnly={readOnly}
+        value={value.preparation === "" ? undefined : Number(value.preparation)}
+        onValueChange={(next) =>
+          onChange({ ...value, preparation: next?.toString() ?? "" })
+        }
+      />
+      <DurationField
         className="min-w-0 w-full"
         data-field-layout={layout}
-        label={t("Failed instance retention (seconds)")}
-      >
-        <Input
-          type="number"
-          required
-          min={0}
-          max={604800}
-          step={1}
-          readOnly={readOnly}
-          value={value.failedRetention}
-          onChange={(event) =>
-            onChange({ ...value, failedRetention: event.target.value })
-          }
-        />
-      </FormField>
+        label={t("Failed instance retention")}
+        required
+        min={0}
+        max={604800}
+        readOnly={readOnly}
+        value={
+          value.failedRetention === ""
+            ? undefined
+            : Number(value.failedRetention)
+        }
+        onValueChange={(next) =>
+          onChange({ ...value, failedRetention: next?.toString() ?? "" })
+        }
+      />
     </div>
   );
 }

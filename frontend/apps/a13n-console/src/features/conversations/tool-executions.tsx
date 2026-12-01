@@ -1,3 +1,4 @@
+import { formatBytes, formatCount } from "../../shared/quantity";
 import { Button, DisclosureSection } from "a13n-ui";
 import { ArrowClockwiseIcon, TerminalIcon } from "@phosphor-icons/react";
 import { useInfiniteQuery } from "@tanstack/react-query";
@@ -198,7 +199,7 @@ function ExecutionRow({ execution }: { execution: Execution }) {
 
 /** Output stays in the open inspector, never in transcript or persisted query state. */
 function ExecutionOutput({ execution }: { execution: Execution }) {
-  const { t } = useTranslation(),
+  const { t, i18n } = useTranslation(),
     client = useClient(),
     { workspace } = useWorkspace();
   const [value, setValue] = useState<Schema["ExecutionObservation"]>();
@@ -297,9 +298,19 @@ function ExecutionOutput({ execution }: { execution: Execution }) {
                 <div className={styles.toolbar}>
                   <span>{name}</span>
                   {stream.produced_bytes != null && (
-                    <span>
-                      {t("{{count}} bytes produced", {
-                        count: stream.produced_bytes,
+                    <span
+                      title={t("{{size}} bytes", {
+                        size: formatCount(
+                          stream.produced_bytes,
+                          i18n?.resolvedLanguage,
+                        ),
+                      })}
+                    >
+                      {t("{{size}} produced", {
+                        size: formatBytes(
+                          stream.produced_bytes,
+                          i18n?.resolvedLanguage,
+                        ),
                       })}
                     </span>
                   )}

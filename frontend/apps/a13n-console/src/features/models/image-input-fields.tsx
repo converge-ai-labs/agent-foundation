@@ -1,3 +1,4 @@
+import { ByteSizeField } from "../../shared/forms";
 import {
   FormField,
   Input,
@@ -7,7 +8,11 @@ import {
 } from "a13n-ui";
 import { useTranslation } from "react-i18next";
 import sharedStyles from "../../shared/shared.module.css";
-import { imageInputErrors, type ImageInputDraft } from "./image-input";
+import {
+  defaultImageBytes,
+  imageInputErrors,
+  type ImageInputDraft,
+} from "./image-input";
 
 export function ImageInputFields({
   value,
@@ -71,28 +76,25 @@ export function ImageInputFields({
                 }
               />
             </FormField>
-            <FormField
-              label={t("Max image size (MiB)")}
-              description={
-                errors.maxSizeMiB
+            <ByteSizeField
+              label={t("Max image size")}
+              description={t(
+                "Base64-encoded size per image. Zero disables the limit.",
+              )}
+              validationError={errors.maxImageBytes && t(errors.maxImageBytes)}
+              min={0}
+              units={["B", "KiB", "MiB"]}
+              defaultValue={defaultImageBytes}
+              required
+              value={
+                value.maxImageBytes === ""
                   ? undefined
-                  : t(
-                      "Base64-encoded size per image. 1 MiB = 1,048,576 bytes; zero disables the limit.",
-                    )
+                  : Number(value.maxImageBytes)
               }
-              error={errors.maxSizeMiB && t(errors.maxSizeMiB)}
-            >
-              <Input
-                type="number"
-                min={0}
-                step="any"
-                required
-                value={value.maxSizeMiB}
-                onChange={(event) =>
-                  onChange({ ...value, maxSizeMiB: event.target.value })
-                }
-              />
-            </FormField>
+              onValueChange={(next) =>
+                onChange({ ...value, maxImageBytes: next?.toString() ?? "" })
+              }
+            />
           </div>
         </>
       )}
