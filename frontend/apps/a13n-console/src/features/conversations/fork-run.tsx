@@ -19,6 +19,7 @@ import {
   runPath,
   type ViewLevel,
 } from "./api";
+import { AllowedHostsSummary } from "./allowed-hosts-summary";
 import { RealtimeComposer, useRealtimeAvailability } from "./realtime";
 import { runRequest } from "./request";
 import { useInteractiveThread } from "./transcript/run-actions";
@@ -50,6 +51,7 @@ export function ForkRun({
   const idempotency = useIdempotency();
   const agent = useAgent(open ? run.agent_id : undefined);
   const voice = run.trigger === "realtime";
+  const inheritedHosts = run.options.configuration?.allowed_hosts;
   const Container = voice ? "div" : "form";
   const realtime = useRealtimeAvailability({
     agentId: open && voice ? run.agent_id : undefined,
@@ -204,6 +206,12 @@ export function ForkRun({
             {t("Uses this run's agent version and options")}
           </span>
         </div>
+        {inheritedHosts != null && (
+          <AllowedHostsSummary
+            hosts={inheritedHosts}
+            label={t("Inherited allowed hosts")}
+          />
+        )}
         <div className={styles.environment}>
           <strong>
             {t(

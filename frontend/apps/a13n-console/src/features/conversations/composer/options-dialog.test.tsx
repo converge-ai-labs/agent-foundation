@@ -45,13 +45,23 @@ const vision = {
   },
 };
 
-function mount(submit: (options: unknown) => void, newThread = true) {
+function mount(
+  submit: (options: unknown) => void,
+  newThread = true,
+  realtime = false,
+) {
   function Editor() {
     const options = useRunOptions();
     return (
       <>
-        <RunOptions options={options} newThread={newThread} />
-        <button onClick={() => submit(options.build())}>Submit</button>
+        <RunOptions
+          options={options}
+          newThread={newThread}
+          realtime={realtime}
+        />
+        <button onClick={() => submit(options.build({ realtime }))}>
+          Submit
+        </button>
       </>
     );
   }
@@ -313,10 +323,114 @@ it("sends the chosen model and instructions as the run's overrides", async () =>
   });
 });
 
+it("validates, applies, cancels and restores the next Run's host policy", async () => {
+  http.GET.mockResolvedValue({
+    response: new Response(),
+    data: { items: [], next_cursor: null },
+  });
+  const submit = vi.fn();
+  mount(submit);
+  const user = userEvent.setup();
+  const click = (name: string) =>
+    user.click(screen.getByRole("button", { name }));
+  async function choose(name: string) {
+    await user.click(screen.getByRole("combobox", { name: "Allowed hosts" }));
+    await user.click(await screen.findByRole("option", { name }));
+  }
+  await click("Run options");
+  expect(screen.queryByRole("combobox", { name: "Allowed hosts" })).toBeNull();
+  await click("Run configuration");
+  expect(
+    screen.getByRole("combobox", { name: "Allowed hosts" }).textContent,
+  ).toContain("Unrestricted");
+  await choose("Deny all");
+  await click("Apply");
+  expect(screen.getByRole("img", { name: "Settings modified" })).toBeTruthy();
+  await click("Submit");
+  expect(submit).toHaveBeenLastCalledWith({
+    options: { configuration: { allowed_hosts: [] } },
+  });
+
+  await click("Run options");
+  expect(
+    screen.getByRole("combobox", { name: "Allowed hosts" }).textContent,
+  ).toContain("Deny all");
+  await choose("Allow specific hosts");
+  await click("Run configuration");
+  await click("Apply");
+  const rules = screen.getByRole("textbox", { name: "Host rules" });
+  expect(rules.getAttribute("aria-invalid")).toBe("true");
+  expect(document.activeElement).toBe(rules);
+  expect(screen.getByText(/Enter at least one host rule/)).toBeTruthy();
+  await choose("Unrestricted");
+  expect(
+    screen
+      .getByRole("button", { name: "Run configuration" })
+      .getAttribute("aria-expanded"),
+  ).toBe("true");
+  await choose("Allow specific hosts");
+  expect(screen.queryByText(/Enter at least one host rule/)).toBeNull();
+  await click("Apply");
+  fireEvent.change(screen.getByRole("textbox", { name: "Host rules" }), {
+    target: { value: "example.com\nhttps://example.net" },
+  });
+  expect(screen.getByText(/Line 2: Enter an exact DNS hostname/)).toBeTruthy();
+  const pattern = String.raw`regex:Region[0-9]{1,3}\.example\.net`;
+  fireEvent.change(screen.getByRole("textbox", { name: "Host rules" }), {
+    target: { value: `example.com\n${pattern}` },
+  });
+  await click("Apply");
+  await click("Submit");
+  expect(submit).toHaveBeenLastCalledWith({
+    options: { configuration: { allowed_hosts: ["example.com", pattern] } },
+  });
+
+  await click("Run options");
+  await click("Restore defaults");
+  await click("Cancel");
+  await click("Submit");
+  expect(submit).toHaveBeenLastCalledWith({
+    options: { configuration: { allowed_hosts: ["example.com", pattern] } },
+  });
+  await click("Run options");
+  await click("Restore defaults");
+  await click("Apply");
+  expect(screen.queryByRole("img", { name: "Settings modified" })).toBeNull();
+  await click("Submit");
+  expect(submit.mock.lastCall?.[0].options).toBeUndefined();
+});
+
+it("explains that realtime voice calls cannot set host rules", async () => {
+  http.GET.mockResolvedValue({
+    response: new Response(),
+    data: { items: [], next_cursor: null },
+  });
+  mount(vi.fn(), true, true);
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "Run options" }));
+  await user.click(screen.getByRole("button", { name: "Run configuration" }));
+  expect(
+    screen.getByText("Host rules are unavailable for realtime voice calls."),
+  ).toBeTruthy();
+  expect(screen.queryByRole("combobox", { name: "Allowed hosts" })).toBeNull();
+});
+
+it("omits the host draft when building options for realtime, even if it is invalid", () => {
+  const { result } = renderHook(() => useRunOptions());
+  act(() => {
+    result.current.setAllowedHosts({ mode: "specific", text: "" });
+    result.current.setRequestLimit("20");
+  });
+  expect(() => result.current.build()).toThrow("Enter at least one host rule");
+  expect(result.current.build({ realtime: true }).options).toEqual({
+    max_usage: { requests: 20 },
+  });
+});
+
 it("validates and sends the request limit only for realtime models", () => {
   const { result } = renderHook(() => useRunOptions());
   act(() => result.current.setRequestLimit("20"));
-  expect(result.current.build(true).options?.max_usage).toEqual({
+  expect(result.current.build({ realtime: true }).options?.max_usage).toEqual({
     requests: 20,
   });
   act(() => result.current.setModel(vision.key));
@@ -325,7 +439,7 @@ it("validates and sends the request limit only for realtime models", () => {
   });
 
   act(() => result.current.setRequestLimit("0"));
-  expect(() => result.current.build(true)).toThrow(
+  expect(() => result.current.build({ realtime: true })).toThrow(
     "Enter a model request limit",
   );
   expect(result.current.build().options).toEqual({

@@ -123,7 +123,7 @@ export function RunDock({
   const detachedVoice = active && run.trigger === "realtime" && !activeVoice;
   const revisionId = options.revision || undefined;
   const availability = useRealtimeAvailability({
-    agentId: interactive && idle ? run.agent_id : undefined,
+    agentId: interactive && idle && !resubmit ? run.agent_id : undefined,
     revisionId,
     model: options.model || undefined,
     threadId: thread.id,
@@ -202,7 +202,7 @@ export function RunDock({
         showAgent={false}
         newThread={false}
         agentId={run.agent_id}
-        showRequestLimit={realtime?.realtime}
+        realtime={realtime?.realtime}
       />
     );
   if (run.finding_analysis_id)
@@ -271,7 +271,10 @@ export function RunDock({
               <ConversationComposer
                 key={resubmit ? "resubmit" : "message"}
                 voice={
-                  can("run") && realtime?.realtime && (activeVoice || idle)
+                  can("run") &&
+                  realtime?.realtime &&
+                  !resubmit &&
+                  (activeVoice || idle)
                     ? {
                         agentId: run.agent_id,
                         agentName,
@@ -280,11 +283,15 @@ export function RunDock({
                         revisionId,
                         availability: realtime,
                         controls,
+                        disabledReason:
+                          run.revision_selection !== "snapshot"
+                            ? options.realtimeDisabledReason
+                            : undefined,
                         setup: async () => ({
                           options:
                             run.revision_selection === "snapshot"
                               ? run.options
-                              : options.build(true).options,
+                              : options.build({ realtime: true }).options,
                         }),
                         onAccepted: (receipt) => {
                           options.reset();

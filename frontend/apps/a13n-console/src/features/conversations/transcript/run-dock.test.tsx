@@ -429,9 +429,14 @@ it("offers Stop in place of Send while a run is active and the draft is empty", 
   expect(screen.getByRole("button", { name: "Add guidance" })).toBeTruthy();
 });
 
-it("prefills a stopped Run's message and resubmits it with the options it ran with", async () => {
+it("resubmits a stopped text Run with its host policy even if the current model supports voice", async () => {
+  const options = {
+    max_usage: { requests: 3 },
+    configuration: { allowed_hosts: ["example.com"] },
+  };
   const posts = mount({
     status: "failed",
+    realtime: true,
     resubmit: {
       payload: {
         content: [
@@ -440,7 +445,7 @@ it("prefills a stopped Run's message and resubmits it with the options it ran wi
         ],
       },
       agent_revision_id: "rev_1",
-      options: { max_usage: { requests: 3 } },
+      options,
     },
   });
   const message = await screen.findByRole("textbox", { name: "Message" });
@@ -464,7 +469,7 @@ it("prefills a stopped Run's message and resubmits it with the options it ran wi
     },
     agent_id: "agent",
     agent_revision_id: "rev_1",
-    options: { max_usage: { requests: 3 } },
+    options,
   });
 });
 

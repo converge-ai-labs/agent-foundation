@@ -9,6 +9,7 @@ import {
 } from "@testing-library/react";
 import { MemoryRouter, useNavigate, useLocation } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
+import type { Schema } from "../../shared/api";
 import { RealtimeCallProvider, RealtimeComposer } from "./realtime";
 
 const post = vi.hoisted(() => vi.fn());
@@ -61,6 +62,13 @@ function harness({
   images = false,
   iceFailure = false,
   singleDevice = false,
+  runOptions,
+}: {
+  rtc?: boolean;
+  images?: boolean;
+  iceFailure?: boolean;
+  singleDevice?: boolean;
+  runOptions?: Schema["RunOptions-Input"];
 } = {}) {
   const sockets: Socket[] = [];
   const contexts: Capture[] = [];
@@ -227,6 +235,7 @@ function harness({
       <RealtimeComposer
         agentId="agent"
         displayedRunId={displayedRunId}
+        setup={runOptions ? async () => ({ options: runOptions }) : undefined}
         availability={{
           realtime: true,
           can_start: !displayedRunId,
@@ -274,6 +283,17 @@ function harness({
     },
   };
 }
+
+it("omits captured Run configuration from a voice ticket while retaining supported options", async () => {
+  const { dial, tickets } = harness({
+    runOptions: {
+      configuration: { allowed_hosts: [], extensions: { "test.addon": true } },
+      max_usage: { requests: 4 },
+    },
+  });
+  await dial();
+  expect(tickets[0]).toHaveProperty("options", { max_usage: { requests: 4 } });
+});
 
 it("shows Alpha and sends an opening image-only draft, then a typed image without disconnecting on rejection", async () => {
   const { tickets, sockets } = harness({ images: true });

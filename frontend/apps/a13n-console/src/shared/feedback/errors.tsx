@@ -34,6 +34,10 @@ function reasonCopy(error: ApiError, t: TFunction) {
     );
   if (error.code !== "conflict") return undefined;
   switch (reason) {
+    case "run_configuration_immutable":
+      return t(
+        "Run configuration is frozen for active runs and snapshot threads. Start a new run to change it. If this is a snapshot thread, start a new conversation.",
+      );
     case "provider_in_use":
       return t(
         "This provider is still referenced and cannot be deleted. Remove its references or disable it instead.",

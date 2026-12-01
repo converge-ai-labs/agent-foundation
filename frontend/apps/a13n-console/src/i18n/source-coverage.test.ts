@@ -82,6 +82,10 @@ const untranslatedExceptions: Record<string, string[]> = {
   "auth/context.tsx": ["Missing client provider", "Missing identity provider"],
   "features/agents/web-tool-settings.tsx": ["example.com, docs.example.org"],
   "features/conversations/composer/attach-dialog.tsx": ["https://"],
+  "features/conversations/composer/options-dialog.tsx": [
+    // Preserve the hostname, IP address, and regex rule syntax in every locale.
+    "api.example.com 192.0.2.10 regex:.*\\.example\\.com",
+  ],
   "features/conversations/session-editor.tsx": ["a13n-bot"],
   "features/credentials/editor.tsx": ["api.github.com"],
   "features/credentials/session-policy-fields.tsx": ["GH_TOKEN"],
