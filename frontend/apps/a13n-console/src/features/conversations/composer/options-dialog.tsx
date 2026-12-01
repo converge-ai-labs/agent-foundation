@@ -11,7 +11,8 @@ import {
 } from "a13n-ui";
 import { MonitorIcon, StackIcon } from "@phosphor-icons/react";
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import type { TFunction } from "i18next";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useClient } from "../../../auth/context";
 import { useWorkspace } from "../../../layout/workspace";
@@ -32,6 +33,11 @@ import {
   InheritIcon,
   mediaSelected,
 } from "../../models/media-understanding-fields";
+import {
+  type AllowedHostsDraft,
+  parseAllowedHosts,
+  unrestrictedHosts,
+} from "../run-configuration";
 import { ModelOptions, MediaOptions } from "./model-options";
 import { MemoryOptions } from "./memory-options";
 import styles from "./composer.module.css";
@@ -63,6 +69,24 @@ type Options = Pick<
 /** Overrides with their own controls; advanced JSON must not restate them. */
 const dedicatedOverrides = ["model", "instructions", "media_understanding"];
 
+function hostRulesError(
+  result: ReturnType<typeof parseAllowedHosts>,
+  t: TFunction,
+) {
+  if (!("error" in result)) return;
+  if (result.error === "empty")
+    return t(
+      "Enter at least one host rule, or choose Deny all or Unrestricted.",
+    );
+  const { line } = result;
+  return result.error === "regex"
+    ? t("Line {{line}}: Enter a valid Python pattern after regex:.", { line })
+    : t(
+        "Line {{line}}: Enter an exact DNS hostname or IP address, without a URL, port, path, or wildcard.",
+        { line },
+      );
+}
+
 /** The next run's overrides, held beside the message they will be sent with. */
 export function useRunOptions() {
   const { t } = useTranslation();
@@ -88,9 +112,11 @@ export function useRunOptions() {
   const [requestLimit, setRequestLimit] = useState("");
   const [advanced, setAdvanced] = useState("{}");
   const [execution, setExecution] = useState<Schema["ExecutionOverride"]>({});
+  const [allowedHosts, setAllowedHosts] = useState(unrestrictedHosts);
   const values = {
     requestLimit,
     execution,
+    allowedHosts,
     agent,
     revision,
     model,
@@ -116,6 +142,7 @@ export function useRunOptions() {
       memories.length ||
       environment !== "inherit" ||
       runEnvironment !== "inherit" ||
+      allowedHosts.mode !== "unrestricted" ||
       mediaSelected(mediaUnderstanding).length ||
       executionOverride(execution, t) ||
       Object.keys(jsonObject(advanced)).length
@@ -125,6 +152,12 @@ export function useRunOptions() {
   }
   return {
     modified,
+    realtimeDisabledReason:
+      allowedHosts.mode !== "unrestricted"
+        ? t(
+            "Voice calls cannot use these host rules. Choose Unrestricted in Run options or switch to a text model.",
+          )
+        : undefined,
     reset: () => {
       setAgent("");
       setRevision("");
@@ -141,6 +174,7 @@ export function useRunOptions() {
       setMemories([]);
       setLabels({});
       setAdvanced("{}");
+      setAllowedHosts(unrestrictedHosts);
     },
     /** Every choice at once, so a dialog dismissed without applying can put them back. */
     values,
@@ -160,7 +194,10 @@ export function useRunOptions() {
       setLabels(saved.labels);
       setAdvanced(saved.advanced);
       setExecution(saved.execution);
+      setAllowedHosts(saved.allowedHosts);
     },
+    allowedHosts,
+    setAllowedHosts,
     execution,
     setExecution,
     mediaUnderstanding,
@@ -197,9 +234,8 @@ export function useRunOptions() {
     setAdvanced,
     labels,
     setLabels,
-    build: (includeRequestLimit = false): Options => {
-      const limit =
-        includeRequestLimit && requestLimit ? Number(requestLimit) : undefined;
+    build: ({ realtime = false } = {}): Options => {
+      const limit = realtime && requestLimit ? Number(requestLimit) : undefined;
       if (
         limit !== undefined &&
         (!Number.isInteger(limit) || limit < 1 || limit > 10000)
@@ -223,10 +259,17 @@ export function useRunOptions() {
         ...(overrideInstructions ? { instructions } : {}),
       });
       const policy = executionOverride(execution, t);
+      const hostRules = parseAllowedHosts(
+        realtime ? unrestrictedHosts : allowedHosts,
+      );
+      if ("error" in hostRules) throw new Error(hostRulesError(hostRules, t));
       const runOptions: NonNullable<Schema["NewThread"]["options"]> = {
         ...(Object.keys(override).length ? { overrides: override } : {}),
         ...(limit ? { max_usage: { requests: limit } } : {}),
         ...(policy ? { execution: policy } : {}),
+        ...(hostRules.hosts !== undefined
+          ? { configuration: { allowed_hosts: hostRules.hosts } }
+          : {}),
       };
       if (runEnvironment === "none") {
         runOptions.environment = { mode: "none" };
@@ -278,9 +321,9 @@ export function RunOptionsDialog({
   onOpenChange,
   onCancel,
   focus,
-  showRequestLimit,
+  realtime = false,
 }: {
-  showRequestLimit?: boolean;
+  realtime?: boolean;
   options: RunOptionsState;
   showAgent?: boolean;
   newThread?: boolean;
@@ -295,9 +338,29 @@ export function RunOptionsDialog({
     client = useClient(),
     { workspace } = useWorkspace();
   const [validation, setValidation] = useState<unknown>();
+  const [configurationOpen, setConfigurationOpen] = useState(false);
+  const [hostValidationAttempt, setHostValidationAttempt] = useState(0);
+  const hostRulesField = useRef<HTMLTextAreaElement>(null);
+  const initialHostRestriction = useRef(
+    options.allowedHosts.mode !== "unrestricted",
+  );
+  initialHostRestriction.current = options.allowedHosts.mode !== "unrestricted";
   useEffect(() => {
-    if (open) setValidation(undefined);
+    if (open) {
+      setValidation(undefined);
+      setConfigurationOpen(initialHostRestriction.current);
+      setHostValidationAttempt(0);
+    }
   }, [open]);
+  useEffect(() => {
+    if (!hostValidationAttempt) return;
+    const field = hostRulesField.current;
+    field?.focus({ preventScroll: true });
+    field?.closest('[data-slot="field"]')?.scrollIntoView({ block: "nearest" });
+  }, [hostValidationAttempt]);
+  const hostError = realtime
+    ? undefined
+    : hostRulesError(parseAllowedHosts(options.allowedHosts), t);
   const choices = useQuery({
     queryKey: ["run-options", workspace.id, newThread],
     enabled: open,
@@ -393,6 +456,7 @@ export function RunOptionsDialog({
             onClick={() => {
               options.reset();
               setValidation(undefined);
+              setHostValidationAttempt(0);
             }}
           >
             {t("Restore defaults")}
@@ -405,8 +469,14 @@ export function RunOptionsDialog({
               type="button"
               variant="outline"
               onClick={() => {
+                if (hostError) {
+                  setValidation(undefined);
+                  setConfigurationOpen(true);
+                  setHostValidationAttempt((attempt) => attempt + 1);
+                  return;
+                }
                 try {
-                  options.build(showRequestLimit);
+                  options.build({ realtime });
                   setValidation(undefined);
                   onOpenChange(false);
                 } catch (error) {
@@ -517,6 +587,73 @@ export function RunOptionsDialog({
           </DisclosureSection>
           <DisclosureSection
             className={styles.settingsGroup}
+            title={t("Run configuration")}
+            open={configurationOpen}
+            onOpenChange={setConfigurationOpen}
+          >
+            {realtime && (
+              <p className={styles.settingsHint}>
+                {t("Host rules are unavailable for realtime voice calls.")}
+              </p>
+            )}
+            {(!realtime || options.allowedHosts.mode !== "unrestricted") && (
+              <>
+                <ChoiceField
+                  data-field-layout="stacked"
+                  label={t("Allowed hosts")}
+                  value={options.allowedHosts.mode}
+                  onValueChange={(mode) => {
+                    setHostValidationAttempt(0);
+                    options.setAllowedHosts((draft) => ({
+                      ...draft,
+                      mode: mode as AllowedHostsDraft["mode"],
+                    }));
+                  }}
+                  options={[
+                    { value: "unrestricted", label: t("Unrestricted") },
+                    {
+                      value: "deny-all",
+                      label: t("Deny all"),
+                      disabled: realtime,
+                    },
+                    {
+                      value: "specific",
+                      label: t("Allow specific hosts"),
+                      disabled: realtime,
+                    },
+                  ]}
+                  description={
+                    realtime
+                      ? undefined
+                      : t(
+                          "Host rules check the normalized hostname only. They do not isolate DNS or IP traffic. Rules are frozen when the run is accepted and cannot change during steering.",
+                        )
+                  }
+                />
+                {!realtime && options.allowedHosts.mode === "specific" && (
+                  <TextAreaField
+                    ref={hostRulesField}
+                    label={t("Host rules")}
+                    hint={t(
+                      "One rule per line: an exact DNS hostname, an IP address, or regex:<pattern>. A pattern must match the entire normalized hostname.",
+                    )}
+                    placeholder={
+                      "api.example.com\n192.0.2.10\nregex:.*\\.example\\.com"
+                    }
+                    value={options.allowedHosts.text}
+                    onChange={(text) =>
+                      options.setAllowedHosts((draft) => ({ ...draft, text }))
+                    }
+                    error={hostValidationAttempt ? hostError : undefined}
+                    rows={4}
+                    code
+                  />
+                )}
+              </>
+            )}
+          </DisclosureSection>
+          <DisclosureSection
+            className={styles.settingsGroup}
             title={t("Advanced overrides")}
           >
             <MediaOptions options={options} />
@@ -530,7 +667,7 @@ export function RunOptionsDialog({
               code
               rows={7}
             />
-            {showRequestLimit && (
+            {realtime && (
               <FormField label={t("Model request limit")}>
                 <Input
                   type="number"

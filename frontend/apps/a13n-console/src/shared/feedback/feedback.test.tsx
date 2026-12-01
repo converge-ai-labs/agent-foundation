@@ -116,6 +116,25 @@ it("reads a limit refusal from its reason, since its message names identifiers",
   expect(screen.getByText(/req_test/)).toBeTruthy();
 });
 
+it("explains how to change frozen Run configuration", () => {
+  const error = new ApiError(
+    409,
+    "conflict",
+    "run run_1: run_configuration_immutable",
+    { kind: "run", id: "run_1", reason: "run_configuration_immutable" },
+    "req_test",
+  );
+  render(<ErrorNotice error={error} />);
+  const notice = screen.getByRole("alert");
+  expect(notice.textContent).toContain(
+    "Run configuration is frozen for active runs and snapshot threads.",
+  );
+  expect(notice.textContent).toContain(
+    "Start a new run to change it. If this is a snapshot thread, start a new conversation.",
+  );
+  expect(notice.textContent).not.toContain("run_configuration_immutable");
+});
+
 it("explains a memory provider's refusals without its identifiers", () => {
   const { rerender } = render(
     <ErrorNotice

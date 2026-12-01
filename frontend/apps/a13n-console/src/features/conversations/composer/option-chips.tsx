@@ -18,9 +18,9 @@ export function RunOptions({
   newThread = true,
   agentId,
   defaultEnvironment,
-  showRequestLimit,
+  realtime,
 }: {
-  showRequestLimit?: boolean;
+  realtime?: boolean;
   options: RunOptionsState;
   showAgent?: boolean;
   newThread?: boolean;
@@ -99,7 +99,7 @@ export function RunOptions({
           if (saved) options.restore(saved);
           setOpen(false);
         }}
-        showRequestLimit={showRequestLimit}
+        realtime={realtime}
         focus={focus}
       />
     </>

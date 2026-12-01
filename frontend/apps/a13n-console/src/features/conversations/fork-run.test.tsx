@@ -1,6 +1,12 @@
 import { fixtureSession } from "./transcript/fixture";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -215,6 +221,32 @@ it.each(["chat", "debug"] as const)(
       cache.getQueryState(conversationKeys("ws_1").navigation("ses_1"))
         ?.isInvalidated,
     ).toBe(true);
+  },
+);
+
+it.each([
+  { allowed_hosts: [], visible: ["Deny all"] },
+  {
+    allowed_hosts: ["example.com", "2001:db8::1"],
+    visible: ["example.com", "2001:db8::1"],
+  },
+])(
+  "shows and forwards the inherited host policy ($visible)",
+  async ({ allowed_hosts, visible }) => {
+    const configuration = { allowed_hosts };
+    show(fixtureRun({ options: { configuration } }));
+    const user = await draft();
+    const summary = screen.getByRole("group", {
+      name: "Inherited allowed hosts",
+    });
+    for (const label of visible)
+      expect(within(summary).getByText(label)).toBeTruthy();
+    await user.click(
+      screen.getByRole("button", { name: "Create branch and send" }),
+    );
+    await waitFor(() =>
+      expect(posts[0]?.body.options?.configuration).toEqual(configuration),
+    );
   },
 );
 

@@ -215,7 +215,7 @@ export function NewConversation() {
         showAgent={false}
         agentId={agentId}
         defaultEnvironment={defaultEnvironment}
-        showRequestLimit={realtime?.realtime}
+        realtime={realtime?.realtime}
       />
       {can("run") && (
         <SessionMemoryControl
@@ -274,6 +274,7 @@ export function NewConversation() {
                     ? { content: [{ type: "text", text: message }] }
                     : undefined,
                   controls,
+                  disabledReason: options.realtimeDisabledReason,
                   disabled:
                     !can("run") ||
                     (memory !== null && !validSpaceSelection(memory)),
@@ -282,7 +283,7 @@ export function NewConversation() {
                       options: selectedOptions,
                       memories,
                       environment,
-                    } = options.build(true);
+                    } = options.build({ realtime: true });
                     return {
                       options: selectedOptions,
                       memories,

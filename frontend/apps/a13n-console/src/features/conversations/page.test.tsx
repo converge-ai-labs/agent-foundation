@@ -728,15 +728,36 @@ it("preserves an editable draft and blocks HTTP submit while checking realtime a
     expect(editor.disabled || editor.matches(":disabled")).toBe(false),
   );
   await user.type(editor, "Keep my draft");
+  const click = (name: string) =>
+    user.click(screen.getByRole("button", { name }));
+  async function selectHostMode(name: string) {
+    await click("Run options");
+    if (name === "Deny all") await click("Run configuration");
+    await user.click(screen.getByRole("combobox", { name: "Allowed hosts" }));
+    await user.click(await screen.findByRole("option", { name }));
+    await click("Apply");
+  }
+  await selectHostMode("Deny all");
   expect(
     screen.getByRole<HTMLButtonElement>("button", { name: "Send" }).disabled,
   ).toBe(true);
   await user.keyboard("{Control>}{Enter}{/Control}");
   expect(posts).not.toHaveBeenCalled();
   finishAvailability();
+  const start = await screen.findByRole<HTMLButtonElement>("button", {
+    name: "Start voice chat",
+  });
+  expect(start.disabled).toBe(true);
   expect(
-    await screen.findByRole("button", { name: "Start voice chat" }),
+    screen.getByText(/Voice calls cannot use these host rules/),
   ).toBeTruthy();
+  await user.keyboard("{Control>}{Enter}{/Control}");
+  expect(posts).not.toHaveBeenCalled();
+  await selectHostMode("Unrestricted");
+  expect(start.disabled).toBe(false);
+  expect(
+    screen.queryByText(/Voice calls cannot use these host rules/),
+  ).toBeNull();
   expect(screen.getByRole("textbox", { name: "Message" })).toBe(editor);
   expect(editor.value).toBe("Keep my draft");
   expect(screen.getByRole("button", { name: "Run options" })).toBeTruthy();

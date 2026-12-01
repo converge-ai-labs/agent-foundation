@@ -1,4 +1,4 @@
-import { Button, DisclosureSection, ModalFrame } from "a13n-ui";
+import { Button, DisclosureSection, ModalFrame, ReadOnlyField } from "a13n-ui";
 import { InfoIcon, MonitorIcon } from "@phosphor-icons/react";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
@@ -26,6 +26,7 @@ import { useAgent } from "../../../agents/queries";
 import { EnvironmentReference } from "../../../environments/reference";
 import { CapturedSessionPolicy } from "../../../credentials/captured-policy";
 import { MemoryMountRows } from "../../../memories/mounts";
+import { AllowedHostsSummary } from "../../allowed-hosts-summary";
 import { conversationQueries, runPath } from "../../api";
 import { formatDuration } from "../../format";
 import { useRun, useRunUsage } from "../../queries";
@@ -107,6 +108,8 @@ function RunDetails({ selected }: { selected: Run }) {
       ? Date.parse(run.sealed_at) - Date.parse(run.started_at)
       : null;
   const models = usage.data ?? [];
+  const configuration = run.options.configuration;
+  const extensions = Object.entries(configuration?.extensions ?? {});
   return (
     <div className={styles.details}>
       <Section title={t("Overview")}>
@@ -196,6 +199,25 @@ function RunDetails({ selected }: { selected: Run }) {
           </div>
         </Section>
       )}
+      <Section title={t("Run configuration")} collapsible>
+        <AllowedHostsSummary
+          hosts={configuration?.allowed_hosts}
+          label={t("Allowed hosts")}
+          description={t(
+            "Host rules check the normalized hostname only. They do not isolate DNS or IP traffic.",
+          )}
+        />
+        {extensions.length > 0 && (
+          <div className="grid min-w-0 gap-3">
+            <h3>{t("Extensions")}</h3>
+            {extensions.map(([name, value]) => (
+              <ReadOnlyField key={name} label={name}>
+                <JsonView value={value} />
+              </ReadOnlyField>
+            ))}
+          </div>
+        )}
+      </Section>
       <Section title={t("Environments and memory")} collapsible>
         {/* The accepted snapshot, independent of current Thread mounts. */}
         {run.options.environment && (

@@ -557,11 +557,18 @@ function useRealtimeCall() {
         },
       };
       startSettings = await setup?.();
+      const { options: runOptions, ...settings } = startSettings ?? {};
+      // Realtime tickets cannot send Run configuration, including on snapshot continuations.
+      const { configuration: _configuration, ...voiceOptions } =
+        runOptions ?? {};
       const ticket = await client
         .workspace(workspace.id)
         .POST("/api/v1/realtime/sessions", {
           body: {
-            ...startSettings,
+            ...settings,
+            ...(Object.keys(voiceOptions).length
+              ? { options: voiceOptions }
+              : {}),
             agent_id: agentId,
             agent_revision_id: revisionId,
             thread_id: threadId,
@@ -1072,6 +1079,7 @@ type VoiceComposerOptions = CallOptions & {
   displayedRunId?: string;
   controls?: ReactNode;
   disabled?: boolean;
+  disabledReason?: string;
   agentName?: string;
   initial?: Schema["MessagePayload"];
 };
@@ -1115,10 +1123,12 @@ function useVoiceComposer(voice?: VoiceComposerOptions) {
     displayedRunId,
     controls,
     disabled,
+    disabledReason,
     agentName,
     initial,
     availability,
   } = voice;
+  const cannotStart = disabled || !!disabledReason;
   const {
     owner,
     sendInput,
@@ -1209,7 +1219,9 @@ function useVoiceComposer(voice?: VoiceComposerOptions) {
         imageLimit={imageLimit}
         submitDisabled={
           (phase === "idle" &&
-            (disabled || !availability.can_start || call.phase !== "idle")) ||
+            (cannotStart ||
+              !availability.can_start ||
+              call.phase !== "idle")) ||
           phase === "connecting" ||
           phase === "ending"
         }
@@ -1271,18 +1283,20 @@ function useVoiceComposer(voice?: VoiceComposerOptions) {
                 size="sm"
                 variant="outline"
                 onClick={resume}
-                disabled={!!disabled}
+                disabled={cannotStart}
               >
                 <WaveformIcon size={14} aria-hidden="true" />
                 {t("Resume voice call")}
               </Button>
             )}
           </div>
-        ) : phase === "idle" && availability.reason ? (
-          <p role="status" className={styles.note}>
-            {availability.reason}
-          </p>
         ) : null}
+        {phase === "idle" &&
+          (disabledReason || (!error && !resume && availability.reason)) && (
+            <p role="status" className={styles.note}>
+              {disabledReason || availability.reason}
+            </p>
+          )}
       </>
     ),
   };
