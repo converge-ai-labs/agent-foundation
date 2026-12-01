@@ -28,6 +28,7 @@ from collections.abc import AsyncIterator
 from contextlib import suppress
 from dataclasses import dataclass, field
 from typing import Any, Literal
+from weakref import WeakValueDictionary
 
 from a13n_logging import exception_details, get_logger
 from a13n_stream_protocol.display import MAX_FIELD_CHARS, DisplayContinuation, Item, ItemRef
@@ -36,6 +37,8 @@ from pydantic import BaseModel
 from pydantic.json_schema import JsonSchemaMode, models_json_schema
 from redis.asyncio import Redis
 from sqlalchemy import func, select
+from sqlalchemy.exc import InterfaceError, OperationalError
+from sqlalchemy.exc import TimeoutError as PoolTimeout
 
 from a13n_service.infra.db import short_session
 from a13n_service.infra.errors import ServiceError
@@ -181,6 +184,7 @@ class ThreadStream:
         self.buffer: asyncio.Queue[dict[str, str]] = asyncio.Queue(WRITE_BUFFER)
         self.writer: asyncio.Task[None] | None = None
         self.last_written: WrittenPosition | None = None
+        self._closing = False
 
     async def __aenter__(self) -> "ThreadStream":
         self.writer = asyncio.create_task(self._write(), name=f"stream-{self.run_id}")
@@ -188,6 +192,7 @@ class ThreadStream:
 
     async def __aexit__(self, *_: object) -> None:
         assert self.writer is not None
+        self._closing = True
         try:
             async with asyncio.timeout(self.settings.redis.timeout):
                 await self.buffer.join()
@@ -226,15 +231,32 @@ class ThreadStream:
 
     async def _write(self) -> None:
         worker, timeout = self.settings.worker, self.settings.redis.timeout
+        expire_interval = min(5.0, worker.stream_ttl / 4)
+        loop = asyncio.get_running_loop()
+        last_expire: float | None = None
         while True:
             entries = [await self.buffer.get()]
             while not self.buffer.empty() and len(entries) < READ_BATCH:
                 entries.append(self.buffer.get_nowait())
+            sent = loop.time()
+            refresh_ttl = (
+                last_expire is None
+                or sent - last_expire >= expire_interval
+                or self._closing
+                or any("boundary" in fields for fields in entries)
+            )
             ids = await append(
-                self.redis, self.key, entries, max_length=worker.stream_length, ttl=worker.stream_ttl, timeout=timeout
+                self.redis,
+                self.key,
+                entries,
+                max_length=worker.stream_length,
+                ttl=worker.stream_ttl if refresh_ttl else None,
+                timeout=timeout,
             )
             if not ids:
                 DROPPED.add(len(entries), {"reason": "redis_append_failed"})
+            elif refresh_ttl:
+                last_expire = sent
             for entry_id, fields in zip(ids, entries, strict=bool(ids)):
                 if "boundary" not in fields:
                     self.last_written = WrittenPosition(self.attempt, int(fields["sequence"]), entry_id)
@@ -362,8 +384,9 @@ class SessionHub:
         # Redis key → the subscription scopes following it; one cursor per shared Thread stream.
         self.owners: dict[str, set[Scope]] = {}
         self.cursors: dict[str, str] = {}
-        # Serializes refreshes and the first reader of a session, so frames reach each reader in commit order.
+        # Serializes refreshes and session registration, so frames reach each reader in commit order.
         self.lock = asyncio.Lock()
+        self.watching: WeakValueDictionary[Scope, asyncio.Lock] = WeakValueDictionary()
         self.joined = asyncio.Event()
         self.nudged = asyncio.Event()
         self.builds = asyncio.Semaphore(BUILDS)
@@ -374,18 +397,37 @@ class SessionHub:
             group.create_task(self._read())
             group.create_task(self._refresh())
 
+    def _subscription(self, watched: Watched, reader: Reader) -> tuple[dict[str, Watch], dict[str, str], list[str]]:
+        watched.readers.add(reader)
+        return (
+            dict(watched.threads),
+            {thread_id: self.cursors[stream_key(thread_id)] for thread_id in watched.threads},
+            list(watched.frames.values()) + (list(watched.interactions.values()) if _human(reader) else []),
+        )
+
     async def join(self, reader: Reader) -> tuple[dict[str, Watch], dict[str, str], list[str]]:
         """Readers of the same Session share its state and output subscription."""
         async with self.lock:
             watched = self.sessions.get(reader.scope)
-            if watched is None:
-                watched = await self._watch(reader.scope)
-            watched.readers.add(reader)
-            return (
-                dict(watched.threads),
-                {thread_id: self.cursors[stream_key(thread_id)] for thread_id in watched.threads},
-                list(watched.frames.values()) + (list(watched.interactions.values()) if _human(reader) else []),
-            )
+            if watched is not None:
+                return self._subscription(watched, reader)
+        scope_lock = self.watching.get(reader.scope)
+        if scope_lock is None:
+            scope_lock = self.watching[reader.scope] = asyncio.Lock()
+        async with scope_lock:
+            async with self.lock:
+                watched = self.sessions.get(reader.scope)
+                if watched is not None:
+                    return self._subscription(watched, reader)
+            prepared, threads = await self._prepare_watch(reader.scope)
+            async with self.lock:
+                watched = self.sessions.get(reader.scope)
+                if watched is None:
+                    watched = self.sessions[reader.scope] = prepared
+                    for thread_id, watch, cursor in threads:
+                        watched.threads[thread_id] = watch
+                        self._add(thread_id, reader.scope, cursor)
+                return self._subscription(watched, reader)
 
     def leave(self, reader: Reader) -> None:
         watched = self.sessions.get(reader.scope)
@@ -410,7 +452,7 @@ class SessionHub:
         """Refresh now: a reader met a run or attempt it does not follow yet."""
         self.nudged.set()
 
-    async def _watch(self, scope: Scope) -> Watched:
+    async def _prepare_watch(self, scope: Scope) -> tuple[Watched, list[tuple[str, Watch, str]]]:
         async with short_session(self.runtime.storage) as session:
             await repeatable(session)
             snapshot = (await observation.snapshots(session, [scope])).get(scope)
@@ -418,11 +460,12 @@ class SessionHub:
             states = await thread_states(session, [version.thread_id for version in versions])
             inputs = await mcp_inputs.pending(session, thread_ids=list(states))
         cursors = await asyncio.gather(*(self._cursor(version.thread_id) for version in versions))
-        watched = self.sessions[scope] = Watched(frames=_metadata(snapshot), interactions=_interactions(inputs))
-        for version, cursor in zip(versions, cursors, strict=True):
-            watched.threads[version.thread_id] = version.watch(_frame("thread", states[version.thread_id]))
-            self._add(version.thread_id, scope, cursor)
-        return watched
+        watched = Watched(frames=_metadata(snapshot), interactions=_interactions(inputs))
+        threads = [
+            (version.thread_id, version.watch(_frame("thread", states[version.thread_id])), cursor)
+            for version, cursor in zip(versions, cursors, strict=True)
+        ]
+        return watched, threads
 
     async def _cursor(self, thread_id: str) -> str:
         """The thread's newest Redis entry: its live entries start after it."""
@@ -894,8 +937,9 @@ async def frames(hub: SessionHub, reader: Reader) -> AsyncIterator[str]:
                 return
             for frame in await connection.handle(signal):
                 yield frame
-    except ServiceError as error:
+    except (ServiceError, OperationalError, InterfaceError, PoolTimeout) as error:
         # The database or object store cannot serve this connection now; the client reconnects with backoff.
-        logger.warning("Session stream closed", extra={"error_code": error.code, "session_id": reader.session_id})
+        code = error.code if isinstance(error, ServiceError) else "unavailable"
+        logger.warning("Session stream closed", extra={"error_code": code, "session_id": reader.session_id})
     finally:
         hub.leave(reader)

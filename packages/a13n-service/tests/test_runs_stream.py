@@ -899,3 +899,29 @@ async def test_a_reader_too_far_behind_is_closed() -> None:
     reader.send(_stream_entry("run_a", 3))
     assert reader.closed and reader.signals.qsize() == 2
     assert (await reader.receive()).id == "1-1" and isinstance(await reader.receive(), Close)
+
+
+async def test_thread_stream_throttles_expire_across_rapid_batches_and_preserves_ttl(
+    runtime: Runtime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from a13n_service.infra import redis as redis_module
+
+    ttls: list[int | None] = []
+    original_append = redis_module.append
+
+    async def record_append(*args: Any, ttl: int | None, **kwargs: Any) -> list[str]:
+        ttls.append(ttl)
+        return await original_append(*args, ttl=ttl, **kwargs)
+
+    monkeypatch.setattr(stream_module, "append", record_append)
+    thread_id = f"thr_{uuid4().hex}"
+    live = ThreadStream(runtime.redis, runtime.settings, thread_id=thread_id, run_id=RUN, attempt=1)
+    async with live:
+        for sequence in range(1, 9):
+            live.delta(Observed(sequence=sequence, event={"type": "TEXT_MESSAGE_CONTENT", "delta": "x"}, item=None))
+            await live.buffer.join()
+    assert len(ttls) == 8
+    assert ttls[0] == runtime.settings.worker.stream_ttl
+    assert sum(value is not None for value in ttls) == 1
+    remaining = await runtime.redis.ttl(stream_key(thread_id))
+    assert runtime.settings.worker.stream_ttl - 5 <= remaining <= runtime.settings.worker.stream_ttl

@@ -126,7 +126,7 @@ class Contexts:
         self.runtime = runtime
         # Sources/borrowers own live contexts; idle history lives only in PostgreSQL.
         self._sessions: WeakValueDictionary[tuple[str, int, tuple[str, str]], SessionOwner] = WeakValueDictionary()
-        self._lock = asyncio.Lock()
+        self._locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 
     def active(self) -> tuple[SessionOwner, ...]:
         return tuple(owner for owner in self._sessions.values() if owner.active and owner.sync_key is not None)
@@ -175,7 +175,10 @@ class Contexts:
 
     async def _get(self, thread_id: str, worker_id: str, mount: EnvironmentMount) -> AdmittedSession:
         binding = binding_key(mount)
-        async with self._lock:
+        thread_lock = self._locks.get(thread_id)
+        if thread_lock is None:
+            thread_lock = self._locks[thread_id] = asyncio.Lock()
+        async with thread_lock:
             async with transaction(self.runtime.storage) as session:
                 row = await lock(session, ThreadExecutionContextRow, thread_id)
                 if row is None or row.worker_id != worker_id:

@@ -363,3 +363,60 @@ async def test_worker_fatal_boundary_preserves_normal_shutdown(cause):
         if process.returncode is None:
             process.kill()
             await process.wait()
+
+
+async def test_tool_heartbeat_skips_row_locks_when_not_due_and_uses_supervisor_pool(
+    service, scripted_model, runs_kit
+) -> None:
+    from a13n_service.app import open_storage
+    from a13n_service.infra.db import short_session
+    from a13n_service.runs.tables import ToolExecutionRow
+    from sqlalchemy import event
+
+    runtime, lease, _ = await _setup(service, scripted_model, runs_kit)
+    supervisor_storage = open_storage(runtime.settings.database.model_copy(update={"pool_size": 2}))
+    runtime = replace(runtime, supervisor_storage=supervisor_storage)
+    entered, finish = asyncio.Event(), asyncio.Event()
+
+    async def operation() -> str:
+        entered.set()
+        await finish.wait()
+        return "done"
+
+    primary_sql: list[str] = []
+    supervisor_sql: list[str] = []
+
+    def record_primary(connection, cursor, statement, parameters, context, executemany) -> None:  # type: ignore[no-untyped-def]
+        primary_sql.append(statement)
+
+    def record_supervisor(connection, cursor, statement, parameters, context, executemany) -> None:  # type: ignore[no-untyped-def]
+        supervisor_sql.append(statement)
+
+    record = await _admit(runtime, lease, operation)
+    try:
+        await asyncio.wait_for(entered.wait(), 5)
+        async with short_session(runtime.storage) as session:
+            initial_expiry = (await session.get_one(ToolExecutionRow, record.execution_id)).lease_expires_at
+        event.listen(runtime.storage.engine.sync_engine, "before_cursor_execute", record_primary)
+        event.listen(supervisor_storage.engine.sync_engine, "before_cursor_execute", record_supervisor)
+        try:
+            cancellations, renewed = await authority.heartbeat(runtime, lease.worker_id, set())
+            assert (cancellations, renewed) == ((), set())
+            assert primary_sql == []
+            assert supervisor_sql and all("FOR UPDATE" not in sql for sql in supervisor_sql)
+            async with short_session(runtime.storage) as session:
+                assert (await session.get_one(ToolExecutionRow, record.execution_id)).lease_expires_at == initial_expiry
+
+            primary_sql.clear()
+            supervisor_sql.clear()
+            cancellations, renewed = await authority.heartbeat(runtime, lease.worker_id, {record.execution_id})
+            assert cancellations == () and renewed == {record.execution_id}
+            assert primary_sql == []
+            assert any("FOR UPDATE" in sql for sql in supervisor_sql)
+        finally:
+            event.remove(runtime.storage.engine.sync_engine, "before_cursor_execute", record_primary)
+            event.remove(supervisor_storage.engine.sync_engine, "before_cursor_execute", record_supervisor)
+    finally:
+        finish.set()
+        await runtime.executions.close()
+        await supervisor_storage.close()

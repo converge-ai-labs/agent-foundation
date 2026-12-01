@@ -5,6 +5,7 @@ error without the reason, so the check keeps what the refusal means: the outcome
 error the refusal surfaced as, or a lease that missed its renewal, which ends the attempt without an outcome.
 """
 
+import asyncio
 from collections.abc import Mapping
 from dataclasses import replace
 from typing import NoReturn
@@ -53,12 +54,14 @@ class CallCheck:
         self.limit = limit
         self.refusal: Outcome | None = None
         self.lease_missed = False
+        self.host_error: Exception | None = None
 
     @property
     def used(self) -> int:
         return self.budget.used
 
     async def check(self, call: ModelCall) -> RequestBudget:
+        self.host_error = None
         await self._continuing()
         try:
             self.budget.reserve(call.call_id, continuation=call.continuation_of is not None)
@@ -82,7 +85,9 @@ class CallCheck:
                 ),
                 model_call=call,
             )
-        except BaseException:
+        except BaseException as error:
+            if isinstance(error, Exception) and not isinstance(error, (Refused, asyncio.CancelledError)):
+                self.host_error = error
             self.budget.cancel(call.call_id)
             raise
         return self.budget
@@ -144,11 +149,13 @@ class CallCheck:
             raise Refused("The attempt's lease missed its renewal")
 
     async def _admit(self, context: CallContext, *, model_call: ModelCall | None = None) -> None:
-        if self.runtime.admission is None and model_call is None:
+        reserve_budget = model_call is not None and self.limit is not None
+        if self.runtime.admission is None and not reserve_budget:
             return
         try:
             async with transaction(self.runtime.storage) as session:
-                if model_call is not None:
+                if reserve_budget:
+                    assert model_call is not None
                     await request_budget.reserve(
                         session,
                         run_id=context.run_id,

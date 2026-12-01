@@ -56,11 +56,12 @@ async def claim(
             contexts.claimable(RunRow.thread_id, worker_id),
             RunRow.trigger == "realtime" if realtime else RunRow.trigger != "realtime",
         )
+        count = 0
         if members > 1:
             # Counts above limit * members cannot change this worker's allowance.
             # Do not lock the counted candidates: peers must be able to claim them.
             pending = select(RunRow.id).where(*eligible).limit(limit * members).subquery()
-            count = await session.scalar(select(func.count()).select_from(pending))
+            count = await session.scalar(select(func.count()).select_from(pending)) or 0
             if not count:
                 return []
             limit = min(limit, (count + members - 1) // members)
@@ -200,6 +201,9 @@ async def claim(
         )
         deliveries.extend(await checkpoints.prepare_reclaims(session, takeovers))
         await enqueue_batch(session, deliveries)
+        if members > 1 and count > len(runs):
+            # A burst coalesces into one Redis wake item; re-wake an idle peer while this worker backs off.
+            runtime.wake_workers(session)
     for lease, wait, attempt in zip(leases, waits, attempts, strict=True):
         QUEUE_WAIT.record(wait)
         ATTEMPTS_STARTED.add(1, {"reason": attempt["start_reason"]})

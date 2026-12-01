@@ -86,11 +86,13 @@ from pydantic_ai.realtime import RealtimeModelSettings
 from pydantic_ai.tools import DeferredToolRequests, DeferredToolResults
 from pydantic_ai.usage import UsageLimits
 from sqlalchemy import select
+from sqlalchemy.exc import InterfaceError, OperationalError
+from sqlalchemy.exc import TimeoutError as PoolTimeout
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from a13n_service.app_plugins import AppActivation
 from a13n_service.app_sdk.hooks import EnvironmentHookAbort
-from a13n_service.infra.db import short_session, transaction
+from a13n_service.infra.db import capture_transient_errors, short_session, transaction
 from a13n_service.infra.errors import ServiceError, invalid
 from a13n_service.infra.telemetry import attempt_observation
 from a13n_service.providers.realtime import PROTOCOLS
@@ -336,7 +338,15 @@ def _own(error: Exception) -> Exception:
     return (
         current
         if isinstance(
-            current, ServiceError | LeaseLost | EnvironmentUnavailable | EndpointPolicyError | EnvironmentHookAbort
+            current,
+            ServiceError
+            | LeaseLost
+            | EnvironmentUnavailable
+            | EndpointPolicyError
+            | EnvironmentHookAbort
+            | OperationalError
+            | InterfaceError
+            | PoolTimeout,
         )
         else error
     )
@@ -735,8 +745,9 @@ class _Attempt:
             model_scope = RetainedScope(self._open_models())
             try:
                 models = await model_scope.ready()
-                result, post_run = await self._stream(models, model_scope)
-                await self._end(result)
+                with capture_transient_errors() as transient_errors:
+                    result, post_run = await self._stream(models, model_scope, transient_errors)
+                await self._end(result, transient_errors)
                 if post_run is not None:
                     resolve = _post_seal_model_resolver(self.runtime, self._call_context(), self.plan.agent, models)
 
@@ -857,6 +868,7 @@ class _Attempt:
         self,
         models: dict[str, Model],
         model_scope: RetainedScope[dict[str, Model]],
+        transient_errors: list[Exception],
     ) -> tuple[HarnessRunResult, PostRunSession | None]:
         runtime, lease = self.runtime, self.lease
         root = self.plan.agent
@@ -963,6 +975,13 @@ class _Attempt:
                 try:
                     async with self.boundaries.process(partial(self._boundary, stream=stream, output=output)):
                         async for item in stream:
+                            if (
+                                isinstance(item, HarnessEvent)
+                                and item.run_id == stream.run_id
+                                and isinstance(item.event, PartStartEvent)
+                            ):
+                                # Model dispatch succeeded past before_model_request; discard earlier transient noise.
+                                transient_errors.clear()
                             await self._observe(item, output)
                 finally:
                     interrupt.cancel()
@@ -1191,7 +1210,7 @@ class _Attempt:
 
     async def _realtime_notices(self, stream: HarnessLiveStream, channel: Channel) -> list[TextContent]:
         async with transaction(self.runtime.storage) as session:
-            thread, run, _, _ = await lock_thread_lease(session, self.lease)
+            thread, run, _, current = await lock_thread_lease(session, self.lease)
             await authorize_execution(session, self.runtime.access, run)
             rows = await inbox.assign_steers(
                 session,
@@ -1201,6 +1220,7 @@ class _Attempt:
                 max_bytes=self.runtime.settings.worker.delivery_bytes,
                 scan=self.runtime.settings.control.inbox_count,
                 kinds=inbox.BACKGROUND_NOTICES,
+                at=current,
             )
             entries = [Offered.of(row) for row in rows]
         texts = []
@@ -1565,6 +1585,7 @@ class _Attempt:
                         max_count=worker.delivery_count,
                         max_bytes=worker.delivery_bytes,
                         scan=self.runtime.settings.control.inbox_count,
+                        at=current,
                     )
                     steers = [Offered.of(entry) for entry in entries]
         CHECKPOINT_DURATION.record(time.monotonic() - started)
@@ -1667,7 +1688,7 @@ class _Attempt:
                     continue
                 try:
                     async with transaction(self.runtime.storage) as session:
-                        thread, run, _, _ = await lock_thread_lease(session, self.lease)
+                        thread, run, _, current = await lock_thread_lease(session, self.lease)
                         await authorize_execution(session, self.runtime.access, run)
                         entries = await inbox.assign_steers(
                             session,
@@ -1676,6 +1697,7 @@ class _Attempt:
                             max_count=self.runtime.settings.worker.delivery_count,
                             max_bytes=self.runtime.settings.worker.delivery_bytes,
                             scan=self.runtime.settings.control.inbox_count,
+                            at=current,
                         )
                         offers = [Offered.of(entry) for entry in entries]
                 except ServiceError as error:
@@ -1694,7 +1716,7 @@ class _Attempt:
             return self.control.outcome
         return refusal or Outcome.failed("usage_limit_exceeded", "The realtime usage budget was exceeded")
 
-    async def _end(self, result: HarnessRunResult) -> None:
+    async def _end(self, result: HarnessRunResult, transient_errors: Sequence[Exception] = ()) -> None:
         self.usage.add(result.usage_records)
         reason = self.channel.end_reason if self.channel is not None else None
         if reason == "usage_limit_exceeded" and result.status != "completed":
@@ -1707,6 +1729,16 @@ class _Attempt:
                 result.failure.code, _harness_failure_message(result.failure.message, result.failure.details)
             )
             refusal = self._refusal()
+            if refusal is None and result.failure.code == "agent_run_failed":
+                host_error = (
+                    self.boundaries.host_error
+                    or self.check.host_error
+                    or (transient_errors[-1] if transient_errors else None)
+                )
+                if host_error is not None:
+                    unwrapped = _own(host_error)
+                    if isinstance(unwrapped, LeaseLost) or _deterministic(unwrapped) is None:
+                        raise unwrapped
             if refusal is None and result.failure.code == "client_output_failed" and result.state is not None:
                 # A rejected receipt is a recorded outcome, not an uncertain tool execution.
                 self.fold.interrupt(open_tool_calls(result.all_messages()))

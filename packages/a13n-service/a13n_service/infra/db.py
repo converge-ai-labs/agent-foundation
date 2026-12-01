@@ -3,13 +3,15 @@
 import hashlib
 from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import asynccontextmanager, contextmanager
+from contextvars import ContextVar
 from datetime import datetime
 from typing import Any, ClassVar
 
 import anyio
 from a13n_logging import exception_details, get_logger
 from sqlalchemy import BigInteger, DateTime, FetchedValue, MetaData, Table, func, select, text
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, InterfaceError, OperationalError
+from sqlalchemy.exc import TimeoutError as PoolTimeout
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 from sqlalchemy.orm.interfaces import ORMOption
@@ -19,6 +21,18 @@ from a13n_service.infra.errors import ServiceError
 logger = get_logger(__name__)
 
 _AFTER_COMMIT = "a13n.after_commit"
+_TRANSIENT_SINK: ContextVar[list[Exception] | None] = ContextVar("a13n.transient_db_sink", default=None)
+
+
+@contextmanager
+def capture_transient_errors() -> Iterator[list[Exception]]:
+    """Record transient pool/connection failures inside hooks whose caller normalizes arbitrary exceptions."""
+    captured: list[Exception] = []
+    token = _TRANSIENT_SINK.set(captured)
+    try:
+        yield captured
+    finally:
+        _TRANSIENT_SINK.reset(token)
 
 
 class Base(DeclarativeBase):
@@ -151,6 +165,10 @@ async def short_session(storage: Storage) -> AsyncGenerator[AsyncSession]:
     session = storage.sessions()
     try:
         yield session
+    except (OperationalError, InterfaceError, PoolTimeout) as error:
+        if (sink := _TRANSIENT_SINK.get()) is not None:
+            sink.append(error)
+        raise
     finally:
         with anyio.move_on_after(5, shield=True):
             await session.close()

@@ -299,3 +299,43 @@ async def test_batch_enqueue_bounds_rows_and_bytes_without_dropping_oversized_ro
     async with short_session(runtime.storage) as session:
         stored = list(await session.scalars(select(OutboxRow)))
     assert {row.id: row.payload for row in stored} == {row.id: row.payload for row in rows}
+
+
+async def test_idle_multi_kind_delivery_uses_one_read_and_settlement_uses_one_update(runtime, tenant) -> None:  # type: ignore[no-untyped-def]
+    statements: list[str] = []
+    engine = runtime.storage.engine.sync_engine
+
+    def capture(connection, cursor, statement, parameters, context, executemany) -> None:  # type: ignore[no-untyped-def]
+        statements.append(statement)
+
+    handlers = {kind: (lambda claimed: asyncio.sleep(0)) for kind in runtime.settings.outbox.policies}
+    delivery = Delivery(runtime.storage, handlers, owner="idle-test", policies=runtime.settings.outbox.policies)
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        await delivery()
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)
+    assert len(statements) == 1
+    assert "FOR UPDATE" not in statements[0]
+
+    async with transaction(runtime.storage) as session:
+        identity = enqueue(
+            session,
+            organization_id=tenant.organization_id,
+            workspace_id=tenant.workspace_id,
+            kind="email",
+            target={},
+            payload={},
+        )
+    (claimed,) = await claim(runtime.storage, "email", owner="settler", limit=1, lease_seconds=60, max_attempts=3)
+    statements.clear()
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        async with transaction(runtime.storage) as session:
+            assert await settle(session, claimed, "delivered")
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)
+    assert len(statements) == 1 and statements[0].startswith("UPDATE outbox SET")
+    async with short_session(runtime.storage) as session:
+        row = await session.get_one(OutboxRow, identity)
+        assert row.status == "delivered" and row.delivered_at is not None and row.settled_at is not None

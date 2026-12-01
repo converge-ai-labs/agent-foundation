@@ -984,3 +984,37 @@ async def test_environment_handoff_returns_while_process_keeps_the_cancelled_chi
         finish.set()
         await asyncio.gather(waiting, return_exceptions=True)
         await service.runtime.tasks.close(timeout=5)
+
+
+async def test_database_pool_timeout_inside_harness_hook_releases_attempt_for_recovery(
+    service, scripted_model, runs_kit, monkeypatch
+) -> None:  # type: ignore[no-untyped-def]
+    from a13n_service.runs.tool_executions.state import SharedCodeActState
+    from sqlalchemy.exc import TimeoutError as PoolTimeout
+
+    await runs_kit.pause_sweeps(service)
+    agent = await runs_kit.create_agent(service, scripted_model)
+    run_id = (await runs_kit.start_thread(service, agent, "recover from pool exhaustion"))["run"]["id"]
+    original_snapshot = SharedCodeActState.snapshot
+    calls = 0
+
+    async def transient_timeout(self):  # type: ignore[no-untyped-def]
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise PoolTimeout("QueuePool limit of size 32 overflow 0 reached")
+        return await original_snapshot(self)
+
+    monkeypatch.setattr(SharedCodeActState, "snapshot", transient_timeout)
+    await (await runs_kit.attempt(service))
+    after_first = await runs_kit.get_run(service, run_id)
+    assert after_first["status"] == "accepted"
+    assert after_first["failure"] is None
+
+    async with transaction(service.runtime.storage) as session:
+        await session.execute(update(RunRow).where(RunRow.id == run_id).values(available_at=RunRow.created_at))
+    scripted_model.say("Recovered cleanly")
+    await (await runs_kit.attempt(service))
+    final = await runs_kit.get_run(service, run_id)
+    assert final["status"] == "completed"
+    assert final["output"] == "Recovered cleanly"
