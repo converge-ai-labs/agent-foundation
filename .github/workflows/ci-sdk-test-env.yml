@@ -2,6 +2,7 @@ name: SDK Test Environment CI
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     paths: &inputs
       - .github/workflows/ci-sdk-test-env.yml
       - dev/sdk_env/**
@@ -19,6 +20,7 @@ env:
 
 jobs:
   sdk-test-env:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
