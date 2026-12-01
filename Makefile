@@ -433,6 +433,25 @@ rust-test: ## Run Rust workspace tests
 rust-build: ## Build the Rust workspace without optional VM backends
 	@cargo build --workspace --locked
 
+VM_FEATURES ?= vm
+vm_comma := ,
+.PHONY: rust-vm-build rust-vm-test rust-vm-preflight
+rust-vm-build rust-vm-test: rust-vm-preflight
+rust-vm-build rust-vm-test: export BOXLITE_DEPS_STUB = 2
+rust-vm-build rust-vm-test: export BOXLITE_EMBED_RUNTIME = 1
+
+rust-vm-build: ## Build a13n-envd with VM_FEATURES=vm, vm-boxlite or vm-microsandbox
+	@cargo build --locked --package a13n-envd --features "$(VM_FEATURES)"
+
+rust-vm-test: ## Run a13n-envd VM unit tests with the selected VM_FEATURES
+	@cargo test --locked --package a13n-envd --features "$(VM_FEATURES)" --lib vm
+
+rust-vm-preflight:
+ifneq ($(filter vm vm-boxlite,$(subst $(vm_comma), ,$(VM_FEATURES))),)
+	@protoc --version 2>/dev/null | awk '/^libprotoc [0-9]+\.[0-9]+/ { split($$2, v, "."); ok = v[1] > 3 || (v[1] == 3 && v[2] >= 12) } END { exit !ok }' || { \
+		echo 'BoxLite requires protoc >= 3.12 on PATH. Install protobuf-compiler (Debian/Ubuntu) or protobuf (Homebrew).' >&2; exit 1; }
+endif
+
 .PHONY: rust-package
 rust-package: ## Verify the a13n-envd crates.io package
 	@cargo package --locked --allow-dirty --package a13n-envd

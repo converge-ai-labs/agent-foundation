@@ -22,6 +22,38 @@ async fn startup_deadline_abandons_admission_without_cancelling_owned_phase() {
     assert!(check_startup(tokio::time::Instant::now() + Duration::from_secs(60), true).is_err());
 }
 
+#[tokio::test(start_paused = true)]
+async fn worker_connect_uses_the_remaining_startup_budget() {
+    let directory = tempfile::tempdir().unwrap();
+    let executable = directory.path().join("source");
+    fs::write(&executable, b"worker").unwrap();
+    let mut plan = Plan::prepare(
+        &isolation(eip::VmBackend::Boxlite),
+        worker(),
+        directory.path(),
+        Some(&executable),
+        &Sandbox::Disabled {},
+        &[],
+        &[],
+    )
+    .await
+    .unwrap();
+    // The forwarding port is open, but no guest sends a readiness frame.
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+        .await
+        .unwrap();
+    plan.port = listener.local_addr().unwrap().port();
+    let deadline = Instant::now() + Duration::from_millis(10);
+    let error = tokio::time::timeout(Duration::from_millis(100), plan.connect(deadline))
+        .await
+        .expect("connect should finish before the test timeout")
+        .err()
+        .expect("connect should time out without a readiness frame");
+    assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+    assert!(Instant::now() >= deadline);
+    assert!(!plan.control.join("bootstrap.json").exists());
+}
+
 #[test]
 fn recovery_record_is_complete_and_cannot_be_overwritten() {
     let directory = tempfile::tempdir().unwrap();
@@ -40,6 +72,18 @@ fn recovery_record_is_complete_and_cannot_be_overwritten() {
     );
     assert_eq!(fs::read(path).unwrap(), original);
     assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn generation_recovery_reports_failure_after_parsing_the_backend() {
+    let generation = tempfile::tempdir().unwrap();
+    let session = generation.path().join("vms/session-test");
+    fs::create_dir_all(&session).unwrap();
+    persist_backend(&session, eip::VmBackend::Microsandbox).unwrap();
+    // Both SDKs require a runtime directory; fail before starting either SDK.
+    fs::write(session.join("runtime"), b"not a directory").unwrap();
+    assert!(reclaim_generation(generation.path()).is_err());
+    assert!(session.join("backend.json").is_file());
 }
 
 #[test]
@@ -274,7 +318,7 @@ async fn smoke(kind: eip::VmBackend, image: Option<&str>) {
     // Always remove the VM before propagating a failed assertion or RPC error.
     let result: io::Result<(super::super::worker::WorkerReady, bool)> = async {
         backend.start(&plan, &|_| Ok(())).await?;
-        let client = plan.connect().await?;
+        let client = plan.connect(Instant::now() + Duration::from_secs(30)).await?;
         let ready = client.ready.clone();
         let result = shell(
             &client,
@@ -372,7 +416,7 @@ async fn mounts_read_only_and_read_write(kind: eip::VmBackend) {
         .unwrap();
     let result: io::Result<Client> = async {
         backend.start(&plan, &|_| Ok(())).await?;
-        let client = plan.connect().await?;
+        let client = plan.connect(Instant::now() + Duration::from_secs(30)).await?;
         let result = shell(&client, r#"set -eu
  test "$(cat /mnt/ro/identity)" = original
  test "$(cat /mnt/rw/identity)" = original
@@ -474,7 +518,7 @@ async fn protected_transport_credentials_cannot_be_exported_to_a_vm() {
 }
 
 #[tokio::test]
-async fn bootstrap_failure_reports_stage_resources_and_remedy_without_echoing_sdk_details() {
+async fn startup_failure_reports_stage_resources_and_remedy_without_echoing_sdk_details() {
     let directory = tempfile::tempdir().unwrap();
     let executable = directory.path().join("source");
     fs::write(&executable, b"worker").unwrap();
@@ -511,6 +555,15 @@ async fn bootstrap_failure_reports_stage_resources_and_remedy_without_echoing_sd
             .to_string()
             .contains("private registry")
     );
+    for (stage, remedy) in [
+        ("vm_start", "guest image with /bin/sleep"),
+        ("worker_exec", "guest image that can run the Envd worker"),
+    ] {
+        let error = plan.failure(stage, "private SDK path: No such file or directory");
+        let message = error.to_string();
+        assert!(message.contains(remedy), "{message}");
+        assert!(!message.contains("private SDK path"), "{message}");
+    }
     let bootstrap = plan.control.join("bootstrap.json");
     assert!(bootstrap.exists());
     drop(plan);

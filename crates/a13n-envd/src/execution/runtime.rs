@@ -115,7 +115,7 @@ impl Runtime {
                 check("vm_start")?;
                 backend.as_mut().unwrap().start(&plan, &check).await?;
                 check("worker_connect")?;
-                plan.connect().await
+                plan.connect(deadline).await
             }
             .await;
             match connected {
