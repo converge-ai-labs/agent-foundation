@@ -545,6 +545,9 @@ importers:
       clsx:
         specifier: ^2.1.1
         version: 2.1.1
+      decimal.js-light:
+        specifier: ^2.5.1
+        version: 2.5.1
       mdast-util-from-markdown:
         specifier: ^2.0.3
         version: 2.0.3

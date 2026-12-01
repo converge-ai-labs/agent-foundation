@@ -26,6 +26,7 @@ import {
 } from "@phosphor-icons/react";
 import { useTransport } from "../transport/context";
 import { ApiError, result, type Schema } from "../transport/client";
+import { envdDownloadLabel } from "../configuration/envd-download";
 import { ErrorNotice, TextField } from "../shell/ui";
 import { SettingsRow, SettingsSection } from "../shell/settings";
 import { acpPresetBrand, ModelIcon } from "../shell/model-identity";
@@ -52,7 +53,7 @@ export function SetupWizard({
   status: Schema<"SetupStatus">;
   returnTo?: WizardDraft["returnTo"];
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { client } = useTransport();
   const queries = useQueryClient();
   const navigate = useNavigate();
@@ -285,18 +286,7 @@ export function SetupWizard({
     ? t("Checking configuration…")
     : sandbox && sandboxCheck.isFetching
       ? runtime.data?.phase === "downloading"
-        ? runtime.data.total_bytes
-          ? t("Downloading envd… {{downloaded}} MB / {{total}} MB", {
-              downloaded: Math.round(
-                (runtime.data.downloaded_bytes ?? 0) / 1024 / 1024,
-              ),
-              total: Math.round(runtime.data.total_bytes / 1024 / 1024),
-            })
-          : t("Downloading envd… {{downloaded}} MB", {
-              downloaded: Math.round(
-                (runtime.data.downloaded_bytes ?? 0) / 1024 / 1024,
-              ),
-            })
+        ? envdDownloadLabel(runtime.data, t, i18n.resolvedLanguage)
         : runtime.data?.phase === "verifying"
           ? t("Verifying envd download…")
           : runtime.data?.phase === "checking"

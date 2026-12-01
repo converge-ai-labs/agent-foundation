@@ -57,8 +57,8 @@
   gap: 8px;
   color: var(--a13n-secondary);
 }
-.row [data-slot="select-trigger"],
-.row button[role="combobox"] {
+.row [data-slot="select-trigger"]:not([data-slot="quantity-control"] *),
+.row button[role="combobox"]:not([data-slot="quantity-control"] *) {
   width: auto;
   min-width: 0;
   max-width: 100%;
@@ -72,6 +72,7 @@
 }
 .row [data-slot="button"],
 .row [data-slot="input-control"],
+.row [data-slot="quantity-control"],
 .row [data-slot="select-trigger"],
 .row [data-slot="combobox-trigger"] {
   font-size: var(--a13n-text-body);
@@ -80,7 +81,9 @@
   flex: 0 1 auto;
   text-align: right;
 }
-.row [data-slot="select-trigger"] > span:first-child {
+.row
+  [data-slot="select-trigger"]:not([data-slot="quantity-control"] *)
+  > span:first-child {
   flex: 0 1 auto;
   justify-content: flex-end;
 }
@@ -116,16 +119,18 @@
     gap: 4px 12px;
     padding-block: 8px;
   }
-  .row:has([data-slot="input-control"]) {
+  .row:has([data-slot="input-control"], [data-slot="quantity-control"]) {
     display: grid;
     grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr);
     gap: 8px 16px;
   }
-  .row:has([data-slot="input-control"]) > :first-child {
+  .row:has([data-slot="input-control"], [data-slot="quantity-control"])
+    > :first-child {
     grid-column: 1;
     grid-row: 1;
   }
-  .row:has([data-slot="input-control"]) > :last-child {
+  .row:has([data-slot="input-control"], [data-slot="quantity-control"])
+    > :last-child {
     grid-column: 2;
     grid-row: 1;
     max-width: 100%;

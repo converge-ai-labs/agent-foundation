@@ -4,6 +4,7 @@ import { parse } from "yaml";
 import {
   act,
   cleanup,
+  fireEvent,
   render,
   screen,
   waitFor,
@@ -19,12 +20,13 @@ import { i18n } from "../i18n";
 import { DraftContext, type SourceDraft } from "./drafts";
 
 vi.mock("./editor", () => ({ SourceEditor: () => null }));
-vi.mock("./fields", async () => {
+vi.mock(import("./fields"), async (importOriginal) => {
   const { useEffect } = await import("react");
+  const { ResourceFields } = await importOriginal();
   return {
-    ResourceFields: ({ onReady }: { onReady?: (ready: boolean) => void }) => {
+    ResourceFields: ({ onReady, ...props }) => {
       useEffect(() => onReady?.(true), [onReady]);
-      return null;
+      return props.group === "agents" ? <ResourceFields {...props} /> : <></>;
     },
   };
 });
@@ -91,10 +93,12 @@ function mountEditor(
     }[];
   },
 ) {
-  const path = `${kind}s/${kind}-one.yaml`;
+  const path = kind === "root" ? "config.yaml" : `${kind}s/${kind}-one.yaml`;
   const content =
     upgrade?.content ??
-    `kind: ${kind}\nid: ${kind}-one\nname: Example\ncustom: keep\n`;
+    (kind === "root"
+      ? 'schema_version: "1"\n'
+      : `kind: ${kind}\nid: ${kind}-one\nname: Example\ncustom: keep\n`);
   const drafts = new Map<string, SourceDraft>([
     [
       path,
@@ -108,18 +112,29 @@ function mountEditor(
   ]);
   if (upgrade) drafts.clear();
   const client = {
-    GET: vi.fn(async () => ({
-      data: {
-        content,
-        writable: true,
-        content_available: true,
-        source_digest: "original",
-        resource_kind: kind,
-        upgraded_capabilities: upgrade?.capabilities,
-      },
+    GET: vi.fn(async (requestPath) => ({
+      data:
+        requestPath === "/api/configuration/sources"
+          ? { sources: [] }
+          : requestPath === "/api/selectors"
+            ? { agents: [], models: [], environments: [] }
+            : requestPath === "/api/catalog"
+              ? []
+              : {
+                  content,
+                  writable: true,
+                  content_available: true,
+                  source_digest: "original",
+                  resource_kind: kind,
+                  upgraded_capabilities: upgrade?.capabilities,
+                },
     })),
     POST: vi.fn(async () => ({ data: {} })),
-    PUT: vi.fn(async () => ({ data: { source_digest: "saved" } })),
+    PUT: vi.fn(
+      async (_path: string, _request: { body: { content: string } }) => ({
+        data: { source_digest: "saved" },
+      }),
+    ),
   };
   render(
     <QueryClientProvider
@@ -130,7 +145,11 @@ function mountEditor(
       <TransportContext value={{ client } as unknown as Transport}>
         <DraftContext value={drafts}>
           <MemoryRouter>
-            <SourceDocument path={path} isNew={isNew} />
+            <SourceDocument
+              path={path}
+              isNew={isNew}
+              group={kind === "root" ? "agents" : undefined}
+            />
           </MemoryRouter>
         </DraftContext>
       </TransportContext>
@@ -157,6 +176,28 @@ it("creates a model directly without requiring a separate validation step", asyn
   expect(client.POST).not.toHaveBeenCalled();
   expect(drafts.get(path)?.digest).toBe("saved");
   expect(screen.getByRole("status").textContent).toBe("Saved");
+});
+
+it("blocks saving the last valid YAML while a duration draft is invalid", async () => {
+  const { client, user } = mountEditor("root", false);
+  const wait = await screen.findByRole<HTMLInputElement>("spinbutton", {
+    name: "Foreground wait",
+  });
+  fireEvent.input(wait, { target: { value: "6" } });
+  fireEvent.input(wait, { target: { value: "-1" } });
+  const invalid = vi.fn();
+  wait.addEventListener("invalid", invalid);
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  expect(invalid).toHaveBeenCalled();
+  expect(wait.value).toBe("-1");
+  expect(client.PUT).not.toHaveBeenCalled();
+
+  fireEvent.paste(wait, { clipboardData: { getData: () => "0.5m" } });
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(client.PUT).toHaveBeenCalledTimes(1));
+  expect(client.PUT.mock.calls[0][1].body.content).toContain(
+    "foreground_wait_seconds: 30",
+  );
 });
 
 it("checks without saving and keeps a rejected draft available for repair", async () => {

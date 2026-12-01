@@ -740,7 +740,7 @@ it("shows download, verification and isolation progress; cancels and retries bef
   fireEvent.click(screen.getByRole("button", { name: "Sandbox" }));
   await screen.findByRole("progressbar", { name: "envd download" });
   expect(
-    screen.getAllByText("Downloading envd… 1 MB / 2 MB").length,
+    screen.getAllByText("Downloading envd… 1 MiB / 2 MiB").length,
   ).toBeGreaterThan(0);
   expect(
     (

@@ -1,5 +1,5 @@
-import { useId, useState } from "react";
-import { Button, Input } from "a13n-ui";
+import { useId } from "react";
+import { Button, UnitInput } from "a13n-ui";
 import {
   ArrowCounterClockwise,
   ChatCircle,
@@ -9,7 +9,6 @@ import { useAppearance } from "../appearance/react";
 import {
   regions,
   sizeRules,
-  validSize,
   type SizeRegion,
   type Theme,
 } from "../appearance/model";
@@ -22,6 +21,7 @@ import {
 import markdown from "../conversations/markdown.module.css";
 import navigation from "../shell/navigation-row.module.css";
 import styles from "./appearance.module.css";
+import { useQuantityCopy } from "./quantity-input";
 
 const labels: Record<SizeRegion, string> = {
   navigation: "Navigation",
@@ -45,12 +45,7 @@ function SizeControl({ region }: { region: SizeRegion }) {
   const value = appearance.sizes[region];
   const rule = sizeRules[region];
   const id = useId();
-  const [draft, setDraft] = useState<string | null>(null);
-  const commit = () => {
-    if (draft !== null && validSize(region, Number(draft)))
-      store.setSize(region, Number(draft));
-    setDraft(null);
-  };
+  const { messages, locale } = useQuantityCopy();
   return (
     <SettingsRow
       label={t(labels[region])}
@@ -59,37 +54,33 @@ function SizeControl({ region }: { region: SizeRegion }) {
       className={styles.sizeRow}
     >
       <div className={styles.sizeControl}>
-        <Input
+        <UnitInput
           id={id}
-          type="number"
+          label={t(labels[region])}
+          aria-describedby={`${id}-description`}
           inputMode="numeric"
+          suffix="px"
           min={rule.min}
           max={rule.max}
           step={1}
-          value={draft ?? value}
-          onChange={(event) => {
-            const text = event.target.value;
-            setDraft(text);
-            if (validSize(region, Number(text)))
-              store.setSize(region, Number(text));
-          }}
-          onBlur={commit}
-          onKeyDown={(event) => {
-            if (event.key === "Enter") commit();
+          value={value}
+          messages={messages}
+          locale={locale}
+          required
+          validValuesOnly
+          revertInvalidOnExit
+          onValueChange={(size) => {
+            if (size !== undefined) store.setSize(region, size);
           }}
         />
-        <span className={styles.unit}>px</span>
         <Button
           variant="ghost"
           size="icon"
           aria-label={t("Reset {{region}} font size", {
             region: t(labels[region]),
           })}
-          disabled={value === rule.default && draft === null}
-          onClick={() => {
-            setDraft(null);
-            store.setSize(region, rule.default);
-          }}
+          disabled={value === rule.default}
+          onClick={() => store.setSize(region, rule.default)}
         >
           <ArrowCounterClockwise size={16} />
         </Button>

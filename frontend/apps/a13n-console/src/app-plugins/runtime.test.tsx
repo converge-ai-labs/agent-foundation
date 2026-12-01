@@ -275,6 +275,44 @@ it("lets a contributed page label and validate shared fields", async () => {
   await user.click(screen.getByRole("button", { name: "Preview report" }));
   expect(await screen.findByText("Preview ready")).toBeTruthy();
 });
+it("lets a contributed page edit and render measured values through the Console bridge", async () => {
+  const user = userEvent.setup();
+  mount("/apps/acme.reports/quantities");
+  const capacity = await screen.findByRole("spinbutton", {
+    name: "Report capacity",
+  });
+  const paste = (input: HTMLElement, text: string) =>
+    fireEvent.paste(input, { clipboardData: { getData: () => text } });
+  paste(capacity, "4 GiB");
+  paste(screen.getByRole("spinbutton", { name: "Report delay" }), "1.5m");
+  expect(
+    screen.getByRole("combobox", { name: "Report capacity unit" }).textContent,
+  ).toBe("GiB");
+  expect(
+    screen.getByRole("combobox", { name: "Report delay unit" }).textContent,
+  ).toBe("min");
+  expect(screen.getByText("1 minute 30 seconds")).toBeTruthy();
+  expect(screen.getByText("4 GiB")).toBeTruthy();
+
+  await user.type(
+    screen.getByRole("spinbutton", { name: "Completion threshold" }),
+    "90",
+  );
+  await user.type(
+    screen.getByRole("spinbutton", { name: "Preview width" }),
+    "640",
+  );
+  await user.click(screen.getByRole("combobox", { name: "Report items unit" }));
+  await user.click(await screen.findByRole("option", { name: "Dozens" }));
+  await user.type(
+    screen.getByRole("spinbutton", { name: "Report items" }),
+    "100",
+  );
+  expect(screen.getByTestId("quantities").textContent).toBe(
+    "4 GiB / 90 / 90 / 640 / 1,200",
+  );
+});
+
 it("keeps core navigation usable after an App render failure", async () => {
   vi.spyOn(console, "error").mockImplementation(() => {});
   mount("/apps/acme.reports/failure");

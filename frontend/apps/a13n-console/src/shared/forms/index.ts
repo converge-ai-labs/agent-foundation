@@ -25,9 +25,13 @@ export {
   ByteSizeInput,
   DurationField,
   DurationInput,
-  QuantityInput,
   UnitInput,
   UnitNumberField,
+  type ByteSizeFieldProps,
+  type ByteSizeInputProps,
+  type DurationFieldProps,
+  type DurationInputProps,
+  type UnitNumberFieldProps,
 } from "./quantity-input";
 export { SchemaFields, withSchemaValues } from "./schema-fields";
 export { SecretReveal } from "./secret-reveal";

@@ -12,7 +12,7 @@
   [data-slot="select-trigger"],
   [data-slot="select-button"],
   [data-slot="combobox-trigger"][role="combobox"]
-) {
+):not([data-slot="quantity-control"] > *) {
   width: fit-content;
   min-width: min(7.5rem, 100%);
   max-width: min(28rem, 100%);

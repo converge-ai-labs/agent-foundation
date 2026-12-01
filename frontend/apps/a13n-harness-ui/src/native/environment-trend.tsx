@@ -1,3 +1,4 @@
+import { formatBytes } from "a13n-ui";
 import { useTranslation } from "../i18n";
 import { useId, useState, type PointerEvent } from "react";
 import type { Schema } from "../transport/client";
@@ -9,12 +10,7 @@ export type TimeRange = { start: number; end: number };
 export const percent = (value: number | null | undefined) =>
   value == null ? "—" : `${value.toFixed(1)}%`;
 export function bytes(value: number | null | undefined): string {
-  if (value == null) return "—";
-  const unit =
-    value > 0
-      ? Math.max(0, Math.min(4, Math.floor(Math.log(value) / Math.log(1024))))
-      : 0;
-  return `${(value / 1024 ** unit).toFixed(unit ? 1 : 0)} ${["B", "KiB", "MiB", "GiB", "TiB"][unit]}`;
+  return value == null ? "—" : formatBytes(value);
 }
 export const timeLabel = (minute: number) =>
   new Date(minute * 60000).toLocaleTimeString([], {

@@ -1,6 +1,6 @@
 import { useTranslation } from "../i18n";
 import { acpPresetBrand, ModelIdentity } from "../shell/model-identity";
-import { useCallback, useContext, useEffect, useState } from "react";
+import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import {
@@ -28,6 +28,7 @@ import { SourceEditor } from "./editor";
 import { McpTools } from "./mcp-tools";
 import { AcpAuth, type AcpConnectionStatus } from "./acp-auth";
 import { ResourceFields, type RootSettingsGroup } from "./fields";
+import { reportQuantityValidity } from "./quantity-input";
 import { BrowserConfigurationFields } from "./browser-runtime";
 import {
   applyAgentCapabilityUpgrade,
@@ -516,6 +517,7 @@ export function SourceDocument({
   );
   const [notice, setNotice] = useState("");
   const [modelReady, setModelReady] = useState(false);
+  const configurationForm = useRef<HTMLDivElement>(null);
   const [deleting, setDeleting] = useState(false);
   const [replacing, setReplacing] = useState(false);
   const source = useQuery({
@@ -806,7 +808,7 @@ export function SourceDocument({
         </details>
       )}
       {canEdit && (
-        <div className={styles.configurationForm}>
+        <div className={styles.configurationForm} ref={configurationForm}>
           {acpAgentId && !executableDirty && (
             <AcpAuth
               key={acpKey}
@@ -910,7 +912,10 @@ export function SourceDocument({
                     variant="outline"
                     loading={validate.isPending}
                     disabled={save.isPending}
-                    onClick={() => validate.mutate(draft!.content)}
+                    onClick={() => {
+                      if (reportQuantityValidity(configurationForm.current))
+                        validate.mutate(draft!.content);
+                    }}
                   >
                     {t("Check settings")}
                   </Button>
@@ -967,6 +972,7 @@ export function SourceDocument({
               loading={save.isPending}
               disabled={!dirty || (kind === "model" && !modelReady)}
               onClick={() => {
+                if (!reportQuantityValidity(configurationForm.current)) return;
                 const current = draft!;
                 const content =
                   kind === "model"

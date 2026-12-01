@@ -2,6 +2,7 @@ import {
   createContext,
   useContext,
   useEffect,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -17,6 +18,7 @@ import {
 } from "./transport/client";
 import { ErrorNotice, PageHeader } from "./shell/ui";
 import { BotFields } from "./configuration/bot-fields";
+import { reportQuantityValidity } from "./configuration/quantity-input";
 import { DraftContext } from "./configuration/drafts";
 import { useRootConfiguration } from "./configuration/root-configuration";
 import { readDocument, updateDocument } from "./configuration/documents";
@@ -149,6 +151,7 @@ export function BotSetupProvider({ children }: { children: ReactNode }) {
 export function BotSetup() {
   const { t } = useTranslation();
   const setup = useContext(BotSetupContext);
+  const fields = useRef<HTMLFieldSetElement>(null);
   if (!setup) throw new Error("Bot setup is missing.");
   const {
     root,
@@ -162,6 +165,9 @@ export function BotSetup() {
     setActive,
   } = setup;
   useEffect(() => setActive(true), [setActive]);
+  const submit = () => {
+    if (reportQuantityValidity(fields.current)) enable.mutate();
+  };
   return (
     <main className={styles.setup}>
       <PageHeader
@@ -172,6 +178,7 @@ export function BotSetup() {
       />
       {root.data?.content && (
         <fieldset
+          ref={fields}
           className={styles.setupFields}
           disabled={enable.isPending || uncertain}
           inert={enable.isPending || uncertain}
@@ -189,7 +196,7 @@ export function BotSetup() {
       <ErrorNotice error={root.error} retry={() => void root.refetch()} />
       <ErrorNotice
         error={check.error || enable.error}
-        retry={!uncertain ? () => enable.mutate() : undefined}
+        retry={!uncertain ? submit : undefined}
       />
       {root.data && !root.data.writable && (
         <p role="status">{t("Global settings are read-only.")}</p>
@@ -211,7 +218,7 @@ export function BotSetup() {
         ) : (
           <Button
             disabled={!root.data?.writable || !canEnable || enable.isPending}
-            onClick={() => enable.mutate()}
+            onClick={submit}
           >
             {enable.isPending ? t("Saving…") : t("Turn on Bot")}
           </Button>

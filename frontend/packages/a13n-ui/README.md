@@ -47,6 +47,14 @@ SettingsRow pairs explanatory copy with a control and stacks them in narrow cont
 
 Applications own translations, navigation, persistence, data fetching, and domain state. Keep those concerns out of the shared package. Prefer Tailwind semantic utilities and `cn` for composition; preserve CSS Modules only where they clarify application-specific layouts.
 
+## Measured values
+
+`QuantityInput` composes a number and an inline unit picker in one frame. Pass the controlled wire `value`, `onValueChange`, labeled unit `options`, and `decompose`, `compose`, and `format` functions. Supply `parse` to accept amount-and-unit pastes. Bounds (`min`, `max`, `exclusiveMin`, and `exclusiveMax`) use wire units; `allowFloat` opts in to fractional wire values. `defaultValue` shows an inherited placeholder, while `defaultUnit` selects the initial unit of an empty control without an inherited default.
+
+`UnitInput` uses the same numeric control with a fixed `prefix` or `suffix`, such as `$`, `%`, or `px`. Its affixes are display only. Both controls expose native form validation and support app-owned `messages`; `QuantityInput` also accepts a translated `unitLabel`. By default, representable drafts reach the parent and native validity gates form submission. Set `validValuesOnly` to keep locally invalid edits out of immediate-apply callbacks. External `validationError` messages remain visible without blocking edits that can resolve them. Combine `validValuesOnly` and `revertInvalidOnExit` for a fixed-unit setting that restores its last accepted value on blur or Enter.
+
+The `composeBytes` / `decomposeBytes` and `composeDuration` / `decomposeDuration` helpers convert between an amount and its wire value without rounding the stored value. Pair them with `availableByteUnits` / `availableDurationUnits`, `bytePlaceholder` / `durationPlaceholder`, and `parseByteInput` / `parseDurationInput`. For read-only values use `formatBytes` or `formatCount`; `splitDuration` supplies signed unit counts for application-owned duration formatting and pluralization. These helpers accept and return portable values; application translations stay in the application. See the [Measured Values and Units contract](../../../spec/frontend/design-system.md#measured-values-and-units) and the [live showcase examples](dev/quantity-controls.tsx).
+
 ## Registry updates
 
 `coss-source.json` records the imported registry revision and local changes. Review upstream diffs before updating imported sources. Keep application-specific behavior in `src/patterns`, and the Coss semantic theme in `src/styles/theme.css`.

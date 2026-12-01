@@ -61,7 +61,7 @@ Groups follow identity, connection/storage, behavior and advanced controls. Use 
 | Long text / JSON                          | Label above, full writing width; borderless soft surface with bounded internal scroll                            |
 | Choice trigger                            | Content width within readable bounds, one trailing chevron; long selected names truncate, menus may be wider     |
 
-Measured values use one bordered amount-and-unit control or an unboxed formatted value when read-only. Unit pickers keep the typed amount and reinterpret it in the chosen unit. A blank input instead re-expresses its default in the chosen unit without saving an override. Conversion preserves the canonical wire unit and rejects loss of precision.
+Measured values follow the shared [Measured Values and Units](design-system.md#measured-values-and-units) contract.
 
 Schema choice fields occupy the full row because their label and control already form two columns. Below 420px of container width, choices stack their label, control and explanation; short numeric fields may still share a row.
 

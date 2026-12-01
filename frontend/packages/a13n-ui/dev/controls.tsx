@@ -23,6 +23,7 @@ import {
   TooltipTrigger,
 } from "../src";
 import type { Translate } from "./showcase";
+import { QuantityControls } from "./quantity-controls";
 export function Controls({ t }: { t: Translate }) {
   const [loading, setLoading] = useState(false);
   const [invalid, setInvalid] = useState(false);
@@ -42,6 +43,7 @@ export function Controls({ t }: { t: Translate }) {
           )}
         </p>
       </div>
+      <QuantityControls t={t} />
       <section className="flex flex-col gap-4">
         <h2 className="font-medium">{t("Buttons & feedback", "按钮与反馈")}</h2>
         <div className="flex flex-wrap gap-2">
