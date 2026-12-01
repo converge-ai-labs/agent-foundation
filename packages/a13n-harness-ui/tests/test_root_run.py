@@ -376,7 +376,7 @@ async def test_root_snapshots_do_not_wait_for_unrelated_admission(capture_fails,
                     assert states["running"].state is RootActivityState.running
                     assert states["slow"].state is RootActivityState.inactive
                     assert (await coordinator.latest("terminal")).receipt == terminal
-                    assert set(await coordinator.latest_many(("terminal", "running"))) == {"terminal"}
+                    assert set(await coordinator.latest_summaries(("terminal", "running"))) == {"terminal"}
                     assert await coordinator.interaction_expiry("slow", "a" * 64) is None
                     assert (await coordinator.wait(running.receipt_id, timeout_seconds=0)).receipt == running
                 assert not finished.is_set()

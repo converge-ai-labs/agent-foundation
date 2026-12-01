@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import AsyncGenerator, Callable
-from contextlib import asynccontextmanager, closing
+from contextlib import asynccontextmanager, closing, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol, cast
@@ -47,9 +47,14 @@ class DatabaseSessions(async_sessionmaker[AsyncSession]):
 
     def __init__(self, engine: AsyncEngine) -> None:
         super().__init__(engine, expire_on_commit=False, autoflush=False)
+        capacity = _POOL_SIZE + _MAX_OVERFLOW
+        if capacity < 1:
+            raise ValueError("Database pool capacity must be at least 1.")
         self.write_lock = Lock()
-        # The writer lock owns the remaining pool slot.
-        self.read_slots = Semaphore(_POOL_SIZE + _MAX_OVERFLOW - 1)
+        self._dedicated_writer_slot = capacity > 1
+        # Reserve one pool slot for the serialized writer when capacity allows;
+        # a single-connection pool shares its lone slot between reads and writes.
+        self.read_slots = Semaphore(capacity - 1 if self._dedicated_writer_slot else 1)
 
 
 @dataclass(frozen=True, slots=True)
@@ -130,10 +135,11 @@ async def transaction(factory: DatabaseSessions) -> AsyncGenerator[AsyncSession]
     """Own one short transaction and its session through commit or rollback."""
 
     await checkpoint_if_cancelled()
-    # Queue locally for the reserved slot; BEGIN IMMEDIATE arbitrates other Apps.
+    # Queue locally before checking out a connection; BEGIN IMMEDIATE arbitrates other Apps.
     async with factory.write_lock:
         await checkpoint_if_cancelled()
-        async with _admitted_session(factory) as session:
+        slot = nullcontext() if factory._dedicated_writer_slot else factory.read_slots
+        async with slot, _admitted_session(factory) as session:
             await session.execute(text("BEGIN IMMEDIATE"))
             try:
                 yield session
