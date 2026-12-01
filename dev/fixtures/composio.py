@@ -50,6 +50,7 @@ def tool(version=VERSION):
 def create_app(database: Path) -> FastAPI:
     app = FastAPI()
     faults = {}
+    callbacks = {}
     release_action = asyncio.Event()
     release_completion = asyncio.Event()
     with sqlite3.connect(database) as connection:
@@ -117,6 +118,8 @@ def create_app(database: Path) -> FastAPI:
 
     @app.get("/api/v3.1/triggers_types/{slug}")
     async def event_type(slug: str):
+        if faults.get("event_type_unavailable"):
+            return JSONResponse({}, status_code=503)
         return event_definition if slug == event_definition["slug"] else JSONResponse({}, status_code=404)
 
     @app.get("/api/v3.1/webhook_subscriptions")
@@ -281,6 +284,7 @@ def create_app(database: Path) -> FastAPI:
         if body["auth_config_id"] != "ac_fixture":
             return JSONResponse({}, status_code=400)
         account_id = "ca_" + uuid.uuid4().hex
+        callbacks[account_id] = body["callback_url"]
         with sqlite3.connect(database) as connection:
             connection.execute(
                 "INSERT INTO accounts VALUES (?, ?, ?, ?)",
@@ -378,17 +382,20 @@ def create_app(database: Path) -> FastAPI:
     async def connect_consent(account_id: str):
         with sqlite3.connect(database) as connection:
             exists = connection.execute("SELECT 1 FROM accounts WHERE id = ?", (account_id,)).fetchone()
-        verifier = faults.get("verifier_url")
+        verifier = callbacks.get(account_id)
         if exists is None or not verifier:
             return JSONResponse({}, status_code=400)
+        separator = "&" if "?" in verifier else "?"
         if faults.get("scheme", "OAUTH2") != "OAUTH2":
             with sqlite3.connect(database) as connection:
                 connection.execute("UPDATE accounts SET status = 'ACTIVE' WHERE id = ?", (account_id,))
             return RedirectResponse(
-                verifier + "?" + urlencode({"status": "success", "connected_account_id": account_id}),
+                verifier + separator + urlencode({"status": "success", "connected_account_id": account_id}),
                 status_code=303,
             )
-        return RedirectResponse(verifier + "?" + urlencode({"session_uri": "fixture://" + account_id}), status_code=303)
+        return RedirectResponse(
+            verifier + separator + urlencode({"session_uri": "fixture://" + account_id}), status_code=303
+        )
 
     @app.post("/api/v3.1/tools/execute/{slug}")
     async def execute(slug: str, request: Request):

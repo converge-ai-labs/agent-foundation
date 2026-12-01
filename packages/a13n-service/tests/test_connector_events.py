@@ -49,7 +49,7 @@ def tag(row):
 @pytest.fixture
 async def source(service, monkeypatch, runs_kit):
     await runs_kit.pause_sweeps(service)
-    async with composio_connection(service, monkeypatch) as (_, connection):
+    async with composio_connection(service, monkeypatch, actions=()) as (_, connection):
         provider_id = connection["connector_provider_id"]
         async with transaction(service.runtime.storage) as db:
             row = await db.get_one(ConnectionRow, connection["id"])

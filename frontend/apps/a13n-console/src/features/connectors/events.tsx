@@ -1,17 +1,18 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { EventWebhook, useEventWebhook } from "./event-webhook";
 import {
-  Button,
-  ChoiceField,
-  FormField,
-  Input,
-  SettingsSection,
-} from "a13n-ui";
+  EventTargetFields,
+  eventTargetDraft,
+  eventTarget,
+  validEventTarget,
+} from "./event-target";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Button, ChoiceField, FormField, Input } from "a13n-ui";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router";
 import { useClient } from "../../auth/context";
 import { useWorkspace } from "../../layout/workspace";
-import { allPages, data, ifMatch, rowTag, type Schema } from "../../shared/api";
+import { data, ifMatch, rowTag, type Schema } from "../../shared/api";
 import { ErrorNotice, Loading, Timestamp } from "../../shared/feedback";
 import {
   FormActions,
@@ -43,17 +44,7 @@ export function ConnectorEvents({
   const [creating, setCreating] = useState(false);
   const page = useCursor({ connectionId: connection.id });
   const key = ["connector-events", workspace.id, connection.id];
-  const webhook = useQuery({
-    queryKey: [...key, "webhook"],
-    queryFn: ({ signal }) =>
-      api
-        .GET("/api/v1/connector-providers/{provider_id}/event-webhook", {
-          params: { path: { provider_id: providerId } },
-          signal,
-        })
-        .then(data),
-    refetchInterval: (query) => (query.state.data?.operation ? 3000 : false),
-  });
+  const webhook = useEventWebhook(providerId);
   const triggers = useQuery({
     queryKey: [...key, "triggers", page.cursor],
     queryFn: ({ signal }) =>
@@ -73,26 +64,6 @@ export function ConnectorEvents({
       query.state.data?.items.some((item) => item.operation_kind)
         ? 3000
         : false,
-  });
-  const configure = useMutation({
-    mutationFn: async (rotate: boolean) => {
-      if (!webhook.data) return;
-      return data(
-        await api.POST(
-          "/api/v1/connector-providers/{provider_id}/event-webhook",
-          {
-            params: {
-              path: { provider_id: providerId },
-              query: { rotate },
-              header: ifMatch(
-                rowTag({ id: providerId, version: webhook.data.version }),
-              ),
-            },
-          },
-        ),
-      );
-    },
-    onSettled: () => cache.invalidateQueries({ queryKey: key }),
   });
   const transition = useMutation({
     mutationFn: async ({
@@ -114,62 +85,7 @@ export function ConnectorEvents({
   });
   return (
     <div className={styles.stack}>
-      <SettingsSection
-        title={t("Event delivery")}
-        description={t(
-          "Receive events from this account and optionally start an agent.",
-        )}
-      >
-        {webhook.isPending ? (
-          <Loading variant="form" rows={1} />
-        ) : webhook.error ? (
-          <ErrorNotice error={webhook.error} />
-        ) : (
-          <>
-            <p>
-              {webhook.data?.configured
-                ? t("The provider callback is configured.")
-                : t(
-                    "Configure the provider callback before creating subscriptions.",
-                  )}
-            </p>
-            {webhook.data?.url ? (
-              <code className={styles.url}>{webhook.data.url}</code>
-            ) : (
-              <p>{t("Ask an operator to configure the public event URL.")}</p>
-            )}
-            {webhook.data?.operation && (
-              <p role="status">{t("Updating callback…")}</p>
-            )}
-            {webhook.data?.failure && (
-              <p role="alert">{webhook.data.failure}</p>
-            )}
-            {can("admin") && (
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={
-                  !webhook.data?.url ||
-                  (!!webhook.data.operation && !webhook.data.retryable) ||
-                  configure.isPending
-                }
-                onClick={() =>
-                  configure.mutate(
-                    !!webhook.data?.configured && !webhook.data?.retryable,
-                  )
-                }
-              >
-                {webhook.data?.retryable
-                  ? t("Retry callback setup")
-                  : webhook.data?.configured
-                    ? t("Rotate signing key")
-                    : t("Configure callback")}
-              </Button>
-            )}
-            {configure.error && <ErrorNotice error={configure.error} />}
-          </>
-        )}
-      </SettingsSection>
+      <EventWebhook providerId={providerId} />
       <div className={styles.heading}>
         <h3>{t("Event subscriptions")}</h3>
         {can("write") && !creating && (
@@ -308,18 +224,7 @@ function TriggerForm({
   const [name, setName] = useState(trigger?.name ?? ""),
     [eventType, setType] = useState(trigger?.event_type ?? "");
   const [parameters, setParameters] = useState<Record<string, unknown>>({});
-  const [mode, setMode] = useState(trigger?.target.mode ?? "store_only");
-  const target =
-    trigger?.target.mode !== "store_only" ? trigger?.target : undefined;
-  const [agentId, setAgent] = useState(target?.agent_id ?? ""),
-    [principalId, setPrincipal] = useState(target?.principal_id ?? "");
-  const [sessionId, setSession] = useState(
-    target?.mode === "new_thread" ? (target.session_id ?? "") : "",
-  );
-  const [threadId, setThread] = useState(
-    target?.mode === "thread" ? target.thread_id : "",
-  );
-  const [instruction, setInstruction] = useState(target?.instruction ?? "");
+  const [target, setTarget] = useState(() => eventTargetDraft(trigger?.target));
   const definitions = useQuery({
     queryKey: [
       "connector-event-types",
@@ -341,54 +246,12 @@ function TriggerForm({
         )
         .then(data),
   });
-  const agents = useQuery({
-    queryKey: ["connector-event-agents", workspace.id],
-    enabled: mode !== "store_only" && can("admin"),
-    queryFn: ({ signal }) =>
-      allPages((cursor) =>
-        api
-          .GET("/api/v1/agents", {
-            params: { query: { cursor, limit: 100 } },
-            signal,
-          })
-          .then(data),
-      ),
-  });
-  const accounts = useQuery({
-    queryKey: ["connector-event-accounts", workspace.id],
-    enabled: mode !== "store_only" && can("admin"),
-    queryFn: ({ signal }) =>
-      allPages((cursor) =>
-        api
-          .GET("/api/v1/workspaces/{workspace_id}/service-accounts", {
-            params: {
-              path: { workspace_id: workspace.id },
-              query: { cursor, limit: 100 },
-            },
-            signal,
-          })
-          .then(data),
-      ),
-  });
   const definition = definitions.data?.items.find(
     (item) => item.key === eventType,
   );
   const save = useMutation({
     mutationFn: async () => {
-      const selectedTarget: Schema["TriggerCreate"]["target"] =
-        mode !== "store_only"
-          ? {
-              ...(mode === "new_thread"
-                ? { mode, session_id: sessionId.trim() }
-                : { mode, thread_id: threadId.trim() }),
-              agent_id: agentId,
-              principal_id: principalId,
-              ...(target?.agent_id === agentId
-                ? { agent_revision_id: target.agent_revision_id }
-                : {}),
-              ...(instruction ? { instruction } : {}),
-            }
-          : { mode: "store_only" };
+      const selectedTarget = eventTarget(target, trigger?.target);
       if (trigger)
         return data(
           await api.PATCH("/api/v1/connector-triggers/{trigger_id}", {
@@ -464,94 +327,13 @@ function TriggerForm({
           )}
         </>
       )}
-      <ChoiceField
-        label={t("When an event arrives")}
-        value={mode}
-        onValueChange={(value) =>
-          setMode(value as "store_only" | "new_thread" | "thread")
-        }
-        options={[
-          { value: "store_only", label: t("Save event") },
-          ...(can("admin")
-            ? [
-                { value: "new_thread", label: t("New thread each time") },
-                { value: "thread", label: t("Reuse one thread") },
-              ]
-            : []),
-        ]}
-      />
-      {mode !== "store_only" && (
-        <>
-          {mode === "new_thread" ? (
-            <FormField
-              label={t("Session ID")}
-              description={t(
-                "Each event creates a new thread in this session.",
-              )}
-            >
-              <Input
-                required
-                value={sessionId}
-                onChange={(event) => setSession(event.target.value)}
-              />
-            </FormField>
-          ) : (
-            <FormField
-              label={t("Thread ID")}
-              description={t(
-                "Each event queues a message for a new run in this thread.",
-              )}
-            >
-              <Input
-                required
-                value={threadId}
-                onChange={(event) => setThread(event.target.value)}
-              />
-            </FormField>
-          )}
-          {agents.error && <ErrorNotice error={agents.error} />}
-          {accounts.error && <ErrorNotice error={accounts.error} />}
-          <ChoiceField
-            label={t("Agent")}
-            value={agentId}
-            onValueChange={setAgent}
-            options={(agents.data ?? []).map((agent) => ({
-              value: agent.id,
-              label: agent.name,
-            }))}
-          />
-          <ChoiceField
-            label={t("Service account")}
-            value={principalId}
-            onValueChange={setPrincipal}
-            options={(accounts.data ?? [])
-              .filter((account) => account.status === "active")
-              .map((account) => ({ value: account.id, label: account.name }))}
-          />
-          <FormField label={t("Instructions")}>
-            <Input
-              value={instruction}
-              onChange={(event) => setInstruction(event.target.value)}
-            />
-          </FormField>
-          <p className={styles.note}>
-            {t(
-              "The agent revision is fixed when you save. Events already accepted keep their saved target.",
-            )}
-          </p>
-        </>
-      )}
+      <EventTargetFields value={target} onChange={setTarget} />
       {save.error && <ErrorNotice error={save.error} />}
       <FormActions
         pending={save.isPending}
         onCancel={onClose}
         label={t("Save")}
-        disabled={
-          (!trigger && !definition) ||
-          (mode !== "store_only" && (!agentId || !principalId)) ||
-          (mode === "new_thread" && !sessionId.trim()) ||
-          (mode === "thread" && !threadId.trim())
-        }
+        disabled={(!trigger && !definition) || !validEventTarget(target)}
       />
     </form>
   );

@@ -1,8 +1,15 @@
+import {
+  EventPicker,
+  selectedEvents,
+  type EventSelection,
+} from "./event-picker";
+import { subscriptionPlan, subscriptionStore } from "./event-drafts";
+import { useEventWebhook } from "./event-webhook";
 import { Button, FormField, Input } from "a13n-ui";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { useClient } from "../../auth/context";
+import { useAuth, useClient } from "../../auth/context";
 import { useWorkspace } from "../../layout/workspace";
 import { data, ifMatch, rowTag, type Schema } from "../../shared/api";
 import { ErrorNotice, Loading } from "../../shared/feedback";
@@ -28,11 +35,13 @@ export function ConnectionSetup({
   onStarted,
   children,
 }: SetupTarget & { onStarted?: () => void; children?: ReactNode }) {
+  const auth = useAuth();
   const client = useClient(),
     { workspace, basePath } = useWorkspace(),
     cache = useQueryClient(),
     { t } = useTranslation();
   const created = useRef(connection);
+  const [events, setEvents] = useState<EventSelection[]>([]);
   const saved =
     connection && "app" in connection.config ? connection.config : undefined;
   const [name, setName] = useState(connection?.name ?? connector?.name ?? ""),
@@ -41,6 +50,7 @@ export function ConnectionSetup({
   const providerId = connection?.connector_provider_id ?? provider!.id;
   const app = saved?.app ?? connector!.key;
   const appPath = { provider_id: providerId, app };
+  const webhook = useEventWebhook(providerId, events.length > 0);
   const definition = useQuery({
     queryKey: ["connector-setup-catalog", workspace.id, providerId, app],
     queryFn: ({ signal }) =>
@@ -84,7 +94,13 @@ export function ConnectionSetup({
         );
       const configured = withSchemaValues(selected.setup_schema, setup);
       validateSettings(selected.setup_schema, configured);
-      if (!tools.length) throw new Error(t("Select at least one tool."));
+      const subscriptions = selectedEvents(events, t);
+      if (!connection && !tools.length && !subscriptions.length)
+        throw new Error(t("Select at least one tool or event."));
+      if (subscriptions.length && !webhook.data?.configured)
+        throw new Error(
+          t("Configure the provider callback before creating subscriptions."),
+        );
       onStarted?.();
       const config = {
         app,
@@ -124,6 +140,17 @@ export function ConnectionSetup({
             }),
         );
         created.current = target;
+      }
+      if (!connection) {
+        const store = subscriptionStore(
+          auth.data!.user.value.id,
+          workspace.id,
+          target.id,
+        );
+        // Storage failure must stop navigation, so selected subscriptions cannot silently disappear.
+        if (subscriptions.length)
+          store.write(subscriptionPlan(target.id, subscriptions));
+        else store.clear();
       }
       return startBrowserAuthorization(client, target, basePath);
     },
@@ -205,6 +232,15 @@ export function ConnectionSetup({
                   value={tools}
                   disabled={launch.isPending}
                   onChange={setPicked}
+                />
+              )}
+              {!connection && (
+                <EventPicker
+                  providerId={providerId}
+                  app={app}
+                  value={events}
+                  onChange={setEvents}
+                  disabled={launch.isPending}
                 />
               )}
             </>

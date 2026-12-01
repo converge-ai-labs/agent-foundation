@@ -107,3 +107,28 @@ async def test_connector_creation_reports_trusted_setup_without_partial_resource
     assert result.proposed_connection == body
     assert (await tools.list_connections(context(service))).items == []
     assert "private-provider-key" not in result.model_dump_json()
+
+
+async def test_event_only_connection_authorizes_and_remains_toolless(service, monkeypatch):
+    from a13n_service.resources.connections.schemas import ConnectorConfig, exposed_tools
+
+    from .test_connections import complete_account, composio_connection, post
+
+    async with composio_connection(service, monkeypatch, actions=()) as (composio, created):
+        await post(
+            service,
+            f"/connections/{created['id']}/authorize",
+            {},
+            **{"If-Match": etag(created["id"], created["version"])},
+        )
+        assert (await complete_account(service, composio))["status"] == "ready"
+        current = await tools.get_connection(context(service), connection_id=created["id"])
+        assert current.status == "ready" and current.configuration.actions == ()
+        updated = await tools.update_connection(
+            context(service),
+            connection_id=current.id,
+            expected_version=etag(current.id, current.version),
+            body=ConnectionChanges(actions=()),
+        )
+        assert updated.credential_configured and updated.configuration.actions == ()
+        assert exposed_tools(ConnectorConfig(app="github", actions=())) == ()

@@ -126,3 +126,16 @@ it.each([
   expect(takeCallback()).toBeNull();
   expect(window.location.search).toBe("");
 });
+
+it("restores real workspace IDs after authorization", () => {
+  sessionStorage.setItem(
+    "a13n.connection-authorization",
+    JSON.stringify({
+      ...context,
+      returnPath: "/workspace/ws_fixture/connections",
+    }),
+  );
+  expect(readAuthorization()?.returnPath).toBe(
+    "/workspace/ws_fixture/connections",
+  );
+});
