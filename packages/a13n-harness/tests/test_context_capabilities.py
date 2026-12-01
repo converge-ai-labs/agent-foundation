@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 from a13n_harness import AgentSpec as HarnessAgentSpec
 from a13n_harness import (
+    DeferredToolResume,
     HarnessBuilder,
     HarnessEvent,
     HarnessExtensionEvent,
@@ -68,7 +69,7 @@ from a13n_harness.providers.environment.direct_local.configuration import (
 )
 from a13n_harness.state import AgentContextStateSnapshot, CapabilityState
 from a13n_harness.tool_execution import ToolExecutionRuntime
-from pydantic_ai import ModelRetry
+from pydantic_ai import ModelRetry, Tool
 from pydantic_ai.agent.spec import AgentSpec
 from pydantic_ai.capabilities import Capability
 from pydantic_ai.messages import (
@@ -1893,6 +1894,149 @@ async def test_file_context_caches_live_failures_after_activation(tmp_path: Path
             )
         assert environment.select_files("AGENTS.md") != initial
     assert calls == ["read", "list"]
+
+
+@pytest.mark.parametrize(
+    ("tokens", "window", "ratio", "initial_input", "configuration", "expected"),
+    [
+        (64_000, 200_000, 0.65, True, None, True),
+        (63_999, 200_000, 0.65, True, None, False),
+        (20_800, 32_000, 0.65, True, None, True),
+        (12_000, 200_000, 0.65, True, HandoffConfiguration(summary_reminder_tokens=12_000), True),
+        (22_000, 32_000, 0.65, True, HandoffConfiguration(summary_reminder_tokens=25_000), False),
+        (82_000, 200_000, 0.65, True, HandoffConfiguration(include_summary_reminder=False), False),
+        (82_000, 200_000, 0.65, True, HandoffConfiguration(max_reminder_bytes=256), False),
+        (82_000, 200_000, None, True, None, False),
+        (82_000, None, 0.65, True, None, False),
+        (82_000, 200_000, 0.65, False, None, False),
+        (0, 200_000, 0.65, True, None, False),
+    ],
+)
+async def test_new_task_summary_reminder_only_precedes_the_first_request(
+    tokens: int,
+    window: int | None,
+    ratio: float | None,
+    initial_input: bool,
+    configuration: HandoffConfiguration | None,
+    expected: bool,
+) -> None:
+    seen: list[str] = []
+
+    async def stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str | DeltaToolCalls]:
+        del info
+        seen.append(_user_text([messages[-1]]))
+        if len(seen) == 1 and expected:
+            yield {
+                0: DeltaToolCall(
+                    name="summarize",
+                    json_args=json.dumps({"content": "Keep the verified result."}),
+                    tool_call_id="summary-1",
+                )
+            }
+            return
+        yield "done"
+
+    executable = HarnessBuilder().build(
+        HarnessAgentSpec(
+            model_characteristics=HarnessModelCharacteristics(
+                context_window_tokens=window, proactive_context_management_threshold=ratio
+            )
+        ),
+        output_type=str,
+        model=FunctionModel(stream_function=stream),
+        capabilities=(HandoffCapability(configuration),),
+    )
+    previous_state = HarnessState.new(
+        message_history=(
+            ModelRequest(parts=[UserPromptPart("Earlier task")]),
+            ModelResponse(parts=[TextPart("Earlier result")], usage=RequestUsage(input_tokens=tokens)),
+        )
+    )
+    result = await executable.run(
+        "New assignment",
+        previous_state=previous_state,
+        bindings=RunBindings.embedded(task_summary_reminder="initial_input" if initial_input else "inline_children"),
+    )
+
+    assert result.output_or_raise() == "done"
+    assert ('<context-reminder source="a13n.handoff">' in seen[0]) is expected
+    if expected:
+        assert window is not None
+        assert f"Last observed context: {tokens:,} tokens." in seen[0]
+        assert f"Model context window: {window:,} tokens ({tokens / window:.0%})." in seen[0]
+        assert len(seen) == 2
+        assert "Keep the verified result." in seen[1]
+        assert "New assignment" in seen[1]
+        assert "<context-reminder" not in seen[1]
+
+
+async def test_new_task_summary_reminder_is_not_duplicated_on_recovery() -> None:
+    calls: list[str] = []
+
+    async def stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
+        del info
+        calls.append(_user_text(messages))
+        if len(calls) == 1:
+            raise ConnectionResetError("Retry generation")
+        yield "done"
+
+    executable = HarnessBuilder().build(
+        HarnessAgentSpec(model_characteristics=HarnessModelCharacteristics(context_window_tokens=200_000)),
+        output_type=str,
+        model=FunctionModel(stream_function=stream),
+        capabilities=(HandoffCapability(),),
+        model_recovery=ModelRecoveryPolicy(
+            enabled=True, max_attempts=2, backoff_initial_seconds=0, backoff_max_seconds=0
+        ),
+    )
+    result = await executable.run(
+        "New task",
+        bindings=RunBindings.embedded(task_summary_reminder="initial_input"),
+        previous_state=HarnessState.new(
+            message_history=(
+                ModelRequest(parts=[UserPromptPart("Old task")]),
+                ModelResponse(parts=[TextPart("Old answer")], usage=RequestUsage(input_tokens=82_000)),
+            )
+        ),
+    )
+    assert result.output_or_raise() == "done"
+    assert [call.count("Last observed context:") for call in calls] == [1, 1]
+
+
+async def test_deferred_resume_skips_summary_reminders_at_the_exact_boundary() -> None:
+    requests: list[ModelMessage] = []
+
+    async def stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str | DeltaToolCalls]:
+        del info
+        requests.append(messages[-1])
+        if len(requests) == 1:
+            yield {0: DeltaToolCall(name="action", json_args="{}", tool_call_id="approval")}
+            return
+        yield "done"
+
+    async def action() -> str:
+        return "approved"
+
+    executable = HarnessBuilder().build(
+        HarnessAgentSpec(model_characteristics=HarnessModelCharacteristics(context_window_tokens=200_000)),
+        output_type=str,
+        model=FunctionModel(stream_function=stream),
+        capabilities=(
+            Capability(tools=[Tool(action, requires_approval=True)], id="approval-test"),
+            HandoffCapability(HandoffConfiguration(summary_reminder_tokens=0)),
+        ),
+    )
+    first = await executable.run("Request approval")
+    assert first.deferred is not None
+    result = await executable.run(
+        previous_state=first.state,
+        bindings=RunBindings.embedded(task_summary_reminder="initial_input"),
+        deferred_resume=DeferredToolResume(first.deferred, first.deferred.build_results(approve_all=True)),
+    )
+
+    assert result.output_or_raise() == "done"
+    assert len(requests) == 2
+    assert "<context-reminder" not in _user_text([requests[-1]])
 
 
 async def test_notes_workspace_and_file_context_are_input_only_while_runtime_and_handoff_follow_tools(

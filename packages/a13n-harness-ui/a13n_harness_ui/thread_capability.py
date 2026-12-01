@@ -644,7 +644,9 @@ class ThreadToolController:
         if source_thread_id is None:
             if thread_id == BOT_THREAD_ID:
                 raise ThreadError("Send Bot messages through Bot chat.", code="bot_chat_required")
-            return await self._run_or_steer(thread_id=thread_id, prompt=message, retain_run=retain_run)
+            return await self._run_or_steer(
+                thread_id=thread_id, prompt=message, retain_run=retain_run, task_input=kind == "task"
+            )
         if thread_id in {"bot", BOT_THREAD_ID}:
             if not message.strip() or len(message) > 16384:
                 raise ThreadError(
@@ -689,7 +691,9 @@ class ThreadToolController:
             )
         await self._require_target(source_thread_id, thread_id)
         source = await self._projections.detail(source_thread_id)
-        return await self._run_or_steer(thread_id=thread_id, prompt=_thread_input(source.thread, message))
+        return await self._run_or_steer(
+            thread_id=thread_id, prompt=_thread_input(source.thread, message), task_input=kind == "task"
+        )
 
     async def _run_or_steer(
         self,
@@ -698,6 +702,7 @@ class ThreadToolController:
         prompt: str | tuple[TextContent, ...],
         retain_run: bool = False,
         lifecycle_notice: _LifecycleNotice | None = None,
+        task_input: bool = False,
         retry_completed: bool = True,
     ) -> dict[str, Any]:
         detail = await self._projections.detail(thread_id)
@@ -727,6 +732,7 @@ class ThreadToolController:
                     prompt=prompt,
                     retain_run=retain_run,
                     lifecycle_notice=lifecycle_notice,
+                    task_input=task_input,
                     retry_completed=False,
                 )
             return reply
@@ -736,7 +742,7 @@ class ThreadToolController:
             )
         # Check again at admission in case an active Run suspended after the projection was read.
         receipt = await self._root_runs.submit_prompt(
-            thread_id=thread_id, prompt=prompt, reject_deferred=True, retain_run=retain_run
+            thread_id=thread_id, prompt=prompt, reject_deferred=True, retain_run=retain_run, task_input=task_input
         )
         return {"ok": True, "mode": "run", "receipt": receipt.model_dump(mode="json")}
 
