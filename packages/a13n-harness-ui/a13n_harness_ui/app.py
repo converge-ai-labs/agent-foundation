@@ -36,7 +36,19 @@ from a13n_harness.providers.memory import DirectoryFileStore, MemoryStoreError
 from a13n_harness.providers.model.oauth import GrokCredentials
 from a13n_harness.usage import RunUsageSummary
 from a13n_logging import get_logger
-from anyio import CancelScope, Event, Lock, create_task_group, fail_after, sleep, to_thread
+from anyio import (
+    CancelScope,
+    CapacityLimiter,
+    Event,
+    Lock,
+    WouldBlock,
+    create_task_group,
+    fail_after,
+    move_on_after,
+    sleep,
+    to_thread,
+)
+from anyio.abc import TaskGroup
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter
 from pydantic_ai import BinaryContent, ToolReturn, prices
 from pydantic_ai.capabilities import AbstractCapability
@@ -150,7 +162,7 @@ from a13n_harness_ui.content_plugins import ContentPluginStore
 from a13n_harness_ui.device_pairing import DevicePairings
 from a13n_harness_ui.devices import DeviceAttachment, DeviceConnections, DeviceInfo, DeviceSummary
 from a13n_harness_ui.envd_runtime import EnvdRuntimeManager, EnvdStatus
-from a13n_harness_ui.environment_bindings import EnvironmentSelectionPatch
+from a13n_harness_ui.environment_bindings import EnvironmentSelectionPatch, default_local_root
 from a13n_harness_ui.environment_monitoring import (
     EnvironmentMonitoring,
     MonitoringCatalog,
@@ -259,7 +271,14 @@ from a13n_harness_ui.connector_models import ConnectorConfiguration
 from a13n_harness_ui.connectors.models import Instance, SetupCommand, SetupSnapshot
 from a13n_harness_ui.connectors.runtime import Connectors
 from a13n_harness_ui.connectors.sdk import Definition as ConnectorDefinition
-from a13n_harness_ui.dictation import DictationInput, DictationResult, transcribe_audio, transcribe_subscription
+from a13n_harness_ui.dictation import (
+    DictationInput,
+    DictationReference,
+    DictationResult,
+    transcribe_audio,
+    transcribe_subscription,
+)
+from a13n_harness_ui.dictation_workspace import local_workspace_reference, workspace_reference_json
 from a13n_harness_ui.model_accounts.codex import BoundCodexCredentialSource
 from a13n_harness_ui.model_accounts.copilot import CopilotAccountStore, CopilotLoginCallback
 from a13n_harness_ui.model_accounts.login import LoginRequest, LoginSessions, LoginStatus
@@ -645,6 +664,8 @@ class HarnessUiApp:
         self._configuration_fingerprint: tuple[tuple[str, tuple[int, int, int, int]], ...] | None = None
         self._state = AppState.starting
         self._operation_lock = Lock()
+        self._dictation_lookups: TaskGroup | None = None
+        self._dictation_lookup_slots = CapacityLimiter(2)
         self._operation_scopes: set[CancelScope] = set()
         self._operations_idle = Event()
         self._operations_idle.set()
@@ -701,12 +722,104 @@ class HarnessUiApp:
     async def transcribe(self, request: DictationInput) -> DictationResult:
         async with self._operation():
             source = await self._configurations.current()
-            if source and source.document.dictation.backend == "codex":
-                return await self._transcribe_subscription(request, source)
-            if not source or not (model_id := source.document.dictation.model):
+            if source is None:
+                raise HarnessUiError("Select a dictation source in settings.", code="dictation_unconfigured")
+            reference = None
+            if source.document.dictation.context_words:
+                reference = partial(self._dictation_reference, request, source)
+            elif request.focus_names:
+                request = request.model_copy(update={"focus_names": []})
+            if source.document.dictation.backend == "codex":
+                return await self._transcribe_subscription(request, source, reference=reference)
+            if not (model_id := source.document.dictation.model):
                 raise HarnessUiError("Select a dictation source in settings.", code="dictation_unconfigured")
             model, recipe = await self._utility_model(source, model_id, request.thread_id or "dictation")
-            return DictationResult(text=await transcribe_audio(request, model, recipe.settings))
+            return DictationResult(text=await transcribe_audio(request, model, recipe.settings, reference=reference))
+
+    async def _dictation_reference(self, request: DictationInput, source: LoadedHarnessUiConfiguration) -> str:
+        global_guidance = next(
+            (
+                item.content
+                for item in source.sources
+                if item.relative_path == "AGENTS.md" and item.resource_kind == "instructions"
+            ),
+            "",
+        )
+        project = root = project_guidance = ""
+        roots: tuple[str, ...] = ()
+        directories: list[str] = []
+        try:
+            # A single budget covers the optional scope lookup and the local filesystem.
+            with move_on_after(0.1):
+                default_environment = None
+                if request.thread_id is not None:
+                    thread = await self._dictation_thread(request.thread_id)
+                    if thread is not None:
+                        configuration = thread.configuration
+                        selected_project = source.projects.get(configuration.project_id or "")
+                        project = selected_project.name if selected_project else ""
+                        roots = configuration.local_roots
+                        default_environment = configuration.default_environment
+                elif selected_project := source.projects.get(request.project_id or ""):
+                    project = selected_project.name
+                    roots = tuple(item.path for item in selected_project.roots)
+                    default_environment = selected_project.defaults.default_environment
+                if selected_root := default_local_root(roots, default_environment):
+                    path = Path(selected_root)
+                    root = path.name
+                    if self._host_files.enabled:
+                        directories, project_guidance = await local_workspace_reference(path)
+        except Exception:
+            # Optional reference must not replace useful ASR or prevent transcription.
+            pass
+        try:
+            home = (str(Path.home()),)
+        except RuntimeError:
+            home = ()
+        return workspace_reference_json(
+            project=project,
+            root=root,
+            directories=directories,
+            project_guidance=project_guidance,
+            global_guidance=global_guidance,
+            host_paths=(*roots, *((str(self._configuration_path.parent),) if self._configuration_path else ()), *home),
+        )
+
+    async def _dictation_thread(self, thread_id: str) -> Thread | None:
+        # Admitted SQLite work shields cancellation to return its connection safely.
+        # Let the request stop waiting while that work finishes under App ownership.
+        tasks = self._dictation_lookups
+        if tasks is None:
+            return None
+        scope = CancelScope()
+        try:
+            self._dictation_lookup_slots.acquire_on_behalf_of_nowait(scope)
+        except WouldBlock:
+            return None
+        ready = Event()
+        thread: Thread | None = None
+
+        async def lookup() -> None:
+            nonlocal thread
+            try:
+                with scope:
+                    thread = await self._store.threads.get(thread_id)
+            except Exception:
+                pass  # Missing optional scope must not affect dictation.
+            finally:
+                self._dictation_lookup_slots.release_on_behalf_of(scope)
+                ready.set()
+
+        try:
+            tasks.start_soon(lookup)
+        except RuntimeError:
+            self._dictation_lookup_slots.release_on_behalf_of(scope)
+            return None
+        try:
+            await ready.wait()
+            return thread
+        finally:
+            scope.cancel()
 
     async def _prediction_eligible(self, thread_id: str, continuation_id: str, execution_id: str | None = None) -> bool:
         source = await self._configurations.current()
@@ -841,7 +954,11 @@ class HarnessUiApp:
             )
 
     async def _transcribe_subscription(
-        self, request: DictationInput, source: LoadedHarnessUiConfiguration
+        self,
+        request: DictationInput,
+        source: LoadedHarnessUiConfiguration,
+        *,
+        reference: DictationReference | None,
     ) -> DictationResult:
         from a13n_harness_ui.configuration.models import SubscriptionGroupMember, SubscriptionGroupResource
 
@@ -873,6 +990,7 @@ class HarnessUiApp:
                 self.subscription_usage,
                 options.model,
                 configuration=configuration,
+                reference=reference,
             )
         except ModelResolutionError as error:
             raise HarnessUiError(str(error), code=error.code) from None
@@ -5343,6 +5461,7 @@ async def open_harness_ui_app(
                 await root_runs.start()
                 app._state = AppState.ready
                 async with create_task_group() as background:
+                    app._dictation_lookups = background
                     app._thread_links.start(background)
                     background.start_soon(browsers.prepare)
                     background.start_soon(run_official_model_updates)

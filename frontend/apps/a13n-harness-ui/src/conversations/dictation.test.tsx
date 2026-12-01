@@ -33,18 +33,26 @@ it("retries with the original audio and reading context and inserts the response
     onActive = vi.fn(),
     reader = document.createElement("div");
   reader.innerHTML = '<p data-reply-source="reply">Check Pyright now</p>';
+  let focus = ["/private/typing.diff", "代码.ts"];
   render(
     <TransportContext value={transport}>
       <Dictation
-        target={{ title: "Type check", reader: { current: reader }, words: 4 }}
+        target={{
+          title: "Type check",
+          projectId: "project-one",
+          reader: { current: reader },
+          words: 4,
+        }}
         quote={{ source: "reply", start: 6, text: "Pyright", raw: "Pyright" }}
         readDraft={() => ({ before: "Run ", selected: "Mypy", after: " now" })}
+        readFocusNames={() => focus}
         insert={insert}
         onActive={onActive}
       />
     </TransportContext>,
   );
   fireEvent.click(screen.getByRole("button", { name: "Voice input" }));
+  focus = ["Changed after the microphone started"];
   fireEvent.click(
     await screen.findByRole("button", { name: "Stop recording" }),
   );
@@ -58,6 +66,10 @@ it("retries with the original audio and reading context and inserts the response
   expect(post.mock.calls[0][1].body.context).toContain(
     "Selected assistant text: Pyright",
   );
+  expect(post.mock.calls[0][1].body).toMatchObject({
+    project_id: "project-one",
+    focus_names: ["typing.diff", "代码.ts"],
+  });
   expect(post.mock.calls[1][1].body).toEqual(post.mock.calls[0][1].body);
   expect(recordAudio).toHaveBeenCalledTimes(1);
   expect(finish).toHaveBeenCalledTimes(1);

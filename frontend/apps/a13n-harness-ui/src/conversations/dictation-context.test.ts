@@ -50,3 +50,27 @@ it("zero budget removes surrounding draft while preserving selected text", () =>
     context: "",
   });
 });
+
+it("bounds multibyte attachment names and skips them when context is disabled", () => {
+  const draft = { before: "old", selected: "keep", after: "new" };
+  const names = [
+    "C:\\private\\changes.diff",
+    ...Array.from({ length: 7 }, (_, i) => `${i}${"名".repeat(70)}`),
+  ];
+  const hints = dictationSnapshot(
+    { words: 10 },
+    undefined,
+    draft,
+    names,
+  ).focus_names!;
+  expect(hints[0]).toBe("changes.diff");
+  const bytes = (name: string) => new TextEncoder().encode(name).length;
+  expect(hints.every((name) => bytes(name) <= 96)).toBe(true);
+  expect(hints.reduce((sum, name) => sum + bytes(name), 0)).toBeLessThanOrEqual(
+    512,
+  );
+  expect(dictationSnapshot({ words: 0 }, undefined, draft, names)).toEqual({
+    context: "",
+    draft: { before: "", selected: "keep", after: "" },
+  });
+});

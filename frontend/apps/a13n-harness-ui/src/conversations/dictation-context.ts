@@ -5,6 +5,7 @@ export type DictationTarget = {
   words: number;
   title?: string;
   threadId?: string;
+  projectId?: string;
   reader?: RefObject<HTMLElement | null>;
 };
 
@@ -18,10 +19,13 @@ export function dictationSnapshot(
   target: DictationTarget,
   quote: ReplyQuote | undefined,
   draft: DictationDraft,
+  focusNames: readonly string[] = [],
 ) {
   const before = takeWords(draft.before.slice(-100_000), target.words, true);
   const after = takeWords(draft.after.slice(0, 100_000), target.words, false);
+  const names = target.words ? boundedFocusNames(focusNames) : [];
   return {
+    ...(names.length ? { focus_names: names } : {}),
     draft: {
       before: before.text,
       selected: draft.selected.slice(0, 100_000),
@@ -32,6 +36,29 @@ export function dictationSnapshot(
       after: target.words - after.used,
     }).slice(0, 500_000),
   };
+}
+
+function boundedFocusNames(values: readonly string[]) {
+  const names: string[] = [];
+  let remaining = 512;
+  const encoder = new TextEncoder();
+  for (const value of values.slice(0, 8)) {
+    const basename = value.trim().split(/[\\/]/).at(-1) ?? "";
+    const limit = Math.min(remaining, 96);
+    let name = "";
+    let bytes = 0;
+    for (const char of basename) {
+      const size = encoder.encode(char).length;
+      if (bytes + size > limit) break;
+      bytes += size;
+      name += char;
+    }
+    if (name && !names.includes(name)) {
+      names.push(name);
+      remaining -= bytes;
+    }
+  }
+  return names;
 }
 
 const segmenter = new Intl.Segmenter(undefined, { granularity: "word" });

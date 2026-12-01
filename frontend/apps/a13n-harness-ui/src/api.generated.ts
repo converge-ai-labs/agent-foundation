@@ -12130,6 +12130,10 @@ export interface components {
             audio: string;
             /** Thread Id */
             thread_id?: string | null;
+            /** Project Id */
+            project_id?: string | null;
+            /** Focus Names */
+            focus_names?: string[];
             /**
              * Title
              * @default
