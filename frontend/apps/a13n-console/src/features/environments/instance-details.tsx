@@ -1,7 +1,6 @@
 import { DotsThreeOutlineVerticalIcon } from "@phosphor-icons/react";
 import { useQuery } from "@tanstack/react-query";
 import { Button, Menu, MenuPopup, MenuTrigger } from "a13n-ui";
-import type { TFunction } from "i18next";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useClient } from "../../auth/context";
@@ -26,6 +25,7 @@ import {
   environmentLifecycleAvailability,
 } from "./instance-actions";
 import { EnvironmentStatus } from "./instance-status";
+import { EnvironmentPolicy } from "./instance-policy";
 import { useEnvironmentTypes } from "./providers";
 import { KubernetesDetails } from "./kubernetes-details";
 import { EnvironmentMonitoring } from "../monitoring/environment";
@@ -65,7 +65,7 @@ export function EnvironmentDetails({
 
 /**
  * The inspector for one environment: what it is, how it is retained, and the
- * two lifecycle commands a target may support.
+ * lifecycle commands the target supports.
  */
 export function EnvironmentPanel({
   environment,
@@ -107,7 +107,7 @@ export function EnvironmentPanel({
         })
         .then(data),
   });
-  // The idle policy is the template's current one.
+  // The current template supplies the name and inherited idle timers.
   const template = useQuery({
     queryKey: ["environment-template", environment.template_id],
     enabled: open && !!environment.template_id,
@@ -129,15 +129,13 @@ export function EnvironmentPanel({
   const capabilities = types.data?.items.find(
     (item) => item.type === provider.data?.type,
   );
-  // External targets are connect-only: the Service never stops them, and
-  // deleting one only retires it, so no provider type decides anything.
-  const managed = !!value?.template_id;
   const name = value?.name ?? environment.name;
-  const { canStop, canDelete } = environmentLifecycleAvailability(
+  const { canStart, canStop, canDelete } = environmentLifecycleAvailability(
     value ?? environment,
     capabilities,
   );
-  const lifecycle = can("write") && !!value && (canStop || canDelete);
+  const lifecycle =
+    can("write") && !!value && (canStart || canStop || canDelete);
   return (
     <Panel
       open={open}
@@ -171,6 +169,7 @@ export function EnvironmentPanel({
               <EnvironmentLifecycleItems
                 environment={value!}
                 etag={detail.data?.etag}
+                canStart={canStart}
                 canStop={canStop}
                 canDelete={canDelete}
               />
@@ -300,7 +299,11 @@ export function EnvironmentPanel({
                 <h3>{t("Source")}</h3>
                 <dl className={styles.facts}>
                   <Fact label={t("Ownership")}>
-                    {t(value.template_id ? "Managed" : "External")}
+                    {value.kind === "managed"
+                      ? value.template_id
+                        ? t("Managed")
+                        : t("Custom environment")
+                      : t("External")}
                   </Fact>
                   {value.app_id && (
                     <Fact label={t("App")}>
@@ -363,38 +366,13 @@ export function EnvironmentPanel({
                 )}
               </section>
               <ErrorNotice error={template.error} />
-              {value.reclamation ? (
-                <section className={styles.factGroup}>
-                  <h3>{t("Effective retention policy")}</h3>
-                  <dl className={styles.facts}>
-                    <Fact label={t("Delete after idle")}>
-                      {value.reclamation.idle_delete_seconds == null
-                        ? t("Disabled")
-                        : idleLimit(value.reclamation.idle_delete_seconds, t)}
-                    </Fact>
-                    <Fact label={t("Preparation deadline (seconds)")}>
-                      {value.reclamation.preparation_seconds}
-                    </Fact>
-                    <Fact label={t("Failed instance retention (seconds)")}>
-                      {value.reclamation.failed_retention_seconds}
-                    </Fact>
-                    {value.preparation_deadline && (
-                      <Fact label={t("Preparation deadline")}>
-                        <Timestamp value={value.preparation_deadline} />
-                      </Fact>
-                    )}
-                  </dl>
-                  <p className={styles.panelNote}>
-                    {t(
-                      "This policy was copied when the instance was reserved. Template edits apply to new instances.",
-                    )}
-                  </p>
-                </section>
-              ) : (
-                (!managed || template.data) && (
-                  <RetentionDetails policy={template.data?.config ?? null} />
-                )
-              )}
+              <EnvironmentPolicy
+                environment={value}
+                inherited={template.data?.config}
+                capabilities={capabilities}
+                etag={detail.data?.etag}
+                writable={can("write")}
+              />
             </>
           )
         )}
@@ -418,59 +396,5 @@ export function EnvironmentPanel({
         )}
       </div>
     </Panel>
-  );
-}
-
-/** An idle limit in the largest whole unit: 1800 seconds reads as 30 minutes. */
-function idleLimit(seconds: number, t: TFunction) {
-  if (seconds % 86400 === 0)
-    return t("{{count}} days", { count: seconds / 86400 });
-  if (seconds % 3600 === 0)
-    return t("{{count}} hours", { count: seconds / 3600 });
-  if (seconds % 60 === 0)
-    return t("{{count}} minutes", { count: seconds / 60 });
-  return t("{{count}} seconds", { count: seconds });
-}
-
-/** The template's current idle policy; an external target has none. */
-function RetentionDetails({
-  policy,
-}: {
-  policy: Schema["TemplateConfig"] | null;
-}) {
-  const { t } = useTranslation();
-  return (
-    <section className={styles.factGroup}>
-      <h3>{t("Effective retention policy")}</h3>
-      {policy === null ? (
-        <p className={styles.panelNote}>
-          {t(
-            "Externally owned: the Service never stops or deletes this environment automatically.",
-          )}
-        </p>
-      ) : (
-        <>
-          <dl className={styles.facts}>
-            {(
-              [
-                [t("Stop after idle"), policy.stop_after_seconds ?? null],
-                [t("Delete after idle"), policy.delete_after_seconds ?? null],
-              ] as const
-            ).map(([label, seconds]) => (
-              <Fact key={label} label={label}>
-                {seconds === null ? t("Disabled") : idleLimit(seconds, t)}
-              </Fact>
-            ))}
-          </dl>
-          <div className={styles.panelNotes}>
-            <p className={styles.panelNote}>
-              {t(
-                "Idle time starts when no runs actively use this environment. Stopping does not reset the deletion timer.",
-              )}
-            </p>
-          </div>
-        </>
-      )}
-    </section>
   );
 }

@@ -286,7 +286,7 @@ impl Plan {
             })
         );
         let advice = if stage == "bootstrap_copy" && cause.contains("No space left on device") {
-            "guest bootstrap temporary storage is full; increase memory_mib or use a smaller worker executable"
+            "guest bootstrap storage is full; free storage for the VM or use a smaller worker executable"
         } else {
             "inspect the Envd vm_start_failed diagnostic for the SDK cause"
         };

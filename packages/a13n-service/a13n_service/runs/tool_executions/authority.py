@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import hmac
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
@@ -14,7 +14,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from a13n_service.infra.crypto import secret_hash
-from a13n_service.infra.db import lock, now, transaction
+from a13n_service.infra.db import lock, now, short_session, transaction
 from a13n_service.infra.errors import ServiceError
 from a13n_service.runs.attempts import (
     AuthorityRevoked,
@@ -214,23 +214,26 @@ class ControlSnapshot:
         return run
 
 
-async def heartbeat(runtime: Runtime, worker_id: str) -> tuple[tuple[tuple[str, str], ...], set[str]]:
-    """Renew locally active calls through cleanup/publication; report only confirmed renewals."""
+async def heartbeat(
+    runtime: Runtime, worker_id: str, extend: Collection[str] | None = None
+) -> tuple[tuple[tuple[str, str], ...], set[str]]:
+    """Observe cancellation and principal authority every tick; lock and extend only due or newly cancelled leases."""
     active = {record.execution_id for record in runtime.executions.active}
     if not active:
         return (), set()
-    async with transaction(runtime.storage) as session:
+    storage = (runtime.supervisor_storage or runtime.storage) if isinstance(runtime, Runtime) else runtime.storage
+    async with short_session(storage) as session:
         rows = list(
             await session.scalars(
-                select(ToolExecutionRow)
-                .where(
+                select(ToolExecutionRow).where(
                     ToolExecutionRow.worker_id == worker_id,
                     ToolExecutionRow.id.in_(active),
                     ToolExecutionRow.completed_at.is_(None),
                 )
-                .with_for_update()
             )
         )
+        if not rows:
+            return (), set()
         runs = {
             run.id: run
             for run in await session.scalars(
@@ -239,21 +242,53 @@ async def heartbeat(runtime: Runtime, worker_id: str) -> tuple[tuple[tuple[str, 
                 )
             )
         }
-        principals = await execution_principals(session, runtime.access, runs.values())
+        principals = await execution_principals(
+            session, runtime.access, [run for run in runs.values() if run.cancel_requested_at is None]
+        )
         current = await now(session)
-        cancel: list[tuple[str, str]] = []
-        renewed: set[str] = set()
-        for row in rows:
-            run = runs[row.run_id]
+    cancel: set[tuple[str, str]] = set()
+    to_cancel: set[str] = set()
+    to_extend: set[str] = set()
+    for row in rows:
+        run = runs.get(row.run_id)
+        if run is None or row.lease_expires_at is None or row.lease_expires_at <= current:
+            # Missing renewal is owner loss, not an explicit native cancellation.
+            # The worker yields recoverable Shells and cancels only other tools.
+            continue
+        revoked = run.cancel_requested_at is not None or isinstance(principals[run.id], ServiceError)
+        if row.cancel_requested_at is not None or revoked:
+            cancel.add((row.thread_id, row.id))
+            if row.cancel_requested_at is None:
+                to_cancel.add(row.id)
+        if extend is None or row.id in extend:
+            to_extend.add(row.id)
+    write_ids = to_cancel | to_extend
+    if not write_ids:
+        return tuple(cancel), set()
+    renewed: set[str] = set()
+    async with transaction(storage) as session:
+        locked = list(
+            await session.scalars(
+                select(ToolExecutionRow)
+                .where(
+                    ToolExecutionRow.worker_id == worker_id,
+                    ToolExecutionRow.id.in_(write_ids),
+                    ToolExecutionRow.completed_at.is_(None),
+                )
+                .order_by(ToolExecutionRow.id)
+                .with_for_update(skip_locked=True)
+            )
+        )
+        current = await now(session)
+        for row in locked:
             if row.lease_expires_at is None or row.lease_expires_at <= current:
-                # Missing renewal is owner loss, not an explicit native cancellation.
-                # The worker yields recoverable Shells and cancels only other tools.
                 continue
-            if run.cancel_requested_at is not None or isinstance(principals[run.id], ServiceError):
+            if row.id in to_cancel:
                 row.cancel_requested_at = row.cancel_requested_at or current
             if row.cancel_requested_at is not None:
-                cancel.append((row.thread_id, row.id))
+                cancel.add((row.thread_id, row.id))
             # A cancellation request does not release Environment use or permit owner-loss reconciliation.
-            row.lease_expires_at = current + timedelta(seconds=runtime.settings.worker.lease_seconds)
-            renewed.add(row.id)
-        return tuple(cancel), renewed
+            if row.id in to_extend:
+                row.lease_expires_at = current + timedelta(seconds=runtime.settings.worker.lease_seconds)
+                renewed.add(row.id)
+    return tuple(cancel), renewed

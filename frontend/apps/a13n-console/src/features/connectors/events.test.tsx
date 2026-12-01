@@ -54,20 +54,47 @@ const cache = new QueryClient({
   defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
 });
 function mount(items: unknown[] = []) {
-  http.GET.mockImplementation(async (path: string) => ({
-    data: path.endsWith("event-webhook")
-      ? {
-          provider_id: "cprov_fixture",
-          configured: true,
-          url: "https://events.example/callback",
-          version: 2,
-        }
-      : {
-          items: path === "/api/v1/connector-triggers" ? items : [],
-          next_cursor: null,
-        },
-    response: new Response(),
-  }));
+  http.GET.mockImplementation(
+    async (
+      path: string,
+      options?: { params?: { query?: { q?: string } } },
+    ) => ({
+      data:
+        path === "/api/v1/sessions" || path === "/api/v1/threads"
+          ? {
+              items: (path.endsWith("sessions")
+                ? ["sess_original", "sess_changed", "sess_draft"]
+                : ["thr_original", "thr_changed", "thr_selected"]
+              )
+                .filter(
+                  (id) =>
+                    !options?.params?.query?.q || id === options.params.query.q,
+                )
+                .map((id) => ({
+                  view: "compact",
+                  id,
+                  workspace_id: "ws_fixture",
+                  created_at: "2026-12-01T00:00:00Z",
+                  ...(path.endsWith("sessions")
+                    ? { title: id, updated_at: "2026-12-01T00:00:00Z" }
+                    : { session_id: "sess_original" }),
+                })),
+              next_cursor: null,
+            }
+          : path.endsWith("event-webhook")
+            ? {
+                provider_id: "cprov_fixture",
+                configured: true,
+                url: "https://events.example/callback",
+                version: 2,
+              }
+            : {
+                items: path === "/api/v1/connector-triggers" ? items : [],
+                next_cursor: null,
+              },
+      response: new Response(),
+    }),
+  );
   return render(
     <QueryClientProvider client={cache}>
       <MemoryRouter>
@@ -294,16 +321,15 @@ it.each(["new_thread", "thread"] as const)(
       await screen.findByRole("button", { name: /Issue triage/ }),
     );
     await user.click(await screen.findByRole("button", { name: "Edit" }));
-    const destination = await screen.findByLabelText(
-      mode === "new_thread" ? "Session ID" : "Thread ID",
+    await user.click(
+      await screen.findByRole("combobox", {
+        name: mode === "new_thread" ? "Session ID" : "Thread ID",
+      }),
     );
-    await user.clear(destination);
-    expect(
-      screen.getByRole("button", { name: "Save" }).hasAttribute("disabled"),
-    ).toBe(true);
-    await user.type(
-      destination,
-      mode === "new_thread" ? "sess_changed" : "thr_changed",
+    await user.click(
+      await screen.findByRole("option", {
+        name: mode === "new_thread" ? /sess_changed/ : /thr_changed/,
+      }),
     );
     await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() =>
@@ -347,18 +373,24 @@ it("requires a Session when editing a legacy target and sends only the selected 
   const user = userEvent.setup();
   await user.click(await screen.findByRole("button", { name: /Issue triage/ }));
   await user.click(await screen.findByRole("button", { name: "Edit" }));
-  await screen.findByLabelText("Session ID");
+  await screen.findByRole("combobox", { name: "Session ID" });
   expect(
     screen.getByRole("button", { name: "Save" }).hasAttribute("disabled"),
   ).toBe(true);
-  await user.type(screen.getByLabelText("Session ID"), "sess_draft");
+  await user.click(screen.getByRole("combobox", { name: "Session ID" }));
+  await user.click(await screen.findByRole("option", { name: /sess_draft/ }));
   await user.click(
     screen.getByRole("combobox", { name: "When an event arrives" }),
   );
   await user.click(
     await screen.findByRole("option", { name: "Reuse one thread" }),
   );
-  await user.type(screen.getByLabelText("Thread ID"), "thr_selected");
+  await user.click(screen.getByRole("combobox", { name: "Session ID" }));
+  await user.click(
+    await screen.findByRole("option", { name: /sess_original/ }),
+  );
+  await user.click(screen.getByRole("combobox", { name: "Thread ID" }));
+  await user.click(await screen.findByRole("option", { name: /thr_selected/ }));
   await user.click(screen.getByRole("button", { name: "Save" }));
   await waitFor(() => expect(http.PATCH).toHaveBeenCalled());
   expect(http.PATCH.mock.calls[0][1].body.target).toEqual({

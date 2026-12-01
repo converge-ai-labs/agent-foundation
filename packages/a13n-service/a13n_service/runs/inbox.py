@@ -471,16 +471,19 @@ async def assign_steers(
     max_bytes: int,
     scan: int,
     kinds: frozenset[str] | None = None,
+    at: datetime | None = None,
 ) -> list[InboxEntryRow]:
     """A bounded FIFO batch of compatible pending entries for the next model request of `run`.
 
     Incompatible entries stay pending for a later run and take no part in the batch's budget.
     """
     candidates = await pending_entries(session, thread.id, limit=scan, kinds=kinds)
+    if not candidates:
+        return []
     origins = await _origins(session, candidates)
     chosen: list[InboxEntryRow] = []
     size = 0
-    current = await now(session)
+    current = at if at is not None else await now(session)
     for entry in candidates:
         if not steers_into(entry, run, origins.get(entry.origin_run_id or "")):
             continue

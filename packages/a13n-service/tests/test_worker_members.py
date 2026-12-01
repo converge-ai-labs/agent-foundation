@@ -220,3 +220,22 @@ async def test_worker_uses_member_count_and_waits_between_shared_batches(service
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
     assert membership.leave.await_count >= 1
+
+
+async def test_shared_claim_wakes_idle_peer_only_when_backlog_exceeds_share(service, scripted_model, runs_kit):
+    from a13n_service.infra.redis import WAKE_KEY
+
+    await runs_kit.pause_sweeps(service)
+    agent = await runs_kit.create_agent(service, scripted_model)
+    await runs_kit.start_thread(service, agent, "single")
+    await service.runtime.redis.delete(WAKE_KEY)
+    first = await claim(service.runtime, worker_id="worker-0", worker_build="test", limit=128, members=2)
+    assert len(first) == 1
+    assert await service.runtime.redis.llen(WAKE_KEY) == 0
+
+    for index in range(4):
+        await runs_kit.start_thread(service, agent, f"burst-{index}")
+    await service.runtime.redis.delete(WAKE_KEY)
+    shared = await claim(service.runtime, worker_id="worker-0", worker_build="test", limit=128, members=2)
+    assert len(shared) == 2
+    assert await service.runtime.redis.llen(WAKE_KEY) == 1

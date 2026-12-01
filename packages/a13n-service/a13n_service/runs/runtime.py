@@ -66,6 +66,8 @@ class Runtime:
     tasks: Tasks
     # Dedicated S3 client for checkpoint cleanup; local storage reuses objects.
     cleanup_objects: ObjectStore | None = None
+    # Dedicated small database pool for lease and tool-execution supervision on worker/all roles.
+    supervisor_storage: Storage | None = None
     modal_transports: TransportPool | None = field(default=None, repr=False)
     metrics_queries: Queries = field(default_factory=Queries)
     metrics_proxy: Proxy | None = None

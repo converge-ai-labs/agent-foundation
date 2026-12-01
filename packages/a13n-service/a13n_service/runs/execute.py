@@ -86,6 +86,8 @@ from pydantic_ai.realtime import RealtimeModelSettings
 from pydantic_ai.tools import DeferredToolRequests, DeferredToolResults
 from pydantic_ai.usage import UsageLimits
 from sqlalchemy import select
+from sqlalchemy.exc import InterfaceError, OperationalError
+from sqlalchemy.exc import TimeoutError as PoolTimeout
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from a13n_service.app_plugins import AppActivation
@@ -336,7 +338,15 @@ def _own(error: Exception) -> Exception:
     return (
         current
         if isinstance(
-            current, ServiceError | LeaseLost | EnvironmentUnavailable | EndpointPolicyError | EnvironmentHookAbort
+            current,
+            ServiceError
+            | LeaseLost
+            | EnvironmentUnavailable
+            | EndpointPolicyError
+            | EnvironmentHookAbort
+            | OperationalError
+            | InterfaceError
+            | PoolTimeout,
         )
         else error
     )
@@ -735,8 +745,8 @@ class _Attempt:
             model_scope = RetainedScope(self._open_models())
             try:
                 models = await model_scope.ready()
-                result, post_run = await self._stream(models, model_scope)
-                await self._end(result)
+                result, post_run, diagnostic_error = await self._stream(models, model_scope)
+                await self._end(result, diagnostic_error)
                 if post_run is not None:
                     resolve = _post_seal_model_resolver(self.runtime, self._call_context(), self.plan.agent, models)
 
@@ -857,7 +867,7 @@ class _Attempt:
         self,
         models: dict[str, Model],
         model_scope: RetainedScope[dict[str, Model]],
-    ) -> tuple[HarnessRunResult, PostRunSession | None]:
+    ) -> tuple[HarnessRunResult, PostRunSession | None, BaseException | None]:
         runtime, lease = self.runtime, self.lease
         root = self.plan.agent
         async with (
@@ -936,7 +946,7 @@ class _Attempt:
                 environment=host.environment,
             )
             if self.realtime_protocol is not None:
-                return await self._realtime(executable, bindings, output), None
+                return await self._realtime(executable, bindings, output), None, None
             if self.lease.realtime:
                 raise ServiceError("conflict", "The Agent's primary model no longer uses a realtime API")
             start = partial(
@@ -971,7 +981,7 @@ class _Attempt:
                         self.incoming = None
         if stream.result is None:
             raise ServiceError("unavailable", "The Harness run ended without a result", {"dependency": "harness"})
-        return stream.result, stream.post_run
+        return stream.result, stream.post_run, stream.diagnostic_error
 
     async def _realtime(
         self, executable: ExecutableAgent, bindings: RunBindings, output: Coalescer
@@ -1191,7 +1201,7 @@ class _Attempt:
 
     async def _realtime_notices(self, stream: HarnessLiveStream, channel: Channel) -> list[TextContent]:
         async with transaction(self.runtime.storage) as session:
-            thread, run, _, _ = await lock_thread_lease(session, self.lease)
+            thread, run, _, current = await lock_thread_lease(session, self.lease)
             await authorize_execution(session, self.runtime.access, run)
             rows = await inbox.assign_steers(
                 session,
@@ -1201,6 +1211,7 @@ class _Attempt:
                 max_bytes=self.runtime.settings.worker.delivery_bytes,
                 scan=self.runtime.settings.control.inbox_count,
                 kinds=inbox.BACKGROUND_NOTICES,
+                at=current,
             )
             entries = [Offered.of(row) for row in rows]
         texts = []
@@ -1565,6 +1576,7 @@ class _Attempt:
                         max_count=worker.delivery_count,
                         max_bytes=worker.delivery_bytes,
                         scan=self.runtime.settings.control.inbox_count,
+                        at=current,
                     )
                     steers = [Offered.of(entry) for entry in entries]
         CHECKPOINT_DURATION.record(time.monotonic() - started)
@@ -1667,7 +1679,7 @@ class _Attempt:
                     continue
                 try:
                     async with transaction(self.runtime.storage) as session:
-                        thread, run, _, _ = await lock_thread_lease(session, self.lease)
+                        thread, run, _, current = await lock_thread_lease(session, self.lease)
                         await authorize_execution(session, self.runtime.access, run)
                         entries = await inbox.assign_steers(
                             session,
@@ -1676,6 +1688,7 @@ class _Attempt:
                             max_count=self.runtime.settings.worker.delivery_count,
                             max_bytes=self.runtime.settings.worker.delivery_bytes,
                             scan=self.runtime.settings.control.inbox_count,
+                            at=current,
                         )
                         offers = [Offered.of(entry) for entry in entries]
                 except ServiceError as error:
@@ -1694,7 +1707,7 @@ class _Attempt:
             return self.control.outcome
         return refusal or Outcome.failed("usage_limit_exceeded", "The realtime usage budget was exceeded")
 
-    async def _end(self, result: HarnessRunResult) -> None:
+    async def _end(self, result: HarnessRunResult, diagnostic_error: BaseException | None = None) -> None:
         self.usage.add(result.usage_records)
         reason = self.channel.end_reason if self.channel is not None else None
         if reason == "usage_limit_exceeded" and result.status != "completed":
@@ -1707,6 +1720,16 @@ class _Attempt:
                 result.failure.code, _harness_failure_message(result.failure.message, result.failure.details)
             )
             refusal = self._refusal()
+            if (
+                refusal is None
+                and result.failure.code == "agent_run_failed"
+                and isinstance(diagnostic_error, Exception)
+            ):
+                error = _own(diagnostic_error)
+                if isinstance(error, LeaseLost | PoolTimeout | OperationalError | InterfaceError) or (
+                    isinstance(error, ServiceError) and error.code == "unavailable"
+                ):
+                    raise error
             if refusal is None and result.failure.code == "client_output_failed" and result.state is not None:
                 # A rejected receipt is a recorded outcome, not an uncertain tool execution.
                 self.fold.interrupt(open_tool_calls(result.all_messages()))

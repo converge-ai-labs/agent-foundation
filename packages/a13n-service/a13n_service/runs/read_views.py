@@ -3,7 +3,7 @@
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from a13n_service.infra.reads import Preview, UnavailableConfiguration, bounded, preview
 from a13n_service.runs.schemas import (
@@ -157,3 +157,32 @@ def content_summary(value: RunContent) -> ContentSummary:
         ),
         budget=8500,
     )
+
+
+class SessionSummary(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    view: Literal["compact"] = "compact"
+    id: str
+    workspace_id: str
+    title: str | None
+    created_at: datetime
+    updated_at: datetime
+
+
+class SessionSummaryPage(BaseModel):
+    items: list[SessionSummary]
+    next_cursor: str | None
+
+
+class ThreadSummary(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    view: Literal["compact"] = "compact"
+    id: str
+    workspace_id: str
+    session_id: str
+    created_at: datetime
+
+
+class ThreadSummaryPage(BaseModel):
+    items: list[ThreadSummary]
+    next_cursor: str | None

@@ -24,19 +24,19 @@ from a13n_envd_client.errors import EIPMethodError
 
 
 @pytest.mark.parametrize(
-    ("backend", "failure"),
+    ("backend", "case"),
     [
         (VmBackend.BOXLITE, "cancel"),
         (VmBackend.MICROSANDBOX, "cancel"),
-        (VmBackend.BOXLITE, "bootstrap_space"),
+        (VmBackend.BOXLITE, "large_bootstrap"),
         (VmBackend.BOXLITE, "timeout"),
     ],
 )
-def test_vm_failed_open_reclaims_storage_and_allows_replacement(tmp_path: Path, backend: VmBackend, failure: str):
+def test_vm_session_lifecycle(tmp_path: Path, backend: VmBackend, case: str):
     if backend.value not in os.environ.get("A13N_ENVD_VM_TEST_BACKENDS", "").split(","):
         pytest.skip("set A13N_ENVD_VM_TEST_BACKENDS and a VM-enabled A13N_ENVD_TEST_BINARY")
     binary = Path(os.environ["A13N_ENVD_TEST_BINARY"]).resolve()
-    if failure == "bootstrap_space":
+    if case == "large_bootstrap":
         # Trailing ELF padding reproduces a large embedded release artifact without
         # making the test depend on the build profile's executable size.
         padded = tmp_path / "large-envd"
@@ -67,7 +67,7 @@ def test_vm_failed_open_reclaims_storage_and_allows_replacement(tmp_path: Path, 
             backend=backend,
             image="mirror.gcr.io/library/ubuntu:24.04",
             cpus=1,
-            memory_mib=1024,
+            memory_mib=512 if case == "large_bootstrap" else 1024,
             mounts=(VmMount(source=str(shared), target="/mnt/shared", access=GrantAccess.READ_WRITE),),
         ),
     )
@@ -87,7 +87,7 @@ def test_vm_failed_open_reclaims_storage_and_allows_replacement(tmp_path: Path, 
                     "PATH": "/usr/local/bin:/usr/bin:/bin",
                     "HOME": str(tmp_path),
                     "A13N_ENVD_RUNTIME_DIR": str(runtime),
-                    "A13N_ENVD_VM_STARTUP_TIMEOUT_MS": "1" if failure == "timeout" else "120000",
+                    "A13N_ENVD_VM_STARTUP_TIMEOUT_MS": "1" if case == "timeout" else "120000",
                 },
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
@@ -101,7 +101,7 @@ def test_vm_failed_open_reclaims_storage_and_allows_replacement(tmp_path: Path, 
                     expected_device_id="vm-client",
                     request_timeout=120,
                 )
-                if failure == "cancel":
+                if case == "cancel":
                     opening = asyncio.create_task(
                         device.open_session(configuration=configuration, readiness_timeout=120)
                     )
@@ -110,31 +110,16 @@ def test_vm_failed_open_reclaims_storage_and_allows_replacement(tmp_path: Path, 
                     opening.cancel()
                     with pytest.raises(asyncio.CancelledError):
                         await opening
-                elif failure == "timeout":
+                elif case == "timeout":
                     with pytest.raises(EIPMethodError) as caught:
                         await device.open_session(configuration=configuration, readiness_timeout=10)
                     assert caught.value.error.data.error_type == ErrorType.TIMEOUT
                     assert "VM" in caught.value.error.message
-                else:
-                    small = configuration.model_copy(
-                        update={"isolation": configuration.isolation.model_copy(update={"memory_mib": 512})}
-                    )
-                    with pytest.raises(EIPMethodError) as caught:
-                        await device.open_session(configuration=small, readiness_timeout=120)
-                    assert caught.value.error.data.error_type == ErrorType.INTERNAL_ERROR
-                    message = caught.value.error.message
-                    for expected in (
-                        "bootstrap_copy",
-                        "memory_mib=512",
-                        f"worker_bytes={binary.stat().st_size}",
-                        "increase memory_mib",
-                    ):
-                        assert expected in message
-                    assert "No space left on device" in (tmp_path / "daemon.log").read_text()
-                # Failed/cancelled admission still owns physical cleanup.
-                await wait_for(lambda: not list(runtime.glob("**/vms/session-*")))
-                assert not list(shared.glob(".eip-stage-vm-*"))
-                if failure == "timeout":
+                if case in {"cancel", "timeout"}:
+                    # Failed/cancelled admission still owns physical cleanup.
+                    await wait_for(lambda: not list(runtime.glob("**/vms/session-*")))
+                    assert not list(shared.glob(".eip-stage-vm-*"))
+                if case == "timeout":
                     # The Device-wide VM budget stays short. Native admission is
                     # unaffected and proves the failed VM released the only slot.
                     async with await device.open_session(

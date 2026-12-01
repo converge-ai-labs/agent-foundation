@@ -4,10 +4,11 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import yaml
 from a13n_harness_ui.app import open_harness_ui_app
 from a13n_harness_ui.errors import StoreConflictError, StoreIntegrityError, ThreadError
 from a13n_harness_ui.storage import ThreadConfigurationMutation
-from a13n_harness_ui.surfaces import NewThreadDefaults, ThreadMetadataMutation, ThreadMetadataPatch
+from a13n_harness_ui.surfaces import NewThreadDefaults, RootOperationStatus, ThreadMetadataMutation, ThreadMetadataPatch
 from a13n_harness_ui.thread_capability import ThreadCollaborationCapability
 from anyio import fail_after
 
@@ -16,6 +17,59 @@ from .test_coordinators import coordinator_configuration, create_coordinator
 from .test_thread_collaboration import controller
 
 pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("migrated_databases")]
+
+
+async def test_new_run_summary_reminder_applies_to_chat_input_and_worker_tasks(tmp_path: Path, monkeypatch) -> None:
+    from a13n_harness.content import request_input_content
+    from a13n_harness_ui.model_runtime import HarnessUiModelResolver
+    from pydantic_ai.messages import ModelRequest
+    from pydantic_ai.models.function import FunctionModel
+
+    root = coordinator_configuration(tmp_path)
+    document = yaml.safe_load(root.read_text())
+    document["webui"]["new_run_summary_reminder"] = True
+    document["auto_chat_title"] = False
+    root.write_text(yaml.safe_dump(document))
+    agent = tmp_path / "agents/assistant.yaml"
+    agent.write_text(agent.read_text() + "capabilities:\n  - capability: handoff\n")
+    for path in (tmp_path / "models").glob("*.yaml"):
+        model = yaml.safe_load(path.read_text())
+        model["model_characteristics"] = {
+            "context_window_tokens": 200_000,
+            "proactive_context_management_threshold": 0,
+        }
+        path.write_text(yaml.safe_dump(model))
+
+    reminders = []
+
+    async def stream(messages, info):
+        request = messages[-1]
+        assert isinstance(request, ModelRequest)
+        reminders.append(any(item.metadata.source_id == "a13n.handoff" for item in request_input_content(request)))
+        yield "Done."
+
+    async def model(self, context, model_id):
+        return FunctionModel(stream_function=stream)
+
+    monkeypatch.setattr(HarnessUiModelResolver, "__call__", model)
+    async with open_harness_ui_app(_settings(tmp_path / "data"), configuration_path=root, host_mode="webui") as app:
+        defaults = NewThreadDefaults(project_id="project-main", agent_id="agent-assistant")
+        lead = await app.create_thread(defaults=defaults, coordinator=True)
+        await app.set_auto_followup(lead.thread_id, False)
+        worker = await app.create_thread(defaults=defaults, coordinator_thread_id=lead.thread_id)
+        for thread, prompt in ((lead, "First task"), (lead, "Next task"), (worker, "First assignment")):
+            receipt = await app.submit_thread(thread_id=thread.thread_id, prompt=prompt)
+            assert (await app.wait_root_operation(receipt.receipt_id)).status is RootOperationStatus.completed
+        for kind in ("report", "task"):
+            result = await controller(app).send_thread_message(
+                source_thread_id=lead.thread_id, thread_id=worker.thread_id, message="Worker follow-up", kind=kind
+            )
+            assert result["mode"] == "run"
+            assert (
+                await app.wait_root_operation(result["receipt"]["receipt_id"])
+            ).status is RootOperationStatus.completed
+
+    assert reminders == [False, True, False, False, True]
 
 
 async def test_unarchived_worker_count_updates_navigation_and_invalidates_owner(tmp_path: Path) -> None:

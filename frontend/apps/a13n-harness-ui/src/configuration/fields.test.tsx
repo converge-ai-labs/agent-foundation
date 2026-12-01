@@ -238,6 +238,29 @@ it("writes only non-default workbench shortcuts and removes an empty shortcuts m
   expect(source().webui).toEqual({ send_shortcut: "mod-enter" });
 });
 
+it("persists the new-task summary reminder from Chats settings", async () => {
+  renderFields(
+    'schema_version: "1"\nwebui: {send_shortcut: mod-enter}\n',
+    "chats",
+  );
+  const user = userEvent.setup();
+  const control = screen.getByRole("switch", {
+    name: "Suggest summarizing before a new task",
+  });
+  const settings = () => parse(screen.getByTestId("source").textContent!).webui;
+
+  expect(control.getAttribute("aria-checked")).toBe("false");
+  await user.click(control);
+  expect(control.getAttribute("aria-checked")).toBe("true");
+  expect(settings()).toEqual({
+    send_shortcut: "mod-enter",
+    new_run_summary_reminder: true,
+  });
+  await user.click(control);
+  expect(control.getAttribute("aria-checked")).toBe("false");
+  expect(settings().new_run_summary_reminder).toBe(false);
+});
+
 it("edits the Coordinator default without changing other WebUI settings", async () => {
   renderFields('schema_version: "1"\nwebui: {send_shortcut: mod-enter}\n');
   const toggle = screen.getByRole("switch", {

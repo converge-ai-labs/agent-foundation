@@ -96,11 +96,13 @@ vi.mock("./changes", () => ({
   DiffView: ({
     selection,
     openFile,
+    showFilePicker,
   }: {
     selection: { path: string };
     openFile: (path: string) => void;
+    showFilePicker?: boolean;
   }) => (
-    <div>
+    <div data-testid="mock-diff-view" data-picker={String(!!showFilePicker)}>
       <p>Patch {selection.path}</p>
       <button onClick={() => openFile("/native/deleted.txt")}>
         Open diff file
@@ -110,13 +112,17 @@ vi.mock("./changes", () => ({
   Changes: ({
     path,
     selected,
+    highlighted,
     select,
+    onChoices,
   }: {
     path: string;
     selected: { path: string } | null;
+    highlighted?: { path: string } | null;
     select: (value: unknown) => void;
+    onChoices?: (choices: unknown[]) => void;
   }) => (
-    <div>
+    <div data-testid="mock-changes" data-highlighted={highlighted?.path ?? ""}>
       <p>
         Repository {path} - Diff {selected?.path}
       </p>
@@ -130,6 +136,24 @@ vi.mock("./changes", () => ({
         }
       >
         Select staged diff
+      </button>
+      <button
+        onClick={() =>
+          onChoices?.([
+            {
+              repository_path: path,
+              path: "first.txt",
+              comparison: "unstaged",
+            },
+            {
+              repository_path: path,
+              path: "second.txt",
+              comparison: "staged",
+            },
+          ])
+        }
+      >
+        Publish choices
       </button>
     </div>
   ),
@@ -2412,4 +2436,140 @@ it("keeps only Chat details in the reserved Bot Activity actions", async () => {
   ).toBeTruthy();
   expect(screen.queryByRole("menuitem", { name: "Share" })).toBeNull();
   expect(screen.queryByRole("menuitem", { name: "Rename" })).toBeNull();
+});
+
+it("keeps the selected diff across the Changes split breakpoint and retains the split when the pane is hidden", async () => {
+  localStorage.setItem("a13n-harness-ui.native-panel.current", "open");
+  let explorerWidth = 800;
+  const rectSpy = vi
+    .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+    .mockImplementation(function (this: HTMLElement) {
+      const width =
+        this.getAttribute("aria-label") === "File explorer" ? explorerWidth : 0;
+      return {
+        x: 0,
+        y: 0,
+        top: 0,
+        left: 0,
+        bottom: 600,
+        right: width,
+        width,
+        height: 600,
+        toJSON: () => ({}),
+      };
+    });
+  try {
+    const { focus } = setup("/threads/current");
+    let measureExplorer: ResizeObserverCallback | undefined;
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(private callback: ResizeObserverCallback) {}
+        observe(target: Element) {
+          if (target.getAttribute("aria-label") === "File explorer")
+            measureExplorer = this.callback;
+        }
+        disconnect() {}
+      },
+    );
+    await chooseView("Changes");
+    await screen.findByText("Repository /native - Diff");
+
+    fireEvent.click(screen.getByRole("button", { name: "Publish choices" }));
+    // Auto-selects the first change and keeps both the tree and DiffView visible.
+    expect(await screen.findByText("Patch first.txt")).toBeTruthy();
+    expect(
+      screen.getByText("Repository /native - Diff first.txt"),
+    ).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: "Back to changes" }),
+    ).toBeNull();
+    expect(
+      screen.getByTestId("mock-diff-view").getAttribute("data-picker"),
+    ).toBe("false");
+
+    const diff = screen.getByTestId("mock-diff-view");
+    const diffAction = screen.getByRole("button", { name: "Open diff file" });
+    act(() => diffAction.focus());
+    expect(focus).toHaveBeenLastCalledWith({
+      kind: "changes",
+      repository_root: "/native",
+      path: "first.txt",
+      comparison: "unstaged",
+    });
+    const resize = (width: number) =>
+      act(() =>
+        measureExplorer!(
+          [{ contentRect: { width } }] as ResizeObserverEntry[],
+          {} as ResizeObserver,
+        ),
+      );
+    resize(719);
+    expect(
+      screen.getByRole("button", { name: "Back to changes" }),
+    ).toBeTruthy();
+    expect(screen.getByTestId("mock-diff-view")).toBe(diff);
+    expect(document.activeElement).toBe(diffAction);
+    expect(diff.getAttribute("data-picker")).toBe("true");
+    resize(720);
+    expect(screen.getByTestId("mock-diff-view")).toBe(diff);
+    expect(document.activeElement).toBe(diffAction);
+    expect(diff.getAttribute("data-picker")).toBe("false");
+
+    explorerWidth = 0;
+    fireEvent.click(
+      screen.getByRole("button", { name: "Close supporting panel" }),
+    );
+    resize(0);
+    fireEvent.click(
+      screen.getByRole("button", { name: "Open supporting panel" }),
+    );
+    // Before the observer delivers the next real width, keep the existing layout.
+    expect(screen.getByTestId("mock-diff-view")).toBe(diff);
+    expect(diff.getAttribute("data-picker")).toBe("false");
+    expect(
+      screen.queryByRole("button", { name: "Back to changes" }),
+    ).toBeNull();
+
+    // Clicking another change updates DiffView in place.
+    fireEvent.click(screen.getByRole("button", { name: "Select staged diff" }));
+    expect(await screen.findByText("Patch second.txt")).toBeTruthy();
+    expect(
+      screen.getByText("Repository /native - Diff second.txt"),
+    ).toBeTruthy();
+
+    // Collapsing the tree sidebar hides it and enables DiffView's quick file picker.
+    const hideTree = screen.getByRole("button", { name: "Hide changed files" });
+    fireEvent.click(hideTree);
+    expect(
+      screen.getByRole("button", { name: "Show changed files" }),
+    ).toBeTruthy();
+    expect(
+      screen.getByTestId("mock-diff-view").getAttribute("data-picker"),
+    ).toBe("true");
+  } finally {
+    rectSpy.mockRestore();
+  }
+});
+
+it("keeps single-column Changes on narrow panes and retains the last selected file on Back to changes", async () => {
+  localStorage.setItem("a13n-harness-ui.native-panel.current", "open");
+  setup("/threads/current");
+  await chooseView("Changes");
+  await screen.findByText("Repository /native - Diff");
+
+  fireEvent.click(screen.getByRole("button", { name: "Select staged diff" }));
+  expect(await screen.findByText("Patch second.txt")).toBeTruthy();
+  expect(screen.getByTestId("mock-diff-view").getAttribute("data-picker")).toBe(
+    "true",
+  );
+
+  fireEvent.click(screen.getByRole("button", { name: "Back to changes" }));
+  await waitFor(() =>
+    expect(screen.queryByText("Patch second.txt")).toBeNull(),
+  );
+  expect(screen.getByText("Repository /native - Diff")).toBeTruthy();
+  expect(
+    screen.getByTestId("mock-changes").getAttribute("data-highlighted"),
+  ).toBe("second.txt");
 });

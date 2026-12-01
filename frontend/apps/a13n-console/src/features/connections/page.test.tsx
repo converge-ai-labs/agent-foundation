@@ -11,6 +11,7 @@ const http = vi.hoisted(() => ({
   POST: vi.fn(),
 }));
 vi.mock("../../auth/context", () => ({
+  useAuth: () => ({ data: { user: { value: { id: "usr_test" } } } }),
   useClient: () => ({ http, workspace: () => http }),
 }));
 const permissions = vi.hoisted(() => ({ write: true }));

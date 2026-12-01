@@ -28,7 +28,7 @@ from a13n_harness.environment.errors import (
 from a13n_harness.environment.models import EnvironmentError as OperationError
 from a13n_harness.environment.models import EnvironmentState
 from a13n_logging import exception_details, get_logger
-from pydantic import ValidationError
+from pydantic import JsonValue, ValidationError
 from sqlalchemy import ColumnElement, SQLColumnExpression, exists, func, or_, select, text, true
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
@@ -53,9 +53,11 @@ from a13n_service.providers.environment.management import Completed, Environment
 from a13n_service.providers.environment.metrics import MetricsLaunch
 from a13n_service.providers.environment.recipes.daytona import DaytonaRecipe
 from a13n_service.providers.environment.recipes.modal import ModalRecipe
+from a13n_service.providers.registry import Registry
 from a13n_service.resources.environment_instances.access import ENVIRONMENT_LOST, superseded
 from a13n_service.resources.environment_instances.access import require_usable_state as require_usable_state
 from a13n_service.resources.environment_instances.access import unusable as unusable
+from a13n_service.resources.environment_templates.schemas import IdlePolicy, Reclamation
 from a13n_service.resources.environment_templates.service import read_template, resolve_template
 from a13n_service.resources.providers.service import (
     MANUAL_CLOUDFLARE_UNSUPPORTED,
@@ -87,6 +89,7 @@ from a13n_service.runs.environments.schemas import (
     DeleteReason,
     EnvironmentFailure,
     Handle,
+    InlineEnvironmentCreate,
     MetricsApplication,
     OperationProgress,
 )
@@ -306,6 +309,7 @@ async def reserve(
     name: str | None = None,
     replaces: EnvironmentRow | None = None,
     recipe_overrides: dict | None = None,
+    idle_policy: IdlePolicy | None = None,
     provenance: AppProvenance | None = None,
 ) -> EnvironmentRow:
     """A new workspace-managed instance in `reserved`, from an enabled template of an enabled provider the principal
@@ -314,9 +318,12 @@ async def reserve(
     template = await resolve_template(session, principal, scope, template_id)
     provider = await resolve_provider(session, principal, EnvironmentProviderRow, scope, template.provider_id)
     if replaces is not None:
+        idle_policy = IdlePolicy.model_validate(replaces.idle_policy) if replaces.idle_policy is not None else None
         recipe_overrides = replaces.recipe_overrides
         if recipe_overrides and replaces.provider_id != template.provider_id:
             raise conflict("environment", replaces.id, "environment_template_moved")
+    elif idle_policy is not None and template.config.reclamation is not None:
+        raise invalid("idle_policy", "The selected template uses reclamation")
     if recipe_overrides and "volumes" in recipe_overrides:
         volume_key = {"boxd": "disk_id", "daytona": "volume_id", "modal": "volume_name"}.get(provider.type)
         if volume_key is None:
@@ -329,6 +336,96 @@ async def reserve(
             )
     if recipe_overrides and "volume_mounts" in recipe_overrides and provider.type != "e2b":
         raise invalid("recipe_overrides.volume_mounts", "Volume mounts require an E2B template")
+    return await _reserve(
+        session,
+        principal,
+        scope,
+        limit=limit,
+        provider_id=provider.id,
+        template_id=template.id,
+        accepted_recipe=template.config.recipe | (recipe_overrides or {}),
+        recipe_overrides=recipe_overrides,
+        name=name or template.name,
+        idle_policy=idle_policy,
+        reclamation=template.config.reclamation if idle_policy is None else None,
+        replaces=replaces,
+        provenance=provenance,
+    )
+
+
+async def reserve_inline(
+    session: AsyncSession,
+    principal: Principal,
+    scope: WorkspaceScope,
+    source: InlineEnvironmentCreate | EnvironmentRow,
+    *,
+    registry: Registry,
+    limit: int,
+) -> EnvironmentRow:
+    if isinstance(source, EnvironmentRow):
+        # Automatic recovery reuses already authorized settings; no caller supplies a new recipe.
+        assert source.provider_id is not None and source.template_id is None and source.accepted_recipe is not None
+        await resolve_provider(session, principal, EnvironmentProviderRow, scope, source.provider_id)
+        return await _reserve(
+            session,
+            principal,
+            scope,
+            limit=limit,
+            provider_id=source.provider_id,
+            accepted_recipe=source.accepted_recipe,
+            name=source.name,
+            idle_policy=IdlePolicy.model_validate(source.idle_policy) if source.idle_policy is not None else None,
+            reclamation=Reclamation.model_validate(source.reclamation) if source.reclamation is not None else None,
+            replaces=source,
+        )
+    provider = await resolve_provider(
+        session, principal, EnvironmentProviderRow, scope, source.provider_id, verb="write"
+    )
+    definition = registry.get("environment", provider.type)
+    try:
+        validated = definition.environment_model.model_validate(source.recipe)
+    except ValidationError as error:
+        raise invalid("recipe", f"invalid for {provider.type}: {rejection_reason(error)}") from None
+    idle_policy, reclamation = source.idle_policy, source.reclamation
+    if idle_policy is not None and reclamation is not None:
+        raise invalid("idle_policy", "Choose either idle timers or reclamation")
+    if provider.type == "kubernetes":
+        if idle_policy is not None:
+            raise invalid("idle_policy", "Kubernetes environments use reclamation")
+        reclamation = reclamation or Reclamation()
+    elif idle_policy is None and reclamation is None:
+        idle_policy = IdlePolicy()
+    if reclamation is not None and not definition.supports_destroy:
+        raise invalid("reclamation", "This provider cannot destroy instances")
+    return await _reserve(
+        session,
+        principal,
+        scope,
+        limit=limit,
+        provider_id=provider.id,
+        accepted_recipe=validated.model_dump(mode="json", exclude_unset=True),
+        name=source.name,
+        idle_policy=idle_policy,
+        reclamation=reclamation,
+    )
+
+
+async def _reserve(
+    session: AsyncSession,
+    principal: Principal,
+    scope: WorkspaceScope,
+    *,
+    limit: int,
+    provider_id: str,
+    accepted_recipe: dict[str, JsonValue],
+    name: str,
+    idle_policy: IdlePolicy | None,
+    reclamation: Reclamation | None,
+    template_id: str | None = None,
+    recipe_overrides: dict | None = None,
+    replaces: EnvironmentRow | None = None,
+    provenance: AppProvenance | None = None,
+) -> EnvironmentRow:
     await lock_reservations(session, scope.workspace_id)
     # A confirmed loss still holds a slot. Idle deletion has already returned its slot to the workspace.
     if replaces is None or replaces.status == "deleted":
@@ -337,7 +434,7 @@ async def reserve(
             .select_from(EnvironmentRow)
             .where(
                 EnvironmentRow.workspace_id == scope.workspace_id,
-                EnvironmentRow.template_id.is_not(None),
+                EnvironmentRow.kind == "managed",
                 EnvironmentRow.status != "deleted",
                 ~superseded(EnvironmentRow.id),
                 ~manual_cloudflare_provider(EnvironmentRow.provider_id),
@@ -350,17 +447,17 @@ async def reserve(
         replaces_environment_id=replaces.id if replaces is not None else None,
         app_id=replaces.app_id if replaces is not None else provenance.app_id if provenance else None,
         app_context=replaces.app_context if replaces is not None else provenance.app_context if provenance else None,
-        organization_id=template.organization_id,
-        workspace_id=template.workspace_id,
-        provider_id=template.provider_id,
-        template_id=template.id,
+        organization_id=scope.organization_id,
+        workspace_id=scope.workspace_id,
+        provider_id=provider_id,
+        template_id=template_id,
+        accepted_recipe=accepted_recipe,
         recipe_overrides=recipe_overrides,
-        name=name or template.name,
+        name=name,
         generation=0,
         status="reserved",
-        reclamation=None
-        if template.config.reclamation is None
-        else template.config.reclamation.model_dump(mode="json"),
+        idle_policy=idle_policy.model_dump(mode="json") if idle_policy is not None else None,
+        reclamation=reclamation.model_dump(mode="json") if reclamation is not None else None,
         created_by_id=principal.id,
     )
     session.add(environment)
@@ -458,7 +555,7 @@ def confirmed_loss(environment: EnvironmentRow) -> bool:
         settled(environment)
         and not progress.get("provider_completed")
         and not progress.get("hook_blocked")
-        and environment.template_id is not None
+        and environment.kind == "managed"
         and environment.owner_principal_id is None
         and environment.status not in {"deleting", "deleted"}
         and failure is not None
@@ -531,7 +628,6 @@ async def _refusal(
     session: AsyncSession, runtime: Runtime, environment: EnvironmentRow, provider: ResolvedProvider
 ) -> Fault | None:
     """Why this dispatch may not proceed, if it may not; the first one freezes what the instance is built from."""
-    assert environment.template_id is not None
     try:
         identity = provider_identity(runtime.registry, provider)
     except ServiceError as error:
@@ -539,17 +635,21 @@ async def _refusal(
     if environment.status in {"creating", "starting"} and not provider.enabled:
         return Fault("environment_provider_disabled", "The environment provider is disabled", "not_dispatched", True)
     if environment.handle is None:
-        template = await read_template(session, environment.template_id)
-        if not template.enabled:
-            return Fault("environment_template_disabled", "The template is disabled", "not_dispatched", True)
-        if template.provider_id != environment.provider_id:
-            # The recipe is the new provider's; the reservation's provider cannot build it.
-            message = "The template moved to another provider after this reservation; reserve a new environment"
-            return Fault("environment_template_moved", message, "not_dispatched", permanent=True)
+        accepted = environment.accepted_recipe
+        if environment.template_id is not None:
+            template = await read_template(session, environment.template_id)
+            if not template.enabled:
+                return Fault("environment_template_disabled", "The template is disabled", "not_dispatched", True)
+            if template.provider_id != environment.provider_id:
+                message = "The template moved to another provider after this reservation; reserve a new environment"
+                return Fault("environment_template_moved", message, "not_dispatched", permanent=True)
+            if accepted is None:  # Reservations accepted before recipe snapshots.
+                accepted = template.config.recipe | (environment.recipe_overrides or {})
+        assert accepted is not None
         definition = runtime.registry.get("environment", provider.type)
         # Freeze effective defaults too: rebuilding an adapter after an upgrade must use the same recipe.
         try:
-            recipe = definition.validate_environment(template.config.recipe | (environment.recipe_overrides or {}))
+            recipe = definition.validate_environment(accepted)
             if environment.status == "creating":
                 await launch.freeze(
                     session,

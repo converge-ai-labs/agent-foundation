@@ -1,0 +1,70 @@
+# This project owns every service, network, and volume; only the control API is published.
+x-quiet: &quiet
+  logging: {driver: none}
+
+services:
+  postgres:
+    <<: *quiet
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: sdk
+      POSTGRES_DB: sdk
+      # No host port or shared networks. The disposable database has no reusable credentials.
+      POSTGRES_HOST_AUTH_METHOD: trust
+    volumes:
+      - postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, sdk, -d, sdk]
+      interval: 1s
+      timeout: 2s
+      retries: 45
+  redis:
+    <<: *quiet
+    image: redis:7-alpine
+    command: [redis-server, --save, "", --appendonly, "no"]
+    tmpfs: [/data]
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 1s
+      timeout: 2s
+      retries: 45
+  model:
+    <<: *quiet
+    image: ${SDK_ENV_IMAGE:?}
+    command: [python, -m, uvicorn, dev.sdk_env.model:create_app, --factory, --host, 0.0.0.0, --port, "8080", --no-access-log]
+    environment:
+      PYTHONPATH: /fixture
+      PYTHONDONTWRITEBYTECODE: "1"
+    volumes:
+      - ../fixtures/scripted_model.py:/fixture/dev/fixtures/scripted_model.py:ro
+      - ./model.py:/fixture/dev/sdk_env/model.py:ro
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=2)"]
+      interval: 1s
+      timeout: 3s
+      retries: 45
+  service:
+    <<: *quiet
+    image: ${SDK_ENV_IMAGE:?}
+    # The engine assigns the port before we supply the public URL and start Service.
+    ports:
+      - "127.0.0.1::8000"
+    command: [sh, -c, "while [ ! -f /tmp/sdk-env/start ]; do sleep 0.1; done; exec a13n-service --config /tmp/sdk-env/service.toml run --role all"]
+    healthcheck:
+      disable: true # The image's stock probe uses HTTP; the runner polls readiness over verified TLS.
+    volumes:
+      - objects:/app/var/objects
+      - ./configure.py:/fixture/configure.py:ro
+    tmpfs: [/tmp]
+    stop_grace_period: 20s
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+      model: {condition: service_healthy}
+
+# Named so teardown can be verified by project label, memory-backed so test data is not retained on disk.
+volumes:
+  postgres:
+    driver_opts: {type: tmpfs, device: tmpfs, o: 'size=512m'}
+  objects:
+    driver_opts: {type: tmpfs, device: tmpfs, o: 'size=256m,uid=10001,gid=10001,mode=0700'}

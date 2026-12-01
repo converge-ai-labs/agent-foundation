@@ -14,7 +14,7 @@ from a13n_harness.environment.models import COMPUTER_ACTIONS, EnvironmentError
 from sqlalchemy import delete, select
 
 from a13n_service.infra import cursors
-from a13n_service.infra.db import now, short_session, transaction
+from a13n_service.infra.db import assign, now, short_session, transaction
 from a13n_service.infra.errors import ServiceError, conflict, invalid
 from a13n_service.infra.http import require_match
 from a13n_service.infra.ids import new_object_id
@@ -39,6 +39,7 @@ from a13n_service.runs.environments.lifecycle import (
     mounted,
     require_usable_state,
     reserve,
+    reserve_inline,
     settled,
     supports,
     unusable,
@@ -54,6 +55,7 @@ from a13n_service.runs.environments.schemas import (
     EnvironmentView,
     ExternalTargetCreate,
     Handle,
+    InlineEnvironmentCreate,
     ManagedEnvironmentCreate,
 )
 from a13n_service.runs.environments.tables import EnvironmentRow, ThreadEnvironmentRow
@@ -108,26 +110,25 @@ async def get_environment(
 
 
 async def reserve_environment(
-    runtime: Runtime, actor: Principal, workspace_id: str, body: ManagedEnvironmentCreate
+    runtime: Runtime, actor: Principal, workspace_id: str, body: ManagedEnvironmentCreate | InlineEnvironmentCreate
 ) -> EnvironmentView:
-    """A workspace-managed sandbox for threads to mount, reserved as acceptance reserves a primary sandbox.
-
-    Maintenance dispatches its create operation. From then on the template's live idle policy applies as to any
-    instance: `stop_after_seconds` without a run using it stops it, and `delete_after_seconds` deletes it with the
-    threads' mounts of it; both count from its last use, becoming ready included.
-    """
+    """Reserve a workspace-managed instance and begin the create operation that maintenance dispatches."""
     async with transaction(runtime.storage) as session:
         scope = await workspace_scope(session, actor, workspace_id, "run")
         limit = runtime.settings.environments.managed_count
-        environment = await reserve(
-            session,
-            actor,
-            scope,
-            body.template_id,
-            limit=limit,
-            name=body.name,
-            recipe_overrides=body.recipe_overrides.model_dump(mode="json", exclude_unset=True) or None,
-        )
+        if isinstance(body, InlineEnvironmentCreate):
+            environment = await reserve_inline(session, actor, scope, body, registry=runtime.registry, limit=limit)
+        else:
+            environment = await reserve(
+                session,
+                actor,
+                scope,
+                body.template_id,
+                limit=limit,
+                name=body.name,
+                recipe_overrides=body.recipe_overrides.model_dump(mode="json", exclude_unset=True) or None,
+                idle_policy=body.idle_policy,
+            )
         await select_source(session, actor, environment, body.metrics_data_source_id, body.metrics_labels)
         await begin(session, environment, "creating")
         await session.flush()
@@ -198,16 +199,42 @@ async def update_environment(
     *,
     if_match: str | None,
 ) -> EnvironmentView:
-    """Rename an instance, or point an external target at a new endpoint or token."""
+    """Change instance metadata or idle settings, or verify and replace external connection details."""
+    policy_fields = {"idle_policy", "reclamation"} & body.model_fields_set
     if body.token is not None:
+        if policy_fields:
+            raise invalid(sorted(policy_fields)[0], "Only a managed instance has lifecycle settings")
         token = body.token.get_secret_value()
         return await _reconnect(runtime, actor, workspace_id, environment_id, body, token, if_match=if_match)
     if body.endpoint is not None:
         raise invalid("token", "a new endpoint needs its token")
     async with transaction(runtime.storage) as session:
         environment = await writable(session, actor, workspace_id, environment_id, if_match)
-        if body.name is not None and body.name != environment.name:
-            environment.name = body.name
+        changes: dict = {}
+        if policy_fields:
+            if environment.kind != "managed":
+                raise conflict("environment", environment.id, "connect_only")
+            if environment.status in {"deleting", "deleted"}:
+                raise conflict("environment", environment.id, f"environment_{environment.status}")
+            if "idle_policy" in policy_fields:
+                if environment.reclamation is not None:
+                    raise invalid("idle_policy", "This instance uses reclamation")
+                if body.idle_policy is None and environment.template_id is None:
+                    raise invalid("idle_policy", "An inline environment has no template to inherit from")
+                changes["idle_policy"] = (
+                    body.idle_policy.model_dump(mode="json") if body.idle_policy is not None else None
+                )
+            if "reclamation" in policy_fields:
+                if environment.reclamation is None or body.reclamation is None:
+                    raise invalid(
+                        "reclamation", "This update requires an existing reclamation policy and a replacement value"
+                    )
+                if environment.status in {"creating", "starting"}:
+                    raise conflict("environment", environment.id, f"environment_{environment.status}")
+                changes["reclamation"] = body.reclamation.model_dump(mode="json")
+        if body.name is not None:
+            changes["name"] = body.name
+        if assign(environment, changes):
             await session.flush()
             audit(session, actor, environment, "update")
         return environment_view(environment)
@@ -259,7 +286,7 @@ async def set_debug_hold(
 ) -> EnvironmentView:
     async with transaction(runtime.storage) as session:
         environment = await writable(session, actor, workspace_id, environment_id, if_match)
-        if environment.template_id is None:
+        if environment.kind != "managed":
             raise conflict("environment", environment.id, "connect_only")
         if environment.status in {"deleting", "deleted"}:
             raise conflict("environment", environment.id, f"environment_{environment.status}")
@@ -277,11 +304,13 @@ async def stop_environment(
     """Begin stopping an idle ready instance; a run accepted afterwards waits for the stop, then starts it."""
     async with transaction(runtime.storage) as session:
         environment = await writable(session, actor, workspace_id, environment_id, if_match)
-        if environment.template_id is None or environment.provider_identity is None:
+        if environment.kind != "managed":
             raise conflict("environment", environment.id, "connect_only")
         if environment.status != "ready":
             raise conflict("environment", environment.id, f"environment_{environment.status}")
         require_usable_state(environment)
+        if environment.provider_identity is None:
+            raise conflict("environment", environment.id, "environment_provider_unavailable")
         if not supports(runtime.registry.get("environment", environment.provider_identity["type"]), "stopping"):
             raise conflict("environment", environment.id, "stop_unsupported")
         if await session.scalar(select(in_use(environment.id))):
@@ -289,6 +318,27 @@ async def stop_environment(
         await begin(session, environment, "stopping", environment_hooks=runtime.environment_hooks)
         await session.flush()
         audit(session, actor, environment, "stop")
+        return environment_view(environment)
+
+
+async def start_environment(
+    runtime: Runtime, actor: Principal, workspace_id: str, environment_id: str, *, if_match: str | None
+) -> EnvironmentView:
+    """Begin starting a stopped instance; maintenance dispatches the fenced operation."""
+    async with transaction(runtime.storage) as session:
+        environment = await writable(session, actor, workspace_id, environment_id, if_match)
+        if environment.kind != "managed":
+            raise conflict("environment", environment.id, "connect_only")
+        if environment.status != "stopped":
+            raise conflict("environment", environment.id, f"environment_{environment.status}")
+        require_usable_state(environment)
+        if environment.provider_identity is None:
+            raise conflict("environment", environment.id, "environment_provider_unavailable")
+        if not runtime.registry.get("environment", environment.provider_identity["type"]).supports_stop:
+            raise conflict("environment", environment.id, "start_unsupported")
+        await begin(session, environment, "starting", environment_hooks=runtime.environment_hooks)
+        await session.flush()
+        audit(session, actor, environment, "start")
         return environment_view(environment)
 
 
@@ -331,7 +381,7 @@ async def delete_environment(
             raise conflict("environment", environment.id, "in_use")
         if environment.status in PHASES and not settled(environment):
             raise conflict("environment", environment.id, "operation_unresolved")
-        if environment.template_id is None or environment.provider_identity is None:
+        if environment.kind != "managed" or environment.provider_identity is None:
             # Nothing to destroy: an external target keeps running outside the Service, which drops its token,
             # and an unclaimed reservation never reached its provider.
             environment.status = "deleted"

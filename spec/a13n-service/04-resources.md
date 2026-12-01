@@ -498,10 +498,12 @@ connections   (conn_)
   tokens, expires_at, the operation columns, failure, the authorization columns and last_test are unversioned
 ```
 
-A connection is a source of tools with **one credential**:
+A connection binds **one credential** for tools and, for connector apps, event subscriptions:
 
 - `type = 'mcp'` is a Remote MCP server: `config` is `{url, tools?, headers, oauth?, on_error, authority, forward_context_headers}`. `on_error` is `raise` (default) or `skip` and governs startup failure under the [tool-source contract](08-providers.md#tool-sources). Both `on_error` and `authority` are live Connection policies resolved when an Attempt opens its bindings. `authority` controls [server instructions](08-providers.md#tool-sources), defaults to `operator` when omitted, and can change without changing the credential binding. `url` passes the endpoint policy ([08](08-providers.md#outbound-endpoint-policy)). `tools` narrows what the connection exposes; without it the connection exposes everything the server lists.
-- Any other `type` is a connector app served by `connector_provider_id`, whose provider must have that type: `config` is `{app, actions, setup}`, where `actions` (1 to 128) are the exposed actions and `setup` is validated by the provider type. The connection binds exactly one external account; two accounts of one app are two connections.
+- Any other `type` is a connector app served by `connector_provider_id`, whose provider must have that type: `config` is `{app, actions, setup}`, where `actions` (0 to 128) are the exposed actions. An explicit empty list exposes no tools and supports event-only connections; `setup` is validated by the provider type. The connection binds exactly one external account; two accounts of one app are two connections.
+
+Empty action lists use the existing JSON configuration without a schema migration or backfill. Upgrade all Service readers before creating event-only connections: older versions requiring at least one action cannot read those configurations. Rollback is incompatible with persisted empty action lists; disabling a connection does not remove that configuration.
 
 There is no per-principal credential: anyone with `run` in the workspace can let an agent use a connection's account, so a private account belongs in a personal workspace. Reading a connection needs `read`, and changing one needs `write`. There is no delete: `PATCH {enabled: false}` and `…/revoke` retire a connection.
 

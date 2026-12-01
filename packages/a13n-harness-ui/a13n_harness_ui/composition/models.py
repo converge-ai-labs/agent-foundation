@@ -300,6 +300,7 @@ class ResolvedRunComposition(CompositionModel):
     project_id: str | None = Field(default=None, min_length=1, max_length=128)
     project_roots: tuple[str, ...] = Field(default=(), max_length=64)
     memory_organization: bool = Field(default=False, exclude_if=lambda value: not value)
+    new_run_summary_reminder: bool = Field(default=False, exclude_if=lambda value: not value)
     background_compaction: BackgroundCompactionConfiguration = Field(
         default_factory=lambda: BackgroundCompactionConfiguration(enabled=False),
         exclude_if=lambda value: value == BackgroundCompactionConfiguration(enabled=False),

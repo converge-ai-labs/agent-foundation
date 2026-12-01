@@ -32,16 +32,17 @@ export function EnvironmentRowMenu({
     enabled: writable,
     staleTime: 0,
   });
-  const types = useEnvironmentTypes(writable && !!environment.template_id);
+  const managed = environment.kind === "managed";
+  const types = useEnvironmentTypes(writable && managed);
   const value = detail.data?.value;
   const capabilities = types.data?.items.find(
     (item) => item.type === providerType,
   );
-  const { canStop, canDelete } = environmentLifecycleAvailability(
+  const { canStart, canStop, canDelete } = environmentLifecycleAvailability(
     value ?? environment,
     capabilities,
   );
-  const typeError = environment.template_id ? types.error : null;
+  const typeError = managed ? types.error : null;
   const ready =
     writable &&
     value &&
@@ -64,12 +65,13 @@ export function EnvironmentRowMenu({
           }}
         />
       )}
-      {ready && (canStop || canDelete) && (
+      {ready && (canStart || canStop || canDelete) && (
         <>
           <MenuSeparator />
           <EnvironmentLifecycleItems
             environment={value}
             etag={detail.data?.etag}
+            canStart={canStart}
             canStop={canStop}
             canDelete={canDelete}
           />

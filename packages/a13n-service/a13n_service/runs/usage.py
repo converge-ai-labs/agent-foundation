@@ -50,18 +50,26 @@ class UsageReport:
     price_snapshot: dict[str, JsonValue] | None = None
 
 
-def _values(run: RunRow, attempt: AttemptRow, report: UsageReport, record: dict) -> dict:
+def _values(
+    *,
+    organization_id: str,
+    workspace_id: str,
+    run_id: str,
+    attempt_id: str,
+    report: UsageReport,
+    record: dict,
+) -> dict:
     digest = hashlib.sha256(
-        canonical_json([record, run.id, attempt.id, report.model_id, report.price_snapshot])
+        canonical_json([record, run_id, attempt_id, report.model_id, report.price_snapshot])
     ).hexdigest()
     return {
         "id": report.record.record_id,
-        "organization_id": run.organization_id,
-        "workspace_id": run.workspace_id,
-        "run_id": run.id,
-        "run_attempt_id": attempt.id,
+        "organization_id": organization_id,
+        "workspace_id": workspace_id,
+        "run_id": run_id,
+        "run_attempt_id": attempt_id,
         "harness_run_id": report.record.run_id,
-        "call_id": getattr(report.record, "call_id", None),
+        "call_id": report.record.call_id if isinstance(report.record, ModelUsageRecord) else None,
         "digest": digest,
         "record": record,
         "model_id": report.model_id,
@@ -86,19 +94,38 @@ async def ingest(session: AsyncSession, run: RunRow, attempt: AttemptRow, report
                 "Usage record exceeds its byte limit", extra={"run_id": run.id, "record_id": report.record.record_id}
             )
             continue
-        rows[report.record.record_id] = _values(run, attempt, report, record)
+        rows[report.record.record_id] = _values(
+            organization_id=run.organization_id,
+            workspace_id=run.workspace_id,
+            run_id=run.id,
+            attempt_id=attempt.id,
+            report=report,
+            record=record,
+        )
     if not rows:
         return
-    await session.execute(
-        insert(UsageRecordRow).values(list(rows.values())).on_conflict_do_nothing(index_elements=["id"])
+    inserted = set(
+        await session.scalars(
+            insert(UsageRecordRow)
+            .values(list(rows.values()))
+            .on_conflict_do_nothing(index_elements=["id"])
+            .returning(UsageRecordRow.id)
+        )
     )
+    conflicted = [record_id for record_id in rows if record_id not in inserted]
+    if not conflicted:
+        return
     stored = dict(
-        (await session.execute(select(UsageRecordRow.id, UsageRecordRow.digest).where(UsageRecordRow.id.in_(rows))))
+        (
+            await session.execute(
+                select(UsageRecordRow.id, UsageRecordRow.digest).where(UsageRecordRow.id.in_(conflicted))
+            )
+        )
         .tuples()
         .all()
     )
-    for record_id, row in rows.items():
-        if stored.get(record_id) != row["digest"]:
+    for record_id in conflicted:
+        if stored.get(record_id) != rows[record_id]["digest"]:
             logger.error("Usage record integrity conflict", extra={"run_id": run.id, "record_id": record_id})
 
 
@@ -141,8 +168,18 @@ async def ingest_delta(
         reports.append(UsageReport(record, model.id if model else None, price_snapshot(model) if model else None))
     async with transaction(storage) as session:
         # Keep checkpoint lock order. Late charges are deliberately not lease-fenced.
-        run = await session.get(RunRow, run_id, with_for_update=True)
-        attempt = await session.scalar(select(AttemptRow).where(AttemptRow.id == attempt_id).with_for_update())
+        run = (
+            await session.execute(
+                select(RunRow.id, RunRow.organization_id, RunRow.workspace_id)
+                .where(RunRow.id == run_id)
+                .with_for_update()
+            )
+        ).one_or_none()
+        attempt = (
+            await session.execute(
+                select(AttemptRow.id, AttemptRow.run_id).where(AttemptRow.id == attempt_id).with_for_update()
+            )
+        ).one_or_none()
         if run is None or attempt is None or attempt.run_id != run.id:
             raise ServiceError("not_found", "Usage report names no matching attempt")
         scope = await session.get(UsageRecordRow, cursor.usage_id)
@@ -189,11 +226,28 @@ async def ingest_delta(
         await session.flush()
         for start in range(0, len(reports), 128):
             rows = {
-                report.record.record_id: _values(run, attempt, report, report.record.model_dump(mode="json"))
+                report.record.record_id: _values(
+                    organization_id=run.organization_id,
+                    workspace_id=run.workspace_id,
+                    run_id=run.id,
+                    attempt_id=attempt.id,
+                    report=report,
+                    record=report.record.model_dump(mode="json"),
+                )
                 for report in reports[start : start + 128]
             }
-            await session.execute(insert(UsageRecordRow).values(list(rows.values())).on_conflict_do_nothing())
-            stored = await session.scalars(select(UsageRecordRow).where(UsageRecordRow.id.in_(rows)))
+            inserted = set(
+                await session.scalars(
+                    insert(UsageRecordRow)
+                    .values(list(rows.values()))
+                    .on_conflict_do_nothing(index_elements=["id"])
+                    .returning(UsageRecordRow.id)
+                )
+            )
+            conflicted = [row_id for row_id in rows if row_id not in inserted]
+            if not conflicted:
+                continue
+            stored = await session.scalars(select(UsageRecordRow).where(UsageRecordRow.id.in_(conflicted)))
             for row in stored:
                 candidate = rows[row.id]
                 record = _RECORD.validate_python(candidate["record"])

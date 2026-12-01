@@ -47,7 +47,7 @@ impl Backend {
             })
             .collect();
         let options = BoxOptions {
-            cpus: Some(plan.cpus),
+            cpus: Some(f64::from(plan.cpus)),
             memory_mib: Some(plan.memory_mib),
             rootfs: RootfsSpec::Image(plan.image.clone()),
             volumes,

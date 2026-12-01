@@ -405,6 +405,7 @@ class WebUiConfiguration(ConfigurationModel):
         default_factory=WebUiShortcutsConfiguration, exclude_if=lambda value: value == WebUiShortcutsConfiguration()
     )
     coordinator_by_default: bool = Field(default=False, exclude_if=lambda value: not value)
+    new_run_summary_reminder: bool = Field(default=False, exclude_if=lambda value: not value)
     allowed_origins: tuple[str, ...] = ()
     bot: BotConfiguration = Field(default_factory=BotConfiguration)
 

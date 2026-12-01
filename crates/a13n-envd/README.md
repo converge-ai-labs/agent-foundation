@@ -107,7 +107,7 @@ Pass this object as `session.open.configuration` on a Device with inherited netw
 }
 ```
 
-The example budgets 1 GiB for the guest, including bootstrap of the daemon with embedded runtime assets. BoxLite uploads the complete worker executable through its guest temporary storage. The tested 373 MiB dual-backend Linux release binary exhausted that storage in a 512 MiB guest (`failed to write temp file: No space left on device`); it started with 1 GiB. This is an artifact-size-dependent bootstrap requirement, not a universal 1 GiB minimum. Size memory for bootstrap and the workload; strip debug binaries before VM testing.
+The example allocates 1 GiB of guest memory. BoxLite 0.14.1 streams the worker executable into the guest root filesystem without staging a complete archive in guest temporary storage. Size guest memory for the workload and leave room on the VM filesystem for the worker executable.
 
 VM startup errors distinguish invalid configuration, unsupported backends, timeouts and runtime failures. A bootstrap-copy failure reports the backend, configured `memory_mib`, worker size and a storage-specific remedy. The `a13n-envd.vm_start_failed` JSON diagnostic on stderr includes the failed stage and the SDK cause; bootstrap tokens are never logged.
 
@@ -132,7 +132,7 @@ A13N_ENVD_TEST_BINARY="$PWD/target/debug/a13n-envd-vm-test" \
   uv run --locked pytest packages/a13n-envd-client/tests/eip/test_vm_e2e.py
 ```
 
-The stripped copy avoids filling guest temporary storage during BoxLite bootstrap; keep Cargo's original binary intact.
+The stripped copy reduces the data copied during bootstrap and keeps Cargo's original binary intact.
 
 ## Rust integration boundary
 

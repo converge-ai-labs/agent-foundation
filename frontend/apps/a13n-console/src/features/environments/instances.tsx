@@ -7,8 +7,9 @@ import {
   Input,
   ModalFrame,
   SearchPicker,
+  SegmentedControl,
 } from "a13n-ui";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useClient } from "../../auth/context";
 import { useWorkspace } from "../../layout/workspace";
@@ -36,7 +37,7 @@ import {
   Loading,
   Timestamp,
 } from "../../shared/feedback";
-import { FormActions, SchemaFields } from "../../shared/forms";
+import { FormActions, SchemaFields, SwitchField } from "../../shared/forms";
 import { object } from "../../shared/forms/schema-definition";
 import { AppBadge, ProviderIcon } from "../../shared/identity";
 import { Page, PageActions } from "../../shared/page";
@@ -56,6 +57,13 @@ import { EnvironmentStatus } from "./instance-status";
 import { MetricsSourcePicker } from "../monitoring/environment";
 import { ConnectComputer } from "./connect-computer";
 import { EnvironmentRowMenu } from "./instance-row-menu";
+import {
+  idleDraft,
+  idleLimit,
+  idlePolicy,
+  IdleTimerFields,
+} from "./idle-policy";
+import { TemplateConfig } from "./template-config";
 
 const STATUSES = [
   "reserved",
@@ -74,6 +82,20 @@ export function EnvironmentInstances() {
     { workspace, can } = useWorkspace(),
     { t } = useTranslation(),
     [selected, setSelected] = useState<Schema["EnvironmentView"]>();
+  const [creating, setCreating] = useState(false);
+  const createTrigger = useRef<HTMLButtonElement>(null);
+  const createButton = () => (
+    <Button
+      type="button"
+      onClick={(event) => {
+        createTrigger.current = event.currentTarget;
+        setCreating(true);
+      }}
+    >
+      <PlusIcon aria-hidden="true" />
+      {t("Create environment")}
+    </Button>
+  );
   const [appId, setAppId] = useAppFilterParam();
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState<(typeof STATUSES)[number]>();
@@ -98,7 +120,7 @@ export function EnvironmentInstances() {
           : undefined,
       ),
     refetchInterval: (query) =>
-      query.state.data?.items.some((item) => item.status === "creating")
+      query.state.data?.items.some((item) => item.operation_id != null)
         ? 2000
         : 15_000,
   });
@@ -124,8 +146,9 @@ export function EnvironmentInstances() {
   const templateById = new Map(
     templates.data?.map((template) => [template.id, template]),
   );
-  function templateName(item: Schema["EnvironmentView"]) {
-    if (!item.template_id) return t("External environment");
+  function sourceName(item: Schema["EnvironmentView"]) {
+    if (item.kind !== "managed") return t("External environment");
+    if (!item.template_id) return t("Custom environment");
     const template = templateById.get(item.template_id);
     if (template) return template.name;
     return templates.isPending ? <InlineLoading width="6rem" /> : t("Managed");
@@ -166,9 +189,7 @@ export function EnvironmentInstances() {
         {can("write") && <ConnectComputer />}
         <ManageProvidersLink category="environments" />
       </PageActions>
-      <PageActions>
-        {can("write") && <CreateEnvironment onCreated={setSelected} />}
-      </PageActions>
+      <PageActions>{can("run") && createButton()}</PageActions>
       <ErrorNotice error={query.error} />
       {query.isPending ? (
         <Loading variant="table" columns={6} />
@@ -201,7 +222,7 @@ export function EnvironmentInstances() {
                         className="size-4 text-muted-foreground"
                       />
                     }
-                    description={templateName(item)}
+                    description={sourceName(item)}
                     badge={item.app_id && <AppBadge appId={item.app_id} />}
                   />
                 ),
@@ -275,15 +296,19 @@ export function EnvironmentInstances() {
               filtered
                 ? t("Change or clear the search and filters.")
                 : t(
-                    "Choose an environment template when starting a session, or register an external environment.",
+                    "Create a reusable environment from a template or configure one directly.",
                   )
             }
-            action={
-              !filtered &&
-              can("write") && <CreateEnvironment onCreated={setSelected} />
-            }
+            action={!filtered && can("run") && createButton()}
           />
         )
+      )}
+      {creating && (
+        <CreateEnvironment
+          onClose={() => setCreating(false)}
+          finalFocus={() => createTrigger.current ?? false}
+          onCreated={setSelected}
+        />
       )}
       {selected && (
         <EnvironmentPanel
@@ -298,32 +323,82 @@ export function EnvironmentInstances() {
 }
 
 function CreateEnvironment({
+  onClose,
+  finalFocus,
   onCreated,
 }: {
+  onClose: () => void;
+  finalFocus: () => HTMLElement | false;
   onCreated: (value: Schema["EnvironmentView"]) => void;
 }) {
-  const { t } = useTranslation(),
-    [open, setOpen] = useState(false);
+  const { t } = useTranslation();
+  const { can } = useWorkspace();
+  const [open, setOpen] = useState(true);
+  const [mode, setMode] = useState("template");
+  const [submissionLocked, setSubmissionLocked] = useState(false);
+  const close = () => setOpen(false);
+  const configure = can("write");
+  const inline = configure && mode === "inline";
   return (
     <ModalFrame
-      onOpenChange={setOpen}
-      trigger={
-        <Button type="button">
-          <PlusIcon aria-hidden="true" />
-          {t("Create environment")}
-        </Button>
-      }
-      size={"md"}
+      onOpenChange={(next, details) => {
+        if (!next && submissionLocked) {
+          details.cancel();
+          return;
+        }
+        setOpen(next);
+      }}
+      onOpenChangeComplete={(next) => {
+        if (!next) onClose();
+      }}
+      finalFocus={finalFocus}
+      size="lg"
       placement="top"
       title={t("Create environment")}
-      description={t(
-        "Allocate from a template or connect an externally managed environment.",
-      )}
+      description={t("Choose how to set up this environment.")}
       closeLabel={t("Close")}
       open={open}
     >
       {open && (
-        <EnvironmentForm close={() => setOpen(false)} onCreated={onCreated} />
+        <div className={styles.stack}>
+          <SegmentedControl
+            label={t("Creation mode")}
+            className={instanceStyles.creationMode}
+            value={configure ? mode : "template"}
+            onValueChange={setMode}
+            options={[
+              {
+                value: "template",
+                label: t("From template"),
+                disabled: submissionLocked,
+              },
+              {
+                value: "inline",
+                label: t("Configure directly"),
+                disabled: !configure,
+              },
+              {
+                value: "external",
+                label: t("External environment"),
+                disabled: !configure || submissionLocked,
+              },
+            ]}
+          />
+          {inline ? (
+            <TemplateConfig
+              standalone
+              close={close}
+              onInstanceCreated={onCreated}
+              onSubmissionLockChange={setSubmissionLocked}
+            />
+          ) : (
+            <EnvironmentForm
+              kind={configure && mode === "external" ? "external" : "managed"}
+              close={close}
+              onCreated={onCreated}
+            />
+          )}
+        </div>
       )}
     </ModalFrame>
   );
@@ -331,9 +406,11 @@ function CreateEnvironment({
 
 function EnvironmentForm({
   close,
+  kind,
   onCreated,
 }: {
   close: () => void;
+  kind: "managed" | "external";
   onCreated: (value: Schema["EnvironmentView"]) => void;
 }) {
   const client = useClient(),
@@ -351,8 +428,8 @@ function EnvironmentForm({
   const [volumes, setVolumes] =
     useState<Schema["RecipeOverrides"]["volumes"]>();
   const [metricsSource, setMetricsSource] = useState("");
-  const [kind, setKind] = useState("managed"),
-    [name, setName] = useState(""),
+  const [name, setName] = useState(""),
+    [idle, setIdle] = useState<ReturnType<typeof idleDraft>>(),
     [templateId, setTemplateId] = useState(""),
     [endpoint, setEndpoint] = useState(""),
     [token, setToken] = useState("");
@@ -379,10 +456,15 @@ function EnvironmentForm({
       providerType === "modal" ||
       (providerType === "boxd" &&
         !selectedTemplate?.config?.recipe?.from_snapshot));
-  const providerTypes = useEnvironmentTypes(hasVolumeList);
-  const recipeSchema = providerTypes.data?.items.find(
+  const canOverrideIdle =
+    !!selectedTemplate && !selectedTemplate.config?.reclamation;
+  const providerTypes = useEnvironmentTypes(
+    hasVolumeList || (kind === "managed" && canOverrideIdle),
+  );
+  const capabilities = providerTypes.data?.items.find(
     (item) => item.type === providerType,
-  )?.environment_schema;
+  );
+  const recipeSchema = capabilities?.environment_schema;
   const volumesField =
     object(recipeSchema?.properties) && recipeSchema.properties.volumes;
   const templateMounts = selectedTemplate?.config?.recipe?.volume_mounts;
@@ -397,6 +479,7 @@ function EnvironmentForm({
         if (!templateId) throw new Error(t("Select an environment template."));
         return createManagedEnvironment(client, workspace.id, {
           template_id: templateId,
+          ...(canOverrideIdle && idle ? { idle_policy: idlePolicy(idle) } : {}),
           ...(isE2B &&
             volumeMounts && {
               recipe_overrides: { volume_mounts: volumeMounts },
@@ -455,37 +538,7 @@ function EnvironmentForm({
           maxLength={128}
         />
       </FormField>
-      <FormField label={t("Ownership")}>
-        <SearchPicker
-          label={t("Ownership")}
-          placeholder={t("Select ownership")}
-          emptyMessage={t("No options")}
-          value={kind}
-          onValueChange={setKind}
-          groups={[
-            {
-              label: t("Ownership"),
-              options: [
-                {
-                  value: "managed",
-                  label: t("Managed from template"),
-                  description: t(
-                    "The Service allocates and retires the environment for you.",
-                  ),
-                },
-                {
-                  value: "external",
-                  label: t("External environment"),
-                  description: t(
-                    "Register an environment you run and keep control of.",
-                  ),
-                },
-              ],
-            },
-          ]}
-        />
-      </FormField>
-      <ErrorNotice error={templates.error} />
+      {kind === "managed" && <ErrorNotice error={templates.error} />}
       {kind === "managed" ? (
         <FormField label={t("Template")}>
           <SearchPicker
@@ -497,6 +550,7 @@ function EnvironmentForm({
               setTemplateId(next);
               setVolumeMounts(undefined);
               setVolumes(undefined);
+              setIdle(undefined);
             }}
             groups={[{ label: t("Templates"), options: templateOptions }]}
           />
@@ -561,6 +615,37 @@ function EnvironmentForm({
             setVolumes(next.volumes as Schema["RecipeOverrides"]["volumes"])
           }
         />
+      )}
+      {kind === "managed" && canOverrideIdle && (
+        <>
+          <SwitchField
+            label={t("Customize idle policy")}
+            description={t(
+              "Inherits template timers (Stop: {{stop}}, Delete: {{destroy}}).",
+              {
+                stop: idleLimit(
+                  selectedTemplate?.config?.stop_after_seconds,
+                  t,
+                ),
+                destroy: idleLimit(
+                  selectedTemplate?.config?.delete_after_seconds,
+                  t,
+                ),
+              },
+            )}
+            checked={!!idle}
+            onCheckedChange={(checked) =>
+              setIdle(checked ? idleDraft(selectedTemplate?.config) : undefined)
+            }
+          />
+          {idle && (
+            <IdleTimerFields
+              value={idle}
+              onChange={setIdle}
+              capabilities={capabilities}
+            />
+          )}
+        </>
       )}
       {kind === "managed" && notice && <p role="note">{t(notice)}</p>}
       <MetricsSourcePicker

@@ -19,11 +19,21 @@ import {
   FormSection,
   formSectionStyles,
   jsonObject,
+  SwitchField,
   validateSettings,
 } from "../../shared/forms";
 import { IconTile, ProviderIcon } from "../../shared/identity";
 import styles from "../../shared/shared.module.css";
-import { environmentApi } from "./api";
+import { MetricsSourcePicker } from "../monitoring/environment";
+import { createManagedEnvironment, environmentApi } from "./api";
+import {
+  idleDraft,
+  idlePolicy,
+  IdleTimerFields,
+  reclamationDraft,
+  reclamationPolicy,
+  ReclamationFields,
+} from "./idle-policy";
 import editorStyles from "./environments.module.css";
 import { ProviderConfiguration } from "./provider-configuration";
 import { useEnvironmentTypes } from "./providers";
@@ -48,8 +58,12 @@ export function TemplateConfig({
   onProviderChange,
   standalone = false,
   initialProviderId,
+  onInstanceCreated,
+  onSubmissionLockChange,
 }: {
   standalone?: boolean;
+  onInstanceCreated?: (value: Schema["EnvironmentView"]) => void;
+  onSubmissionLockChange?: (locked: boolean) => void;
   initialProviderId?: string;
   readOnly?: boolean;
   template?: ReturnType<typeof representation<Schema["Template"]>>;
@@ -72,6 +86,12 @@ export function TemplateConfig({
       ),
   });
   const saved = template?.value;
+  const inline = !!onInstanceCreated;
+  const [saveAsTemplate, setSaveAsTemplate] = useState(false);
+  const [templateName, setTemplateName] = useState("");
+  const [metricsSource, setMetricsSource] = useState("");
+  const [savedInstance, setSavedInstance] =
+    useState<Schema["EnvironmentView"]>();
   const [name, setName] = useState(""),
     [description, setDescription] = useState(""),
     [providerId, setProviderId] = useState(
@@ -98,27 +118,19 @@ export function TemplateConfig({
     setConfigurations((current) => ({ ...current, [configurationKey]: value }));
     setConfigurationError(undefined);
   }
-  const savedStop = saved?.config.stop_after_seconds?.toString() ?? "",
-    savedDestroy = saved?.config.delete_after_seconds?.toString() ?? "";
-  const [stop, setStop] = useState(savedStop),
-    [destroy, setDestroy] = useState(savedDestroy);
-  const savedReclamation = saved?.config.reclamation;
-  const [idleDelete, setIdleDelete] = useState(
-    savedReclamation
-      ? (savedReclamation.idle_delete_seconds?.toString() ?? "")
-      : "1800",
+  const [idle, setIdle] = useState(() =>
+    idleDraft(
+      saved?.config ?? (inline ? { stop_after_seconds: 1800 } : undefined),
+    ),
   );
-  const [preparation, setPreparation] = useState(
-    String(savedReclamation?.preparation_seconds ?? 600),
-  );
-  const [failedRetention, setFailedRetention] = useState(
-    String(savedReclamation?.failed_retention_seconds ?? 3600),
+  const [reclamation, setReclamation] = useState(() =>
+    reclamationDraft(saved?.config.reclamation ?? undefined),
   );
   const definition = types.data?.items.find(
     (item) => item.type === (standalone ? runtimeType : provider?.type),
   );
   const instancePolicy =
-    definition?.type === "kubernetes" || !!savedReclamation;
+    definition?.type === "kubernetes" || !!saved?.config.reclamation;
   function chooseRuntime(type: string) {
     save.reset();
     setRuntimeType(type);
@@ -155,6 +167,7 @@ export function TemplateConfig({
           validateSettings(configurationSchema, parsedConfiguration);
         setConfigurationError(undefined);
       } catch (error) {
+        if (!savedInstance) onSubmissionLockChange?.(false);
         setConfigurationError(
           error instanceof Error ? error.message : t("Invalid configuration"),
         );
@@ -164,20 +177,40 @@ export function TemplateConfig({
         provider_id: providerId,
         config: {
           recipe: parsedConfiguration,
-          stop_after_seconds: stop === "" ? null : Number(stop),
-          delete_after_seconds: destroy === "" ? null : Number(destroy),
+          ...idlePolicy(idle),
           ...(instancePolicy
-            ? {
-                reclamation: {
-                  idle_delete_seconds:
-                    idleDelete === "" ? null : Number(idleDelete),
-                  preparation_seconds: Number(preparation),
-                  failed_retention_seconds: Number(failedRetention),
-                },
-              }
+            ? { reclamation: reclamationPolicy(reclamation) }
             : {}),
         },
       };
+      if (onInstanceCreated) {
+        const instance =
+          savedInstance ??
+          (await createManagedEnvironment(client, workspace.id, {
+            name: name.trim(),
+            provider_id: providerId,
+            recipe: parsedConfiguration,
+            metrics_data_source_id: metricsSource || null,
+            ...(instancePolicy
+              ? { reclamation: reclamationPolicy(reclamation) }
+              : { idle_policy: idlePolicy(idle) }),
+          }).catch((error: unknown) => {
+            onSubmissionLockChange?.(false);
+            throw error;
+          }));
+        void cache.invalidateQueries({ queryKey: ["environments"] });
+        if (saveAsTemplate) {
+          setSavedInstance(instance);
+          await client
+            .workspace(workspace.id)
+            .POST("/api/v1/environment-templates", {
+              body: { ...templateConfig, name: templateName.trim() },
+            })
+            .then(data);
+        }
+        onInstanceCreated(instance);
+        return;
+      }
       if (basis)
         return client
           .workspace(basis.value.workspace_id)
@@ -204,6 +237,9 @@ export function TemplateConfig({
     },
     onSuccess: () => {
       void cache.invalidateQueries({ queryKey: ["environment-templates"] });
+      void cache.invalidateQueries({
+        queryKey: ["environment-template-options"],
+      });
       close();
     },
   });
@@ -212,9 +248,20 @@ export function TemplateConfig({
   const recipeRefusal =
     save.error instanceof ApiError &&
     save.error.code === "invalid_argument" &&
-    save.error.details.field === "config.recipe"
+    (save.error.details.field === "config.recipe" ||
+      save.error.details.field === "recipe")
       ? save.error.message
       : undefined;
+  const templateOutcomeUnknown =
+    !!savedInstance &&
+    save.isError &&
+    !(
+      save.error instanceof ApiError &&
+      save.error.code !== "http_error" &&
+      save.error.status >= 400 &&
+      save.error.status < 500 &&
+      save.error.status !== 408
+    );
   const loadError = providers.error ?? types.error;
   function retryProviderLookup() {
     if (providers.error) void providers.refetch();
@@ -230,16 +277,12 @@ export function TemplateConfig({
   const changed =
     !basis ||
     providerId !== saved?.provider_id ||
-    stop !== savedStop ||
-    destroy !== savedDestroy ||
+    JSON.stringify(idle) !== JSON.stringify(idleDraft(saved?.config)) ||
     (instancePolicy &&
-      (idleDelete !==
-        (savedReclamation
-          ? (savedReclamation.idle_delete_seconds?.toString() ?? "")
-          : "1800") ||
-        preparation !== String(savedReclamation?.preparation_seconds ?? 600) ||
-        failedRetention !==
-          String(savedReclamation?.failed_retention_seconds ?? 3600))) ||
+      JSON.stringify(reclamation) !==
+        JSON.stringify(
+          reclamationDraft(saved?.config.reclamation ?? undefined),
+        )) ||
     !sameConfiguration(configuration, savedConfiguration);
   if (choosing && !standalone)
     return (
@@ -270,20 +313,26 @@ export function TemplateConfig({
         className={`${formSectionStyles.form} ${standalone ? editorStyles.creationForm : ""}`}
         onSubmit={(event) => {
           event.preventDefault();
-          if (standalone && !readyToCreate) return;
-          if (!readOnly) save.mutate();
+          if (readOnly || save.isPending || templateOutcomeUnknown) return;
+          if (standalone && !readyToCreate && !savedInstance) return;
+          if (inline) {
+            if (!name.trim() || (saveAsTemplate && !templateName.trim()))
+              return;
+            onSubmissionLockChange?.(true);
+          }
+          save.mutate();
         }}
       >
         <ErrorNotice error={loadError} retry={retryProviderLookup} />
         <fieldset
-          disabled={save.isPending}
+          disabled={save.isPending || !!savedInstance}
           className={editorStyles.templateFields}
         >
           {!basis && (
             <FormSection
-              title={standalone ? t("General") : undefined}
+              title={standalone && !inline ? t("General") : undefined}
               description={
-                standalone
+                standalone && !inline
                   ? t("Name this reusable configuration for your agents.")
                   : undefined
               }
@@ -297,25 +346,29 @@ export function TemplateConfig({
                   maxLength={128}
                 />
               </FormField>
-              <FormField
-                className="min-w-0 w-full"
-                label={t("Description")}
-                description={t("Shown when someone picks this template.")}
-              >
-                <Input
-                  readOnly={readOnly}
-                  value={description}
-                  onChange={(event) => setDescription(event.target.value)}
-                  maxLength={2048}
-                />
-              </FormField>
+              {!inline && (
+                <FormField
+                  className="min-w-0 w-full"
+                  label={t("Description")}
+                  description={t("Shown when someone picks this template.")}
+                >
+                  <Input
+                    readOnly={readOnly}
+                    value={description}
+                    onChange={(event) => setDescription(event.target.value)}
+                    maxLength={2048}
+                  />
+                </FormField>
+              )}
             </FormSection>
           )}
           {standalone && (
             <FormSection
               title={t("Environment runtime")}
               description={t(
-                "Choose where new environment instances will run.",
+                inline
+                  ? "Choose where this environment will run."
+                  : "Choose where new environment instances will run.",
               )}
             >
               {types.isPending ? (
@@ -355,6 +408,7 @@ export function TemplateConfig({
               key={providerId || runtimeType}
               readOnly={readOnly}
               schema={configurationSchema}
+              allowJson={!inline}
               text={configuration}
               onChange={setConfiguration}
               error={configurationError ?? recipeRefusal}
@@ -394,116 +448,101 @@ export function TemplateConfig({
                         "Policy is copied to new instances. Idle cleanup deletes the instance. Active runs, tools and desktop use postpone idle cleanup.",
                       )}
                     </p>
-                    <div className={styles.twoColumns}>
-                      <FormField
-                        label={t("Delete after idle seconds")}
-                        description={t(
-                          "Leave empty to disable automatic deletion.",
-                        )}
-                      >
-                        <Input
-                          type="number"
-                          min={60}
-                          max={31536000}
-                          step={1}
-                          value={idleDelete}
-                          readOnly={readOnly}
-                          onChange={(event) =>
-                            setIdleDelete(event.target.value)
-                          }
-                        />
-                      </FormField>
-                      <FormField label={t("Preparation deadline (seconds)")}>
-                        <Input
-                          type="number"
-                          required
-                          min={30}
-                          max={86400}
-                          step={1}
-                          value={preparation}
-                          readOnly={readOnly}
-                          onChange={(event) =>
-                            setPreparation(event.target.value)
-                          }
-                        />
-                      </FormField>
-                      <FormField
-                        label={t("Failed instance retention (seconds)")}
-                      >
-                        <Input
-                          type="number"
-                          required
-                          min={0}
-                          max={604800}
-                          step={1}
-                          value={failedRetention}
-                          readOnly={readOnly}
-                          onChange={(event) =>
-                            setFailedRetention(event.target.value)
-                          }
-                        />
-                      </FormField>
-                    </div>
+                    <ReclamationFields
+                      value={reclamation}
+                      onChange={setReclamation}
+                      readOnly={readOnly}
+                    />
                   </>
                 ) : (
-                  <div className={styles.twoColumns}>
-                    <FormField
-                      className="min-w-0 w-full"
-                      label={t("Stop after idle seconds")}
-                      description={t(
-                        "Leave empty to disable automatic stopping.",
-                      )}
-                      disabled={definition?.supports_stop === false}
-                    >
-                      <Input
-                        readOnly={readOnly}
-                        type="number"
-                        min={60}
-                        step={1}
-                        value={stop}
-                        onChange={(event) => setStop(event.target.value)}
-                      />
-                    </FormField>
-                    <FormField
-                      className="min-w-0 w-full"
-                      label={t("Delete after idle seconds")}
-                      description={t(
-                        "Leave empty to disable automatic deletion. If both are set, deletion must be later than stopping.",
-                      )}
-                      disabled={definition?.supports_destroy === false}
-                    >
-                      <Input
-                        readOnly={readOnly}
-                        type="number"
-                        min={60}
-                        step={1}
-                        value={destroy}
-                        onChange={(event) => setDestroy(event.target.value)}
-                      />
-                    </FormField>
-                  </div>
+                  <IdleTimerFields
+                    value={idle}
+                    onChange={setIdle}
+                    readOnly={readOnly}
+                    capabilities={definition}
+                  />
                 )}
               </DisclosureSection>
             </ProviderConfiguration>
           )}
+          {inline && (
+            <FormSection>
+              <MetricsSourcePicker
+                value={metricsSource}
+                onChange={setMetricsSource}
+              />
+            </FormSection>
+          )}
         </fieldset>
-        {standalone && (
+        {inline && (
+          <FormSection>
+            <SwitchField
+              label={t("Save as template")}
+              description={t("Keep a reusable copy of this configuration.")}
+              disabled={save.isPending || !!savedInstance}
+              checked={saveAsTemplate}
+              onCheckedChange={(checked) => {
+                setSaveAsTemplate(checked);
+                if (checked && !templateName.trim() && name.trim())
+                  setTemplateName(name.trim());
+              }}
+            />
+            {saveAsTemplate && !templateOutcomeUnknown && (
+              <FormField className="min-w-0 w-full" label={t("Template name")}>
+                <Input
+                  required
+                  disabled={save.isPending}
+                  value={templateName}
+                  maxLength={128}
+                  onChange={(event) => setTemplateName(event.target.value)}
+                />
+              </FormField>
+            )}
+          </FormSection>
+        )}
+        {standalone && !inline && (
           <p className={editorStyles.creationNote}>
             {t(
               "Saving creates a template, not a running environment. When an agent uses this template, a thread without a primary environment gets its own instance; later runs reuse it.",
             )}
           </p>
         )}
+        {savedInstance && save.isError && (
+          <p role="status">
+            {templateOutcomeUnknown
+              ? t(
+                  "The environment was created. Check the Templates list to see whether the template was saved.",
+                )
+              : t(
+                  "The environment was created. You can retry saving the template or open the environment.",
+                )}
+          </p>
+        )}
         <ErrorNotice
-          error={recipeRefusal ? undefined : save.error}
+          error={recipeRefusal && !savedInstance ? undefined : save.error}
           retry={reload ? () => void reload() : undefined}
         />
         {!readOnly && (
           <FormActions
             pending={save.isPending}
-            onCancel={close}
-            disabled={(standalone && !readyToCreate) || !changed}
-            label={t(basis ? "Save changes" : "Create template")}
+            dismiss={templateOutcomeUnknown}
+            onCancel={() => {
+              if (savedInstance) onInstanceCreated?.(savedInstance);
+              close();
+            }}
+            cancelLabel={savedInstance ? t("View environment") : undefined}
+            disabled={
+              (inline &&
+                (!name.trim() || (saveAsTemplate && !templateName.trim()))) ||
+              (!savedInstance && ((standalone && !readyToCreate) || !changed))
+            }
+            label={
+              savedInstance
+                ? t("Retry saving template")
+                : inline
+                  ? t("Create environment")
+                  : t(basis ? "Save changes" : "Create template")
+            }
           />
         )}
       </form>

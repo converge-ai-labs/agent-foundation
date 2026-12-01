@@ -1376,7 +1376,12 @@ class Composio:
 
 @asynccontextmanager
 async def composio_connection(  # type: ignore[no-untyped-def]
-    service, monkeypatch: pytest.MonkeyPatch, *, scheme: str = "OAUTH2", selector: str = "ac_github"
+    service,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    scheme: str = "OAUTH2",
+    selector: str = "ac_github",
+    actions: tuple[str, ...] = ("GITHUB_CREATE",),
 ) -> AsyncGenerator[tuple[Composio, dict]]:
     from a13n_harness.providers.connector.composio import catalog, runtime
 
@@ -1404,7 +1409,7 @@ async def composio_connection(  # type: ignore[no-untyped-def]
                 "auth": "account",
                 "config": {
                     "app": "github",
-                    "actions": ["GITHUB_CREATE"],
+                    "actions": actions,
                     "setup": {"auth_config_id": selector, "toolkit_version": VERSION},
                 },
             },

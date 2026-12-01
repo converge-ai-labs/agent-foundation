@@ -26,6 +26,8 @@ from a13n_stream_protocol.display import ItemRef
 from pydantic import BaseModel, Field
 from pydantic.json_schema import JsonSchemaMode, models_json_schema
 from sqlalchemy import func, select
+from sqlalchemy.exc import InterfaceError, OperationalError
+from sqlalchemy.exc import TimeoutError as PoolTimeout
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from a13n_service.infra.db import short_session
@@ -466,7 +468,7 @@ async def frames(
                 case None:
                     for frame in view.gap():
                         yield frame
-    except ServiceError:
+    except (ServiceError, OperationalError, InterfaceError, PoolTimeout):
         for frame in view.gap():
             yield frame
     finally:

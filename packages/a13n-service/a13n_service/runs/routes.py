@@ -84,13 +84,17 @@ def _created(response: Response, result: tuple[Submitted, bool]) -> Submitted:
 # Sessions
 
 
-@router.get("/sessions", response_model=SessionPage, openapi_extra=platform_operation("execution", "read"))
+@router.get(
+    "/sessions",
+    response_model=SessionPage | read_views.SessionSummaryPage,
+    openapi_extra=platform_operation("execution", "read"),
+)
 async def list_sessions(
     runtime: CurrentRuntime,
     workspace_id: WorkspaceId,
     actor: Actor,
     query: Annotated[SessionQuery, Query()],
-) -> SessionPage:
+) -> SessionPage | read_views.SessionSummaryPage:
     return await sessions.list_sessions(runtime.storage, actor, workspace_id, query)
 
 
@@ -192,11 +196,20 @@ async def list_session_threads(
     )
 
 
-@router.get("/threads", response_model=ThreadPage, openapi_extra=platform_operation("execution", "read"))
+@router.get(
+    "/threads",
+    response_model=ThreadPage | read_views.ThreadSummaryPage,
+    openapi_extra=platform_operation("execution", "read"),
+)
 async def list_threads(
     runtime: CurrentRuntime,
     workspace_id: WorkspaceId,
     actor: Actor,
+    view: reads.View = "detailed",
+    q: Annotated[
+        str | None, Query(min_length=1, max_length=72, description="Exact Thread ID, or an ID prefix within session_id")
+    ] = None,
+    event_target: bool = False,
     session_id: str | None = None,
     occurrence_id: str | None = None,
     origin: Annotated[list[Literal["new", "fork", "child"]] | None, Query(max_length=3)] = None,
@@ -205,11 +218,14 @@ async def list_threads(
     label: Annotated[list[str] | None, Query()] = None,
     limit: PageLimit = 50,
     cursor: str | None = None,
-) -> ThreadPage:
+) -> ThreadPage | read_views.ThreadSummaryPage:
     return await threads.list_threads(
         runtime.storage,
         actor,
         workspace_id,
+        view=view,
+        q=q,
+        event_target=event_target,
         session_id=session_id,
         occurrence_id=occurrence_id,
         origins=origin or [],

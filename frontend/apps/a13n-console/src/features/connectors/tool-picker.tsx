@@ -67,6 +67,17 @@ export function ConnectorToolPicker({
           onChange={(event) => setSearch(event.target.value)}
         />
       )}
+      {!!value.length && (
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          disabled={disabled}
+          onClick={() => onChange([])}
+        >
+          {t("Clear tools")}
+        </Button>
+      )}
       <div className={`a13n-scrollbar ${layout.toolList}`}>
         {shown.slice(0, limit).map((tool) => {
           const checked = value.includes(tool.name);

@@ -92,6 +92,7 @@ export function KubernetesConfiguration({
   text,
   onChange,
   readOnly = false,
+  allowJson = true,
   error,
   children,
 }: {
@@ -99,6 +100,7 @@ export function KubernetesConfiguration({
   text: string;
   onChange: (value: string) => void;
   readOnly?: boolean;
+  allowJson?: boolean;
   error?: string;
   children?: ReactNode;
 }) {
@@ -131,18 +133,20 @@ export function KubernetesConfiguration({
     <FormSection
       title={t("Configuration")}
       actions={
-        <SegmentedControl
-          label={t("Configuration editor")}
-          value={advanced || !recipe ? "json" : "fields"}
-          onValueChange={(mode) => setAdvanced(mode === "json")}
-          options={[
-            { value: "fields", label: t("Fields"), disabled: !recipe },
-            { value: "json", label: "JSON" },
-          ]}
-        />
+        allowJson && (
+          <SegmentedControl
+            label={t("Configuration editor")}
+            value={advanced || !recipe ? "json" : "fields"}
+            onValueChange={(mode) => setAdvanced(mode === "json")}
+            options={[
+              { value: "fields", label: t("Fields"), disabled: !recipe },
+              { value: "json", label: "JSON" },
+            ]}
+          />
+        )
       }
     >
-      {advanced || !recipe ? (
+      {allowJson && (advanced || !recipe) ? (
         <TextAreaField
           label={t("Native recipe JSON")}
           value={text}
