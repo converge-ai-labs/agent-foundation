@@ -7,10 +7,10 @@ import {
   type Citation,
 } from "a13n-ui/citations";
 import {
-  DisplayNormalizer,
+  applyItemPatch,
   isDisplayItem,
   readToolProgress,
-  type DisplayContinuation,
+  isItemPatch,
   type DisplayItem,
 } from "a13n-ui/display";
 import type { Schema, Transport } from "../transport/client";
@@ -113,7 +113,8 @@ export function focusFrame(value: unknown): FocusFrame {
     typeof value.resume_cursor === "string" &&
     object(value.event) &&
     typeof value.event.sequence === "number" &&
-    typeof value.event.event_type === "string"
+    typeof value.event.event_type === "string" &&
+    (value.event.item == null || isItemPatch(value.event.item))
   )
     return value as FocusFrame;
   if (value.kind === "ready" && typeof value.resume_cursor === "string")
@@ -157,7 +158,6 @@ export class FocusDisplay {
   baseContinuation?: string | null;
   blocks = new Map<string, DisplayBlock>();
   private items = new Map<string, DisplayItem>();
-  private normalizer = new DisplayNormalizer({ full_content: true });
   private displayPosition?: { attempt: number; sequence: number };
   ready = false;
   replayCount = 0;
@@ -214,7 +214,6 @@ export class FocusDisplay {
     this.baseContinuation = undefined;
     this.blocks.clear();
     this.items.clear();
-    this.normalizer = new DisplayNormalizer({ full_content: true });
     this.displayPosition = undefined;
     this.children.clear();
     this.processes.clear();
@@ -304,10 +303,34 @@ export class FocusDisplay {
         return;
       }
       this.foldRoot(frame.event);
-      const item = frame.event.item && this.items.get(frame.event.item.id);
-      const args = parsed(item?.content.arguments);
+    }
+  }
+  private foldRoot(event: Schema<"LiveEvent">) {
+    const position = event.display_position;
+    if (position) {
+      if (this.displayPosition) {
+        if (
+          position.attempt === this.displayPosition.attempt &&
+          position.sequence <= this.displayPosition.sequence
+        )
+          return;
+        if (
+          position.attempt !== this.displayPosition.attempt ||
+          position.sequence !== this.displayPosition.sequence + 1
+        )
+          throw new Error("Missing root display suffix; reload its snapshot.");
+      }
+      this.displayPosition = position;
+    } else if (!event.item) {
+      this.fold(event.event_type, event.payload, event.payload_omitted);
+      return;
+    }
+    for (const item of applyItemPatch(this.items, event.item)) {
+      this.items.set(item.id, item);
+      this.displayItem(item);
+      const args = parsed(item.content.arguments);
       if (
-        item?.kind === "tool_call" &&
+        item.kind === "tool_call" &&
         !item.content.provider &&
         !item.content.subagentRunId &&
         (item.content.toolCallName === "browser_navigate" ||
@@ -316,58 +339,8 @@ export class FocusDisplay {
             (args.action === "new" || args.action === "select"))) &&
         item.content.outcome === "success"
       )
-        this.browserActivityRunId = frame.event.run_id;
+        this.browserActivityRunId = event.run_id;
     }
-  }
-  private foldRoot(event: Schema<"LiveEvent">) {
-    const position = event.display_position;
-    if (!position) {
-      if (
-        object(event.payload) &&
-        event.payload.name === "a13n.harness.tool_progress" &&
-        event.item
-      ) {
-        const block = this.blocks.get(event.item.id);
-        if (block?.stopped) return;
-        this.normalizer.apply(this.items, {
-          run_id: event.run_id,
-          ...(this.displayPosition ?? { attempt: 0, sequence: 0 }),
-          event: event.payload,
-          item: event.item,
-        });
-        const item = this.items.get(event.item.id);
-        if (item) this.displayItem(item);
-      } else {
-        this.fold(event.event_type, event.payload, event.payload_omitted);
-      }
-      return;
-    }
-    if (event.payload_omitted || !event.payload)
-      throw new Error("Incomplete root display event; reload its snapshot.");
-    if (this.displayPosition) {
-      if (
-        position.attempt === this.displayPosition.attempt &&
-        position.sequence <= this.displayPosition.sequence
-      )
-        return;
-      if (
-        position.attempt !== this.displayPosition.attempt ||
-        position.sequence !== this.displayPosition.sequence + 1
-      )
-        throw new Error("Missing root display suffix; reload its snapshot.");
-    }
-    this.normalizer.apply(this.items, {
-      run_id: event.run_id,
-      ...position,
-      event: event.payload,
-      item: event.item ?? null,
-    });
-    this.displayPosition = position;
-    if (event.item) {
-      const item = this.items.get(event.item.id);
-      if (item) this.displayItem(item);
-    }
-    this.gap ||= this.normalizer.incomplete;
   }
   private foldChild(event: Schema<"LiveEvent">) {
     if (
@@ -896,13 +869,8 @@ export class FocusDisplay {
       if (!Array.isArray(value.items) || !value.items.every(isDisplayItem))
         throw new Error("Invalid compact display snapshot.");
       for (const item of value.items) this.items.set(item.id, item);
-      if (value.continuation == null) return;
-      if (!object(value.continuation))
-        throw new Error("Invalid compact display continuation.");
-      this.normalizer = new DisplayNormalizer(
-        value.continuation as DisplayContinuation,
-      );
-      const position = value.continuation.position;
+      if (value.position == null) return;
+      const position = value.position;
       if (
         !object(position) ||
         typeof position.attempt !== "number" ||
@@ -1421,25 +1389,33 @@ export function focusRefresh(frame: FocusFrame): ThreadRefresh | undefined {
     return "lifecycle";
   const content = object(event.payload) ? event.payload : {};
   const value = object(content.value) ? content.value : {};
-  if (content.name === "a13n.display.snapshot" && Array.isArray(value.items)) {
-    const reasons = value.items.filter(isDisplayItem).flatMap((item) => {
+  const items =
+    content.name === "a13n.display.snapshot" && Array.isArray(value.items)
+      ? value.items.filter(isDisplayItem)
+      : (event.item?.changes.flatMap((change) =>
+          change.op === "create" ? [change.item] : [],
+        ) ?? []);
+  if (items.length) {
+    const reasons = items.flatMap((item) => {
       if (item.kind !== "observation") return [];
       const payload = item.content;
       const reason = focusRefresh({
         ...frame,
         event: {
           ...event,
+          item: null,
           event_type: string(payload.type) || "CUSTOM",
           payload: payload as typeof event.payload,
         },
       });
       return reason ? [reason] : [];
     });
-    return reasons.includes("lifecycle")
+    const reason = reasons.includes("lifecycle")
       ? "lifecycle"
       : reasons.includes("checkpoint")
         ? "checkpoint"
         : reasons[0];
+    if (reason) return reason;
   }
   const source = object(value.event) ? value.event : {};
   const payload = object(source.payload) ? source.payload : {};

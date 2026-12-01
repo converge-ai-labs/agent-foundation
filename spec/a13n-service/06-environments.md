@@ -293,7 +293,7 @@ Start, stop, and delete begin operations under the environment row lock; provide
 
 An external target is managed by its owner, or by a workspace administrator; anyone else is `forbidden`. Start, stop, delete and update are audited as `environment.start`, `.stop`, `.delete` and `.update`. `GET …/environments` lists a workspace's instances; `status` filters by one status, and without it tombstones are left out.
 
-Archiving a thread removes its desired mounts ([05](05-runs.md#waiting-interrupt-and-fork)); an active run's frozen use delays deletion until the run seals.
+Archiving a thread removes its desired mounts ([05](05-runs.md#waiting-cancel-and-fork)); an active run's frozen use delays deletion until the run seals.
 
 ## Execution
 

@@ -46,10 +46,10 @@ async def test_run_summaries_budget_paging_sections_and_original_etag(service, s
     inbox = await service.client.get(
         f"{service.api}/threads/{thread_id}/inbox", params={"view": "compact", "kind": "message"}
     )
-    assert inbox.status_code == 200 and inbox.json()["items"][0]["payload"]["truncated"], inbox.text
+    assert inbox.status_code == 200 and inbox.json()["items"][0]["input"]["truncated"], inbox.text
     entry = inbox.json()["items"][0]
     detail = await service.client.get(
-        f"{service.api}/threads/{thread_id}/inbox/{entry['id']}", params={"section": "payload"}
+        f"{service.api}/threads/{thread_id}/inbox/{entry['id']}", params={"section": "input"}
     )
     assert detail.status_code == 200 and json.loads(detail.json()["text"]) == full.json()["input"], detail.text
 

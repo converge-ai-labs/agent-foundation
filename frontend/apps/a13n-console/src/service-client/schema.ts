@@ -3803,6 +3803,23 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v1/runs/{run_id}/cancel": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Cancel Run */
+    post: operations["cancel_run"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v1/runs/{run_id}/contents/{content_id}": {
     parameters: {
       query?: never;
@@ -3857,23 +3874,6 @@ export interface paths {
     get: operations["run_image"];
     put?: never;
     post?: never;
-    delete?: never;
-    options?: never;
-    head?: never;
-    patch?: never;
-    trace?: never;
-  };
-  "/api/v1/runs/{run_id}/interrupt": {
-    parameters: {
-      query?: never;
-      header?: never;
-      path?: never;
-      cookie?: never;
-    };
-    get?: never;
-    put?: never;
-    /** Interrupt Run */
-    post: operations["interrupt_run"];
     delete?: never;
     options?: never;
     head?: never;
@@ -8979,6 +8979,8 @@ export interface components {
       readonly app_id?: string | null;
       /** Assigned Run Id */
       assigned_run_id: string | null;
+      /** Blocked By Run Id */
+      blocked_by_run_id?: string | null;
       /** Child Run Id */
       child_run_id: string | null;
       /**
@@ -8996,6 +8998,7 @@ export interface components {
       finished_at: string | null;
       /** Id */
       id: string;
+      input: components["schemas"]["Preview"];
       /**
        * Kind
        * @enum {string}
@@ -9004,14 +9007,13 @@ export interface components {
       /**
        * Omitted Sections
        * @default [
-       *       "payload",
+       *       "input",
        *       "options"
        *     ]
        */
       omitted_sections?: string[];
       /** Origin Run Id */
       origin_run_id: string | null;
-      payload: components["schemas"]["Preview"];
       /** Position */
       position: number;
       /** Principal Id */
@@ -9043,8 +9045,8 @@ export interface components {
       /** Agent Revision Id */
       agent_revision_id?: string | null;
       delivery?: components["schemas"]["Delivery"] | null;
+      input?: components["schemas"]["MessagePayload"] | null;
       options?: components["schemas"]["RunOptions-Input"] | null;
-      payload?: components["schemas"]["MessagePayload"] | null;
     };
     /** EntryView */
     EntryView: {
@@ -9056,6 +9058,8 @@ export interface components {
       readonly app_id?: string | null;
       /** Assigned Run Id */
       assigned_run_id: string | null;
+      /** Blocked By Run Id */
+      blocked_by_run_id?: string | null;
       /** Child Run Id */
       child_run_id: string | null;
       /**
@@ -9071,6 +9075,10 @@ export interface components {
       id: string;
       /** Incorporated Checkpoint Seq */
       incorporated_checkpoint_seq: number | null;
+      /** Input */
+      input: {
+        [key: string]: components["schemas"]["JsonValue"];
+      };
       /**
        * Kind
        * @enum {string}
@@ -9085,10 +9093,6 @@ export interface components {
       options: components["schemas"]["RunOptions-Output"];
       /** Origin Run Id */
       origin_run_id: string | null;
-      /** Payload */
-      payload: {
-        [key: string]: components["schemas"]["JsonValue"];
-      };
       /** Position */
       position: number;
       /** Principal Id */
@@ -10157,6 +10161,7 @@ export interface components {
        * @default false
        */
       fresh_environments?: boolean;
+      input: components["schemas"]["MessagePayload"];
       /**
        * Kind
        * @default message
@@ -10169,7 +10174,6 @@ export interface components {
        */
       memories?: components["schemas"]["MemoryMount"][];
       options?: components["schemas"]["RunOptions-Input"];
-      payload: components["schemas"]["MessagePayload"];
     };
     /**
      * FreshRunEnvironment
@@ -10773,7 +10777,8 @@ export interface components {
       view: "compact" | "detailed";
     };
     /** @enum {string} */
-    ItemState: "in_progress" | "completed" | "interrupted" | "failed";
+    ItemState:
+      "in_progress" | "waiting" | "completed" | "interrupted" | "failed";
     /** ItemSummary */
     ItemSummary: {
       arguments: components["schemas"]["Preview"];
@@ -11765,6 +11770,7 @@ export interface components {
       agent_revision_id?: string | null;
       /** @default steer */
       delivery?: components["schemas"]["Delivery"];
+      input: components["schemas"]["MessagePayload"];
       /**
        * Kind
        * @default message
@@ -11772,7 +11778,6 @@ export interface components {
        */
       kind?: "message";
       options?: components["schemas"]["RunOptions-Input"];
-      payload: components["schemas"]["MessagePayload"];
     };
     /** MessageAuthor */
     MessageAuthor: {
@@ -12380,6 +12385,7 @@ export interface components {
       /** @default [] */
       environments?: components["schemas"]["InitialMounts"];
       execution?: components["schemas"]["ExecutionOverride"] | null;
+      input: components["schemas"]["MessagePayload"];
       /**
        * Kind
        * @default message
@@ -12394,7 +12400,6 @@ export interface components {
       memories?: components["schemas"]["MemoryMount"][];
       message_history?: components["schemas"]["MessageHistory"];
       options?: components["schemas"]["RunOptions-Input"];
-      payload: components["schemas"]["MessagePayload"];
       session?: components["schemas"]["SessionCreate"] | null;
       /** Session Id */
       session_id?: string | null;
@@ -25744,6 +25749,33 @@ export interface operations {
       default: components["responses"]["Error"];
     };
   };
+  cancel_run: {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden. */
+        "X-Workspace-ID"?: string | null;
+      };
+      path: {
+        run_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["RunView"];
+        };
+      };
+      400: components["responses"]["Error"];
+      default: components["responses"]["Error"];
+    };
+  };
   get_run_content: {
     parameters: {
       query?: {
@@ -25850,33 +25882,6 @@ export interface operations {
         content: {
           "image/jpeg": Binary;
           "image/png": Binary;
-        };
-      };
-      400: components["responses"]["Error"];
-      default: components["responses"]["Error"];
-    };
-  };
-  interrupt_run: {
-    parameters: {
-      query?: never;
-      header?: {
-        /** @description The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden. */
-        "X-Workspace-ID"?: string | null;
-      };
-      path: {
-        run_id: string;
-      };
-      cookie?: never;
-    };
-    requestBody?: never;
-    responses: {
-      /** @description Successful Response */
-      200: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/json": components["schemas"]["RunView"];
         };
       };
       400: components["responses"]["Error"];
@@ -27864,7 +27869,7 @@ export interface operations {
       query?: {
         /** @description Use compact for discovery; detailed preserves the original response. */
         view?: components["schemas"]["ReadView"];
-        section?: ("payload" | "options" | "failure") | null;
+        section?: ("input" | "options" | "failure") | null;
         /** @description Unicode code-point offset; continue with next_offset. */
         offset?: number;
         /** @description Maximum Unicode code points in this fragment. */

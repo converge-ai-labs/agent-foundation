@@ -124,7 +124,7 @@ def test_openapi_describes_retry_and_precondition_semantics() -> None:
     assert operations["update_model"]["x-a13n-if-match"] == {"owner": "model", "required": True}
     assert operations["update_thread"]["x-a13n-if-match"] == {"owner": "thread", "required": True}
     assert operations["restore_memory_revision"]["x-a13n-if-match"] == {"owner": "memory_file", "required": False}
-    for name in ("search_records", "preview_schedule", "validate_agent", "validate_skill", "interrupt_run"):
+    for name in ("search_records", "preview_schedule", "validate_agent", "validate_skill", "cancel_run"):
         assert operations[name]["x-a13n-safe-repeat"] is True
     for name in ("create_realtime_session", "edit_entry", "password_login"):
         assert "x-a13n-safe-repeat" not in operations[name]

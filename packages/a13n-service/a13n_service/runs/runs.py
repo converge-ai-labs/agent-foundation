@@ -64,11 +64,7 @@ async def run_views(session: AsyncSession, runs: Sequence[RunRow]) -> list[RunVi
     sources = [run.source_entry_id for run in runs if run.source_entry_id is not None]
     payloads = (
         dict(
-            (
-                await session.execute(
-                    select(InboxEntryRow.id, InboxEntryRow.payload).where(InboxEntryRow.id.in_(sources))
-                )
-            )
+            (await session.execute(select(InboxEntryRow.id, InboxEntryRow.input).where(InboxEntryRow.id.in_(sources))))
             .tuples()
             .all()
         )

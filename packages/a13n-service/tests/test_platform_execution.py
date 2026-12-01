@@ -145,7 +145,7 @@ async def test_configuration_and_inbox_return_usable_versioned_handles(service):
     assert configured.summary.revision_id == agent["default_revision_id"]
     inbox = await platform_queries.list_inbox(ctx, thread_id=created["thread"]["id"])
     entry = await platform_queries.get_inbox_entry(ctx, thread_id=created["thread"]["id"], entry_id=inbox.items[0].id)
-    payload = await content_tools.read_content(ctx, reference=entry.content["payload"])
+    payload = await content_tools.read_content(ctx, reference=entry.content["input"])
     assert "Read configuration" in payload.fragment.text
 
 

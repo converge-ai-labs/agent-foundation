@@ -58,7 +58,7 @@ export function optionFieldId(field: OptionField) {
 export type EnvironmentChoice =
   Schema["ManagedEnvironmentCreate"] | Omit<Schema["MountCreate"], "name">;
 
-/** What a message chooses for the Run it starts, beside its payload. */
+/** What a message chooses for the Run it starts, beside its input. */
 type Options = Pick<
   Schema["NewThread"],
   "agent_revision_id" | "options" | "memories"

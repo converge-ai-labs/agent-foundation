@@ -400,7 +400,7 @@ function RunBody({
 function pendingRequest(message: PendingMessage): RunRequest {
   return {
     kind: "message",
-    input: message.payload,
-    text: inputText(message.payload),
+    input: message.input,
+    text: inputText(message.input),
   };
 }

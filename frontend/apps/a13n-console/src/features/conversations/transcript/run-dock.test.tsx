@@ -57,7 +57,7 @@ const entry = (id: string, text: string, fields = {}) => ({
   delivery: "next_run",
   status: "pending",
   position: 1,
-  payload: { content: [{ type: "text", text }] },
+  input: { content: [{ type: "text", text }] },
   agent_id: "agent",
   agent_revision_id: null,
   assigned_run_id: null,
@@ -279,7 +279,7 @@ it("shows managed Analysis controls without conversation input and can stop acti
   ).toContain("findings?analyze=1");
   fireEvent.click(screen.getByRole("button", { name: "Stop" }));
   await waitFor(() => expect(posts).toHaveLength(1));
-  expect(posts[0]?.path).toBe("/api/v1/runs/run/interrupt");
+  expect(posts[0]?.path).toBe("/api/v1/runs/run/cancel");
 });
 
 it("keeps managed Analysis read-only when running is denied", async () => {
@@ -315,7 +315,7 @@ it("continues the completed head with a next-run message and navigates to its Ru
   expect(posts[0]?.body).toEqual({
     kind: "message",
     delivery: "next_run",
-    payload: { content: [{ type: "text", text: "Next test" }] },
+    input: { content: [{ type: "text", text: "Next test" }] },
     agent_id: "agent",
   });
 });
@@ -420,7 +420,7 @@ it("offers Stop in place of Send while a run is active and the draft is empty", 
   fireEvent.click(screen.getByRole("button", { name: "Stop" }));
   await waitFor(() => expect(posts).toHaveLength(1));
   expect(posts[0]).toMatchObject({
-    path: "/api/v1/runs/run/interrupt",
+    path: "/api/v1/runs/run/cancel",
     body: null,
   });
   fireEvent.change(screen.getByRole("textbox", { name: "Message" }), {
@@ -438,7 +438,7 @@ it("resubmits a stopped text Run with its host policy even if the current model 
     status: "failed",
     realtime: true,
     resubmit: {
-      payload: {
+      input: {
         content: [
           { type: "text", text: "Run the checks" },
           { type: "url", url: "https://example.com/report" },
@@ -461,7 +461,7 @@ it("resubmits a stopped text Run with its host policy even if the current model 
   expect(posts[0]?.body).toEqual({
     kind: "message",
     delivery: "next_run",
-    payload: {
+    input: {
       content: [
         { type: "text", text: "Run the checks" },
         { type: "url", url: "https://example.com/report" },
@@ -514,7 +514,7 @@ it.each([false, true])(
         {
           kind: "message",
           delivery: "steer",
-          payload: { content: [{ type: "text", text: "Try another way" }] },
+          input: { content: [{ type: "text", text: "Try another way" }] },
           agent_id: "agent",
         },
       ],
@@ -748,6 +748,6 @@ it("can stop a realtime Run owned by another client without offering socket inpu
   expect(screen.queryByRole("textbox", { name: "Message" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Stop" }));
   await waitFor(() =>
-    expect(requests[0]?.path).toBe("/api/v1/runs/run/interrupt"),
+    expect(requests[0]?.path).toBe("/api/v1/runs/run/cancel"),
   );
 });

@@ -162,16 +162,18 @@ async def test_search_combines_identity_text_scope_and_filters(service, scripted
 
 
 def test_old_thread_requests_retain_their_idempotency_digest() -> None:
-    body = NewThread(agent_id="ap_11111111111111111111", payload={"content": [{"type": "text", "text": "hello"}]})
+    body = NewThread(agent_id="ap_11111111111111111111", input={"content": [{"type": "text", "text": "hello"}]})
     previous = body.model_dump(mode="json", exclude={"session"})
+    previous["payload"] = previous.pop("input")
     expected = hashlib.sha256(canonical_json(["thread", "ws_example", previous])).hexdigest()
     assert Request.of("retry", "thread", "ws_example", body).digest == expected
 
 
 def test_existing_inline_session_digest_includes_only_an_opt_out() -> None:
-    fields = {"agent_id": "ap_11111111111111111111", "payload": {"content": [{"type": "text", "text": "hello"}]}}
+    fields = {"agent_id": "ap_11111111111111111111", "input": {"content": [{"type": "text", "text": "hello"}]}}
     body = NewThread.model_validate({**fields, "session": {"title": "One"}})
     previous = body.model_dump(mode="json")
+    previous["payload"] = previous.pop("input")
     assert "auto_recreate_lost_environment" not in previous["session"]
     expected = hashlib.sha256(canonical_json(["thread", "ws_example", previous])).hexdigest()
     for enabled in (True, False):

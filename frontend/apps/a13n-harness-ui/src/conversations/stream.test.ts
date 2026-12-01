@@ -1,3 +1,4 @@
+import type { DisplayItem, ItemPatch } from "a13n-ui/display";
 import { afterEach, expect, it, vi } from "vitest";
 import { createTransport, type Schema } from "../transport/client";
 import { activitySummary, describeTool } from "./tool-presentation";
@@ -1647,14 +1648,11 @@ function compactFrame(
     name: "a13n.display.snapshot",
     value: {
       items,
-      continuation: {
-        full_content: true,
-        position: {
-          attempt: 1,
-          sequence: Math.max(
-            ...items.map((item) => Number(item.last_stream_id.split("-")[1])),
-          ),
-        },
+      position: {
+        attempt: 1,
+        sequence: Math.max(
+          ...items.map((item) => Number(item.last_stream_id.split("-")[1])),
+        ),
       },
     },
   } as typeof frame.event.payload;
@@ -1662,11 +1660,9 @@ function compactFrame(
 }
 function rawFrame(
   sequence: number,
-  position: number,
+  position: number | null,
   payload: Record<string, unknown>,
-  id: string,
-  kind = "text_message",
-  state = "in_progress",
+  item: ItemPatch | null,
 ) {
   const frame = event(sequence);
   if (frame.kind !== "event") throw new Error("event fixture");
@@ -1676,10 +1672,95 @@ function rawFrame(
       ...frame.event,
       event_type: payload.type,
       payload,
-      display_position: { attempt: 1, sequence: position },
-      item: { id, kind, state },
+      display_position:
+        position == null ? null : { attempt: 1, sequence: position },
+      item,
     },
   });
+}
+
+function creation(
+  id: string,
+  position: number,
+  content: Record<string, unknown>,
+  kind: DisplayItem["kind"] = "text_message",
+  state: DisplayItem["state"] = "completed",
+): ItemPatch["changes"][number] {
+  return {
+    op: "create",
+    item: { ...compactItem(id, position, content, kind), kind, state },
+  };
+}
+
+function update(
+  id: string,
+  position: number,
+  state: DisplayItem["state"],
+  change: {
+    set?: Record<string, unknown>;
+    append?: { path: string[]; text: string }[];
+    unset?: string[];
+  } = {},
+): ItemPatch["changes"][number] {
+  return {
+    op: "update",
+    id,
+    fields: { state, last_stream_id: `1-${position}` },
+    ...change,
+  };
+}
+
+function toolFrame(
+  sequence: number,
+  position: number,
+  payload: Record<string, unknown>,
+  id: string,
+  state: DisplayItem["state"] = "in_progress",
+) {
+  let change: ItemPatch["changes"][number];
+  switch (payload.type) {
+    case "TOOL_CALL_START":
+      change = creation(
+        id,
+        position,
+        {
+          toolCallId: payload.toolCallId,
+          toolCallName: payload.toolCallName,
+          arguments: "",
+          subagentRunId: payload.subagentRunId,
+        },
+        "tool_call",
+        state,
+      );
+      break;
+    case "TOOL_CALL_ARGS":
+      change = update(id, position, state, {
+        append: [{ path: ["arguments"], text: String(payload.delta) }],
+      });
+      break;
+    case "TOOL_CALL_END":
+      change = update(id, position, state, {
+        set: { arguments_complete: true },
+      });
+      break;
+    case "TOOL_CALL_RESULT":
+      change = update(id, position, state, {
+        set: { result: payload.content },
+      });
+      break;
+    default: {
+      const value = payload.value as {
+        event?: { part?: Record<string, unknown> };
+      };
+      const part = value.event?.part;
+      change = update(id, position, state, {
+        set: part
+          ? { value: part.content, outcome: part.outcome }
+          : { acp: value },
+      });
+    }
+  }
+  return rawFrame(sequence, position, payload, { changes: [change] });
 }
 it("classifies ACP commands and file reads before the run is saved", () => {
   const display = new FocusDisplay();
@@ -1689,12 +1770,10 @@ it("classifies ACP commands and file reads before the run is saved", () => {
   const send = (
     id: string,
     payload: Record<string, unknown>,
-    state?: string,
+    state?: DisplayItem["state"],
   ) => {
     position++;
-    display.accept(
-      rawFrame(100 + position, position, payload, id, "tool_call", state),
-    );
+    display.accept(toolFrame(100 + position, position, payload, id, state));
   };
   for (const id of ["ls", "pwd"]) {
     send(id, {
@@ -1814,7 +1893,13 @@ it("uses frozen compact coverage, not the later checkpoint notification position
         subagentRunId: "child-run",
         delta: " done",
       },
-      "child",
+      {
+        changes: [
+          update("child", 6, "in_progress", {
+            append: [{ path: ["text"], text: " done" }],
+          }),
+        ],
+      },
     ),
   );
   expect(display.blocks.get("child")?.text).toBe("concurrent child done");
@@ -1828,7 +1913,13 @@ it("uses frozen compact coverage, not the later checkpoint notification position
           messageId: "child-native",
           delta: "bad",
         },
-        "child",
+        {
+          changes: [
+            update("child", 8, "in_progress", {
+              append: [{ path: ["text"], text: "bad" }],
+            }),
+          ],
+        },
       ),
     ),
   ).toThrow();
@@ -1979,26 +2070,25 @@ it("continues active snapshot text and tool arguments without duplicate blocks a
       102,
       4,
       { type: "TEXT_MESSAGE_CONTENT", messageId: "native", delta: " world" },
-      "text",
+      {
+        changes: [
+          update("text", 4, "in_progress", {
+            append: [{ path: ["text"], text: " world" }],
+          }),
+        ],
+      },
     ),
   );
   display.accept(
-    rawFrame(
+    toolFrame(
       103,
       5,
       { type: "TOOL_CALL_ARGS", toolCallId: "call", delta: ' hello"}' },
       "tool",
-      "tool_call",
     ),
   );
   display.accept(
-    rawFrame(
-      104,
-      6,
-      { type: "TOOL_CALL_END", toolCallId: "call" },
-      "tool",
-      "tool_call",
-    ),
+    toolFrame(104, 6, { type: "TOOL_CALL_END", toolCallId: "call" }, "tool"),
   );
   expect(display.blocks.size).toBe(2);
   expect(display.blocksAfter("saved").map((block) => block.text)).toEqual([
@@ -2068,12 +2158,11 @@ it.each([
     ];
     events.forEach((payload, index) =>
       display.accept(
-        rawFrame(
+        toolFrame(
           101 + index,
           index + 1,
           payload,
           "tool-item",
-          "tool_call",
           index >= 3 ? "completed" : "in_progress",
         ),
       ),
@@ -2191,7 +2280,7 @@ it("signals successful live native browser use without replaying it after reconn
   );
   expect(display.browserActivityRunId).toBeUndefined();
   display.accept(
-    rawFrame(
+    toolFrame(
       102,
       2,
       {
@@ -2200,11 +2289,10 @@ it("signals successful live native browser use without replaying it after reconn
         toolCallName: "browser_navigate",
       },
       "live",
-      "tool_call",
     ),
   );
   display.accept(
-    rawFrame(
+    toolFrame(
       103,
       3,
       {
@@ -2223,7 +2311,6 @@ it("signals successful live native browser use without replaying it after reconn
         },
       },
       "live",
-      "tool_call",
       "completed",
     ),
   );
@@ -2245,16 +2332,15 @@ it.each([
     display.accept(snapshot(0));
     display.accept(focusFrame({ kind: "ready", resume_cursor: "ready" }));
     display.accept(
-      rawFrame(
+      toolFrame(
         101,
         1,
         { type: "TOOL_CALL_START", toolCallId: "call", toolCallName: name },
         "call",
-        "tool_call",
       ),
     );
     display.accept(
-      rawFrame(
+      toolFrame(
         102,
         2,
         {
@@ -2263,11 +2349,10 @@ it.each([
           delta: JSON.stringify(args),
         },
         "call",
-        "tool_call",
       ),
     );
     display.accept(
-      rawFrame(
+      toolFrame(
         103,
         3,
         {
@@ -2286,7 +2371,6 @@ it.each([
           },
         },
         "call",
-        "tool_call",
         "completed",
       ),
     );
@@ -2359,7 +2443,17 @@ it.each(["user", "steering", "media"])(
             },
           },
         },
-        "input-item",
+        {
+          changes: [
+            creation("input-item", 1, {
+              role: "user",
+              text: kind === "media" ? "" : "Prompt",
+              input_source: source,
+              input_group: "native-attempt",
+              ...(kind === "media" ? { input_media: true } : {}),
+            }),
+          ],
+        },
       ),
     );
     const live = [...display.blocks.values()].find(
@@ -2594,12 +2688,12 @@ it("retries an expired focus cursor immediately once with a snapshot bootstrap, 
   }
 });
 
-it("re-folds transient progress without advancing the suffix and clears it at scope end", () => {
+it("applies transient progress without advancing the suffix and clears it at scope end", () => {
   const display = new FocusDisplay();
   display.accept(snapshot(0));
   display.accept(focusFrame({ kind: "ready", resume_cursor: "ready" }));
   display.accept(
-    rawFrame(
+    toolFrame(
       101,
       1,
       {
@@ -2609,28 +2703,19 @@ it("re-folds transient progress without advancing the suffix and clears it at sc
         subagentRunId: "child",
       },
       "tool",
-      "tool_call",
     ),
   );
-  function progress(sequence: number) {
-    const frame = rawFrame(
-      sequence,
-      1,
+  const progress = { progress: 2, total: 4, message: null };
+  display.accept(
+    rawFrame(
+      102,
+      null,
+      { type: "CUSTOM", name: "a13n.harness.tool_progress" },
       {
-        type: "CUSTOM",
-        name: "a13n.harness.tool_progress",
-        subagentRunId: "child",
-        value: {
-          event: { payload: { tool_call_id: "call", progress: 2, total: 4 } },
-        },
+        changes: [{ op: "update", id: "tool", set: { progress } }],
       },
-      "tool",
-      "tool_call",
-    );
-    if (frame.kind !== "event") throw new Error("event fixture");
-    return { ...frame, event: { ...frame.event, display_position: null } };
-  }
-  display.accept(progress(102));
+    ),
+  );
   expect(display.blocks.get("tool")?.progress).toEqual({
     progress: 2,
     total: 4,
@@ -2641,12 +2726,34 @@ it("re-folds transient progress without advancing the suffix and clears it at sc
       103,
       2,
       { type: "SUBAGENT_FINISHED", subagentRunId: "child" },
-      "terminal",
-      "observation",
-      "completed",
+      {
+        changes: [
+          creation(
+            "terminal",
+            2,
+            { type: "SUBAGENT_FINISHED", subagentRunId: "child" },
+            "observation",
+          ),
+          update("tool", 2, "interrupted", { unset: ["progress"] }),
+        ],
+      },
     ),
   );
-  display.accept(progress(104));
+  display.accept(
+    rawFrame(
+      104,
+      null,
+      {
+        type: "CUSTOM",
+        name: "a13n.harness.tool_progress",
+        subagentRunId: "child",
+        value: {
+          event: { payload: { tool_call_id: "call", progress: 3, total: 4 } },
+        },
+      },
+      null,
+    ),
+  );
   expect(display.blocks.get("tool")).toMatchObject({ stopped: true });
   expect(display.blocks.get("tool")?.progress).toBeUndefined();
   expect(display.gap).toBe(false);
@@ -2664,9 +2771,11 @@ it("folds a13n.acp.compaction states into context activity and tri-state clears 
         ++seq,
         ++disp,
         { type: "CUSTOM", name, value },
-        itemId,
-        "observation",
-        "completed",
+        {
+          changes: [
+            creation(`${itemId}-${disp}`, disp, { name, value }, "observation"),
+          ],
+        },
       ),
     );
 
@@ -2796,9 +2905,7 @@ it("marks completed empty-string, truncated, and terminal tool display items as 
       "in_progress" | "completed" | "failed" | "interrupted" = "in_progress",
   ) => {
     position++;
-    display.accept(
-      rawFrame(100 + position, position, payload, id, "tool_call", state),
-    );
+    display.accept(toolFrame(100 + position, position, payload, id, state));
   };
   const tool = (id: string) => {
     const block = display.blocks.get(id)!;

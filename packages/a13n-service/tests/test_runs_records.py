@@ -253,8 +253,8 @@ async def test_reply_sources_match_live_end_and_saved_history(service, scripted_
         for _, fields in entries
         if "event" in fields and json.loads(fields["event"])["type"] == "TEXT_MESSAGE_END"
     ]
-    [live] = [item for item in ends if item["id"] == reply["id"]]
-    assert live["memory_sources"] == reply["content"]["memory_sources"]
+    [live] = [change for patch in ends for change in patch["changes"] if change.get("id") == reply["id"]]
+    assert live["set"]["memory_sources"] == reply["content"]["memory_sources"]
     calls = list(BACKEND.calls)
     BACKEND.records[record["id"]] = (memory["namespace"], "now prefers coffee")
     again = (await runs_kit.items(service, run_id))["items"]

@@ -497,8 +497,8 @@ class InboxEntryRow(Base):
     position: Mapped[int] = mapped_column(BigInteger)
     principal_id: Mapped[str] = mapped_column(ForeignKey("principals.id"))
     authority: Mapped[dict] = mapped_column(JSONB)
-    # Bounded inline content; large material is an asset the payload references by ID.
-    payload: Mapped[dict] = mapped_column(JSONB)
+    # Bounded inline content; large material is an asset the input references by ID.
+    input: Mapped[dict] = mapped_column(JSONB)
     size: Mapped[int]
     agent_id: Mapped[str | None]
     agent_revision_id: Mapped[str | None]

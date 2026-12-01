@@ -276,7 +276,7 @@ async def test_interrupted_stream_is_searchable_only_after_terminal_display(
         await runs_kit.streamed_text(executing.runtime, thread_id, "partialkeyword")
         response = await executing.client.get(f"{executing.api}/runs", params={"text_query": "partialkeyword"})
         assert response.json()["items"] == []
-        stopped = await executing.client.post(f"{executing.api}/runs/{run_id}/interrupt")
+        stopped = await executing.client.post(f"{executing.api}/runs/{run_id}/cancel")
         assert stopped.status_code == 200, stopped.text
         assert (await runs_kit.sealed(executing, run_id))["status"] == "cancelled"
         response = await executing.client.get(f"{executing.api}/runs", params={"text_query": "partialkeyword"})

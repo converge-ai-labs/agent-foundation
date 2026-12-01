@@ -17,7 +17,6 @@ from a13n_service.runs.execute import _Attempt
 from a13n_service.runs.seal import LeaseExpirer
 from a13n_service.runs.tables import AttemptRow, RunRow, ThreadRow, UsageRecordRow
 from a13n_service.tenancy.tables import GrantRow
-from a13n_stream_protocol.display import DisplayFold
 from sqlalchemy import delete, select, update
 
 pytestmark = pytest.mark.anyio
@@ -99,6 +98,11 @@ async def test_a_client_tool_waits_and_resume_answers_it(
         "presentation": None,
     }
 
+    waiting_items = await runs_kit.items(executing, waiting["id"])
+    assert waiting_items["complete"]
+    [waiting_call] = [item for item in waiting_items["items"] if item["kind"] == "tool_call"]
+    assert (waiting_call["state"], waiting_call["ended_at"]) == ("waiting", None)
+
     scripted_model.say("It is 42")
     answer = {"approvals": {}, "calls": {"call_lookup": {"status": "returned", "value": {"value": 42}}}}
     resumed = await executing.client.post(
@@ -114,6 +118,7 @@ async def test_a_client_tool_waits_and_resume_answers_it(
     assert tool_results and "42" in tool_results[0]["content"]
     # Only the initial model boundary has an inbox input; deferred answers are tracked separately.
     assert await checkpoint_history_decodes() == [1, 0, 0, 0]
+    assert (await runs_kit.items(executing, waiting["id"]))["items"] == waiting_items["items"]
 
 
 async def test_successive_waits_have_distinct_runs_and_reject_stale_resume(executing, scripted_model, runs_kit):
@@ -270,7 +275,7 @@ async def test_an_interrupt_cancels_the_model_call_in_flight(executing, scripted
     await scripted_model.request()
     await runs_kit.checkpointed(executing, submitted["run"]["id"])
 
-    interrupted = await executing.client.post(f"{executing.api}/runs/{submitted['run']['id']}/interrupt")
+    interrupted = await executing.client.post(f"{executing.api}/runs/{submitted['run']['id']}/cancel")
     assert interrupted.status_code == 200, interrupted.text
     run = await runs_kit.sealed(executing, submitted["run"]["id"])
     gate.set()
@@ -384,7 +389,9 @@ async def test_the_session_stream_carries_live_output(executing, scripted_model,
         async with runs_kit.frames(url, headers) as stream:
             before = await runs_kit.until(stream, lambda frame: frame[0] == "items")
             # The deltas after the run's items stream its reply before the run seals.
-            display = DisplayFold(run_id, attempt=1)
+            from a13n_stream_protocol.display import Item, ItemPatch, apply_item_patch
+
+            held = {item["id"]: Item.model_validate(item) for item in before[-1][2]["items"]}
             gate.set()
             after = await runs_kit.until(
                 stream, lambda frame: frame[0] == "items" and frame[2]["complete"] and frame[2]["run_id"] == run_id
@@ -392,11 +399,9 @@ async def test_the_session_stream_carries_live_output(executing, scripted_model,
         assert before[0][0] == "thread" and before[0][2]["thread"]["id"] == created.json()["thread"]["id"]
         for event, _, data in after:
             if event == "delta":
-                display.fold([data["event"]])
-                assert data["item"] is None or data["item"]["id"].startswith("itm_")
-        assert "Streaming reply" in [
-            item.content.get("text") for item in display.items.values() if item.kind == "text_message"
-        ]
+                patch = ItemPatch.model_validate(data["item"]) if data["item"] is not None else None
+                held.update((item.id, item) for item in apply_item_patch(held, patch))
+        assert "Streaming reply" in [item.content.get("text") for item in held.values() if item.kind == "text_message"]
         assert runs_kit.texts(after[-1][2]) == [("user", "stream this"), ("assistant", "Streaming reply")]
 
 

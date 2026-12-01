@@ -36,13 +36,13 @@ To continue an external conversation, put completed history beside the new messa
     {"kind": "request", "parts": [{"part_kind": "user-prompt", "content": "We are planning a trip to Kyoto."}]},
     {"kind": "response", "parts": [{"part_kind": "text", "content": "How many days will you stay?"}]}
   ],
-  "payload": {"content": [{"type": "text", "text": "Three days. Suggest an itinerary."}]}
+  "input": {"content": [{"type": "text", "text": "Three days. Suggest an itinerary."}]}
 }
 ```
 
 `message_history` uses Pydantic AI message JSON, capped at 256 messages and 256 KiB of normalized JSON. It accepts user text, model text and closed tool-call/result exchanges. Every historical call needs a matching return by name and ID before the next response, user message or end of the import. Historical tools are context and do not execute.
 
-Put system instructions in the agent config and current media attachments in `payload`; `message_history` accepts completed prior conversation turns only. Foreign application metadata and run/conversation IDs remain readable in the submitted JSON and are cleared before execution, while imported usage stays outside Service accounting.
+Put system instructions in the agent config and current media attachments in `input`; `message_history` accepts completed prior conversation turns only. Foreign application metadata and run/conversation IDs remain readable in the submitted JSON and are cleared before execution, while imported usage stays outside Service accounting.
 
 The import initializes only this new thread. Follow-ups and forks continue its committed checkpoint. It creates no historical Service runs or display items, and existing thread history cannot be replaced. Python applications already using Pydantic AI can serialize with `ModelMessagesTypeAdapter.dump_json`; other clients can supply the JSON directly.
 

@@ -26,7 +26,7 @@ async def test_run_allocation_preserves_desired_mounts_and_allocates_for_each_ne
     desired = await env.client.get(f"{env.api}/threads/{thread_id}/environments")
     await interrupt(env, original["run"]["id"])
     options = {"environment": {"mode": "fresh", "template_id": env.template["id"]}}
-    body = {"agent_id": env.agent["id"], "payload": {"content": [{"type": "text", "text": "next"}]}, "options": options}
+    body = {"agent_id": env.agent["id"], "input": {"content": [{"type": "text", "text": "next"}]}, "options": options}
     ids = {primary(original["run"])}
     for _ in range(2):
         response = await env.client.post(
@@ -69,7 +69,7 @@ async def test_skip_primary_preserves_named_mounts_and_returns_to_thread_default
 async def test_fresh_allocation_is_idempotent_and_does_not_install_a_thread_mount(env) -> None:  # type: ignore[no-untyped-def]
     body = {
         "agent_id": env.agent["id"],
-        "payload": {"content": [{"type": "text", "text": "fresh"}]},
+        "input": {"content": [{"type": "text", "text": "fresh"}]},
         "options": {"environment": {"mode": "fresh", "template_id": env.template["id"]}},
     }
     headers = {"idempotency-key": uuid4().hex}

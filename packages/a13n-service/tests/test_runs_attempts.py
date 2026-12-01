@@ -729,7 +729,7 @@ async def test_url_input_that_cannot_be_reached_is_fetched_by_a_later_attempt(
 ) -> None:  # type: ignore[no-untyped-def]
     await runs_kit.pause_sweeps(service)
     agent = await runs_kit.create_agent(service, scripted_model)
-    offline = {"agent_id": agent["id"], "payload": {"content": [{"type": "url", "url": "http://127.0.0.1:9/page"}]}}
+    offline = {"agent_id": agent["id"], "input": {"content": [{"type": "url", "url": "http://127.0.0.1:9/page"}]}}
     response = await service.client.post(f"{service.api}/threads", json=offline, headers=runs_kit.fresh_key())
     assert response.status_code == 201, response.text
     run_id = response.json()["run"]["id"]

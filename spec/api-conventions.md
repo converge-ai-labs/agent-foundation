@@ -21,7 +21,7 @@ These conventions do not replace an upstream or project-owned protocol. The Harn
 
 Foundation-owned product HTTP APIs use the `/api` namespace. The current public compatibility line places its versioned resource routes below `/api/v1`. Operational endpoints such as liveness and readiness are outside `/api` and are not public resource APIs.
 
-Path segments use lowercase kebab-case with plural collection names. `GET` reads, `POST` creates or invokes an explicit subordinate command (such as `POST /api/v1/runs/{run_id}/interrupt`), `PATCH` applies a partial mutation, `PUT` performs a complete replacement, and `DELETE` removes a resource where defined.
+Path segments use lowercase kebab-case with plural collection names. `GET` reads, `POST` creates or invokes an explicit subordinate command (such as `POST /api/v1/runs/{run_id}/cancel`), `PATCH` applies a partial mutation, `PUT` performs a complete replacement, and `DELETE` removes a resource where defined.
 
 A successful single-resource, mutation, or command response returns the resource or receipt directly without a `data` envelope:
 

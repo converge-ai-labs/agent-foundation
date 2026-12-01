@@ -279,7 +279,7 @@ async def test_configuration_trigger_retries_after_model_is_reenabled(service, s
     await save(service, space)
     await organize(service.runtime)
     [first] = await history(service, space)
-    stopped = await service.client.post(f"{service.api}/runs/{first['id']}/interrupt")
+    stopped = await service.client.post(f"{service.api}/runs/{first['id']}/cancel")
     assert stopped.status_code == 200, stopped.text
     await due(service, space)
     await organize(service.runtime)

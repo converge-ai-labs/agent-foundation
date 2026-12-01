@@ -468,7 +468,7 @@ it.each(["inherit", "spaces"])(
     expect(posts[1]?.body).toEqual({ template_id: "envt_research" });
     expect(posts[2]?.body).toEqual({
       agent_id: "agt_1",
-      payload: {
+      input: {
         content: [
           {
             type: "text",

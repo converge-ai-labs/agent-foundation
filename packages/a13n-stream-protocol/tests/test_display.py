@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 import pytest
 from a13n_harness import HarnessEvent, HarnessExtensionEvent
 from a13n_stream_protocol import AguiObservationError, HarnessAguiObserver
-from a13n_stream_protocol.display import DisplayFold
+from a13n_stream_protocol.display import DisplayFold, ItemPatch, ItemUpdate, apply_item_patch
 from pydantic_ai.messages import (
     PartDeltaEvent,
     PartEndEvent,
@@ -153,12 +153,7 @@ def test_every_event_cut_roundtrips_normalized_state(full_content: bool) -> None
         event["timestamp"] = 1700000000000 + index
     uninterrupted = DisplayFold("run", attempt=2, full_content=full_content)
     for event in events:
-        changes = uninterrupted.fold([event])
-        if event["type"] == "TOOL_CALL_END":
-            assert changes[0].item is not None and changes[0].item.state == "in_progress"
-        if event["type"] == "TEXT_MESSAGE_END":
-            assert changes[0].item is not None and changes[0].item.state == "completed"
-            assert uninterrupted.items[changes[0].item.id].content["text"] == "hello world"
+        uninterrupted.fold([event])
     expected = uninterrupted.export()
     for cut in range(len(events) + 1):
         fold = DisplayFold("run", attempt=2, full_content=full_content)
@@ -167,7 +162,12 @@ def test_every_event_cut_roundtrips_normalized_state(full_content: bool) -> None
         encoded = frozen.model_dump_json()
         restored = DisplayFold.restore(DisplaySnapshot.model_validate_json(encoded))
         assert fold.export() == frozen  # Export does not synthesize an END.
-        restored.fold(events[cut:])
+        held = {item.id: item for item in frozen.items}
+        for event in events[cut:]:
+            [frame] = restored.fold([event])
+            patch = ItemPatch.model_validate_json(frame.item.model_dump_json()) if frame.item is not None else None
+            held.update((item.id, item) for item in apply_item_patch(held, patch))
+            assert held == restored.items, cut
         fold.fold(events[cut:])
         assert restored.export() == fold.export() == expected, cut
         assert frozen.model_dump_json() == encoded  # No mutable aliases in export or restore.
@@ -219,27 +219,19 @@ def test_native_converter_continues_after_each_serialized_cut(reasoning: bool) -
         assert restored.observer.event_count == 0
 
 
-def test_cross_language_normalization_fixture() -> None:
-    """The same raw events and cuts are consumed by the TypeScript normalizer."""
+def test_cross_language_item_patch_fixture() -> None:
+    """The TypeScript consumer applies these same serialized producer patches at every cut."""
     import json
     from pathlib import Path
 
-    from a13n_stream_protocol.display import DisplayContinuation, DisplaySnapshot
-
-    cases = json.loads((Path(__file__).parent / "fixtures/display-normalization.json").read_text())
+    cases = json.loads((Path(__file__).parent / "fixtures/item-patches.json").read_text())
     for case in cases:
-        fold = DisplayFold.restore(
-            DisplaySnapshot(items=[], continuation=DisplayContinuation.model_validate(case["initial"]))
-        )
+        fold = DisplayFold(case["run_id"], attempt=case["attempt"], full_content=case["full_content"])
         for step in case["steps"]:
-            observed = fold.fold([step["delta"]["event"]])[0]
-            assert observed.model_dump(mode="json", exclude={"changes"}) == {
-                key: value for key, value in step["delta"].items() if key not in {"run_id", "attempt"}
-            }
-            if observed.item is not None:
-                assert fold.items[observed.item.id].model_dump(mode="json") == step["item"]
-            assert fold.export().continuation.model_dump(mode="json") == step["continuation"]
-            fold = DisplayFold.restore(DisplaySnapshot.model_validate_json(fold.export().model_dump_json()))
+            [observed] = fold.fold([step["event"]])
+            patch = observed.item.model_dump(mode="json") if observed.item is not None else None
+            assert patch == step["patch"]
+        assert [item.model_dump(mode="json") for item in fold.items.values()] == case["items"]
 
 
 def test_host_processor_is_shared_by_live_display_and_restored_continuation() -> None:
@@ -317,16 +309,14 @@ def test_memory_sources_survive_cuts_and_are_scoped_to_replies() -> None:
             [observed] = fold.fold([event])
             restored.fold([event])
             assert restored.export() == fold.export()
-            assert observed.item is not None
-            item = fold.items[observed.item.id]
-            if scope:
-                assert "memory_sources" not in item.content
-                assert observed.item.memory_sources is None
-            elif event["type"] == "TEXT_MESSAGE_END":
-                assert observed.item.model_dump(mode="json")["memory_sources"] == item.content["memory_sources"]
+            [item] = apply_item_patch(restored.items, observed.item)
+            if not scope and event["type"] == "TEXT_MESSAGE_END":
+                assert observed.item is not None
+                [change] = observed.item.changes
+                assert isinstance(change, ItemUpdate) and change.set["memory_sources"] == item.content["memory_sources"]
                 assert item.content["memory_sources"][0]["records"][0]["id"] == "record-1"
             else:
-                assert observed.item.memory_sources is None
+                assert "memory_sources" not in item.content
     # Later deliveries do not rewrite already completed replies.
     saved = [item.model_dump_json() for item in fold.items.values() if item.kind == "text_message"]
     fold.fold([_recall("facts", "record-2")])
@@ -401,7 +391,9 @@ def test_tool_progress_is_scoped_live_only_and_cleared_at_terminal(finish):
     assert report("other", "not ours").item is None
     observation = report("call", "Indexing")
     assert observation.event["name"] == "a13n.harness.tool_progress"
-    assert observation.item.id == item_id
+    assert observation.item is not None
+    [change] = observation.item.changes
+    assert isinstance(change, ItemUpdate) and change.id == item_id
     assert fold.live_item(item_id).content["progress"]["message"] == "Indexing"
     assert fold.export().items == committed
     assert fold.capture_delta().items == []
@@ -453,3 +445,74 @@ def test_realtime_transcripts_replace_text_per_spoken_part() -> None:
         ("assistant", "I found it.", "completed"),
         ("user", "Thanks.", "completed"),
     ]
+
+
+@pytest.mark.parametrize("full_content", [False, True])
+@pytest.mark.parametrize("terminal", ["waiting", "interrupted"])
+def test_terminal_items_and_byte_boundary_patches_match_every_cut(full_content, terminal):
+    from a13n_stream_protocol.display import MAX_FIELD_CHARS
+
+    # The target ID is public in Pending; the caller's model ID identifies the display item.
+    terminal_event = (
+        {
+            "type": "RUN_FINISHED",
+            "outcome": {
+                "type": "interrupt",
+                "interrupts": [{"id": "target-approval", "toolCallId": "model-approval", "reason": "approval"}],
+            },
+        }
+        if terminal == "waiting"
+        else {"type": "RUN_ERROR", "message": "Cancelled"}
+    )
+    events = [
+        {"type": "TEXT_MESSAGE_START", "messageId": "m", "role": "assistant"},
+        {"type": "TEXT_MESSAGE_CONTENT", "messageId": "m", "delta": "è" * (MAX_FIELD_CHARS - 1)},
+        {"type": "TEXT_MESSAGE_CONTENT", "messageId": "m", "delta": "èab"},
+        {"type": "TEXT_MESSAGE_END", "messageId": "m"},
+        {
+            "type": "CUSTOM",
+            "name": "a13n.pydantic_ai.part_start",
+            "value": {
+                "event": {
+                    "part": {
+                        "part_kind": "builtin-tool-call",
+                        "tool_call_id": "model-approval",
+                        "tool_name": "provider-search",
+                        "provider_name": "provider",
+                        "args": {},
+                    }
+                }
+            },
+        },
+        {"type": "TOOL_CALL_START", "toolCallId": "model-approval", "toolCallName": "dispatch"},
+        {"type": "TOOL_CALL_START", "toolCallId": "target-approval", "toolCallName": "unrelated"},
+        {"type": "TOOL_CALL_START", "toolCallId": "tool-complete", "toolCallName": "lookup"},
+        {"type": "TOOL_CALL_RESULT", "toolCallId": "tool-complete", "content": "ok"},
+        {"type": "TOOL_CALL_START", "toolCallId": "tool-failed", "toolCallName": "lookup"},
+        {
+            "type": "TOOL_CALL_RESULT",
+            "toolCallId": "tool-failed",
+            "content": "bad",
+            "metadata": {"a13n.system-failure": True},
+        },
+        {**terminal_event, "timestamp": 1700000000010},
+    ]
+    for seq, event in enumerate(events):
+        event.setdefault("timestamp", 1700000000000 + seq)
+    for cut in range(len(events)):
+        fold = DisplayFold("run", full_content=full_content)
+        fold.fold(events[:cut])
+        held = {item.id: item for item in fold.export().items}
+        for event in events[cut:]:
+            [frame] = fold.fold([event])
+            assert frame.item is not None
+            patch = ItemPatch.model_validate_json(frame.item.model_dump_json())
+            held.update((item.id, item) for item in apply_item_patch(held, patch))
+            assert held == fold.items
+        calls = {item.content["toolCallId"]: item for item in held.values() if item.kind == "tool_call"}
+        assert calls["model-approval"].state == terminal and calls["model-approval"].ended_at is None
+        assert calls["target-approval"].state == "interrupted"
+        assert calls["tool-complete"].state == "completed"
+        assert calls["tool-failed"].state == "failed"
+        assert next(item for item in held.values() if item.content.get("provider")).state == "interrupted"
+        assert len(patch.changes) == 4  # Three open tools and the terminal observation.

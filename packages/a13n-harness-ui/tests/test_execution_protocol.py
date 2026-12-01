@@ -444,7 +444,7 @@ async def test_focus_socket_releases_bootstrap_while_remaining_subscribed(tmp_pa
             thread_id=thread.thread_id,
             run_id="run-memory",
             events=(),
-            display=DisplayPublication(tuple(observations), tuple(fold.items.values()), fold.export_continuation()),
+            display=DisplayPublication(tuple(observations), tuple(fold.items.values()), fold.position),
         )
         async with connect(ws + "/api/realtime/connect", proxy=None, origin=http) as client:
             await client.send('{"api_key":"test-only-key"}')

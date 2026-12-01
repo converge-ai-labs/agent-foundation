@@ -1213,7 +1213,51 @@ it("streams live thinking preview directly from FocusDisplay after an empty-stri
           payload,
           payload_omitted: false,
           display_position: { attempt: 1, sequence: position },
-          item: { id, kind, state },
+          item: {
+            changes: [
+              String(payload.type).endsWith("_START")
+                ? {
+                    op: "create",
+                    item: {
+                      id,
+                      kind,
+                      state,
+                      ordinal: position,
+                      first_stream_id: `1-${position}`,
+                      last_stream_id: `1-${position}`,
+                      started_at: "2026-11-14T00:00:00Z",
+                      ended_at: null,
+                      content:
+                        kind === "tool_call"
+                          ? {
+                              toolCallId: id,
+                              toolCallName: payload.toolCallName,
+                              arguments: "",
+                            }
+                          : { messageId: id, text: "" },
+                    },
+                  }
+                : {
+                    op: "update",
+                    id,
+                    fields: { state, last_stream_id: `1-${position}` },
+                    ...(payload.type === "TOOL_CALL_RESULT"
+                      ? { set: { result: payload.content } }
+                      : payload.type === "TOOL_CALL_END"
+                        ? { set: { arguments_complete: true } }
+                        : {
+                            append: [
+                              {
+                                path: [
+                                  kind === "tool_call" ? "arguments" : "text",
+                                ],
+                                text: payload.delta,
+                              },
+                            ],
+                          }),
+                  },
+            ],
+          },
         },
       }),
     );

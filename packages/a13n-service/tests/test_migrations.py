@@ -263,3 +263,65 @@ async def test_session_binding_cutover_preserves_views_and_history(service, scri
     assert response.status_code == 201, response.text
     await (await runs_kit.attempt(service))
     assert (await runs_kit.get_run(service, response.json()["run"]["id"]))["status"] == "completed"
+
+
+@pytest.mark.anyio
+async def test_inbox_input_rename_preserves_data_replay_and_guards(service, scripted_model, runs_kit):
+    import hashlib
+
+    from a13n_service.runs.schemas import NewThread, canonical_json
+
+    await pause_sweeps(service)
+    agent = await runs_kit.create_agent(service, scripted_model)
+    body = runs_kit.message(agent, "Keep the submitted input")
+    key = runs_kit.fresh_key()
+    uri = f"{service.api}/threads"
+    created = await service.client.post(uri, json=body, headers=key)
+    assert created.status_code == 201, created.text
+    thread_id = created.json()["thread"]["id"]
+    entry_id = created.json()["entry"]["id"]
+    scripted_model.say("Done")
+    await (await runs_kit.attempt(service))
+    queued = await runs_kit.submit(service, thread_id, runs_kit.message(agent, "Keep the assigned input"))
+    assert queued.status_code == 201, queued.text
+    assigned_id = queued.json()["entry"]["id"]
+
+    database = service.runtime.settings.database
+    rules_before = rows(database, RULES)
+
+    def contents(column):
+        return rows(
+            database,
+            f"SELECT id, {column}::text, status, request_key, request_digest "
+            f"FROM inbox_entries WHERE thread_id = '{thread_id}' ORDER BY position",
+        )
+
+    def guards(connection, column):
+        for identifier, status in ((entry_id, "settled"), (assigned_id, "assigned")):
+            with pytest.raises(DBAPIError, match=f"{status} entries are immutable"), connection.begin_nested():
+                connection.execute(
+                    text(f"UPDATE inbox_entries SET {column} = '{{}}'::jsonb WHERE id = :id"),
+                    {"id": identifier},
+                )
+        connection.commit()
+
+    before = contents("input")
+    assert [row[2] for row in before] == ["consumed", "assigned"]
+    legacy = NewThread.model_validate(body).model_dump(mode="json")
+    legacy["payload"] = legacy.pop("input")
+    assert (
+        before[0][-1]
+        == hashlib.sha256(canonical_json(["thread", created.json()["thread"]["workspace_id"], legacy])).hexdigest()
+    )
+    with migration_connection(database, OSS) as config:
+        command.downgrade(config, "73ac7d2678e2")
+        assert contents("payload") == before
+        guards(config.attributes["connection"], "payload")
+    upgrade(database, OSS)
+    assert contents("input") == before and rows(database, RULES) == rules_before
+    with migration_connection(database, OSS) as config:
+        guards(config.attributes["connection"], "input")
+    replay = await service.client.post(uri, json=body, headers=key)
+    assert replay.status_code == 200, replay.text
+    assert replay.json()["entry"]["input"] == body["input"]
+    assert replay.json()["entry"]["id"] == entry_id

@@ -1,4 +1,3 @@
-import { DisplayNormalizer } from "a13n-ui/display";
 import type { RunSnapshot, SessionDelta } from "../../service-client";
 import { applyDelta, isOmitted, type DisplayItem } from "./display";
 
@@ -18,7 +17,6 @@ export interface HeldDisplay {
 interface Held {
   items: Map<string, DisplayItem>;
   first: number;
-  normalizer: DisplayNormalizer;
   complete: boolean;
   /** Live output was lost; it resumes with the run's next items. */
   gap: boolean;
@@ -68,7 +66,6 @@ export class SessionDisplays {
         [...kept, ...snapshot.items].map((item) => [item.id, item]),
       ),
       first: previous && kept.length ? previous.first : snapshot.first,
-      normalizer: new DisplayNormalizer(snapshot.continuation),
       complete: snapshot.complete,
       gap: false,
       diverged: false,
@@ -81,7 +78,7 @@ export class SessionDisplays {
     const held = this.runs.get(delta.run_id);
     if (!held || held.complete || held.gap) return;
     try {
-      applyDelta(held.items, delta, held.normalizer);
+      applyDelta(held.items, delta);
     } catch {
       held.diverged = true;
       this.gap(delta.run_id);
@@ -94,7 +91,6 @@ export class SessionDisplays {
     const held = this.runs.get(runId);
     if (!held || held.gap) return;
     held.gap = true;
-    held.normalizer.gap();
     // Unfinished items stop where the output was lost.
     for (const [id, item] of held.items)
       if (item.state === "in_progress")
@@ -119,7 +115,6 @@ export class SessionDisplays {
         complete: held.complete,
         partial:
           held.gap ||
-          held.normalizer.incomplete ||
           omitted ||
           items.some((item) => item.content.incomplete === true),
         omitted,

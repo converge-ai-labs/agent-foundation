@@ -63,7 +63,7 @@ class InboxSource(_Source):
     kind: Literal["inbox"] = "inbox"
     thread_id: str
     entry_id: str
-    section: Literal["payload", "options", "failure"]
+    section: Literal["input", "options", "failure"]
 
 
 class ConfigurationSource(_Source):

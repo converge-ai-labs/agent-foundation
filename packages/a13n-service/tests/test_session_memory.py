@@ -149,7 +149,7 @@ async def test_accepted_organization_keeps_partial_edits_after_disable_and_cance
     scripted_model.say("Unfinished", gate=gate)
     await scripted_model.request()
     await scripted_model.request()
-    stopped = await service.client.post(f"{service.api}/runs/{run['id']}/interrupt")
+    stopped = await service.client.post(f"{service.api}/runs/{run['id']}/cancel")
     assert stopped.status_code == 200, stopped.text
     try:
         assert (await runs_kit.sealed(service, run["id"]))["status"] == "cancelled"

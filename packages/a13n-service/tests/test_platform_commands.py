@@ -151,7 +151,7 @@ async def test_group_scope_and_delegated_authority(service, scripted_model, runs
         names = {item["name"] for item in (await rpc(http, "tools/list")).json()["result"]["tools"]}
         assert names == {"create_thread", "send_thread_message", "interrupt_run"}
         assert (await http.post("/api/v1/threads", json={})).status_code == 403
-        assert (await http.post(f"/api/v1/runs/{lease.run_id}/interrupt")).status_code == 403
+        assert (await http.post(f"/api/v1/runs/{lease.run_id}/cancel")).status_code == 403
         created = await call(http, "create_thread", **args)
         assert "error" not in created, created
         async with short_session(service.runtime.storage) as session:

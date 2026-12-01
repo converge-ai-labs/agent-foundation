@@ -450,7 +450,7 @@
   "A new thread in the run's session that continues from this run's committed history.": "在运行所属会话中创建新线程，从该运行已提交的历史继续。",
   "The replayed submission in its current state": "重放提交的当前状态",
   "Fork Run": "分叉运行",
-  "Interrupt Run": "中断运行",
+  "Cancel Run": "取消运行",
   "List Run Items": "列出运行显示项",
   "Get Run Content": "获取运行显示内容",
   "The complete value behind a committed display reference.": "已提交的显示引用所指向的完整值。",

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections import OrderedDict, deque
+from collections import ChainMap, OrderedDict, deque
 from collections.abc import AsyncGenerator, AsyncIterator, Iterator, Sequence
 from contextlib import asynccontextmanager
 from copy import deepcopy
@@ -12,7 +12,7 @@ from typing import Literal
 from uuid import uuid4
 
 from a13n_harness.usage import ModelUsageRecord
-from a13n_stream_protocol.display import DisplayContinuation, Item, ItemRef, StreamPosition
+from a13n_stream_protocol.display import Item, ItemPatch, StreamPosition
 from a13n_stream_protocol.fragments import fragment_custom_event
 from a13n_stream_protocol.observer import TOOL_PROGRESS_EVENT
 from ag_ui.core import (
@@ -38,7 +38,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, PrivateAttr, TypeA
 
 from a13n_harness_ui.display_history import DisplayPublication
 from a13n_harness_ui.errors import LivePresentationError
-from a13n_harness_ui.guest_tool_privacy import guest_item
+from a13n_harness_ui.guest_tool_privacy import guest_changes, guest_item
 from a13n_harness_ui.mcp_apps.models import AppReference
 from a13n_harness_ui.notification_origin import BrowserId
 from a13n_harness_ui.retained_size import retained_size
@@ -76,8 +76,9 @@ class LiveEvent(_StreamModel):
     payload: dict[str, JsonValue] | None
     payload_omitted: bool
     display_position: StreamPosition | None = None
-    item: ItemRef | None = None
+    item: ItemPatch | None = None
     _retained_bytes: int = PrivateAttr(default=0)
+    _guest_item: ItemPatch | None = PrivateAttr(default=None)
 
     def detached(self) -> LiveEvent:
         if self.payload is None and self.item is None:
@@ -157,7 +158,7 @@ class _RootStream:
     base_continuation_id: str | None
     items: dict[str, Item] = field(default_factory=dict)
     apps: dict[str, AppReference] = field(default_factory=dict)
-    continuation: DisplayContinuation | None = None
+    position: StreamPosition | None = None
 
     def capture(self, guest: bool = False) -> RootStreamReplay:
         events = []
@@ -179,21 +180,11 @@ class _RootStream:
                         name="a13n.display.snapshot",
                         value={
                             "items": [item.model_dump(mode="json")],
-                            "continuation": None,
+                            "position": None,
                         },
                     ),
                     identity=f"{self.run_id}:{item.id}:{item.last_stream_id}",
                 )
-            )
-        continuation = self.continuation
-        if guest and continuation is not None:
-            # Connection-local parsers may retain partial owner tool arguments.
-            continuation = continuation.model_copy(
-                update={
-                    "arguments": None,
-                    "fragments": type(continuation.fragments)(),
-                    "observer": type(continuation.observer)(),
-                }
             )
         events.extend(
             fragment_custom_event(
@@ -201,10 +192,10 @@ class _RootStream:
                     name="a13n.display.snapshot",
                     value={
                         "items": [],
-                        "continuation": continuation.model_dump(mode="json") if continuation else None,
+                        "position": self.position.model_dump(mode="json") if self.position else None,
                     },
                 ),
-                identity=f"{self.run_id}:snapshot:{self.continuation.position if self.continuation else '0-0'}",
+                identity=f"{self.run_id}:snapshot:{self.position or '0-0'}",
             )
         )
         return RootStreamReplay(
@@ -475,21 +466,18 @@ class HarnessUiLiveHub:
         if display is not None:
             if run_kind != "root":
                 raise ValueError("Compact baseline publication requires a root Run")
-            frames: list[tuple[AguiEvent, StreamPosition | None, ItemRef | None]] = [
+            frames: list[tuple[AguiEvent, StreamPosition | None, ItemPatch | None]] = [
                 (
                     _AGUI_ADAPTER.validate_python(observation.event),
-                    StreamPosition(attempt=display.continuation.position.attempt, sequence=observation.sequence),
+                    StreamPosition(attempt=display.position.attempt, sequence=observation.sequence),
                     observation.item,
                 )
                 for observation in display.observations
             ]
-            if display.reset:
-                frames = [(CustomEvent(name="a13n.display.reset", value={}), None, None)]
-            else:
-                frames.extend(
-                    (_AGUI_ADAPTER.validate_python(observation.event), None, observation.item)
-                    for observation in display.progress
-                )
+            frames.extend(
+                (_AGUI_ADAPTER.validate_python(observation.event), None, observation.item)
+                for observation in display.progress
+            )
             batches = [frames]
         else:
             batches = [[(source, None, None)] for source in (*events, *supplements)]
@@ -497,17 +485,30 @@ class HarnessUiLiveHub:
             async with self._lock:
                 if self._closed:
                     return
+                publishing: _RootStream | None = None
+                prior: ChainMap[str, Item] | None = None
                 if display is not None:
                     current = self._root_streams.get(thread_id)
                     if current is None or current.run_id != run_id:
                         current = _RootStream(thread_id, run_id, base_continuation_id)
                         self._root_streams[thread_id] = current
                         self._terminal_streams.pop(thread_id, None)
+                    previous = current.position
+                    expected = (
+                        previous.sequence + 1
+                        if previous is not None and previous.attempt == display.position.attempt
+                        else 1
+                    )
                     if display.reset:
                         current.items.clear()
                         current.apps.clear()
-                    current.items.update((item.id, item) for item in display.items)
-                    current.continuation = display.continuation
+                    if display.reset or (display.observations and display.observations[0].sequence != expected):
+                        # The cut supplies the changed rows. A suffix without its preceding
+                        # cut cannot be applied or safely projected for guest observers.
+                        batch = [(CustomEvent(name="a13n.display.reset", value={}), None, None)]
+                    publishing = current
+                    prior = ChainMap({}, current.items)
+                    current.position = display.position
                     for subscriber in self._subscribers:
                         if subscriber.root_thread_id == thread_id:
                             if subscriber.gap and subscriber.root_stream is not current:
@@ -539,8 +540,16 @@ class HarnessUiLiveHub:
                         item=reference,
                     )
                     is_progress = isinstance(source, CustomEvent) and source.name == TOOL_PROGRESS_EVENT
+                    if prior is not None and reference is not None:
+                        changed, event._guest_item = guest_changes(prior, reference)
+                        if not is_progress:
+                            prior.update((item.id, item) for item in changed)
+                        if event._guest_item == reference:
+                            event._guest_item = reference
                     if not is_progress:
                         event._retained_bytes = retained_size(event)
+                        if event._guest_item is not reference:
+                            event._retained_bytes += retained_size(event._guest_item)
                         self._ring.append(event)
                         ring = self._root_rings.get(root_thread_id)
                         if ring is None:
@@ -577,8 +586,11 @@ class HarnessUiLiveHub:
                         subscriber.uncovered_gap |= display is None
                     for subscriber in stale:
                         self._discard_subscriber(subscriber)
-                if display is not None and thread_id in self._terminal_streams:
-                    self._retain_terminal(thread_id, self._root_streams[thread_id])
+                if display is not None:
+                    assert publishing is not None
+                    publishing.items.update((item.id, item) for item in display.items)
+                    if thread_id in self._terminal_streams:
+                        self._retain_terminal(thread_id, publishing)
                 self._trim_root_rings()
             await checkpoint()
 
@@ -602,7 +614,7 @@ class HarnessUiLiveHub:
             self._trim_root_rings()
 
     def _retain_terminal(self, thread_id: str, stream: _RootStream) -> None:
-        self._terminal_streams[thread_id] = retained_size((stream.items, stream.apps, stream.continuation))
+        self._terminal_streams[thread_id] = retained_size((stream.items, stream.apps, stream.position))
         self._terminal_streams.move_to_end(thread_id)
         size = sum(self._terminal_streams.values())
         while len(self._terminal_streams) > 256 or size > self._terminal_stream_bytes:

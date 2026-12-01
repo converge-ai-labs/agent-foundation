@@ -63,7 +63,7 @@ async def test_concurrent_input_is_consumed_once_in_order(stack) -> None:  # typ
         assert {run["source_entry_id"] for run in runs} <= {entry["id"] for entry in entries}
         # The history the last run continued holds every input exactly once, in inbox order.
         final = (await model.requests(marker))[-1]
-        submitted = [entry["payload"]["content"][0]["text"] for entry in entries]
+        submitted = [entry["input"]["content"][0]["text"] for entry in entries]
         assert user_texts(final) == submitted and len(submitted) == len(set(submitted))
     workers = read_rows(
         stack.database,

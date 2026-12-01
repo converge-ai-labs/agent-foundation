@@ -49,7 +49,7 @@ async def test_revoking_the_grant_stops_the_run(stack) -> None:  # type: ignore[
     async with stack.client(authorization=f"Bearer {expect(issued, 201)['secret']}") as runner:
         started = await runner.post(
             "/api/v1/threads",
-            json={"agent_id": agent["id"], "payload": {"content": [{"type": "text", "text": "[revoke] Keep going"}]}},
+            json={"agent_id": agent["id"], "input": {"content": [{"type": "text", "text": "[revoke] Keep going"}]}},
             headers={"idempotency-key": "revoke-1"},
         )
         run_id = expect(started, 201)["run"]["id"]
