@@ -689,6 +689,226 @@ it("renders Changes in a compacted tree view by default, switches to list view, 
   expect(screen.getByText("3 / 3")).toBeTruthy();
 });
 
+it("restores the default collapse of a large committed group after filtering", async () => {
+  const f = fixture();
+  const repository = {
+    root: "/code",
+    git_dir: "/code/.git",
+    common_dir: "/code/.git",
+    head_oid: "head",
+    branch: "feature",
+  };
+  f.get.mockImplementation(async (path) => {
+    if (path === "/api/status")
+      return { data: { features: { host_git: true } } };
+    if (path === "/api/host/git/repository")
+      return { data: { state: "repository", repository } };
+    return {
+      data: {
+        repository,
+        revision: "head",
+        next_offset: null,
+        entries: [
+          {
+            path: "work.ts",
+            kind: "ordinary",
+            index_status: ".",
+            worktree_status: "M",
+          },
+        ],
+        branch_entries: Array.from({ length: 51 }, (_, i) => ({
+          path: `src/change-${i}.ts`,
+          status: "M",
+        })),
+      },
+    };
+  });
+  render(
+    <Changes
+      path="/code"
+      selected={null}
+      openFile={() => {}}
+      select={() => {}}
+    />,
+    { wrapper: f.Wrapper },
+  );
+  const user = userEvent.setup();
+  const group = await screen.findByText("Committed");
+  const details = group.closest("details")!;
+  const filter = screen.getByRole("searchbox", {
+    name: "Filter loaded changes by path",
+  });
+  expect(details.open).toBe(false);
+  expect(screen.queryByText("change-50.ts")).toBeNull();
+
+  await user.type(filter, "change-50.ts");
+  expect(details.open).toBe(true);
+  expect(screen.getByText("change-50.ts")).toBeTruthy();
+  await user.click(group);
+  expect(details.open).toBe(false);
+  expect(screen.queryByText("change-50.ts")).toBeNull();
+  await user.click(group);
+  expect(details.open).toBe(true);
+
+  await user.clear(filter);
+  expect(details.open).toBe(false);
+  expect(screen.queryByText("change-50.ts")).toBeNull();
+});
+
+it("scopes directory collapse state per repository root, jumps via DiffView file-tree popover, and restores focus on return", async () => {
+  const f = fixture();
+  const repoFor = (root: string) => ({
+    root,
+    git_dir: `${root}/.git`,
+    common_dir: `${root}/.git`,
+    head_oid: "head",
+    branch: "main",
+  });
+  f.get.mockImplementation(async (path, options) => {
+    const query = (
+      options as {
+        params?: { query?: { path?: string; repository_path?: string } };
+      }
+    )?.params?.query;
+    if (path === "/api/status")
+      return { data: { features: { host_git: true } } };
+    if (path === "/api/host/git/repository") {
+      const root = query?.path ?? "/repo-a";
+      return { data: { state: "repository", repository: repoFor(root) } };
+    }
+    if (path === "/api/host/git/status") {
+      const root = query?.path ?? "/repo-a";
+      return {
+        data: {
+          repository: repoFor(root),
+          revision: `status-${root}`,
+          next_offset: null,
+          entries: [
+            {
+              path: "src/alpha.ts",
+              kind: "ordinary",
+              index_status: ".",
+              worktree_status: "M",
+            },
+            {
+              path: "docs/guide.md",
+              kind: "ordinary",
+              index_status: ".",
+              worktree_status: "M",
+            },
+          ],
+        },
+      };
+    }
+    const diffQuery = (options as { params: { query: DiffSelection } }).params
+      .query;
+    return {
+      data: {
+        repository: repoFor(diffQuery.repository_path),
+        ...diffQuery,
+        presentation: "binary",
+      },
+    };
+  });
+
+  function Harness() {
+    const [repoPath, setRepoPath] = useState("/repo-a");
+    const [selected, setSelected] = useState<DiffSelection | null>(null);
+    const [lastSelected, setLastSelected] = useState<DiffSelection | null>(
+      null,
+    );
+    const [choices, setChoices] = useState<DiffSelection[]>([]);
+    const [showingDiff, setShowingDiff] = useState(false);
+    const [returnRequest, setReturnRequest] = useState(0);
+    return (
+      <>
+        <button
+          type="button"
+          onClick={() =>
+            setRepoPath((current) =>
+              current === "/repo-a" ? "/repo-b" : "/repo-a",
+            )
+          }
+        >
+          Switch repo
+        </button>
+        {showingDiff && selected && (
+          <>
+            <button
+              type="button"
+              onClick={() => {
+                setSelected(null);
+                setShowingDiff(false);
+                setReturnRequest((request) => request + 1);
+              }}
+            >
+              Back to changes
+            </button>
+            <DiffView
+              selection={selected}
+              choices={choices}
+              openFile={() => {}}
+              navigate={(next, nextChoices) => {
+                setSelected(next);
+                setLastSelected(next);
+                if (nextChoices) setChoices(nextChoices);
+              }}
+            />
+          </>
+        )}
+        <div hidden={showingDiff} data-pane="changes">
+          <Changes
+            path={repoPath}
+            selected={selected}
+            highlighted={lastSelected}
+            returnRequest={returnRequest}
+            onChoices={setChoices}
+            select={(next, nextChoices) => {
+              setSelected(next);
+              if (next) {
+                setLastSelected(next);
+                setShowingDiff(true);
+              }
+              if (nextChoices) setChoices(nextChoices);
+            }}
+            openFile={() => {}}
+          />
+        </div>
+      </>
+    );
+  }
+
+  render(<Harness />, { wrapper: f.Wrapper });
+  const user = userEvent.setup();
+
+  // Collapse "src" in /repo-a, then switch to /repo-b: "src" stays expanded in /repo-b.
+  const srcDirA = await screen.findByRole("button", { name: "src" });
+  await user.click(srcDirA);
+  expect(srcDirA.getAttribute("aria-expanded")).toBe("false");
+
+  await user.click(screen.getByRole("button", { name: "Switch repo" }));
+  const srcDirB = await screen.findByRole("button", { name: "src" });
+  expect(srcDirB.getAttribute("aria-expanded")).toBe("true");
+  expect(screen.getByRole("button", { name: /^alpha\.ts\s*M$/ })).toBeTruthy();
+
+  // Open docs/guide.md, then jump directly to src/alpha.ts via the DiffView file-tree popover.
+  await user.click(screen.getByRole("button", { name: /^guide\.md\s*M$/ }));
+  expect(screen.getByText("1 / 2")).toBeTruthy();
+
+  await user.click(screen.getByRole("button", { name: "Switch changed file" }));
+  const alphaInPopover = await screen.findByRole("button", {
+    name: /^alpha\.ts\s*M$/,
+  });
+  await user.click(alphaInPopover);
+  await waitFor(() => expect(screen.getByText("2 / 2")).toBeTruthy());
+
+  // Returning via Back to changes keeps alpha.ts highlighted and focused.
+  await user.click(screen.getByRole("button", { name: "Back to changes" }));
+  const returnedRow = screen.getByRole("button", { name: /^alpha\.ts\s*M$/ });
+  expect(returnedRow.getAttribute("data-selected-change")).toBe("true");
+  expect(document.activeElement).toBe(returnedRow);
+});
+
 it("nonstandard source separators offer only explicit whole-source capture, for Files and Changes", async () => {
   const f = fixture();
   f.post.mockResolvedValue({ data: { attachment } });

@@ -23,7 +23,6 @@ import {
   useState,
   useReducer,
   type ReactNode,
-  type CSSProperties,
 } from "react";
 import { flushSync } from "react-dom";
 import { matchPath, useLocation, useNavigate } from "react-router";
@@ -374,7 +373,45 @@ export function NativeWorkspace({
   const [error, setError] = useState<unknown>(null);
   const [opening, setOpening] = useState(false);
   const [selected, setSelected] = useState<DiffSelection | null>(null);
+  const [lastSelected, setLastSelected] = useState<DiffSelection | null>(null);
+  const [changesReturnRequest, setChangesReturnRequest] = useState(0);
   const [diffChoices, setDiffChoices] = useState<DiffSelection[]>([]);
+  const [explorerPane, setExplorerPane] = useState<HTMLElement | null>(null);
+  const [wideChanges, setWideChanges] = useState(false);
+  const layoutElement = useRef<HTMLDivElement>(null);
+  const separatorElement = useRef<HTMLDivElement>(null);
+  const dragWidth = useRef<number | null>(null);
+  const [changesTreeOpen, setChangesTreeOpen] = useState(
+    () => readPreference("changes-tree-open", "true") !== "false",
+  );
+  const toggleChangesTree = () => {
+    setChangesTreeOpen((previous) => {
+      const next = !previous;
+      writePreference("changes-tree-open", next ? "true" : "false");
+      return next;
+    });
+  };
+  useEffect(() => {
+    if (!explorerPane || pane !== "changes") return;
+    const measure = () => {
+      const next =
+        explorerPane.getBoundingClientRect().width || explorerPane.clientWidth;
+      setWideChanges(next >= 720);
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver((entries) => {
+      const entryWidth = entries[0]?.contentRect.width;
+      if (typeof entryWidth === "number" && entryWidth > 0)
+        setWideChanges(entryWidth >= 720);
+      else measure();
+    });
+    observer.observe(explorerPane);
+    return () => observer.disconnect();
+  }, [explorerPane, pane, singleView, sidebarCollapsed]);
+  const changesSplit = pane === "changes" && wideChanges;
+  const changesHasSplitContent =
+    changesSplit && (selected !== null || diffChoices.length > 0);
   const projectViews = useRef(
     new Map<
       string,
@@ -453,6 +490,7 @@ export function NativeWorkspace({
     if (tab.kind === "new") {
       setPane(null);
       setSelected(null);
+      setLastSelected(null);
       setDiffChoices([]);
       setView("page");
       setFocusedArea("explorer");
@@ -478,6 +516,7 @@ export function NativeWorkspace({
       setRoot(tab.root);
       setDirectory(tab.root);
       setSelected(tab.selection);
+      setLastSelected(tab.lastSelection ?? tab.selection);
       setDiffChoices(tab.choices);
       setView(tab.selection ? "diff" : "page");
       setFocusedArea(tab.selection ? "native" : "explorer");
@@ -546,14 +585,38 @@ export function NativeWorkspace({
   };
   const select = (selection: DiffSelection | null, choices = diffChoices) => {
     setSelected(selection);
+    const nextLast = selection ?? lastSelected;
+    if (selection) setLastSelected(selection);
     setDiffChoices(choices);
     if (activeTab.kind === "changes")
       dispatchTabs({
         type: "update",
         id: activeTab.id,
-        content: { ...activeTab, selection, choices },
+        content: {
+          ...activeTab,
+          selection,
+          lastSelection: nextLast,
+          choices,
+        },
       });
   };
+  useEffect(() => {
+    if (pane !== "changes" || !changesSplit || selected || !diffChoices.length)
+      return;
+    const target =
+      (lastSelected &&
+        diffChoices.find(
+          (item) =>
+            item.repository_path === lastSelected.repository_path &&
+            item.path === lastSelected.path &&
+            item.comparison === lastSelected.comparison,
+        )) ??
+      diffChoices[0];
+    if (target) {
+      select(target, diffChoices);
+      setView("diff");
+    }
+  }, [pane, changesSplit, selected, diffChoices, lastSelected]);
   const open = async (
     target: string,
     line?: number,
@@ -893,13 +956,26 @@ export function NativeWorkspace({
     const next = panelResize(nextWidth, available);
     const start = resizeStart.current;
     if (next.kind === "resize") {
+      if (start && start.kind === "resize") {
+        // Update only the grid during the gesture; commit the preference on release.
+        dragWidth.current = next.width;
+        if (layoutElement.current)
+          layoutElement.current.style.gridTemplateColumns = `minmax(0, 1fr) 5px ${next.width}%`;
+        separatorElement.current?.setAttribute(
+          "aria-valuenow",
+          String(Math.round(next.width)),
+        );
+        return;
+      }
+      dragWidth.current = null;
       setWidth(next.width);
-      if (!start || start.kind === "resize") return;
+      if (!start) return;
     }
     if (start) {
       if (start.kind === next.kind) return;
       start.kind = next.kind;
     }
+    dragWidth.current = null;
     animateLayout(
       () => {
         if (next.kind !== "resize") setWidth(restoreWidth);
@@ -1191,6 +1267,37 @@ export function NativeWorkspace({
         ? openTerminal
         : undefined,
   };
+  const finishResize = (pointerId: number) => {
+    if (resizeStart.current?.pointerId !== pointerId) return;
+    resizeStart.current = null;
+    if (dragWidth.current !== null) {
+      setWidth(dragWidth.current);
+      dragWidth.current = null;
+    }
+    setResizing(false);
+  };
+  const selectChange = (
+    next: DiffSelection | null,
+    choices?: DiffSelection[],
+  ) => {
+    cancelOpening();
+    select(next, choices ?? diffChoices);
+    if (next) {
+      setView("diff");
+      setFocusedArea("native");
+    }
+  };
+  const selectChangeRef = useRef(selectChange);
+  selectChangeRef.current = selectChange;
+  const openFileRef = useRef((target: string) => void open(target));
+  openFileRef.current = (target: string) => void open(target);
+  const stableSelectChange = useRef(
+    (next: DiffSelection | null, choices?: DiffSelection[]) =>
+      selectChangeRef.current(next, choices),
+  ).current;
+  const stableOpenFile = useRef((target: string) =>
+    openFileRef.current(target),
+  ).current;
   return (
     <BackgroundScope
       closeOnOpen
@@ -1206,8 +1313,13 @@ export function NativeWorkspace({
           className={`${styles.workarea} ${singleView ? styles.tabLayout : ""}`}
         >
           <div
+            ref={layoutElement}
             className={`${styles.layout} ${splitLayout ? styles.splitLayout : ""}`}
-            style={{ "--panel-width": `${width}%` } as CSSProperties}
+            style={
+              splitLayout
+                ? { gridTemplateColumns: `minmax(0, 1fr) 5px ${width}%` }
+                : undefined
+            }
             data-resizing={resizing || undefined}
             onPointerMove={(event) => {
               const start = resizeStart.current;
@@ -1223,21 +1335,9 @@ export function NativeWorkspace({
                   start.width,
                 );
             }}
-            onPointerUp={(event) => {
-              if (resizeStart.current?.pointerId !== event.pointerId) return;
-              resizeStart.current = null;
-              setResizing(false);
-            }}
-            onPointerCancel={(event) => {
-              if (resizeStart.current?.pointerId !== event.pointerId) return;
-              resizeStart.current = null;
-              setResizing(false);
-            }}
-            onLostPointerCapture={(event) => {
-              if (resizeStart.current?.pointerId !== event.pointerId) return;
-              resizeStart.current = null;
-              setResizing(false);
-            }}
+            onPointerUp={(event) => finishResize(event.pointerId)}
+            onPointerCancel={(event) => finishResize(event.pointerId)}
+            onLostPointerCapture={(event) => finishResize(event.pointerId)}
           >
             <header
               className={`${styles.workToolbar} ${!isWorkspace && !threadId ? styles.documentToolbar : ""}`}
@@ -1512,13 +1612,14 @@ export function NativeWorkspace({
             )}
             {splitLayout && (
               <div
+                ref={separatorElement}
                 className={styles.resizeHandle}
                 role="separator"
                 aria-label={t("Resize supporting panel")}
                 aria-orientation="vertical"
                 aria-valuemin={0}
                 aria-valuemax={100}
-                aria-valuenow={width}
+                aria-valuenow={Math.round(width)}
                 tabIndex={0}
                 onKeyDown={(event) => {
                   if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
@@ -1555,7 +1656,6 @@ export function NativeWorkspace({
                 role="tabpanel"
                 aria-labelledby={`${workspaceId}-${tabs.active}-tab`}
                 hidden={!supportingExpanded}
-                style={{ "--panel-width": `${width}%` } as CSSProperties}
                 ref={paneElement}
                 tabIndex={-1}
                 className={styles.pane}
@@ -1570,7 +1670,6 @@ export function NativeWorkspace({
                 role="tabpanel"
                 aria-labelledby={`${workspaceId}-${tabs.active}-tab`}
                 hidden={!supportingExpanded}
-                style={{ "--panel-width": `${width}%` } as CSSProperties}
                 ref={paneElement}
                 tabIndex={-1}
                 className={styles.pane}
@@ -1603,7 +1702,6 @@ export function NativeWorkspace({
                   role="tabpanel"
                   aria-labelledby={`${workspaceId}-${tabs.active}-tab`}
                   hidden={!supportingExpanded}
-                  style={{ "--panel-width": `${width}%` } as CSSProperties}
                   className={styles.pane}
                 >
                   {supportingExpanded && (
@@ -1634,8 +1732,10 @@ export function NativeWorkspace({
                   role="tabpanel"
                   aria-labelledby={`${workspaceId}-${tabs.active}-tab`}
                   hidden={!supportingExpanded}
-                  style={{ "--panel-width": `${width}%` } as CSSProperties}
-                  ref={paneElement}
+                  ref={(node) => {
+                    paneElement.current = node;
+                    setExplorerPane(node);
+                  }}
                   tabIndex={-1}
                   onFocusCapture={() =>
                     setFocusedArea(view === "page" ? "explorer" : "native")
@@ -1652,7 +1752,9 @@ export function NativeWorkspace({
                       folderBreadcrumbs
                     ) : (
                       <div className={styles.panelTools}>
-                        {view !== "page" ? (
+                        {changesHasSplitContent ? (
+                          <strong>{t("Changes")}</strong>
+                        ) : view !== "page" ? (
                           <Button
                             variant="ghost"
                             size="sm"
@@ -1672,6 +1774,9 @@ export function NativeWorkspace({
                                 select(null);
                                 setView("page");
                                 setFocusedArea("explorer");
+                                setChangesReturnRequest(
+                                  (request) => request + 1,
+                                );
                               }
                             }}
                           >
@@ -1716,6 +1821,26 @@ export function NativeWorkspace({
                           <ArrowClockwise />
                         </Button>
                       )}
+                      {changesHasSplitContent && (
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          aria-label={
+                            changesTreeOpen
+                              ? t("Hide changed files")
+                              : t("Show changed files")
+                          }
+                          title={
+                            changesTreeOpen
+                              ? t("Hide changed files")
+                              : t("Show changed files")
+                          }
+                          aria-expanded={changesTreeOpen}
+                          onClick={toggleChangesTree}
+                        >
+                          <SidebarSimple mirrored />
+                        </Button>
+                      )}
                     </div>
                   </header>
                   {nativeFeedback}
@@ -1727,7 +1852,8 @@ export function NativeWorkspace({
                   {!projectLoading &&
                     directory &&
                     ((view !== "page" && folderBreadcrumbs) ||
-                      (view === "page" && showWorkingFolders)) && (
+                      ((view === "page" || changesHasSplitContent) &&
+                        showWorkingFolders)) && (
                       <div className={styles.location}>
                         {showWorkingFolders && (
                           <nav
@@ -1746,6 +1872,7 @@ export function NativeWorkspace({
                                     kind: "changes",
                                     root: folder,
                                     selection: null,
+                                    lastSelection: null,
                                     choices: [],
                                   })
                                 }
@@ -1759,7 +1886,7 @@ export function NativeWorkspace({
                         {view !== "page" && folderBreadcrumbs}
                       </div>
                     )}
-                  {view !== "page" && (
+                  {pane === "files" && view === "file" && path && (
                     <div
                       ref={editorElement}
                       tabIndex={-1}
@@ -1767,28 +1894,16 @@ export function NativeWorkspace({
                       onFocusCapture={() => setFocusedArea("native")}
                       onPointerDown={() => setFocusedArea("native")}
                     >
-                      {view === "file" && path && (
-                        <OpenHostFile value={openHostFile}>
-                          <FileView
-                            toolbarHost={fileActionsHost}
-                            key={path}
-                            path={path}
-                            lineJump={fileJump}
-                            threadId={threadId}
-                            open={(target) => void open(target)}
-                          />
-                        </OpenHostFile>
-                      )}
-                      {view === "diff" && selected && (
-                        <DiffView
-                          key={`${selected.repository_path}:${selected.path}:${selected.comparison}`}
-                          selection={selected}
-                          choices={diffChoices}
-                          navigate={select}
+                      <OpenHostFile value={openHostFile}>
+                        <FileView
+                          toolbarHost={fileActionsHost}
+                          key={path}
+                          path={path}
+                          lineJump={fileJump}
                           threadId={threadId}
-                          openFile={(target, line) => void open(target, line)}
+                          open={(target) => void open(target)}
                         />
-                      )}
+                      </OpenHostFile>
                     </div>
                   )}
 
@@ -1813,58 +1928,84 @@ export function NativeWorkspace({
                         )}
                       </p>
                     </div>
+                  ) : pane === "files" ? (
+                    <div
+                      hidden={view !== "page"}
+                      data-pane={pane}
+                      className={`${styles.paneBody} a13n-scrollbar`}
+                    >
+                      <Files
+                        key={JSON.stringify([tabs.active, directory, view])}
+                        position={
+                          activeTab.kind === "files"
+                            ? activeTab.position
+                            : undefined
+                        }
+                        fileManager={status.data?.features?.file_manager}
+                        directory={directory}
+                        roots={localRoots}
+                        path={path}
+                        open={(target, kind, position) =>
+                          void open(
+                            target,
+                            undefined,
+                            kind === "file",
+                            position,
+                          )
+                        }
+                        refresh={refresh}
+                        openTerminal={
+                          status.data?.features?.host_terminal && projectId
+                            ? openTerminal
+                            : undefined
+                        }
+                      />
+                    </div>
                   ) : (
-                    <>
+                    <div
+                      className={`${styles.changesHost} ${changesHasSplitContent ? styles.changesSplit : ""}`}
+                    >
                       <div
-                        hidden={view !== "page"}
-                        data-pane={pane}
-                        className={`${styles.paneBody} a13n-scrollbar`}
+                        hidden={
+                          changesHasSplitContent
+                            ? !changesTreeOpen
+                            : view !== "page"
+                        }
+                        data-pane="changes"
+                        className={`${changesHasSplitContent ? styles.changesSidebar : styles.paneBody} a13n-scrollbar`}
                       >
-                        {pane === "files" ? (
-                          <Files
-                            key={JSON.stringify([tabs.active, directory, view])}
-                            position={
-                              activeTab.kind === "files"
-                                ? activeTab.position
-                                : undefined
-                            }
-                            fileManager={status.data?.features?.file_manager}
-                            directory={directory}
-                            roots={localRoots}
-                            path={path}
-                            open={(target, kind, position) =>
-                              void open(
-                                target,
-                                undefined,
-                                kind === "file",
-                                position,
-                              )
-                            }
-                            refresh={refresh}
-                            openTerminal={
-                              status.data?.features?.host_terminal && projectId
-                                ? openTerminal
-                                : undefined
-                            }
-                          />
-                        ) : (
-                          <Changes
-                            path={root}
-                            selected={selected}
-                            onChoices={setDiffChoices}
-                            select={(next, choices) => {
-                              cancelOpening();
-                              select(next, choices ?? diffChoices);
-                              if (next) {
-                                setView("diff");
-                                setFocusedArea("native");
-                              }
-                            }}
-                            openFile={(target) => void open(target)}
-                          />
-                        )}
+                        <Changes
+                          path={root}
+                          selected={selected}
+                          highlighted={lastSelected}
+                          returnRequest={changesReturnRequest}
+                          onChoices={setDiffChoices}
+                          select={stableSelectChange}
+                          openFile={stableOpenFile}
+                        />
                       </div>
-                    </>
+                      {view === "diff" && selected && (
+                        <div
+                          ref={editorElement}
+                          tabIndex={-1}
+                          className={`${styles.editorPage} ${changesHasSplitContent ? styles.changesDiffPane : ""} a13n-scrollbar`}
+                          onFocusCapture={() => setFocusedArea("native")}
+                          onPointerDown={() => setFocusedArea("native")}
+                        >
+                          <DiffView
+                            key={`${selected.repository_path}:${selected.path}:${selected.comparison}`}
+                            selection={selected}
+                            choices={diffChoices}
+                            navigate={select}
+                            showFilePicker={
+                              !changesHasSplitContent || !changesTreeOpen
+                            }
+                            threadId={threadId}
+                            openFile={(target, line) => void open(target, line)}
+                          />
+                        </div>
+                      )}
+                    </div>
                   )}
                 </aside>
               )}

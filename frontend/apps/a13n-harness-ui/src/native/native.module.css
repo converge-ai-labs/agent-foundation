@@ -99,12 +99,14 @@
 }
 .splitLayout {
   grid-template-rows: auto minmax(0, 1fr);
-  grid-template-columns: minmax(0, 1fr) 5px var(--panel-width, 44%);
+  grid-template-columns: minmax(0, 1fr) 5px 44%;
 }
-.layout[data-resizing],
-.layout[data-resizing] * {
+.layout[data-resizing] {
   cursor: ew-resize;
   user-select: none;
+}
+.layout[data-resizing] > :not(.resizeHandle) {
+  pointer-events: none;
 }
 .center {
   view-transition-name: harness-chat;
@@ -653,6 +655,8 @@
 .changeRow,
 .changeDirRow {
   margin-bottom: 4px;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 32px;
 }
 .changeDirRow {
   color: var(--a13n-secondary);
@@ -677,6 +681,12 @@
 .changeLabel {
   display: flex;
   flex-direction: column;
+  min-width: 0;
+}
+.changeName {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .changeOrigin {
   color: var(--a13n-tertiary);
@@ -776,6 +786,94 @@
 .fileHeader > button {
   margin-left: auto;
   flex-shrink: 0;
+}
+.diffHeader {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 32px;
+  flex-wrap: wrap;
+  font-size: var(--a13n-text-body);
+}
+.diffFileLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 140px;
+  color: var(--a13n-text);
+  font-weight: 500;
+}
+.diffFileLabel > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.diffPickerTrigger {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: min(100%, 260px);
+  padding-inline: 8px;
+}
+.diffPickerTrigger > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.diffHeaderActions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  flex-shrink: 0;
+}
+.changePickerPopup {
+  width: min(320px, calc(100vw - 24px));
+  overflow: hidden;
+}
+.changePickerBody {
+  max-height: min(400px, 60vh);
+  overflow: auto;
+  padding-right: 2px;
+}
+.changesHost {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.changesHost > .paneBody {
+  margin: 0 12px;
+}
+.changesSplit {
+  flex-direction: row-reverse;
+}
+.changesSidebar {
+  width: 256px;
+  flex: 0 0 256px;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  contain: layout style;
+  border-left: 1px solid var(--a13n-border);
+  padding: 0 10px 12px;
+}
+.changesSidebar .directoryChildren {
+  margin-inline-start: 12px;
+}
+.changesSidebar[hidden] {
+  display: none;
+}
+.changesDiffPane {
+  padding: 12px 16px 16px;
+}
+.changesPicker {
+  padding-top: 0;
 }
 .fileFooter {
   display: flex;

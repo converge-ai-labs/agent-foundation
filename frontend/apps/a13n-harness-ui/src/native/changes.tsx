@@ -1,6 +1,15 @@
 import { useTranslation } from "../i18n";
 import type { TFunction } from "i18next";
-import { Fragment, type ReactNode, useEffect, useMemo, useState } from "react";
+import {
+  Fragment,
+  memo,
+  type ReactNode,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   useInfiniteQuery,
   useQuery,
@@ -16,8 +25,12 @@ import {
   MenuRadioGroup,
   MenuRadioItem,
   MenuSeparator,
+  Popover,
+  PopoverTrigger,
+  PopoverPopup,
 } from "a13n-ui";
 import {
+  CaretDown,
   CaretRight,
   Folder,
   GitBranch,
@@ -31,7 +44,7 @@ import { ErrorNotice, SearchField } from "../shell/ui";
 import { DebugOnly } from "../shell/debug";
 import { readPreference, writePreference } from "../shell/preferences";
 import { PatchEditor } from "./patch-editor";
-import { gitPath } from "./buffer";
+import { basename, gitPath } from "./buffer";
 import {
   ancestorDirectoryPaths,
   buildChangeTree,
@@ -66,7 +79,11 @@ export function gitChangeLabel(change: Schema<"GitChange">, t: TFunction) {
     ].join(" - ") || t("Changed")
   );
 }
-export function useGitStatus(path: string, includeIgnored: boolean) {
+export function useGitStatus(
+  path: string,
+  includeIgnored: boolean,
+  refetchOnMount: boolean | "always" = "always",
+) {
   const { client } = useTransport();
   const feature = useStatus().data?.features?.host_git;
   const discovery = useQuery({
@@ -79,7 +96,7 @@ export function useGitStatus(path: string, includeIgnored: boolean) {
         }),
       ),
     enabled: !!path && !!feature,
-    refetchOnMount: "always",
+    refetchOnMount,
   });
   const root = discovery.data?.repository?.root;
   const status = useInfiniteQuery({
@@ -103,7 +120,7 @@ export function useGitStatus(path: string, includeIgnored: boolean) {
         ? undefined
         : { offset: last.next_offset, expected_revision: last.revision },
     enabled: !!root && discovery.data?.state === "repository" && !!feature,
-    refetchOnMount: "always",
+    refetchOnMount,
   });
   const entries = useMemo(
     () => status.data?.pages.flatMap((page) => page.entries) ?? [],
@@ -239,51 +256,78 @@ function ChangeTreeList<T extends ChangePathEntry>({
   );
 }
 
-export function Changes({
+const changeViewListeners = new Set<(mode: ChangeViewMode) => void>();
+
+function readChangeView(): ChangeViewMode {
+  return readPreference("changes-view", "tree") === "list" ? "list" : "tree";
+}
+
+function publishChangeView(mode: ChangeViewMode) {
+  writePreference("changes-view", mode);
+  for (const listener of changeViewListeners) listener(mode);
+}
+
+function selectionKey(selection: DiffSelection) {
+  return `${selection.repository_path}:${selection.comparison}:${selection.path}`;
+}
+
+export const Changes = memo(function Changes({
   path,
   openFile,
   selected,
+  highlighted,
   select,
   onChoices,
+  variant = "panel",
+  returnRequest = 0,
 }: {
   path: string;
   openFile: (path: string) => void;
   selected: DiffSelection | null;
+  highlighted?: DiffSelection | null;
   select: (selection: DiffSelection | null, choices?: DiffSelection[]) => void;
   onChoices?: (choices: DiffSelection[]) => void;
+  variant?: "panel" | "picker";
+  returnRequest?: number;
 }) {
+  const activeSelection = selected ?? highlighted ?? null;
   const { t } = useTranslation();
   const queries = useQueryClient();
+  const container = useRef<HTMLDivElement>(null);
+  const lastRowOffset = useRef<{ key: string; offset: number } | null>(null);
+  const handledReturn = useRef(returnRequest);
   const [ignored, setIgnored] = useState(false);
   const [filter, setFilter] = useState("");
-  const [view, setView] = useState<ChangeViewMode>(() =>
-    readPreference("changes-view", "tree") === "list" ? "list" : "tree",
-  );
+  const [view, setView] = useState<ChangeViewMode>(readChangeView);
+  useEffect(() => {
+    changeViewListeners.add(setView);
+    return () => {
+      changeViewListeners.delete(setView);
+    };
+  }, []);
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
-  const [filterCollapseState, setFilterCollapseState] = useState<{
-    query: string;
-    paths: Set<string>;
-  }>({ query: "", paths: new Set() });
+  const [groupOpenOverrides, setGroupOpenOverrides] = useState<
+    Record<string, boolean>
+  >({});
+  const [filterCollapsed, setFilterCollapsed] = useState<Set<string>>(
+    () => new Set(),
+  );
   const filterActive = filter.trim().length > 0;
-  const activeCollapsed = filterActive
-    ? filterCollapseState.query === filter
-      ? filterCollapseState.paths
-      : new Set<string>()
-    : collapsed;
+  const activeCollapsed = filterActive ? filterCollapsed : collapsed;
   const changeView = (next: ChangeViewMode) => {
-    setView(next);
-    writePreference("changes-view", next);
+    publishChangeView(next);
+  };
+  const toggleFiltered = (key: string) => {
+    setFilterCollapsed((previous) => {
+      const next = new Set(previous);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
   };
   const toggleDirectory = (key: string) => {
     if (filterActive) {
-      setFilterCollapseState((previous) => {
-        const next = new Set(
-          previous.query === filter ? previous.paths : undefined,
-        );
-        if (next.has(key)) next.delete(key);
-        else next.add(key);
-        return { query: filter, paths: next };
-      });
+      toggleFiltered(key);
       return;
     }
     setCollapsed((previous) => {
@@ -293,7 +337,11 @@ export function Changes({
       return next;
     });
   };
-  const { discovery, status, feature, entries } = useGitStatus(path, ignored);
+  const { discovery, status, feature, entries } = useGitStatus(
+    path,
+    ignored,
+    variant === "picker" ? false : "always",
+  );
   const firstPage = status.data?.pages[0];
   const repository = firstPage?.repository ?? discovery.data?.repository;
   const baseRef = firstPage?.base_ref;
@@ -356,14 +404,15 @@ export function Changes({
   useEffect(() => {
     onChoices?.(choices);
   }, [choices, onChoices]);
-  const selectedRepo = selected?.repository_path;
-  const selectedPath = selected?.path;
-  const selectedComparison = selected?.comparison;
+  const selectedRepo = activeSelection?.repository_path;
+  const selectedPath = activeSelection?.path;
+  const selectedComparison = activeSelection?.comparison;
   useEffect(() => {
-    if (!selectedPath || !selectedComparison || selectedRepo !== root) return;
+    if (!root || !selectedPath || !selectedComparison || selectedRepo !== root)
+      return;
     const ancestors = ancestorDirectoryPaths(selectedPath);
     if (!ancestors.length) return;
-    const keys = ancestors.map((dir) => `${selectedComparison}:${dir}`);
+    const keys = ancestors.map((dir) => `${root}:${selectedComparison}:${dir}`);
     const reveal = (previous: Set<string>) => {
       if (!keys.some((key) => previous.has(key))) return previous;
       const next = new Set(previous);
@@ -371,11 +420,39 @@ export function Changes({
       return next;
     };
     setCollapsed(reveal);
-    setFilterCollapseState((previous) => {
-      const next = reveal(previous.paths);
-      return next === previous.paths ? previous : { ...previous, paths: next };
-    });
+    setFilterCollapsed(reveal);
   }, [root, selectedComparison, selectedPath, selectedRepo]);
+  useLayoutEffect(() => {
+    if (handledReturn.current === returnRequest) return;
+    handledReturn.current = returnRequest;
+    if (
+      variant !== "panel" ||
+      !activeSelection ||
+      !root ||
+      activeSelection.repository_path !== root
+    )
+      return;
+    const button = container.current?.querySelector<HTMLButtonElement>(
+      '[data-selected-change="true"]',
+    );
+    if (!button) return;
+    const body = button.closest<HTMLElement>("[data-pane]");
+    if (!body || body.hidden || button.closest("[inert]")) return;
+    const key = selectionKey(activeSelection);
+    if (lastRowOffset.current?.key === key) {
+      body.scrollTop +=
+        button.getBoundingClientRect().top -
+        body.getBoundingClientRect().top -
+        lastRowOffset.current.offset;
+    }
+    button.scrollIntoView?.({ block: "nearest" });
+    button.focus({ preventScroll: true });
+    if (button.classList.contains(styles.returnedFile!)) {
+      button.classList.remove(styles.returnedFile!);
+      void button.offsetWidth;
+    }
+    button.classList.add(styles.returnedFile!);
+  }, [returnRequest, variant, root, activeSelection]);
   if (!feature)
     return (
       <div className={styles.empty}>
@@ -402,8 +479,54 @@ export function Changes({
         : t("Branch → HEAD"),
     },
   };
+  const selectChange = (
+    next: DiffSelection,
+    button: HTMLButtonElement | null,
+  ) => {
+    const body = button?.closest<HTMLElement>("[data-pane]");
+    if (button && body) {
+      lastRowOffset.current = {
+        key: selectionKey(next),
+        offset:
+          button.getBoundingClientRect().top - body.getBoundingClientRect().top,
+      };
+    }
+    select(next, choices);
+  };
+  const hasWorkingGroups = groups.some(({ axis }) => axis !== "branch");
+  const isGroupOpen = (
+    axis: Schema<"GitDiff">["comparison"],
+    count: number,
+  ) => {
+    const key = `${root ?? path}:${axis}`;
+    if (filterActive) return !filterCollapsed.has(`group:${key}`);
+    if (key in groupOpenOverrides) return groupOpenOverrides[key]!;
+    if (
+      activeSelection &&
+      activeSelection.repository_path === root &&
+      activeSelection.comparison === axis
+    )
+      return true;
+    return !(axis === "branch" && hasWorkingGroups && count > 50);
+  };
+  const toggleGroup = (
+    axis: Schema<"GitDiff">["comparison"],
+    open: boolean,
+  ) => {
+    const key = `${root ?? path}:${axis}`;
+    if (filterActive) {
+      toggleFiltered(`group:${key}`);
+      return;
+    }
+    setGroupOpenOverrides((previous) =>
+      previous[key] === open ? previous : { ...previous, [key]: open },
+    );
+  };
   return (
-    <div className={styles.changes}>
+    <div
+      ref={container}
+      className={`${styles.changes} ${variant === "picker" ? styles.changesPicker : ""}`}
+    >
       <ErrorNotice
         error={discovery.error || status.error}
         retry={() => {
@@ -430,45 +553,50 @@ export function Changes({
       )}
       {repository && (
         <>
-          <details className={styles.repo}>
-            <summary
-              aria-label={t("Repository details")}
-              title={repository.root}
-            >
-              <GitBranch size={14} aria-hidden />
-              <span>
-                {repository.branch ?? t("Detached HEAD")}
-                {!repository.head_oid ? t(" - No commits yet") : ""}
-              </span>
-              <CaretRight size={12} aria-hidden />
-            </summary>
-            <div>
-              <p>{t("Worktree: {{path}}", { path: repository.root })}</p>
-              {baseRef && <p>{t("Base: {{base}}", { base: baseRef })}</p>}
-              <DebugOnly>
-                <p>
-                  {t("HEAD: {{head}}", {
-                    head: repository.head_oid ?? t("Empty tree (no commits)"),
-                  })}
-                </p>
-                <p>
-                  {t("Git directory: {{path}}", { path: repository.git_dir })}
-                </p>
-                <p>
-                  {t("Common directory: {{path}}", {
-                    path: repository.common_dir,
-                  })}
-                </p>
-              </DebugOnly>
-              <p>{t("Changes include all work in this checkout.")}</p>
-            </div>
-          </details>
+          {variant !== "picker" && (
+            <details className={styles.repo}>
+              <summary
+                aria-label={t("Repository details")}
+                title={repository.root}
+              >
+                <GitBranch size={14} aria-hidden />
+                <span>
+                  {repository.branch ?? t("Detached HEAD")}
+                  {!repository.head_oid ? t(" - No commits yet") : ""}
+                </span>
+                <CaretRight size={12} aria-hidden />
+              </summary>
+              <div>
+                <p>{t("Worktree: {{path}}", { path: repository.root })}</p>
+                {baseRef && <p>{t("Base: {{base}}", { base: baseRef })}</p>}
+                <DebugOnly>
+                  <p>
+                    {t("HEAD: {{head}}", {
+                      head: repository.head_oid ?? t("Empty tree (no commits)"),
+                    })}
+                  </p>
+                  <p>
+                    {t("Git directory: {{path}}", { path: repository.git_dir })}
+                  </p>
+                  <p>
+                    {t("Common directory: {{path}}", {
+                      path: repository.common_dir,
+                    })}
+                  </p>
+                </DebugOnly>
+                <p>{t("Changes include all work in this checkout.")}</p>
+              </div>
+            </details>
+          )}
           <div className={styles.directoryToolbar}>
             <SearchField
               label={t("Filter loaded changes by path")}
               placeholder={t("Filter changes…")}
               value={filter}
-              onChange={setFilter}
+              onChange={(value) => {
+                setFilter(value);
+                setFilterCollapsed(new Set());
+              }}
             />
             <Menu>
               <MenuTrigger
@@ -513,89 +641,117 @@ export function Changes({
               {t("Counts and filtering cover loaded changes only.")}
             </small>
           )}
-          {groups.map(({ axis, rows, tree }) => (
-            <details className={styles.changeGroup} key={axis} open>
-              <summary title={labels[axis].title}>
-                <CaretRight size={12} aria-hidden />
-                <span>{labels[axis].name}</span>
-                <small>
-                  {rows.length}
-                  {axis !== "branch" && status.hasNextPage ? "+" : ""}
-                </small>
-              </summary>
-              {view === "tree" ? (
-                <ChangeTreeList
-                  scope={axis}
-                  nodes={tree}
-                  collapsed={activeCollapsed}
-                  onToggle={toggleDirectory}
-                  renderFile={(node) => {
-                    const entry = node.entry;
-                    return (
-                      <button
-                        type="button"
-                        className={`${styles.changeRow} ${selected?.path === entry.path && selected.comparison === axis && selected.repository_path === repository.root ? styles.selected : ""}`}
-                        key={entry.path}
-                        title={changeRowTitle(entry)}
-                        onClick={() =>
-                          select(
-                            {
-                              repository_path: repository.root,
-                              path: entry.path,
-                              comparison: axis,
-                            },
-                            choices,
-                          )
-                        }
-                      >
-                        <ChangeEntryIcon path={entry.path} />
-                        <span className={styles.changeLabel}>
-                          <span>
-                            {node.sameDirectoryFrom
-                              ? `${node.sameDirectoryFrom} → `
-                              : ""}
-                            {node.name}
-                          </span>
-                          {node.movedFrom && (
-                            <span className={styles.changeOrigin}>
-                              {`← ${node.movedFrom}`}
-                            </span>
-                          )}
-                        </span>
-                        <small>{entryStatusText(entry, axis, t)}</small>
-                      </button>
-                    );
+          {groups.map(({ axis, rows, tree }) => {
+            const groupOpen = isGroupOpen(axis, rows.length);
+            return (
+              <details
+                className={styles.changeGroup}
+                key={axis}
+                open={groupOpen}
+              >
+                <summary
+                  title={labels[axis].title}
+                  onClick={(event) => {
+                    event.preventDefault();
+                    toggleGroup(axis, !groupOpen);
                   }}
-                />
-              ) : (
-                rows.map((entry) => (
-                  <button
-                    type="button"
-                    className={`${styles.changeRow} ${selected?.path === entry.path && selected.comparison === axis && selected.repository_path === repository.root ? styles.selected : ""}`}
-                    key={entry.path}
-                    title={changeRowTitle(entry)}
-                    onClick={() =>
-                      select(
-                        {
-                          repository_path: repository.root,
-                          path: entry.path,
-                          comparison: axis,
-                        },
-                        choices,
-                      )
-                    }
-                  >
-                    <ChangeEntryIcon path={entry.path} />
-                    <span>
-                      {entry.original_path ? `${entry.original_path} → ` : ""}
-                      {entry.path}
-                    </span>
-                    <small>{entryStatusText(entry, axis, t)}</small>
-                  </button>
-                ))
-              )}
-            </details>
-          ))}
+                >
+                  <CaretRight size={12} aria-hidden />
+                  <span>{labels[axis].name}</span>
+                  <small>
+                    {rows.length}
+                    {axis !== "branch" && status.hasNextPage ? "+" : ""}
+                  </small>
+                </summary>
+                {groupOpen &&
+                  (view === "tree" ? (
+                    <ChangeTreeList
+                      scope={`${repository.root}:${axis}`}
+                      nodes={tree}
+                      collapsed={activeCollapsed}
+                      onToggle={toggleDirectory}
+                      renderFile={(node) => {
+                        const entry = node.entry;
+                        const isSelected =
+                          activeSelection?.path === entry.path &&
+                          activeSelection.comparison === axis &&
+                          activeSelection.repository_path === repository.root;
+                        return (
+                          <button
+                            type="button"
+                            className={`${styles.changeRow} ${isSelected ? styles.selected : ""}`}
+                            data-selected-change={isSelected || undefined}
+                            key={entry.path}
+                            title={changeRowTitle(entry)}
+                            onClick={(event) =>
+                              selectChange(
+                                {
+                                  repository_path: repository.root,
+                                  path: entry.path,
+                                  comparison: axis,
+                                },
+                                event.currentTarget,
+                              )
+                            }
+                          >
+                            <ChangeEntryIcon path={entry.path} />
+                            <span className={styles.changeLabel}>
+                              <span className={styles.changeName}>
+                                {node.sameDirectoryFrom
+                                  ? `${node.sameDirectoryFrom} → `
+                                  : ""}
+                                {node.name}
+                              </span>
+                              {node.movedFrom && (
+                                <span className={styles.changeOrigin}>
+                                  {`← ${node.movedFrom}`}
+                                </span>
+                              )}
+                            </span>
+                            <small>{entryStatusText(entry, axis, t)}</small>
+                          </button>
+                        );
+                      }}
+                    />
+                  ) : (
+                    rows.map((entry) => {
+                      const isSelected =
+                        activeSelection?.path === entry.path &&
+                        activeSelection.comparison === axis &&
+                        activeSelection.repository_path === repository.root;
+                      return (
+                        <button
+                          type="button"
+                          className={`${styles.changeRow} ${isSelected ? styles.selected : ""}`}
+                          data-selected-change={isSelected || undefined}
+                          key={entry.path}
+                          title={changeRowTitle(entry)}
+                          onClick={(event) =>
+                            selectChange(
+                              {
+                                repository_path: repository.root,
+                                path: entry.path,
+                                comparison: axis,
+                              },
+                              event.currentTarget,
+                            )
+                          }
+                        >
+                          <ChangeEntryIcon path={entry.path} />
+                          <span>
+                            {entry.original_path
+                              ? `${entry.original_path} → `
+                              : ""}
+                            {entry.path}
+                          </span>
+                          <small>{entryStatusText(entry, axis, t)}</small>
+                        </button>
+                      );
+                    })
+                  ))}
+              </details>
+            );
+          })}
           {branchError && (
             <ErrorNotice
               inline
@@ -607,7 +763,7 @@ export function Changes({
           )}
           {view === "tree" ? (
             <ChangeTreeList
-              scope="ignored"
+              scope={`${repository.root}:ignored`}
               nodes={ignoredTree}
               collapsed={activeCollapsed}
               onToggle={toggleDirectory}
@@ -669,22 +825,25 @@ export function Changes({
       )}
     </div>
   );
-}
+});
 export function DiffView({
   selection,
   threadId,
   openFile,
   choices = [],
   navigate,
+  showFilePicker = true,
 }: {
   selection: DiffSelection;
   threadId?: string;
   openFile: (path: string, line?: number) => void;
   choices?: DiffSelection[];
-  navigate?: (selection: DiffSelection) => void;
+  navigate?: (selection: DiffSelection, choices?: DiffSelection[]) => void;
+  showFilePicker?: boolean;
 }) {
   const { t } = useTranslation();
   const { client } = useTransport();
+  const [pickerOpen, setPickerOpen] = useState(false);
   const diff = useQuery({
     queryKey: ["native", "diff", selection],
     queryFn: ({ signal }) =>
@@ -703,46 +862,98 @@ export function DiffView({
       item.path === selection.path &&
       item.comparison === selection.comparison,
   );
+  const canPick = !!navigate && choices.length > 0 && showFilePicker;
+  useEffect(() => {
+    if (!canPick) setPickerOpen(false);
+  }, [canPick]);
   return (
     <section className={styles.file} aria-label={t("Reviewed Git diff")}>
-      <div className={styles.fileHeader}>
-        {navigate && choices.length > 1 && (
-          <nav
-            className={styles.changeNavigation}
-            aria-label={t("Review changed files")}
-          >
-            <Button
-              size="icon-sm"
-              variant="ghost"
-              aria-label={t("Previous file")}
-              title={t("Previous file")}
-              disabled={index <= 0}
-              onClick={() => navigate(choices[index - 1]!)}
+      <div className={styles.diffHeader}>
+        {canPick ? (
+          <Popover open={pickerOpen} onOpenChange={setPickerOpen}>
+            <PopoverTrigger
+              render={
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className={styles.diffPickerTrigger}
+                  aria-label={t("Switch changed file")}
+                  title={selection.path}
+                />
+              }
             >
-              <ArrowLeft />
-            </Button>
-            <span>{index >= 0 ? `${index + 1} / ${choices.length}` : "—"}</span>
-            <Button
-              size="icon-sm"
-              variant="ghost"
-              aria-label={t("Next file")}
-              title={t("Next file")}
-              disabled={index < 0 || index >= choices.length - 1}
-              onClick={() => navigate(choices[index + 1]!)}
-            >
-              <ArrowRight />
-            </Button>
-          </nav>
+              <ChangeEntryIcon path={selection.path} />
+              <span>{basename(selection.path)}</span>
+              <CaretDown size={12} aria-hidden />
+            </PopoverTrigger>
+            <PopoverPopup align="start" className={styles.changePickerPopup}>
+              {pickerOpen && (
+                <div className={`${styles.changePickerBody} a13n-scrollbar`}>
+                  <Changes
+                    variant="picker"
+                    path={selection.repository_path}
+                    selected={selection}
+                    select={(next, nextChoices) => {
+                      if (!next) return;
+                      navigate(next, nextChoices);
+                      setPickerOpen(false);
+                    }}
+                    openFile={(target) => {
+                      setPickerOpen(false);
+                      openFile(target);
+                    }}
+                  />
+                </div>
+              )}
+            </PopoverPopup>
+          </Popover>
+        ) : (
+          <div className={styles.diffFileLabel} title={selection.path}>
+            <ChangeEntryIcon path={selection.path} />
+            <span>{selection.path}</span>
+          </div>
         )}
-        <Button
-          variant="ghost"
-          size="sm"
-          onClick={() =>
-            openFile(gitPath(selection.repository_path, selection.path))
-          }
-        >
-          {t("Open in Files")}
-        </Button>
+        <div className={styles.diffHeaderActions}>
+          {navigate && choices.length > 1 && (
+            <nav
+              className={styles.changeNavigation}
+              aria-label={t("Review changed files")}
+            >
+              <Button
+                size="icon-sm"
+                variant="ghost"
+                aria-label={t("Previous file")}
+                title={t("Previous file")}
+                disabled={index <= 0}
+                onClick={() => navigate(choices[index - 1]!)}
+              >
+                <ArrowLeft />
+              </Button>
+              <span>
+                {index >= 0 ? `${index + 1} / ${choices.length}` : "—"}
+              </span>
+              <Button
+                size="icon-sm"
+                variant="ghost"
+                aria-label={t("Next file")}
+                title={t("Next file")}
+                disabled={index < 0 || index >= choices.length - 1}
+                onClick={() => navigate(choices[index + 1]!)}
+              >
+                <ArrowRight />
+              </Button>
+            </nav>
+          )}
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() =>
+              openFile(gitPath(selection.repository_path, selection.path))
+            }
+          >
+            {t("Open in Files")}
+          </Button>
+        </div>
       </div>
       <ErrorNotice error={diff.error} retry={() => void diff.refetch()} />
       {diff.isFetching && <p role="status">{t("Reading comparison…")}</p>}
