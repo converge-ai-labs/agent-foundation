@@ -208,6 +208,58 @@ async def test_a_large_attachment_is_saved_once_and_read_again_by_the_next_run(
         assert [part["file"]["file_data"] for part in _user_parts(request) if part["type"] == "file"] == [document]
 
 
+@pytest.mark.parametrize("error_type", ["pool_timeout", "lease_lost"])
+async def test_attachment_save_failure_preserves_the_causal_attempt_error(
+    service, scripted_model, runs_kit, monkeypatch, error_type
+) -> None:
+    from a13n_harness import HarnessRunStream
+    from a13n_service.runs.attempts import LeaseLost
+    from a13n_service.runs.checkpoints import RunObjects
+    from a13n_service.runs.execute import _own
+    from sqlalchemy.exc import TimeoutError as PoolTimeout
+
+    await runs_kit.pause_sweeps(service)
+    agent = await runs_kit.add_agent(service, "reader", await _model(service, scripted_model, "document_understanding"))
+    large = PDF + bytes(service.runtime.settings.worker.content_bytes)
+    report = await _asset(service, runs_kit, "report.pdf", "application/pdf", large)
+    started = await service.client.post(
+        f"{service.api}/threads", json=_message(agent, _attached(report)), headers=runs_kit.fresh_key()
+    )
+    assert started.status_code == 201, started.text
+    run_id = started.json()["run"]["id"]
+    error = LeaseLost() if error_type == "lease_lost" else PoolTimeout()
+    save = RunObjects.save
+    exit_stream = HarnessRunStream.__aexit__
+    injected = False
+    diagnostics = []
+
+    async def fail_once(self, data, kind):
+        nonlocal injected
+        if not injected:
+            injected = True
+            raise error
+        return await save(self, data, kind)
+
+    async def capture(self, *args):
+        try:
+            await exit_stream(self, *args)
+        finally:
+            diagnostics.append(self.diagnostic_error)
+
+    monkeypatch.setattr(RunObjects, "save", fail_once)
+    monkeypatch.setattr(HarnessRunStream, "__aexit__", capture)
+    task = await runs_kit.attempt(service)
+    if isinstance(error, LeaseLost):
+        with pytest.raises(LeaseLost):
+            await task
+        assert (await runs_kit.get_run(service, run_id))["status"] == "running"
+    else:
+        await task
+        assert (await runs_kit.get_run(service, run_id))["status"] == "accepted"
+    (diagnostic,) = diagnostics
+    assert isinstance(diagnostic, Exception) and _own(diagnostic) is error
+
+
 async def test_a_file_the_run_cannot_read_is_refused_when_submitted_or_edited(
     service, scripted_model, runs_kit
 ) -> None:  # type: ignore[no-untyped-def]

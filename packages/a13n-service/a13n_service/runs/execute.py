@@ -92,7 +92,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from a13n_service.app_plugins import AppActivation
 from a13n_service.app_sdk.hooks import EnvironmentHookAbort
-from a13n_service.infra.db import capture_transient_errors, short_session, transaction
+from a13n_service.infra.db import short_session, transaction
 from a13n_service.infra.errors import ServiceError, invalid
 from a13n_service.infra.telemetry import attempt_observation
 from a13n_service.providers.realtime import PROTOCOLS
@@ -745,9 +745,8 @@ class _Attempt:
             model_scope = RetainedScope(self._open_models())
             try:
                 models = await model_scope.ready()
-                with capture_transient_errors() as transient_errors:
-                    result, post_run = await self._stream(models, model_scope, transient_errors)
-                await self._end(result, transient_errors)
+                result, post_run, diagnostic_error = await self._stream(models, model_scope)
+                await self._end(result, diagnostic_error)
                 if post_run is not None:
                     resolve = _post_seal_model_resolver(self.runtime, self._call_context(), self.plan.agent, models)
 
@@ -868,8 +867,7 @@ class _Attempt:
         self,
         models: dict[str, Model],
         model_scope: RetainedScope[dict[str, Model]],
-        transient_errors: list[Exception],
-    ) -> tuple[HarnessRunResult, PostRunSession | None]:
+    ) -> tuple[HarnessRunResult, PostRunSession | None, BaseException | None]:
         runtime, lease = self.runtime, self.lease
         root = self.plan.agent
         async with (
@@ -948,7 +946,7 @@ class _Attempt:
                 environment=host.environment,
             )
             if self.realtime_protocol is not None:
-                return await self._realtime(executable, bindings, output), None
+                return await self._realtime(executable, bindings, output), None, None
             if self.lease.realtime:
                 raise ServiceError("conflict", "The Agent's primary model no longer uses a realtime API")
             start = partial(
@@ -975,13 +973,6 @@ class _Attempt:
                 try:
                     async with self.boundaries.process(partial(self._boundary, stream=stream, output=output)):
                         async for item in stream:
-                            if (
-                                isinstance(item, HarnessEvent)
-                                and item.run_id == stream.run_id
-                                and isinstance(item.event, PartStartEvent)
-                            ):
-                                # Model dispatch succeeded past before_model_request; discard earlier transient noise.
-                                transient_errors.clear()
                             await self._observe(item, output)
                 finally:
                     interrupt.cancel()
@@ -990,7 +981,7 @@ class _Attempt:
                         self.incoming = None
         if stream.result is None:
             raise ServiceError("unavailable", "The Harness run ended without a result", {"dependency": "harness"})
-        return stream.result, stream.post_run
+        return stream.result, stream.post_run, stream.diagnostic_error
 
     async def _realtime(
         self, executable: ExecutableAgent, bindings: RunBindings, output: Coalescer
@@ -1716,7 +1707,7 @@ class _Attempt:
             return self.control.outcome
         return refusal or Outcome.failed("usage_limit_exceeded", "The realtime usage budget was exceeded")
 
-    async def _end(self, result: HarnessRunResult, transient_errors: Sequence[Exception] = ()) -> None:
+    async def _end(self, result: HarnessRunResult, diagnostic_error: BaseException | None = None) -> None:
         self.usage.add(result.usage_records)
         reason = self.channel.end_reason if self.channel is not None else None
         if reason == "usage_limit_exceeded" and result.status != "completed":
@@ -1729,16 +1720,16 @@ class _Attempt:
                 result.failure.code, _harness_failure_message(result.failure.message, result.failure.details)
             )
             refusal = self._refusal()
-            if refusal is None and result.failure.code == "agent_run_failed":
-                host_error = (
-                    self.boundaries.host_error
-                    or self.check.host_error
-                    or (transient_errors[-1] if transient_errors else None)
-                )
-                if host_error is not None:
-                    unwrapped = _own(host_error)
-                    if isinstance(unwrapped, LeaseLost) or _deterministic(unwrapped) is None:
-                        raise unwrapped
+            if (
+                refusal is None
+                and result.failure.code == "agent_run_failed"
+                and isinstance(diagnostic_error, Exception)
+            ):
+                error = _own(diagnostic_error)
+                if isinstance(error, LeaseLost | PoolTimeout | OperationalError | InterfaceError) or (
+                    isinstance(error, ServiceError) and error.code == "unavailable"
+                ):
+                    raise error
             if refusal is None and result.failure.code == "client_output_failed" and result.state is not None:
                 # A rejected receipt is a recorded outcome, not an uncertain tool execution.
                 self.fold.interrupt(open_tool_calls(result.all_messages()))

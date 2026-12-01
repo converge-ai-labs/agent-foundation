@@ -414,23 +414,17 @@ class Delivery:
     async def __call__(self) -> None:
         kinds: Iterable[OutboxKind] = self.handlers
         if len(self.handlers) > 1:
-            current = func.clock_timestamp()
+            current = func.statement_timestamp()
+            pending = select(OutboxRow.id).where(
+                OutboxRow.status == "pending",
+                OutboxRow.available_at <= current,
+                or_(OutboxRow.lease_expires_at.is_(None), OutboxRow.lease_expires_at <= current),
+            )
+            # Separate EXISTS probes can use the kind/time index and stop at the first due row for each kind.
+            probes = select(*(pending.where(OutboxRow.kind == kind).exists() for kind in self.handlers))
             async with short_session(self.storage) as session:
-                due = set(
-                    await session.scalars(
-                        select(OutboxRow.kind)
-                        .where(
-                            OutboxRow.kind.in_(tuple(self.handlers)),
-                            OutboxRow.status == "pending",
-                            OutboxRow.available_at <= current,
-                            or_(OutboxRow.lease_expires_at.is_(None), OutboxRow.lease_expires_at <= current),
-                        )
-                        .distinct()
-                    )
-                )
-            if not due:
-                return
-            kinds = [kind for kind in self.handlers if kind in due]
+                due = (await session.execute(probes)).one()
+            kinds = [kind for kind, found in zip(self.handlers, due, strict=True) if found]
         # Like workers and sweeps, cancel once: database drivers await their own query cleanup.
         async with asyncio.TaskGroup() as group:
             for kind in kinds:

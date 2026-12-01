@@ -184,7 +184,6 @@ class ThreadStream:
         self.buffer: asyncio.Queue[dict[str, str]] = asyncio.Queue(WRITE_BUFFER)
         self.writer: asyncio.Task[None] | None = None
         self.last_written: WrittenPosition | None = None
-        self._closing = False
 
     async def __aenter__(self) -> "ThreadStream":
         self.writer = asyncio.create_task(self._write(), name=f"stream-{self.run_id}")
@@ -192,7 +191,6 @@ class ThreadStream:
 
     async def __aexit__(self, *_: object) -> None:
         assert self.writer is not None
-        self._closing = True
         try:
             async with asyncio.timeout(self.settings.redis.timeout):
                 await self.buffer.join()
@@ -231,32 +229,20 @@ class ThreadStream:
 
     async def _write(self) -> None:
         worker, timeout = self.settings.worker, self.settings.redis.timeout
-        expire_interval = min(5.0, worker.stream_ttl / 4)
-        loop = asyncio.get_running_loop()
-        last_expire: float | None = None
         while True:
             entries = [await self.buffer.get()]
             while not self.buffer.empty() and len(entries) < READ_BATCH:
                 entries.append(self.buffer.get_nowait())
-            sent = loop.time()
-            refresh_ttl = (
-                last_expire is None
-                or sent - last_expire >= expire_interval
-                or self._closing
-                or any("boundary" in fields for fields in entries)
-            )
             ids = await append(
                 self.redis,
                 self.key,
                 entries,
                 max_length=worker.stream_length,
-                ttl=worker.stream_ttl if refresh_ttl else None,
+                ttl=worker.stream_ttl,
                 timeout=timeout,
             )
             if not ids:
                 DROPPED.add(len(entries), {"reason": "redis_append_failed"})
-            elif refresh_ttl:
-                last_expire = sent
             for entry_id, fields in zip(ids, entries, strict=bool(ids)):
                 if "boundary" not in fields:
                     self.last_written = WrittenPosition(self.attempt, int(fields["sequence"]), entry_id)
@@ -419,8 +405,13 @@ class SessionHub:
                 watched = self.sessions.get(reader.scope)
                 if watched is not None:
                     return self._subscription(watched, reader)
-            watched = await self._watch(reader.scope)
+            watched, threads = await self._prepare_watch(reader.scope)
             async with self.lock:
+                # Publish the watch and its first reader together, with no cancellable gap.
+                self.sessions[reader.scope] = watched
+                for thread_id, watch, cursor in threads:
+                    watched.threads[thread_id] = watch
+                    self._add(thread_id, reader.scope, cursor)
                 return self._subscription(watched, reader)
 
     def leave(self, reader: Reader) -> None:
@@ -445,17 +436,6 @@ class SessionHub:
     def nudge(self) -> None:
         """Refresh now: a reader met a run or attempt it does not follow yet."""
         self.nudged.set()
-
-    async def _watch(self, scope: Scope) -> Watched:
-        prepared, threads = await self._prepare_watch(scope)
-        async with self.lock:
-            watched = self.sessions.get(scope)
-            if watched is None:
-                watched = self.sessions[scope] = prepared
-                for thread_id, watch, cursor in threads:
-                    watched.threads[thread_id] = watch
-                    self._add(thread_id, scope, cursor)
-            return watched
 
     async def _prepare_watch(self, scope: Scope) -> tuple[Watched, list[tuple[str, Watch, str]]]:
         async with short_session(self.runtime.storage) as session:

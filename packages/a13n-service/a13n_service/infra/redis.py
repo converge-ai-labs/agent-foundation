@@ -77,7 +77,7 @@ def _entries(key: str, raw: Any) -> list[StreamEntry]:
 
 
 async def append(
-    client: Redis, key: str, entries: list[dict[str, str]], *, max_length: int, ttl: int | None, timeout: float
+    client: Redis, key: str, entries: list[dict[str, str]], *, max_length: int, ttl: int, timeout: float
 ) -> list[str]:
     """Append in one round trip under an approximate length cap; the new entries' IDs, none when Redis dropped
     them."""
@@ -85,10 +85,9 @@ async def append(
         async with asyncio.timeout(timeout), client.pipeline(transaction=False) as pipe:
             for fields in entries:
                 pipe.xadd(key, fields, maxlen=max_length, approximate=True)  # type: ignore[arg-type]
-            if ttl is not None:
-                pipe.expire(key, ttl)
-            executed = await pipe.execute()
-        return executed[:-1] if ttl is not None else executed
+            pipe.expire(key, ttl)
+            *ids, _ = await pipe.execute()
+        return ids
     except (RedisError, TimeoutError):
         return []
 

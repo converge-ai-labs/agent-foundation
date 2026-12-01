@@ -59,7 +59,6 @@ class Boundaries(AbstractCapability[AgentContext]):
         self.staging = asyncio.Lock()
         self.pending_live: Staged | None = None
         self.before_dispatch: Callable[[str], Awaitable[bool]] | None = None
-        self.host_error: Exception | None = None
 
     def get_ordering(self) -> CapabilityOrdering:
         return CapabilityOrdering(
@@ -193,7 +192,6 @@ class Boundaries(AbstractCapability[AgentContext]):
             return self._completed
         # Reserve before the first await: parallel tools wait for the same cut.
         self.staged_length = len(messages)
-        self.host_error = None
         completed = asyncio.get_running_loop().create_future()
         self._completed = completed
         try:
@@ -202,9 +200,7 @@ class Boundaries(AbstractCapability[AgentContext]):
             assert self.freeze_display is not None
             display = self.freeze_display(open_calls)
             await self._queue.put(Staged(at, state, cursors, display, completed))
-        except BaseException as error:
-            if isinstance(error, Exception) and not isinstance(error, asyncio.CancelledError):
-                self.host_error = error
+        except BaseException:
             completed.cancel()
             raise
         return completed

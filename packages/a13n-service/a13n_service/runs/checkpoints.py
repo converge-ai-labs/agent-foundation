@@ -615,16 +615,21 @@ async def clean(runtime: Runtime, claimed: Claim) -> None:
             stats["delete_milliseconds"] += duration
             stats["delete_max_milliseconds"] = max(stats["delete_max_milliseconds"], duration)
 
+    async def delete_explicit(key: str) -> None:
+        stats["considered"] += 1
+        await delete(key)
+
     try:
         if "keys" in payload:
             keys = payload["keys"]
             stats["listed"] = len(keys)
             with anyio.fail_after(runtime.settings.objects.timeout) as scope:
-                stats["considered"] = len(keys)
                 if len(keys) == 1:
-                    await delete(keys[0])
+                    await delete_explicit(keys[0])
                 elif keys:
-                    await asyncio.gather(*(delete(key) for key in keys))
+                    async with asyncio.TaskGroup() as deletes:
+                        for key in keys:
+                            deletes.create_task(delete_explicit(key))
             stats["complete"] = True
             stats["phase"] = "settle"
             async with transaction(runtime.storage) as session:

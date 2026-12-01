@@ -6,12 +6,13 @@ from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import replace
 from datetime import datetime, timedelta
+from functools import partial
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 from a13n_harness.usage import USAGE_CAPABILITY_ID, ModelUsageRecord
-from a13n_service.infra.db import transaction
+from a13n_service.infra.db import short_session, transaction
 from a13n_service.infra.errors import ServiceError
 from a13n_service.infra.outbox import OutboxRow
 from a13n_service.runs import checkpoints
@@ -33,6 +34,7 @@ from a13n_service.tenancy.access import RoleGrant
 from a13n_service.tenancy.authorize import Principal
 from a13n_service.tenancy.tables import GrantRow
 from sqlalchemy import delete, event, func, select, text, update
+from sqlalchemy.exc import TimeoutError as PoolTimeout
 
 pytestmark = pytest.mark.anyio
 
@@ -902,7 +904,6 @@ async def test_slow_object_deletion_does_not_block_tool_boundaries_or_successor_
         await original_delete(key)
 
     monkeypatch.setattr(service.runtime.objects, "delete", slow_delete)
-    from functools import partial
 
     from a13n_service.infra.db import short_session
     from a13n_service.infra.outbox import Delivery, OutboxRow
@@ -986,27 +987,62 @@ async def test_environment_handoff_returns_while_process_keeps_the_cancelled_chi
         await service.runtime.tasks.close(timeout=5)
 
 
-async def test_database_pool_timeout_inside_harness_hook_releases_attempt_for_recovery(
-    service, scripted_model, runs_kit, monkeypatch
-) -> None:  # type: ignore[no-untyped-def]
+@pytest.mark.parametrize("hook", ["boundary", "snapshot", "execution_list", "call_check"])
+@pytest.mark.parametrize("error_type", [PoolTimeout, LeaseLost])
+async def test_harness_model_hook_preserves_causal_error_for_attempt_recovery(
+    service, scripted_model, runs_kit, monkeypatch, hook, error_type
+) -> None:
+    from a13n_harness import HarnessRunStream
+    from a13n_service.runs.boundaries import Boundaries
+    from a13n_service.runs.calls import CallCheck
     from a13n_service.runs.tool_executions.state import SharedCodeActState
-    from sqlalchemy.exc import TimeoutError as PoolTimeout
+    from a13n_service.runs.tool_executions.store import Store
 
+    owner, method = {
+        "boundary": (Boundaries, "_stage"),
+        "snapshot": (SharedCodeActState, "snapshot"),
+        "execution_list": (Store, "list"),
+        "call_check": (CallCheck, "check"),
+    }[hook]
+    original = getattr(owner, method)
+    exit_stream = HarnessRunStream.__aexit__
+    error = error_type()
+    injected = False
+    diagnostics = []
+
+    async def fail_once(self, *args, **kwargs):
+        nonlocal injected
+        if not injected:
+            injected = True
+            raise error
+        return await original(self, *args, **kwargs)
+
+    async def capture(self, *args):
+        try:
+            await exit_stream(self, *args)
+        finally:
+            diagnostics.append(self.diagnostic_error)
+
+    monkeypatch.setattr(owner, method, fail_once)
+    monkeypatch.setattr(HarnessRunStream, "__aexit__", capture)
     await runs_kit.pause_sweeps(service)
     agent = await runs_kit.create_agent(service, scripted_model)
-    run_id = (await runs_kit.start_thread(service, agent, "recover from pool exhaustion"))["run"]["id"]
-    original_snapshot = SharedCodeActState.snapshot
-    calls = 0
-
-    async def transient_timeout(self):  # type: ignore[no-untyped-def]
-        nonlocal calls
-        calls += 1
-        if calls == 1:
-            raise PoolTimeout("QueuePool limit of size 32 overflow 0 reached")
-        return await original_snapshot(self)
-
-    monkeypatch.setattr(SharedCodeActState, "snapshot", transient_timeout)
-    await (await runs_kit.attempt(service))
+    run_id = (await runs_kit.start_thread(service, agent, "recover from host hook failure"))["run"]["id"]
+    task = await runs_kit.attempt(service)
+    if error_type is LeaseLost:
+        with pytest.raises(LeaseLost):
+            await task
+        # Lost authority cannot release or seal the attempt. Only the sweep may recover it.
+        assert (await runs_kit.get_run(service, run_id))["status"] == "running"
+        async with transaction(service.runtime.storage) as session:
+            await session.execute(
+                update(AttemptRow).where(AttemptRow.run_id == run_id).values(lease_expires_at=AttemptRow.created_at)
+            )
+        await LeaseExpirer(service.runtime, batch=10)()
+    else:
+        await task
+    (diagnostic,) = diagnostics
+    assert isinstance(diagnostic, Exception) and execute_module._own(diagnostic) is error
     after_first = await runs_kit.get_run(service, run_id)
     assert after_first["status"] == "accepted"
     assert after_first["failure"] is None
@@ -1018,3 +1054,62 @@ async def test_database_pool_timeout_inside_harness_hook_releases_attempt_for_re
     final = await runs_kit.get_run(service, run_id)
     assert final["status"] == "completed"
     assert final["output"] == "Recovered cleanly"
+
+
+async def test_permanent_model_failure_survives_usage_cleanup_pool_timeout(
+    service, scripted_model, runs_kit, monkeypatch
+) -> None:
+    from a13n_service.runs import usage
+    from fastapi import Request
+    from fastapi.responses import JSONResponse
+
+    async def reject(_request: Request) -> JSONResponse:
+        return JSONResponse({"error": {"message": "permanent private model error"}}, status_code=400)
+
+    original = usage.ingest_delta
+    timeouts = 0
+
+    async def fail_cleanup(storage, *args, **kwargs):
+        nonlocal timeouts
+        if not timeouts:
+            timeouts += 1
+            async with short_session(storage):
+                raise PoolTimeout("usage cleanup could not check out a connection")
+        return await original(storage, *args, **kwargs)
+
+    monkeypatch.setattr(scripted_model, "_complete", reject)
+    monkeypatch.setattr(usage, "ingest_delta", fail_cleanup)
+    await runs_kit.pause_sweeps(service)
+    agent = await runs_kit.create_agent(service, scripted_model)
+    run_id = (await runs_kit.start_thread(service, agent, "model error"))["run"]["id"]
+    await (await runs_kit.attempt(service))
+    run = await runs_kit.get_run(service, run_id)
+    assert timeouts == 1
+    assert run["status"] == "failed" and run["attempts"] == 1
+    failure = run["failure"]
+    assert failure["code"] == "agent_run_failed"
+    assert "HTTP 400" in failure["message"]
+    assert "private" not in failure["message"]
+
+
+async def test_harness_hook_programming_error_is_not_retried(service, scripted_model, runs_kit, monkeypatch) -> None:
+    from a13n_service.runs.tool_executions.state import SharedCodeActState
+
+    await runs_kit.pause_sweeps(service)
+    agent = await runs_kit.create_agent(service, scripted_model)
+    run_id = (await runs_kit.start_thread(service, agent, "host hook failure"))["run"]["id"]
+    original = SharedCodeActState.snapshot
+    first = True
+
+    async def fail_once(self):
+        nonlocal first
+        if first:
+            first = False
+            raise TypeError("host hook failed")
+        return await original(self)
+
+    monkeypatch.setattr(SharedCodeActState, "snapshot", fail_once)
+    await (await runs_kit.attempt(service))
+    run = await runs_kit.get_run(service, run_id)
+    assert run["status"] == "failed" and run["attempts"] == 1
+    assert run["failure"]["code"] == "agent_run_failed"

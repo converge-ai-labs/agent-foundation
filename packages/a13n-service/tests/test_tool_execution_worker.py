@@ -53,14 +53,14 @@ async def _setup(service, scripted_model, runs_kit, *, grace=0.01, lease_seconds
     return runtime, lease, started
 
 
-async def _admit(runtime, lease, operation, *, release=None):
+async def _admit(runtime, lease, operation, *, release=None, call_id="call-original"):
     token = ORIGIN.set(lease)
     try:
         record = runtime.executions.admit(
             operation,
             thread_id=lease.thread_id,
             run_id="harness-original",
-            tool_call_id="call-original",
+            tool_call_id=call_id,
             tool_name="slow_tool",
             release=release,
         )
@@ -420,3 +420,32 @@ async def test_tool_heartbeat_skips_row_locks_when_not_due_and_uses_supervisor_p
         finish.set()
         await runtime.executions.close()
         await supervisor_storage.close()
+
+
+async def test_tool_heartbeat_renews_unlocked_sibling_then_retries_skipped_row(service, scripted_model, runs_kit):
+    from a13n_service.infra.db import transaction
+    from a13n_service.runs.tables import ToolExecutionRow
+
+    runtime, lease, _ = await _setup(service, scripted_model, runs_kit)
+    started = asyncio.Queue()
+    finish = asyncio.Event()
+
+    async def operation() -> str:
+        started.put_nowait(None)
+        await finish.wait()
+        return "done"
+
+    try:
+        first = await _admit(runtime, lease, operation, call_id="call-first")
+        second = await _admit(runtime, lease, operation, call_id="call-second")
+        await asyncio.wait_for(started.get(), 5)
+        await asyncio.wait_for(started.get(), 5)
+        due = {first.execution_id, second.execution_id}
+        async with transaction(runtime.storage) as session:
+            await session.get_one(ToolExecutionRow, first.execution_id, with_for_update=True)
+            async with asyncio.timeout(2):
+                assert await authority.heartbeat(runtime, lease.worker_id, due) == ((), {second.execution_id})
+        assert await authority.heartbeat(runtime, lease.worker_id, {first.execution_id}) == ((), {first.execution_id})
+    finally:
+        finish.set()
+        await runtime.executions.close()

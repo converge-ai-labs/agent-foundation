@@ -901,27 +901,57 @@ async def test_a_reader_too_far_behind_is_closed() -> None:
     assert (await reader.receive()).id == "1-1" and isinstance(await reader.receive(), Close)
 
 
-async def test_thread_stream_throttles_expire_across_rapid_batches_and_preserves_ttl(
-    runtime: Runtime, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from a13n_service.infra import redis as redis_module
-
-    ttls: list[int | None] = []
-    original_append = redis_module.append
-
-    async def record_append(*args: Any, ttl: int | None, **kwargs: Any) -> list[str]:
-        ttls.append(ttl)
-        return await original_append(*args, ttl=ttl, **kwargs)
-
-    monkeypatch.setattr(stream_module, "append", record_append)
+async def test_recreated_thread_stream_key_has_expiration(runtime: Runtime) -> None:
     thread_id = f"thr_{uuid4().hex}"
+    key = stream_key(thread_id)
     live = ThreadStream(runtime.redis, runtime.settings, thread_id=thread_id, run_id=RUN, attempt=1)
     async with live:
-        for sequence in range(1, 9):
-            live.delta(Observed(sequence=sequence, event={"type": "TEXT_MESSAGE_CONTENT", "delta": "x"}, item=None))
-            await live.buffer.join()
-    assert len(ttls) == 8
-    assert ttls[0] == runtime.settings.worker.stream_ttl
-    assert sum(value is not None for value in ttls) == 1
-    remaining = await runtime.redis.ttl(stream_key(thread_id))
-    assert runtime.settings.worker.stream_ttl - 5 <= remaining <= runtime.settings.worker.stream_ttl
+        live.delta(Observed(sequence=1, event={"type": "TEXT_MESSAGE_CONTENT", "delta": "x"}, item=None))
+        await live.buffer.join()
+        await runtime.redis.delete(key)
+        live.delta(Observed(sequence=2, event={"type": "TEXT_MESSAGE_CONTENT", "delta": "y"}, item=None))
+        await live.buffer.join()
+    assert 0 < await runtime.redis.ttl(key) <= runtime.settings.worker.stream_ttl
+
+
+async def test_cancelled_first_join_does_not_publish_an_empty_watch(monkeypatch: pytest.MonkeyPatch) -> None:
+    from a13n_service.runs.session_state import Scope
+    from a13n_service.runs.stream import Reader, SessionHub, Watch, Watched
+    from a13n_service.tenancy.access import Authenticated
+    from a13n_service.tenancy.authorize import Principal
+
+    hub = SessionHub(None)  # type: ignore[arg-type]
+
+    class ObservedLock(asyncio.Lock):
+        def release(self) -> None:
+            super().release()
+            assert all(watched.readers for watched in hub.sessions.values())
+
+    hub.lock = ObservedLock()
+    credential = Authenticated(Principal("user", "user", ()), "credential", "session")
+    reader = Reader(credential, "workspace", "session")
+    preparing, prepared = asyncio.Event(), asyncio.Event()
+
+    async def prepare(scope: Scope) -> tuple[Watched, list[tuple[str, Watch, str]]]:
+        assert scope == reader.scope
+        preparing.set()
+        await prepared.wait()
+        return Watched(), [("thread", Watch((1, None, None), None, "thread frame"), "0-0")]
+
+    monkeypatch.setattr(hub, "_prepare_watch", prepare)
+    joining = asyncio.create_task(hub.join(reader))
+    await preparing.wait()
+    async with hub.lock:
+        prepared.set()
+        await asyncio.sleep(0)
+        joining.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await joining
+    assert not hub.sessions and not hub.owners and not hub.cursors
+
+    threads, cursors, _ = await hub.join(reader)
+    assert set(threads) == {"thread"}
+    assert cursors == {"thread": "0-0"}
+    assert hub.sessions[reader.scope].readers == {reader}
+    hub.leave(reader)
+    assert not hub.sessions and not hub.owners and not hub.cursors
