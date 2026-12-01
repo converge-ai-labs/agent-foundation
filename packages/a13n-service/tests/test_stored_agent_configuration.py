@@ -192,12 +192,24 @@ async def test_obsolete_discovery_snapshots_return_configuration_conflicts(servi
     from a13n_service.runs.schemas import Failure, Outcome
     from a13n_service.runs.seal import seal
     from a13n_service.runs.session_state import Scope
-    from a13n_service.runs.stream import SessionHub
+    from a13n_service.runs.stream import Reader, SessionHub
     from a13n_service.runs.tables import RunRow, ThreadRow
+    from a13n_service.tenancy.access import Authenticated
+    from a13n_service.tenancy.authorize import Principal
+    from a13n_service.tenancy.tables import TokenRow
 
+    principal_id = service.tenant.principal_id
+    async with short_session(service.runtime.storage) as session:
+        token_id = await session.scalar(
+            select(TokenRow.id).where(TokenRow.principal_id == principal_id, TokenRow.kind == "session")
+        )
+    assert token_id is not None
+    credential = Authenticated(Principal(principal_id, "user", ()), token_id, "session")
     hub = SessionHub(service.runtime)
     scopes = [Scope(run["workspace_id"], item["thread"]["session_id"]) for item in (started, independent)]
-    watched = [await hub._watch(scope) for scope in scopes]
+    for scope in scopes:
+        await hub.join(Reader(credential, scope.workspace_id, scope.session_id))
+    watched = [hub.sessions[scope] for scope in scopes]
     old_keys = {id: watch.key for state in watched for id, watch in state.threads.items()}
     legacy = {"groups": {"legacy": {"description": "Environment tools", "capabilities": ["environment"]}}}
     options = {"overrides": {"tool_search": legacy}}
@@ -312,8 +324,10 @@ async def test_obsolete_discovery_snapshots_return_configuration_conflicts(servi
             frame = json.loads(state.threads[item["thread"]["id"]].frame.split("data: ", 1)[1])
             assert frame["current_run"]["id"] == item["run"]["id"]
             assert frame["unavailable"] == []
-    fresh = await SessionHub(service.runtime)._watch(scopes[0])
-    assert set(fresh.threads) == set(watched[0].threads)
+    fresh, _, _ = await SessionHub(service.runtime).join(
+        Reader(credential, scopes[0].workspace_id, scopes[0].session_id)
+    )
+    assert set(fresh) == set(watched[0].threads)
     async with short_session(service.runtime.storage) as session:
         saved = await session.scalar(
             text("SELECT config->'tool_search' FROM agent_revisions WHERE id = :id"),

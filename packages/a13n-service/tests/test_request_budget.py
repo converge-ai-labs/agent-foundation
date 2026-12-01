@@ -212,3 +212,25 @@ async def test_metered_continuation_stops_on_shared_overflow(service, scripted_m
     async with transaction(service.runtime.storage) as session:
         assert (await totals(session, run_id))["requests"] == 2
         assert await session.scalar(select(func.count()).select_from(ModelDispatchRow)) == 2
+
+
+async def test_unbounded_model_calls_skip_dispatch_reservation(executing, scripted_model, runs_kit) -> None:  # type: ignore[no-untyped-def]
+    agent = await runs_kit.create_agent(executing, scripted_model)
+    scripted_model.say("Unbounded reply")
+    response = await executing.client.post(
+        f"{executing.api}/threads",
+        json=runs_kit.message(agent, "hello"),
+        headers=runs_kit.fresh_key(),
+    )
+    assert response.status_code == 201, response.text
+    run_id = response.json()["run"]["id"]
+    sealed = await runs_kit.sealed(executing, run_id)
+    assert sealed["status"] == "completed"
+    async with transaction(executing.runtime.storage) as session:
+        assert (await totals(session, run_id))["requests"] == 1
+        assert (
+            await session.scalar(
+                select(func.count()).select_from(ModelDispatchRow).where(ModelDispatchRow.run_id == run_id)
+            )
+            == 0
+        )

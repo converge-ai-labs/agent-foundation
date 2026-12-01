@@ -74,14 +74,15 @@ class _CallCheck:
                 verb="run",
                 authority=ExecutionAuthority.model_validate(run.authority),
             )
-            await request_budget.reserve(
-                session,
-                run_id=run.id,
-                attempt_id=selected.context.run_attempt_id,
-                call_id=call.call_id,
-                limit=selected.limit,
-                continuation=call.continuation_of is not None,
-            )
+            if selected.limit is not None:
+                await request_budget.reserve(
+                    session,
+                    run_id=run.id,
+                    attempt_id=selected.context.run_attempt_id,
+                    call_id=call.call_id,
+                    limit=selected.limit,
+                    continuation=call.continuation_of is not None,
+                )
             if runtime.admission is not None:
                 await runtime.admission.proceed(
                     session,

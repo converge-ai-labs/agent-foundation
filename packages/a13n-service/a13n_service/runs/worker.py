@@ -271,9 +271,15 @@ class Worker:
             sent = loop.time()
             # Poll work consumes the interval; a timed-out renewal must not add another full sleep.
             next_poll = sent + settings.authority_seconds
+            due_executions = {
+                record.execution_id
+                for record in self.runtime.executions.active
+                if self.runtime.executions.lease_deadlines.get(record.execution_id, 0.0) - sent
+                <= settings.lease_seconds * 2 / 3
+            }
             try:
                 async with asyncio.timeout(settings.authority_seconds):
-                    cancellations, renewed = await heartbeat(self.runtime, self.id)
+                    cancellations, renewed = await heartbeat(self.runtime, self.id, due_executions)
                 for thread_id, execution_id in cancellations:
                     self.runtime.executions.request_cancellation(thread_id, execution_id)
             except Exception as error:
@@ -307,9 +313,14 @@ class Worker:
                 if running.control.deadline - sent <= settings.lease_seconds * 2 / 3
             }
             try:
+                supervisor_storage = (
+                    (self.runtime.supervisor_storage or self.runtime.storage)
+                    if isinstance(self.runtime, Runtime)
+                    else self.runtime.storage
+                )
                 async with asyncio.timeout(settings.authority_seconds):
                     stops, extended = await renew(
-                        self.runtime.storage,
+                        supervisor_storage,
                         self.runtime.access,
                         [running.lease for running in attempts],
                         extend=due,

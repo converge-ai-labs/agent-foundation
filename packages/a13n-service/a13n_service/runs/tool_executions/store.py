@@ -61,6 +61,8 @@ MOUNTS: contextvars.ContextVar[tuple[EnvironmentMount, ...] | None] = contextvar
 
 async def managed_inline(session: AsyncSession, run: RunRow) -> bool:
     """Classify by accepted execution policy and persisted Analysis origin, never today's preset."""
+    if not run.options.get("execution"):
+        return False
     options = RunOptions.model_validate(run.options)
     return (
         options.execution is not None
@@ -229,6 +231,7 @@ class Store:
         if record.thread_id != lease.thread_id:
             raise LeaseLost()
         ref, key = None, None
+        kept_ref = False
         try:
             if record.terminal and (record.result_available or execution.retry_prompt is not None):
                 async with short_session(self.runtime.storage) as session:
@@ -248,9 +251,9 @@ class Store:
                         f"tool-executions/{lease.workspace_id}/{record.execution_id}/{hashlib.sha256(data).hexdigest()}"
                     )
                     ref = await self.runtime.objects.put(key, data, content_type="application/json")
-            await self._commit(record, lease, ref, execution.shell, execution.mcp_task, poll_cancelled)
+            kept_ref = await self._commit(record, lease, ref, execution.shell, execution.mcp_task, poll_cancelled)
         finally:
-            if key is not None:
+            if key is not None and not kept_ref:
                 # Reconcile uncertain publication before removing bytes. A live owner may retry this key;
                 # a terminal/expired identity can never publish a different result.
                 async with short_session(self.runtime.storage) as session:
@@ -270,7 +273,7 @@ class Store:
         shell: ShellExecutionState | None,
         mcp_task: McpTaskExecutionState | None,
         poll_cancelled: bool | None,
-    ) -> None:
+    ) -> bool:
         async with transaction(self.runtime.storage) as session:
             row = await lock(session, ToolExecutionRow, record.execution_id)
             current = await now(session)
@@ -307,7 +310,7 @@ class Store:
                     else run.environment_mounts,
                 )
                 session.add(row)
-                return
+                return False
             if (
                 row.worker_id != lease.worker_id
                 or row.lease_token_hash is None
@@ -321,7 +324,7 @@ class Store:
                     row.record = previous.model_copy(update={"foreground_released": True}).model_dump(mode="json")
                     if row.first_delivered_at is None and row.expires_at is not None and row.expires_at > current:
                         await notify(session, row)
-                return
+                return ref is not None and row.result_ref is not None and row.result_ref.get("key") == ref.key
             if row.lease_expires_at is None or row.lease_expires_at <= current:
                 raise LeaseLost()
             if poll_cancelled is False and row.cancel_requested_at is not None:
@@ -344,6 +347,8 @@ class Store:
                 row.result_ref = asdict(ref) if ref is not None else None
                 if record.foreground_released:
                     await notify(session, row)
+                return ref is not None
+            return False
 
     async def get(self, thread_id: str, execution_id: str) -> StoredToolExecution | None:
         async with short_session(self.runtime.storage) as session:
@@ -373,14 +378,30 @@ class Store:
             else_=3,
         )
         async with short_session(self.runtime.storage) as session:
-            rows = await session.scalars(
-                select(ToolExecutionRow)
-                .where(ToolExecutionRow.thread_id == thread_id, available())
-                .order_by(priority, ToolExecutionRow.created_at.desc(), ToolExecutionRow.id.desc())
-                .offset(offset)
-                .limit(limit)
+            rows = (
+                await session.execute(
+                    select(
+                        ToolExecutionRow.record,
+                        ToolExecutionRow.sequential,
+                        ToolExecutionRow.first_delivered_at.is_not(None),
+                        ToolExecutionRow.cancel_requested_at.is_not(None),
+                    )
+                    .where(ToolExecutionRow.thread_id == thread_id, available())
+                    .order_by(priority, ToolExecutionRow.created_at.desc(), ToolExecutionRow.id.desc())
+                    .offset(offset)
+                    .limit(limit)
+                )
+            ).all()
+            return tuple(
+                ToolExecutionRecord.model_validate(raw).model_copy(
+                    update={
+                        "sequential": sequential,
+                        "delivery_acknowledged": delivered_ack,
+                        "cancel_requested": cancel_requested,
+                    }
+                )
+                for raw, sequential, delivered_ack, cancel_requested in rows
             )
-            return tuple(observation(row) for row in rows)
 
     async def request_cancellation(self, thread_id: str, execution_id: str) -> None:
         async with transaction(self.runtime.storage) as session:

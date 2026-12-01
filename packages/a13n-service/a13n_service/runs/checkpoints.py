@@ -150,11 +150,28 @@ def _attempt(key: str) -> int:
     return int(key.rsplit("/", 2)[1])
 
 
+_ASYNC_ZSTD_BYTES = 8192
+_ASYNC_DECOMPRESS_BYTES = 2048
+
+
+def _compress_sync(data: bytes, level: int) -> bytes:
+    return zstandard.ZstdCompressor(level=level).compress(data)
+
+
+def _decompress_sync(data: bytes) -> bytes:
+    return zstandard.ZstdDecompressor().decompress(data)
+
+
 async def publish(objects: ObjectStore, lease: Lease, kind: ObjectKind, data: bytes, *, level: int) -> ObjectRef:
     """Compress and write outside any session to a new key of the lease's attempt; the caller commits the reference
     only after the store acknowledged it."""
     key = new_key(f"{prefix(lease.organization_id, lease.run_id, kind)}/{lease.number}")
-    ref = await objects.put(key, zstandard.ZstdCompressor(level=level).compress(data), content_type="application/zstd")
+    compressed = (
+        await asyncio.to_thread(_compress_sync, data, level)
+        if len(data) >= _ASYNC_ZSTD_BYTES
+        else _compress_sync(data, level)
+    )
+    ref = await objects.put(key, compressed, content_type="application/zstd")
     OBJECT_BYTES.record(ref.size, {"kind": kind})
     return ref
 
@@ -166,7 +183,10 @@ def _publish(runtime: Runtime, lease: Lease, kind: ObjectKind, data: bytes) -> A
 async def load(objects: ObjectStore, pointer: Pointer | PageRef | StoredRef) -> bytes:
     """The bytes a committed reference names, verified and decompressed."""
     ref = ObjectRef(key=pointer.key, digest=pointer.digest, size=pointer.size, content_type="application/zstd")
-    return zstandard.ZstdDecompressor().decompress(await read(objects, ref))
+    compressed = await read(objects, ref)
+    if len(compressed) >= _ASYNC_DECOMPRESS_BYTES:
+        return await asyncio.to_thread(_decompress_sync, compressed)
+    return _decompress_sync(compressed)
 
 
 def claimable() -> ColumnElement[bool]:
@@ -589,19 +609,27 @@ async def clean(runtime: Runtime, claimed: Claim) -> None:
         try:
             await objects.delete(key)
             stats["delete_completed"] += 1
+            stats["progressed"] = True
         finally:
             duration = (monotonic() - at) * 1000
             stats["delete_milliseconds"] += duration
             stats["delete_max_milliseconds"] = max(stats["delete_max_milliseconds"], duration)
 
+    async def delete_explicit(key: str) -> None:
+        stats["considered"] += 1
+        await delete(key)
+
     try:
         if "keys" in payload:
-            stats["listed"] = len(payload["keys"])
+            keys = payload["keys"]
+            stats["listed"] = len(keys)
             with anyio.fail_after(runtime.settings.objects.timeout) as scope:
-                for key in payload["keys"]:
-                    stats["considered"] += 1
-                    await delete(key)
-                    stats["progressed"] = True
+                if len(keys) == 1:
+                    await delete_explicit(keys[0])
+                elif keys:
+                    async with asyncio.TaskGroup() as deletes:
+                        for key in keys:
+                            deletes.create_task(delete_explicit(key))
             stats["complete"] = True
             stats["phase"] = "settle"
             async with transaction(runtime.storage) as session:

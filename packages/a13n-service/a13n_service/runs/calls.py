@@ -144,11 +144,13 @@ class CallCheck:
             raise Refused("The attempt's lease missed its renewal")
 
     async def _admit(self, context: CallContext, *, model_call: ModelCall | None = None) -> None:
-        if self.runtime.admission is None and model_call is None:
+        reserve_budget = model_call is not None and self.limit is not None
+        if self.runtime.admission is None and not reserve_budget:
             return
         try:
             async with transaction(self.runtime.storage) as session:
-                if model_call is not None:
+                if reserve_budget:
+                    assert model_call is not None
                     await request_budget.reserve(
                         session,
                         run_id=context.run_id,

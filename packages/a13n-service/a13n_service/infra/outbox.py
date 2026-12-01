@@ -33,13 +33,14 @@ from sqlalchemy import (
     or_,
     select,
     text,
+    update,
 )
 from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
 
 from a13n_service.infra.crypto import SecretLocation, secret_hash
-from a13n_service.infra.db import Base, Storage, after_commit, now, transaction
+from a13n_service.infra.db import Base, Storage, after_commit, now, short_session, transaction
 from a13n_service.infra.ids import new_object_id
 from a13n_service.infra.telemetry import meter
 
@@ -341,22 +342,37 @@ async def settle(
     `retry` and `deferred` both make the row due again after `retry_after`; `deferred` gives back the attempt the
     claim used.
     """
-    row = await session.get(OutboxRow, claimed.id, with_for_update=True)
-    if row is None or row.status != "pending" or row.lease_token_hash != secret_hash(claimed.token):
-        return False
-    current = await now(session)
-    row.lease_owner = row.lease_token_hash = row.lease_expires_at = None
-    row.last_error = error[:1024] if error else None
+    current = func.clock_timestamp()
+    changes: dict[str, object] = {
+        "lease_owner": None,
+        "lease_token_hash": None,
+        "lease_expires_at": None,
+        "last_error": error[:1024] if error else None,
+    }
     if outcome == "delivered":
-        row.status, row.delivered_at = "delivered", current
-        row.settled_at = current
+        changes["status"] = "delivered"
+        changes["delivered_at"] = current
+        changes["settled_at"] = current
     elif outcome == "dead":
-        row.status = "dead"
-        row.settled_at = current
+        changes["status"] = "dead"
+        changes["settled_at"] = current
     else:
-        row.available_at = current + timedelta(seconds=retry_after)
+        changes["available_at"] = current + func.make_interval(0, 0, 0, 0, 0, 0, retry_after)
         if outcome == "deferred":
-            row.attempts -= 1
+            changes["attempts"] = OutboxRow.attempts - 1
+    settled_id = await session.scalar(
+        update(OutboxRow)
+        .where(
+            OutboxRow.id == claimed.id,
+            OutboxRow.status == "pending",
+            OutboxRow.lease_token_hash == secret_hash(claimed.token),
+        )
+        .values(**changes)
+        .returning(OutboxRow.id)
+        .execution_options(synchronize_session="fetch")
+    )
+    if settled_id is None:
+        return False
     _settled(session, claimed.id, claimed.kind, outcome, reason=error)
     return True
 
@@ -396,10 +412,23 @@ class Delivery:
     policies: Mapping[OutboxKind, Policy]
 
     async def __call__(self) -> None:
+        kinds: Iterable[OutboxKind] = self.handlers
+        if len(self.handlers) > 1:
+            current = func.statement_timestamp()
+            pending = select(OutboxRow.id).where(
+                OutboxRow.status == "pending",
+                OutboxRow.available_at <= current,
+                or_(OutboxRow.lease_expires_at.is_(None), OutboxRow.lease_expires_at <= current),
+            )
+            # Separate EXISTS probes can use the kind/time index and stop at the first due row for each kind.
+            probes = select(*(pending.where(OutboxRow.kind == kind).exists() for kind in self.handlers))
+            async with short_session(self.storage) as session:
+                due = (await session.execute(probes)).one()
+            kinds = [kind for kind, found in zip(self.handlers, due, strict=True) if found]
         # Like workers and sweeps, cancel once: database drivers await their own query cleanup.
         async with asyncio.TaskGroup() as group:
-            for kind, handler in self.handlers.items():
-                group.create_task(self._deliver_kind(kind, handler))
+            for kind in kinds:
+                group.create_task(self._deliver_kind(kind, self.handlers[kind]))
 
     async def _deliver_kind(self, kind: OutboxKind, handler: Handler) -> None:
         # No batch starts after one lease has passed, so a pass ends within two leases, whatever the limit.
