@@ -15037,6 +15037,38 @@ export interface components {
       csrf_token: string;
       user: components["schemas"]["Profile"];
     };
+    /** SessionSummary */
+    SessionSummary: {
+      /**
+       * Created At
+       * Format: date-time
+       */
+      created_at: string;
+      /** Id */
+      id: string;
+      /** Title */
+      title: string | null;
+      /**
+       * Updated At
+       * Format: date-time
+       */
+      updated_at: string;
+      /**
+       * View
+       * @default compact
+       * @constant
+       */
+      view?: "compact";
+      /** Workspace Id */
+      workspace_id: string;
+    };
+    /** SessionSummaryPage */
+    SessionSummaryPage: {
+      /** Items */
+      items: components["schemas"]["SessionSummary"][];
+      /** Next Cursor */
+      next_cursor: string | null;
+    };
     /** SessionUpdate */
     SessionUpdate: {
       /** Auto Recreate Lost Environment */
@@ -16235,6 +16267,33 @@ export interface components {
       previous_cursor: string | null;
       /** Total */
       total: number;
+    };
+    /** ThreadSummary */
+    ThreadSummary: {
+      /**
+       * Created At
+       * Format: date-time
+       */
+      created_at: string;
+      /** Id */
+      id: string;
+      /** Session Id */
+      session_id: string;
+      /**
+       * View
+       * @default compact
+       * @constant
+       */
+      view?: "compact";
+      /** Workspace Id */
+      workspace_id: string;
+    };
+    /** ThreadSummaryPage */
+    ThreadSummaryPage: {
+      /** Items */
+      items: components["schemas"]["ThreadSummary"][];
+      /** Next Cursor */
+      next_cursor: string | null;
     };
     /** ThreadUpdate */
     ThreadUpdate: {
@@ -26262,6 +26321,11 @@ export interface operations {
   list_sessions: {
     parameters: {
       query?: {
+        view?: components["schemas"]["ReadView"];
+        /** @description Literal title substring */
+        title?: string | null;
+        /** @description Only Sessions eligible for new-thread connector events */
+        event_target?: boolean;
         /** @description All search terms must match one run's retained user/assistant text */
         text_query?: string | null;
         /** @description Session/thread ID, title, origin, label value or retained conversation text */
@@ -26294,7 +26358,9 @@ export interface operations {
           [name: string]: unknown;
         };
         content: {
-          "application/json": components["schemas"]["SessionPage"];
+          "application/json":
+            | components["schemas"]["SessionPage"]
+            | components["schemas"]["SessionSummaryPage"];
         };
       };
       400: components["responses"]["Error"];
@@ -27125,6 +27191,11 @@ export interface operations {
   list_threads: {
     parameters: {
       query?: {
+        /** @description Use compact for discovery; detailed preserves the original response. */
+        view?: components["schemas"]["ReadView"];
+        /** @description Exact Thread ID, or an ID prefix within session_id */
+        q?: string | null;
+        event_target?: boolean;
         session_id?: string | null;
         occurrence_id?: string | null;
         origin?: ("new" | "fork" | "child")[] | null;
@@ -27149,7 +27220,9 @@ export interface operations {
           [name: string]: unknown;
         };
         content: {
-          "application/json": components["schemas"]["ThreadPage"];
+          "application/json":
+            | components["schemas"]["ThreadPage"]
+            | components["schemas"]["ThreadSummaryPage"];
         };
       };
       400: components["responses"]["Error"];

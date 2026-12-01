@@ -6,6 +6,7 @@ import { useWorkspace } from "../../layout/workspace";
 import { allPages, data, type Schema } from "../../shared/api";
 import { ErrorNotice } from "../../shared/feedback";
 import styles from "./events.module.css";
+import { EventSessionPicker, EventThreadPicker } from "./destination-picker";
 
 type Target = NonNullable<Schema["TriggerCreate"]["target"]>;
 export type EventTargetDraft = {
@@ -124,30 +125,23 @@ export function EventTargetFields({
         <>
           {mode === "new_thread" ? (
             <FormField
+              data-field-layout="stacked"
+              className={styles.destination}
               label={t("Session ID")}
               description={t(
                 "Each event creates a new thread in this session.",
               )}
             >
-              <Input
-                required
+              <EventSessionPicker
                 value={sessionId}
-                onChange={(event) => change({ sessionId: event.target.value })}
+                onChange={(sessionId) => change({ sessionId })}
               />
             </FormField>
           ) : (
-            <FormField
-              label={t("Thread ID")}
-              description={t(
-                "Each event queues a message for a new run in this thread.",
-              )}
-            >
-              <Input
-                required
-                value={threadId}
-                onChange={(event) => change({ threadId: event.target.value })}
-              />
-            </FormField>
+            <EventThreadPicker
+              value={threadId}
+              onChange={(threadId) => change({ threadId })}
+            />
           )}
           {agents.error && <ErrorNotice error={agents.error} />}
           {accounts.error && <ErrorNotice error={accounts.error} />}

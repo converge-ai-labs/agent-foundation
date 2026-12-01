@@ -44,6 +44,14 @@ async fn stage_guest_worker(destination: PathBuf, executable: Option<&Path>) -> 
     tokio::fs::copy(std::env::current_exe()?, destination).await
 }
 
+#[cfg(test)]
+fn private_test_dir() -> tempfile::TempDir {
+    tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .unwrap()
+}
+
 // Observe abandonment only between SDK calls: dropping an in-flight SDK future
 // is not a barrier for its background filesystem work or process reaping.
 pub(crate) fn check_startup(deadline: tokio::time::Instant, abandoned: bool) -> io::Result<()> {
@@ -297,7 +305,7 @@ impl Plan {
             })
         );
         let advice = if stage == "bootstrap_copy" && cause.contains("No space left on device") {
-            "guest bootstrap temporary storage is full; increase memory_mib or use a smaller worker executable"
+            "guest bootstrap storage is full; free storage for the VM or use a smaller worker executable"
         } else {
             "inspect the Envd vm_start_failed diagnostic for the SDK cause"
         };
@@ -413,7 +421,6 @@ pub(crate) fn reclaim_generation(generation: &Path) -> io::Result<()> {
     if !directory.exists() {
         return Ok(());
     }
-    let directory = directory.to_path_buf();
     std::thread::spawn(move || {
         tokio::runtime::Builder::new_multi_thread()
             .enable_all()
@@ -435,8 +442,7 @@ pub(crate) fn reclaim_generation(generation: &Path) -> io::Result<()> {
                             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
                             Err(error) => return Err(error),
                         };
-                        let mut backend =
-                            Backend::new(backend, &entry.path().join("runtime")).await?;
+                        let mut backend = Backend::reopen(backend, &entry.path().join("runtime"))?;
                         backend.remove().await?;
                         staging::reclaim(&entry.path())
                     }
@@ -471,13 +477,23 @@ pub(crate) enum Backend {
 }
 
 impl Backend {
-    pub async fn new(backend: eip::VmBackend, home: &Path) -> io::Result<Self> {
+    pub async fn new(backend: eip::VmBackend, _generation: &Path, home: &Path) -> io::Result<Self> {
+        #[cfg(feature = "vm-microsandbox")]
+        if backend == eip::VmBackend::Microsandbox {
+            return microsandbox::Backend::new(_generation, home)
+                .await
+                .map(Box::new)
+                .map(Self::Microsandbox);
+        }
+        Self::reopen(backend, home)
+    }
+
+    fn reopen(backend: eip::VmBackend, home: &Path) -> io::Result<Self> {
         match backend {
             #[cfg(feature = "vm-boxlite")]
             eip::VmBackend::Boxlite => boxlite::Backend::new(home).map(Box::new).map(Self::Boxlite),
             #[cfg(feature = "vm-microsandbox")]
-            eip::VmBackend::Microsandbox => microsandbox::Backend::new(home)
-                .await
+            eip::VmBackend::Microsandbox => microsandbox::Backend::reopen(home)
                 .map(Box::new)
                 .map(Self::Microsandbox),
             #[allow(unreachable_patterns)]

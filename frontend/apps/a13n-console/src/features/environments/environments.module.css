@@ -298,6 +298,10 @@
   height: 16px;
   margin-left: auto;
   color: var(--a13n-focus);
+  visibility: hidden;
+}
+.runtimeChoice[aria-pressed="true"] .runtimeCheck {
+  visibility: visible;
 }
 .connectionBlock {
   display: grid;

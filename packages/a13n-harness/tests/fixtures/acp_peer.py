@@ -48,6 +48,17 @@ MODEL = {
 }
 if "null-model" in FLAGS:
     MODEL["currentValue"] = None
+if "thought-level" in FLAGS:
+    CONFIG_OPTIONS.append(
+        dict(
+            id="thought_level",
+            name="Thinking",
+            category="thought_level",
+            type="select",
+            currentValue="high",
+            options=[dict(value="high", name="High reasoning")],
+        )
+    )
 MODEL_GATE = next((Path(arg.removeprefix("model-gate=")) for arg in FLAGS if arg.startswith("model-gate=")), None)
 MODEL_ON_OPEN = bool({"null-model", "missing-model"} & FLAGS or MODEL_GATE) and "delayed-model" not in FLAGS
 MCP = None
@@ -89,6 +100,13 @@ def send(**data):
 
 def update(update_type, **fields):
     send(method="session/update", params={"sessionId": SESSION, "update": {"sessionUpdate": update_type, **fields}})
+
+
+def announce_late_model(session_id):
+    sleep(0.25)
+    if SESSION == session_id:
+        MODEL["options"].append({"value": "c", "name": "Model C"})
+        update("config_option_update", configOptions=CONFIG_OPTIONS)
 
 
 def text(value):
@@ -172,6 +190,8 @@ for line in sys.stdin.buffer:
     if method in {
         "initialize",
         "session/new",
+        "session/close",
+        "session/set_config_option",
         "session/resume",
         "session/load",
         "session/prompt",
@@ -202,6 +222,8 @@ for line in sys.stdin.buffer:
             caps["_meta"] = {"antigravity": {"systemPrompt": {"append": True}}}
         if STEERING:
             caps["sessionCapabilities"] = {"resume": {}, "systemPrompt": {}, "additionalDirectories": {}}
+        if "close-session" in FLAGS:
+            caps.setdefault("sessionCapabilities", {})["close"] = {}
         send(
             id=ident,
             result={
@@ -301,10 +323,31 @@ for line in sys.stdin.buffer:
             sleep(0.05)
             CONFIG_OPTIONS.append(MODEL)
             update("config_option_update", configOptions=CONFIG_OPTIONS)
+    elif method == "session/close" and "close-session" in FLAGS:
+        assert params["sessionId"] == SESSION
+        if "reject-close" in FLAGS:
+            send(id=ident, error={"code": -32601, "message": "Close unavailable"})
+            continue
+        CONFIG_OPTIONS[0]["currentValue"] = "chat"
+        if "null-model" in FLAGS:
+            MODEL["currentValue"] = None
+        else:
+            MODEL.pop("currentValue", None)
+        if "late-catalog" in FLAGS:
+            MODEL["options"] = [choice for choice in MODEL["options"] if choice["value"] != "c"]
+        send(id=ident, result={})
     elif method == "_fixture/announce_options":
-        CONFIG_OPTIONS.append(MODEL)
+        if MODEL not in CONFIG_OPTIONS:
+            CONFIG_OPTIONS.append(MODEL)
         update("config_option_update", configOptions=CONFIG_OPTIONS)
         send(id=ident, result={})
+    elif method == "_fixture/announce_catalog":
+        if not any(choice["value"] == "c" for choice in MODEL["options"]):
+            MODEL["options"].append({"value": "c", "name": "Model C"})
+        update("config_option_update", configOptions=CONFIG_OPTIONS)
+        send(id=ident, result={})
+    elif method == "_fixture/exit":
+        break
     elif method == "session/set_model" and MODE == "legacy":
         assert params == {"sessionId": SESSION, "modelId": "b"}
         update("current_model_update", currentModelId="b")
@@ -340,9 +383,13 @@ for line in sys.stdin.buffer:
         assert params["value"] in {choice["value"] for choice in option["options"]}, params
         rejected = "unconfirmed-model-change" in FLAGS and option is MODEL and params["value"] == "b"
         option["currentValue"] = None if rejected else params["value"]
+        if "sticky-model-mode" in FLAGS and option is MODEL and params["value"] == "a":
+            CONFIG_OPTIONS[0]["currentValue"] = "plan"
         if "usage-on-model-change" in FLAGS and option is MODEL and not rejected:
             update("usage_update", used=5, size=2000)
         send(id=ident, result={"configOptions": CONFIG_OPTIONS})
+        if "late-catalog" in FLAGS and option is MODEL:
+            Thread(target=announce_late_model, args=(SESSION,), daemon=True).start()
         if "late-model-on-mode-change" in FLAGS and MODEL not in CONFIG_OPTIONS and MODEL_GATE.exists():
             CONFIG_OPTIONS.append(MODEL)
             update("config_option_update", configOptions=CONFIG_OPTIONS)

@@ -47,7 +47,7 @@ from pydantic_ai.messages import AgentStreamEvent, FunctionToolResultEvent, Mode
 from pydantic_ai.tools import DeferredToolApprovalResult, ToolApproved
 
 from a13n_harness_ui.acp_execution import AcpTurn
-from a13n_harness_ui.acp_sessions import AcpOption, AcpOptionChange, AcpSessions, AcpSessionState
+from a13n_harness_ui.acp_sessions import AcpOption, AcpOptionChange, AcpSessions, AcpSessionState, acp_session_digest
 from a13n_harness_ui.bot_environments import BotEnvironmentsCapability
 from a13n_harness_ui.bot_models import BOT_THREAD_ID
 from a13n_harness_ui.browser import HostBrowsers
@@ -63,7 +63,7 @@ from a13n_harness_ui.composition import (
     ThreadCompositionSelection,
 )
 from a13n_harness_ui.composition.models import ResolvedAcpNode, normalize_codex_model_overrides
-from a13n_harness_ui.configuration import LoadedHarnessUiConfiguration, canonical_digest
+from a13n_harness_ui.configuration import LoadedHarnessUiConfiguration
 from a13n_harness_ui.conversation import ConversationExcerpt, ExcerptCollector, checkpoint_excerpt
 from a13n_harness_ui.diagnostics import exception_feedback
 from a13n_harness_ui.display_history import (
@@ -227,7 +227,7 @@ class RootRunExecutor:
         acp_inputs: Inputs | None = None,
     ) -> None:
         self._acp_inputs = acp_inputs
-        self.acp_sessions = AcpSessions()
+        self.acp_sessions = AcpSessions(on_options_change=self._publish_acp_options)
         self._unattended = unattended
         self._browsers = browsers
         self._compaction = compaction
@@ -278,6 +278,10 @@ class RootRunExecutor:
     ) -> None:
         self._bot_display_publisher = publisher
 
+    def _publish_acp_options(self, thread_id: str | None) -> None:
+        if self._summary_hub is not None:
+            self._summary_hub.publish_nowait(kind="acp_options", thread_id=thread_id)
+
     async def _read_acp_state(self, thread_id: str) -> AcpSessionState | None:
         value = await self._store.threads.acp_state(thread_id)
         return AcpSessionState.model_validate_json(value) if value is not None else None
@@ -314,21 +318,10 @@ class RootRunExecutor:
         workspaces = composition.project_roots
         cwd = workspaces[0] if workspaces else str(self._store.settings.data_root)
         thread_files = self._thread_files.directory(thread_id) if self._thread_files is not None else None
-        digest_payload: dict[str, Any] = {
-            "root": node.model_dump(mode="json"),
-            "cwd": cwd,
-            # Retain the existing continuation identity for saved sessions.
-            "additional_directories": (
-                *workspaces[1:],
-                *((str(thread_files),) if thread_files else ()),
-            ),
-        }
-        if composition.role != "ordinary":
-            digest_payload["role"] = composition.role
         return AcpTurn(
             sessions=self.acp_sessions,
             resource=node.resource,
-            digest=canonical_digest(digest_payload),
+            digest=acp_session_digest(node, cwd, workspaces[1:], thread_files, composition.role),
             setup=AcpSessionSetup(
                 cwd=cwd,
                 instructions=(*node.global_guidance, node.resource.instructions),

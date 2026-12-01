@@ -279,6 +279,7 @@ it("classifies ACP loading, refreshing, missing-agent, auth, and generic errors 
   const base = {
     agentName: "Antigravity",
     hasData: false,
+    hasModel: false,
     isFetching: false,
     isError: false,
     error: null as unknown,
@@ -294,7 +295,15 @@ it("classifies ACP loading, refreshing, missing-agent, auth, and generic errors 
     kind: "loading",
     message: "Refreshing Antigravity options…",
   });
-  expect(acpRunBlock({ ...base, hasData: true, updating: true })).toEqual({
+  const complete = { ...base, hasData: true, hasModel: true };
+  expect(acpRunBlock({ ...complete, isFetching: true })).toBeNull();
+  expect(acpRunBlock({ ...complete, isFetching: true, isError: true })).toEqual(
+    {
+      kind: "loading",
+      message: "Refreshing Antigravity options…",
+    },
+  );
+  expect(acpRunBlock({ ...complete, updating: true })).toEqual({
     kind: "loading",
     message: "Updating Antigravity options…",
   });

@@ -19,6 +19,7 @@ const state = vi.hoisted(() => ({
   organizationWrite: true,
   hasWorkspace: true,
   manage: true,
+  admin: true,
 }));
 vi.mock("../../auth/context", () => ({
   useClient: () => ({
@@ -33,7 +34,8 @@ vi.mock("../../layout/workspace", () => ({
       : undefined,
     organization: { id: "org_test", name: "Acme" },
     organizationCan: () => state.organizationWrite,
-    can: () => state.manage,
+    can: (permission: string) =>
+      state.manage && (permission !== "admin" || state.admin),
   }),
 }));
 function Location() {
@@ -82,6 +84,7 @@ afterEach(async () => {
   state.organizationWrite = true;
   state.hasWorkspace = true;
   state.manage = true;
+  state.admin = true;
 });
 it("restores category, then switches domains without losing workspace context", async () => {
   const user = userEvent.setup();
@@ -151,9 +154,38 @@ it.each([false, true])(
       ).toBeNull();
     } else {
       expect(cloudflare).toBeNull();
+      expect(screen.queryByText(/Cloudflare Containers/)).toBeNull();
     }
   },
 );
+
+it("omits Cloudflare from the Add provider catalog for non-admins", async () => {
+  state.admin = false;
+  state.GET.mockImplementation(async (path) => ({
+    data: {
+      items:
+        path === "/api/v1/provider-types/{kind}"
+          ? [
+              { type: "cloudflare", display_name: "Cloudflare Containers" },
+              { type: "e2b", display_name: "E2B" },
+            ]
+          : [],
+      next_cursor: null,
+    },
+  }));
+  const user = userEvent.setup();
+  mount("category=environments");
+  await user.click(await screen.findByRole("button", { name: "Add provider" }));
+  expect(await screen.findByRole("button", { name: "E2B" })).toBeTruthy();
+  expect(screen.queryByText(/Cloudflare Containers/)).toBeNull();
+  expect(
+    screen.queryByRole("button", { name: "Cloudflare Containers" }),
+  ).toBeNull();
+  expect(screen.queryByLabelText("Gateway URL")).toBeNull();
+  expect(state.GET.mock.calls.map(([path]) => path)).not.toContain(
+    "/api/v1/cloudflare-deployments",
+  );
+});
 
 it("localizes built-in browser and environment type labels without refetching or rewriting cached definitions", async () => {
   const cache = new QueryClient();

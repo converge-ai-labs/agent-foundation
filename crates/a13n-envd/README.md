@@ -107,7 +107,9 @@ Pass this object as `session.open.configuration` on a Device with inherited netw
 }
 ```
 
-Official Linux VM releases and sandbox images embed a slim Envd executable for the guest. The host daemon stages that worker for each VM Session; host desktop and VM features stay in the distributed executable. Local builds that omit the embedded worker stage the running Envd executable instead. BoxLite uploads the staged executable through guest temporary storage, so size guest memory for the worker and workload; strip debug binaries before VM testing.
+Official Linux VM releases and sandbox images embed a slim Envd executable for the guest. The host daemon stages that worker for each VM Session; host desktop and VM features stay in the distributed executable. Local builds that omit the embedded worker stage the running Envd executable instead.
+
+The example allocates 1 GiB of guest memory. BoxLite 0.14.1 streams the worker executable into the guest root filesystem without staging a complete archive in guest temporary storage. Size guest memory for the workload and leave room on the VM filesystem for the worker executable.
 
 To build the same single-binary layout locally, first build and stage the slim worker. The release profile already strips both binaries:
 
@@ -141,7 +143,7 @@ A13N_ENVD_TEST_BINARY="$PWD/target/debug/a13n-envd-vm-test" \
   uv run --locked pytest packages/a13n-envd-client/tests/eip/test_vm_e2e.py
 ```
 
-The stripped copy avoids filling guest temporary storage during BoxLite bootstrap; keep Cargo's original binary intact. To exercise the embedded worker in a 512 MiB guest, run `vm_linux.py` against the two-stage `target/release/a13n-envd` with `--memory-mib 512`.
+The stripped copy reduces the data copied during bootstrap and keeps Cargo's original binary intact. To exercise the embedded worker in a 512 MiB guest, run `vm_linux.py` against the two-stage `target/release/a13n-envd` with `--memory-mib 512`.
 
 ## Rust integration boundary
 

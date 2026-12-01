@@ -24,6 +24,7 @@ export type TabContent =
       kind: "changes";
       root: string;
       selection: DiffSelection | null;
+      lastSelection?: DiffSelection | null;
       choices: DiffSelection[];
     }
   | { kind: "work-notes" }

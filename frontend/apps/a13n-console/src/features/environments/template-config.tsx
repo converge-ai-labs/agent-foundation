@@ -25,6 +25,7 @@ import {
 import { IconTile, ProviderIcon } from "../../shared/identity";
 import styles from "../../shared/shared.module.css";
 import { MetricsSourcePicker } from "../monitoring/environment";
+import { useCloudflareDeployments } from "../providers/cloudflare-deployments";
 import { createManagedEnvironment, environmentApi } from "./api";
 import {
   idleDraft,
@@ -75,7 +76,7 @@ export function TemplateConfig({
   const client = useClient(),
     cache = useQueryClient(),
     { t } = useTranslation(),
-    { workspace } = useWorkspace(),
+    { workspace, can } = useWorkspace(),
     [basis] = useState(template),
     types = useEnvironmentTypes();
   const providers = useQuery({
@@ -100,8 +101,30 @@ export function TemplateConfig({
     [selectedRuntime, setRuntimeType] = useState<string>(),
     [choosing, setChoosing] = useState(!saved?.provider_id);
   const provider = providers.data?.find((item) => item.id === providerId);
+  const cloudflareProviders = providers.data?.filter(
+    (item) => item.type === "cloudflare",
+  );
+  const cloudflare = useCloudflareDeployments(
+    standalone &&
+      !!types.data?.items.some((item) => item.type === "cloudflare") &&
+      !!cloudflareProviders &&
+      !cloudflareProviders.some((item) => item.enabled),
+  ).query;
+  const showCloudflare =
+    !!cloudflareProviders?.length ||
+    (can("admin") &&
+      cloudflare.data &&
+      (cloudflare.data.available || cloudflare.data.items.length > 0));
+  const runtimeTypes = types.data?.items.filter(
+    (item) => item.type !== "cloudflare" || showCloudflare,
+  );
+  const activeRuntime =
+    selectedRuntime ??
+    (provider?.enabled || (standalone && provider?.type === "cloudflare")
+      ? provider.type
+      : "");
   const runtimeType =
-    selectedRuntime ?? (provider?.enabled ? provider.type : "");
+    activeRuntime === "cloudflare" && !showCloudflare ? "" : activeRuntime;
   const [connections, setConnections] = useState<Record<string, string>>({});
   const [savedConfiguration] = useState(() =>
     JSON.stringify(saved?.config.recipe ?? {}, null, 2),
@@ -373,9 +396,9 @@ export function TemplateConfig({
             >
               {types.isPending ? (
                 <InlineLoading width="12rem" />
-              ) : types.data ? (
+              ) : runtimeTypes ? (
                 <EnvironmentRuntimeCatalog
-                  definitions={types.data.items}
+                  definitions={runtimeTypes}
                   selected={runtimeType}
                   onChoose={chooseRuntime}
                 />
@@ -384,6 +407,9 @@ export function TemplateConfig({
                 <TemplateConnection
                   key={definition.type}
                   definition={definition}
+                  cloudflare={
+                    definition.type === "cloudflare" ? cloudflare : undefined
+                  }
                   providers={providers.data}
                   pending={providers.isPending}
                   value={providerId}

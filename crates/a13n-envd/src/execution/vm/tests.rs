@@ -54,6 +54,69 @@ fn generation_recovery_preserves_invalid_records_and_ignores_unstarted_preparati
     assert_eq!(fs::read(session.join("backend.json")).unwrap(), b"partial");
 }
 
+#[cfg(feature = "vm-microsandbox")]
+#[test]
+fn generation_recovery_reclaims_sessions_before_deleting_shared_assets() {
+    let parent = private_test_dir();
+    let generation = parent.path().join("generation-stale");
+    let session = generation.join("vms/session-stale");
+    fs::create_dir_all(&session).unwrap();
+    persist_backend(&session, eip::VmBackend::Microsandbox).unwrap();
+
+    let workspace = tempfile::tempdir().unwrap();
+    let mount = Mount {
+        source: workspace.path().to_path_buf(),
+        target: "/workspace".into(),
+        read_only: false,
+        directory: fs::File::open(workspace.path()).unwrap(),
+    };
+    let stage = staging::register(&mount, &session, 0).unwrap();
+    let stage = workspace.path().join(stage.directory.file_name().unwrap());
+    fs::write(stage.join("incomplete"), b"staged data").unwrap();
+    fs::write(workspace.path().join("published"), b"kept").unwrap();
+
+    // Simulate interrupted asset staging in an old generation. Only vms/ is scanned.
+    let assets = generation.join("vm-assets/incomplete-install");
+    fs::create_dir_all(&assets).unwrap();
+    fs::write(assets.join("backend.json"), b"not a VM journal").unwrap();
+    let home = session.join("runtime");
+    fs::create_dir(&home).unwrap();
+    let config = br#"{"paths":{"msb":"/missing/msb","libkrunfw":"/missing/libkrunfw"}}"#;
+    fs::write(home.join("config.json"), config).unwrap();
+
+    reclaim_generation(&generation).unwrap();
+    assert!(!stage.exists());
+    assert!(assets.exists());
+    assert!(home.join("db/msb.db").is_file());
+    // The SDK catalog must finish removing its sidecars before directory reclamation.
+    assert!(!home.join("db/msb.db-wal").exists());
+    assert!(!home.join("db/msb.db-shm").exists());
+    assert_eq!(fs::read(home.join("config.json")).unwrap(), config);
+    assert!(!generation.join("vm-assets/microsandbox").exists());
+    let cache = generation.join("vm-assets/microsandbox-images");
+    assert!(!cache.exists()); // Reopening a Session does not create the cache.
+    fs::create_dir(&cache).unwrap();
+    fs::write(cache.join("backend.json"), b"not a VM journal").unwrap();
+    reclaim_generation(&generation).unwrap();
+    assert_eq!(
+        fs::read(cache.join("backend.json")).unwrap(),
+        b"not a VM journal"
+    );
+
+    let stage = staging::register(&mount, &session, 0).unwrap();
+    let stage = workspace.path().join(stage.directory.file_name().unwrap());
+    fs::write(stage.join("incomplete"), b"staged data").unwrap();
+    let state = crate::runtime::RuntimeState::prepare(parent.path()).unwrap();
+    assert!(!stage.exists());
+    assert!(!cache.exists());
+    assert!(!generation.exists());
+    assert!(state.generation().exists());
+    assert_eq!(
+        fs::read(workspace.path().join("published")).unwrap(),
+        b"kept"
+    );
+}
+
 fn worker() -> WorkerConfig {
     WorkerConfig {
         computer_use: false,
@@ -186,7 +249,9 @@ async fn smoke(kind: eip::VmBackend, image: Option<&str>) {
         std::env::var_os("A13N_ENVD_TEST_BINARY")
             .expect("build Envd and set A13N_ENVD_TEST_BINARY"),
     );
-    let directory = tempfile::tempdir().unwrap();
+    let generation = private_test_dir();
+    let directory = generation.path().join("vms/session-smoke");
+    fs::create_dir_all(&directory).unwrap();
     let mut isolation = isolation(kind);
     isolation.memory_mib = 1024;
     if let Some(image) = image {
@@ -195,7 +260,7 @@ async fn smoke(kind: eip::VmBackend, image: Option<&str>) {
     let mut plan = Plan::prepare(
         &isolation,
         worker(),
-        directory.path(),
+        &directory,
         Some(&executable),
         &Sandbox::Disabled {},
         &[],
@@ -203,7 +268,9 @@ async fn smoke(kind: eip::VmBackend, image: Option<&str>) {
     )
     .await
     .unwrap();
-    let mut backend = Backend::new(kind, &plan.home).await.unwrap();
+    let mut backend = Backend::new(kind, generation.path(), &plan.home)
+        .await
+        .unwrap();
     // Always remove the VM before propagating a failed assertion or RPC error.
     let result: io::Result<(super::super::worker::WorkerReady, bool)> = async {
         backend.start(&plan, &|_| Ok(())).await?;
@@ -269,7 +336,9 @@ async fn mounts_read_only_and_read_write(kind: eip::VmBackend) {
         std::env::var_os("A13N_ENVD_TEST_BINARY")
             .expect("build Envd and set A13N_ENVD_TEST_BINARY"),
     );
-    let directory = tempfile::tempdir().unwrap();
+    let generation = private_test_dir();
+    let directory = generation.path().join("vms/session-mounts");
+    fs::create_dir_all(&directory).unwrap();
     let workspace = tempfile::tempdir().unwrap();
     let mut isolation = isolation(kind);
     for (name, access) in [
@@ -290,7 +359,7 @@ async fn mounts_read_only_and_read_write(kind: eip::VmBackend) {
     let mut plan = Plan::prepare(
         &isolation,
         worker(),
-        directory.path(),
+        &directory,
         Some(&executable),
         &Sandbox::Disabled {},
         &[],
@@ -298,7 +367,9 @@ async fn mounts_read_only_and_read_write(kind: eip::VmBackend) {
     )
     .await
     .unwrap();
-    let mut backend = Backend::new(isolation.backend, &plan.home).await.unwrap();
+    let mut backend = Backend::new(isolation.backend, generation.path(), &plan.home)
+        .await
+        .unwrap();
     let result: io::Result<Client> = async {
         backend.start(&plan, &|_| Ok(())).await?;
         let client = plan.connect().await?;
@@ -331,7 +402,7 @@ async fn mounts_read_only_and_read_write(kind: eip::VmBackend) {
         Ok(client)
     }.await;
     backend.remove().await.expect("remove test VM");
-    staging::reclaim(directory.path()).unwrap();
+    staging::reclaim(&directory).unwrap();
     result.unwrap().shutdown();
     assert_eq!(
         fs::read(workspace.path().join("rw/api-published")).unwrap(),
@@ -421,7 +492,7 @@ async fn bootstrap_failure_reports_stage_resources_and_remedy_without_echoing_sd
     assert_eq!(fs::read(plan.control.join("envd")).unwrap(), b"worker");
     let error = plan.failure(
         "bootstrap_copy",
-        "failed to write temp file: No space left on device (os error 28)",
+        "failed to unpack file: No space left on device (os error 28)",
     );
     assert_eq!(error.kind(), io::ErrorKind::Other);
     let message = error.to_string();
@@ -430,7 +501,7 @@ async fn bootstrap_failure_reports_stage_resources_and_remedy_without_echoing_sd
         "bootstrap_copy",
         "memory_mib=512",
         "worker_bytes=6",
-        "increase memory_mib",
+        "use a smaller worker executable",
     ] {
         assert!(message.contains(expected), "{message}");
     }

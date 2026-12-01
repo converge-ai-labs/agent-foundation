@@ -22,7 +22,12 @@ import { Link, useLocation, useNavigate, useSearchParams } from "react-router";
 import { useTranslation } from "../i18n";
 import { errorMessage } from "../i18n/error-message";
 import { composerMessage } from "./composer-messages";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  skipToken,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { Folder } from "@phosphor-icons/react";
 import { Button, SearchPicker } from "a13n-ui";
 import {
@@ -364,60 +369,65 @@ function NewConversation({
     path: { agent_id: acpAgent ?? "" },
     query: { project_id: acpProject },
   };
-  const acpQueryKey = ["new-acp-options", draft.threadId, acpKey] as const;
-  const acp = useQuery<Schema<"AcpOptionsPreview">>({
-    queryKey: acpQueryKey,
-    enabled: acpEnabled,
+  const savedAcp = draft.acp?.key === acpKey ? draft.acp.selection : undefined;
+  const override = Object.keys(savedAcp?.values ?? {}).length
+    ? savedAcp
+    : undefined;
+  const acpBaseKey = ["acp-agent-options", acpKey] as const;
+  const acpBase = useQuery<Schema<"AcpOptionsPreview">>({
+    queryKey: acpBaseKey,
+    enabled: acpEnabled && !override,
     retry: false,
     refetchOnWindowFocus: false,
     staleTime: ({ state }) =>
       acpModelOption(state.data?.options) ? Infinity : 0,
-    queryFn: async ({ signal }) => {
-      const base = await result(
+    queryFn: ({ signal }) =>
+      result(
         transport.client.GET("/api/acp-agents/{agent_id}/options", {
           params: acpParams,
           signal,
         }),
-      );
-      const saved = draft.acp?.key === acpKey ? draft.acp.selection : undefined;
-      if (
-        saved?.scope === base.scope &&
-        Object.keys(saved.values ?? {}).length
-      ) {
-        try {
-          return await result(
+      ),
+  });
+  const acpQueryKey = ["new-acp-options", draft.threadId, acpKey] as const;
+  const acpOverride = useQuery<Schema<"AcpOptionsPreview">>({
+    queryKey: acpQueryKey,
+    enabled: acpEnabled && !!override,
+    retry: false,
+    refetchOnWindowFocus: false,
+    staleTime: ({ state }) =>
+      acpModelOption(state.data?.options) ? Infinity : 0,
+    queryFn: override
+      ? ({ signal }) =>
+          result(
             transport.client.POST("/api/acp-agents/{agent_id}/options", {
               params: acpParams,
               signal,
-              body: { selection: saved },
+              body: { selection: override },
             }),
-          );
-        } catch (error) {
-          if (
-            !(error instanceof ApiError) ||
-            error.code !== "acp_option_invalid"
           )
-            throw error;
-          if (
-            !acpModelOption(base.options) &&
-            Object.keys(saved.values ?? {}).some(
-              (key) => !base.options.some((option) => option.id === key),
-            )
-          )
-            return base;
-        }
-      }
-      if (
-        saved &&
-        activeAcpKey.current === acpKey &&
-        draft.acp?.selection === saved
-      ) {
-        draft.acp = undefined;
-        draft.save();
-      }
-      return base;
-    },
+      : skipToken,
   });
+  const overrideError = acpOverride.error;
+  const resettingOverride =
+    !!override &&
+    overrideError instanceof ApiError &&
+    overrideError.code === "acp_option_invalid";
+  useEffect(() => {
+    if (resettingOverride && draft.acp?.selection === override) {
+      draft.acp = undefined;
+      draft.save();
+      composerDraft.notify();
+      void queries.invalidateQueries({
+        queryKey: ["acp-agent-options", acpKey],
+        exact: true,
+      });
+    }
+  }, [acpKey, composerDraft, draft, override, resettingOverride, queries]);
+  const acp = override ? acpOverride : acpBase;
+  const hasAcpModel = !!acpModelOption(acp.data?.options);
+  const acpReadError = resettingOverride ? null : acp.error;
+  const retryAcpOptions = () => void acp.refetch({ cancelRefetch: false });
   const acpChange = useMutation({
     mutationFn: ({
       change,
@@ -440,14 +450,34 @@ function NewConversation({
         }),
       ),
     onSuccess: async (updated, vars) => {
-      await queries.cancelQueries({ queryKey: vars.queryKey, exact: true });
-      if (activeAcpKey.current !== vars.key) return;
-      draft.acp = {
-        key: vars.key,
-        selection: { scope: updated.scope, values: updated.selections },
-      };
+      const { key, queryKey } = vars;
+      const baseKey = ["acp-agent-options", key];
+      await Promise.all([
+        queries.cancelQueries({ queryKey, exact: true }),
+        queries.cancelQueries({ queryKey: baseKey, exact: true }),
+      ]);
+      if (activeAcpKey.current !== key) return;
+      const selection = { scope: updated.scope, values: updated.selections };
+      if (Object.keys(updated.selections ?? {}).length) {
+        queries.setQueryData(queryKey, updated);
+        draft.acp = { key, selection };
+      } else {
+        draft.acp = undefined;
+        void queries.invalidateQueries({ queryKey: baseKey, exact: true });
+      }
       draft.save();
-      queries.setQueryData(vars.queryKey, updated);
+    },
+    onError: (error, vars) => {
+      if (error instanceof ApiError && error.code === "acp_option_invalid") {
+        void queries.invalidateQueries({
+          queryKey: ["acp-agent-options", vars.key],
+          exact: true,
+        });
+        void queries.invalidateQueries({
+          queryKey: vars.queryKey,
+          exact: true,
+        });
+      }
     },
   });
   const resetAcpChange = acpChange.reset;
@@ -509,10 +539,11 @@ function NewConversation({
     ? acpRunBlock({
         agentName: effectiveAgent?.name ?? acpAgent,
         hasData: acp.data !== undefined,
-        isFetching: acp.isFetching,
-        isError: acp.isError,
-        error: acp.error,
-        onRetryLoad: () => void acp.refetch(),
+        hasModel: hasAcpModel && !resettingOverride,
+        isFetching: acp.isFetching || resettingOverride,
+        isError: !resettingOverride && acp.isError,
+        error: acpReadError,
+        onRetryLoad: retryAcpOptions,
         updating: acpUpdating,
         updateError: acpUpdateError,
         onRetryUpdate:
@@ -799,12 +830,8 @@ function NewConversation({
                     change({ agent_id: value || null });
                   }}
                   onExternalOptionsOpen={() => {
-                    if (
-                      !draft.created &&
-                      !acpUpdating &&
-                      !acpModelOption(acp.data?.options)
-                    )
-                      void acp.refetch({ cancelRefetch: false });
+                    if (!draft.created && !acpUpdating && !hasAcpModel)
+                      retryAcpOptions();
                   }}
                   externalLoading={acpBlock?.kind === "loading"}
                   externalModel={acpOptionLabel(
@@ -829,9 +856,11 @@ function NewConversation({
                         key={acpKey}
                         options={acp.data?.options}
                         preset={effectiveAgent?.preset}
-                        loading={acp.isFetching}
-                        disabled={choicesDisabled || acpUpdating}
-                        error={acpUpdateError ?? acp.error}
+                        loading={acpBlock?.kind === "loading"}
+                        disabled={
+                          choicesDisabled || acpUpdating || resettingOverride
+                        }
+                        error={acpUpdateError ?? acpReadError}
                         onChange={(change) =>
                           acp.data &&
                           acpChange.mutate({
