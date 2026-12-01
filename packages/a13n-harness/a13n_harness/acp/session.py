@@ -89,6 +89,7 @@ class _SessionWire:
         self._prompt_request: object | None = None
         self.prompt_turn_id: str | None = None
         self._prompt_progress = False
+        self.prompt_offered = False
         self.prompt_rejected_before_progress = False
         self.disconnected = False
         self.legacy_model: schema.SessionConfigOptionSelect | None = None
@@ -109,6 +110,8 @@ class _SessionWire:
         elif method == "session/prompt":
             self._prompt_request = message["id"]
             self._prompt_progress = False
+            # Failure during the transport write cannot establish non-delivery.
+            self.prompt_offered = True
         elif method == "_session/set_model":
             message = {**message, "method": "session/set_model"}
         await self.channel.send(message)
@@ -137,6 +140,8 @@ class _SessionWire:
         if method is None and message.get("id") == self._prompt_request:
             self._prompt_request = None
             error = message.get("error")
+            if "result" in message:
+                self._prompt_progress = True
             self.prompt_rejected_before_progress = (
                 not self._prompt_progress
                 and isinstance(error, dict)
@@ -587,9 +592,21 @@ class AcpSessionRuntime:
         finally:
             await self.client._unbind(active)
 
+    @property
+    def prompt_offered(self) -> bool:
+        """Whether the latest prompt reached the transport write boundary."""
+        return self._wire.prompt_offered
+
+    @property
+    def prompt_showed_progress(self) -> bool:
+        """Whether the peer showed progress or returned a successful response."""
+        return self._wire._prompt_progress
+
     async def prompt(
         self, content: Sequence[PromptBlock], *, binding: AcpRunBinding, context: Sequence[str] = ()
     ) -> schema.PromptResponse:
+        self._wire.prompt_offered = False
+        self._wire._prompt_progress = False
         self.prompt_rejected_before_progress = self._wire.prompt_rejected_before_progress = False
         session_id = self._idle_session()
         self.client.binding = binding

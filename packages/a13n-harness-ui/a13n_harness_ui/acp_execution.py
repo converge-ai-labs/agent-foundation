@@ -76,6 +76,7 @@ from a13n_harness_ui.acp_sessions import (
     acp_options_scope,
     apply_acp_options,
 )
+from a13n_harness_ui.background_input import TOOL_COMPLETION_SOURCE, completion_input_ids
 from a13n_harness_ui.configuration.models import AcpAgentPreset, AcpAgentResource
 from a13n_harness_ui.conversation import input_excerpt
 from a13n_harness_ui.environment_paths import acp_skill_host_path
@@ -413,6 +414,8 @@ class AcpTurn(AbstractHarnessPlugin):
     saved: AcpSessionState | None = None
     persist: Callable[[AcpSessionState], Awaitable[None]] | None = None
     update_title: Callable[[str], Awaitable[None]] | None = None
+    mark_completion_uncertain: Callable[[tuple[str, ...]], Awaitable[None]] | None = None
+    restore_completion_unoffered: Callable[[tuple[str, ...]], Awaitable[None]] | None = None
     prewarm: bool = False
     restart: GracefulRestart | None = None
     resume_from_restart: bool = False
@@ -539,7 +542,7 @@ class AcpTurn(AbstractHarnessPlugin):
         blocks: list[PromptBlock] = []
         retained: list[ContentItem] = []
         for item in content_items(value) if value is not None else ():
-            if item.metadata.display or item.metadata.source_id == _INPUT_SURFACE_SOURCE:
+            if item.metadata.display or item.metadata.source_id in {_INPUT_SURFACE_SOURCE, TOOL_COMPLETION_SOURCE}:
                 retained.append(item)
             if item.metadata.source_id == _INPUT_SURFACE_SOURCE:
                 continue
@@ -640,8 +643,6 @@ class AcpTurn(AbstractHarnessPlugin):
                         try:
                             delivery = await runtime.steer(blocks)
                         except Exception:
-                            if allow_acp_queue:
-                                raise
                             # An exception after offering the wire request cannot establish non-delivery.
                             get_logger(__name__).warning("ACP steering outcome is unknown", exc_info=True)
                     if delivery == "accepted" and self._record_steer is not None:
@@ -901,8 +902,11 @@ class AcpTurn(AbstractHarnessPlugin):
                 if exchange.input.value is not None
                 else None
             )
+            completion_input = bool(retained_user_items) and all(
+                item.metadata.source_id == TOOL_COMPLETION_SOURCE for item in retained_user_items
+            )
             history = previous.message_history
-            messages = [*history, user_message] if user_message is not None else list(history)
+            messages = [*history, user_message] if user_message is not None and not completion_input else list(history)
             # The external agent runs its own model loop. This RunContext only
             # binds Host capabilities and never invokes a native model.
             run_context = RunContext(
@@ -1162,8 +1166,8 @@ class AcpTurn(AbstractHarnessPlugin):
 
                 pending_user_input = restart_state is not None and restart_state.pending_user_input
                 prior_conversation = _prior_conversation(history[:-1] if pending_user_input else history, active)
-                pending_user_input = pending_user_input or user_message is not None
-                prompted_this_turn = False
+                pending_user_input = pending_user_input or (user_message is not None and not completion_input)
+                prompted_this_turn = prompt_may_have_run = False
                 first_prompt_pending = not active.prompted or (
                     restart_state is not None and restart_state.first_prompt_pending
                 )
@@ -1197,34 +1201,69 @@ class AcpTurn(AbstractHarnessPlugin):
                         hidden: tuple[str, ...],
                         continuing: bool,
                     ) -> schema.PromptResponse:
-                        nonlocal dispatched, input_display
+                        nonlocal dispatched, input_display, prompt_may_have_run
                         steers = self._pending_steers if continuing else []
-                        if self._stop_requested or pause_before_prompt(None if steers else prompt):
+                        # Undispatched completion offers remain in the durable tool store for recovery.
+                        automatic_input = completion_input and not continuing
+                        if self._stop_requested or pause_before_prompt(None if steers or automatic_input else prompt):
                             return schema.PromptResponse(stop_reason="cancelled")
                         blocks = prompt
+                        completion_requests: list[tuple[int, list[ContentItem]]] = []
                         if continuing:
                             record_reply()
                             transcript.reset_reply()
-                        else:
-                            self._accepting_steer = True
-                            if self.on_ready is not None:
-                                group.start_soon(self.on_ready)
+                        if automatic_input:
+                            completion_requests.append((len(messages), retained_user_items))
                         if steers:
                             self._pending_steers = []
                             blocks = [block for steer in steers for block in steer.blocks]
                             for steer in steers:
-                                retain_steer(steer)
-                            input_display = Event()
-                            group.start_soon(publish_batch, steers, input_display)
-                        dispatched = True
+                                if any(item.metadata.source_id == TOOL_COMPLETION_SOURCE for item in steer.retained):
+                                    completion_requests.append((len(messages), steer.retained))
+                                else:
+                                    retain_steer(steer)
+                        ids = completion_input_ids(item for _, items in completion_requests for item in items)
                         try:
+                            if ids and self.mark_completion_uncertain is not None:
+                                # Fence the remote offer before it can outlive this process or checkpoint.
+                                with CancelScope(shield=True):
+                                    await self.mark_completion_uncertain(ids)
+                                if self._stop_requested or pause_before_prompt(None):
+                                    return schema.PromptResponse(stop_reason="cancelled")
+                            if steers:
+                                input_display = Event()
+                                group.start_soon(publish_batch, steers, input_display)
+                            if not continuing:
+                                self._accepting_steer = True
+                                if self.on_ready is not None:
+                                    group.start_soon(self.on_ready)
+                            dispatched = True
                             return await runtime.prompt(blocks, binding=binding, context=hidden)
                         finally:
+                            offered = (
+                                dispatched and runtime.prompt_offered and not runtime.prompt_rejected_before_progress
+                            )
+                            incorporated = offered and runtime.prompt_showed_progress
+                            prompt_may_have_run |= offered
+                            # Insert at the original input positions, before any native steer received in flight.
+                            for index, items in reversed(completion_requests):
+                                retained = (
+                                    items
+                                    if incorporated
+                                    else [item for item in items if item.metadata.source_id != TOOL_COMPLETION_SOURCE]
+                                )
+                                if retained:
+                                    messages.insert(index, replace(input_request(retained), run_id=context.run_id))
+                            if not offered and ids and self.restore_completion_unoffered is not None:
+                                with CancelScope(shield=True):
+                                    await self.restore_completion_unoffered(ids)
                             await wait_for_input_display()
                             input_display = None
 
                     while True:
-                        recovery_prompt = None if steering_next else prompt
+                        recovery_prompt = (
+                            None if steering_next or (completion_input and not prompted_this_turn) else prompt
+                        )
                         if self._stop_requested or pause_before_prompt(recovery_prompt):
                             self._accepting_steer = False
                             return schema.PromptResponse(stop_reason="cancelled")
@@ -1327,7 +1366,7 @@ class AcpTurn(AbstractHarnessPlugin):
                     except BaseException as exc:
                         transcript.finish(error="External ACP turn did not complete.")
                         await publish()
-                        if isinstance(exc, Exception) and (prompted_this_turn or native_accepted):
+                        if isinstance(exc, Exception) and (prompt_may_have_run or native_accepted):
                             # Preserve dispatched input and settled replies even when the
                             # next prompt fails and the session lease is retired.
                             record_reply()

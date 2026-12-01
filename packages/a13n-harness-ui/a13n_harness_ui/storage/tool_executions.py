@@ -23,6 +23,7 @@ from pydantic_ai.messages import ModelMessage, ModelRequest
 from sqlalchemy import and_, case, delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from a13n_harness_ui.background_input import completion_input_ids
 from a13n_harness_ui.errors import ObjectIntegrityError, ThreadError
 
 from .checkpoint_lock import checkpoint_lock
@@ -101,31 +102,33 @@ def state_completion_ids(state: HarnessState) -> tuple[str, ...]:
 
 def completion_ids(messages: Sequence[ModelMessage]) -> tuple[str, ...]:
     """Read Host-authored completion identities actually incorporated in history."""
-    result: set[str] = set()
-    for message in messages:
-        if not isinstance(message, ModelRequest):
-            continue
-        for item in request_input_content(message):
-            if item.metadata.source_id != "tool_execution.completion":
-                continue
-            ids = (item.metadata.model_extra or {}).get("execution_ids")
-            if isinstance(ids, list):
-                result.update(value for value in ids if isinstance(value, str))
-    return tuple(sorted(result))
+    return tuple(
+        sorted(
+            completion_input_ids(
+                item
+                for message in messages
+                if isinstance(message, ModelRequest)
+                for item in request_input_content(message)
+            )
+        )
+    )
 
 
 async def consume_completions(session: AsyncSession, thread_id: str, execution_ids: Sequence[str]) -> None:
     """Join the checkpoint transaction that incorporates completion input."""
     if execution_ids:
-        rows = await session.scalars(
-            select(ToolExecutionHeadRecord).where(
+        rows = await session.execute(
+            select(ToolExecutionHeadRecord, _EXTERNAL_KIND.is_not(None)).where(
                 ToolExecutionHeadRecord.thread_id == thread_id,
                 ToolExecutionHeadRecord.execution_id.in_(execution_ids),
                 ToolExecutionHeadRecord.completion_state.in_(("pending", "uncertain")),
             )
         )
         at = datetime.now(UTC)
-        for row in rows:
+        for row, external in rows:
+            if external:
+                # External notices carry the result inline; ordinary notices carry only a reference.
+                row.delivery_acknowledged = True
             consumed(row, at)
 
 
