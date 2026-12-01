@@ -18,7 +18,6 @@ from a13n_harness import (
     ModelRecoveryPolicy,
     RunConfiguration,
     SubagentDefinition,
-    TaskSummaryReminder,
 )
 from a13n_harness.capabilities import (
     AsyncUserInteractionCapability,
@@ -30,6 +29,7 @@ from a13n_harness.capabilities import (
 )
 from a13n_harness.capabilities.memory import FileMemoryCapability, FileMount, MemoryCursors
 from a13n_harness.capabilities.tool_review import AgentToolReviewer, ToolReviewConfig
+from a13n_harness.context import TaskSummaryReminderMode
 from a13n_harness.environment.models import FILE_EXECUTION_ACTIONS
 from a13n_harness.errors import HarnessError, PluginError
 from a13n_harness.mcp import UnavailableMCPToolset
@@ -125,10 +125,10 @@ class ReconstructedAgent:
     api_keys: ApiKeyStore | None = None
     new_run_summary_reminder: bool = False
 
-    def task_summary_reminder(self, *, initial_input: bool) -> TaskSummaryReminder | None:
-        if not self.new_run_summary_reminder:
-            return None
-        return TaskSummaryReminder(max_threshold_tokens=64_000, initial_input=initial_input)
+    def task_summary_reminder(self, *, initial_input: bool) -> TaskSummaryReminderMode | None:
+        if self.new_run_summary_reminder:
+            return "initial_input" if initial_input else "inline_children"
+        return None
 
     def fresh_web_binding(self) -> WebBinding | None:
         if self.web_configuration is None:

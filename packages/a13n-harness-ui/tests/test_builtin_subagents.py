@@ -272,13 +272,12 @@ async def test_retained_generation_decodes_historical_markdown_models_without_ch
 async def test_native_delegate_wait_and_linked_resume_use_captured_inherited_or_agent_recipe(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, child_name: str, inject_apps: bool
 ) -> None:
-    from a13n_harness.model_context import user_prompt_content
     from a13n_harness_ui.app import open_harness_ui_app
     from a13n_harness_ui.environment_bindings import EnvironmentSelectionPatch
     from a13n_harness_ui.model_runtime import HarnessUiModelResolver
     from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
     from a13n_harness_ui.surfaces import NewThreadDefaults, RootOperationStatus
-    from pydantic_ai.messages import ModelRequest, TextContent, ToolReturnPart, UserPromptPart
+    from pydantic_ai.messages import ModelRequest, ToolReturnPart
     from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 
     path = _source(tmp_path, ("explorer",))
@@ -307,7 +306,6 @@ async def test_native_delegate_wait_and_linked_resume_use_captured_inherited_or_
     parent_path = tmp_path / "agents/main.yaml"
     parent = yaml.safe_load(parent_path.read_text())
     parent["subagents"] = [{"agent": "agent-worker"}]
-    parent["capabilities"] = [{"capability": "handoff"}]
     parent_path.write_text(yaml.safe_dump(parent))
     (tmp_path / "agents/worker.yaml").write_text(
         yaml.safe_dump(
@@ -317,26 +315,17 @@ async def test_native_delegate_wait_and_linked_resume_use_captured_inherited_or_
                 "id": "agent-worker",
                 "name": "Worker",
                 "model": "model-worker",
-                "capabilities": [{"capability": "handoff"}],
             }
         )
     )
-    main_model = tmp_path / "models/main.yaml"
-    model = yaml.safe_load(main_model.read_text())
-    model["model_characteristics"] = {
-        "context_window_tokens": 200_000,
-        "proactive_context_management_threshold": 0,
-    }
-    main_model.write_text(yaml.safe_dump(model))
+    model = yaml.safe_load((tmp_path / "models/main.yaml").read_text())
     model.update(id="model-worker", route="openai:gpt-4.1")
     (tmp_path / "models/worker.yaml").write_text(yaml.safe_dump(model))
     document = yaml.safe_load(path.read_text())
     document["agent_creation"] = {"allowed_models": [] if child_name == "explorer" else ["model-worker"]}
-    document.setdefault("webui", {})["new_run_summary_reminder"] = True
     path.write_text(yaml.safe_dump(document))
     calls = 0
     child_models = []
-    child_reminders = []
     memory_restores = []
     from a13n_harness_ui.composition import AgentReconstructor
     from a13n_harness_ui.storage import StoredChildCheckpoint
@@ -359,17 +348,6 @@ async def test_native_delegate_wait_and_linked_resume_use_captured_inherited_or_
             nonlocal calls
             if "delegate" not in {tool.name for tool in info.function_tools}:
                 child_models.append(recipe.model_id)
-                request = messages[-1]
-                assert isinstance(request, ModelRequest)
-                child_reminders.append(
-                    any(
-                        "Last observed context:" in item.content
-                        for part in request.parts
-                        if isinstance(part, UserPromptPart)
-                        for item in user_prompt_content(part)
-                        if isinstance(item, TextContent)
-                    )
-                )
                 yield "Child completed."
                 return
             calls += 1
@@ -460,7 +438,6 @@ async def test_native_delegate_wait_and_linked_resume_use_captured_inherited_or_
         assert sum(run.totals.model_requests for run in usage.recent_runs if run.descendant) == 2
 
     assert child_models == (["model-main"] if child_name == "explorer" else ["model-worker"]) * 2
-    assert child_reminders == [False, True]
 
 
 @pytest.mark.parametrize("tool_name", ["subagent_info", "resume_subagent"])

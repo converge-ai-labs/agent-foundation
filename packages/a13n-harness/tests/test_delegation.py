@@ -25,7 +25,6 @@ from a13n_harness import (
     HarnessState,
     RunBindings,
     SubagentDefinition,
-    TaskSummaryReminder,
 )
 from a13n_harness import AgentSpec as HarnessAgentSpec
 from a13n_harness.capabilities import (
@@ -44,7 +43,6 @@ from a13n_harness.environment.advanced import (
     EmptyEnvironmentRuntime,
 )
 from a13n_harness.errors import StateError
-from a13n_harness.model_context import user_prompt_content
 from a13n_harness.plugins import (
     PluginRunExchange,
     PluginRunNext,
@@ -71,7 +69,6 @@ from pydantic_ai.messages import (
     ModelRequest,
     ModelResponse,
     RetryPromptPart,
-    TextContent,
     ToolReturnPart,
     UserPromptPart,
 )
@@ -559,13 +556,7 @@ async def test_inline_child_receives_summary_reminder_on_linked_resume() -> None
         final_request = messages[-1]
         assert isinstance(final_request, ModelRequest)
         reminders.append(
-            any(
-                "Last observed context:" in item.content
-                for part in final_request.parts
-                if isinstance(part, UserPromptPart)
-                for item in user_prompt_content(part)
-                if isinstance(item, TextContent)
-            )
+            any(item.metadata.source_id == "a13n.handoff" for item in request_input_content(final_request))
         )
         yield "child-done"
 
@@ -581,13 +572,12 @@ async def test_inline_child_receives_summary_reminder_on_linked_resume() -> None
         capabilities=(HandoffCapability(),),
     )
     parent = HarnessBuilder().build(_parent_definition(child, FunctionModel(stream_function=_delegating_parent)))
-    reminder = TaskSummaryReminder(max_threshold_tokens=64_000)
     first = await parent.run(
-        "First delegated task", bindings=replace(_bindings_factory(), task_summary_reminder=reminder)
+        "First delegated task", bindings=replace(_bindings_factory(), task_summary_reminder="inline_children")
     )
     second = await parent.run(
         "Next delegated task",
-        bindings=replace(_bindings_factory(), task_summary_reminder=reminder),
+        bindings=replace(_bindings_factory(), task_summary_reminder="inline_children"),
         previous_state=first.state,
     )
 

@@ -21,7 +21,7 @@ if TYPE_CHECKING:
     from a13n_harness.codeact.state import CodeActStateOwner
     from a13n_harness.configuration import RunConfiguration
     from a13n_harness.content import ContentItem, ContentMetadata
-    from a13n_harness.context import AgentContext, RequestContext, RunBindings, TaskSummaryReminder
+    from a13n_harness.context import AgentContext, RequestContext, RunBindings
     from a13n_harness.environment import (
         EnvironmentConnector,
         EnvironmentEntry,
@@ -123,7 +123,6 @@ _EXPORTS = {
         "AgentContext",
         "RequestContext",
         "RunBindings",
-        "TaskSummaryReminder",
     ),
     "a13n_harness.content": ("ContentItem", "ContentMetadata"),
     "a13n_harness.environment": (

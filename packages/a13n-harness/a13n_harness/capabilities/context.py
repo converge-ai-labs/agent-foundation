@@ -117,6 +117,7 @@ _FILE_CONTEXT_OPEN = '<file-context source="a13n-harness">'
 _FILE_CONTEXT_CLOSE = "</file-context>"
 _HANDOFF_REMINDER_OPEN = '<context-reminder source="a13n.handoff">'
 _HANDOFF_REMINDER_CLOSE = "</context-reminder>"
+_NEW_TASK_SUMMARY_THRESHOLD_CEILING = 64_000
 
 
 class RuntimeContextConfiguration(BaseModel):
@@ -732,7 +733,6 @@ class HandoffCapability(AbstractModelContextCapability):
         self.configuration = (configuration or HandoffConfiguration()).model_copy(deep=True)
         self._context: AgentContext | None = None
         self._toolset: HandoffToolset | None = None
-        self._initial_reminder_pending = False
 
     def get_ordering(self) -> CapabilityOrdering:
         return CapabilityOrdering(
@@ -747,10 +747,6 @@ class HandoffCapability(AbstractModelContextCapability):
             return existing
         replacement = HandoffCapability(self.configuration)
         replacement._context = ctx.deps
-        reminder = ctx.deps.task_summary_reminder
-        replacement._initial_reminder_pending = bool(
-            reminder is not None and reminder.initial_input and ctx.deps.deferred_resume is None
-        )
         restored = await ctx.deps.state.read(
             HANDOFF_CAPABILITY_ID,
             _HandoffState,
@@ -786,17 +782,26 @@ class HandoffCapability(AbstractModelContextCapability):
         handler: ModelContextNext,
     ) -> ModelContextProjection:
         projection = await handler(request)
-        initial_input = self._initial_reminder_pending and request.kind is ModelContextRequestKind.INPUT
-        self._initial_reminder_pending = False
         if not self.configuration.include_summary_reminder:
             return projection
+        initial_input = (
+            request.kind is ModelContextRequestKind.INPUT
+            and ctx.run_step == 1
+            and ctx.deps.task_summary_reminder == "initial_input"
+            and ctx.deps.deferred_resume is None
+            and ctx.deps._model_input.source == "user"
+            and ctx.deps._model_input.content is not None
+        )
+        threshold = self.configuration.summary_reminder_tokens
         if initial_input:
-            reminder = _new_task_summary_reminder(ctx)
+            # The implicit zero for legacy tool-result reminders is not a known initial-input threshold.
+            if "summary_reminder_tokens" not in self.configuration.model_fields_set:
+                return projection
+            reminder = _new_task_summary_reminder(ctx, min(threshold, _NEW_TASK_SUMMARY_THRESHOLD_CEILING))
             if reminder is None:
                 return projection
         elif request.kind is ModelContextRequestKind.TOOL_RESULTS:
             latest_request_tokens = _latest_request_tokens(ctx.messages)
-            threshold = self.configuration.summary_reminder_tokens
             if threshold > 0 and (latest_request_tokens is None or latest_request_tokens < threshold):
                 return projection
             reminder = (
@@ -831,8 +836,6 @@ class HandoffCapability(AbstractModelContextCapability):
     ) -> ModelRequestContext:
         if ctx.deps._compacting:
             return request_context
-        if self._initial_reminder_pending and _requires_exact_boundary(ctx, request_context.messages):
-            self._initial_reminder_pending = False
         prepared = await self._restore_history(ctx, request_context)
         if prepared is not request_context:
             from a13n_harness.tools.discovery import finish_discovery_replacement
@@ -849,7 +852,6 @@ class HandoffCapability(AbstractModelContextCapability):
         response: ModelResponse,
     ) -> ModelResponse:
         del request_context
-        self._initial_reminder_pending = False
         from a13n_harness.recovery import is_primary_output_limit
 
         if is_primary_output_limit(ctx, response):
@@ -1677,21 +1679,15 @@ def _xml_attribute(value: str) -> str:
     return rendered.split('path="', 1)[1].split('"', 1)[0]
 
 
-def _new_task_summary_reminder(ctx: RunContext[AgentContext]) -> str | None:
-    from a13n_harness.spec import HarnessModelCharacteristics
-
-    policy = ctx.deps.task_summary_reminder
+def _new_task_summary_reminder(ctx: RunContext[AgentContext], threshold: int) -> str | None:
     tool = ctx.tools.get("summarize")
-    if policy is None or tool is None or (tool.metadata or {}).get(HANDOFF_TOOL_METADATA_KEY) is not True:
+    if tool is None or (tool.metadata or {}).get(HANDOFF_TOOL_METADATA_KEY) is not True:
         return None
-    characteristics = ctx.deps.model_characteristics or HarnessModelCharacteristics()
-    ratio = characteristics.proactive_context_management_threshold
-    window = ctx.model.context_window if ctx.model is not None else None
-    window = window or characteristics.context_window_tokens
+    characteristics = ctx.deps.model_characteristics
+    configured_window = characteristics.context_window_tokens if characteristics is not None else None
+    window = configured_window or ctx.model.context_window
     tokens = _latest_request_tokens(ctx.messages)
-    if ratio is None or window is None or tokens is None:
-        return None
-    if tokens < min(policy.max_threshold_tokens, int(window * ratio)):
+    if window is None or tokens is None or tokens < threshold:
         return None
     return (
         f"Last observed context: {tokens:,} tokens. Model context window: {window:,} tokens ({tokens / window:.0%}).\n"

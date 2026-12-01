@@ -513,7 +513,7 @@ Listing and search cover the server's accepted root Threads with bounded retaine
 
 ### New-task summary reminders
 
-The WebUI exposes **Suggest summarizing before a new task** in **Settings → Chats → Context**. With the switch enabled, native root Runs mark a human submission or a cross-Thread task that starts a new Run. Linked subagent resume marks the child's new task. Each destination applies the [Harness reminder rule](../a13n-harness/09-context-and-memory.md#new-task-summary-reminder) using its own selected history, effective model, and a ceiling of 64,000 tokens. Active steering and automatic recovery or completion delivery omit the new-task marker.
+The WebUI exposes **Suggest summarizing before a new task** in **Settings → Chats → Context**. With the switch enabled, native root Runs mark a human submission or a cross-Thread task that starts a new Run. Linked subagent resume marks the child's new task. Each destination applies the [Harness reminder rule](../a13n-harness/09-context-and-memory.md#new-task-summary-reminder) using its own selected history and model. Active steering and automatic recovery or completion delivery omit the new-task marker.
 
 ### Thread Link Tools
 

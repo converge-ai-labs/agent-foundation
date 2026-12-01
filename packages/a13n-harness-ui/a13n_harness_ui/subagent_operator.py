@@ -1471,9 +1471,7 @@ class HarnessUiSubagentOperator(SubagentOperator):
             tool_execution=self._tool_executions.runtime if self._tool_executions is not None else None,
             codeact_state=self._tool_executions.state(state.thread_id) if self._tool_executions is not None else None,
             configuration=reconstructed.run_configuration,
-            task_summary_reminder=reconstructed.task_summary_reminder(
-                initial_input=task_input and deferred_resume is None
-            ),
+            task_summary_reminder=reconstructed.task_summary_reminder(initial_input=task_input),
             instance=AgentInstanceContext(
                 identity=identity,
                 agent_instance_id=agent_instance_id,

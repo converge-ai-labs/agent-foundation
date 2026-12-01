@@ -20,9 +20,9 @@ pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("migrated_databases")]
 
 
 async def test_new_run_summary_reminder_applies_to_chat_input_and_worker_tasks(tmp_path: Path, monkeypatch) -> None:
-    from a13n_harness.model_context import user_prompt_content
+    from a13n_harness.content import request_input_content
     from a13n_harness_ui.model_runtime import HarnessUiModelResolver
-    from pydantic_ai.messages import ModelRequest, TextContent, UserPromptPart
+    from pydantic_ai.messages import ModelRequest
     from pydantic_ai.models.function import FunctionModel
 
     root = coordinator_configuration(tmp_path)
@@ -45,15 +45,7 @@ async def test_new_run_summary_reminder_applies_to_chat_input_and_worker_tasks(t
     async def stream(messages, info):
         request = messages[-1]
         assert isinstance(request, ModelRequest)
-        reminders.append(
-            any(
-                "Last observed context:" in item.content
-                for part in request.parts
-                if isinstance(part, UserPromptPart)
-                for item in user_prompt_content(part)
-                if isinstance(item, TextContent)
-            )
-        )
+        reminders.append(any(item.metadata.source_id == "a13n.handoff" for item in request_input_content(request)))
         yield "Done."
 
     async def model(self, context, model_id):

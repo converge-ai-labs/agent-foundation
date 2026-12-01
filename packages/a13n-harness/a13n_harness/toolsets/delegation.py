@@ -563,7 +563,6 @@ def _create_inline_child_bindings(
     from a13n_harness.tools.policy import INVOCATION_POLICY_CAPABILITY_ID, InvocationPolicyCapability
 
     parent = ctx.deps
-    summary_reminder = parent.task_summary_reminder
     identity = derive_child_identity(
         parent.identity,
         child.definition.definition_id,
@@ -593,7 +592,9 @@ def _create_inline_child_bindings(
         usage_reporter=parent.usage_reporter,
         toolset_instructions=parent._toolset_instructions_override,
         task_summary_reminder=(
-            replace(summary_reminder, initial_input=continuation) if summary_reminder is not None else None
+            ("initial_input" if continuation else "inline_children")
+            if parent.task_summary_reminder is not None
+            else None
         ),
         deferred_tools_supported=False,
         unattended=parent.unattended,
