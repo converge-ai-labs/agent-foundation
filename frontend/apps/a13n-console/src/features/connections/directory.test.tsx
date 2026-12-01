@@ -7,6 +7,7 @@ import { NewConnection } from "./new";
 
 const http = vi.hoisted(() => ({ GET: vi.fn() }));
 vi.mock("../../auth/context", () => ({
+  useAuth: () => ({ data: { user: { value: { id: "usr_test" } } } }),
   useClient: () => ({ http, workspace: () => http }),
 }));
 vi.mock("../../layout/workspace", () => ({

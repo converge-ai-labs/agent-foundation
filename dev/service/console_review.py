@@ -114,10 +114,6 @@ async def serve(
 ) -> None:
     initialized = await initialize(database)
     control_port, worker_port, console_port = [available_port() for _ in range(3)]
-    async with httpx2.AsyncClient(trust_env=False) as peer:
-        await peer.post(
-            composio_url + "/fixture/control", json={"verifier_url": f"http://localhost:{console_port}/managed/verify"}
-        )
     environment = {name: value for name, value in os.environ.items() if not name.startswith("A13N_")}
     processes = []
     config = directory / "service.toml"

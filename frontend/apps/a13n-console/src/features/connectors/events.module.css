@@ -85,3 +85,25 @@
   font-size: 13px;
   margin-bottom: 8px;
 }
+
+.eventChoices {
+  border: 1px solid var(--a13n-border-soft);
+  border-radius: 12px;
+}
+.eventChoice {
+  display: grid;
+  gap: 8px;
+  padding: 14px;
+}
+.eventChoice + .eventChoice {
+  border-top: 1px solid var(--a13n-border-soft);
+}
+.eventChoice fieldset {
+  padding-top: 8px;
+  container-type: inline-size;
+}
+.eventLabel {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}

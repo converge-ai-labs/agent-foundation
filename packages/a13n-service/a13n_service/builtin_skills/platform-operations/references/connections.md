@@ -1,6 +1,6 @@
 # Connections
 
-Use `list_connections` and `get_connection` to read non-secret settings, readiness and version. `create_connection` takes `type`, `name`, typed `configuration`, `auth` and, for a connector, `connector_provider_id`. MCP configuration contains its URL, tool selection, header names and OAuth client settings; connector configuration names an app and action selection. Credentials, client secrets and connector-specific setup values are never model arguments.
+Use `list_connections` and `get_connection` to read non-secret settings, readiness and version. `create_connection` takes `type`, `name`, typed `configuration`, `auth` and, for a connector, `connector_provider_id`. MCP configuration contains its URL, tool selection, header names and OAuth client settings; connector configuration names an app and action selection. An explicit empty `actions` list exposes no tools and allows an event-only connection. Credentials, client secrets and connector-specific setup values are never model arguments.
 
 `update_connection` takes `connection_id`, the observed `expected_version` and only intended non-secret changes. Omitted settings and credentials survive. Changing the server, authentication binding or app can invalidate authorization under the existing resource rules. Check the returned readiness after every change. `revoke_connection` returns local state and the remote revocation outcome; do not infer that upstream access ended when it reports failure or skipped work.
 
@@ -18,7 +18,7 @@ MCP `configuration.authority` controls server instructions in subsequent Attempt
 
 ## Connector events
 
-Connector events are built into Service. Direct users to the Connection's **Events** tab for shared callback setup, dynamic event selection and subscriptions; no App installation is needed. An administrator configures the Provider callback and can select a service account and Agent, plus an existing Session (`new_thread` with `session_id`) or Thread (`thread` with `thread_id`). New Threads share the selected Session; fixed Threads queue events for subsequent Runs and retain their history. Keep signing keys and Provider credentials out of model arguments.
+Connector events are built into Service. Users can select and configure events during connection setup, including without tools; authorization completes before subscriptions are created. Direct users to the Connection's **Events** tab for shared callback setup and subscription management; no App installation is needed. An administrator configures the Provider callback and can select a service account and Agent, plus an existing Session (`new_thread` with `session_id`) or Thread (`thread` with `thread_id`). New Threads share the selected Session; fixed Threads queue events for subsequent Runs and retain their history. Keep signing keys and Provider credentials out of model arguments.
 
 Management MCP exposes `list_connector_event_types`, `get_connector_event_type`, `get_connector_event_webhook`, `list_connector_triggers`, `get_connector_trigger`, `list_connector_events` and `get_connector_event` when that surface is available. These operations are not added to the Agent's platform-tools catalog. Use the documented HTTP API or Console for mutations. Discover actual event names and parameter schemas; do not guess them.
 

@@ -32,7 +32,7 @@ class ConnectorConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     app: ConnectorKey
-    actions: Annotated[tuple[ActionName, ...], AfterValidator(unique)] = Field(min_length=1, max_length=MAX_TOOLS)
+    actions: Annotated[tuple[ActionName, ...], AfterValidator(unique)] = Field(max_length=MAX_TOOLS)
     setup: dict[str, JsonValue] = Field(default_factory=dict)
 
 

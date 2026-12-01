@@ -5893,7 +5893,6 @@
               "type": "string"
             },
             "maxItems": 128,
-            "minItems": 1,
             "title": "Actions",
             "type": "array"
           },

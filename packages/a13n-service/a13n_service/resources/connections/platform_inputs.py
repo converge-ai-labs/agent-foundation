@@ -25,7 +25,7 @@ from a13n_service.resources.connections.schemas import (
 class ConnectorChoice(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     app: ConnectorKey
-    actions: tuple[ActionName, ...] = Field(min_length=1, max_length=MAX_TOOLS)
+    actions: tuple[ActionName, ...] = Field(max_length=MAX_TOOLS)
 
 
 class ConnectionCreation(BaseModel):
@@ -64,7 +64,7 @@ class ConnectionChanges(BaseModel):
     oauth: OAuthSettings | None = None
     forward_context_headers: bool | None = None
     app: ConnectorKey | None = None
-    actions: tuple[ActionName, ...] | None = Field(default=None, min_length=1, max_length=MAX_TOOLS)
+    actions: tuple[ActionName, ...] | None = Field(default=None, max_length=MAX_TOOLS)
 
     @model_validator(mode="after")
     def clearable(self) -> Self:

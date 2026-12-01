@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { Schema } from "../../shared/api";
 import { ConnectionSetup } from "./setup";
+import { subscriptionStore } from "./event-drafts";
 const mocks = vi.hoisted(() => ({
   POST: vi.fn(),
   GET: vi.fn(),
@@ -12,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   start: vi.fn(),
 }));
 vi.mock("../../auth/context", () => ({
+  useAuth: () => ({ data: { user: { value: { id: "usr_test" } } } }),
   useClient: () => ({
     http: { POST: mocks.POST, GET: mocks.GET, PATCH: mocks.PATCH },
     workspace: () => ({ POST: mocks.POST, GET: mocks.GET, PATCH: mocks.PATCH }),
@@ -22,6 +24,7 @@ vi.mock("../connections/authorization-context", () => ({
 }));
 vi.mock("../../layout/workspace", () => ({
   useWorkspace: () => ({
+    can: () => true,
     basePath: "/workspace/design",
     workspace: { id: "ws_test", name: "Design" },
   }),
@@ -35,6 +38,7 @@ vi.mock("react-i18next", () => ({
 afterEach(() => {
   cleanup();
   vi.resetAllMocks();
+  sessionStorage.clear();
 });
 const setup = { auth_config_id: "ac_test", toolkit_version: "20260903_01" };
 const connection: Schema["Connection"] = {
@@ -101,14 +105,25 @@ function mount(
   {
     app = connector,
     actions = [action("GITHUB_GET_REPO")],
-  }: { app?: Schema["ConnectorApp"]; actions?: Schema["ToolInfo"][] } = {},
+    events = [],
+    configured = true,
+  }: {
+    app?: Schema["ConnectorApp"];
+    actions?: Schema["ToolInfo"][];
+    events?: Schema["EventType"][];
+    configured?: boolean;
+  } = {},
 ) {
   mocks.GET.mockImplementation(async (path: string) => ({
-    data: path.endsWith("/apps/{app}/actions")
-      ? { items: actions, next_cursor: null }
-      : path.endsWith("/apps/{app}")
-        ? app
-        : (resource ?? connection),
+    data: path.endsWith("/event-types")
+      ? { items: events }
+      : path.endsWith("/event-webhook")
+        ? { configured, version: 1, url: "https://events.example/callback" }
+        : path.endsWith("/apps/{app}/actions")
+          ? { items: actions, next_cursor: null }
+          : path.endsWith("/apps/{app}")
+            ? app
+            : (resource ?? connection),
     response: new Response(),
   }));
   mocks.PATCH.mockImplementation(async () => ({
@@ -200,7 +215,7 @@ it("asks for a choice when the app offers more tools than a connection may", asy
   );
   mount(undefined, { actions });
   await userEvent.click(await screen.findByRole("button", { name: "Connect" }));
-  await screen.findByText("Select at least one tool.");
+  await screen.findByText("Select at least one tool or event.");
   expect(mocks.POST).not.toHaveBeenCalled();
   await userEvent.click(
     screen.getByRole("checkbox", { name: "GITHUB_ACTION_1" }),
@@ -231,4 +246,91 @@ it("treats an app without authentication methods as unavailable", async () => {
   await screen.findByText("This connector is unavailable from its provider.");
   expect(mocks.POST).not.toHaveBeenCalled();
   expect(mocks.start).not.toHaveBeenCalled();
+});
+
+const issue: Schema["EventType"] = {
+  app: "github",
+  key: "GITHUB_ISSUE",
+  name: "New issue",
+  config_schema: {
+    type: "object",
+    properties: { repository: { type: "string", title: "Repository" } },
+    required: ["repository"],
+  },
+};
+it("validates event parameters, allows no tools, and saves the exact plan before leaving to authorize", async () => {
+  mocks.POST.mockResolvedValue({ data: connection, response: new Response() });
+  mocks.start.mockImplementation(async () => {
+    expect(
+      subscriptionStore("usr_test", "ws_test", connection.id).read()?.items[0]
+        .body,
+    ).toEqual({
+      connection_id: connection.id,
+      name: "New issue",
+      event_type: "GITHUB_ISSUE",
+      parameters: { repository: "owner/repo" },
+      target: { mode: "store_only" },
+    });
+  });
+  mount(undefined, { events: [issue] });
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Clear tools" }),
+  );
+  await userEvent.click(
+    await screen.findByRole("checkbox", { name: "New issue" }),
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Connect" }));
+  expect(mocks.POST).not.toHaveBeenCalled();
+  await userEvent.type(
+    screen.getByRole("textbox", { name: "Repository" }),
+    "owner/repo",
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Connect" }));
+  await waitFor(() => expect(mocks.start).toHaveBeenCalledOnce());
+  expect(mocks.POST.mock.calls[0][1].body.config.actions).toEqual([]);
+  expect(mocks.POST.mock.calls.map(([path]) => path)).toEqual([
+    "/api/v1/connections",
+  ]);
+});
+it("requires the callback before starting an event-only connection", async () => {
+  mount(undefined, {
+    events: [{ ...issue, config_schema: {} }],
+    configured: false,
+  });
+  await userEvent.click(
+    await screen.findByRole("checkbox", { name: "New issue" }),
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Connect" }));
+  await waitFor(() =>
+    expect(
+      screen.getAllByText(
+        "Configure the provider callback before creating subscriptions.",
+      ).length,
+    ).toBeGreaterThan(0),
+  );
+  expect(mocks.POST).not.toHaveBeenCalled();
+});
+it("does not navigate away if saving the subscription plan fails", async () => {
+  mocks.POST.mockResolvedValue({ data: connection, response: new Response() });
+  mount(undefined, { events: [{ ...issue, config_schema: {} }] });
+  await userEvent.click(
+    await screen.findByRole("checkbox", { name: "New issue" }),
+  );
+  const write = vi
+    .spyOn(Storage.prototype, "setItem")
+    .mockImplementation(() => {
+      throw new Error("Storage is unavailable");
+    });
+  await userEvent.click(screen.getByRole("button", { name: "Connect" }));
+  await screen.findByText("Storage is unavailable");
+  expect(mocks.start).not.toHaveBeenCalled();
+  write.mockRestore();
+});
+it("can reauthorize an event-only connection without adding tools", async () => {
+  mount({ ...connection, config: { ...connection.config, actions: [] } });
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Authorize connection" }),
+  );
+  await waitFor(() => expect(mocks.start).toHaveBeenCalledOnce());
+  expect(mocks.PATCH.mock.calls[0][1].body.config.actions).toEqual([]);
 });

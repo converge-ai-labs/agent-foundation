@@ -34,6 +34,7 @@ import {
 import { CopyableId, IconTile } from "../../shared/identity";
 import { Panel } from "../../shared/page";
 import { ConnectionSetup } from "../connectors/setup";
+import { PendingSubscriptions } from "../connectors/pending-subscriptions";
 import { ConnectorEvents } from "../connectors/events";
 import { MCPAuthorization } from "../mcp/authorization";
 import { McpAuthorityRow, type McpAuthority } from "../mcp/authority";
@@ -155,6 +156,13 @@ export function ConnectionDetails({
       ) : (
         connection && (
           <div className={styles.panelBody} key={generation}>
+            {!mcp && (
+              <PendingSubscriptions
+                key={connection.id}
+                connection={connection}
+                onView={() => setTab("events")}
+              />
+            )}
             {active === "events" ? (
               <ConnectorEvents connection={connection} />
             ) : !manage ? (
