@@ -2,6 +2,7 @@
 
 import argparse
 import json
+from collections import Counter
 from importlib import import_module
 from pathlib import Path
 
@@ -11,6 +12,7 @@ from a13n_service.infra.platform import PLATFORM_GROUPS
 from a13n_service.platform_tools import validate_catalog
 from a13n_service.resources.agents.configuration_tools import configuration_tools
 from a13n_service.resources.agents.schemas import AgentConfig
+from a13n_service.runs.realtime import frames_schema as realtime_frames_schema
 from a13n_service.runs.stream import frames_schema
 from a13n_service.runs.thread_stream import frames_schema as thread_frames_schema
 
@@ -40,9 +42,118 @@ def documents(distribution: Distribution = OSS) -> dict[Path, object]:
         TARGET / "openapi.json": openapi,
         TARGET / "session-stream.schema.json": frames_schema(),
         TARGET / "thread-stream.schema.json": thread_frames_schema(),
+        TARGET / "realtime-stream.schema.json": realtime_frames_schema(),
         PLATFORM_TOOLS: platform_tools(distribution),
         COMPOSER_TOOLS: {tool.name: tool.parameters_json_schema for tool in configuration_tools()},
     }
+
+
+def _unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        duplicates = sorted(key for key, count in Counter(key for key, _ in pairs).items() if count > 1)
+        raise ValueError(f"duplicate keys: {', '.join(duplicates)}")
+    return result
+
+
+def validate_overlay(openapi: dict, overlay: object) -> None:
+    """Keep the authored SDK names and exclusions aligned with the exported OSS contract."""
+    if not isinstance(overlay, dict):
+        raise ValueError("overlay must be an object")
+    operations, excluded, merges = (overlay.get(section) for section in ("operations", "excluded", "schema_merges"))
+    if not isinstance(operations, dict) or not isinstance(excluded, dict) or not isinstance(merges, dict):
+        raise ValueError("operations, excluded and schema_merges must be objects")
+    wire = {}
+    for path, methods in openapi["paths"].items():
+        for method, operation in methods.items():
+            name = operation["operationId"]
+            if name in wire:
+                raise ValueError(f"duplicate OpenAPI operationId: {name}")
+            wire[name] = method.upper(), path, operation
+    errors: list[str] = []
+    ids = operations.keys() | excluded.keys()
+    for description, invalid_ids in (
+        ("missing operations", wire.keys() - ids),
+        ("unknown operations", ids - wire.keys()),
+        ("both included and excluded", operations.keys() & excluded.keys()),
+    ):
+        if invalid_ids:
+            errors.append(f"{description}: {', '.join(sorted(invalid_ids))}")
+    seen: dict[tuple[tuple[str, ...], str], str] = {}
+    for name in sorted(ids & wire.keys()):
+        row = operations.get(name) if name in operations else excluded[name]
+        method, path, operation = wire[name]
+        if not isinstance(row, dict) or (row.get("method"), row.get("path")) != (method, path):
+            errors.append(f"{name}: expected {method} {path}")
+            continue
+        if name not in operations:
+            if not row.get("exclude_reason"):
+                errors.append(f"{name}: missing exclusion reason")
+            continue
+        node, member = row.get("node"), row.get("sdk_method")
+        if not isinstance(node, list) or any(not isinstance(part, str) or not part for part in node):
+            errors.append(f"{name}: invalid resource scope")
+        elif not isinstance(member, str) or not member.isidentifier():
+            errors.append(f"{name}: invalid SDK method name")
+        else:
+            scope = (tuple(node), member)
+            if previous := seen.get(scope):
+                errors.append(f"{name}: SDK method {member!r} collides with {previous} at {'/'.join(node) or '/'}")
+            seen[scope] = name
+        parameters = {(p["in"], p["name"].lower()) for p in operation.get("parameters", ())}
+        for part in node if isinstance(node, list) else ():
+            if (
+                isinstance(part, str)
+                and part.startswith("{")
+                and ("path", part.removeprefix("{").removesuffix("}")) not in parameters
+            ):
+                errors.append(f"{name}: {part} is not a path parameter")
+        query = {parameter for location, parameter in parameters if location == "query"}
+        pagination = (
+            "hybrid"
+            if {"cursor", "offset"} <= query
+            else "cursor"
+            if "cursor" in query
+            else "ordinal"
+            if {"before", "after", "limit"} <= query
+            else "none"
+        )
+        keyed = ("header", "idempotency-key") in parameters
+        conditional = operation.get("x-a13n-if-match")
+        expected = {
+            "success_statuses": sorted(int(status) for status in operation["responses"] if status.startswith("2")),
+            "if_match": "none" if conditional is None else "required" if conditional["required"] else "conditional",
+            "idempotency_key": keyed,
+            "workspace_scoped": ("header", "x-workspace-id") in parameters,
+            "pagination": pagination,
+            "retry": (
+                "safe_read"
+                if method in {"GET", "HEAD"}
+                else "idempotent_keyed_post"
+                if keyed
+                else "safe_repeat_post"
+                if operation.get("x-a13n-safe-repeat")
+                else "none"
+            ),
+        }
+        for field, value in expected.items():
+            if row.get(field) != value:
+                errors.append(f"{name}: {field} must be {value!r}")
+    for field, names in (
+        ("top_level_methods", {member for node, member in seen if not node}),
+        ("top_level_resources", {node[0] for node, _ in seen if node}),
+    ):
+        if overlay.get(field) != sorted(names):
+            errors.append(f"{field} must match the top-level SDK names in operations")
+    schemas = openapi["components"]["schemas"]
+    for name, merge in sorted(merges.items()):
+        input_name, output_name = f"{name}-Input", f"{name}-Output"
+        if merge != {"input": input_name, "output": output_name} or not {input_name, output_name} <= schemas.keys():
+            errors.append(f"{name}: merge must name existing {input_name} and {output_name} schemas")
+        elif set(schemas[input_name].get("properties", {})) != set(schemas[output_name].get("properties", {})):
+            errors.append(f"{name}: merged schemas must expose the same fields")
+    if errors:
+        raise ValueError("; ".join(errors))
 
 
 def load_distribution(reference: str) -> Distribution:
@@ -71,6 +182,13 @@ def main() -> None:
     distribution = load_distribution(args.distribution)
     changed = []
     outputs = {} if args.skills_only else documents(distribution)
+    if args.check and not args.skills_only and distribution is OSS:
+        overlay_path = TARGET / "sdk-overlay.json"
+        try:
+            overlay = json.loads(overlay_path.read_text(), object_pairs_hook=_unique_object)
+            validate_overlay(outputs[TARGET / "openapi.json"], overlay)
+        except (OSError, ValueError) as error:
+            parser.exit(1, f"Service SDK overlay is invalid ({overlay_path}): {error}\n")
     outputs[SKILL_SCHEMA] = AgentConfig.model_json_schema()
     for target, schema in outputs.items():
         if args.check:

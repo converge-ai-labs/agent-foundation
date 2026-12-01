@@ -6,7 +6,9 @@ from importlib.metadata import version
 from pathlib import Path
 
 import pytest
+from a13n_service.infra import http
 from a13n_service.resources.agents.schemas import AgentConfig
+from jsonschema import Draft202012Validator
 
 ROOT = Path(__file__).resolve().parents[2]
 SPEC = importlib.util.spec_from_file_location("service_contract", ROOT / "scripts/export-a13n-service-openapi.py")
@@ -21,6 +23,7 @@ def test_export_matches_service_http_and_existing_wire_models() -> None:
         contract.TARGET / "openapi.json",
         contract.TARGET / "session-stream.schema.json",
         contract.TARGET / "thread-stream.schema.json",
+        contract.TARGET / "realtime-stream.schema.json",
         contract.PLATFORM_TOOLS,
         contract.COMPOSER_TOOLS,
     }
@@ -41,6 +44,40 @@ def test_export_matches_service_http_and_existing_wire_models() -> None:
         "reset",
         "gap",
     }
+    realtime = exported[contract.TARGET / "realtime-stream.schema.json"]
+    assert realtime["subprotocol"] == "a13n.realtime.v1"
+    assert set(realtime["client_frames"]) == {"offer", "text", "stop", "input", "approval", "interrupt", "audio_commit"}
+    assert set(realtime["server_frames"]) == {
+        "accepted",
+        "answer",
+        "ready",
+        "transcript",
+        "approval_required",
+        "approval_expired",
+        "playback_position",
+        "input_discontinuity",
+        "playback_start",
+        "playback_end",
+        "barge_in",
+        "interrupted",
+        "limit_warning",
+        "ending",
+        "draining",
+        "sealed",
+        "error",
+    }
+    controls = {
+        name: Draft202012Validator({"$defs": realtime["$defs"], **frame})
+        for name, frame in realtime["client_frames"].items()
+    }
+    assert controls["text"].is_valid({"type": "text", "text": "Hello"})
+    assert not controls["stop"].is_valid({"type": "text"})
+    assert not controls["audio_commit"].is_valid({"type": "interrupt"})
+    message = controls["input"]
+    assert message.is_valid({"type": "input", "text": "Hello"})
+    assert message.is_valid({"type": "input", "asset_ids": ["ast_0123456789abcdef01234567"]})
+    assert not message.is_valid({"type": "input"})
+    assert not message.is_valid({"type": "input", "text": " \t", "asset_ids": []})
     openapi = exported[contract.TARGET / "openapi.json"]
     paths = openapi["paths"]
     assert {"/healthz", "/readyz", "/api/v1/auth/login", "/api/v1/users/me"} <= paths.keys()
@@ -48,6 +85,96 @@ def test_export_matches_service_http_and_existing_wire_models() -> None:
     assert openapi["info"]["version"] == version("a13n-service")
     for target, schema in exported.items():
         assert json.loads(target.read_text()) == schema
+
+
+def test_openapi_describes_retry_and_precondition_semantics() -> None:
+    openapi = json.loads((contract.TARGET / "openapi.json").read_text())
+    operations = {row["operationId"]: row for methods in openapi["paths"].values() for row in methods.values()}
+
+    def has_header(row, name):
+        return any(p["in"] == "header" and p["name"] == name for p in row.get("parameters", ()))
+
+    keyed = {name: row for name, row in operations.items() if has_header(row, "Idempotency-Key")}
+    assert set(keyed) == {
+        "create_connector_trigger",
+        "start_analysis",
+        "fork_run",
+        "resume_run",
+        "create_schedule",
+        "dispatch_schedule",
+        "create_thread",
+        "submit_message",
+        "create_upload",
+    }
+    for name, row in keyed.items():
+        statuses = {status for status in row["responses"] if status.startswith("2")}
+        created = {"create_upload": "200", "dispatch_schedule": "202"}.get(name, "201")
+        assert statuses == {"200", created}
+        assert row["responses"]["200"]["content"] == row["responses"][created]["content"]
+        assert row["x-a13n-safe-repeat"] is True
+
+    for name in ("submit_message", "oidc_backchannel_logout", "complete_authorization"):
+        assert operations[name]["responses"]["429"] == {"$ref": "#/components/responses/RateLimited"}
+    limited = openapi["components"]["responses"]["RateLimited"]
+    assert limited["headers"]["Retry-After"]["schema"] == {"type": "integer", "minimum": 0}
+    assert limited["content"] == openapi["components"]["responses"]["Error"]["content"]
+    assert "429" not in operations["update_model"]["responses"]
+
+    assert all(("x-a13n-if-match" in row) == has_header(row, "If-Match") for row in operations.values())
+    assert operations["update_model"]["x-a13n-if-match"] == {"owner": "model", "required": True}
+    assert operations["update_thread"]["x-a13n-if-match"] == {"owner": "thread", "required": True}
+    assert operations["restore_memory_revision"]["x-a13n-if-match"] == {"owner": "memory_file", "required": False}
+    for name in ("search_records", "preview_schedule", "validate_agent", "validate_skill", "interrupt_run"):
+        assert operations[name]["x-a13n-safe-repeat"] is True
+    for name in ("create_realtime_session", "edit_entry", "password_login"):
+        assert "x-a13n-safe-repeat" not in operations[name]
+
+
+@pytest.mark.parametrize(
+    ("document", "allowlist", "operation_id"),
+    [
+        (http.document_errors, "_RATE_LIMITED", "renamed_rate_limited_operation"),
+        (http.document_operation_metadata, "_SAFE_REPEAT_POSTS", "renamed_safe_repeat_operation"),
+        (http.document_operation_metadata, "_SAFE_REPEAT_POSTS", "create_thread"),  # Keyed POST, not an explicit entry.
+    ],
+)
+def test_http_metadata_rejects_stale_allowlist_entries(monkeypatch, document, allowlist, operation_id) -> None:
+    openapi = json.loads((contract.TARGET / "openapi.json").read_text())
+    monkeypatch.setattr(http, allowlist, getattr(http, allowlist) | {operation_id})
+    with pytest.raises(ValueError, match=rf"{allowlist}: {operation_id}$"):
+        document(openapi)
+
+
+def test_sdk_overlay_rejects_orphans_duplicates_collisions_and_invalid_merges() -> None:
+    openapi = json.loads((contract.TARGET / "openapi.json").read_text())
+    overlay = json.loads((contract.TARGET / "sdk-overlay.json").read_text())
+    contract.validate_overlay(openapi, overlay)
+
+    renamed = openapi["paths"]["/healthz"]["get"]
+    original = renamed["operationId"]
+    renamed["operationId"] = "new_health_operation"
+    with pytest.raises(ValueError, match=rf"missing operations: new_health_operation; unknown operations: {original}"):
+        contract.validate_overlay(openapi, overlay)
+    renamed["operationId"] = original
+
+    rows = overlay["operations"]
+    duplicate = rows["update_model"]
+    other = rows["list_models"]
+    duplicate.update(node=other["node"], sdk_method=other["sdk_method"])
+    overlay["excluded"]["update_model"] = duplicate
+    rows["list_threads"].update(workspace_scoped=False, pagination="none", node=["threads", "{unknown}"])
+    overlay["top_level_resources"].remove("threads")
+    overlay["schema_merges"]["Missing"] = {"input": "Missing-Input", "output": "Missing-Output"}
+    with pytest.raises(ValueError) as error:
+        contract.validate_overlay(openapi, overlay)
+    message = str(error.value)
+    assert "both included and excluded: update_model" in message
+    assert "collides with list_models" in message
+    assert "list_threads: {unknown} is not a path parameter" in message
+    assert "list_threads: workspace_scoped must be True" in message
+    assert "list_threads: pagination must be 'cursor'" in message
+    assert "top_level_resources must match" in message
+    assert "merge must name existing Missing-Input and Missing-Output schemas" in message
 
 
 def test_export_never_discovers_locally_installed_apps(monkeypatch) -> None:
@@ -76,16 +203,31 @@ def test_export_and_drift_check_work_without_sdk_directory(tmp_path: Path, monke
     target = tmp_path / "proto/a13n-service"
     monkeypatch.setattr(contract, "TARGET", target)
     monkeypatch.setattr(contract, "SKILL_SCHEMA", tmp_path / "package/agent-config.json")
-    monkeypatch.setattr(
-        contract, "documents", lambda distribution: {target / "openapi.json": {"info": {"version": "1"}}}
-    )
+    openapi = {"info": {"version": "1"}, "paths": {}, "components": {"schemas": {}}}
+    monkeypatch.setattr(contract, "documents", lambda distribution: {target / "openapi.json": openapi})
     monkeypatch.setattr("sys.argv", ["export"])
     contract.main()
     assert not (tmp_path / "sdk").exists()
     original = (target / "openapi.json").read_bytes()
+    overlay = target / "sdk-overlay.json"
+    valid_overlay = json.dumps(
+        {"operations": {}, "excluded": {}, "schema_merges": {}, "top_level_methods": [], "top_level_resources": []}
+    )
+    overlay.write_text(valid_overlay)
     monkeypatch.setattr("sys.argv", ["export", "--check"])
     contract.main()
     assert (target / "openapi.json").read_bytes() == original
+
+    openapi["paths"]["/ping"] = {"get": {"operationId": "ping"}}
+    with pytest.raises(SystemExit, match="1"):
+        contract.main()
+    assert "missing operations: ping" in capsys.readouterr().err
+    openapi["paths"].clear()
+    with pytest.raises(SystemExit, match="1"):
+        overlay.write_text('{"operations": {}, "operations": {}, "excluded": {}, "schema_merges": {}}')
+        contract.main()
+    assert "duplicate keys: operations" in capsys.readouterr().err
+    overlay.write_text(valid_overlay)
 
     (target / "openapi.json").write_text("invalid")
     with pytest.raises(SystemExit, match="1"):

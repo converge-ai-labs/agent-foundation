@@ -11,13 +11,14 @@ from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from functools import partial
 from secrets import token_urlsafe
-from typing import TYPE_CHECKING, Annotated, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 from urllib.parse import urlsplit
 
 from a13n_stream_protocol.realtime import SpeechTranscript
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, model_validator
+from pydantic.json_schema import JsonSchemaMode, models_json_schema
 from redis.exceptions import RedisError
 from sqlalchemy import delete, func, select
 from starlette.websockets import WebSocketState
@@ -70,6 +71,7 @@ INBOX_METADATA = "a13n.realtime-inbox"
 BUDGET_RESTRICTION = "Realtime conversations are unavailable when per-call budget reservations are required."
 SUBPROTOCOL = "a13n.realtime.v1"
 TICKET_SECONDS = 30
+PCM_INPUT_MAX_BYTES = 16_384
 CONNECT_PATH = "/api/v1/workspaces/{workspace_id}/realtime"
 type Frame = bytes | dict[str, str | int | bool]
 type Transport = Literal["websocket", "webrtc"]
@@ -329,7 +331,16 @@ class Input(BaseModel):
 
 
 class MessageInput(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+        json_schema_extra={
+            "anyOf": [
+                {"required": ["text"], "properties": {"text": {"pattern": r"\S"}}},
+                {"required": ["asset_ids"], "properties": {"asset_ids": {"minItems": 1}}},
+            ],
+        },
+    )
     type: Literal["input"]
     text: str = Field(default="", max_length=8192)
     asset_ids: tuple[ObjectId, ...] = Field(default=(), max_length=4)
@@ -349,10 +360,18 @@ class Approval(BaseModel):
     approve: bool = Field(strict=True)
 
 
-class Media(BaseModel):
+class _PlayedAudio(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    type: Literal["interrupt", "audio_commit", "input_discontinuity"]
     played_bytes: int = Field(default=0, ge=0)
+
+
+class ClientMedia(_PlayedAudio):
+    type: Literal["interrupt", "audio_commit"]
+
+
+class Media(_PlayedAudio):
+    # The internal transport uses the same shape for a server-generated PCM discontinuity.
+    type: Literal["interrupt", "audio_commit", "input_discontinuity"]
 
 
 class WebRTCOffer(BaseModel):
@@ -364,6 +383,161 @@ class WebRTCOffer(BaseModel):
 _COMMAND = TypeAdapter(Annotated[Input | MessageInput | Approval | Media, Field(discriminator="type")])
 _AUTH = TypeAdapter(Authenticated)
 _OUTPUT = TypeAdapter(dict[str, str | int | bool])
+
+
+class Accepted(BaseModel):
+    type: Literal["accepted"]
+    session_id: str
+    thread_id: str
+    run_id: str
+
+
+class WebRTCAnswer(BaseModel):
+    type: Literal["answer"]
+    sdp: str
+
+
+class _Ready(BaseModel):
+    type: Literal["ready"]
+    accepts_text: Literal[True]
+    supports_interruption: bool
+    audio_input_hz: int
+    audio_output_hz: int
+
+
+class PCMReady(_Ready):
+    audio_hz: int  # Legacy alias for audio_output_hz.
+
+
+class WebRTCReady(_Ready):
+    transport: Literal["webrtc"]
+
+
+class Transcript(BaseModel):
+    type: Literal["transcript"]
+    message_id: str
+    role: Literal["user", "assistant"]
+    text: str
+    final: bool
+
+
+class ApprovalRequired(BaseModel):
+    type: Literal["approval_required"]
+    call_id: str
+    name: str
+    arguments: str
+
+
+class ApprovalExpired(BaseModel):
+    type: Literal["approval_expired"]
+    call_id: str
+
+
+class PlaybackPosition(BaseModel):
+    type: Literal["playback_position"]
+    offset: int = Field(ge=0)
+
+
+class MediaSignal(BaseModel):
+    type: Literal["input_discontinuity", "playback_start", "playback_end", "barge_in", "interrupted"]
+
+
+class LimitWarning(BaseModel):
+    type: Literal["limit_warning"]
+    reason: Literal["duration_limit"]
+    remaining_seconds: int
+
+
+class Ending(BaseModel):
+    type: Literal["ending"]
+    reason: LimitReason
+
+
+class Draining(BaseModel):
+    type: Literal["draining"]
+    code: Literal["worker_draining"]
+
+
+class Sealed(BaseModel):
+    type: Literal["sealed"]
+    run_id: str
+    status: Literal["completed", "failed", "cancelled"]
+    reason: str | None = None
+
+
+class ErrorFrame(BaseModel):
+    type: Literal["error"]
+    code: str
+    message: str
+    recoverable: Literal[True] | None = None
+
+
+_CLIENT_FRAMES: dict[str, type[BaseModel]] = {
+    "offer": WebRTCOffer,
+    "text": Input,
+    "stop": Input,
+    "input": MessageInput,
+    "approval": Approval,
+    "interrupt": ClientMedia,
+    "audio_commit": ClientMedia,
+}
+_SERVER_FRAMES: dict[str, tuple[type[BaseModel], ...]] = {
+    "accepted": (Accepted,),
+    "answer": (WebRTCAnswer,),
+    "ready": (PCMReady, WebRTCReady),
+    "transcript": (Transcript,),
+    "approval_required": (ApprovalRequired,),
+    "approval_expired": (ApprovalExpired,),
+    "playback_position": (PlaybackPosition,),
+    "input_discontinuity": (MediaSignal,),
+    "playback_start": (MediaSignal,),
+    "playback_end": (MediaSignal,),
+    "barge_in": (MediaSignal,),
+    "interrupted": (MediaSignal,),
+    "limit_warning": (LimitWarning,),
+    "ending": (Ending,),
+    "draining": (Draining,),
+    "sealed": (Sealed,),
+    "error": (ErrorFrame,),
+}
+
+
+def frames_schema() -> dict[str, Any]:
+    """The versioned WebSocket frames, keyed by their JSON `type` in each direction."""
+    models: list[tuple[type[BaseModel], JsonSchemaMode]] = [
+        *((model, "validation") for model in dict.fromkeys(_CLIENT_FRAMES.values())),
+        *(
+            (model, "serialization")
+            for model in dict.fromkeys(m for variants in _SERVER_FRAMES.values() for m in variants)
+        ),
+    ]
+    refs, definitions = models_json_schema(models, ref_template="#/$defs/{model}")
+
+    def frame(name: str, model: type[BaseModel], mode: JsonSchemaMode) -> dict[str, Any]:
+        reference = refs[(model, mode)]
+        if model in (Input, ClientMedia, MediaSignal):
+            return {**reference, "properties": {"type": {"const": name}}}
+        return reference
+
+    return {
+        "title": "Realtime WebSocket frames",
+        "subprotocol": SUBPROTOCOL,
+        "client_frames": {name: frame(name, model, "validation") for name, model in _CLIENT_FRAMES.items()},
+        "server_frames": {
+            name: frame(name, variants[0], "serialization")
+            if len(variants) == 1
+            else {"oneOf": [frame(name, model, "serialization") for model in variants]}
+            for name, variants in _SERVER_FRAMES.items()
+        },
+        "binary_frames": {
+            "transport": "websocket",
+            "encoding": "pcm16le",
+            "channels": 1,
+            "sample_rate_fields": {"client": "ready.audio_input_hz", "server": "ready.audio_output_hz"},
+            "client_frame_bytes": {"minimum": 2, "maximum": PCM_INPUT_MAX_BYTES, "multipleOf": 2},
+        },
+        **definitions,
+    }
 
 
 class RealtimeAvailability(BaseModel):
@@ -971,7 +1145,7 @@ async def relay(
                     raise invalid("audio", "Wait for realtime ready")
                 if offer is not None:
                     raise invalid("audio", "Send audio over the WebRTC peer connection")
-                if len(audio) > 16_384 or not audio or len(audio) % 2:
+                if len(audio) > PCM_INPUT_MAX_BYTES or not audio or len(audio) % 2:
                     raise invalid("audio", "Expected a short PCM16 audio frame")
                 frame = b"b" + audio
             else:

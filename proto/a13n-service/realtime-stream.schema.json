@@ -1,0 +1,718 @@
+{
+  "$defs": {
+    "Accepted": {
+      "properties": {
+        "run_id": {
+          "title": "Run Id",
+          "type": "string"
+        },
+        "session_id": {
+          "title": "Session Id",
+          "type": "string"
+        },
+        "thread_id": {
+          "title": "Thread Id",
+          "type": "string"
+        },
+        "type": {
+          "const": "accepted",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "session_id",
+        "thread_id",
+        "run_id"
+      ],
+      "title": "Accepted",
+      "type": "object"
+    },
+    "Approval": {
+      "additionalProperties": false,
+      "properties": {
+        "approve": {
+          "title": "Approve",
+          "type": "boolean"
+        },
+        "call_id": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Call Id",
+          "type": "string"
+        },
+        "type": {
+          "const": "approval",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "call_id",
+        "approve"
+      ],
+      "title": "Approval",
+      "type": "object"
+    },
+    "ApprovalExpired": {
+      "properties": {
+        "call_id": {
+          "title": "Call Id",
+          "type": "string"
+        },
+        "type": {
+          "const": "approval_expired",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "call_id"
+      ],
+      "title": "ApprovalExpired",
+      "type": "object"
+    },
+    "ApprovalRequired": {
+      "properties": {
+        "arguments": {
+          "title": "Arguments",
+          "type": "string"
+        },
+        "call_id": {
+          "title": "Call Id",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "type": {
+          "const": "approval_required",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "call_id",
+        "name",
+        "arguments"
+      ],
+      "title": "ApprovalRequired",
+      "type": "object"
+    },
+    "ClientMedia": {
+      "additionalProperties": false,
+      "properties": {
+        "played_bytes": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Played Bytes",
+          "type": "integer"
+        },
+        "type": {
+          "enum": [
+            "interrupt",
+            "audio_commit"
+          ],
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "ClientMedia",
+      "type": "object"
+    },
+    "Draining": {
+      "properties": {
+        "code": {
+          "const": "worker_draining",
+          "title": "Code",
+          "type": "string"
+        },
+        "type": {
+          "const": "draining",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "code"
+      ],
+      "title": "Draining",
+      "type": "object"
+    },
+    "Ending": {
+      "properties": {
+        "reason": {
+          "$ref": "#/$defs/LimitReason"
+        },
+        "type": {
+          "const": "ending",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reason"
+      ],
+      "title": "Ending",
+      "type": "object"
+    },
+    "ErrorFrame": {
+      "properties": {
+        "code": {
+          "title": "Code",
+          "type": "string"
+        },
+        "message": {
+          "title": "Message",
+          "type": "string"
+        },
+        "recoverable": {
+          "anyOf": [
+            {
+              "const": true,
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Recoverable"
+        },
+        "type": {
+          "const": "error",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "code",
+        "message"
+      ],
+      "title": "ErrorFrame",
+      "type": "object"
+    },
+    "Input": {
+      "additionalProperties": false,
+      "properties": {
+        "text": {
+          "default": "",
+          "maxLength": 8192,
+          "title": "Text",
+          "type": "string"
+        },
+        "type": {
+          "enum": [
+            "text",
+            "stop"
+          ],
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "Input",
+      "type": "object"
+    },
+    "LimitReason": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/RealtimeCompletionReason"
+        },
+        {
+          "const": "usage_limit_exceeded",
+          "type": "string"
+        }
+      ]
+    },
+    "LimitWarning": {
+      "properties": {
+        "reason": {
+          "const": "duration_limit",
+          "title": "Reason",
+          "type": "string"
+        },
+        "remaining_seconds": {
+          "title": "Remaining Seconds",
+          "type": "integer"
+        },
+        "type": {
+          "const": "limit_warning",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reason",
+        "remaining_seconds"
+      ],
+      "title": "LimitWarning",
+      "type": "object"
+    },
+    "MediaSignal": {
+      "properties": {
+        "type": {
+          "enum": [
+            "input_discontinuity",
+            "playback_start",
+            "playback_end",
+            "barge_in",
+            "interrupted"
+          ],
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "MediaSignal",
+      "type": "object"
+    },
+    "MessageInput": {
+      "additionalProperties": false,
+      "anyOf": [
+        {
+          "properties": {
+            "text": {
+              "pattern": "\\S"
+            }
+          },
+          "required": [
+            "text"
+          ]
+        },
+        {
+          "properties": {
+            "asset_ids": {
+              "minItems": 1
+            }
+          },
+          "required": [
+            "asset_ids"
+          ]
+        }
+      ],
+      "properties": {
+        "asset_ids": {
+          "default": [],
+          "items": {
+            "maxLength": 41,
+            "pattern": "^[a-z][a-z0-9]{1,7}_[0-9a-f]{20,32}$",
+            "type": "string"
+          },
+          "maxItems": 4,
+          "title": "Asset Ids",
+          "type": "array"
+        },
+        "respond": {
+          "default": true,
+          "title": "Respond",
+          "type": "boolean"
+        },
+        "text": {
+          "default": "",
+          "maxLength": 8192,
+          "title": "Text",
+          "type": "string"
+        },
+        "type": {
+          "const": "input",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "MessageInput",
+      "type": "object"
+    },
+    "PCMReady": {
+      "properties": {
+        "accepts_text": {
+          "const": true,
+          "title": "Accepts Text",
+          "type": "boolean"
+        },
+        "audio_hz": {
+          "title": "Audio Hz",
+          "type": "integer"
+        },
+        "audio_input_hz": {
+          "title": "Audio Input Hz",
+          "type": "integer"
+        },
+        "audio_output_hz": {
+          "title": "Audio Output Hz",
+          "type": "integer"
+        },
+        "supports_interruption": {
+          "title": "Supports Interruption",
+          "type": "boolean"
+        },
+        "type": {
+          "const": "ready",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "accepts_text",
+        "supports_interruption",
+        "audio_input_hz",
+        "audio_output_hz",
+        "audio_hz"
+      ],
+      "title": "PCMReady",
+      "type": "object"
+    },
+    "PlaybackPosition": {
+      "properties": {
+        "offset": {
+          "minimum": 0,
+          "title": "Offset",
+          "type": "integer"
+        },
+        "type": {
+          "const": "playback_position",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "offset"
+      ],
+      "title": "PlaybackPosition",
+      "type": "object"
+    },
+    "RealtimeCompletionReason": {
+      "enum": [
+        "duration_limit",
+        "idle_timeout"
+      ],
+      "type": "string"
+    },
+    "Sealed": {
+      "properties": {
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reason"
+        },
+        "run_id": {
+          "title": "Run Id",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "completed",
+            "failed",
+            "cancelled"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "type": {
+          "const": "sealed",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "run_id",
+        "status"
+      ],
+      "title": "Sealed",
+      "type": "object"
+    },
+    "Transcript": {
+      "properties": {
+        "final": {
+          "title": "Final",
+          "type": "boolean"
+        },
+        "message_id": {
+          "title": "Message Id",
+          "type": "string"
+        },
+        "role": {
+          "enum": [
+            "user",
+            "assistant"
+          ],
+          "title": "Role",
+          "type": "string"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        },
+        "type": {
+          "const": "transcript",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "message_id",
+        "role",
+        "text",
+        "final"
+      ],
+      "title": "Transcript",
+      "type": "object"
+    },
+    "WebRTCAnswer": {
+      "properties": {
+        "sdp": {
+          "title": "Sdp",
+          "type": "string"
+        },
+        "type": {
+          "const": "answer",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "sdp"
+      ],
+      "title": "WebRTCAnswer",
+      "type": "object"
+    },
+    "WebRTCOffer": {
+      "additionalProperties": false,
+      "properties": {
+        "sdp": {
+          "maxLength": 32768,
+          "minLength": 1,
+          "title": "Sdp",
+          "type": "string"
+        },
+        "type": {
+          "const": "offer",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "sdp"
+      ],
+      "title": "WebRTCOffer",
+      "type": "object"
+    },
+    "WebRTCReady": {
+      "properties": {
+        "accepts_text": {
+          "const": true,
+          "title": "Accepts Text",
+          "type": "boolean"
+        },
+        "audio_input_hz": {
+          "title": "Audio Input Hz",
+          "type": "integer"
+        },
+        "audio_output_hz": {
+          "title": "Audio Output Hz",
+          "type": "integer"
+        },
+        "supports_interruption": {
+          "title": "Supports Interruption",
+          "type": "boolean"
+        },
+        "transport": {
+          "const": "webrtc",
+          "title": "Transport",
+          "type": "string"
+        },
+        "type": {
+          "const": "ready",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "accepts_text",
+        "supports_interruption",
+        "audio_input_hz",
+        "audio_output_hz",
+        "transport"
+      ],
+      "title": "WebRTCReady",
+      "type": "object"
+    }
+  },
+  "binary_frames": {
+    "channels": 1,
+    "client_frame_bytes": {
+      "maximum": 16384,
+      "minimum": 2,
+      "multipleOf": 2
+    },
+    "encoding": "pcm16le",
+    "sample_rate_fields": {
+      "client": "ready.audio_input_hz",
+      "server": "ready.audio_output_hz"
+    },
+    "transport": "websocket"
+  },
+  "client_frames": {
+    "approval": {
+      "$ref": "#/$defs/Approval"
+    },
+    "audio_commit": {
+      "$ref": "#/$defs/ClientMedia",
+      "properties": {
+        "type": {
+          "const": "audio_commit"
+        }
+      }
+    },
+    "input": {
+      "$ref": "#/$defs/MessageInput"
+    },
+    "interrupt": {
+      "$ref": "#/$defs/ClientMedia",
+      "properties": {
+        "type": {
+          "const": "interrupt"
+        }
+      }
+    },
+    "offer": {
+      "$ref": "#/$defs/WebRTCOffer"
+    },
+    "stop": {
+      "$ref": "#/$defs/Input",
+      "properties": {
+        "type": {
+          "const": "stop"
+        }
+      }
+    },
+    "text": {
+      "$ref": "#/$defs/Input",
+      "properties": {
+        "type": {
+          "const": "text"
+        }
+      }
+    }
+  },
+  "server_frames": {
+    "accepted": {
+      "$ref": "#/$defs/Accepted"
+    },
+    "answer": {
+      "$ref": "#/$defs/WebRTCAnswer"
+    },
+    "approval_expired": {
+      "$ref": "#/$defs/ApprovalExpired"
+    },
+    "approval_required": {
+      "$ref": "#/$defs/ApprovalRequired"
+    },
+    "barge_in": {
+      "$ref": "#/$defs/MediaSignal",
+      "properties": {
+        "type": {
+          "const": "barge_in"
+        }
+      }
+    },
+    "draining": {
+      "$ref": "#/$defs/Draining"
+    },
+    "ending": {
+      "$ref": "#/$defs/Ending"
+    },
+    "error": {
+      "$ref": "#/$defs/ErrorFrame"
+    },
+    "input_discontinuity": {
+      "$ref": "#/$defs/MediaSignal",
+      "properties": {
+        "type": {
+          "const": "input_discontinuity"
+        }
+      }
+    },
+    "interrupted": {
+      "$ref": "#/$defs/MediaSignal",
+      "properties": {
+        "type": {
+          "const": "interrupted"
+        }
+      }
+    },
+    "limit_warning": {
+      "$ref": "#/$defs/LimitWarning"
+    },
+    "playback_end": {
+      "$ref": "#/$defs/MediaSignal",
+      "properties": {
+        "type": {
+          "const": "playback_end"
+        }
+      }
+    },
+    "playback_position": {
+      "$ref": "#/$defs/PlaybackPosition"
+    },
+    "playback_start": {
+      "$ref": "#/$defs/MediaSignal",
+      "properties": {
+        "type": {
+          "const": "playback_start"
+        }
+      }
+    },
+    "ready": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/PCMReady"
+        },
+        {
+          "$ref": "#/$defs/WebRTCReady"
+        }
+      ]
+    },
+    "sealed": {
+      "$ref": "#/$defs/Sealed"
+    },
+    "transcript": {
+      "$ref": "#/$defs/Transcript"
+    }
+  },
+  "subprotocol": "a13n.realtime.v1",
+  "title": "Realtime WebSocket frames"
+}

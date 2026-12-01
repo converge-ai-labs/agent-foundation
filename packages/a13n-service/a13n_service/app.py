@@ -42,7 +42,7 @@ from a13n_service.app_plugins import AppCatalog
 from a13n_service.distribution import OSS, Distribution
 from a13n_service.infra.crypto import FILE_KEY_ID, KeyRing, file_key
 from a13n_service.infra.db import Storage, short_session
-from a13n_service.infra.http import document_errors, install_error_envelope
+from a13n_service.infra.http import document_errors, document_operation_metadata, install_error_envelope
 from a13n_service.infra.ingress import BodyLimit
 from a13n_service.infra.objects.interface import ObjectStore
 from a13n_service.infra.objects.local import LocalObjects
@@ -141,6 +141,7 @@ def contract(app: FastAPI, *, locally_authenticated: Sequence[APIRouter]) -> dic
     if duplicates := sorted({name for name in ids if ids.count(name) > 1}):
         raise ValueError(f"Operation names must be unique: {', '.join(duplicates)}")
     document_errors(document)
+    document_operation_metadata(document)
     if locally_authenticated:
         document["components"]["securitySchemes"] = SECURITY_SCHEMES
     for router in locally_authenticated:

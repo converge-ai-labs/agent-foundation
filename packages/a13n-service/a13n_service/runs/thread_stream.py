@@ -29,6 +29,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import InterfaceError, OperationalError
 from sqlalchemy.exc import TimeoutError as PoolTimeout
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import InstrumentedAttribute
 
 from a13n_service.infra.db import short_session
 from a13n_service.infra.errors import ServiceError, invalid
@@ -36,7 +37,7 @@ from a13n_service.infra.redis import StreamEntry, last_id, read, read_entry, rea
 from a13n_service.runs.display import StreamPosition
 from a13n_service.runs.runtime import Runtime
 from a13n_service.runs.stream import GAPS, STREAM_PREFIX, stream_key
-from a13n_service.runs.tables import AttemptRow, ThreadRow
+from a13n_service.runs.tables import AttemptRow, RunRow, ThreadRow
 from a13n_service.runs.threads import get_run, get_thread
 from a13n_service.tenancy.access import Access, Authenticated, reauthenticate, workspace_scope
 
@@ -127,6 +128,7 @@ class Snapshot:
     version: int
     run_id: str | None
     attempt: int
+    last_run_id: str | None
 
 
 class Revoked(Exception):
@@ -168,17 +170,18 @@ class Reader:
             self.overflowed = True
 
 
+def _latest_attempt(run_id: InstrumentedAttribute[str | None] | InstrumentedAttribute[str]):
+    return select(func.coalesce(func.max(AttemptRow.number), 0)).where(AttemptRow.run_id == run_id)
+
+
 async def _snapshots(session: AsyncSession, thread_ids: list[str]) -> dict[str, Snapshot]:
-    latest = (
-        select(func.max(AttemptRow.number))
-        .where(AttemptRow.run_id == ThreadRow.current_run_id)
-        .correlate(ThreadRow)
-        .scalar_subquery()
-    )
+    latest = _latest_attempt(ThreadRow.current_run_id).correlate(ThreadRow).scalar_subquery()
     rows = await session.execute(
-        select(ThreadRow.id, ThreadRow.version, ThreadRow.current_run_id, latest).where(ThreadRow.id.in_(thread_ids))
+        select(ThreadRow.id, ThreadRow.version, ThreadRow.current_run_id, latest, ThreadRow.last_run_id).where(
+            ThreadRow.id.in_(thread_ids)
+        )
     )
-    return {thread_id: Snapshot(version, run_id, attempt or 0) for thread_id, version, run_id, attempt in rows}
+    return {thread_id: Snapshot(version, current, attempt, last) for thread_id, version, current, attempt, last in rows}
 
 
 async def _may_read(session: AsyncSession, access: Access, credential: Authenticated, workspace_id: str) -> bool:
@@ -228,6 +231,28 @@ class ThreadHub:
     async def snapshot(self, thread_id: str) -> Snapshot | None:
         async with short_session(self.runtime.storage) as session:
             return (await _snapshots(session, [thread_id])).get(thread_id)
+
+    async def resolve(self, thread_id: str, run_id: str) -> tuple[Snapshot, int | None] | None:
+        """Read the active attempt and the requested run's final attempt in one database snapshot."""
+        active = _latest_attempt(ThreadRow.current_run_id).correlate(ThreadRow).scalar_subquery()
+        sealed = (
+            select(_latest_attempt(RunRow.id).correlate(RunRow).scalar_subquery())
+            .where(RunRow.thread_id == ThreadRow.id, RunRow.id == run_id, RunRow.sealed_at.is_not(None))
+            .correlate(ThreadRow)
+            .scalar_subquery()
+        )
+        async with short_session(self.runtime.storage) as session:
+            row = (
+                await session.execute(
+                    select(ThreadRow.version, ThreadRow.current_run_id, active, ThreadRow.last_run_id, sealed).where(
+                        ThreadRow.id == thread_id
+                    )
+                )
+            ).one_or_none()
+        if row is None:
+            return None
+        version, current, attempt, last, final = row
+        return Snapshot(version, current, attempt, last), final
 
     async def _read(self) -> None:
         while True:
@@ -310,52 +335,67 @@ def _order(entry_id: str) -> tuple[int, int]:
 
 @dataclass
 class _View:
-    """The connection's position: the active run, its current attempt and the last sequence per attempt."""
+    """The thread snapshot and independent delivery positions for current and sealed runs."""
 
     hub: ThreadHub
     thread_id: str
     snapshot: Snapshot
     sequences: dict[tuple[str, int], int] = field(default_factory=dict)
-    inactive: set[str] = field(default_factory=set)
+    attempts: dict[str, int] = field(default_factory=dict)
+    sealed: dict[str, int] = field(default_factory=dict)
+    last_run_id: str | None = None
 
     def seed(self, entry: StreamEntry) -> None:
         fields = entry.fields
         self.sequences[(fields["run_id"], int(fields["attempt"]))] = int(fields["sequence"])
 
     def gap(self) -> list[str]:
-        run_id = self.snapshot.run_id
+        run_id = self.snapshot.run_id or self.last_run_id or self.snapshot.last_run_id
         return [_frame("gap", Gap(run_id=run_id))] if run_id is not None else []
 
-    def _replaced(self, run_id: str, attempt: int) -> bool:
-        """A later attempt of the active run supersedes output of an earlier one; the first attempt replaces none."""
-        return run_id == self.snapshot.run_id and attempt > self.snapshot.attempt > 0
+    def observe_attempt(self, run_id: str | None, attempt: int) -> list[str]:
+        """Keep attempt history across a change of current Run, and reset when its attempt advances."""
+        if run_id is None or attempt <= (previous := self.attempts.get(run_id, 0)):
+            return []
+        self.attempts[run_id] = attempt
+        return [_frame("reset", RunSignal(run_id=run_id))] if previous else []
 
     def update(self, snapshot: Snapshot) -> list[str]:
+        if snapshot.version < self.snapshot.version or (
+            snapshot.run_id == self.snapshot.run_id and snapshot.attempt < self.snapshot.attempt
+        ):
+            return []
         frames: list[str] = []
         if snapshot.version != self.snapshot.version:
             frames.append(_frame("changed", Changed(version=snapshot.version)))
-        if snapshot.run_id is not None and self._replaced(snapshot.run_id, snapshot.attempt):
-            frames.append(_frame("reset", RunSignal(run_id=snapshot.run_id)))
         self.snapshot = snapshot
-        return frames
+        return frames + self.observe_attempt(snapshot.run_id, snapshot.attempt)
+
+    async def _attempt(self, run_id: str, attempt: int, frames: list[str]) -> int | None:
+        if run_id in self.sealed:
+            return self.sealed[run_id]
+        if run_id == self.snapshot.run_id and attempt <= self.snapshot.attempt:
+            return self.snapshot.attempt
+        # Redis can arrive after seal, or race an older active snapshot. Look up both
+        # possibilities together; only a verified final attempt may outlive its snapshot.
+        state = await self.hub.resolve(self.thread_id, run_id)
+        if state is None:
+            return None
+        snapshot, sealed = state
+        frames.extend(self.update(snapshot))
+        if sealed is not None:
+            self.sealed[run_id] = sealed
+            frames.extend(self.observe_attempt(run_id, sealed))
+            return sealed
+        return self.snapshot.attempt if run_id == self.snapshot.run_id else None
 
     async def entry(self, entry: StreamEntry) -> list[str]:
         fields = entry.fields
         run_id, attempt, sequence = fields["run_id"], int(fields["attempt"]), int(fields["sequence"])
         frames: list[str] = []
-        if run_id != self.snapshot.run_id and run_id not in self.inactive:
-            # A run this connection has not seen: the snapshot may be older than the stream.
-            snapshot = await self.hub.snapshot(self.thread_id)
-            if snapshot is not None:
-                frames += self.update(snapshot)
-            if run_id != self.snapshot.run_id:
-                self.inactive.add(run_id)
-        if run_id != self.snapshot.run_id or attempt < self.snapshot.attempt:
+        if attempt != await self._attempt(run_id, attempt, frames):
             return frames
-        if attempt > self.snapshot.attempt:
-            if self._replaced(run_id, attempt):
-                frames.append(_frame("reset", RunSignal(run_id=run_id)))
-            self.snapshot = Snapshot(self.snapshot.version, run_id, attempt)
+        self.last_run_id = run_id
         if "boundary" in fields:
             # A boundary past this connection's last sequence of the attempt covers deltas it never received: dropped
             # by the writer or removed before it read them. After the gap's re-read, deltas continue from the boundary.
@@ -387,17 +427,42 @@ async def frames(
 ) -> AsyncIterator[str]:
     """SSE for one connection: retained entries after its cursor, then live entries and control frames."""
     redis, key = hub.runtime.redis, stream_key(reader.thread_id)
-    snapshot = await hub.snapshot(reader.thread_id)
-    if snapshot is None:
-        return
-    view = _View(hub, reader.thread_id, snapshot)
-    if resume is not None:
-        view.sequences[(resume.run_id, resume.position.attempt)] = resume.position.sequence
+    view: _View | None = None
     try:
-        live_after = await hub.join(reader)
+        try:
+            live_after = await hub.join(reader)
+        except ServiceError:
+            snapshot = await hub.snapshot(reader.thread_id)
+            if snapshot is not None:
+                run_id = snapshot.run_id or (resume.run_id if resume is not None else snapshot.last_run_id)
+                if run_id is not None:
+                    yield _frame("gap", Gap(run_id=run_id))
+            return
+        # Read PostgreSQL after fixing the replay horizon, so the initial attempt
+        # cannot predate a replacement already represented in retained entries.
+        snapshot = await hub.snapshot(reader.thread_id)
+        if snapshot is None or reader.revoked:
+            return
+        view = _View(hub, reader.thread_id, snapshot)
+        if resume is not None:
+            view.sequences[(resume.run_id, resume.position.attempt)] = resume.position.sequence
+            view.attempts[resume.run_id] = resume.position.attempt
+            view.last_run_id = resume.run_id
+        initial = view.observe_attempt(snapshot.run_id, snapshot.attempt)
+        selected_attempt = None
+        if resume is not None:
+            selected_attempt = await view._attempt(resume.run_id, resume.position.attempt, initial)
+        if reader.revoked:
+            return
+        for frame in initial:
+            if reader.revoked:
+                return
+            yield frame
         after = "0-0"
         if last_event_id is not None:
             seen = await read_entry(redis, key, last_event_id)
+            if reader.revoked:
+                return
             if resume is None:
                 after = last_event_id
                 if seen is not None:
@@ -409,8 +474,7 @@ async def frames(
                 fields = seen.fields
                 # A hint cannot skip output beyond the client's coverage or from another attempt/run.
                 if (
-                    snapshot.run_id == resume.run_id
-                    and snapshot.attempt == resume.position.attempt
+                    selected_attempt == resume.position.attempt
                     and "boundary" not in fields
                     and fields["run_id"] == resume.run_id
                     and int(fields["attempt"]) == resume.position.attempt
@@ -419,14 +483,14 @@ async def frames(
                     after = last_event_id
             # An absent or incompatible hint replays retained entries against the business position.
             # Its absence alone says nothing about whether the required suffix is missing.
-        if resume is not None and snapshot.run_id == resume.run_id and snapshot.attempt > resume.position.attempt > 0:
-            yield _frame("reset", RunSignal(run_id=resume.run_id))
         while _order(after) < _order(live_after):
             batch = await read_range(redis, key, after=after, until=live_after, count=READ_BATCH)
             if not batch:
                 break
             for entry in batch:
                 for frame in await view.entry(entry):
+                    if reader.revoked:
+                        return
                     yield frame
             after = batch[-1].id
         while True:
@@ -459,6 +523,8 @@ async def frames(
             match signal:
                 case StreamEntry():
                     for frame in await view.entry(signal):
+                        if reader.revoked:
+                            return
                         yield frame
                 case Snapshot():
                     for frame in view.update(signal):
@@ -469,7 +535,8 @@ async def frames(
                     for frame in view.gap():
                         yield frame
     except (ServiceError, OperationalError, InterfaceError, PoolTimeout):
-        for frame in view.gap():
-            yield frame
+        if view is not None and not reader.revoked:
+            for frame in view.gap():
+                yield frame
     finally:
         hub.leave(reader)

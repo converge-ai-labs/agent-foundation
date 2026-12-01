@@ -6,7 +6,7 @@ from typing import Annotated
 from fastapi import APIRouter, Path, Query, Response
 
 from a13n_service.infra.db import short_session
-from a13n_service.infra.http import IfMatch, PageLimit, tagged
+from a13n_service.infra.http import IfMatch, IfMatchWhenPresent, PageLimit, tagged
 from a13n_service.resources.memories import files, records, service
 from a13n_service.resources.memories.guidance import MODULES, PRESETS, MemoryGuidancePresets
 from a13n_service.resources.memories.schemas import (
@@ -260,7 +260,7 @@ async def restore_memory_revision(
     seq: int,
     actor: Actor,
     runtime: CurrentRuntime,
-    if_match: IfMatch = None,
+    if_match: IfMatchWhenPresent = None,
 ) -> MemoryFileState:
     """Set the path back to the content the change replaced; `If-Match` names the file there, if any."""
     result = await files.restore_revision(

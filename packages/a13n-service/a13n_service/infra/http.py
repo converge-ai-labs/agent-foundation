@@ -25,6 +25,7 @@ from a13n_service.infra.telemetry import meter
 logger = get_logger(__name__)
 
 REQUEST_ID_HEADER = "X-Request-Id"
+RETRY_AFTER_HEADER = "Retry-After"
 
 REQUEST_DURATION = meter.create_histogram(
     "http.server.request.duration",
@@ -219,7 +220,7 @@ def error_response(error: ServiceError, request_id: str | None) -> JSONResponse:
     if request_id is not None:
         headers[REQUEST_ID_HEADER] = request_id
     if error.code == "rate_limited":
-        headers["Retry-After"] = str(error.details.get(RETRY_AFTER, 1))
+        headers[RETRY_AFTER_HEADER] = str(error.details.get(RETRY_AFTER, 1))
     if error.code in {"payload_too_large", "request_timeout"}:
         headers["Connection"] = "close"  # the rest of the body is never read
     body = {"code": error.code, "message": error.message, "details": error.details, "request_id": request_id}
@@ -318,20 +319,140 @@ def document_errors(openapi: dict[str, Any]) -> None:
     envelope = ErrorEnvelope.model_json_schema(ref_template="#/components/schemas/{model}")
     schemas.update(envelope.pop("$defs"))
     schemas[ErrorEnvelope.__name__] = envelope
-    components.setdefault("responses", {})["Error"] = {
+    shared = components.setdefault("responses", {})
+    shared["Error"] = {
         "description": "The failure, in the one error envelope",
         "headers": {REQUEST_ID_HEADER: {"schema": {"type": "string"}}},
         "content": {"application/json": {"schema": {"$ref": f"#/components/schemas/{ErrorEnvelope.__name__}"}}},
     }
+    shared["RateLimited"] = {
+        **shared["Error"],
+        "description": "Rate limit or available capacity exceeded",
+        "headers": {
+            **shared["Error"]["headers"],
+            RETRY_AFTER_HEADER: {
+                "description": "Delay in whole seconds before retrying",
+                "schema": {"type": "integer", "minimum": 0},
+            },
+        },
+    }
     error = {"$ref": "#/components/responses/Error"}
+    unseen = _RATE_LIMITED.copy()
     for path, operations in openapi["paths"].items():
         if not path.startswith("/api/"):
             continue
         for operation in operations.values():
+            operation_id = operation["operationId"]
+            unseen.discard(operation_id)
             responses = operation["responses"]
             if responses.pop("422", None) is not None:
                 responses["400"] = error
             responses["default"] = error
+            if "429" in responses or operation_id in _RATE_LIMITED:
+                responses["429"] = {"$ref": "#/components/responses/RateLimited"}
+    if unseen:
+        raise ValueError(f"Unknown operation IDs in _RATE_LIMITED: {', '.join(sorted(unseen))}")
+
+
+# The operation guards and use cases can return 429 before or during work.
+_RATE_LIMITED = {
+    "accept",
+    "bootstrap_administrator",
+    "change_password",
+    "complete_authorization",
+    "confirm_email_change",
+    "confirm_password_reset",
+    "create_client_pairing",
+    "create_schedule",
+    "create_skill",
+    "create_skill_revision",
+    "create_upload",
+    "disable_account",
+    "duplicate_schedule",
+    "edit_entry",
+    "fork_run",
+    "password_login",
+    "query_device_metrics",
+    "query_environment_metrics",
+    "query_metrics_data_source",
+    "receive_connector_webhook",
+    "request_password_reset",
+    "resume_run",
+    "submit_message",
+    "update_profile",
+    "validate_skill",
+}
+
+# Non-keyed POSTs whose unchanged repeat is a query or targets the same durable effect.
+_SAFE_REPEAT_POSTS = {
+    "create_asset",  # One asset per upload; a different name conflicts.
+    "interrupt_run",  # One stop intent on an immutable Run ID.
+    "preview_schedule",
+    "query_device_metrics",
+    "query_environment_metrics",
+    "query_metrics_data_source",
+    "search_records",
+    "validate_agent",
+    "validate_skill",
+    "vercel_provider_options",
+}
+
+
+def _etag_owner(path: str) -> str:
+    collection, _, suffix = path.removeprefix("/api/v1/").partition("/")
+    child = suffix.partition("/")[2].partition("/")[0]
+    match collection, child:
+        case "memories", "files" | "revisions":
+            return "memory_file"
+        case "memories", "organization":
+            return "memory_organization"
+        case "memories", _:
+            return "memory"
+        case "organizations" | "workspaces", "invitations":
+            return "invitation"
+        case "users" | "workspaces", "keys":
+            return "api_key"
+        case "workspaces", "service-accounts":
+            return "service_account"
+        case "media-understanding-defaults", _:
+            return "workspace"
+        case "client-environments", _:
+            return "environment"
+        case _:
+            return collection.removesuffix("s").replace("-", "_")
+
+
+def document_operation_metadata(openapi: dict[str, Any]) -> None:
+    """Derive the SDK-facing guarantees from declared HTTP headers and operation semantics."""
+    unseen = _SAFE_REPEAT_POSTS.copy()
+    for path, methods in openapi["paths"].items():
+        for method, operation in methods.items():
+            headers = {
+                parameter["name"].lower(): parameter
+                for parameter in operation.get("parameters", ())
+                if parameter["in"] == "header"
+            }
+            if precondition := headers.get("if-match"):
+                schema = precondition["schema"]
+                operation.setdefault(
+                    "x-a13n-if-match",
+                    {"owner": _etag_owner(path), "required": schema.pop(_IF_MATCH_REQUIRED, True)},
+                )
+            if method != "post":
+                continue
+            if "idempotency-key" in headers:
+                responses = operation["responses"]
+                # Creation and acceptance replay the same representation with 200.
+                for status in ("201", "202"):
+                    if status in responses:
+                        responses.setdefault("200", {**responses[status], "description": "Replayed request"})
+                        break
+                operation["x-a13n-safe-repeat"] = True
+            elif operation["operationId"] in _SAFE_REPEAT_POSTS:
+                unseen.discard(operation["operationId"])
+                operation["x-a13n-safe-repeat"] = True
+    if unseen:
+        raise ValueError(f"Unknown unkeyed POST operation IDs in _SAFE_REPEAT_POSTS: {', '.join(sorted(unseen))}")
 
 
 class Versioned(Protocol):
@@ -393,19 +514,23 @@ def download_headers(filename: str | None) -> dict[str, str]:
 
 # Names the MCP argument that carries an entity tag without its HTTP quoting; the generated tool quotes it.
 MCP_ENTITY_TAG = "x-a13n-mcp-entity-tag"
+_IF_MATCH_REQUIRED = "x-a13n-if-match-required"
+
 
 # The ETag a client read, presented to change that resource; `require_match` decides whether it is current. The
 # tag is the view's `"{id}:{version}"`, or `"{key}:{version}"` for a kind identified by key, so a list row gives
 # it without another read. MCP tools take it as `expected_version`.
-IfMatch = Annotated[
-    str | None,
-    Header(
+def _if_match_header(*, required: bool):
+    return Header(
         alias="If-Match",
         max_length=512,
         description='The resource\'s ETag: `"{id}:{version}"` of its current view, `"{key}:{version}"` for a model',
-        json_schema_extra={MCP_ENTITY_TAG: "expected_version"},
-    ),
-]
+        json_schema_extra={MCP_ENTITY_TAG: "expected_version", _IF_MATCH_REQUIRED: required},
+    )
+
+
+IfMatch = Annotated[str | None, _if_match_header(required=True)]
+IfMatchWhenPresent = Annotated[str | None, _if_match_header(required=False)]
 
 # The page size of a cursor-paged list.
 PageLimit = Annotated[int, Query(ge=1, le=100)]

@@ -17312,6 +17312,18 @@ export interface components {
         "application/json": components["schemas"]["ErrorEnvelope"];
       };
     };
+    /** @description Rate limit or available capacity exceeded */
+    RateLimited: {
+      headers: {
+        /** @description Delay in whole seconds before retrying */
+        "Retry-After"?: number;
+        "X-Request-Id"?: string;
+        [name: string]: unknown;
+      };
+      content: {
+        "application/json": components["schemas"]["ErrorEnvelope"];
+      };
+    };
   };
   parameters: never;
   requestBodies: never;
@@ -18061,6 +18073,7 @@ export interface operations {
         };
       };
       400: components["responses"]["Error"];
+      429: components["responses"]["RateLimited"];
       default: components["responses"]["Error"];
     };
   };
@@ -18106,6 +18119,7 @@ export interface operations {
         content?: never;
       };
       400: components["responses"]["Error"];
+      429: components["responses"]["RateLimited"];
       default: components["responses"]["Error"];
     };
   };
@@ -18132,6 +18146,7 @@ export interface operations {
         };
       };
       400: components["responses"]["Error"];
+      429: components["responses"]["RateLimited"];
       default: components["responses"]["Error"];
     };
   };
@@ -18188,13 +18203,7 @@ export interface operations {
         content?: never;
       };
       400: components["responses"]["Error"];
-      /** @description Rate limit exceeded */
-      429: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content?: never;
-      };
+      429: components["responses"]["RateLimited"];
       default: components["responses"]["Error"];
     };
   };
@@ -18263,6 +18272,7 @@ export interface operations {
         content?: never;
       };
       400: components["responses"]["Error"];
+      429: components["responses"]["RateLimited"];
       default: components["responses"]["Error"];
     };
   };
@@ -18287,6 +18297,7 @@ export interface operations {
         content?: never;
       };
       400: components["responses"]["Error"];
+      429: components["responses"]["RateLimited"];
       default: components["responses"]["Error"];
     };
   };
@@ -18980,6 +18991,7 @@ export interface operations {
         };
       };
       400: components["responses"]["Error"];
+      429: components["responses"]["RateLimited"];
       default: components["responses"]["Error"];
     };
   };
@@ -19536,6 +19548,7 @@ export interface operations {
         content?: never;
       };
       400: components["responses"]["Error"];
+      429: components["responses"]["RateLimited"];
       default: components["responses"]["Error"];
     };
   };
@@ -20387,8 +20400,17 @@ export interface operations {
       };
     };
     responses: {
-      /** @description Successful Response */
+      /** @description Replayed request */
       200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ConnectorTrigger"];
+        };
+      };
+      /** @description Successful Response */
+      201: {
         headers: {
           [name: string]: unknown;
         };
@@ -20509,6 +20531,7 @@ export interface operations {
         content?: never;
       };
       400: components["responses"]["Error"];
+      429: components["responses"]["RateLimited"];
       default: components["responses"]["Error"];
     };
   };
@@ -20686,6 +20709,7 @@ export interface operations {
         };
       };
       400: components["responses"]["Error"];
+      429: components["responses"]["RateLimited"];
       default: components["responses"]["Error"];
     };
   };
@@ -21926,6 +21950,7 @@ export interface operations {
         };
       };
       400: components["responses"]["Error"];
+      429: components["responses"]["RateLimited"];
       default: components["responses"]["Error"];
     };
   };
@@ -22086,6 +22111,15 @@ export interface operations {
       };
     };
     responses: {
+      /** @description Replayed request */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Analysis"];
+        };
+      };
       /** @description Successful Response */
       201: {
         headers: {
@@ -22246,6 +22280,7 @@ export interface operations {
         };
       };
       400: components["responses"]["Error"];
+      429: components["responses"]["RateLimited"];
       default: components["responses"]["Error"];
     };
   };
@@ -24102,6 +24137,7 @@ export interface operations {
         };
       };
       400: components["responses"]["Error"];
+      429: components["responses"]["RateLimited"];
       default: components["responses"]["Error"];
     };
   };
@@ -25787,6 +25823,7 @@ export interface operations {
         };
       };
       400: components["responses"]["Error"];
+      429: components["responses"]["RateLimited"];
       default: components["responses"]["Error"];
     };
   };
@@ -26059,6 +26096,7 @@ export interface operations {
         };
       };
       400: components["responses"]["Error"];
+      429: components["responses"]["RateLimited"];
       default: components["responses"]["Error"];
     };
   };
@@ -26113,6 +26151,15 @@ export interface operations {
       };
     };
     responses: {
+      /** @description Replayed request */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Schedule"];
+        };
+      };
       /** @description Successful Response */
       201: {
         headers: {
@@ -26123,6 +26170,7 @@ export interface operations {
         };
       };
       400: components["responses"]["Error"];
+      429: components["responses"]["RateLimited"];
       default: components["responses"]["Error"];
     };
   };
@@ -26263,6 +26311,15 @@ export interface operations {
       };
     };
     responses: {
+      /** @description Replayed request */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Occurrence"];
+        };
+      };
       /** @description Successful Response */
       202: {
         headers: {
@@ -26304,6 +26361,7 @@ export interface operations {
         };
       };
       400: components["responses"]["Error"];
+      429: components["responses"]["RateLimited"];
       default: components["responses"]["Error"];
     };
   };
@@ -26750,6 +26808,7 @@ export interface operations {
         };
       };
       400: components["responses"]["Error"];
+      429: components["responses"]["RateLimited"];
       default: components["responses"]["Error"];
     };
   };
@@ -26779,6 +26838,7 @@ export interface operations {
         };
       };
       400: components["responses"]["Error"];
+      429: components["responses"]["RateLimited"];
       default: components["responses"]["Error"];
     };
   };
@@ -26962,6 +27022,7 @@ export interface operations {
         };
       };
       400: components["responses"]["Error"];
+      429: components["responses"]["RateLimited"];
       default: components["responses"]["Error"];
     };
   };
@@ -27761,6 +27822,7 @@ export interface operations {
         };
       };
       400: components["responses"]["Error"];
+      429: components["responses"]["RateLimited"];
       default: components["responses"]["Error"];
     };
   };
@@ -27901,6 +27963,7 @@ export interface operations {
         };
       };
       400: components["responses"]["Error"];
+      429: components["responses"]["RateLimited"];
       default: components["responses"]["Error"];
     };
   };
@@ -28737,6 +28800,7 @@ export interface operations {
         };
       };
       400: components["responses"]["Error"];
+      429: components["responses"]["RateLimited"];
       default: components["responses"]["Error"];
     };
   };
@@ -29069,6 +29133,7 @@ export interface operations {
         };
       };
       400: components["responses"]["Error"];
+      429: components["responses"]["RateLimited"];
       default: components["responses"]["Error"];
     };
   };
@@ -29174,6 +29239,7 @@ export interface operations {
         content?: never;
       };
       400: components["responses"]["Error"];
+      429: components["responses"]["RateLimited"];
       default: components["responses"]["Error"];
     };
   };
@@ -29324,6 +29390,7 @@ export interface operations {
         content?: never;
       };
       400: components["responses"]["Error"];
+      429: components["responses"]["RateLimited"];
       default: components["responses"]["Error"];
     };
   };
