@@ -79,3 +79,13 @@ This change replaces Run-scoped assistance and pause/resume APIs with Environmen
 5. Verify viewing, takeover and handback on a prepared target before reopening admission.
 
 Mixed old/new replicas are unsupported for this cutover. Database downgrade refuses new control or handback history that the old release cannot represent. Repair forward after new history exists.
+
+## Inline environments and idle policy cutover
+
+Upgrade with all Service replicas on the same version. An old Control replica can still apply template timers to an instance with a new idle override and delete it early. Old Workers cannot use inline instances.
+
+1. Pause new work, including scheduled dispatch. Drain active Runs and resolve pending environment operations.
+2. Stop all old `all`, `control` and `worker` processes. Back up the database, then run the supported schema migration.
+3. Start the new processes. Check readiness before reopening admission.
+
+The schema downgrade refuses inline environments, instance idle overrides and live reservations with recipes that have not been materialized. Repair forward once the database contains these records.

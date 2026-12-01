@@ -177,6 +177,19 @@
   white-space: nowrap;
 }
 
+.creationMode.creationMode {
+  display: grid;
+  width: 100%;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-items: stretch;
+}
+.creationMode.creationMode button {
+  height: auto;
+  min-height: 28px;
+  padding: 4px 6px;
+  white-space: normal;
+}
+
 /* Continuous template creation ------------------------------------------ */
 .creationPage {
   max-width: 1080px;

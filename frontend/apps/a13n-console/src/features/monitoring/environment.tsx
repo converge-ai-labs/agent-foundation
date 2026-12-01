@@ -137,7 +137,7 @@ export function EnvironmentMonitoring({
           {t(
             applied
               ? "Native exporter configured. Check delivery at the receiver."
-              : environment.template_id
+              : environment.kind === "managed"
                 ? "Pending: provision a new target to apply this change."
                 : "Manual exporter setup required.",
           )}
@@ -252,7 +252,7 @@ function BindingEditor({
       <MetricsSourcePicker
         value={source}
         onChange={setSource}
-        external={!environment.template_id}
+        external={environment.kind !== "managed"}
         disabled={save.isPending}
       />
       {source && (

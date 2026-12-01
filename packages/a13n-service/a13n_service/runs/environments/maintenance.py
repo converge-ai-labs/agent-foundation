@@ -1,19 +1,20 @@
 """Two sweeps: `maintain_environments` applies the current idle policies and continues every unfinished operation;
 `renew_environments` renews the ready sandboxes that end unless renewed.
 
-Each maintenance pass begins stop and delete operations for managed instances idle past their template's thresholds,
+Each maintenance pass begins stop and delete operations for managed instances past their effective idle thresholds,
 then dispatches a bounded batch of outstanding operations whose claim is free or expired. Idle deletion detaches
 mounts except shared replacement primaries, which keep their link for the next acceptance. It revisits failed operations at its fixed interval with the same operation ID; it never invents a new
 one. Renewal has its own sweep, so a slow lifecycle call never delays it.
 """
 
 from collections.abc import Awaitable, Callable
+from datetime import datetime
 from functools import partial
 from typing import Literal
 
 import anyio
 from a13n_logging import exception_details, get_logger
-from sqlalchemy import Integer, Select, and_, delete, func, or_, select, text
+from sqlalchemy import ColumnElement, Integer, Select, SQLColumnExpression, and_, case, delete, func, or_, select, text
 
 from a13n_service.infra.audit import record
 from a13n_service.infra.db import transaction
@@ -92,6 +93,20 @@ async def renew_environments(runtime: Runtime) -> None:
     await _each(runtime, due, partial(renew, runtime), "renew_environments")
 
 
+def _idle_past(
+    since: SQLColumnExpression[datetime], policy: Literal["stop_after_seconds", "delete_after_seconds"]
+) -> ColumnElement[bool]:
+    # An explicit null disables that timer; only an absent instance policy inherits.
+    seconds = EnvironmentRow.idle_policy[policy].astext.cast(Integer)
+    return case(
+        (
+            EnvironmentRow.idle_policy.is_not(None),
+            since < func.clock_timestamp() - func.make_interval(0, 0, 0, 0, 0, 0, seconds),
+        ),
+        else_=idle_past(EnvironmentRow.template_id, since, policy),
+    )
+
+
 async def _retire_idle(runtime: Runtime, phase: Literal["stopping", "deleting"], batch: int) -> None:
     """Begin idle stops or deletes; active use and mounts are rechecked with fresh statements under each lock."""
     since = func.coalesce(EnvironmentRow.last_used_at, EnvironmentRow.created_at)
@@ -100,7 +115,7 @@ async def _retire_idle(runtime: Runtime, phase: Literal["stopping", "deleting"],
         conditions = [
             EnvironmentRow.status == "ready",
             EnvironmentRow.reclamation.is_(None),
-            idle_past(EnvironmentRow.template_id, since, "stop_after_seconds"),
+            _idle_past(since, "stop_after_seconds"),
             # Stopping would clear the permanent failure that refuses its use, such as a lost sandbox's.
             or_(EnvironmentRow.failure.is_(None), ~EnvironmentRow.failure["permanent"].as_boolean()),
         ]
@@ -120,7 +135,7 @@ async def _retire_idle(runtime: Runtime, phase: Literal["stopping", "deleting"],
                     or_(
                         and_(
                             EnvironmentRow.reclamation.is_(None),
-                            idle_past(EnvironmentRow.template_id, since, "delete_after_seconds"),
+                            _idle_past(since, "delete_after_seconds"),
                         ),
                         since < func.clock_timestamp() - func.make_interval(0, 0, 0, 0, 0, 0, idle_seconds),
                     ),
@@ -136,7 +151,7 @@ async def _retire_idle(runtime: Runtime, phase: Literal["stopping", "deleting"],
     idle = (
         select(EnvironmentRow)
         .where(
-            EnvironmentRow.template_id.is_not(None),
+            text("environments.kind = 'managed'"),
             ~manual_cloudflare_provider(EnvironmentRow.provider_id),
             or_(
                 EnvironmentRow.provider_identity.is_(None),

@@ -91,6 +91,25 @@ def test_revisions_downgrade_to_an_empty_schema_and_upgrade_again(empty_database
     check(empty_database, OSS)
 
 
+@pytest.mark.anyio
+async def test_environment_downgrade_preserves_instance_policy(service):
+    from .environments_support import reserve, with_fake_providers
+
+    await pause_sweeps(service)
+    env = await with_fake_providers(service)
+    instance = await reserve(env, env.template["id"], idle_policy={"delete_after_seconds": None})
+    database = service.runtime.settings.database
+    with (
+        pytest.raises(DBAPIError, match="Cannot downgrade with inline environments, idle overrides"),
+        migration_connection(database, OSS) as config,
+    ):
+        command.downgrade(config, "22283de0b1b6")
+    check(database, OSS)
+    current = await env.client.get(f"/api/v1/environments/{instance['id']}")
+    assert current.status_code == 200, current.text
+    assert current.json()["idle_policy"] == {"stop_after_seconds": 1800, "delete_after_seconds": None}
+
+
 def test_run_usage_index_retries_after_invalid_concurrent_build(empty_database: Database) -> None:
     upgrade(empty_database, OSS)
     with migration_connection(empty_database, OSS) as config:
@@ -218,8 +237,11 @@ async def test_session_binding_cutover_preserves_views_and_history(service, scri
     assert initial["status"] == "completed", str(initial)
     database = service.runtime.settings.database
     with migration_connection(database, OSS) as config:
-        command.downgrade(config, "f6f3e4930b08")
         connection = config.attributes["connection"]
+        # This fixture stands in for data written by the pre-snapshot build.
+        connection.execute(text("UPDATE environments SET accepted_recipe = NULL"))
+        connection.commit()
+        command.downgrade(config, "f6f3e4930b08")
         connection.execute(
             text('UPDATE thread_execution_contexts SET sessions = \'{"old-view-hash": {"session_id": "old"}}\'::jsonb')
         )

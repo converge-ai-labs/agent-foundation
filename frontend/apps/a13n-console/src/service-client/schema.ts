@@ -1896,7 +1896,7 @@ export interface paths {
     put?: never;
     /**
      * Create Environment
-     * @description Reserve a managed sandbox from a template (`creating`), or register an external envd target (`ready`).
+     * @description Create a managed instance from a template or provider recipe, or register an external envd target.
      */
     post: operations["create_environment"];
     delete?: never;
@@ -2193,6 +2193,23 @@ export interface paths {
     put?: never;
     /** Retry Environment Creation */
     post: operations["retry_environment_creation"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/environments/{environment_id}/start": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /** Start Environment */
+    post: operations["start_environment"];
     delete?: never;
     options?: never;
     head?: never;
@@ -9315,14 +9332,16 @@ export interface components {
     };
     /**
      * EnvironmentUpdate
-     * @description Fields left out stay unchanged. Only an external target has an endpoint and token; a new endpoint comes with
-     *     its token, so a stored token never reaches an endpoint it was not entered for.
+     * @description Omitted fields stay unchanged. Null idle_policy restores template inheritance. A new external endpoint
+     *     requires its token.
      */
     EnvironmentUpdate: {
       /** Endpoint */
       endpoint?: string | null;
+      idle_policy?: components["schemas"]["IdlePolicy"] | null;
       /** Name */
       name?: string | null;
+      reclamation?: components["schemas"]["Reclamation"] | null;
       /** Token */
       token?: string | null;
     };
@@ -9359,6 +9378,7 @@ export interface components {
       failure: components["schemas"]["EnvironmentFailure"] | null;
       /** Id */
       id: string;
+      idle_policy?: components["schemas"]["IdlePolicy"] | null;
       /**
        * Kind
        * @enum {string}
@@ -10393,6 +10413,19 @@ export interface components {
       username?: string | null;
     };
     /**
+     * IdlePolicy
+     * @description Idle stop and deletion thresholds in seconds. Null disables the corresponding timer.
+     */
+    IdlePolicy: {
+      /** Delete After Seconds */
+      delete_after_seconds?: number | null;
+      /**
+       * Stop After Seconds
+       * @default 1800
+       */
+      stop_after_seconds?: number | null;
+    };
+    /**
      * ImageInputPolicy
      * @description Preparation limits for one model's image input, not native ModelSettings.
      */
@@ -10453,6 +10486,28 @@ export interface components {
       /** Id */
       id: string;
       status: components["schemas"]["RunStatus"];
+    };
+    /**
+     * InlineEnvironmentCreate
+     * @description A workspace-managed instance configured directly against a provider.
+     */
+    InlineEnvironmentCreate: {
+      idle_policy?: components["schemas"]["IdlePolicy"] | null;
+      /** Metrics Data Source Id */
+      metrics_data_source_id?: string | null;
+      /** Metrics Labels */
+      metrics_labels?: {
+        [key: string]: string;
+      };
+      /** Name */
+      name: string;
+      /** Provider Id */
+      provider_id: string;
+      /** Recipe */
+      recipe?: {
+        [key: string]: components["schemas"]["JsonValue"];
+      };
+      reclamation?: components["schemas"]["Reclamation"] | null;
     };
     /** InstanceDiagnostics */
     InstanceDiagnostics: {
@@ -10855,6 +10910,7 @@ export interface components {
      * @description A workspace-managed sandbox reserved from a template, for threads to mount; maintenance creates it.
      */
     ManagedEnvironmentCreate: {
+      idle_policy?: components["schemas"]["IdlePolicy"] | null;
       /** Metrics Data Source Id */
       metrics_data_source_id?: string | null;
       /** Metrics Labels */
@@ -15915,7 +15971,7 @@ export interface components {
      * @description Fields left out stay unchanged; `description: null` clears it.
      *
      *     A new provider or recipe needs `write` on the provider and applies to environments created afterwards;
-     *     existing ones keep what they were built with, and the idle policy applies to all of them. `enabled: false`
+     *     existing ones keep their accepted recipe. Idle timers apply live to instances that inherit them. `enabled: false`
      *     refuses new environments, including reserved ones never created; created ones keep working.
      */
     TemplateUpdate: {
@@ -21112,6 +21168,7 @@ export interface operations {
       content: {
         "application/json":
           | components["schemas"]["ManagedEnvironmentCreate"]
+          | components["schemas"]["InlineEnvironmentCreate"]
           | components["schemas"]["ExternalTargetCreate"];
       };
     };
@@ -21666,6 +21723,35 @@ export interface operations {
     };
   };
   retry_environment_creation: {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description The resource's ETag: `"{id}:{version}"` of its current view, `"{key}:{version}"` for a model */
+        "If-Match"?: string | null;
+        /** @description The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden. */
+        "X-Workspace-ID"?: string | null;
+      };
+      path: {
+        environment_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      202: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["EnvironmentView"];
+        };
+      };
+      400: components["responses"]["Error"];
+      default: components["responses"]["Error"];
+    };
+  };
+  start_environment: {
     parameters: {
       query?: never;
       header?: {

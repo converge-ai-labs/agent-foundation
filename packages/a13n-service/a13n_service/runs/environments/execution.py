@@ -485,7 +485,7 @@ async def open_mounts(
                 recipe = {}
                 state = None
             else:
-                assert environment.provider_id is not None and environment.template_id is not None
+                assert environment.provider_id is not None
                 provider = await resolve_provider(
                     session,
                     principal,
@@ -495,12 +495,15 @@ async def open_mounts(
                     authority=authority,
                 )
                 definition = runtime.registry.get("environment", provider.type)
-                if environment.handle is None:
-                    template = await read_template(session, environment.template_id)
-                    recipe, state = template.config.recipe | (environment.recipe_overrides or {}), None
-                else:
+                if environment.handle is not None:
                     handle = Handle.model_validate(environment.handle)
                     recipe, state = handle.recipe, handle.state
+                elif environment.accepted_recipe is not None:
+                    recipe, state = environment.accepted_recipe, None
+                else:
+                    assert environment.template_id is not None  # Legacy template reservation.
+                    template = await read_template(session, environment.template_id)
+                    recipe, state = template.config.recipe | (environment.recipe_overrides or {}), None
             from a13n_harness.providers.environment.execution_mode import ExecutionMode, capabilities, execution_mode
 
             from a13n_service.runs.environments.schemas import SessionConfiguration

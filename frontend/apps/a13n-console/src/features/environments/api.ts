@@ -23,14 +23,11 @@ export function environmentTemplates(
     .then(data);
 }
 
-/**
- * Reserve a managed environment from a template. It starts `creating`; the
- * Service's maintenance creates the instance.
- */
+/** Reserve a managed environment and begin creation. */
 export function createManagedEnvironment(
   client: Client,
   workspaceId: string,
-  body: Schema["ManagedEnvironmentCreate"],
+  body: Schema["ManagedEnvironmentCreate"] | Schema["InlineEnvironmentCreate"],
 ) {
   return client
     .workspace(workspaceId)

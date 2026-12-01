@@ -22,16 +22,19 @@ class Reclamation(BaseModel):
     failed_retention_seconds: int = Field(default=3600, ge=0, le=604800)
 
 
-class TemplateConfig(BaseModel):
+class IdlePolicy(BaseModel):
+    """Idle stop and deletion thresholds in seconds. Null disables the corresponding timer."""
+
     model_config = ConfigDict(extra="forbid", frozen=True)
+    stop_after_seconds: int | None = Field(default=1800, ge=60, le=2592000)
+    delete_after_seconds: int | None = Field(default=None, ge=60, le=31536000)
+
+
+class TemplateConfig(IdlePolicy):
     # What the provider type builds an instance from (image, resources, network policy, storage), validated by the
     # type's `environment_schema` from `GET /provider-types/environment`.
     recipe: dict[str, JsonValue] = Field(default_factory=dict)
-    # The idle policy maintenance reads live: stop a ready environment no run has used for this long, and delete
-    # one, with the threads' mounts of it. `null` turns either off.
     reclamation: Reclamation | None = None
-    stop_after_seconds: int | None = Field(default=1800, ge=60, le=2592000)
-    delete_after_seconds: int | None = Field(default=None, ge=60, le=31536000)
 
 
 class TemplateCreate(BaseModel):
@@ -54,7 +57,7 @@ class TemplateUpdate(BaseModel):
     """Fields left out stay unchanged; `description: null` clears it.
 
     A new provider or recipe needs `write` on the provider and applies to environments created afterwards;
-    existing ones keep what they were built with, and the idle policy applies to all of them. `enabled: false`
+    existing ones keep their accepted recipe. Idle timers apply live to instances that inherit them. `enabled: false`
     refuses new environments, including reserved ones never created; created ones keep working.
     """
 

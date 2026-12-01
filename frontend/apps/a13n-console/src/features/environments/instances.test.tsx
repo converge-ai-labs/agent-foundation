@@ -6,10 +6,12 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { EnvironmentInstances } from "./instances";
 import { EnvironmentsPage } from "./page";
 import { Page } from "../../shared/page";
+import { ApiError } from "../../service-client";
 
 const http = vi.hoisted(() => ({
   GET: vi.fn(),
   POST: vi.fn(),
+  PATCH: vi.fn(),
   DELETE: vi.fn(),
 }));
 const access = vi.hoisted(() => ({ can: vi.fn(() => true) }));
@@ -65,6 +67,7 @@ const collections: Record<string, unknown[]> = {
 beforeEach(() => {
   access.can.mockReturnValue(true);
   http.DELETE.mockReset().mockResolvedValue({ data: {} });
+  http.PATCH.mockReset().mockResolvedValue({ data: {} });
   http.GET.mockImplementation(async (path: string) => ({
     data:
       path === "/api/v1/metrics-data-sources/capabilities"
@@ -295,11 +298,158 @@ it.each([
   },
 );
 
+async function openInlineCreate() {
+  const get = http.GET.getMockImplementation()!;
+  http.GET.mockImplementation((path, options) =>
+    path === "/api/v1/provider-types/{kind}"
+      ? Promise.resolve({
+          data: {
+            items: [
+              {
+                type: "docker",
+                display_name: "Docker",
+                supports_stop: true,
+                supports_destroy: true,
+                environment_schema: { type: "object", properties: {} },
+              },
+            ],
+          },
+        })
+      : get(path, options),
+  );
+  const result = await openCreate();
+  await result.user.click(
+    screen.getByRole("button", { name: "Configure directly" }),
+  );
+  await result.user.click(
+    await screen.findByRole("button", { name: "Docker" }),
+  );
+  await result.user.type(
+    screen.getByRole("textbox", { name: "Name" }),
+    "Inline sandbox",
+  );
+  return result;
+}
+
+it("creates a managed instance directly with no template by default", async () => {
+  const { cache, user } = await openInlineCreate();
+  expect(
+    screen
+      .getByRole("switch", { name: "Save as template" })
+      .getAttribute("aria-checked"),
+  ).toBe("false");
+  expect(screen.queryByText("Template configuration (JSON)")).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Create environment" }));
+  await waitFor(() => expect(http.POST).toHaveBeenCalledOnce());
+  expect(http.POST).toHaveBeenCalledWith("/api/v1/environments", {
+    body: {
+      name: "Inline sandbox",
+      provider_id: "eprov_docker",
+      recipe: {},
+      metrics_data_source_id: null,
+      idle_policy: { stop_after_seconds: 1800, delete_after_seconds: null },
+    },
+  });
+  cache.clear();
+});
+
+it.each([true, false])(
+  "preserves an inline environment when a template save fails (known refusal: %s)",
+  async (known) => {
+    const { cache, user } = await openInlineCreate();
+    const environment = {
+      ...listedEnvironment,
+      template_id: null,
+      name: "Inline sandbox",
+      idle_policy: { stop_after_seconds: 1800, delete_after_seconds: null },
+    };
+    let rejectTemplate: (error: Error) => void;
+    const pendingTemplate = new Promise<never>((_resolve, reject) => {
+      rejectTemplate = reject;
+    });
+    let created = false;
+    const get = http.GET.getMockImplementation()!;
+    http.GET.mockImplementation((path, options) =>
+      path === "/api/v1/environments" && created
+        ? Promise.resolve({ data: { items: [environment], next_cursor: null } })
+        : get(path, options),
+    );
+    http.POST.mockImplementationOnce(async () => {
+      created = true;
+      return { data: environment };
+    }).mockImplementationOnce(() => pendingTemplate);
+    await user.click(screen.getByRole("switch", { name: "Save as template" }));
+    await user.type(
+      screen.getByRole("textbox", { name: "Template name" }),
+      "Original name",
+    );
+    await user.click(
+      screen.getByRole("button", { name: "Create environment" }),
+    );
+    await waitFor(() => expect(http.POST).toHaveBeenCalledTimes(2));
+    await waitFor(() =>
+      expect(
+        cache.getQueriesData({ queryKey: ["environments"] })[0]?.[1],
+      ).toMatchObject({ items: [environment] }),
+    );
+    expect(
+      screen
+        .getByRole("button", { name: "From template" })
+        .getAttribute("aria-disabled"),
+    ).toBe("true");
+    await user.keyboard("{Escape}");
+    expect(
+      screen.getByRole("dialog", { name: "Create environment" }),
+    ).toBeTruthy();
+    rejectTemplate!(
+      known
+        ? new ApiError(
+            422,
+            "invalid_argument",
+            "Template was rejected",
+            {},
+            null,
+          )
+        : new Error("Connection was lost"),
+    );
+    if (known) {
+      await screen.findByText(/You can retry saving the template/);
+      const name = screen.getByRole("textbox", { name: "Template name" });
+      await user.clear(name);
+      await user.type(name, "Reusable copy");
+      await user.click(
+        screen.getByRole("button", { name: "Retry saving template" }),
+      );
+      await waitFor(() => expect(http.POST).toHaveBeenCalledTimes(3));
+      expect(http.POST).toHaveBeenLastCalledWith(
+        "/api/v1/environment-templates",
+        { body: expect.objectContaining({ name: "Reusable copy" }) },
+      );
+    } else {
+      expect(await screen.findByText(/Check the Templates list/)).toBeTruthy();
+      expect(
+        screen.queryByRole("button", { name: "Retry saving template" }),
+      ).toBeNull();
+      await user.click(
+        screen.getByRole("button", { name: "View environment" }),
+      );
+    }
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: "Create environment" }),
+      ).toBeNull(),
+    );
+    expect(
+      http.POST.mock.calls.filter(([path]) => path === "/api/v1/environments"),
+    ).toHaveLength(1);
+    cache.clear();
+  },
+);
+
 it("registers an external target by its endpoint and token, with no provider to pick", async () => {
   const { cache, user } = await openCreate();
-  await user.click(screen.getByRole("combobox", { name: "Ownership" }));
   await user.click(
-    await screen.findByRole("option", { name: /^External environment/ }),
+    screen.getByRole("button", { name: "External environment" }),
   );
   expect(screen.queryByRole("combobox", { name: "Provider" })).toBeNull();
   expect(screen.queryByRole("combobox", { name: "Template" })).toBeNull();
@@ -387,7 +537,7 @@ const listedEnvironment = {
   workspace_id: "ws_test",
   name: "Scratch sandbox",
   kind: "managed",
-  template_id: "envtpl_python",
+  template_id: "envtpl_python" as string | null,
   provider_id: "eprov_docker",
   status: "ready",
   version: 3,
@@ -396,19 +546,33 @@ const listedEnvironment = {
   desktop_preview: "not_configured",
 };
 
-function openInstances({ writable = true, detailFails = false } = {}) {
+function openInstances({
+  writable = true,
+  detailFails = false,
+  seedStaleDetail = true,
+  environment = listedEnvironment,
+} = {}) {
   access.can.mockImplementation(() => writable);
   const initialRead = http.GET.getMockImplementation()!;
   http.GET.mockImplementation(async (path: string, ...args: unknown[]) => {
     if (path === "/api/v1/environments")
-      return { data: { items: [listedEnvironment], next_cursor: null } };
+      return { data: { items: [environment], next_cursor: null } };
     if (path === "/api/v1/environments/{environment_id}") {
       if (detailFails) throw new Error("Environment read failed");
       return {
-        data: listedEnvironment,
+        data: environment,
         response: new Response(null, { headers: { ETag: '"env_test:3"' } }),
       };
     }
+    if (path === "/api/v1/environment-templates/{template_id}")
+      return {
+        data: {
+          name: "Python",
+          config: { stop_after_seconds: 1200, delete_after_seconds: null },
+        },
+      };
+    if (path === "/api/v1/environment-providers/{provider_id}")
+      return { data: { type: "docker", name: "Docker host" } };
     if (path === "/api/v1/provider-types/{kind}")
       return {
         data: {
@@ -422,10 +586,11 @@ function openInstances({ writable = true, detailFails = false } = {}) {
   const cache = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: 15_000 } },
   });
-  cache.setQueryData(["environment", listedEnvironment.id], {
-    value: { ...listedEnvironment, version: 1 },
-    etag: '"env_test:1"',
-  });
+  if (seedStaleDetail)
+    cache.setQueryData(["environment", listedEnvironment.id], {
+      value: { ...environment, version: 1 },
+      etag: '"env_test:1"',
+    });
   render(
     <QueryClientProvider client={cache}>
       <MemoryRouter>
@@ -512,6 +677,61 @@ it.each([
     cache.clear();
   },
 );
+
+it("starts a stopped inline instance with the current ETag", async () => {
+  const { cache, user } = openInstances({
+    environment: { ...listedEnvironment, template_id: null, status: "stopped" },
+  });
+  await screen.findByText("Custom environment");
+  await user.click(screen.getByRole("button", { name: "Environment actions" }));
+  await user.click(await screen.findByRole("menuitem", { name: "Start" }));
+  await user.click(
+    within(
+      await screen.findByRole("dialog", { name: "Start environment" }),
+    ).getByRole("button", { name: "Start environment" }),
+  );
+  await waitFor(() =>
+    expect(http.POST).toHaveBeenCalledWith(
+      "/api/v1/environments/{environment_id}/start",
+      {
+        params: { path: { environment_id: "env_test" } },
+        headers: { "If-Match": '"env_test:3"' },
+      },
+    ),
+  );
+  cache.clear();
+});
+
+it("resets an idle override to live template inheritance", async () => {
+  const environment = {
+    ...listedEnvironment,
+    idle_policy: { stop_after_seconds: null, delete_after_seconds: null },
+  };
+  const { cache, user } = openInstances({
+    environment,
+    seedStaleDetail: false,
+  });
+  await user.click(await screen.findByText("Scratch sandbox"));
+  const reset = await screen.findByRole("button", {
+    name: "Reset to template",
+  });
+  http.PATCH.mockImplementationOnce(async () => {
+    Object.assign(environment, { idle_policy: null });
+    return { data: environment };
+  });
+  await user.click(reset);
+  await screen.findByText("Inherits from template");
+  expect(http.PATCH).toHaveBeenCalledWith(
+    "/api/v1/environments/{environment_id}",
+    {
+      params: { path: { environment_id: "env_test" } },
+      headers: { "If-Match": '"env_test:3"' },
+      body: { idle_policy: null },
+    },
+  );
+  expect(screen.getByRole("button", { name: "Customize" })).toBeTruthy();
+  cache.clear();
+});
 
 it("requests App-owned instances and shows attribution in the row", async () => {
   const env = {

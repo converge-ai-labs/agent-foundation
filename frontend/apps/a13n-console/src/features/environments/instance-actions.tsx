@@ -1,4 +1,4 @@
-import { StopIcon, TrashIcon } from "@phosphor-icons/react";
+import { PlayIcon, StopIcon, TrashIcon } from "@phosphor-icons/react";
 import { useQueryClient } from "@tanstack/react-query";
 import { MenuItem, MenuSeparator } from "a13n-ui";
 import { useTranslation } from "react-i18next";
@@ -15,13 +15,11 @@ export function environmentLifecycleAvailability(
   environment: Schema["EnvironmentView"],
   capabilities?: Capabilities,
 ) {
-  const managed = !!environment.template_id;
+  const managed = environment.kind === "managed";
   const { status } = environment;
   return {
-    canStop:
-      managed &&
-      !!capabilities?.supports_stop &&
-      !["stopping", "stopped", "deleting", "deleted"].includes(status),
+    canStart: managed && !!capabilities?.supports_stop && status === "stopped",
+    canStop: managed && !!capabilities?.supports_stop && status === "ready",
     canDelete:
       (!managed || !!capabilities?.supports_destroy) &&
       !["deleting", "deleted"].includes(status),
@@ -32,11 +30,13 @@ export function environmentLifecycleAvailability(
 export function EnvironmentLifecycleItems({
   environment,
   etag,
+  canStart,
   canStop,
   canDelete,
 }: {
   environment: Schema["EnvironmentView"];
   etag?: string;
+  canStart: boolean;
   canStop: boolean;
   canDelete: boolean;
 }) {
@@ -44,13 +44,17 @@ export function EnvironmentLifecycleItems({
     cache = useQueryClient(),
     { t } = useTranslation();
   const name = environment.name;
-  async function act(action: "stop" | "delete") {
+  async function act(action: "start" | "stop" | "delete") {
     const http = client.workspace(environment.workspace_id);
     const request = {
       params: { path: { environment_id: environment.id } },
       headers: ifMatch(etag),
     };
-    if (action === "stop")
+    if (action === "start")
+      await http
+        .POST("/api/v1/environments/{environment_id}/start", request)
+        .then(data);
+    else if (action === "stop")
       await http
         .POST("/api/v1/environments/{environment_id}/stop", request)
         .then(data);
@@ -66,6 +70,23 @@ export function EnvironmentLifecycleItems({
   }
   return (
     <>
+      {canStart && (
+        <Confirm
+          subject={name}
+          title={t("Start environment")}
+          description={t("Resume this environment without starting a run.")}
+          triggerElement={
+            <MenuItem
+              closeOnClick={false}
+              disabled={!!environment.failure?.permanent}
+            >
+              <PlayIcon aria-hidden="true" />
+              {t("Start")}
+            </MenuItem>
+          }
+          action={() => act("start")}
+        />
+      )}
       {canStop && (
         <Confirm
           subject={name}
@@ -85,7 +106,7 @@ export function EnvironmentLifecycleItems({
           action={() => act("stop")}
         />
       )}
-      {canStop && canDelete && <MenuSeparator />}
+      {(canStart || canStop) && canDelete && <MenuSeparator />}
       {canDelete && (
         <Confirm
           subject={name}

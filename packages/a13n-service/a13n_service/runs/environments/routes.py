@@ -24,6 +24,7 @@ from a13n_service.runs.environments.schemas import (
     EnvironmentUpdate,
     EnvironmentView,
     ExternalTargetCreate,
+    InlineEnvironmentCreate,
     ManagedEnvironmentCreate,
     MountCreate,
     MountPage,
@@ -59,12 +60,12 @@ async def create_environment(
     runtime: CurrentRuntime,
     response: Response,
     workspace_id: WorkspaceId,
-    body: ManagedEnvironmentCreate | ExternalTargetCreate,
+    body: ManagedEnvironmentCreate | InlineEnvironmentCreate | ExternalTargetCreate,
     actor: Actor,
 ) -> EnvironmentView:
-    """Reserve a managed sandbox from a template (`creating`), or register an external envd target (`ready`)."""
+    """Create a managed instance from a template or provider recipe, or register an external envd target."""
     match body:
-        case ManagedEnvironmentCreate():
+        case ManagedEnvironmentCreate() | InlineEnvironmentCreate():
             result = await service.reserve_environment(runtime, actor, workspace_id, body)
         case ExternalTargetCreate():
             result = await service.register_external(runtime, actor, workspace_id, body)
@@ -215,6 +216,24 @@ async def stop_environment(
     if_match: IfMatch = None,
 ) -> EnvironmentView:
     result = await service.stop_environment(runtime, actor, workspace_id, environment_id, if_match=if_match)
+    return tagged(response, result)
+
+
+@router.post(
+    "/environments/{environment_id}/start",
+    response_model=EnvironmentView,
+    status_code=202,
+    openapi_extra={"x-a13n-mcp": True},
+)
+async def start_environment(
+    runtime: CurrentRuntime,
+    response: Response,
+    workspace_id: WorkspaceId,
+    environment_id: str,
+    actor: Actor,
+    if_match: IfMatch = None,
+) -> EnvironmentView:
+    result = await service.start_environment(runtime, actor, workspace_id, environment_id, if_match=if_match)
     return tagged(response, result)
 
 

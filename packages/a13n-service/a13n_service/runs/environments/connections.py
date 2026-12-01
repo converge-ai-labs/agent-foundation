@@ -122,18 +122,18 @@ async def list_connectable(
             if any(row.provider_id for row in rows)
             else {}
         )
+        # Only reservations accepted before recipe snapshots need template data here.
+        legacy_templates = {
+            row.template_id for row in rows if row.template_id and row.handle is None and row.accepted_recipe is None
+        }
         templates = (
             {
                 row.id: row
                 for row in await session.scalars(
-                    select(EnvironmentTemplateRow).where(
-                        EnvironmentTemplateRow.id.in_(
-                            [row.template_id for row in rows if row.template_id and row.handle is None]
-                        )
-                    )
+                    select(EnvironmentTemplateRow).where(EnvironmentTemplateRow.id.in_(legacy_templates))
                 )
             }
-            if any(row.template_id and row.handle is None for row in rows)
+            if legacy_templates
             else {}
         )
         settings = (
@@ -152,14 +152,16 @@ async def list_connectable(
         views = []
         for row in rows:
             if row.kind == "managed":
-                assert row.provider_id is not None and row.template_id is not None
+                assert row.provider_id is not None
                 provider = providers[row.provider_id]
                 definition = runtime.registry.get("environment", provider.type)
-                recipe = (
-                    Handle.model_validate(row.handle).recipe
-                    if row.handle
-                    else (templates[row.template_id].config["recipe"] | (row.recipe_overrides or {}))
-                )
+                if row.handle is not None:
+                    recipe = Handle.model_validate(row.handle).recipe
+                elif row.accepted_recipe is not None:
+                    recipe = row.accepted_recipe
+                else:
+                    assert row.template_id is not None
+                    recipe = templates[row.template_id].config["recipe"] | (row.recipe_overrides or {})
             else:
                 definition = WEBSOCKET_ENVD if row.kind == "external" else HTTP_ENVD
                 recipe = {}
