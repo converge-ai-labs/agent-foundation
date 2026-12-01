@@ -1,3 +1,4 @@
+import { replaceEqualDeep } from "@tanstack/react-query";
 import { pageLifecycle, pageVisible } from "../page-lifecycle";
 import {
   createContext,
@@ -36,6 +37,21 @@ class LiveThread {
     else this.display.reset();
     this.changed();
   };
+  private controlFields() {
+    const display = this.display;
+    return {
+      snapshot: display.snapshot,
+      runId: display.runId,
+      base: display.baseContinuation,
+      checkpoints: display.checkpoints.size,
+      contextUsage: display.contextUsage,
+      acpContext: display.acpContext,
+      terminalFailure: display.terminalFailure,
+      terminalFailureCode: display.terminalFailureCode,
+      browserActivityRunId: display.browserActivityRunId,
+    };
+  }
+  private fields = this.controlFields();
   private snapshot = {
     display: this.display,
     reset: this.reset,
@@ -43,7 +59,9 @@ class LiveThread {
     reconnections: 0,
     revision: 0,
   };
+  private control = { ...this.snapshot };
   getSnapshot = () => this.snapshot;
+  getControlSnapshot = () => this.control;
   subscribe = (listener: () => void) => {
     this.listeners.add(listener);
     return () => {
@@ -58,6 +76,15 @@ class LiveThread {
         ...this.snapshot,
         revision: this.snapshot.revision + 1,
       };
+      const fields = replaceEqualDeep(this.fields, this.controlFields());
+      if (
+        fields !== this.fields ||
+        this.control.connection !== this.snapshot.connection ||
+        this.control.reconnections !== this.snapshot.reconnections
+      ) {
+        this.fields = fields;
+        this.control = this.snapshot;
+      }
       this.listeners.forEach((listener) => listener());
     }, 50);
   };
@@ -245,12 +272,21 @@ export function LiveThreadsProvider({ children }: { children: ReactNode }) {
   );
 }
 
-export function useLiveThread(id: string, observe = false) {
+function useLiveEntry(id: string, observe = false) {
   const store = useContext(LiveContext);
   if (!store) throw new Error("Live updates for this chat are unavailable.");
   useEffect(() => {
     if (observe && id) return store.pin(id);
   }, [store, id, observe]);
-  const entry = store.get(id);
+  return store.get(id);
+}
+
+export function useLiveThread(id: string, observe = false) {
+  const entry = useLiveEntry(id, observe);
   return useSyncExternalStore(entry.subscribe, entry.getSnapshot);
+}
+
+export function useLiveThreadControl(id: string) {
+  const entry = useLiveEntry(id);
+  return useSyncExternalStore(entry.subscribe, entry.getControlSnapshot);
 }

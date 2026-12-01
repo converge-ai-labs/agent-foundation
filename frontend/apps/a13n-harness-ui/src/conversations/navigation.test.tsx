@@ -1993,7 +1993,8 @@ it("keeps an expanded archived owner mounted while pagination discovers another 
   }));
   mount();
   fireEvent.click(await screen.findByRole("button", { name: "One" }));
-  await screen.findByText("earlier");
+  await screen.findByRole("link", { name: "Recent 1" });
+  expect(screen.queryByText("earlier")).toBeNull();
   fireEvent.click(
     await screen.findByRole("button", {
       name: "Show more chats in One",
@@ -2039,7 +2040,8 @@ it("keeps all project stars above ordinary recent rows across More and shared up
   fireEvent.click(
     within(group).getByRole("button", { name: /^One/, expanded: false }),
   );
-  await within(group).findByText("Reference 0");
+  await within(group).findByText("Reference 6");
+  expect(within(group).queryByText("Reference 0")).toBeNull();
   const names = () =>
     within(group)
       .getAllByRole("link")

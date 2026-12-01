@@ -1418,14 +1418,23 @@ it("keeps saved history at the real bottom after viewport resize without reclaim
     },
   });
   expect(targets.has(reader)).toBe(true);
-  act(() => resized());
-  expect(top).toBe(1400);
+  // Drain any initial history/observer frame before testing the resize batch.
+  await act(async () => {
+    await new Promise(requestAnimationFrame);
+  });
+  const frames = vi.spyOn(window, "requestAnimationFrame");
+  act(() => {
+    resized();
+    resized();
+  });
+  expect(frames).toHaveBeenCalledOnce();
+  await waitFor(() => expect(top).toBe(1400));
+  frames.mockRestore();
   height = 560;
   act(() => resized());
-  expect(top).toBe(1440);
+  await waitFor(() => expect(top).toBe(1440));
   // Streaming commits must not start an animation for ResizeObserver to cancel.
   // Simulate a line arriving and then a Markdown reflow reducing its height.
-  const frames = vi.spyOn(window, "requestAnimationFrame");
   for (const next of [2026, 2052, 2026]) {
     contentHeight = next;
     await act(async () => {
@@ -1454,18 +1463,23 @@ it("keeps saved history at the real bottom after viewport resize without reclaim
     act(() => resized());
     expect(top).toBe(contentHeight - height);
   }
-  expect(frames).not.toHaveBeenCalled();
-  frames.mockRestore();
   contentHeight = 2000;
   act(() => resized());
+  await waitFor(() => expect(top).toBe(1440));
   fireEvent.wheel(reader, { deltaY: -30 });
   reader.scrollTop -= 30;
   fireEvent.scroll(reader);
   height = 540;
-  act(() => resized());
+  await act(async () => {
+    resized();
+    await new Promise(requestAnimationFrame);
+  });
   expect(top).toBe(1410);
   contentHeight += 100;
-  act(() => resized());
+  await act(async () => {
+    resized();
+    await new Promise(requestAnimationFrame);
+  });
   expect(top).toBe(1410);
 });
 

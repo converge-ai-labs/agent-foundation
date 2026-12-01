@@ -1,6 +1,11 @@
+import { useCallback, useMemo } from "react";
 import type { Schema } from "../transport/client";
 import { useThreadOwners, type useThreads } from "./queries";
-import { useResults } from "./results";
+import {
+  useResultObservations,
+  useResultTracker,
+  type ObservationChange,
+} from "./results";
 
 export type NavigationRow = Pick<Schema<"ThreadActivityView">, "thread"> &
   Partial<Schema<"ThreadActivityView">> & { observedAt?: number };
@@ -19,7 +24,35 @@ export function useNavigationObservations({
   selected?: Schema<"ThreadSummary">;
   selectedUpdatedAt: number;
 }) {
-  const results = useResults();
+  const tracker = useResultTracker();
+  const loaded = useMemo(
+    () =>
+      new Set(
+        list.data?.pages
+          .flatMap((page) => [
+            ...page.rows,
+            ...(page.active_rows ?? []),
+            ...(page.starred_rows ?? []),
+          ])
+          .map(({ thread }) => thread.thread_id),
+      ),
+    [list.data],
+  );
+  const matches = useCallback(
+    ({ id, before, after }: ObservationChange) =>
+      id === selected?.thread_id ||
+      loaded.has(id) ||
+      [before, after].some(
+        (item) =>
+          item &&
+          item.thread.thread_id !== "thread_bot" &&
+          item.thread.unread &&
+          item.thread.role !== "worker" &&
+          belongs(item.thread),
+      ),
+    [belongs, loaded, selected?.thread_id],
+  );
+  const results = useResultObservations(matches);
   const included = (thread: Schema<"ThreadSummary">) =>
     thread.thread_id !== "thread_bot" && belongs(thread);
   // The selected detail can arrive before a slower sidebar refresh. Use that
@@ -40,7 +73,7 @@ export function useNavigationObservations({
     observeRows(firstPage.active_rows ?? [], firstPage.observedAt);
     observeRows(firstPage.starred_rows ?? [], firstPage.observedAt);
   }
-  for (const { thread, observedAt } of results.threads.values()) {
+  for (const { thread, observedAt } of results.values()) {
     const row = observed.get(thread.thread_id);
     if (row && observedAt <= (row.observedAt ?? 0)) continue;
     if (!included(thread)) {
@@ -49,7 +82,7 @@ export function useNavigationObservations({
     }
     if (
       observed.has(thread.thread_id) ||
-      (thread.role !== "worker" && results.tracker?.isUnread(thread.thread_id))
+      (thread.role !== "worker" && tracker?.isUnread(thread.thread_id))
     )
       observed.set(thread.thread_id, { ...row, thread, observedAt });
   }
@@ -59,7 +92,7 @@ export function useNavigationObservations({
     selectedUpdatedAt >
       Math.max(
         observed.get(selected.thread_id)?.observedAt ?? -1,
-        results.threads.get(selected.thread_id)?.observedAt ?? -1,
+        results.get(selected.thread_id)?.observedAt ?? -1,
       )
   ) {
     observed.set(selected.thread_id, {
@@ -71,7 +104,7 @@ export function useNavigationObservations({
   // Metadata/activity responses can arrive after a read-state mutation. Their
   // request timestamp does not supersede that independent durable revision.
   for (const [id, row] of observed) {
-    const reading = results.threads.get(id)?.thread;
+    const reading = results.get(id)?.thread;
     if (
       reading &&
       (reading.read_state_version ?? 0) > (row.thread.read_state_version ?? 0)
@@ -86,23 +119,19 @@ export function useNavigationObservations({
         },
       });
   }
-  const ownerIds = [
-    ...new Set(
-      [...observed.values()]
-        .filter(
-          (row) => !row.thread.archived && row.thread.coordinator_thread_id,
-        )
-        .map((row) => row.thread.coordinator_thread_id!),
-    ),
-  ];
+  const ownerIds = new Set(
+    [...observed.values()]
+      .filter((row) => !row.thread.archived && row.thread.coordinator_thread_id)
+      .map((row) => row.thread.coordinator_thread_id!),
+  );
   const owners = useThreadOwners(
-    ownerIds.filter((id) => !observed.has(id)),
+    [...ownerIds].filter((id) => !observed.has(id)),
     enabled,
   );
   for (const thread of owners.data ?? []) {
     if (
       included(thread) &&
-      ownerIds.includes(thread.thread_id) &&
+      ownerIds.has(thread.thread_id) &&
       !observed.has(thread.thread_id)
     )
       observed.set(thread.thread_id, {
@@ -133,7 +162,7 @@ export function useNavigationObservations({
     ownerIds,
     activeWorkerCounts,
     ownersWithObservedWorkers,
-    results,
+    tracker,
     owners,
   };
 }

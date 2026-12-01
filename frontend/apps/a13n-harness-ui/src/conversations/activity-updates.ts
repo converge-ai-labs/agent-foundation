@@ -1,5 +1,10 @@
 import { canConnect, pageLifecycle } from "../page-lifecycle";
-import type { InfiniteData, Query, QueryClient } from "@tanstack/react-query";
+import {
+  replaceEqualDeep,
+  type InfiniteData,
+  type Query,
+  type QueryClient,
+} from "@tanstack/react-query";
 import { result, type Schema, type Transport } from "../transport/client";
 import { scheduleRefresh, type RefreshSource } from "./refresh";
 import { retainThreadSelections } from "./thread-updates";
@@ -64,6 +69,7 @@ export function applyActivityUpdates(
         : "observation",
     );
   const observedAt = Date.now();
+  const idsSet = new Set(ids);
   const updates = new Map(
     rows.map((row) => [
       row.thread.thread_id,
@@ -79,7 +85,7 @@ export function applyActivityUpdates(
     .findAll({ queryKey: ["threads"] })) {
     if (query.queryKey.length === 3 && query.queryKey[1] === "owners") {
       const owners = query.queryKey[2] as string[];
-      const affected = ids.filter((id) => owners.includes(id));
+      const affected = owners.filter((id) => idsSet.has(id));
       if (affected.length) refresh(query, affected);
       continue;
     }
@@ -90,15 +96,14 @@ export function applyActivityUpdates(
       if (query.state.fetchStatus === "fetching") refresh(query, ids);
       continue;
     }
-    const existing = new Map(
-      data.pages
-        .flatMap((page) => [
-          ...page.rows,
-          ...(page.active_rows ?? []),
-          ...(page.starred_rows ?? []),
-        ])
-        .map((row) => [row.thread.thread_id, row]),
-    );
+    const existing = new Map<string, ObservedRow>();
+    for (const page of data.pages) {
+      for (const rows of [page.rows, page.active_rows, page.starred_rows]) {
+        for (const row of rows ?? [])
+          if (idsSet.has(row.thread.thread_id))
+            existing.set(row.thread.thread_id, row);
+      }
+    }
     const reconcile: string[] = [];
     const affected: string[] = [];
     for (const id of ids) {
@@ -139,30 +144,47 @@ export function applyActivityUpdates(
       refresh(query, affected);
       continue;
     }
-    client.setQueryData<InfiniteData<Page>>(query.queryKey, {
-      ...data,
-      pages: data.pages.map((page) => ({
+    const updateRows = (rows?: ObservedRow[]) => {
+      let updated: ObservedRow[] | undefined;
+      rows?.forEach((row, index) => {
+        const id = row.thread.thread_id;
+        let next: ObservedRow | undefined = row;
+        if (idsSet.has(id)) {
+          const incoming = updates.get(id);
+          next =
+            incoming && belongs(query, incoming, client)
+              ? replaceEqualDeep(row, incoming)
+              : undefined;
+        }
+        if (next !== row) updated ??= rows.slice(0, index);
+        if (next && updated) updated.push(next);
+      });
+      return updated ?? rows;
+    };
+    let anyChanged = false;
+    const pages = data.pages.map((page) => {
+      const rows = updateRows(page.rows)!;
+      const active_rows = updateRows(page.active_rows);
+      const starred_rows = updateRows(page.starred_rows);
+      if (
+        rows === page.rows &&
+        active_rows === page.active_rows &&
+        starred_rows === page.starred_rows
+      )
+        return page;
+      anyChanged = true;
+      return {
         ...page,
-        rows: page.rows.flatMap((row) => {
-          const id = row.thread.thread_id;
-          if (!ids.includes(id)) return [row];
-          const next = updates.get(id);
-          return next && belongs(query, next, client) ? [next] : [];
-        }),
-        active_rows: (page.active_rows ?? []).flatMap((row) => {
-          const id = row.thread.thread_id;
-          if (!ids.includes(id)) return [row];
-          const next = updates.get(id);
-          return next && belongs(query, next, client) ? [next] : [];
-        }),
-        starred_rows: (page.starred_rows ?? []).flatMap((row) => {
-          const id = row.thread.thread_id;
-          if (!ids.includes(id)) return [row];
-          const next = updates.get(id);
-          return next && belongs(query, next, client) ? [next] : [];
-        }),
-      })),
+        rows,
+        ...(active_rows && { active_rows }),
+        ...(starred_rows && { starred_rows }),
+      };
     });
+    if (anyChanged)
+      client.setQueryData<InfiniteData<Page>>(query.queryKey, {
+        ...data,
+        pages,
+      });
     if (reconcile.length) refresh(query, reconcile);
   }
 }

@@ -155,7 +155,11 @@ it("batches discovery and bulk reads above 256 roots, preserving later results",
   for (let i = 0; i < 260; i++)
     threads.set(`thread-${i}`, thread(`thread-${i}`));
   const item = tracker();
+  const listener = vi.fn();
+  const stop = item.subscribe(listener);
   await item.refresh();
+  stop();
+  expect(listener).toHaveBeenCalledOnce();
   expect(item.getSnapshot().threads.size).toBe(260);
   const selected = [...item.getSnapshot().threads.values()].map(
     (value) => value.thread,
@@ -326,4 +330,22 @@ it("excludes Coordinator workers from unread state and read acknowledgements", a
     ],
   ]);
   expect(item.isUnread(coord.thread_id)).toBe(false);
+});
+
+it("advances the observation watermark without replacing an unchanged thread or notifying its reader", () => {
+  const item = tracker();
+  const one = thread("one");
+  item.observe(one, 10);
+  const listener = vi.fn();
+  cleanups.push(item.subscribeThread("one", listener));
+  const previous = item.getSnapshot().threads.get("one")!;
+  item.observe(structuredClone(one), 30);
+  item.observe({ ...one, title: "older lookup" }, 20);
+  item.observeLookup(["one"], [], 20);
+  const current = item.getSnapshot().threads.get("one")!;
+  expect(current.observedAt).toBe(30);
+  expect(current.thread).toBe(previous.thread);
+  expect(listener).not.toHaveBeenCalled();
+  item.observe({ ...one, unread: false, read_state_version: 2 }, 40);
+  expect(listener).toHaveBeenCalledOnce();
 });

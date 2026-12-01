@@ -10,6 +10,7 @@ type LocalDraft = {
 
 // Observe only existing composers, without keeping their sockets or editors open.
 export class UnsentStore {
+  private shared = new Map<string, Schema<"DraftSummary">>();
   private snapshot = new Map<string, LocalDraft>();
   private listeners = new Set<() => void>();
   private subscriptions = new Map<
@@ -23,6 +24,19 @@ export class UnsentStore {
       this.listeners.delete(listener);
     };
   };
+  setShared(rows: readonly Schema<"DraftSummary">[]) {
+    this.shared = new Map(rows.map((row) => [row.thread_id, row]));
+    this.listeners.forEach((listener) => listener());
+  }
+  input(id: string) {
+    const local = this.snapshot.get(id);
+    const shared = this.shared.get(id);
+    if (!local?.override) return shared?.unsent_since;
+    if (local.nonempty) return shared?.unsent_since ?? local.since;
+    return shared?.draft_id === local.draftId
+      ? undefined
+      : shared?.unsent_since;
+  }
   track(id: string, draft: ThreadDraft) {
     if (this.subscriptions.get(id)?.draft === draft) return;
     this.subscriptions.get(id)?.close();

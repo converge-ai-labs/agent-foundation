@@ -3,11 +3,17 @@ import { useQueryClient, type Query } from "@tanstack/react-query";
 import { useLocation } from "react-router";
 import { useSources, useTransport } from "../transport/context";
 import { watchSummary } from "../transport/events";
-import { refreshThread, scheduleRefresh } from "../conversations/refresh";
+import {
+  scheduleRefresh,
+  scheduleRefreshes,
+  threadRefresh,
+  toolExecutionRefresh,
+  type RefreshRequest,
+} from "../conversations/refresh";
 import { refreshActivity } from "../conversations/activity-updates";
 import type { Schema } from "../transport/client";
 import { useNotifications } from "./notifications";
-import { useResults } from "../conversations/results";
+import { useResultTracker } from "../conversations/results";
 import {
   canConnect,
   pageLifecycle,
@@ -84,7 +90,7 @@ export function useLiveWorkbench(
   const notifyRef = useRef(notify);
   notifyRef.current = notify;
   const visible = usePageVisible();
-  const { tracker: results } = useResults();
+  const results = useResultTracker();
   const location = useLocation();
   const sources = useSources();
   const sourcePath = new URLSearchParams(location.search).get("path");
@@ -126,121 +132,116 @@ export function useLiveWorkbench(
 
   useEffect(() => {
     if (transport.shareId) return;
-    const refresh = (matches: (query: Query) => boolean) =>
-      scheduleRefresh(queries, matches, 200, "observation");
-    const reconcile = new SummaryReconcile((event) => {
-      if (
-        event?.root_thread_id === "thread_bot" ||
-        event?.thread_id === "thread_bot"
-      )
-        refresh((query) => query.queryKey[0] === "bot");
-      if (!event || event.kind === "configuration") {
-        results?.invalidate();
-        refresh((query) => query.queryKey[0] === "connectors");
-      }
-      if (!event || event.kind === "inbox")
-        refresh((query) => query.queryKey[0] === "inbox");
-      if (event?.kind === "inbox") return;
-      if (event?.kind === "draft") {
-        refresh((query) => query.queryKey[0] === "unsent-drafts");
-        return;
-      }
-      if (
-        event?.kind === "acp_commands" ||
-        event?.kind === "connector_offers"
-      ) {
-        refresh((query) => {
-          const [kind, id, section] = query.queryKey;
-          return event.kind === "acp_commands"
-            ? kind === "thread" &&
-                id === event.thread_id &&
-                section === "acp-commands"
-            : kind === "connectors" &&
-                id === "offers" &&
-                section === event.thread_id;
-        });
-        return;
-      }
-      if (event?.kind === "acp_options") {
-        refresh((query) => {
-          const [kind, id, section] = query.queryKey;
-          return event.thread_id
-            ? kind === "thread" &&
-                id === event.thread_id &&
-                (section === "acp-options" || section === "detail")
-            : (kind === "acp-agent-options" && id !== "settings") ||
-                kind === "new-acp-options" ||
-                (kind === "thread" && section === "acp-options");
-        });
-        return;
-      }
-      if (event?.kind === "tool_execution") {
-        refresh((query) => {
-          const [kind, root, section, target] = query.queryKey;
-          const threadId = event.thread_id;
-          if (kind !== "thread" || !threadId) return false;
-          if (section !== "tool-executions") return false;
-          if (
-            target === "background" ||
-            target === "open-questions" ||
-            target === "output"
-          )
-            return root === threadId;
-          return (target ?? root) === threadId;
-        });
-        return;
-      }
-      if (event?.kind === "thread_links") {
-        refresh(
-          (query) =>
-            query.queryKey[0] === "thread-links" &&
-            query.queryKey[1] === event.thread_id,
-        );
-        return;
-      }
-      if (event?.kind === "thread_work") {
-        refresh((query) =>
-          ["bot-note", "bot-notes"].includes(String(query.queryKey[0])),
-        );
-        const id = event.root_thread_id ?? event.thread_id;
-        if (id) refreshThread(queries, id, "work", undefined, "observation");
-      } else if (
-        event &&
-        ["thread", "root_operation", "child_execution"].includes(event.kind)
-      ) {
-        const id = event.root_thread_id ?? event.thread_id;
-        if (id) {
-          refreshActivity(
-            queries,
-            transport,
-            id,
-            event.kind === "child_execution" ? null : results,
-            "observation",
-          );
-          refreshThread(
-            queries,
-            id,
-            event.kind === "child_execution"
-              ? "children"
-              : event.kind === "thread"
-                ? "checkpoint"
-                : "lifecycle",
-            event.execution_id,
-            "observation",
-          );
-        } else {
-          if (event.kind !== "child_execution") results?.invalidate();
-          refresh((query) =>
-            ["bot", "thread", "threads", "unsent-drafts"].includes(
-              String(query.queryKey[0]),
-            ),
-          );
+    const reconcile = new SummaryReconcile((events) => {
+      const requests: RefreshRequest[] = [];
+      const refresh = (matches: (query: Query) => boolean) =>
+        requests.push({ matches, delayMs: 200 });
+      const reconcileEvent = (event?: Schema<"SummaryInvalidation">) => {
+        if (
+          event?.root_thread_id === "thread_bot" ||
+          event?.thread_id === "thread_bot"
+        )
+          refresh((query) => query.queryKey[0] === "bot");
+        if (!event || event.kind === "configuration") {
+          results?.invalidate();
+          refresh((query) => query.queryKey[0] === "connectors");
         }
-      } else {
-        // Open/reset reconcile all observations. Configuration changes do not
-        // invalidate native files, and routine execution never reaches here.
-        refresh((query) => !event || query.queryKey[0] !== "native");
-      }
+        if (!event || event.kind === "inbox")
+          refresh((query) => query.queryKey[0] === "inbox");
+        if (event?.kind === "inbox") return;
+        if (event?.kind === "draft") {
+          refresh((query) => query.queryKey[0] === "unsent-drafts");
+          return;
+        }
+        if (
+          event?.kind === "acp_commands" ||
+          event?.kind === "connector_offers"
+        ) {
+          refresh((query) => {
+            const [kind, id, section] = query.queryKey;
+            return event.kind === "acp_commands"
+              ? kind === "thread" &&
+                  id === event.thread_id &&
+                  section === "acp-commands"
+              : kind === "connectors" &&
+                  id === "offers" &&
+                  section === event.thread_id;
+          });
+          return;
+        }
+        if (event?.kind === "acp_options") {
+          refresh((query) => {
+            const [kind, id, section] = query.queryKey;
+            return event.thread_id
+              ? kind === "thread" &&
+                  id === event.thread_id &&
+                  (section === "acp-options" || section === "detail")
+              : (kind === "acp-agent-options" && id !== "settings") ||
+                  kind === "new-acp-options" ||
+                  (kind === "thread" && section === "acp-options");
+          });
+          return;
+        }
+        if (event?.kind === "tool_execution") {
+          const owner = event.thread_id;
+          if (owner) requests.push(toolExecutionRefresh(owner));
+          return;
+        }
+        if (event?.kind === "thread_links") {
+          refresh(
+            (query) =>
+              query.queryKey[0] === "thread-links" &&
+              query.queryKey[1] === event.thread_id,
+          );
+          return;
+        }
+        if (event?.kind === "thread_work") {
+          refresh((query) =>
+            ["bot-note", "bot-notes"].includes(String(query.queryKey[0])),
+          );
+          const id = event.root_thread_id ?? event.thread_id;
+          if (id) requests.push(threadRefresh(id, "work"));
+        } else if (
+          event &&
+          ["thread", "root_operation", "child_execution"].includes(event.kind)
+        ) {
+          const id = event.root_thread_id ?? event.thread_id;
+          if (id) {
+            refreshActivity(
+              queries,
+              transport,
+              id,
+              event.kind === "child_execution" ? null : results,
+              "observation",
+            );
+            requests.push(
+              threadRefresh(
+                id,
+                event.kind === "child_execution"
+                  ? "children"
+                  : event.kind === "thread"
+                    ? "checkpoint"
+                    : "lifecycle",
+                event.execution_id,
+              ),
+            );
+          } else {
+            if (event.kind !== "child_execution") results?.invalidate();
+            refresh((query) =>
+              ["bot", "thread", "threads", "unsent-drafts"].includes(
+                String(query.queryKey[0]),
+              ),
+            );
+          }
+        } else {
+          // Open/reset reconcile all observations. Configuration changes do not
+          // invalidate native files, and routine execution never reaches here.
+          refresh((query) => !event || query.queryKey[0] !== "native");
+        }
+      };
+      if (events) events.forEach(reconcileEvent);
+      else reconcileEvent();
+      scheduleRefreshes(queries, requests, "observation");
     });
     const close = watchSummary(
       transport,

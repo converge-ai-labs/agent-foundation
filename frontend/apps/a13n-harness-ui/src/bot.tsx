@@ -33,7 +33,7 @@ import { RunActivity } from "./conversations/run-activity";
 import type { PublishedMessage } from "./conversations/transcript";
 import { botConversationError } from "./bot-conversation";
 import { useDebug } from "./shell/debug";
-import { useResults } from "./conversations/results";
+import { useResultTracker, useUnread } from "./conversations/results";
 import row from "./shell/navigation-row.module.css";
 import styles from "./bot.module.css";
 
@@ -135,8 +135,7 @@ function compareBotMessages(a: Schema<"BotMessage">, b: Schema<"BotMessage">) {
 
 export function BotNavigation() {
   const { t } = useTranslation();
-  const results = useResults();
-  const unread = results.tracker?.isUnread(BOT_THREAD_ID);
+  const unread = useUnread(BOT_THREAD_ID);
   return (
     <NavLink to="/bot" className={`${row.row} ${styles.navigation}`}>
       <Robot aria-hidden="true" />
@@ -161,7 +160,7 @@ type BotSubmission = {
 function useBotComposer() {
   const { client } = useTransport();
   const queries = useQueryClient();
-  const results = useResults();
+  const results = useResultTracker();
   const { data } = useBot();
   const draft = useDraft(BOT_THREAD_ID);
   const unacknowledgedEdits = draft.hasUnacknowledgedEdits;
@@ -218,7 +217,7 @@ function useBotComposer() {
       if (current.current?.command.input_id === value.command.input_id)
         update(null);
       void refresh();
-      results.tracker?.invalidate(BOT_THREAD_ID);
+      results?.invalidate(BOT_THREAD_ID);
     },
     onError: (error, value) => {
       if (current.current?.command.input_id !== value.command.input_id) return;
