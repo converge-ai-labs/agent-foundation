@@ -38,7 +38,10 @@ vi.mock("./conversations/live-threads", async () => {
     reconnections: 0,
     revision: 0,
   };
-  return { useLiveThread: () => snapshot };
+  return {
+    useLiveThread: () => snapshot,
+    useLiveThreadControl: () => snapshot,
+  };
 });
 
 const tracker = vi.hoisted(() => ({
@@ -49,25 +52,14 @@ const tracker = vi.hoisted(() => ({
   fenceManualUnread: vi.fn(),
 }));
 vi.mock("./conversations/results", () => ({
-  useResults: () => ({
-    tracker,
-    threads: new Map(
-      snapshot?.thread
-        ? [
-            [
-              BOT_THREAD_ID,
-              {
-                thread: {
-                  ...snapshot.thread,
-                  unread: true,
-                  read_state_version: snapshot.thread.completion?.version ?? 0,
-                },
-              },
-            ],
-          ]
-        : [],
-    ),
-  }),
+  useResultTracker: () => tracker,
+  useThreadReadState: () =>
+    snapshot?.thread && {
+      ...snapshot.thread,
+      unread: true,
+      read_state_version: snapshot.thread.completion?.version ?? 0,
+    },
+  useUnread: () => !!snapshot?.thread,
 }));
 
 let snapshot: Schema<"BotSnapshot">;

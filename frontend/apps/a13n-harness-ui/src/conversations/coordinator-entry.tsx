@@ -1,11 +1,11 @@
 import { useTranslation } from "../i18n";
-import { useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Button } from "a13n-ui";
 import type { Schema } from "../transport/client";
 import { ErrorNotice } from "../shell/ui";
 import { useThreads } from "./queries";
 import { ThreadRow } from "./thread-row";
-import { useResults } from "./results";
+import { useResultObservations, type ObservationChange } from "./results";
 import type { NavigationRow } from "./navigation-observations";
 import styles from "./coordinator.module.css";
 
@@ -16,6 +16,8 @@ export function CoordinatorEntry({
   enabled,
   selected,
   selectedUpdatedAt,
+  disclosed,
+  onDisclosureChange,
 }: {
   row: NavigationRow;
   activeWorkerCount: number;
@@ -23,15 +25,26 @@ export function CoordinatorEntry({
   enabled: boolean;
   selected?: Schema<"ThreadSummary">;
   selectedUpdatedAt: number;
+  disclosed?: boolean;
+  onDisclosureChange?: (id: string, open: boolean) => void;
 }) {
   const { t } = useTranslation();
-  const results = useResults();
-  const [expanded, setExpanded] = useState(false);
+  const [localExpanded, setLocalExpanded] = useState(false);
+  const owner = row.thread.thread_id;
+  const expanded = disclosed ?? localExpanded;
+  const setExpanded = useCallback(
+    (open: boolean) => {
+      if (onDisclosureChange) onDisclosureChange(owner, open);
+      else setLocalExpanded(open);
+    },
+    [onDisclosureChange, owner],
+  );
   const hasWorkers =
     (row.thread.unarchived_worker_count ?? 0) > 0 || hasObservedWorker;
   const open = hasWorkers && expanded;
-  if (!hasWorkers && expanded) setExpanded(false);
-  const owner = row.thread.thread_id;
+  useEffect(() => {
+    if (!hasWorkers && expanded) setExpanded(false);
+  }, [hasWorkers, expanded, setExpanded]);
   const workers = useThreads(
     "",
     row.thread.configuration.project_id ?? undefined,
@@ -51,18 +64,37 @@ export function CoordinatorEntry({
       .filter((item) => item.thread.coordinator_thread_id === owner)
       .map((item) => [item.thread.thread_id, item]),
   );
+  const matches = useCallback(
+    ({ id, before, after }: ObservationChange) =>
+      open &&
+      (id === selected?.thread_id ||
+        before?.thread.coordinator_thread_id === owner ||
+        after?.thread.coordinator_thread_id === owner),
+    [open, selected?.thread_id, owner],
+  );
+  const results = useResultObservations(matches);
+  const pageTimes = useMemo(() => {
+    const times = new Map<string, number>();
+    workers.data?.pages.forEach((page, index) => {
+      for (const { thread } of [
+        ...page.rows,
+        ...(index === 0 ? (page.active_rows ?? []) : []),
+      ]) {
+        if (!times.has(thread.thread_id))
+          times.set(thread.thread_id, page.observedAt);
+      }
+    });
+    return times;
+  }, [workers.data]);
   const pageObservedAt = (id: string) =>
-    rows.get(id)?.observedAt ??
-    workers.data?.pages.find((page, index) =>
-      [...page.rows, ...(index === 0 ? (page.active_rows ?? []) : [])].some(
-        (item) => item.thread.thread_id === id,
-      ),
-    )?.observedAt ??
-    0;
-  for (const { thread, observedAt } of results.threads.values()) {
-    if (observedAt <= pageObservedAt(thread.thread_id)) continue;
-    if (thread.coordinator_thread_id === owner && rows.has(thread.thread_id))
-      rows.set(thread.thread_id, { ...rows.get(thread.thread_id), thread });
+    rows.get(id)?.observedAt ?? pageTimes.get(id) ?? 0;
+  for (const [id, item] of rows) {
+    const observation = results.get(id);
+    if (
+      observation?.thread.coordinator_thread_id === owner &&
+      observation.observedAt > pageObservedAt(id)
+    )
+      rows.set(id, { ...item, thread: observation.thread });
   }
   if (
     selected?.coordinator_thread_id === owner &&
@@ -70,7 +102,7 @@ export function CoordinatorEntry({
       selectedUpdatedAt >
         Math.max(
           pageObservedAt(selected.thread_id),
-          results.threads.get(selected.thread_id)?.observedAt ?? 0,
+          results.get(selected.thread_id)?.observedAt ?? 0,
         ))
   )
     rows.set(selected.thread_id, {
@@ -92,15 +124,14 @@ export function CoordinatorEntry({
         ).localeCompare(left.thread.touched_at ?? left.thread.created_at ?? "")
       );
     });
+  const toggle = useCallback(() => setExpanded(!open), [open, setExpanded]);
   return (
     <>
       <ThreadRow
         row={row}
         activeWorkerCount={activeWorkerCount}
         disclosure={
-          hasWorkers
-            ? { expanded: open, onToggle: () => setExpanded(!open) }
-            : undefined
+          hasWorkers ? { expanded: open, onToggle: toggle } : undefined
         }
       />
       {open && (

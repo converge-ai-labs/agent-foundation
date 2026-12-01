@@ -1,3 +1,4 @@
+import { replaceEqualDeep } from "@tanstack/react-query";
 import { canConnect, pageLifecycle } from "../page-lifecycle";
 import {
   createContext,
@@ -18,16 +19,24 @@ type ResultSnapshot = {
   threads: ReadonlyMap<string, ResultObservation>;
   lookupFailed: boolean;
 };
+export type ObservationChange = {
+  id: string;
+  before?: ResultObservation;
+  after?: ResultObservation;
+};
+type ResultListener = (changes: readonly ObservationChange[]) => void;
 type ReadView = { manualUnread?: { completionVersion: number } };
 type ReadReceipt = Schema<"ThreadReadReceipt">;
 
 // A query cache only: SQLite owns read state across browsers and restarts.
 export class ResultTracker {
+  private readonly threads = new Map<string, ResultObservation>();
   private snapshot: ResultSnapshot = {
-    threads: new Map(),
+    threads: this.threads,
     lookupFailed: false,
   };
-  private listeners = new Set<() => void>();
+  private listeners = new Set<ResultListener>();
+  private threadListeners = new Map<string, Set<() => void>>();
   private timer?: ReturnType<typeof setTimeout>;
   private refreshing?: Promise<void>;
   private dirty = false;
@@ -39,15 +48,31 @@ export class ResultTracker {
 
   constructor(private readonly transport: Transport) {}
   getSnapshot = () => this.snapshot;
-  subscribe = (listener: () => void) => {
+  subscribe = (listener: ResultListener) => {
     this.listeners.add(listener);
     return () => {
       this.listeners.delete(listener);
     };
   };
-  private publish(patch: Partial<ResultSnapshot>) {
+  subscribeThread(id: string, listener: () => void) {
+    const listeners = this.threadListeners.get(id) ?? new Set();
+    this.threadListeners.set(id, listeners);
+    listeners.add(listener);
+    return () => {
+      listeners.delete(listener);
+      if (!listeners.size) this.threadListeners.delete(id);
+    };
+  }
+  private publish(
+    patch: Partial<ResultSnapshot>,
+    changes: ObservationChange[] = [],
+  ) {
     this.snapshot = { ...this.snapshot, ...patch };
-    this.listeners.forEach((listener) => listener());
+    for (const { id, before, after } of changes) {
+      if (before?.thread !== after?.thread)
+        this.threadListeners.get(id)?.forEach((listener) => listener());
+    }
+    this.listeners.forEach((listener) => listener(changes));
   }
   observe(thread: Schema<"ThreadSummary">, observedAt = Date.now()) {
     this.observeMany([thread], observedAt);
@@ -64,8 +89,10 @@ export class ResultTracker {
     rows: readonly Schema<"ThreadSummary">[],
     observedAt: number,
     requested?: readonly string[],
+    changes: ObservationChange[] = [],
+    publish = true,
   ) {
-    const threads = new Map(this.snapshot.threads);
+    const threads = this.threads;
     for (const incoming of rows) {
       const previous = threads.get(incoming.thread_id);
       const current = previous?.thread;
@@ -91,18 +118,25 @@ export class ResultTracker {
         read_state_version: reading.read_state_version,
         completion,
       };
-      threads.set(thread.thread_id, {
-        thread,
-        observedAt: Math.max(previous?.observedAt ?? 0, observedAt),
-      });
+      const shared = replaceEqualDeep(current, thread);
+      const watermark = Math.max(previous?.observedAt ?? 0, observedAt);
+      if (previous?.thread === shared && previous.observedAt === watermark)
+        continue;
+      const next = { thread: shared, observedAt: watermark };
+      threads.set(thread.thread_id, next);
+      changes.push({ id: thread.thread_id, before: previous, after: next });
     }
     if (requested) {
       const found = new Set(rows.map((row) => row.thread_id));
-      for (const id of requested)
-        if (!found.has(id) && (threads.get(id)?.observedAt ?? 0) <= observedAt)
+      for (const id of requested) {
+        const before = threads.get(id);
+        if (!found.has(id) && before && before.observedAt <= observedAt) {
           threads.delete(id);
+          changes.push({ id, before });
+        }
+      }
     }
-    this.publish({ threads });
+    if (publish && changes.length) this.publish({}, changes);
   }
   registerReadView(threadId: string) {
     this.readViews.set(threadId, {});
@@ -233,6 +267,12 @@ export class ResultTracker {
         this.fullRefresh = false;
         const ids = new Set(this.dirtyIds);
         this.dirtyIds.clear();
+        const observations: {
+          rows: Schema<"ThreadSummary">[];
+          observedAt: number;
+          requested?: string[];
+        }[] = [];
+        let lookupFailed = false;
         try {
           if (all) {
             // Reconcile previously unread identities even if another device
@@ -253,7 +293,7 @@ export class ResultTracker {
                   params: { query: { unread: true, limit: 100, cursor } },
                 }),
               );
-              this.observeMany(page.threads, observedAt);
+              observations.push({ rows: page.threads, observedAt });
               cursor = page.next_cursor ?? undefined;
             } while (cursor);
           }
@@ -271,19 +311,27 @@ export class ResultTracker {
                 body: { thread_ids: batch },
               }),
             );
-            this.observeMany(page.threads, observedAt, batch);
+            observations.push({
+              rows: page.threads,
+              observedAt,
+              requested: batch,
+            });
           }
-          if (this.snapshot.lookupFailed) this.publish({ lookupFailed: false });
-          if (canConnect() && this.failedAcknowledgements.size)
-            await this.acknowledgeReceipts(
-              [...this.failedAcknowledgements.values()],
-              true,
-            );
         } catch {
-          if (!this.snapshot.lookupFailed) this.publish({ lookupFailed: true });
+          lookupFailed = true;
           this.dirty = false;
           this.fullRefresh = true;
         }
+        const changes: ObservationChange[] = [];
+        for (const { rows, observedAt, requested } of observations)
+          this.observeMany(rows, observedAt, requested, changes, false);
+        if (changes.length || this.snapshot.lookupFailed !== lookupFailed)
+          this.publish({ lookupFailed }, changes);
+        if (!lookupFailed && canConnect() && this.failedAcknowledgements.size)
+          await this.acknowledgeReceipts(
+            [...this.failedAcknowledgements.values()],
+            true,
+          );
       }
     })().finally(() => {
       this.refreshing = undefined;
@@ -319,17 +367,79 @@ export function ResultsProvider({ children }: { children: ReactNode }) {
   useEffect(() => tracker.start(), [tracker]);
   return <ResultsContext value={tracker}>{children}</ResultsContext>;
 }
-const empty: ResultSnapshot = {
-  threads: new Map(),
-  lookupFailed: false,
-};
+const emptyThreads: ReadonlyMap<string, ResultObservation> = new Map();
 const noSubscribe = () => () => {};
-const emptySnapshot = () => empty;
-export function useResults() {
-  const tracker = useContext(ResultsContext);
-  const snapshot = useSyncExternalStore(
+
+export function useResultTracker() {
+  return useContext(ResultsContext);
+}
+
+export function useLookupFailed() {
+  const tracker = useResultTracker();
+  return useSyncExternalStore(
     tracker?.subscribe ?? noSubscribe,
-    tracker?.getSnapshot ?? emptySnapshot,
+    () => tracker?.getSnapshot().lookupFailed ?? false,
   );
-  return { tracker, ...snapshot };
+}
+
+function useThreadResult<T>(
+  id: string,
+  select: (thread?: Schema<"ThreadSummary">) => T,
+) {
+  const tracker = useResultTracker();
+  const source = useMemo(() => {
+    let previous: T;
+    return {
+      subscribe: (listener: () => void) =>
+        tracker?.subscribeThread(id, listener) ?? noSubscribe(),
+      getSnapshot: () => {
+        const next = select(tracker?.getSnapshot().threads.get(id)?.thread);
+        previous = replaceEqualDeep(previous, next);
+        return previous;
+      },
+    };
+  }, [tracker, id, select]);
+  return useSyncExternalStore(source.subscribe, source.getSnapshot);
+}
+
+const unread = (thread?: Schema<"ThreadSummary">) =>
+  thread?.role !== "worker" && (thread?.unread ?? false);
+const readState = (thread?: Schema<"ThreadSummary">) =>
+  thread && {
+    role: thread.role,
+    unread: thread.unread,
+    read_state_version: thread.read_state_version,
+    completion: thread.completion,
+  };
+export const useUnread = (id: string) => useThreadResult(id, unread);
+export const useThreadReadState = (id: string) =>
+  useThreadResult(id, readState);
+
+// Navigation compares observations against separately fetched list/detail rows.
+// A newer timestamp can change that winner even with identical lookup fields.
+export function useResultObservations(
+  matches: (change: ObservationChange) => boolean,
+) {
+  const tracker = useResultTracker();
+  const source = useMemo(() => {
+    let revision = 0;
+    let seen = tracker?.getSnapshot();
+    return {
+      subscribe(listener: () => void) {
+        if (!tracker) return noSubscribe();
+        // An update between render and subscription may have changed the winner.
+        if (seen !== tracker.getSnapshot()) ++revision;
+        seen = tracker.getSnapshot();
+        return tracker.subscribe((changes) => {
+          seen = tracker.getSnapshot();
+          if (!changes.some(matches)) return;
+          ++revision;
+          listener();
+        });
+      },
+      getSnapshot: () => revision,
+    };
+  }, [tracker, matches]);
+  useSyncExternalStore(source.subscribe, source.getSnapshot);
+  return tracker?.getSnapshot().threads ?? emptyThreads;
 }

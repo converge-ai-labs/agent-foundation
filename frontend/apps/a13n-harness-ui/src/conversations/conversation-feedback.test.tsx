@@ -24,7 +24,10 @@ vi.mock("./live-threads", async () => {
     reconnections: 0,
     revision: 0,
   };
-  return { useLiveThread: () => snapshot };
+  return {
+    useLiveThread: () => snapshot,
+    useLiveThreadControl: () => snapshot,
+  };
 });
 
 it("retains an accepted input when the following detail read fails, without resending it", async () => {

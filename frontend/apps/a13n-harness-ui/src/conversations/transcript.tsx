@@ -1468,7 +1468,7 @@ function TurnRows({
   );
 }
 
-function Turn(props: {
+type TurnProps = {
   pending?: PendingInteraction;
   running?: boolean;
   id: string;
@@ -1480,13 +1480,29 @@ function Turn(props: {
   loadDetails: boolean;
   onSavedEntries?: (entries: Schema<"TranscriptEntry">[]) => void;
   continuation?: string | null;
-}) {
-  return props.loadDetails ? (
-    <TurnHistory {...props} />
-  ) : (
-    <TurnSegments {...props} />
-  );
-}
+};
+const Turn = memo(
+  function Turn(props: TurnProps) {
+    return props.loadDetails ? (
+      <TurnHistory {...props} />
+    ) : (
+      <TurnSegments {...props} />
+    );
+  },
+  (before, after) =>
+    before.id === after.id &&
+    before.turn === after.turn &&
+    before.threadId === after.threadId &&
+    before.pending === after.pending &&
+    before.running === after.running &&
+    before.missing === after.missing &&
+    before.entries === after.entries &&
+    before.loadDetails === after.loadDetails &&
+    before.onSavedEntries === after.onSavedEntries &&
+    before.continuation === after.continuation &&
+    before.rows.length === after.rows.length &&
+    before.rows.every((row, index) => row === after.rows[index]),
+);
 
 function TurnHistory({
   turn,

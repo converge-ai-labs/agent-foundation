@@ -12,6 +12,8 @@ import {
   type NavigationRow,
 } from "./navigation-observations";
 
+const belongs = () => true;
+
 export function RecentNavigation({
   enabled,
   selected,
@@ -35,7 +37,7 @@ export function RecentNavigation({
   } = useNavigationObservations({
     list,
     enabled,
-    belongs: () => true,
+    belongs,
     selected,
     selectedUpdatedAt,
   });
@@ -43,7 +45,7 @@ export function RecentNavigation({
     .filter(
       ({ thread }) =>
         thread.role !== "worker" &&
-        (!thread.archived || ownerIds.includes(thread.thread_id)),
+        (!thread.archived || ownerIds.has(thread.thread_id)),
     )
     .sort((left, right) => {
       const a = left.thread.touched_at ?? left.thread.created_at ?? "";

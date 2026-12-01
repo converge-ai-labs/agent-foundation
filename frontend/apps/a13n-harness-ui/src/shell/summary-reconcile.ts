@@ -9,35 +9,47 @@ const maxScopes = 100;
 export class SummaryReconcile {
   private readonly scopes = new Map<string, Invalidation>();
   private all = false;
-  private readonly unobserve = pageLifecycle.subscribe(() => {
-    if (!canConnect()) return;
-    const all = this.all;
-    const scopes = [...this.scopes.values()];
+  private timer?: ReturnType<typeof setTimeout>;
+  private readonly unobserve = pageLifecycle.subscribe(() => this.flush());
+
+  constructor(
+    private readonly reconcile: (events?: readonly Invalidation[]) => void,
+  ) {}
+
+  private flush() {
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    if (!canConnect() || (!this.all && !this.scopes.size)) return;
+    const events = this.all ? undefined : [...this.scopes.values()];
     this.all = false;
     this.scopes.clear();
-    if (all) this.reconcile();
-    else for (const event of scopes) this.reconcile(event);
-  });
-
-  constructor(private readonly reconcile: (event?: Invalidation) => void) {}
+    this.reconcile(events);
+  }
 
   receive(event?: Invalidation) {
-    if (canConnect()) this.reconcile(event);
-    else if (!event) {
+    if (!event) {
       this.all = true;
       this.scopes.clear();
+      // A fresh open reconciles observations present at the cutover rather
+      // than invalidating queries just mounted after it.
+      this.flush();
+      return;
     } else if (!this.all) {
       const key = JSON.stringify([
         event.kind,
-        event.root_thread_id ?? event.thread_id,
-        event.execution_id,
+        event.kind === "tool_execution"
+          ? event.thread_id
+          : (event.root_thread_id ?? event.thread_id),
+        event.kind === "child_execution" ? event.execution_id : undefined,
       ]);
       this.scopes.set(key, event);
-      if (this.scopes.size > maxScopes) this.receive();
     }
+    if (canConnect()) this.timer ??= setTimeout(() => this.flush(), 16);
+    else if (this.scopes.size > maxScopes) this.receive();
   }
 
   close() {
+    clearTimeout(this.timer);
     this.unobserve();
     this.scopes.clear();
   }

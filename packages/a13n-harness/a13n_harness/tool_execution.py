@@ -223,6 +223,18 @@ class ToolExecutionAdmissionRejected(ToolFailed):
     """
 
 
+class ToolExecutionTerminalSaveUnavailable(Exception):
+    """A transient store failure exhausted terminal publication without committing.
+
+    Release the Host claim after the invocation has finished unwinding. A Host can
+    then inspect the existing durable invocation, without repeating its effects.
+    """
+
+    def __init__(self, release_ownership: Callable[[], Awaitable[None]]) -> None:
+        super().__init__("Tool execution result could not be stored.")
+        self.release_ownership = release_ownership
+
+
 class ToolExecutionStore(Protocol):
     """Storage port; implementations serialize native results and own retention.
 
@@ -410,6 +422,7 @@ class _LiveExecution:
     mcp_handoff_requested: bool = False
     yield_requested: bool = False
     published: StoredToolExecution | None = None
+    release_failed_ownership: Callable[[], Awaitable[None]] | None = None
     mcp_input_ready: asyncio.Event = field(default_factory=asyncio.Event)
     admitted: asyncio.Event = field(default_factory=asyncio.Event)
     store_context: contextvars.Context = field(default_factory=contextvars.copy_context)
@@ -443,6 +456,7 @@ class ToolExecutionRuntime:
         self._handoff_mcp_tasks = handoff_mcp_tasks
         self._live: dict[str, _LiveExecution] = {}
         self._rejected = MemoryToolExecutionStore()
+        self._unpublished = MemoryToolExecutionStore()
         self._closing = False
         self._order: dict[str, list[_ExecutionSlot]] = {}
 
@@ -590,8 +604,11 @@ class ToolExecutionRuntime:
             try:
                 await self._execute_owned(live, operation, release, slot, artifacts)
             finally:
-                if release_ownership is not None:
-                    await release_ownership()
+                release_claim = release_ownership or live.release_failed_ownership
+                if release_claim is not None:
+                    await release_claim()
+                if live.release_failed_ownership is not None:
+                    self._live.pop(live.record.execution_id, None)
         finally:
             live.admitted.set()
             _TOOL_EXECUTION_ARTIFACTS.reset(artifacts_token)
@@ -678,12 +695,13 @@ class ToolExecutionRuntime:
                 try:
                     await self.store.request_cancellation(live.record.thread_id, live.record.execution_id)
                 except Exception:
-                    self._closing = True
+                    self.stop_admission()
                     get_logger(__name__).error(
                         "Tool cancellation intent could not be stored: %s", live.record.execution_id
                     )
                     return
-            self._live.pop(live.record.execution_id, None)
+            if live.release_failed_ownership is None:
+                self._live.pop(live.record.execution_id, None)
             return
         if live.published is not None:
             live.record = live.published.record
@@ -720,26 +738,26 @@ class ToolExecutionRuntime:
         try:
             store = self._rejected if rejected else self.store
             await store.save(saved)
-            # The foreground may yield while an asynchronous store publishes.
-            if live.record.foreground_released and not terminal.foreground_released:
-                terminal = terminal.model_copy(update={"foreground_released": True})
-                await store.save(replace(saved, record=terminal))
-        except Exception:
-            # A broken store cannot safely admit more effects. Keep bounded
-            # terminal evidence in the existing admission slot, not stale
-            # running state or an unobserved task exception.
-            self._closing = True
+        except Exception as exc:
+            if isinstance(exc, ToolExecutionTerminalSaveUnavailable):
+                live.release_failed_ownership = exc.release_ownership
+                message = "Tool execution result could not be stored."
+            else:
+                self.stop_admission()
+                message = "Tool execution result could not be stored; runtime admission is closed."
             live.record = terminal.model_copy(
                 update={
                     "status": "lost",
                     "result_available": False,
                     "foreground_released": live.record.foreground_released,
-                    "error": "Tool execution result could not be stored; runtime admission is closed.",
+                    "error": message,
                 }
             )
-            get_logger(__name__).error("Tool execution result publication failed: %s", live.record.execution_id)
+            if live.release_failed_ownership is not None:
+                await self._unpublished.save(StoredToolExecution(live.record))
+            get_logger(__name__).warning("Tool execution result publication failed: %s", live.record.execution_id)
         else:
-            live.record = terminal
+            live.record = terminal.model_copy(update={"foreground_released": live.record.foreground_released})
             self._live.pop(live.record.execution_id, None)
 
     async def checkpoint_shell(self, state: ShellExecutionState) -> None:
@@ -808,13 +826,14 @@ class ToolExecutionRuntime:
         )
         try:
             await self.store.save(saved)
-            if live.record.foreground_released and not terminal.foreground_released:
-                saved = replace(saved, record=terminal.model_copy(update={"foreground_released": True}))
-                await self.store.save(saved)
-        except Exception:
+        except Exception as exc:
+            if isinstance(exc, ToolExecutionTerminalSaveUnavailable):
+                live.release_failed_ownership = exc.release_ownership
             live.yield_requested = True
             raise ToolExecutionSuspended from None
-        live.published = saved
+        live.published = replace(
+            saved, record=terminal.model_copy(update={"foreground_released": live.record.foreground_released})
+        )
 
     def suspend_shell(self, execution_id: str) -> None:
         """Yield an uncertain native outcome only when pre-effect evidence exists."""
@@ -992,7 +1011,14 @@ class ToolExecutionRuntime:
                 if live.record.thread_id == thread_id
                 else None
             )
-        return await self._rejected.get(thread_id, execution_id) or await self.store.get(thread_id, execution_id)
+        if (rejected := await self._rejected.get(thread_id, execution_id)) is not None:
+            return rejected
+        saved = await self.store.get(thread_id, execution_id)
+        if saved is None or not saved.record.terminal:
+            unpublished = await self._unpublished.get(thread_id, execution_id)
+            if unpublished is not None:
+                return unpublished
+        return saved
 
     async def wait(
         self, thread_id: str, execution_id: str, *, timeout_seconds: float | None = None, foreground: bool = False
@@ -1044,7 +1070,7 @@ class ToolExecutionRuntime:
 
     @property
     def accepting(self) -> bool:
-        """Whether this runtime can admit new effects, including after publication failure."""
+        """Whether this runtime can admit new effects."""
         return not self._closing
 
     @property
@@ -1070,6 +1096,10 @@ class ToolExecutionRuntime:
                 for record in await self._rejected.list(thread_id, offset=0, limit=offset + limit)
             }
         )
+        for record in await self._unpublished.list(thread_id, offset=0, limit=offset + limit):
+            saved = records.get(record.execution_id)
+            if saved is None or not saved.terminal:
+                records[record.execution_id] = record
         records.update({key: live.record for key, live in self._live.items() if live.record.thread_id == thread_id})
         return tuple(sorted(records.values(), key=_summary_order)[offset : offset + limit])
 

@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 
 from a13n_harness import HarnessState
 from a13n_logging import get_logger
-from anyio import sleep, to_thread
+from anyio import CancelScope, sleep, to_thread
 from pydantic import JsonValue
 from sqlalchemy import select
 
@@ -257,8 +257,8 @@ async def open_local_store(settings: StorageSettings) -> AsyncGenerator[LocalSto
         try:
             yield store
         finally:
-            await store.tool_executions.owners.close()
-            await store.tool_executions.completion_owners.close()
+            with CancelScope(shield=True):
+                await store.tool_executions.close()
 
 
 __all__ = ["LocalStore", "open_local_store"]

@@ -187,7 +187,8 @@ async def test_admitted_database_work_returns_connection_before_cancellation(tmp
 
 
 async def test_read_burst_waits_outside_pool_timeout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(database_module, "_POOL_SIZE", 2)
+    # Reserve 1 slot for the serialized writer so 2 read slots stay saturated below.
+    monkeypatch.setattr(database_module, "_POOL_SIZE", 3)
     monkeypatch.setattr(database_module, "_MAX_OVERFLOW", 0)
     monkeypatch.setattr(database_module, "create_async_engine", partial(create_async_engine, pool_timeout=0.01))
     async with open_database(tmp_path / "metadata.sqlite3", StorageSettings(data_root=tmp_path)) as database:

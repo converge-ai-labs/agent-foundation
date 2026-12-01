@@ -30,25 +30,26 @@ export function restoreReadingAnchor(
   reader: HTMLElement,
   anchor?: ReadingAnchor,
 ) {
-  if (!anchor) return;
-  let target = [
-    ...reader.querySelectorAll<HTMLElement>("[data-reading-anchor]"),
-  ].find(
-    (element) =>
-      element.dataset.readingAnchor === anchor.id &&
-      element.closest("[data-execution-reader]") ===
-        reader.closest("[data-execution-reader]"),
-  );
-  let offset = anchor.offset;
-  if (!target || target.getBoundingClientRect().height === 0) {
-    target = [...reader.querySelectorAll<HTMLElement>("[data-turn-id]")].find(
-      (element) => element.dataset.turnId === anchor.turn,
-    );
-    offset = 16;
+  if (!anchor) return false;
+  const container = reader.closest("[data-execution-reader]");
+  const selector = `[data-reading-anchor="${CSS.escape(anchor.id)}"]`;
+  let target = reader.querySelector<HTMLElement>(selector);
+  if (target && target.closest("[data-execution-reader]") !== container)
+    target =
+      Array.from(reader.querySelectorAll<HTMLElement>(selector)).find(
+        (candidate) =>
+          candidate.closest("[data-execution-reader]") === container,
+      ) ?? null;
+  let rect = target?.getBoundingClientRect();
+  const exact = !!rect?.height;
+  if (!exact && anchor.turn !== undefined)
+    rect = reader
+      .querySelector<HTMLElement>(`[data-turn-id="${CSS.escape(anchor.turn)}"]`)
+      ?.getBoundingClientRect();
+  if (rect?.height) {
+    const offset = exact ? anchor.offset : 16;
+    const delta = rect.top - reader.getBoundingClientRect().top - offset;
+    if (delta) reader.scrollTop += delta;
   }
-  if (target)
-    reader.scrollTop +=
-      target.getBoundingClientRect().top -
-      reader.getBoundingClientRect().top -
-      offset;
+  return exact;
 }

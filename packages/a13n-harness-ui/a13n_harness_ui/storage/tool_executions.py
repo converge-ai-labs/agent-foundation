@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Generator, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from functools import partial
+from itertools import islice
 from pathlib import Path
 from typing import Literal
 
@@ -15,19 +17,26 @@ from a13n_harness._json import dump_json_bytes
 from a13n_harness.content import request_input_content
 from a13n_harness.environment.process_recovery import ShellExecutionState
 from a13n_harness.mcp_task_state import McpTaskExecutionState
-from a13n_harness.tool_execution import StoredToolExecution, ToolExecutionAdmissionRejected, ToolExecutionRecord
+from a13n_harness.tool_execution import (
+    StoredToolExecution,
+    ToolExecutionAdmissionRejected,
+    ToolExecutionRecord,
+    ToolExecutionTerminalSaveUnavailable,
+)
 from a13n_harness.tool_execution_payload import ToolExecutionPayload
 from a13n_logging import get_logger
+from anyio import Lock, to_thread
 from pydantic import BaseModel, JsonValue
 from pydantic_ai.messages import ModelMessage, ModelRequest
 from sqlalchemy import and_, case, delete, func, or_, select, update
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from a13n_harness_ui.background_input import completion_input_ids
 from a13n_harness_ui.errors import ObjectIntegrityError, ThreadError
 
 from .checkpoint_lock import checkpoint_lock
-from .database import DatabaseSessions, short_session, transaction
+from .database import DatabaseSessions, is_sqlite_busy, short_session, transaction
 from .models import DeletedThreadRecord, ThreadRecord, ToolExecutionHeadRecord
 from .objects import ImmutableObjectStore, ObjectKind, ObjectRef
 from .ownership import OwnershipLocks
@@ -163,21 +172,42 @@ class ToolExecutionRepository:
         self.owners = OwnershipLocks(root / "execution-locks")
         self.completion_owners = OwnershipLocks(root / "completion-locks")
         self._root = root / "tool-execution-files"
-        self._prune_cursor: str | None = None
+        self._prune_lock = Lock()
+        self._prune_scan: Generator[ObjectRef | None] | None = None
         self.external_admitted: Callable[[str], None] | None = None
 
     async def save(self, execution: StoredToolExecution) -> None:
         record = execution.record
         if execution.external is not None and record.status == "running" and execution.external.awaiting_response:
             async with checkpoint_lock(self._root, record.execution_id):
-                created = await self._admit_external(execution)
+                try:
+                    created = await self._admit_external(execution)
+                except OperationalError as exc:
+                    if not is_sqlite_busy(exc):
+                        raise
+                    raise ToolExecutionAdmissionRejected(
+                        "Tool request could not be admitted while storage is busy."
+                    ) from exc
             if created and self.external_admitted is not None:
                 self.external_admitted(record.thread_id)
             return
         if not await self.owners.acquire(record.execution_id):
             raise RuntimeError("Another App owns this tool execution")
         async with checkpoint_lock(self._root, record.execution_id):
-            terminal = await self._save(execution)
+            try:
+                terminal = await self._save(execution)
+            except OperationalError as exc:
+                if not record.terminal or not is_sqlite_busy(exc):
+                    raise
+                # Retry selection of this exact result once, not the tool invocation.
+                try:
+                    terminal = await self._save(execution)
+                except OperationalError as retry_error:
+                    if not is_sqlite_busy(retry_error):
+                        raise
+                    raise ToolExecutionTerminalSaveUnavailable(
+                        partial(self.owners.release, record.execution_id)
+                    ) from retry_error
         if terminal:
             await self.owners.release(record.execution_id)
 
@@ -432,48 +462,85 @@ class ToolExecutionRepository:
             )
 
     async def prune(self, *, limit: int = 100) -> int:
-        """Collect payloads and expired heads through the existing bounded maintenance sweep."""
-        async with transaction(self.sessions) as session:
-            expired = (
-                select(ToolExecutionHeadRecord.execution_id)
-                .where(ToolExecutionHeadRecord.expires_at <= datetime.now(UTC) - MAX_RESULT_RETENTION)
-                .order_by(ToolExecutionHeadRecord.expires_at, ToolExecutionHeadRecord.execution_id)
-                .limit(limit)
-            )
-            await session.execute(
-                delete(ToolExecutionHeadRecord).where(ToolExecutionHeadRecord.execution_id.in_(expired))
-            )
-        references = sorted(
-            await self.objects.references(ObjectKind.tool_execution),
-            key=lambda ref: ref.logical_digest,
-        )
-        remaining = [ref for ref in references if self._prune_cursor is None or ref.logical_digest > self._prune_cursor]
-        removed = 0
-        for reference in remaining[:limit]:
-            self._prune_cursor = reference.logical_digest
+        """Collect indexed expiry and reconcile a bounded window of file orphans."""
+        async with self._prune_lock:
+            now = datetime.now(UTC)
+            head = ToolExecutionHeadRecord
+            async with short_session(self.sessions) as session:
+                expired = (
+                    await session.scalars(
+                        select(head)
+                        .where(head.expires_at <= now, head.payload_digest.is_not(None))
+                        .order_by(head.expires_at, head.execution_id)
+                        .limit(limit)
+                    )
+                ).all()
+                candidates = [(row.execution_id, payload_ref(row)) for row in expired]
+            removed: set[ObjectRef] = set()
+            for execution_id, reference in candidates:
+                if await self._collect(execution_id, reference, expires_by=now):
+                    removed.add(reference)
+            async with transaction(self.sessions) as session:
+                expired_heads = (
+                    select(head.execution_id)
+                    .where(head.expires_at <= now - MAX_RESULT_RETENTION, head.payload_digest.is_(None))
+                    .order_by(head.expires_at, head.execution_id)
+                    .limit(limit)
+                )
+                await session.execute(delete(head).where(head.execution_id.in_(expired_heads)))
+            if self._prune_scan is None:
+                self._prune_scan = self.objects.reference_entries(ObjectKind.tool_execution)
+            scan = self._prune_scan
+            entries = await to_thread.run_sync(lambda: list(islice(scan, limit)))
+            if len(entries) < limit:
+                self._prune_scan = None
+            for reference in entries:
+                if reference is None or reference in removed:
+                    continue
+                try:
+                    # Resolve ownership from the verified payload before checking its head.
+                    payload = await self.objects.read_model(reference, ExecutionPayload)
+                    if await self._collect(payload.execution_id, reference):
+                        removed.add(reference)
+                except (OSError, ObjectIntegrityError) as exc:
+                    get_logger(__name__).warning(
+                        "Could not prune tool payload", extra={"error_type": type(exc).__name__}
+                    )
+            return len(removed)
+
+    async def close(self) -> None:
+        async with self._prune_lock:
+            if self._prune_scan is not None:
+                await to_thread.run_sync(self._prune_scan.close)
+                self._prune_scan = None
+        await self.owners.close()
+        await self.completion_owners.close()
+
+    async def _collect(self, execution_id: str, reference: ObjectRef, *, expires_by: datetime | None = None) -> bool:
+        async with checkpoint_lock(self._root, execution_id):
+            # A matching live head rules out an orphan without taking the writer.
+            if expires_by is None:
+                async with short_session(self.sessions) as session:
+                    row = await session.get(ToolExecutionHeadRecord, execution_id)
+                    if row is not None and row.payload_digest == reference.logical_digest:
+                        return False
+            else:
+                async with transaction(self.sessions) as session:
+                    row = await session.get(ToolExecutionHeadRecord, execution_id)
+                    if row is not None and row.payload_digest == reference.logical_digest:
+                        if row.expires_at is None or row.expires_at > expires_by:
+                            return False
+                        row.payload_digest = None
+                        row.composition_json = None
+                        if row.completion_state in {"waiting", "pending"}:
+                            row.completion_state = "expired"
+            # The released reference commits before deletion. A later sweep can repair unlink failure.
             try:
-                # Ownership is part of the payload identity, so identical results
-                # in unrelated executions never share a collectable object.
-                payload = await self.objects.read_model(reference, ExecutionPayload)
-                async with checkpoint_lock(self._root, payload.execution_id):
-                    async with transaction(self.sessions) as session:
-                        row = await session.get(ToolExecutionHeadRecord, payload.execution_id)
-                        if row is not None and row.payload_digest == reference.logical_digest:
-                            if row.expires_at is None or row.expires_at > datetime.now(UTC):
-                                continue
-                            row.payload_digest = None
-                            row.composition_json = None
-                            if row.completion_state in {"waiting", "pending"}:
-                                row.completion_state = "expired"
-                    # Commit the released reference before file deletion. A crash
-                    # here leaves an orphan that the next scan can safely remove.
-                    await self.objects.remove(reference)
-                    removed += 1
-            except (OSError, ObjectIntegrityError) as exc:
+                await self.objects.remove(reference)
+            except OSError as exc:
                 get_logger(__name__).warning("Could not prune tool payload", extra={"error_type": type(exc).__name__})
-        if len(remaining) <= limit:
-            self._prune_cursor = None
-        return removed
+                return False
+            return True
 
     async def composition(self, thread_id: str, execution_id: str) -> ObjectRef | None:
         async with short_session(self.sessions) as session:

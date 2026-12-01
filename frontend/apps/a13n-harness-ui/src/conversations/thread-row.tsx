@@ -1,6 +1,6 @@
 import type { TFunction } from "i18next";
 import { useTranslation } from "../i18n";
-import { useContext, useId, useRef, useState } from "react";
+import { memo, useContext, useId, useRef, useState } from "react";
 import { NavLink, useNavigate, useLocation } from "react-router";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import {
@@ -41,8 +41,8 @@ import { ComposerDrafts } from "./composer";
 import { conversationTitle } from "./local-input";
 import { NewConversationDrafts, newConversationPath } from "./new-conversation";
 import styles from "./conversation.module.css";
-import { useResults } from "./results";
-import { useUnsent } from "./unsent";
+import { useResultTracker, useThreadReadState } from "./results";
+import { useHasUnsent } from "./unsent";
 import { CoordinatorIcon } from "./coordinator-icon";
 import { canDeleteThread, DeleteThread } from "./delete-thread";
 import {
@@ -83,7 +83,7 @@ function ThreadStateIcon({ row }: { row: ActivityRow }) {
 type ActivityRow = Pick<Schema<"ThreadActivityView">, "thread"> &
   Partial<Schema<"ThreadActivityView">>;
 
-export function ThreadRow({
+function ThreadRowView({
   row,
   activeWorkerCount = 0,
   disclosure,
@@ -103,15 +103,13 @@ export function ThreadRow({
   const coordinator = useCoordinatorMutation(row.thread);
   const [promoting, setPromoting] = useState(false);
   const [deleting, setDeleting] = useState(false);
-  const { tracker: results } = useResults();
-  const unsent = useUnsent().inputs.has(row.thread.thread_id);
+  const results = useResultTracker();
+  const unsent = useHasUnsent(row.thread.thread_id);
   const canMarkUnread =
     row.thread.role !== "worker" &&
     !row.thread.parent_thread_id &&
     !row.thread.memory_scope;
-  const reading = results
-    ?.getSnapshot()
-    .threads.get(row.thread.thread_id)?.thread;
+  const reading = useThreadReadState(row.thread.thread_id);
   const unread = canMarkUnread
     ? reading &&
       (reading.read_state_version ?? 0) >= (row.thread.read_state_version ?? 0)
@@ -503,3 +501,12 @@ export function ThreadRow({
     </div>
   );
 }
+export const ThreadRow = memo(
+  ThreadRowView,
+  (before, after) =>
+    before.row.thread === after.row.thread &&
+    before.row.pending_decision === after.row.pending_decision &&
+    before.activeWorkerCount === after.activeWorkerCount &&
+    before.disclosure?.expanded === after.disclosure?.expanded &&
+    before.disclosure?.onToggle === after.disclosure?.onToggle,
+);

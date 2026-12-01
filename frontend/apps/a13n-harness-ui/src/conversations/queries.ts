@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 import {
   useInfiniteQuery,
   useQuery,
@@ -155,18 +155,37 @@ export function useThreads(
       ? previous.current.data
       : undefined;
   const data = list.data ?? retained;
+  const filtered = useMemo(
+    () =>
+      data && {
+        ...data,
+        pages: data.pages.map((page) => ({
+          ...page,
+          rows: archivedOnly
+            ? page.rows.filter((row) => row.thread.archived)
+            : archived
+              ? page.rows
+              : page.rows.filter((row) => !row.thread.archived),
+        })),
+      },
+    [data, archived, archivedOnly],
+  );
   return {
-    ...list,
-    data: data && {
-      ...data,
-      pages: data.pages.map((page) => ({
-        ...page,
-        rows: archivedOnly
-          ? page.rows.filter((row) => row.thread.archived)
-          : archived
-            ? page.rows
-            : page.rows.filter((row) => !row.thread.archived),
-      })),
+    data: filtered,
+    error: list.error,
+    fetchNextPage: list.fetchNextPage,
+    refetch: list.refetch,
+    get isPending() {
+      return list.isPending;
+    },
+    get isSuccess() {
+      return list.isSuccess;
+    },
+    get isFetching() {
+      return list.isFetching;
+    },
+    get isFetchingNextPage() {
+      return list.isFetchingNextPage;
     },
     isPreviousData: !list.data && !!retained,
     hasNextPage: !!list.data && list.hasNextPage,

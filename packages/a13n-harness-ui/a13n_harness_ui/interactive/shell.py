@@ -833,7 +833,7 @@ class CliShell:
                                     not self.closing
                                     and backend.thread_id is not None
                                     and event.thread_id == backend.thread_id
-                                    and event.kind in {"thread", "root_operation"}
+                                    and event.kind in {"thread", "root_operation", "tool_execution"}
                                 ):
                                     await self._refresh_async_questions()
                                     if event.notice is not None:

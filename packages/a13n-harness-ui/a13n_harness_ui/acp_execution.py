@@ -414,6 +414,7 @@ class AcpTurn(AbstractHarnessPlugin):
     saved: AcpSessionState | None = None
     persist: Callable[[AcpSessionState], Awaitable[None]] | None = None
     update_title: Callable[[str], Awaitable[None]] | None = None
+    update_commands: Callable[[], None] | None = None
     mark_completion_uncertain: Callable[[tuple[str, ...]], Awaitable[None]] | None = None
     restore_completion_unoffered: Callable[[tuple[str, ...]], Awaitable[None]] | None = None
     prewarm: bool = False
@@ -1099,7 +1100,7 @@ class AcpTurn(AbstractHarnessPlugin):
                         await input_display.wait()
 
                 async def observe(update: AcpUpdate) -> None:
-                    nonlocal compacted, active, persisted_context_window
+                    nonlocal compacted, active
                     await wait_for_input_display()
                     if isinstance(update, schema.SessionUpdateCompactionUpdate) and update.status == "completed":
                         compacted = True
@@ -1113,12 +1114,19 @@ class AcpTurn(AbstractHarnessPlugin):
                         and runtime.client.session_title
                         and self.update_title
                     ):
-                        await self.update_title(runtime.client.session_title)
+                        try:
+                            await self.update_title(runtime.client.session_title)
+                        except Exception:
+                            get_logger(__name__).warning("Could not publish ACP title", exc_info=True)
                     if isinstance(update, schema.AvailableCommandsUpdate):
+                        # Publish commands with the live Session view. Durable Session
+                        # state is selected at the existing prompt boundaries.
                         active = active.model_copy(update={"commands": acp_commands(runtime)})
-                        if self.persist is not None:
-                            await self.persist(active)
-                            persisted_context_window = active.context_window
+                        if self.update_commands is not None:
+                            try:
+                                self.update_commands()
+                            except Exception:
+                                get_logger(__name__).warning("Could not publish ACP command hint", exc_info=True)
                     await publish()
 
                 binding.on_update = observe

@@ -248,11 +248,11 @@ class ThreadFiles:
             raise ValueError("Invalid Thread identifier.")
         return self.root / thread_id
 
-    def _gate(self, thread_id: str) -> FileLock:
+    def _gate(self, thread_id: str, *, timeout: float = 5) -> FileLock:
         self.directory(thread_id)
         directory = self._locks / thread_id
         directory.mkdir(parents=True, exist_ok=True)
-        return FileLock(directory / "gate.lock", timeout=5, thread_local=False)
+        return FileLock(directory / "gate.lock", timeout=timeout, thread_local=False)
 
     def _touch(self, thread_id: str) -> Path:
         directory = self.directory(thread_id)
@@ -425,9 +425,8 @@ class ThreadFiles:
             return result
 
     async def prune(self, *, retained: frozenset[str] = frozenset()) -> tuple[str, ...]:
-        """Best effort; saved drafts and held OS locks protect current inputs."""
-        async with self._mutex:
-            return await to_thread.run_sync(self._prune, retained)
+        """Best effort; the per-Thread gate and tokens protect current inputs."""
+        return await to_thread.run_sync(self._prune, retained)
 
     def _prune(self, retained: frozenset[str]) -> tuple[str, ...]:
         removed: list[str] = []
@@ -443,7 +442,7 @@ class ThreadFiles:
             if directory.name in retained or not _SAFE_ID.fullmatch(directory.name) or directory.is_symlink():
                 continue
             try:
-                with self._gate(directory.name):
+                with self._gate(directory.name, timeout=0):
                     if scratch.is_symlink() or not scratch.is_dir():
                         continue
                     if time.time() - scratch.stat().st_mtime < self._retention:
@@ -461,7 +460,9 @@ class ThreadFiles:
                     if not busy:
                         shutil.rmtree(scratch)
                         removed.append(directory.name)
-            except (OSError, Timeout):
+            except Timeout:
+                continue
+            except OSError:
                 logger.warning("Could not prune Thread scratch: %s", directory.name, exc_info=True)
         return tuple(removed)
 
