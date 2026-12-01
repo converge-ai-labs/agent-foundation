@@ -81,6 +81,7 @@ Documentation sources live in `docs/` as Markdown pages with front matter; each 
 - `frontend/apps/a13n-docs` is the private Fumadocs (Next.js) application in the frontend workspace that owns site layout, theme, and search, and generates the Service API reference from `proto/a13n-service/openapi.json`. It has no release identity.
 - English human pages use unprefixed paths under `/docs/`; Simplified Chinese pages use `/docs/zh-CN/`. Navigation, search, page metadata, and site controls follow the page language. Corresponding headings retain the English source IDs so section links remain stable across languages.
 - `llms.txt`, `llms-full.txt`, `/md/`, and the bundled Harness UI configuration Skill consume English sources only. Published OpenAPI and Schema downloads retain the canonical machine contract; translations of API descriptions apply only to the human-facing reference. The Markdown outputs link site pages by absolute URL, because readers use them away from the site.
+- The public site serves the same generated English documentation index at `/llms.txt` and `/docs/llms.txt`.
 - `make docs-serve` runs the local documentation server.
 - `make docs-build` performs the static export into `frontend/apps/a13n-docs/out/` and fails on any broken internal link or anchor.
 - `frontend/apps/a13n-site` is the private Vite landing page at the site root. Its build also renders the posts in its `posts/` directory at `/blog/`. It has no release identity.
