@@ -15,7 +15,14 @@ def main() -> None:
         ("harness", ("entrypoint", "code")),
     ):
         for mode in modes:
-            commands[f"plugin-example-{example}-{mode}"].load()()
+            command = commands[f"plugin-example-{example}-{mode}"].load()
+            try:
+                status = command()
+            except SystemExit as exit_signal:
+                status = exit_signal.code
+            # A successful CLI exit finishes this example; every other status fails the gate.
+            if status is not None and not (isinstance(status, int) and status == 0):
+                raise SystemExit(status)
     print(asyncio.run(run_web_demo()))
 
 
