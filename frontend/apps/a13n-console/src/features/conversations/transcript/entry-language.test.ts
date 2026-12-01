@@ -214,9 +214,8 @@ it("names the Service's turn reminder apart from other hidden input", () => {
 it("reads an unfinished step against the run that owns it", () => {
   expect(workState("completed", "running")).toBe("done");
   expect(workState("in_progress", "running")).toBe("working");
-  // A sealed waiting Run keeps its unresolved call open, not spinning.
-  expect(workState("in_progress", "waiting")).toBe("waiting");
-  expect(workState("interrupted", "waiting")).toBe("waiting");
+  expect(workState("waiting", "waiting")).toBe("waiting");
+  expect(workState("interrupted", "waiting")).toBe("interrupted");
   // A Run that stopped never leaves a call working.
   expect(workState("in_progress", "cancelled")).toBe("interrupted");
   expect(workState("rejected", "completed")).toBe("failed");

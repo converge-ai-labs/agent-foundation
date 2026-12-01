@@ -1,5 +1,5 @@
 import { beforeEach, expect, it, vi } from "vitest";
-import { DisplayNormalizer, isItemRef } from "a13n-ui/display";
+import { isItemPatch } from "a13n-ui/display";
 import { createClient, type SessionDelta } from "../../service-client";
 import { fixtureRun } from "./transcript/fixture";
 import {
@@ -40,10 +40,14 @@ const delta = (sequence: number, text = "!"): SessionDelta => ({
   sequence,
   event: { type: "TEXT_MESSAGE_CONTENT", messageId: "m", delta: text },
   item: {
-    id: "message",
-    kind: "text_message",
-    state: "in_progress",
-    ordinal: 1,
+    changes: [
+      {
+        op: "update",
+        id: "message",
+        fields: { last_stream_id: `1-${sequence}` },
+        append: [{ path: ["text"], text }],
+      },
+    ],
   },
 });
 const snapshot = (
@@ -54,7 +58,6 @@ const snapshot = (
   run_id: "run_2",
   first,
   items,
-  continuation: null,
   complete,
 });
 
@@ -102,8 +105,8 @@ it("continues normalized items without retransmitting or losing media/App metada
     ...original.content,
     text: "Hello!",
   });
-  expect(isItemRef(delta(2).item)).toBe(true);
-  expect(isItemRef({ id: "partial" })).toBe(false);
+  expect(isItemPatch(delta(2).item)).toBe(true);
+  expect(isItemPatch({ id: "partial" })).toBe(false);
   expect(isOmitted({ omitted: true })).toBe(true);
   expect(isOmitted({ omitted: true, text: "kept" })).toBe(false);
 });
@@ -166,7 +169,10 @@ it("keeps no earlier items after a delta fails to apply", () => {
   const displays = new SessionDisplays();
   const done = { ...item(1, "Done"), id: "done", state: "completed" as const };
   displays.items(snapshot([done, { ...item(1), ordinal: 2 }]));
-  displays.delta({ ...delta(2), event: null as never });
+  displays.delta({
+    ...delta(2),
+    item: { changes: [{ op: "update", id: "missing" }] },
+  });
   expect(displays.get("run_2")).toMatchObject({ partial: true });
   // The stream does not know this display missed output, so earlier items are read again.
   displays.items(
@@ -223,209 +229,6 @@ it("bounds completed history while keeping active and observed output", () => {
   // No Thread frame is necessary to invalidate output that ended outside the new window.
   expect(displays.connected()).toEqual(["run_2"]);
   expect(displays.get("run_2")).toBeUndefined();
-});
-
-it("normalizes every intact raw suffix identically to the Python producer", async () => {
-  const { readFileSync } = await import("node:fs");
-  const cases = JSON.parse(
-    readFileSync(
-      new URL(
-        "../../../../../../packages/a13n-stream-protocol/tests/fixtures/display-normalization.json",
-        import.meta.url,
-      ),
-      "utf8",
-    ),
-  ) as {
-    initial: import("a13n-ui/display").DisplayContinuation;
-    steps: {
-      delta: SessionDelta;
-      item?: DisplayItem;
-      continuation: import("a13n-ui/display").DisplayContinuation;
-    }[];
-  }[];
-  const normalized = (items: Map<string, DisplayItem>) =>
-    [...items.values()].map((item) => ({
-      ...item,
-      started_at: new Date(item.started_at).toISOString(),
-      ended_at: item.ended_at ? new Date(item.ended_at).toISOString() : null,
-    }));
-  for (const fixture of cases) {
-    const expected = new Map<string, DisplayItem>();
-    for (const step of fixture.steps)
-      if (step.item) expected.set(step.item.id, step.item);
-    for (let cut = 0; cut <= fixture.steps.length; cut++) {
-      const items = new Map<string, DisplayItem>();
-      for (const step of fixture.steps.slice(0, cut))
-        if (step.item) items.set(step.item.id, structuredClone(step.item));
-      const normalizer = new DisplayNormalizer(
-        cut ? fixture.steps[cut - 1]!.continuation : fixture.initial,
-      );
-      for (const step of fixture.steps.slice(cut))
-        normalizer.apply(items, step.delta);
-      expect(
-        normalized(items),
-        `cut ${cut}, full=${fixture.initial.full_content}`,
-      ).toEqual(normalized(expected));
-      expect(normalizer.incomplete).toBe(false);
-    }
-  }
-});
-
-it("attributes a system failure only when the result carries invocation metadata", () => {
-  const content = JSON.stringify({
-    ok: false,
-    error: {
-      source: "system",
-      code: "tool_denied",
-      message: "Denied",
-      details: {},
-    },
-  });
-  for (const systemFailure of [true, false]) {
-    const items = new Map<string, DisplayItem>();
-    new DisplayNormalizer().apply(items, {
-      ...delta(1),
-      event: {
-        type: "TOOL_CALL_RESULT",
-        toolCallId: "t",
-        content,
-        metadata: systemFailure ? { "a13n.system-failure": true } : {},
-      },
-      item: {
-        id: "tool",
-        kind: "tool_call",
-        state: systemFailure ? "failed" : "completed",
-      },
-    });
-    expect(items.get("tool")?.content.result).toBe(content);
-    expect(items.get("tool")?.content.outcome).toBe(
-      systemFailure ? "failed" : undefined,
-    );
-  }
-});
-
-it("does not parse a JSON fragment suffix after losing its prefix", () => {
-  const normalizer = new DisplayNormalizer();
-  const items = new Map<string, DisplayItem>();
-  normalizer.apply(items, {
-    ...delta(2),
-    event: {
-      type: "CUSTOM",
-      name: "a13n.stream.fragment",
-      value: { id: "f", index: 1, count: 2, data: '{"complete":true}' },
-    },
-    item: { id: "observation", kind: "observation", state: "completed" },
-  });
-  expect(items.size).toBe(0);
-  expect(normalizer.incomplete).toBe(true);
-});
-
-it.each([
-  { part_kind: "retry-prompt" },
-  { part_kind: "tool-return", outcome: "retried" },
-])(
-  "retains Host-selected grouping and native failure diagnostics with raw events: %j",
-  (retry) => {
-    const normalizer = new DisplayNormalizer();
-    const items = new Map<string, DisplayItem>();
-    normalizer.apply(items, {
-      ...delta(1),
-      event: {
-        type: "CUSTOM",
-        name: "a13n.pydantic_ai.function_tool_result",
-        value: {
-          event: {
-            part: {
-              ...retry,
-              tool_call_id: "t",
-              content: "denied",
-            },
-          },
-        },
-      },
-      item: {
-        id: "tool",
-        kind: "tool_call",
-        state: "failed",
-        ordinal: 8,
-        response_group: "saved-answer",
-        failure: { code: "tool_failed", message: "denied" },
-      },
-    });
-    expect(items.get("tool")).toMatchObject({
-      ordinal: 8,
-      state: "failed",
-      content: {
-        responseGroup: "saved-answer",
-        failure: { code: "tool_failed", message: "denied" },
-        retry: true,
-      },
-    });
-  },
-);
-
-it("keeps orphan tool arguments incomplete after END even if the suffix is valid JSON", async () => {
-  const { presentItem, parseItemValue } = await import("./projection");
-  const displays = new SessionDisplays();
-  displays.items(snapshot([]));
-  const ref = {
-    id: "tool",
-    kind: "tool_call" as const,
-    state: "in_progress" as const,
-  };
-  displays.delta({
-    ...delta(3),
-    item: ref,
-    event: { type: "TOOL_CALL_ARGS", toolCallId: "t", delta: "{}" },
-  });
-  displays.delta({
-    ...delta(4),
-    item: ref,
-    event: { type: "TOOL_CALL_END", toolCallId: "t" },
-  });
-  const tool = displays.get("run_2")!.items[0]!;
-  expect(tool.content).toMatchObject({
-    arguments: "{}",
-    incomplete: true,
-    arguments_complete: false,
-  });
-  const presented = presentItem(tool);
-  expect(parseItemValue(presented.arguments, presented.incomplete)).toBe("{}");
-  expect(displays.get("run_2")?.partial).toBe(true);
-});
-
-it("keeps reply memory sources from END metadata without altering the answer", () => {
-  const normalizer = new DisplayNormalizer();
-  const items = new Map<string, DisplayItem>();
-  normalizer.apply(items, delta(1, "Hello"));
-  const sources = [
-    {
-      kind: "record",
-      memory: "facts",
-      memory_id: "mem_1",
-      status: "recalled",
-      records: [{ id: "r1", sha256: "digest" }],
-    },
-  ];
-  const end = {
-    ...delta(2),
-    event: { type: "TEXT_MESSAGE_END", messageId: "m" },
-    item: {
-      ...delta(2).item!,
-      state: "completed" as const,
-      memory_sources: sources,
-    },
-  };
-  expect(isItemRef(end.item)).toBe(true);
-  normalizer.apply(items, end);
-  expect(items.get(end.item.id)?.content.text).toBe("Hello");
-  expect(items.get(end.item.id)?.content.memory_sources).toEqual(sources);
-  sources[0].records[0].id = "changed";
-  expect(
-    (items.get(end.item.id)?.content.memory_sources as typeof sources)[0]
-      .records[0].id,
-  ).toBe("r1");
-  expect(isItemRef({ ...end.item, memory_sources: [null] })).toBe(false);
 });
 
 const committed = (complete = false) => ({
@@ -560,42 +363,22 @@ it.each([[], [2], [1, 1]].map((ordinals) => ({ ordinals })))(
   },
 );
 
-it("updates a spoken guidance item in place when its transcript is revised", () => {
-  const normalizer = new DisplayNormalizer();
-  const items = new Map<string, DisplayItem>();
-  for (const [sequence, text, final] of [
-    [1, "Find elm", false],
-    [2, "Find film", false],
-    [3, "Find film.", true],
-  ] as const) {
-    const frame = delta(sequence);
-    normalizer.apply(items, {
-      ...frame,
-      event: {
-        type: "CUSTOM",
-        name: "a13n.realtime.transcript",
-        value: {
-          event: { message_id: "run:speech:1", role: "user", text, final },
-        },
-      },
-      item: {
-        id: "message",
-        kind: "text_message",
-        state: final ? "completed" : "in_progress",
-        ordinal: 1,
-      },
-    });
-    expect([...items.values()]).toEqual([
-      expect.objectContaining({
-        state: final ? "completed" : "in_progress",
-        content: {
-          messageId: "run:speech:1",
-          role: "user",
-          text,
-          speech: true,
-        },
-        first_stream_id: "1-1",
-      }),
-    ]);
-  }
+it("uses an explicit set when the producer revises spoken guidance", () => {
+  const original = {
+    ...item(1, "Old transcript"),
+    content: { text: "Old transcript", speech: true },
+  };
+  const items = new Map([[original.id, original]]);
+  applyDelta(items, {
+    ...delta(2),
+    item: {
+      changes: [
+        { op: "update", id: original.id, set: { text: "New transcript" } },
+      ],
+    },
+  });
+  expect(items.get(original.id)?.content).toEqual({
+    text: "New transcript",
+    speech: true,
+  });
 });

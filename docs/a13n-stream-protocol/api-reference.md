@@ -43,7 +43,7 @@ Import `DisplayFold`, `DisplaySnapshot`, `DisplayContinuation`, `Item`, and `Str
 | ----------------------------------------------------------------------- | ---------------------------------------------------------------------- |
 | `DisplayFold(run_id, *, attempt=0, full_content=False, processor=None)` | Create a fold for conversion and display accumulation                  |
 | `fold.events(source)`                                                   | Convert a native source item to serialized AG-UI events                |
-| `fold.fold(events, source=None)`                                        | Accumulate events and return sequence/item references                  |
+| `fold.fold(events, source=None)`                                        | Accumulate events and return the sequence and item patch               |
 | `fold.export()`                                                         | Detach all items with their continuation                               |
 | `DisplayFold.restore(snapshot, processor=None)`                         | Restore that checkpoint                                                |
 | `fold.capture_delta()`                                                  | Detach items changed since the last capture, with current continuation |

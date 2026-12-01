@@ -8,7 +8,7 @@ import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any, Literal, cast
+from typing import Annotated, Any, Literal, TypedDict, cast
 
 from a13n_harness import HarnessEvent, HarnessStreamEvent
 from a13n_harness.events import ToolProgressPayload
@@ -27,14 +27,14 @@ from pydantic_ai.messages import (
 )
 
 from a13n_stream_protocol import AUTHORED_INPUT_EVENT_NAMES, HarnessAguiStreamObserver, tool_result_content
-from a13n_stream_protocol.citations import TEXT_CITATIONS_EVENT, Citation, project_citations
+from a13n_stream_protocol.citations import TEXT_CITATIONS_EVENT, project_citations
 from a13n_stream_protocol.fragments import CustomEventAssembler, FragmentState
 from a13n_stream_protocol.memory import MemorySource, memory_sources
 from a13n_stream_protocol.observer import TOOL_PROGRESS_EVENT, AguiEventProcessor, ObserverContinuation
 from a13n_stream_protocol.realtime import REALTIME_TRANSCRIPT_EVENT
 
 type ItemKind = Literal["text_message", "reasoning_message", "tool_call", "observation"]
-type ItemState = Literal["in_progress", "completed", "interrupted", "failed"]
+type ItemState = Literal["in_progress", "waiting", "completed", "interrupted", "failed"]
 
 # Harness observations beyond this size keep only their name: Debug evidence, not an unbounded payload copy.
 MAX_OBSERVATION_BYTES = 32768
@@ -111,30 +111,162 @@ class Item(BaseModel):
     content_refs: dict[str, ContentRef] = Field(default_factory=dict, exclude_if=lambda value: not value)
 
 
-class ItemRef(BaseModel):
-    """The item a live event changed, and its state after the event."""
-
-    id: str
+class ItemFields(TypedDict, total=False):
     kind: ItemKind
     state: ItemState
-    ordinal: int | None = Field(default=None, ge=1)
-    # Host-selected grouping and native failure diagnostics are not text deltas.
-    response_group: str | None = None
-    failure: dict[str, JsonValue] | None = None
-    # Sent at message END, not repeated for every text delta.
-    memory_sources: tuple[MemorySource, ...] | None = Field(default=None, exclude_if=lambda value: value is None)
-    citations: tuple[Citation, ...] | None = Field(default=None, exclude_if=lambda value: value is None)
+    last_stream_id: str
+    ended_at: datetime | None
+
+
+class ItemCreation(BaseModel):
+    op: Literal["create"] = "create"
+    item: Item
+
+
+class ItemAppend(BaseModel):
+    path: tuple[str, ...] = Field(min_length=1)
+    text: str
+
+
+class ItemUpdate(BaseModel):
+    op: Literal["update"] = "update"
+    id: str
+    fields: ItemFields = Field(default_factory=ItemFields, exclude_if=lambda value: not value)
+    set: dict[str, JsonValue] = Field(default_factory=dict, exclude_if=lambda value: not value)
+    append: tuple[ItemAppend, ...] = Field(default=(), exclude_if=lambda value: not value)
+    unset: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
+
+
+type ItemChange = Annotated[ItemCreation | ItemUpdate, Field(discriminator="op")]
+
+
+class ItemPatch(BaseModel):
+    """The ordered display changes produced by one event."""
+
+    changes: tuple[ItemChange, ...] = Field(min_length=1)
 
 
 class Observed(BaseModel):
-    """One AG-UI event at its stream sequence, with the item it changed."""
+    """One AG-UI event at its stream sequence, with any resulting display changes."""
 
     sequence: int
     event: dict[str, Any]
-    item: ItemRef | None
+    item: ItemPatch | None
+
+
+def _append_text(value: JsonValue, path: tuple[str, ...], text: str) -> JsonValue:
+    if not path and isinstance(value, str):
+        return value + text
+    if path and isinstance(value, dict) and path[0] in value:
+        key = path[0]
+        return {**value, key: _append_text(value[key], path[1:], text)}
+    raise ValueError("Item patch has no text base")
+
+
+def apply_item_patch(items: Mapping[str, Item], patch: ItemPatch | None) -> tuple[Item, ...]:
+    """Return the changed items against the supplied baseline without mutating it."""
+    changed: dict[str, Item] = {}
+    for change in patch.changes if patch is not None else ():
+        if isinstance(change, ItemCreation):
+            changed[change.item.id] = change.item
+            continue
+        previous = changed.get(change.id) or items.get(change.id)
+        if previous is None:
+            raise ValueError("Item patch has no item base")
+        content = {**previous.content, **change.set}
+        refs = previous.content_refs.copy()
+        for key in change.unset:
+            content.pop(key, None)
+        for key in (*change.set, *change.unset):
+            refs.pop(key, None)
+        for suffix in change.append:
+            key = suffix.path[0]
+            if key not in refs:
+                content[key] = _append_text(content.get(key), suffix.path[1:], suffix.text)
+        changed[change.id] = previous.model_copy(update={**change.fields, "content": content, "content_refs": refs})
+    return tuple(changed.values())
 
 
 _OMITTED: dict[str, JsonValue] = {"omitted": True}
+
+
+def _suffix(before: JsonValue, after: JsonValue) -> str | None:
+    if isinstance(before, str) and isinstance(after, str) and after.startswith(before):
+        return after[len(before) :]
+    return None
+
+
+def _argument_text(value: JsonValue) -> JsonValue:
+    for key in ("event", "delta", "args_delta"):
+        if not isinstance(value, dict):
+            return None
+        value = value.get(key)
+    return value
+
+
+def item_change(before: Item | None, after: Item) -> ItemChange | None:
+    """Describe the change between two representations of the same display item."""
+    if before is None:
+        return ItemCreation(item=after)
+    fields: ItemFields = {}
+    if before.kind != after.kind:
+        fields["kind"] = after.kind
+    if before.state != after.state:
+        fields["state"] = after.state
+    if before.last_stream_id != after.last_stream_id:
+        fields["last_stream_id"] = after.last_stream_id
+    if before.ended_at != after.ended_at:
+        fields["ended_at"] = after.ended_at
+    values: dict[str, JsonValue] = {}
+    appended: list[ItemAppend] = []
+    for key, value in after.content.items():
+        if key not in before.content:
+            values[key] = value
+            continue
+        old = before.content[key]
+        if old == value:
+            continue
+        if key in {"text", "arguments", "result"} and (text := _suffix(old, value)) is not None:
+            appended.append(ItemAppend(path=(key,), text=text))
+        elif (
+            key == "value"
+            and after.content.get("name") == _PART_DELTA
+            and (text := _suffix(_argument_text(old), _argument_text(value)))
+        ):
+            # The fold extends only args_delta in this consecutive tool-argument observation.
+            appended.append(ItemAppend(path=(key, "event", "delta", "args_delta"), text=text))
+        else:
+            values[key] = value
+    removed = tuple(key for key in before.content if key not in after.content)
+    if fields or values or appended or removed:
+        return ItemUpdate(id=after.id, fields=fields, set=values, append=tuple(appended), unset=removed)
+    return None
+
+
+def bounded_live_item(item: Item) -> Item:
+    """Expose bounded live fields while a retaining Host keeps the original for hydration."""
+    content = item.content.copy()
+    for name in ("text", "arguments", "result"):
+        value = content.get(name)
+        if isinstance(value, str):
+            encoded = value.encode("utf-8") if not value.isascii() else None
+            if (len(encoded) if encoded is not None else len(value)) > MAX_FIELD_CHARS:
+                content[name] = (
+                    encoded[:MAX_FIELD_CHARS].decode("utf-8", errors="ignore")
+                    if encoded is not None
+                    else value[:MAX_FIELD_CHARS]
+                )
+                content["truncated"] = True
+    if item.kind == "tool_call":
+        # Keep room for identity, state and the raw result envelope. Full structured values stay in the saved item.
+        for name in ("result_parts", "value"):
+            if name in content and _json_size(content[name]) > MAX_FIELD_CHARS - MAX_OBSERVATION_BYTES:
+                del content[name]
+                content["truncated"] = True
+    if item.kind == "observation" and (value := content.get("value")) is not None:
+        if value is not _OMITTED and _json_size(value) > MAX_OBSERVATION_BYTES:
+            content["value"] = _OMITTED
+    return item.model_copy(update={"content": content})
 
 
 def _bounded(content: dict[str, JsonValue], field: str, value: str) -> None:
@@ -304,6 +436,7 @@ class DisplayFold:
         self.items = {item.id: item.model_copy(deep=True) for item in items}
         self.next = first + len(items)
         self._progress: dict[str, ToolProgressPayload] = {}
+        self._before: dict[str, Item | None] = {}
         self.changed: set[str] = set(self.items)
         self._checkpoint_changed: set[str] = set(self.items)
         self.sequence = 0
@@ -414,28 +547,60 @@ class DisplayFold:
         """Give each event the next sequence and fold it. When `source` is a tool result the observer does not
         present, its call's item fails and the last event reports it."""
         observed: list[Observed] = []
-        for payload in events:
+        failed = _failed_tool_call(source) if source is not None else None
+        for index, payload in enumerate(events, start=1):
+            self._before.clear()
             if sequence_progress or payload.get("name") != TOOL_PROGRESS_EVENT:
                 self.sequence += 1
-            ref = self._fold(payload)
-            if ref is not None and payload["type"] == "TEXT_MESSAGE_END":
-                sources = self.items[ref.id].content.get("memory_sources")
-                if isinstance(sources, list):
-                    ref = ref.model_copy(
-                        update={"memory_sources": tuple(MemorySource.model_validate(s) for s in sources)}
-                    )
-            observed.append(Observed(sequence=self.sequence, event=payload, item=ref))
-        if observed and source is not None and (failed := _failed_tool_call(source)) is not None:
-            ref = self._fail_tool_call(
-                *failed,
-                at=_occurred(observed[-1].event),
-                subagent_run_id=source.run_id if source.run_id != self.observer.run_id else None,
+            self._fold(payload)
+            if index == len(events) and source is not None and failed is not None:
+                self._fail_tool_call(
+                    *failed,
+                    at=_occurred(payload),
+                    subagent_run_id=source.run_id if source.run_id != self.observer.run_id else None,
+                )
+            changes = tuple(
+                change
+                for key, before in self._before.items()
+                if (change := item_change(before, self.patch_item(key))) is not None
             )
-            if ref is not None:
-                observed[-1] = observed[-1].model_copy(update={"item": ref})
+            observed.append(
+                Observed(sequence=self.sequence, event=payload, item=ItemPatch(changes=changes) if changes else None)
+            )
+        self._before.clear()
         return observed
 
-    def _fold(self, payload: dict[str, Any]) -> ItemRef | None:
+    def patch_item(self, key: str) -> Item:
+        """The live item representation carried by patches; a retaining Host can bound it."""
+        return self.live_item(key)
+
+    def _remember(self, key: str) -> None:
+        if key not in self._before:
+            self._before[key] = self.patch_item(key) if key in self.items else None
+
+    def _settle_scope(self, payload: dict[str, Any]) -> None:
+        scope = payload.get("subagentRunId")
+        outcome = payload.get("outcome")
+        waiting: set[str] = set()
+        interrupts = (
+            outcome.get("interrupts") if isinstance(outcome, dict) and outcome.get("type") == "interrupt" else None
+        )
+        if isinstance(interrupts, list):
+            for call in interrupts:
+                if isinstance(call, dict) and isinstance(call.get("toolCallId"), str):
+                    call_id = call["toolCallId"]
+                    waiting.add(item_id(self.run_id, "tool_call", f"{scope}:{call_id}" if scope else call_id))
+        for key, item in self.items.items():
+            if item.content.get("subagentRunId") != scope or item.state != "in_progress":
+                continue
+            deferred = key in waiting
+            # Recovery can defer a call from its native checkpoint without emitting another START.
+            if not deferred and not item.last_stream_id.startswith(f"{self.attempt}-"):
+                continue
+            state: ItemState = "waiting" if deferred else "interrupted"
+            self._put(key, item.kind, state, item.content, at=_occurred(payload))
+
+    def _fold(self, payload: dict[str, Any]) -> Item | None:
         event_type = payload["type"]
         if event_type == "CUSTOM":
             return self._observation(payload)
@@ -445,6 +610,7 @@ class DisplayFold:
                 self.open_request_items.clear()
             else:
                 self.open_request_items.pop(scope, None)
+            self._settle_scope(payload)
             for key in tuple(self._progress):
                 item = self.items.get(key)
                 if item is None or scope is None or item.content.get("subagentRunId") == scope:
@@ -519,7 +685,7 @@ class DisplayFold:
             state = "in_progress" if previous is None else previous.state
         return self._put(key, kind, state, content, at=_occurred(payload))
 
-    def _observation(self, payload: dict[str, Any]) -> ItemRef | None:
+    def _observation(self, payload: dict[str, Any]) -> Item | None:
         if payload.get("name") == TOOL_PROGRESS_EVENT:
             return self._observe_progress(payload)
         if (streamed := fragment(payload)) is not None:
@@ -634,7 +800,7 @@ class DisplayFold:
             content["subagentRunId"] = cast(JsonValue, assembled["subagentRunId"])
         return self._put(key, "observation", "completed", content, at=_occurred(payload))
 
-    def _citations(self, event: Mapping[str, object], value: dict[str, JsonValue]) -> ItemRef | None:
+    def _citations(self, event: Mapping[str, object], value: dict[str, JsonValue]) -> Item | None:
         message_id, additions = value.get("message_id"), value.get("citations")
         if not isinstance(message_id, str) or not isinstance(additions, list):
             return None
@@ -651,26 +817,22 @@ class DisplayFold:
         stored = [citation.model_dump(mode="json") for citation in citations]
         if stored == existing:
             return None
+        self._remember(key)
         self.items[key] = previous.model_copy(
             update={"last_stream_id": str(self.position), "content": {**content, "citations": stored}}
         )
         self.changed.add(key)
         self._checkpoint_changed.add(key)
-        group = content.get("responseGroup")
-        return ItemRef(
-            id=key,
-            kind=previous.kind,
-            state=previous.state,
-            ordinal=previous.ordinal,
-            response_group=group if isinstance(group, str) else None,
-            citations=citations,
-        )
+        return self.items[key]
 
     def clear_progress(self, key: str) -> None:
-        if self._progress.pop(key, None) is not None and key in self.items:
-            self.changed.add(key)
+        if key in self._progress:
+            if key in self.items:
+                self._remember(key)
+                self.changed.add(key)
+            del self._progress[key]
 
-    def _observe_progress(self, event: dict[str, Any]) -> ItemRef | None:
+    def _observe_progress(self, event: dict[str, Any]) -> Item | None:
         try:
             progress = ToolProgressPayload.model_validate(event["value"]["event"]["payload"], strict=True)
         except (KeyError, TypeError, ValidationError):
@@ -681,11 +843,12 @@ class DisplayFold:
         item = self.items.get(key)
         if item is None or item.state != "in_progress":
             return None
+        self._remember(key)
         self._progress[key] = progress
         self.changed.add(key)
-        return ItemRef(id=key, kind="tool_call", state=item.state, ordinal=item.ordinal)
+        return item
 
-    def _tool_observation(self, event: Mapping[str, object], value: dict[str, Any]) -> ItemRef | None:
+    def _tool_observation(self, event: Mapping[str, object], value: dict[str, Any]) -> Item | None:
         name, part = event.get("name"), value.get("part")
         native = isinstance(part, dict) and part.get("part_kind") in {"builtin-tool-call", "builtin-tool-return"}
         result = name in {"a13n.pydantic_ai.function_tool_result", "a13n.pydantic_ai.output_tool_result"}
@@ -747,7 +910,7 @@ class DisplayFold:
             )
         return self._put(key, "tool_call", state, content, at=_occurred(event))
 
-    def _arguments(self, event: dict[str, Any], stream: JsonValue, text: str) -> ItemRef:
+    def _arguments(self, event: dict[str, Any], stream: JsonValue, text: str) -> Item:
         """Consecutive argument deltas of one tool-call part fold into one observation: the first delta's, with the
         argument text of all of them and the first one's time."""
         held = self.arguments
@@ -771,7 +934,7 @@ class DisplayFold:
 
     def _fail_tool_call(
         self, tool_call_id: str, message: str, *, at: datetime, subagent_run_id: str | None = None
-    ) -> ItemRef | None:
+    ) -> Item | None:
         key = item_id(
             self.run_id, "tool_call", f"{subagent_run_id}:{tool_call_id}" if subagent_run_id else tool_call_id
         )
@@ -789,7 +952,8 @@ class DisplayFold:
         content: dict[str, JsonValue],
         *,
         at: datetime,
-    ) -> ItemRef:
+    ) -> Item:
+        self._remember(key)
         if state != "in_progress":
             self._progress.pop(key, None)
         position = str(self.position)
@@ -811,12 +975,4 @@ class DisplayFold:
         )
         self.changed.add(key)
         self._checkpoint_changed.add(key)
-        group, failure = content.get("responseGroup"), content.get("failure")
-        return ItemRef(
-            id=key,
-            kind=kind,
-            state=state,
-            ordinal=ordinal,
-            response_group=group if isinstance(group, str) else None,
-            failure=failure if isinstance(failure, dict) else None,
-        )
+        return self.items[key]

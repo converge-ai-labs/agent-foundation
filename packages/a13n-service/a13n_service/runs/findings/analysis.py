@@ -336,7 +336,7 @@ async def start(
             message = Message(
                 agent_id=finder.id,
                 agent_revision_id=finder.default_revision_id,
-                payload=payload,
+                input=payload,
                 options=RunOptions(max_usage=UsageLimit(requests=40)),
             )
             owner = new_session(scope.organization_id, scope.workspace_id, actor.id)

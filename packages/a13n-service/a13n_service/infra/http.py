@@ -386,7 +386,7 @@ _RATE_LIMITED = {
 # Non-keyed POSTs whose unchanged repeat is a query or targets the same durable effect.
 _SAFE_REPEAT_POSTS = {
     "create_asset",  # One asset per upload; a different name conflicts.
-    "interrupt_run",  # One stop intent on an immutable Run ID.
+    "cancel_run",  # One stop intent on an immutable Run ID.
     "preview_schedule",
     "query_device_metrics",
     "query_environment_metrics",

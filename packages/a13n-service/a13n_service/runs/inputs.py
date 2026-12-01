@@ -41,11 +41,11 @@ class Offered:
     id: str
     kind: str
     workspace_id: str
-    payload: dict[str, JsonValue]
+    input: dict[str, JsonValue]
 
     @classmethod
     def of(cls, entry: InboxEntryRow) -> "Offered":
-        return cls(entry.id, entry.kind, entry.workspace_id, entry.payload)
+        return cls(entry.id, entry.kind, entry.workspace_id, entry.input)
 
 
 def _text(entry: Offered, text: str) -> TextContent:
@@ -140,7 +140,7 @@ async def _message(
     configuration: RunConfiguration,
 ) -> tuple[UserContent, ...]:
     parts: list[UserContent] = []
-    for index, part in enumerate(MessagePayload.model_validate(entry.payload).content):
+    for index, part in enumerate(MessagePayload.model_validate(entry.input).content):
         match part:
             case TextPart():
                 parts.append(_text(entry, part.text))
@@ -157,7 +157,7 @@ async def _message(
 
 def _child_result(entry: Offered) -> tuple[UserContent, ...]:
     # The parent learns that a child run it spawned has ended; its details stay readable through the tools.
-    return (_text(entry, "A delegated subagent run ended:\n" + json.dumps(entry.payload, ensure_ascii=False)),)
+    return (_text(entry, "A delegated subagent run ended:\n" + json.dumps(entry.input, ensure_ascii=False)),)
 
 
 def reminder(changes: Sequence[str]) -> TextContent | None:
@@ -212,9 +212,9 @@ async def content(
             stored = await session.get_one(InboxEntryRow, entry.id)
             await require_notice(session, runtime, stored)
         target = (
-            "Browser " + str(entry.payload["browser_id"])
+            "Browser " + str(entry.input["browser_id"])
             if entry.kind == "browser_handback"
-            else 'desktop on mount "' + EnvironmentMount.model_validate(entry.payload["mount"]).name + '"'
+            else 'desktop on mount "' + EnvironmentMount.model_validate(entry.input["mount"]).name + '"'
         )
         hint = (
             "Human control ended for " + target
@@ -231,7 +231,7 @@ async def content(
         )
     if entry.kind == "tool_result":
         hint = "A retained tool execution ended. Read its result with tool_execution_result: "
-        payload = dict(entry.payload)
+        payload = dict(entry.input)
         if payload.get("status") == "succeeded":
             payload["status"] = "finished"
         external_notice = payload.get("external_notice")
@@ -252,7 +252,7 @@ async def content(
         return (
             TextContent(
                 "Message from a delegated subagent (not a human reply):\n"
-                + json.dumps(entry.payload, ensure_ascii=False),
+                + json.dumps(entry.input, ensure_ascii=False),
                 metadata=metadata,
             ),
         )

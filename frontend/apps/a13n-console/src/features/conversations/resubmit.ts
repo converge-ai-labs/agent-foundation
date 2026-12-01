@@ -8,7 +8,7 @@ import { isRecord } from "../../service-client";
  */
 export type Resubmission = Pick<
   Schema["Message"],
-  "payload" | "agent_revision_id" | "options"
+  "input" | "agent_revision_id" | "options"
 >;
 
 /**
@@ -18,10 +18,10 @@ export type Resubmission = Pick<
  */
 export function runResubmission(run: Schema["RunView"]): Resubmission | null {
   if (run.trigger !== "input" && run.trigger !== "queued") return null;
-  const payload = messagePayload(run.input);
+  const input = messagePayload(run.input);
   return (
-    payload && {
-      payload,
+    input && {
+      input,
       agent_revision_id:
         run.revision_selection === "pinned" ? run.agent_revision_id : null,
       options: run.options,
@@ -33,10 +33,10 @@ export function runResubmission(run: Schema["RunView"]): Resubmission | null {
 export function entryResubmission(
   entry: Schema["EntryView"],
 ): (Resubmission & Pick<Schema["Message"], "agent_id" | "delivery">) | null {
-  const payload = entry.kind === "message" && messagePayload(entry.payload);
-  return payload && entry.agent_id
+  const input = entry.kind === "message" && messagePayload(entry.input);
+  return input && entry.agent_id
     ? {
-        payload,
+        input,
         agent_id: entry.agent_id,
         agent_revision_id: entry.agent_revision_id,
         delivery: entry.delivery,
@@ -45,7 +45,7 @@ export function entryResubmission(
     : null;
 }
 
-/** A stored message's payload as it is submitted, or null for any other value. */
+/** A stored message's input as it is submitted, or null for any other value. */
 export function messagePayload(
   input: unknown,
 ): Schema["MessagePayload"] | null {

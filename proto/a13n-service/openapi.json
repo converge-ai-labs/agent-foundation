@@ -8904,6 +8904,17 @@
             ],
             "title": "Assigned Run Id"
           },
+          "blocked_by_run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Blocked By Run Id"
+          },
           "child_run_id": {
             "anyOf": [
               {
@@ -8954,6 +8965,9 @@
             "title": "Id",
             "type": "string"
           },
+          "input": {
+            "$ref": "#/components/schemas/Preview"
+          },
           "kind": {
             "enum": [
               "message",
@@ -8965,7 +8979,7 @@
           },
           "omitted_sections": {
             "default": [
-              "payload",
+              "input",
               "options"
             ],
             "items": {
@@ -8984,9 +8998,6 @@
               }
             ],
             "title": "Origin Run Id"
-          },
-          "payload": {
-            "$ref": "#/components/schemas/Preview"
           },
           "position": {
             "title": "Position",
@@ -9025,7 +9036,7 @@
           "assigned_run_id",
           "created_at",
           "finished_at",
-          "payload",
+          "input",
           "failure"
         ],
         "title": "EntrySummary",
@@ -9093,20 +9104,20 @@
               }
             ]
           },
-          "options": {
+          "input": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/RunOptions-Input"
+                "$ref": "#/components/schemas/MessagePayload"
               },
               {
                 "type": "null"
               }
             ]
           },
-          "payload": {
+          "options": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/MessagePayload"
+                "$ref": "#/components/schemas/RunOptions-Input"
               },
               {
                 "type": "null"
@@ -9164,6 +9175,17 @@
             ],
             "title": "Assigned Run Id"
           },
+          "blocked_by_run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Blocked By Run Id"
+          },
           "child_run_id": {
             "anyOf": [
               {
@@ -9220,6 +9242,13 @@
             ],
             "title": "Incorporated Checkpoint Seq"
           },
+          "input": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "title": "Input",
+            "type": "object"
+          },
           "kind": {
             "enum": [
               "message",
@@ -9246,13 +9275,6 @@
             ],
             "title": "Origin Run Id"
           },
-          "payload": {
-            "additionalProperties": {
-              "$ref": "#/components/schemas/JsonValue"
-            },
-            "title": "Payload",
-            "type": "object"
-          },
           "position": {
             "title": "Position",
             "type": "integer"
@@ -9277,7 +9299,7 @@
           "position",
           "status",
           "principal_id",
-          "payload",
+          "input",
           "agent_id",
           "agent_revision_id",
           "options",
@@ -11794,6 +11816,9 @@
             "title": "Fresh Environments",
             "type": "boolean"
           },
+          "input": {
+            "$ref": "#/components/schemas/MessagePayload"
+          },
           "kind": {
             "const": "message",
             "default": "message",
@@ -11811,13 +11836,10 @@
           },
           "options": {
             "$ref": "#/components/schemas/RunOptions-Input"
-          },
-          "payload": {
-            "$ref": "#/components/schemas/MessagePayload"
           }
         },
         "required": [
-          "payload",
+          "input",
           "agent_id"
         ],
         "title": "Fork",
@@ -13248,6 +13270,7 @@
       "ItemState": {
         "enum": [
           "in_progress",
+          "waiting",
           "completed",
           "interrupted",
           "failed"
@@ -16321,6 +16344,9 @@
             "$ref": "#/components/schemas/Delivery",
             "default": "steer"
           },
+          "input": {
+            "$ref": "#/components/schemas/MessagePayload"
+          },
           "kind": {
             "const": "message",
             "default": "message",
@@ -16329,13 +16355,10 @@
           },
           "options": {
             "$ref": "#/components/schemas/RunOptions-Input"
-          },
-          "payload": {
-            "$ref": "#/components/schemas/MessagePayload"
           }
         },
         "required": [
-          "payload",
+          "input",
           "agent_id"
         ],
         "title": "Message",
@@ -18198,6 +18221,9 @@
               }
             ]
           },
+          "input": {
+            "$ref": "#/components/schemas/MessagePayload"
+          },
           "kind": {
             "const": "message",
             "default": "message",
@@ -18221,9 +18247,6 @@
           },
           "options": {
             "$ref": "#/components/schemas/RunOptions-Input"
-          },
-          "payload": {
-            "$ref": "#/components/schemas/MessagePayload"
           },
           "session": {
             "anyOf": [
@@ -18250,7 +18273,7 @@
           }
         },
         "required": [
-          "payload",
+          "input",
           "agent_id"
         ],
         "title": "NewThread",
@@ -56664,6 +56687,74 @@
         }
       }
     },
+    "/api/v1/runs/{run_id}/cancel": {
+      "post": {
+        "operationId": "cancel_run",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden.",
+            "in": "header",
+            "name": "X-Workspace-ID",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 41,
+                  "pattern": "^[a-z][a-z0-9]{1,7}_[0-9a-f]{20,32}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden.",
+              "title": "X-Workspace-Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "apiKey": []
+          },
+          {
+            "csrf": [],
+            "loginSession": []
+          }
+        ],
+        "summary": "Cancel Run",
+        "tags": [
+          "runs"
+        ],
+        "x-a13n-safe-repeat": true
+      }
+    },
     "/api/v1/runs/{run_id}/contents/{content_id}": {
       "get": {
         "description": "The complete value behind a committed display reference.",
@@ -57022,74 +57113,6 @@
         "tags": [
           "runs"
         ]
-      }
-    },
-    "/api/v1/runs/{run_id}/interrupt": {
-      "post": {
-        "operationId": "interrupt_run",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "run_id",
-            "required": true,
-            "schema": {
-              "title": "Run Id",
-              "type": "string"
-            }
-          },
-          {
-            "description": "The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden.",
-            "in": "header",
-            "name": "X-Workspace-ID",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "maxLength": 41,
-                  "pattern": "^[a-z][a-z0-9]{1,7}_[0-9a-f]{20,32}$",
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "description": "The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden.",
-              "title": "X-Workspace-Id"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/RunView"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "400": {
-            "$ref": "#/components/responses/Error"
-          },
-          "default": {
-            "$ref": "#/components/responses/Error"
-          }
-        },
-        "security": [
-          {
-            "apiKey": []
-          },
-          {
-            "csrf": [],
-            "loginSession": []
-          }
-        ],
-        "summary": "Interrupt Run",
-        "tags": [
-          "runs"
-        ],
-        "x-a13n-safe-repeat": true
       }
     },
     "/api/v1/runs/{run_id}/items": {
@@ -63727,7 +63750,7 @@
               "anyOf": [
                 {
                   "enum": [
-                    "payload",
+                    "input",
                     "options",
                     "failure"
                   ],

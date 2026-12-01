@@ -164,8 +164,9 @@ it("holds an unresolved call open while the run waits for a person", () => {
           "open",
           "shell_exec",
           { command: "echo hi" },
-          { state: "interrupted" },
+          { state: "waiting" },
         ),
+        tool("stopped", "other_tool", {}, { state: "interrupted" }),
       ],
       "waiting",
     )[0]!,
@@ -173,7 +174,11 @@ it("holds an unresolved call open while the run waits for a person", () => {
   const summary = workSummary(entries);
   expect(summary.waiting?.name).toBe("shell_exec");
   expect(summary.running).toBe(false);
-  expect(entries.map((entry) => entry.state)).toEqual(["done", "waiting"]);
+  expect(entries.map((entry) => entry.state)).toEqual([
+    "done",
+    "waiting",
+    "interrupted",
+  ]);
 });
 
 it("does not keep an unresolved call working after the run stopped", () => {

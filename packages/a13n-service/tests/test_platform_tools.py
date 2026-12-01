@@ -92,7 +92,7 @@ async def test_run_mcp_discovery_http_scope_versions_and_audit(service, scripted
             }
         for path in ("/api/v1/memories", "/api/v1/users/me", "/api/v1/openapi.json", "/healthz"):
             assert (await http.get(path)).status_code == 403
-        assert (await http.post(f"/api/v1/runs/{lease.run_id}/interrupt")).status_code == 403
+        assert (await http.post(f"/api/v1/runs/{lease.run_id}/cancel")).status_code == 403
         http.headers["x-workspace-id"] = "ws_another"
         assert (await rpc(http, "tools/list")).status_code == 403
         del http.headers["x-workspace-id"]

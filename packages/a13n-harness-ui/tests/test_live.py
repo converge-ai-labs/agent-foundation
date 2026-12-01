@@ -378,9 +378,7 @@ async def test_root_compact_bootstrap_survives_ring_eviction_and_publication_rac
         events = [item for batch in batches for item in batch]
         assert all(len(batch) <= 16 for batch in batches)
         assert [item.index for item in events] == list(range(count + 1))
-        assert (
-            events[-1].payload["value"]["continuation"]["position"]["sequence"] < pending.continuation.position.sequence
-        )
+        assert events[-1].payload["value"]["position"]["sequence"] < pending.position.sequence
         assert events[0].payload["value"]["items"][0]["content"]["text"].startswith("begin")
         assert "pending" not in str(events[0].payload["value"]["items"])
         await publish(pending)
@@ -559,7 +557,7 @@ async def test_overflow_installs_one_compact_cut_and_requires_a_fresh_subscripti
             assert replay is not None
             frames = [frame for batch in replay.batches() for frame in batch]
             assert frames[0].payload["value"]["items"][0]["content"]["text"] == "prefix" + "x" * 100
-            assert frames[-1].payload["value"]["continuation"]["position"] == cut.continuation.position.model_dump()
+            assert frames[-1].payload["value"]["position"] == cut.position.model_dump()
             observe(102, PartDeltaEvent(index=0, delta=TextPartDelta("tail")))
             await hub.publish(
                 run_kind="root",
@@ -572,7 +570,7 @@ async def test_overflow_installs_one_compact_cut_and_requires_a_fresh_subscripti
             )
             delta = await recovered.receive()
             assert delta.payload["delta"] == "tail"
-            assert delta.display_position.sequence == cut.continuation.position.sequence + 1
+            assert delta.display_position.sequence == cut.position.sequence + 1
     await hub.close()
 
 
@@ -585,7 +583,7 @@ async def test_subscribe_never_captures_half_of_a_raw_publication_batch() -> Non
     observations = fold.fold(
         [{"type": "TEXT_MESSAGE_CONTENT", "messageId": "message", "delta": str(index)} for index in range(20)]
     )
-    cut = DisplayPublication(tuple(observations), tuple(fold.items.values()), fold.export_continuation())
+    cut = DisplayPublication(tuple(observations), tuple(fold.items.values()), fold.position)
     hub = HarnessUiLiveHub()
     captured = []
 
@@ -613,7 +611,7 @@ async def test_subscribe_never_captures_half_of_a_raw_publication_batch() -> Non
     for replay in captured:
         frames = [frame for batch in replay.batches() for frame in batch]
         assert frames[0].payload["value"]["items"][0]["content"]["text"] == "".join(map(str, range(20)))
-        assert frames[-1].payload["value"]["continuation"]["position"]["sequence"] == len(observations)
+        assert frames[-1].payload["value"]["position"]["sequence"] == len(observations)
     await hub.close()
 
 
@@ -695,7 +693,7 @@ async def test_taken_bootstrap_releases_replay_but_preserves_refresh_and_new_run
             thread_id="root",
             run_id=run,
             events=(),
-            display=DisplayPublication(tuple(observations), tuple(fold.items.values()), fold.export_continuation()),
+            display=DisplayPublication(tuple(observations), tuple(fold.items.values()), fold.position),
         )
 
     await publish("first")
@@ -777,7 +775,7 @@ async def test_multi_tab_summary_and_focus_handoff_under_parallel_burst() -> Non
                     thread_id=tid,
                     run_id=f"run-{tid}",
                     events=(evt,),
-                    display=DisplayPublication(tuple(obs), tuple(fold.items.values()), fold.export_continuation()),
+                    display=DisplayPublication(tuple(obs), tuple(fold.items.values()), fold.position),
                 )
                 await summary_hub.publish(kind="root_operation", root_thread_id=tid, thread_id=tid)
 
@@ -816,7 +814,7 @@ async def test_multi_tab_summary_and_focus_handoff_under_parallel_burst() -> Non
                     thread_id=tid,
                     run_id=f"run-{tid}",
                     events=(_text_event(tail),),
-                    display=DisplayPublication(tuple(obs), tuple(fold.items.values()), fold.export_continuation()),
+                    display=DisplayPublication(tuple(obs), tuple(fold.items.values()), fold.position),
                 )
                 await summary_hub.publish(
                     kind="root_operation",
@@ -857,3 +855,72 @@ async def test_multi_tab_summary_and_focus_handoff_under_parallel_burst() -> Non
 
     await live_hub.close()
     await summary_hub.close()
+
+
+async def test_guest_patches_apply_after_join_and_hide_forwarded_tool_data() -> None:
+    from a13n_harness_ui.display_history import DisplayPublication
+    from a13n_harness_ui.sharing import GuestToolEvents
+    from a13n_stream_protocol.display import DisplayFold, Item, apply_item_patch
+
+    run_id = "run"
+    fold = DisplayFold(run_id, full_content=True)
+    hub = HarnessUiLiveHub()
+
+    async def publish(*events):
+        observed = fold.fold(events)
+        await hub.publish(
+            run_kind="root",
+            root_thread_id="root",
+            parent_thread_id=None,
+            thread_id="root",
+            run_id=run_id,
+            events=(),
+            display=DisplayPublication(tuple(observed), tuple(fold.items.values()), fold.position),
+        )
+
+    await publish(
+        {"type": "TOOL_CALL_START", "toolCallId": "public", "toolCallName": "lookup"},
+        {"type": "TOOL_CALL_START", "toolCallId": "forwarded", "toolCallName": "call_tool"},
+        {"type": "TEXT_MESSAGE_START", "messageId": "m", "role": "assistant"},
+        {"type": "TEXT_MESSAGE_CONTENT", "messageId": "m", "delta": "Use "},
+    )
+    async with hub.subscribe(root_thread_id="root", guest=True) as subscription:
+        assert subscription.root_stream is not None
+        baselines = (
+            Item.model_validate(value)
+            for batch in subscription.root_stream.batches()
+            for event in batch
+            for value in event.payload["value"]["items"]
+        )
+        items = {item.id: item for item in baselines}
+        assert len(items) == 3
+        projection = GuestToolEvents()  # A new guest has not seen either TOOL_CALL_START.
+        events = [
+            {"type": "TOOL_CALL_ARGS", "toolCallId": "public", "delta": '{"q":"London"}'},
+            {"type": "TOOL_CALL_END", "toolCallId": "public"},
+            {"type": "TOOL_CALL_RESULT", "toolCallId": "public", "messageId": "mp", "content": "public result"},
+            {"type": "TEXT_MESSAGE_CONTENT", "messageId": "m", "delta": "tool_execution_result"},
+            {"type": "TOOL_CALL_ARGS", "toolCallId": "forwarded", "delta": '{"tool":"tool_exec'},
+            {"type": "TOOL_CALL_ARGS", "toolCallId": "forwarded", "delta": 'ution_result","id":"private ID"}'},
+            {"type": "TOOL_CALL_END", "toolCallId": "forwarded"},
+            {"type": "TOOL_CALL_RESULT", "toolCallId": "forwarded", "messageId": "mf", "content": "private answer"},
+            {"type": "RUN_FINISHED", "runId": run_id, "threadId": "root"},
+        ]
+        await publish(*events)
+        for _ in events:
+            event = projection.event(run_id, await subscription.receive())
+            assert event.payload is None
+            assert "private ID" not in event.model_dump_json() and "private answer" not in event.model_dump_json()
+            items.update((item.id, item) for item in apply_item_patch(items, event.item))
+    calls = {item.content["toolCallId"]: item for item in items.values() if item.kind == "tool_call"}
+    assert calls["public"].state == calls["forwarded"].state == "completed"
+    assert calls["public"].content["arguments"] == '{"q":"London"}'
+    assert calls["public"].content["result"] == "public result"
+    assert "arguments" not in calls["forwarded"].content and "result" not in calls["forwarded"].content
+    [message] = [item for item in items.values() if item.kind == "text_message"]
+    assert message.content["text"] == "Use tool_execution_result"
+    async with hub.subscribe(root_thread_id="root", guest=True) as replay:
+        assert replay.root_stream is not None
+        assert "private answer" not in str(replay.root_stream.events)
+        assert "Use tool_execution_result" in str(replay.root_stream.events)
+    await hub.close()

@@ -296,7 +296,7 @@ class SessionCreate(_Frozen):
 class Message(_Frozen):
     kind: Literal["message"] = "message"
     delivery: Delivery = "steer"
-    payload: MessagePayload
+    input: MessagePayload
     agent_id: ObjectId
     agent_revision_id: ObjectId | None = None
     options: RunOptions = Field(default_factory=RunOptions)
@@ -340,7 +340,7 @@ class EntryUpdate(_Frozen):
     """Pending entries only; the original request digest never changes."""
 
     delivery: Delivery | None = None
-    payload: MessagePayload | None = None
+    input: MessagePayload | None = None
     agent_revision_id: ObjectId | None = None
     options: RunOptions | None = None
 
@@ -649,13 +649,14 @@ class EntryView(BaseModel):
     position: int
     status: EntryStatus
     principal_id: str
-    payload: dict[str, JsonValue]
+    input: dict[str, JsonValue]
     agent_id: str | None
     agent_revision_id: str | None
     options: RunOptions
     child_run_id: str | None
     origin_run_id: str | None
     assigned_run_id: str | None
+    blocked_by_run_id: str | None = None
     incorporated_checkpoint_seq: int | None
     failure: Failure | None
     created_at: datetime
@@ -692,7 +693,7 @@ class RunView(BaseModel):
     lineage: Lineage
     parent_run_id: str | None
     source_entry_id: str | None
-    # The source entry's payload: the request a Console shows for this run. Resumed runs carry `resume` instead.
+    # The source entry's input: the request a Console shows for this run. Resumed runs carry `resume` instead.
     input: dict[str, JsonValue] | None = None
     resume: Resume | None
     resumed_by_id: str | None

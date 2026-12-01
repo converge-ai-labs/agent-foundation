@@ -318,7 +318,7 @@ export function NewConversation() {
             }
             agentName={selected?.name}
             options={controls}
-            submit={async (payload) => {
+            submit={async (input) => {
               const { environment, ...choice } = options.build();
               if (!selected) return;
               if (
@@ -345,7 +345,7 @@ export function NewConversation() {
               const body = {
                 ...choice,
                 agent_id: agentId,
-                payload,
+                input,
                 session_id: (await consoleSession()).id,
                 environments: environment
                   ? [await primaryMount(environment)]

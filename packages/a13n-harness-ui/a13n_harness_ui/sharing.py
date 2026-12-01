@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from a13n_harness.content import ContentMetadata
+from a13n_stream_protocol.observer import TOOL_PROGRESS_EVENT
 
 from a13n_harness_ui.errors import HarnessUiError
 from a13n_harness_ui.guest_tool_privacy import private_tool_name, private_tool_payload, uncorrelated_tool_observation
@@ -81,18 +82,21 @@ class GuestToolEvents:
 
     def event[T: (LiveEvent, RootStreamEvent)](self, run_id: str, event: T) -> T:
         payload = event.payload
+        if isinstance(event, LiveEvent):
+            event = event.model_copy(update={"item": event._guest_item})
 
-        def omit(*, strip_item: bool = False) -> T:
-            update = {"payload": None, "payload_omitted": True}
-            if strip_item and isinstance(event, LiveEvent):
-                update["item"] = None
-            return event.model_copy(update=update)
+        def omit() -> T:
+            return event.model_copy(update={"payload": None, "payload_omitted": True})
 
+        if isinstance(event, LiveEvent) and event.display_position is not None:
+            # Positioned guest delivery is the authorized display projection. Raw observations may carry
+            # forwarded target results and diagnostics that are not part of that projection.
+            return omit()
         if payload is None:
             if event.event_type == "TOOL_CALL_ARGS":
                 # An oversized invocation can conceal a forwarded target.
                 self._public_calls = {key for key in self._public_calls if key[0] != run_id}
-            return omit(strip_item=True)
+            return omit()
         if (message_id := payload.get("messageId")) and isinstance(message_id, str):
             message = (run_id, message_id)
             if event.event_type == "TEXT_MESSAGE_START" and private_tool_payload(payload.get("metadata")):
@@ -100,7 +104,10 @@ class GuestToolEvents:
             if message in self._private_messages:
                 if event.event_type == "TEXT_MESSAGE_END":
                     self._private_messages.discard(message)
-                return omit(strip_item=True)
+                return omit()
+        if isinstance(event, LiveEvent) and payload.get("name") == TOOL_PROGRESS_EVENT:
+            # Positionless progress is best effort and a guest needs only its projected overlay.
+            return event.model_copy(update={"payload": {"type": "CUSTOM", "name": "a13n.redacted", "value": {}}})
         value = payload.get("value")
         call_id = payload.get("toolCallId")
         if not isinstance(call_id, str) and isinstance(value, dict):
@@ -118,14 +125,11 @@ class GuestToolEvents:
                 if private or event.event_type == "TOOL_CALL_RESULT":
                     self._public_calls.discard(key)
                 if private:
-                    return omit(strip_item=True)
+                    return omit()
             if event.event_type == "CUSTOM" and key not in self._public_calls:
-                return omit(strip_item=True)
+                return omit()
         if event.event_type == "CUSTOM" and (private_tool_payload(payload) or uncorrelated_tool_observation(payload)):
-            return omit(strip_item=True)
-        if isinstance(event, LiveEvent) and event.item is not None and event.item.failure is not None:
-            if not isinstance(call_id, str) or (run_id, call_id) not in self._public_calls:
-                return event.model_copy(update={"item": event.item.model_copy(update={"failure": None})})
+            return omit()
         return event
 
 

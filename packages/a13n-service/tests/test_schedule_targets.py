@@ -71,6 +71,9 @@ async def test_create_targets_replay_and_memory(service, scripted_model, runs_ki
     await dispatch.process(service.runtime, saved["id"])
     sent = await item(service, saved, occurrence)
     assert sent["status"] == "submitted" and sent["session_id"] == saved["session_id"]
+    async with short_session(service.runtime.storage) as session:
+        entry = await session.get_one(InboxEntryRow, sent["entry_id"])
+        assert entry.input == saved["invocation"]["payload"]
     if saved["target"]["thread_id"]:
         assert sent["thread_id"] == saved["target"]["thread_id"]
 

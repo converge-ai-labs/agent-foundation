@@ -465,7 +465,7 @@ async def _plan(runtime: Runtime, lease: Lease) -> _Plan:
                 )
             )
         input_text = (
-            MessagePayload.model_validate(source.payload).text()
+            MessagePayload.model_validate(source.input).text()
             if not lease.realtime and source is not None and source.kind == "message"
             else answers.input.text()
             if answers is not None and answers.input is not None
@@ -1754,7 +1754,11 @@ class _Attempt:
             return
         # Completed and suspended results always carry their state; a waiting one leaves its pending calls open.
         assert result.state is not None
-        self.fold.interrupt(open_tool_calls(result.all_messages()))
+        self.fold.interrupt(
+            [entry.model_call.tool_call_id for entry in (*result.deferred.approvals, *result.deferred.calls)]
+            if result.deferred is not None
+            else ()
+        )
         snapshot = self._snapshot(terminal=True)
         if result.status == "completed":
             require_output_size(result.output, self.runtime.settings.worker.output_bytes)
@@ -1804,7 +1808,7 @@ class _Attempt:
 
     async def _search(self, snapshot: Snapshot, consumed: Iterable[str]) -> tuple[Index, Snapshot]:
         inputs = [
-            (entry.id, MessagePayload.model_validate(entry.payload).text())
+            (entry.id, MessagePayload.model_validate(entry.input).text())
             for key in consumed
             if (entry := self.offers.open.get(key)) is not None
             and entry.kind == "message"

@@ -78,7 +78,6 @@ it("retains a streamed publication when a successor starts before the first run'
       run_id: "first",
       first: 1,
       complete: true,
-      continuation: null,
       items: [
         item("published", "observation", {
           name: "a13n.harness.tool.asset_published",

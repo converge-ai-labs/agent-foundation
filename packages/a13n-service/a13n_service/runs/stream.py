@@ -31,7 +31,7 @@ from typing import Any, Literal
 from weakref import WeakValueDictionary
 
 from a13n_logging import exception_details, get_logger
-from a13n_stream_protocol.display import MAX_FIELD_CHARS, DisplayContinuation, Item, ItemRef
+from a13n_stream_protocol.display import FRAGMENTS, MAX_FIELD_CHARS, Item, ItemPatch
 from a13n_stream_protocol.interactions import McpElicitation, PendingInteractions
 from pydantic import BaseModel
 from pydantic.json_schema import JsonSchemaMode, models_json_schema
@@ -76,7 +76,7 @@ SLOW_READERS = meter.create_counter(
 
 # Deltas a worker buffers while Redis is slow; beyond it output is dropped and readers see a gap.
 WRITE_BUFFER = 1024
-# A larger delta (a big tool result) is dropped the same way: readers see a gap and read the committed items.
+# An oversized delta is dropped the same way: readers see a gap and read the committed items.
 MAX_DELTA_BYTES = 262144
 # What one connection may queue before the Service closes it as too far behind; its reconnect starts afresh.
 READ_BUFFER = 1024
@@ -106,19 +106,18 @@ class RunSnapshot(BaseModel):
     run_id: str
     first: int
     items: list[Item]
-    continuation: DisplayContinuation | None
     complete: bool
 
 
 class Delta(BaseModel):
-    """One raw AG-UI event, sequenced by the producer and correlated to its display item."""
+    """One sequenced AG-UI event and its ordered display changes."""
 
     thread_id: str
     run_id: str
     attempt: int
     sequence: int
     event: dict[str, Any]
-    item: ItemRef | None
+    item: ItemPatch | None
 
 
 class Gap(BaseModel):
@@ -201,14 +200,26 @@ class ThreadStream:
 
     def delta(self, observed: Observed) -> None:
         event = json.dumps(observed.event, separators=(",", ":"))
-        if len(event.encode()) > MAX_DELTA_BYTES:
+        patch = observed.item.model_dump_json() if observed.item is not None else "null"
+        patch_bytes = len(patch.encode())
+        if len(event) + patch_bytes > MAX_DELTA_BYTES and observed.item is not None:
+            event_type = observed.event.get("type")
+            # The patch owns display content. Keep raw event identity when its value would be sent twice.
+            if event_type == "TOOL_CALL_RESULT":
+                event = json.dumps(
+                    {**observed.event, "content": "Result content omitted from the observation; see the display item."},
+                    separators=(",", ":"),
+                )
+            elif event_type in FRAGMENTS:
+                event = json.dumps({**observed.event, "delta": ""}, separators=(",", ":"))
+        if len(event) + patch_bytes > MAX_DELTA_BYTES:
             DROPPED.add(1, {"reason": "oversized"})
             return
         self._put(
             {
                 "sequence": str(observed.sequence),
                 "event": event,
-                "item": observed.item.model_dump_json() if observed.item is not None else "null",
+                "item": patch,
             }
         )
 
@@ -625,7 +636,6 @@ class SessionHub:
             run_id=run_id,
             first=start,
             items=items,
-            continuation=tail.continuation if current and not sealed else None,
             complete=sealed,
         )
         refs = {ref.id: ref for ref in (*tail.refs, *(ref for page in loaded for ref in page.refs))}

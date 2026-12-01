@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+
 from a13n_harness.toolsets.interaction import ASK_USER_QUESTION_ASYNC_TOOL_NAME
-from a13n_stream_protocol.display import Item
+from a13n_stream_protocol.display import Item, ItemPatch, apply_item_patch, item_change
 from pydantic import JsonValue
 
 _PRIVATE_TOOL_NAMES = (ASK_USER_QUESTION_ASYNC_TOOL_NAME, "tool_execution_result", "tool_execution_wait")
@@ -54,7 +56,12 @@ def guest_item(item: Item) -> Item | None:
         if (
             private_tool_name(content.get("toolCallName"))
             or private_tool_payload(content.get("arguments"))
-            or (content.get("truncated"))
+            or content.get("truncated")
+            # Forwarded targets are identified by the complete arguments, not a partial delta.
+            or ("arguments" in content and not content.get("arguments_complete"))
+            or private_tool_payload(
+                {key: content[key] for key in ("value", "result", "result_parts") if key in content}
+            )
         ):
             return item.model_copy(
                 update={
@@ -66,6 +73,27 @@ def guest_item(item: Item) -> Item | None:
                     "content_refs": {},
                 }
             )
+    elif item.kind in {"text_message", "reasoning_message"}:
+        if private_tool_payload(content.get("metadata")):
+            return None
     elif private_tool_payload(content) or uncorrelated_tool_observation(content):
         return None
     return item
+
+
+def guest_changes(items: Mapping[str, Item], patch: ItemPatch) -> tuple[tuple[Item, ...], ItemPatch | None]:
+    """Project both sides of a live change with the same privacy rule as snapshot replay."""
+    changed = apply_item_patch(items, patch)
+    changes = []
+    for after in changed:
+        raw_before = items.get(after.id)
+        before = guest_item(raw_before) if raw_before is not None else None
+        visible = guest_item(after)
+        if visible is None:
+            if before is None:
+                continue
+            # Scrub an already-published row if newly attached metadata changes visibility.
+            visible = after.model_copy(update={"content": {}, "content_refs": {}})
+        if (change := item_change(before, visible)) is not None:
+            changes.append(change)
+    return changed, ItemPatch(changes=tuple(changes)) if changes else None

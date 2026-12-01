@@ -37,86 +37,48 @@
       "title": "Changed",
       "type": "object"
     },
-    "Citation": {
+    "ContentRef": {
       "additionalProperties": false,
+      "description": "An immutable Host-owned value, loaded through that Host's authorized content API.",
       "properties": {
-        "anchor": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/CitationAnchor"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
-        },
-        "sources": {
-          "items": {
-            "$ref": "#/$defs/CitationSource"
-          },
-          "maxItems": 4,
-          "minItems": 1,
-          "title": "Sources",
-          "type": "array"
-        }
-      },
-      "required": [
-        "sources"
-      ],
-      "title": "Citation",
-      "type": "object"
-    },
-    "CitationAnchor": {
-      "additionalProperties": false,
-      "description": "Half-open Unicode code-point range in the item's text.",
-      "properties": {
-        "end": {
-          "exclusiveMinimum": 0,
-          "title": "End",
-          "type": "integer"
-        },
-        "kind": {
-          "enum": [
-            "content",
-            "marker"
-          ],
-          "title": "Kind",
+        "id": {
+          "title": "Id",
           "type": "string"
         },
-        "start": {
+        "media_type": {
+          "enum": [
+            "text/plain",
+            "application/json"
+          ],
+          "title": "Media Type",
+          "type": "string"
+        },
+        "preview": {
+          "title": "Preview",
+          "type": "string"
+        },
+        "size_bytes": {
           "minimum": 0,
-          "title": "Start",
+          "title": "Size Bytes",
           "type": "integer"
+        },
+        "truncated": {
+          "default": false,
+          "title": "Truncated",
+          "type": "boolean"
         }
       },
       "required": [
-        "kind",
-        "start",
-        "end"
+        "id",
+        "size_bytes",
+        "media_type",
+        "preview"
       ],
-      "title": "CitationAnchor",
+      "title": "ContentRef",
       "type": "object"
     },
-    "CitationSource": {
-      "discriminator": {
-        "mapping": {
-          "document": "#/$defs/DocumentCitationSource",
-          "web": "#/$defs/WebCitationSource"
-        },
-        "propertyName": "kind"
-      },
-      "oneOf": [
-        {
-          "$ref": "#/$defs/WebCitationSource"
-        },
-        {
-          "$ref": "#/$defs/DocumentCitationSource"
-        }
-      ]
-    },
     "Delta": {
-      "description": "One raw AG-UI event, sequenced by the producer and correlated to its display item.",
+      "description": "One sequenced AG-UI event and its ordered display changes.",
       "properties": {
         "attempt": {
           "title": "Attempt",
@@ -130,7 +92,7 @@
         "item": {
           "anyOf": [
             {
-              "$ref": "#/$defs/ItemRef"
+              "$ref": "#/$defs/ItemPatch"
             },
             {
               "type": "null"
@@ -154,85 +116,6 @@
         "item"
       ],
       "title": "Delta",
-      "type": "object"
-    },
-    "DocumentCitationSource": {
-      "additionalProperties": false,
-      "properties": {
-        "document_id": {
-          "anyOf": [
-            {
-              "maxLength": 2048,
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Document Id"
-        },
-        "excerpts": {
-          "default": [],
-          "items": {
-            "maxLength": 512,
-            "type": "string"
-          },
-          "maxItems": 2,
-          "title": "Excerpts",
-          "type": "array"
-        },
-        "kind": {
-          "const": "document",
-          "default": "document",
-          "title": "Kind",
-          "type": "string"
-        },
-        "title": {
-          "anyOf": [
-            {
-              "maxLength": 256,
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Title"
-        }
-      },
-      "title": "DocumentCitationSource",
-      "type": "object"
-    },
-    "FileSource": {
-      "additionalProperties": false,
-      "properties": {
-        "bytes": {
-          "minimum": 0,
-          "title": "Bytes",
-          "type": "integer"
-        },
-        "path": {
-          "title": "Path",
-          "type": "string"
-        },
-        "sha256": {
-          "title": "Sha256",
-          "type": "string"
-        },
-        "truncated": {
-          "default": false,
-          "title": "Truncated",
-          "type": "boolean"
-        }
-      },
-      "required": [
-        "path",
-        "sha256",
-        "bytes"
-      ],
-      "title": "FileSource",
       "type": "object"
     },
     "Gap": {
@@ -262,6 +145,163 @@
       "title": "Gap",
       "type": "object"
     },
+    "Item": {
+      "additionalProperties": false,
+      "properties": {
+        "content": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "title": "Content",
+          "type": "object"
+        },
+        "content_refs": {
+          "additionalProperties": {
+            "$ref": "#/$defs/ContentRef"
+          },
+          "title": "Content Refs",
+          "type": "object"
+        },
+        "ended_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ended At"
+        },
+        "first_stream_id": {
+          "title": "First Stream Id",
+          "type": "string"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/ItemKind"
+        },
+        "last_stream_id": {
+          "title": "Last Stream Id",
+          "type": "string"
+        },
+        "ordinal": {
+          "minimum": 1,
+          "title": "Ordinal",
+          "type": "integer"
+        },
+        "started_at": {
+          "format": "date-time",
+          "title": "Started At",
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/ItemState"
+        }
+      },
+      "required": [
+        "id",
+        "ordinal",
+        "kind",
+        "state",
+        "first_stream_id",
+        "last_stream_id",
+        "started_at",
+        "content"
+      ],
+      "title": "Item",
+      "type": "object"
+    },
+    "ItemAppend": {
+      "properties": {
+        "path": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Path",
+          "type": "array"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "text"
+      ],
+      "title": "ItemAppend",
+      "type": "object"
+    },
+    "ItemChange": {
+      "discriminator": {
+        "mapping": {
+          "create": "#/$defs/ItemCreation",
+          "update": "#/$defs/ItemUpdate"
+        },
+        "propertyName": "op"
+      },
+      "oneOf": [
+        {
+          "$ref": "#/$defs/ItemCreation"
+        },
+        {
+          "$ref": "#/$defs/ItemUpdate"
+        }
+      ]
+    },
+    "ItemCreation": {
+      "properties": {
+        "item": {
+          "$ref": "#/$defs/Item"
+        },
+        "op": {
+          "const": "create",
+          "default": "create",
+          "title": "Op",
+          "type": "string"
+        }
+      },
+      "required": [
+        "item"
+      ],
+      "title": "ItemCreation",
+      "type": "object"
+    },
+    "ItemFields": {
+      "properties": {
+        "ended_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Ended At"
+        },
+        "kind": {
+          "$ref": "#/$defs/ItemKind"
+        },
+        "last_stream_id": {
+          "title": "Last Stream Id",
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/ItemState"
+        }
+      },
+      "title": "ItemFields",
+      "type": "object"
+    },
     "ItemKind": {
       "enum": [
         "text_message",
@@ -271,211 +311,80 @@
       ],
       "type": "string"
     },
-    "ItemRef": {
-      "description": "The item a live event changed, and its state after the event.",
+    "ItemPatch": {
+      "description": "The ordered display changes produced by one event.",
       "properties": {
-        "citations": {
-          "anyOf": [
-            {
-              "items": {
-                "$ref": "#/$defs/Citation"
-              },
-              "type": "array"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Citations"
-        },
-        "failure": {
-          "anyOf": [
-            {
-              "additionalProperties": {
-                "$ref": "#/$defs/JsonValue"
-              },
-              "type": "object"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Failure"
-        },
-        "id": {
-          "title": "Id",
-          "type": "string"
-        },
-        "kind": {
-          "$ref": "#/$defs/ItemKind"
-        },
-        "memory_sources": {
-          "anyOf": [
-            {
-              "items": {
-                "$ref": "#/$defs/MemorySource"
-              },
-              "type": "array"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Memory Sources"
-        },
-        "ordinal": {
-          "anyOf": [
-            {
-              "minimum": 1,
-              "type": "integer"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Ordinal"
-        },
-        "response_group": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Response Group"
-        },
-        "state": {
-          "$ref": "#/$defs/ItemState"
+        "changes": {
+          "items": {
+            "$ref": "#/$defs/ItemChange"
+          },
+          "minItems": 1,
+          "title": "Changes",
+          "type": "array"
         }
       },
       "required": [
-        "id",
-        "kind",
-        "state"
+        "changes"
       ],
-      "title": "ItemRef",
+      "title": "ItemPatch",
       "type": "object"
     },
     "ItemState": {
       "enum": [
         "in_progress",
+        "waiting",
         "completed",
         "interrupted",
         "failed"
       ],
       "type": "string"
     },
-    "JsonValue": {},
-    "MemorySource": {
-      "additionalProperties": false,
-      "description": "One automatic delivery in this Run; content remains in the memory or execution archive.",
+    "ItemUpdate": {
       "properties": {
-        "cursor": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Cursor"
-        },
-        "files": {
+        "append": {
           "default": [],
           "items": {
-            "$ref": "#/$defs/FileSource"
+            "$ref": "#/$defs/ItemAppend"
           },
-          "title": "Files",
+          "title": "Append",
           "type": "array"
         },
-        "kind": {
-          "enum": [
-            "record",
-            "file"
-          ],
-          "title": "Kind",
-          "type": "string"
+        "fields": {
+          "$ref": "#/$defs/ItemFields"
         },
-        "memory": {
-          "title": "Memory",
-          "type": "string"
-        },
-        "memory_id": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Memory Id"
-        },
-        "records": {
-          "default": [],
-          "items": {
-            "$ref": "#/$defs/RecordSource"
-          },
-          "title": "Records",
-          "type": "array"
-        },
-        "sources_truncated": {
-          "default": false,
-          "title": "Sources Truncated",
-          "type": "boolean"
-        },
-        "status": {
-          "enum": [
-            "recalled",
-            "failed",
-            "timeout",
-            "full",
-            "changes",
-            "unchanged",
-            "omitted",
-            "unavailable"
-          ],
-          "title": "Status",
-          "type": "string"
-        }
-      },
-      "required": [
-        "kind",
-        "memory",
-        "status"
-      ],
-      "title": "MemorySource",
-      "type": "object"
-    },
-    "RecordSource": {
-      "additionalProperties": false,
-      "properties": {
         "id": {
           "title": "Id",
           "type": "string"
         },
-        "sha256": {
-          "title": "Sha256",
+        "op": {
+          "const": "update",
+          "default": "update",
+          "title": "Op",
           "type": "string"
+        },
+        "set": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "title": "Set",
+          "type": "object"
+        },
+        "unset": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Unset",
+          "type": "array"
         }
       },
       "required": [
-        "id",
-        "sha256"
+        "id"
       ],
-      "title": "RecordSource",
+      "title": "ItemUpdate",
       "type": "object"
     },
+    "JsonValue": {},
     "RunSignal": {
       "description": "The payload of `reset` and `gap`.",
       "properties": {
@@ -488,51 +397,6 @@
         "run_id"
       ],
       "title": "RunSignal",
-      "type": "object"
-    },
-    "WebCitationSource": {
-      "additionalProperties": false,
-      "properties": {
-        "excerpts": {
-          "default": [],
-          "items": {
-            "maxLength": 512,
-            "type": "string"
-          },
-          "maxItems": 2,
-          "title": "Excerpts",
-          "type": "array"
-        },
-        "kind": {
-          "const": "web",
-          "default": "web",
-          "title": "Kind",
-          "type": "string"
-        },
-        "title": {
-          "anyOf": [
-            {
-              "maxLength": 256,
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Title"
-        },
-        "url": {
-          "maxLength": 2048,
-          "minLength": 1,
-          "title": "Url",
-          "type": "string"
-        }
-      },
-      "required": [
-        "url"
-      ],
-      "title": "WebCitationSource",
       "type": "object"
     }
   },

@@ -14,6 +14,7 @@ from a13n_harness.context import AgentContext
 from a13n_harness.events import TaskChangedPayload, UsageReportPayload
 from a13n_harness.models.codex import CodexRequestModel
 from a13n_stream_protocol import CustomEventAssembler
+from a13n_stream_protocol.display import ItemCreation
 from acp import Client, RequestError
 from acp.schema import (
     AgentCapabilities,
@@ -614,17 +615,19 @@ class AcpAgent:
         if event.payload_omitted:
             raise RequestError.internal_error({"code": "live_payload_omitted"})
         payload = event.payload or {}
-        item = event.item
-        if item is not None and item.kind == "tool_call":
-            if event.event_type == "TOOL_CALL_START":
-                call_id, name = payload.get("toolCallId"), payload.get("toolCallName")
+        for change in event.item.changes if event.item is not None else ():
+            if isinstance(change, ItemCreation):
+                item = change.item
+                if item.kind != "tool_call" or event.event_type != "TOOL_CALL_START":
+                    continue
+                call_id, name = item.content.get("toolCallId"), item.content.get("toolCallName")
                 if isinstance(call_id, str) and isinstance(name, str) and item.id not in turn.tool_calls:
                     turn.tool_calls[item.id] = call_id
                     await self._start_tool_call(session_id, turn, call_id, name)
-            elif item.state in {"completed", "failed", "interrupted"}:
-                if (call_id := turn.tool_calls.pop(item.id, None)) is not None:
+            elif (state := change.fields.get("state")) in {"completed", "failed", "interrupted"}:
+                if (call_id := turn.tool_calls.pop(change.id, None)) is not None:
                     turn.open_calls.discard(call_id)
-                    status = "completed" if item.state == "completed" else "failed"
+                    status = "completed" if state == "completed" else "failed"
                     await self.client.session_update(session_id, ToolCallProgress(tool_call_id=call_id, status=status))
         if event.event_type == "CUSTOM":
             await self._custom_update(session_id, turn, payload)

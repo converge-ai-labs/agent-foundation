@@ -403,7 +403,7 @@ class BotController:
     ) -> None:
         """Publish producer-owned text without reopening its saved checkpoint."""
         final_native = False
-        final_group = publication.continuation.response_groups.get("root") if publication is not None else None
+        final_group = publication.response_group if publication is not None else None
         for item in publication.items if publication is not None else ():
             if (
                 assistant_text(item)

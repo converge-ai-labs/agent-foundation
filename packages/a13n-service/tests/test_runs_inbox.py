@@ -227,14 +227,14 @@ async def test_only_the_submitter_edits_a_pending_entry(service, scripted_model,
     key = await service.client.post(f"{accounts}/{account['id']}/keys", json={"name": "runner"})
     runner = {"authorization": "Bearer " + key.json()["secret"]}
     entry = f"{service.api}/threads/{thread_id}/inbox/{queued['id']}"
-    edit = {"payload": {"content": [{"type": "text", "text": "rewritten"}]}}
+    edit = {"input": {"content": [{"type": "text", "text": "rewritten"}]}}
 
     thread = runs_kit.if_match(await runs_kit.get_thread(service, thread_id))
     refused = await service.client.patch(entry, json=edit, headers={**runner, **thread})
     assert refused.status_code == 403, refused.text
     edited = await service.client.patch(entry, json=edit, headers=thread)
     assert edited.status_code == 200, edited.text
-    assert edited.json()["entry"]["payload"] == edit["payload"]
+    assert edited.json()["entry"]["input"] == edit["input"]
     # Withdrawal stays open to every member who may run.
     withdrawn = await service.client.delete(entry, headers={**runner, **runs_kit.if_match(edited.json()["thread"])})
     assert withdrawn.status_code == 200 and withdrawn.json()["entry"]["status"] == "withdrawn", withdrawn.text
@@ -245,7 +245,9 @@ async def test_malformed_overrides_fail_before_anything_is_stored(service, scrip
     thread_id = (await runs_kit.start_thread(service, agent, "first"))["thread"]["id"]
     missing = {"overrides": {"model": "missing"}}
 
-    appended = await runs_kit.submit(service, thread_id, runs_kit.message(agent, "queued", options=missing))
+    appended = await runs_kit.submit(
+        service, thread_id, runs_kit.message(agent, "queued", delivery="next_run", options=missing)
+    )
     assert appended.status_code == 400, appended.text
     assert len(await runs_kit.inbox(service, thread_id)) == 1
 
@@ -321,7 +323,7 @@ async def test_pending_entries_are_edited_reordered_and_withdrawn(service, scrip
     inbox = f"{service.api}/threads/{thread_id}/inbox"
     thread = await runs_kit.get_thread(service, thread_id)
 
-    edit = {"payload": {"content": [{"type": "text", "text": "a, edited"}]}, "delivery": "steer"}
+    edit = {"input": {"content": [{"type": "text", "text": "a, edited"}]}, "delivery": "steer"}
     edited = await service.client.patch(f"{inbox}/{a}", json=edit, headers=runs_kit.if_match(thread))
     assert edited.status_code == 200, edited.text
     assert edited.json()["entry"]["delivery"] == "steer"
@@ -408,6 +410,25 @@ async def test_archive_withdraws_the_steers_a_completing_run_left_unused(service
     assert entries[steer["id"]]["status"] == "withdrawn", entries[steer["id"]]
 
 
+async def test_cancelled_run_blocks_the_pending_inbox_until_explicit_start(service, scripted_model, runs_kit) -> None:  # type: ignore[no-untyped-def]
+    await runs_kit.pause_sweeps(service)
+    agent = await runs_kit.create_agent(service, scripted_model)
+    initial = await runs_kit.start_thread(service, agent, "first")
+    thread_id, run_id = initial["thread"]["id"], initial["run"]["id"]
+    queued = await _queue(service, runs_kit, thread_id, agent, "queued")
+    assert queued["blocked_by_run_id"] is None
+
+    cancelled = await service.client.post(f"{service.api}/runs/{run_id}/cancel")
+    assert cancelled.status_code == 200 and cancelled.json()["status"] == "cancelled", cancelled.text
+    _, entry = await runs_kit.inbox(service, thread_id)
+    assert (entry["id"], entry["status"], entry["blocked_by_run_id"]) == (queued["id"], "pending", run_id)
+
+    started = await runs_kit.submit(service, thread_id, runs_kit.message(agent, "start again"))
+    assert started.status_code == 201 and started.json()["run"]["id"] != run_id, started.text
+    _, entry, _ = await runs_kit.inbox(service, thread_id)
+    assert entry["id"] == queued["id"] and entry["blocked_by_run_id"] is None
+
+
 async def test_question_wait_keeps_old_and_new_messages_until_explicit_resume(
     service, scripted_model, runs_kit
 ) -> None:  # type: ignore[no-untyped-def]
@@ -415,11 +436,14 @@ async def test_question_wait_keeps_old_and_new_messages_until_explicit_resume(
     agent = await runs_kit.create_agent(service, scripted_model, user_questions=True)
     initial = await runs_kit.start_thread(service, agent, "pick a color")
     thread_id, run_id = initial["thread"]["id"], initial["run"]["id"]
+    assert initial["entry"]["blocked_by_run_id"] is None
     old = await _queue(service, runs_kit, thread_id, agent, "check the weather")
+    assert old["blocked_by_run_id"] is None
     scripted_model.call("ask_user_question", {"questions": [runs_kit.QUESTION]}, call_id="call_ask")
     await (await runs_kit.attempt(service))  # Includes the post-seal advance.
     assert (await runs_kit.get_run(service, run_id))["status"] == "waiting"
     new = await _queue(service, runs_kit, thread_id, agent, "another unrelated task")
+    assert new["blocked_by_run_id"] == run_id
     sweep = ThreadAdvancer(service.runtime, batch=1)
     for _ in range(2):
         await advance(service.runtime, thread_id)
@@ -427,7 +451,24 @@ async def test_question_wait_keeps_old_and_new_messages_until_explicit_resume(
     thread = await runs_kit.get_thread(service, thread_id)
     assert thread["current_run_id"] is None and thread["last_run_id"] == run_id
     queued = (await runs_kit.inbox(service, thread_id))[1:]
-    assert [(e["id"], e["status"]) for e in queued] == [(old["id"], "pending"), (new["id"], "pending")]
+    assert [(e["id"], e["status"], e["blocked_by_run_id"]) for e in queued] == [
+        (old["id"], "pending", run_id),
+        (new["id"], "pending", run_id),
+    ]
+    inbox = f"{service.api}/threads/{thread_id}/inbox"
+    compact = await service.client.get(inbox, params={"view": "compact"})
+    assert compact.status_code == 200, compact.text
+    assert [entry["blocked_by_run_id"] for entry in compact.json()["items"]] == [None, run_id, run_id]
+    detail = await service.client.get(f"{inbox}/{old['id']}")
+    assert detail.status_code == 200, detail.text
+    assert detail.json()["blocked_by_run_id"] == run_id
+    edited = await service.client.patch(
+        f"{inbox}/{new['id']}",
+        json={"input": {"content": [{"type": "text", "text": "another unrelated task, updated"}]}},
+        headers=runs_kit.if_match(thread),
+    )
+    assert edited.status_code == 200, edited.text
+    assert edited.json()["entry"]["blocked_by_run_id"] == run_id
 
     resumed = await service.client.post(
         f"{service.api}/runs/{run_id}/resume",
@@ -440,6 +481,7 @@ async def test_question_wait_keeps_old_and_new_messages_until_explicit_resume(
     entries = await runs_kit.inbox(service, thread_id)
     # Normal FIFO acceptance resumes after the explicit successor completes.
     assert [(e["id"], e["status"]) for e in entries[1:]] == [(old["id"], "assigned"), (new["id"], "pending")]
+    assert all(e["blocked_by_run_id"] is None for e in entries)
     await scripted_model.request()
     answered = await scripted_model.request()
     assert "check the weather" not in str(answered) and "another unrelated task" not in str(answered)
@@ -449,6 +491,41 @@ async def test_question_wait_keeps_old_and_new_messages_until_explicit_resume(
         (old["id"], "consumed"),
         (new["id"], "assigned"),
     ]
+
+
+async def test_text_only_edit_keeps_an_existing_incompatible_steer(service, scripted_model, runs_kit) -> None:  # type: ignore[no-untyped-def]
+    await runs_kit.pause_sweeps(service)
+    agent = await runs_kit.create_agent(service, scripted_model, user_questions=True)
+    initial = await runs_kit.start_thread(service, agent, "pick a color")
+    thread_id, run_id = initial["thread"]["id"], initial["run"]["id"]
+    scripted_model.call("ask_user_question", {"questions": [runs_kit.QUESTION]}, call_id="call_ask")
+    await (await runs_kit.attempt(service))
+    queued = await runs_kit.submit(
+        service, thread_id, runs_kit.message(agent, "queued", options={"labels": {"mode": "different"}})
+    )
+    assert queued.status_code == 201 and queued.json()["entry"]["status"] == "pending", queued.text
+
+    resumed = await service.client.post(
+        f"{service.api}/runs/{run_id}/resume",
+        json={"approvals": {}, "calls": {"call_ask": {"status": "returned", "value": {"response": "blue"}}}},
+        headers=runs_kit.fresh_key(),
+    )
+    assert resumed.status_code == 201, resumed.text
+    entry_id = queued.json()["entry"]["id"]
+    inbox_entry = f"{service.api}/threads/{thread_id}/inbox/{entry_id}"
+    edited = await service.client.patch(
+        inbox_entry,
+        json={"input": {"content": [{"type": "text", "text": "queued, edited"}]}},
+        headers=runs_kit.if_match(await runs_kit.get_thread(service, thread_id)),
+    )
+    assert edited.status_code == 200, edited.text
+    assert edited.json()["entry"]["input"]["content"] == [{"type": "text", "text": "queued, edited"}]
+    changed = await service.client.patch(
+        inbox_entry,
+        json={"options": {"labels": {"mode": "another"}}},
+        headers=runs_kit.if_match(edited.json()["thread"]),
+    )
+    assert changed.status_code == 409 and changed.json()["error"]["details"]["reason"] == "steer_incompatible"
 
 
 async def test_waiting_threads_do_not_use_the_advance_batch(service, scripted_model, runs_kit) -> None:  # type: ignore[no-untyped-def]

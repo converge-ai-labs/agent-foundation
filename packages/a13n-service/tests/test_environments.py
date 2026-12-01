@@ -458,7 +458,7 @@ async def test_acceptances_that_reserve_and_mount_in_one_workspace_do_not_deadlo
             await release.wait()
 
     monkeypatch.setattr(lifecycle, "advisory_lock", holding)
-    body = {"agent_id": env.agent["id"], "payload": {"content": [{"type": "text", "text": "again"}]}}
+    body = {"agent_id": env.agent["id"], "input": {"content": [{"type": "text", "text": "again"}]}}
     message = asyncio.create_task(
         env.client.post(f"{env.api}/threads/{first['thread']['id']}/inbox", json=body, headers={"idempotency-key": "y"})
     )
@@ -1059,7 +1059,7 @@ async def test_authorization_and_private_devices(env) -> None:  # type: ignore[n
         refused = await client.post(mounts, json=attach, headers={**bearers[role], "if-match": version})
         assert refused.status_code == 403, role
     threads = f"{env.api}/threads"
-    started = {"agent_id": env.agent["id"], "payload": {"content": [{"type": "text", "text": "use it"}]}}
+    started = {"agent_id": env.agent["id"], "input": {"content": [{"type": "text", "text": "use it"}]}}
     refused = await client.post(
         threads, json={**started, "environments": [attach]}, headers={**bearers["runner"], "idempotency-key": "k"}
     )

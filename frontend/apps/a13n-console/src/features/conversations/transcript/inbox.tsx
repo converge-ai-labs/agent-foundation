@@ -339,7 +339,7 @@ export function ThreadInbox({
                   )}
                 </div>
               </header>
-              <InputContent input={item.payload} />
+              <InputContent input={item.input} />
               {item.failure && <JsonView value={item.failure} />}
               {item.assigned_run_id && (
                 <Link

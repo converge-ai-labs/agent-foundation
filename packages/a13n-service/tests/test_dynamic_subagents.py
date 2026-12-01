@@ -102,7 +102,7 @@ async def test_dynamic_snapshot_archive_replay_execution_resume_and_fork(service
     )
     assert published.status_code == 201, published.text
     assert published.json()["run"]["revision_selection"] == "pinned"
-    await service.client.post(f"{service.api}/runs/{published.json()['run']['id']}/interrupt")
+    await service.client.post(f"{service.api}/runs/{published.json()['run']['id']}/cancel")
     forked = await service.client.post(
         f"{service.api}/runs/{child['id']}/fork",
         json=runs_kit.message(parent, "Fork task"),
@@ -120,7 +120,7 @@ async def test_dynamic_snapshot_archive_replay_execution_resume_and_fork(service
     rejected = await runs_kit.submit(
         service,
         child["thread_id"],
-        runs_kit.message(parent, "Replace", agent_revision_id=parent["default_revision_id"]),
+        runs_kit.message(parent, "Replace", agent_revision_id=parent["default_revision_id"], delivery="next_run"),
     )
     assert rejected.status_code == 400, rejected.text
 
@@ -327,7 +327,9 @@ async def test_snapshot_options_reject_changes_and_preserve_omitted_values(servi
                     runs_kit.message(parent, "Change", delivery=delivery, options={field: value}),
                 )
                 assert response.status_code == 409, response.text
-                assert response.json()["error"]["details"]["reason"] == reason
+                assert response.json()["error"]["details"]["reason"] == (
+                    "steer_incompatible" if not completed and delivery == "steer" else reason
+                )
         assert await runs_kit.inbox(service, child.thread_id) == before
         if not completed:
             gate = asyncio.Event()
@@ -404,10 +406,12 @@ async def test_control_names_are_reserved_only_when_tools_are_exposed(service, s
     await ChildRuns(service.runtime, lease, AttemptControl(), {}).spawn(
         Spawn(name="worker", instructions="Role", prompt="Work"), "spawn"
     )
-    cancelled = await service.client.post(f"{service.api}/runs/{root['run']['id']}/interrupt")
+    cancelled = await service.client.post(f"{service.api}/runs/{root['run']['id']}/cancel")
     assert cancelled.status_code == 200, cancelled.text
     # Even with creation disabled, this Thread still exposes controls for its existing child.
-    collision = await runs_kit.submit(service, root["thread"]["id"], runs_kit.message(ordinary, "Use client tool"))
+    collision = await runs_kit.submit(
+        service, root["thread"]["id"], runs_kit.message(ordinary, "Use client tool", delivery="next_run")
+    )
     assert collision.status_code == 400, collision.text
     assert collision.json()["error"]["details"]["field"] == "client_tools.0.name"
 

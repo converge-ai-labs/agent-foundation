@@ -80,9 +80,7 @@ export function workState(state: string, runState = "running"): WorkState {
   if (state === "completed") return "done";
   if (state === "handed_off") return "handed_off";
   if (ENTRY_FAILED.includes(state)) return "failed";
-  // A sealed waiting Run keeps its unresolved call open, whatever the entry
-  // state had to say about it when the stream closed.
-  if (runState === "waiting" || state === "waiting") return "waiting";
+  if (state === "waiting") return "waiting";
   if (!IN_PROGRESS.includes(state))
     return state === "interrupted" ? "interrupted" : "unknown";
   if (RUN_WORKING.includes(runState)) return "working";

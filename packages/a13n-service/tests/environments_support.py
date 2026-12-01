@@ -334,7 +334,7 @@ async def start(env: SimpleNamespace, text: str = "build it", **fields: object) 
 async def new_thread(env: SimpleNamespace, text: str, **fields: object) -> httpx2.Response:
     return await env.client.post(
         f"{env.api}/threads",
-        json={"agent_id": env.agent["id"], "payload": {"content": [{"type": "text", "text": text}]}, **fields},
+        json={"agent_id": env.agent["id"], "input": {"content": [{"type": "text", "text": text}]}, **fields},
         headers={"idempotency-key": uuid4().hex},
     )
 
@@ -366,7 +366,7 @@ def reason(body: dict) -> str:
 
 
 async def interrupt(env: SimpleNamespace, run_id: str) -> None:
-    response = await env.client.post(f"{env.api}/runs/{run_id}/interrupt")
+    response = await env.client.post(f"{env.api}/runs/{run_id}/cancel")
     assert response.status_code == 200 and response.json()["status"] == "cancelled", response.text
 
 
@@ -380,7 +380,7 @@ async def backdate(env: SimpleNamespace, environment_id: str, **ago: timedelta) 
 async def follow_up(env: SimpleNamespace, thread_id: str, text: str) -> httpx2.Response:
     return await env.client.post(
         f"{env.api}/threads/{thread_id}/inbox",
-        json={"agent_id": env.agent["id"], "payload": {"content": [{"type": "text", "text": text}]}},
+        json={"agent_id": env.agent["id"], "input": {"content": [{"type": "text", "text": text}]}},
         headers={"idempotency-key": uuid4().hex},
     )
 

@@ -252,9 +252,7 @@ it.each(
               ? {
                   display_position: { attempt: 1, sequence },
                   item: {
-                    id: items[sequence - 1].id,
-                    kind: "text_message",
-                    state: "completed",
+                    changes: [{ op: "create", item: items[sequence - 1] }],
                   },
                 }
               : {}),
@@ -267,10 +265,7 @@ it.each(
         name: "a13n.display.snapshot",
         value: {
           items,
-          continuation: {
-            full_content: true,
-            position: { attempt: 1, sequence: 2 },
-          },
+          position: { attempt: 1, sequence: 2 },
         },
       });
     } else {

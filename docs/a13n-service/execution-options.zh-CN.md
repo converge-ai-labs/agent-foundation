@@ -36,7 +36,7 @@ description: 在创建 Service 线程时导入历史对话记录、透传按连�
     {"kind": "request", "parts": [{"part_kind": "user-prompt", "content": "We are planning a trip to Kyoto."}]},
     {"kind": "response", "parts": [{"part_kind": "text", "content": "How many days will you stay?"}]}
   ],
-  "payload": {"content": [{"type": "text", "text": "Three days. Suggest an itinerary."}]}
+  "input": {"content": [{"type": "text", "text": "Three days. Suggest an itinerary."}]}
 }
 ```
 

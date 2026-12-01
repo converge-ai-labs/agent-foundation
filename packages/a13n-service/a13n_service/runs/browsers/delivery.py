@@ -65,7 +65,7 @@ async def eligible(session: AsyncSession, runtime: Runtime, registration: Browse
 
 
 async def require_notice(session: AsyncSession, runtime: Runtime, entry: InboxEntryRow) -> None:
-    registration = await session.get(BrowserBlockedRow, entry.payload["registration_id"])
+    registration = await session.get(BrowserBlockedRow, entry.input["registration_id"])
     if registration is not None:
         # Acceptance and input reads share the delivery/retake serialization point.
         # Refresh after the Browser lock: another Thread may have suppressed this row while we waited.

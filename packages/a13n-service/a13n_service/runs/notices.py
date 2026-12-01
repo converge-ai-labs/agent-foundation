@@ -45,7 +45,7 @@ async def require_notices(session: AsyncSession, runtime: Runtime, entries: Sequ
     origins = await session.scalars(
         select(BrowserBlockedRow.browser_id).where(
             BrowserBlockedRow.id.in_(
-                [entry.payload["registration_id"] for entry in handbacks if entry.kind == "browser_handback"]
+                [entry.input["registration_id"] for entry in handbacks if entry.kind == "browser_handback"]
             )
         )
     )

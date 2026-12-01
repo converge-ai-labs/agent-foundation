@@ -65,7 +65,7 @@ async def _asset(service, runs_kit, name: str, content_type: str, data: bytes) -
 def _message(agent: dict[str, Any], *parts: dict[str, Any], **fields: Any) -> dict[str, Any]:
     return {
         "agent_id": agent["id"],
-        "payload": {"content": [{"type": "text", "text": "see attached"}, *parts]},
+        "input": {"content": [{"type": "text", "text": "see attached"}, *parts]},
         **fields,
     }
 
@@ -289,7 +289,7 @@ async def test_a_file_the_run_cannot_read_is_refused_when_submitted_or_edited(
     queued = await runs_kit.submit(service, thread_id, _message(agent, _attached(short), delivery="next_run"))
     assert queued.status_code == 201, queued.text
     entry = f"{service.api}/threads/{thread_id}/inbox/{queued.json()['entry']['id']}"
-    edit = {"payload": {"content": [_attached(unreadable["application/zip"])]}}
+    edit = {"input": {"content": [_attached(unreadable["application/zip"])]}}
     thread = runs_kit.if_match(await runs_kit.get_thread(service, thread_id))
     edited = await service.client.patch(entry, json=edit, headers=thread)
     assert edited.status_code == 400 and edited.json()["error"]["details"]["field"] == "content.0.asset_id", edited.text

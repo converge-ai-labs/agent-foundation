@@ -11,6 +11,7 @@ from sqlalchemy.orm import aliased, defer
 from a13n_service.infra.errors import ServiceError
 from a13n_service.infra.reads import UnavailableConfiguration
 from a13n_service.resources.agents import stored
+from a13n_service.runs import inbox
 from a13n_service.runs.display import StreamPosition
 from a13n_service.runs.runs import run_views
 from a13n_service.runs.schemas import EntryView, RunView, ThreadView
@@ -142,8 +143,8 @@ async def states(session: AsyncSession, thread_ids: Sequence[str]) -> dict[str, 
         if isinstance(value, UnavailableConfiguration):
             unavailable.setdefault(owners[value.id], []).append(value)
     # Assigned entries belong to the thread's current run, pending ones to the thread: each finds its partial index.
-    entries = await session.scalars(
-        select(InboxEntryRow)
+    entries = await session.execute(
+        inbox.entry_view_query()
         .where(
             or_(
                 and_(InboxEntryRow.status == "pending", InboxEntryRow.thread_id.in_(thread_ids)),
@@ -153,8 +154,8 @@ async def states(session: AsyncSession, thread_ids: Sequence[str]) -> dict[str, 
         .order_by(InboxEntryRow.position)
     )
     open_entries: dict[str, list[EntryView]] = {}
-    for entry in entries:
-        value = stored.batch_item(lambda entry=entry: stored.read(EntryView, entry, kind="inbox_entry", id=entry.id))
+    for entry, blocker in entries.tuples():
+        value = stored.batch_item(lambda entry=entry, blocker=blocker: inbox.entry_view(entry, blocker))
         if isinstance(value, UnavailableConfiguration):
             unavailable.setdefault(entry.thread_id, []).append(value)
         else:

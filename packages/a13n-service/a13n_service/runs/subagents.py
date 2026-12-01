@@ -219,7 +219,7 @@ class ChildRuns(SubagentOperator):
             # edge token and tool-call limits apply only to inline delegation.
             message = Message(
                 delivery="next_run",
-                payload=payload,
+                input=payload,
                 agent_id=edge.selection.agent_id if edge else run.agent_id,
                 agent_revision_id=edge.revision_id if edge else None,
                 options=RunOptions()
@@ -388,7 +388,7 @@ class ChildRuns(SubagentOperator):
         steer joins it; the options are the frozen ones, which a child run's own messages never change."""
         message = Message(
             delivery=delivery,
-            payload=_payload(text, text),
+            input=_payload(text, text),
             agent_id=run.agent_id,
             agent_revision_id=run.agent_revision_id,
             options=stored.require(RunOptions, run.options, kind="run", id=run.id),
@@ -438,7 +438,7 @@ class ChildRuns(SubagentOperator):
             ).tuples()
             page = list(rows)
             sources = [run.source_entry_id for run, _, _ in page if run.source_entry_id is not None]
-            selected = select(InboxEntryRow.id, InboxEntryRow.payload).where(InboxEntryRow.id.in_(sources))
+            selected = select(InboxEntryRow.id, InboxEntryRow.input).where(InboxEntryRow.id.in_(sources))
             payloads = dict((await session.execute(selected)).tuples().all())
         executions = []
         for run, thread, earlier_runs in page:

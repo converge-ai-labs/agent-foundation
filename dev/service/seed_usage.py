@@ -285,7 +285,7 @@ async def _run(
                 position=1,
                 principal_id=template.principal_id,
                 authority=template.authority,
-                payload=payload,
+                input=payload,
                 size=len(canonical_json(payload)),
                 agent_id=template.agent_id,
                 agent_revision_id=template.agent_revision_id,

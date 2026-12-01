@@ -316,10 +316,11 @@ def test_citation_only_delta_preserves_payload_without_opening_text(ended: bool,
     [supplement] = supplements
     assert isinstance(supplement, CustomEvent) and supplement.name == "a13n.text_citations"
     [delta] = fold.fold([supplement.model_dump(mode="json", by_alias=True)])
-    assert delta.item is not None and delta.item.id == before.id
-    assert delta.item.citations[0].sources[0].url == "https://example.com/source"
-    after = fold.items[before.id]
-    assert after.content == {**before.content, "citations": [c.model_dump(mode="json") for c in delta.item.citations]}
+    from a13n_stream_protocol.display import apply_item_patch
+
+    [after] = apply_item_patch({before.id: before}, delta.item)
+    assert after == fold.items[before.id]
+    assert after.content["citations"][0]["sources"][0]["url"] == "https://example.com/source"
     assert (after.state, after.ordinal, after.started_at, after.ended_at) == (
         before.state,
         before.ordinal,
@@ -328,7 +329,8 @@ def test_citation_only_delta_preserves_payload_without_opening_text(ended: bool,
     )
     cleared = PartDeltaEvent(index=0, delta=TextPartDelta("", citations_delta=[]))
     deltas = fold.fold([e.model_dump(mode="json", by_alias=True) for e in observer.observe(_event(4, cleared))])
-    assert deltas[-1].item.citations == () and fold.items[before.id].content["citations"] == []
+    [cleared_item] = apply_item_patch({after.id: after}, deltas[-1].item)
+    assert cleared_item == fold.items[before.id] and cleared_item.content["citations"] == []
 
 
 def test_capability_event_uses_nested_field_serializer() -> None:

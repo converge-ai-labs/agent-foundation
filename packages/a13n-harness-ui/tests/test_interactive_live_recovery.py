@@ -34,7 +34,7 @@ async def test_root_display_recovers_tool_results_and_keeps_streaming_before_com
 
     async def publish(events, *, reset=False, drop=False):
         observations = fold.fold(events)
-        cut = DisplayPublication(tuple(observations), tuple(fold.items.values()), fold.export_continuation(), reset)
+        cut = DisplayPublication(tuple(observations), tuple(fold.items.values()), fold.position, reset=reset)
         if not drop:
             await hub.publish(
                 run_kind="root",
@@ -280,9 +280,7 @@ async def test_baseline_refresh_is_run_scoped_and_released_with_subscription():
             thread_id="thread-one",
             run_id="run-one",
             events=(),
-            display=DisplayPublication(
-                tuple(observations), tuple(fold.items.values()), fold.export_continuation(), True
-            ),
+            display=DisplayPublication(tuple(observations), tuple(fold.items.values()), fold.position, reset=True),
         )
         assert subscription.capture_root_stream("other-run") is None
         await hub.finish_root(thread_id="thread-one", run_id="run-one", saved_continuation_id="saved-one")
@@ -327,7 +325,7 @@ async def test_root_snapshot_preserves_unrelated_gaps_and_partial_child_frames()
             "CUSTOM",
             {
                 "name": "a13n.display.snapshot",
-                "value": {"items": [], "continuation": fold.export_continuation().model_dump(mode="json")},
+                "value": {"items": [], "position": fold.position.model_dump(mode="json")},
             },
             run_id="run-one",
         )
@@ -359,7 +357,7 @@ async def test_overflow_recovery_preserves_inflight_receive_and_rearms_at_snapsh
             thread_id="thread-one",
             run_id="run-one",
             events=(),
-            display=DisplayPublication(tuple(observations), tuple(fold.items.values()), fold.export_continuation()),
+            display=DisplayPublication(tuple(observations), tuple(fold.items.values()), fold.position),
         )
 
     async with hub.subscribe(root_thread_id="thread-one") as subscription:

@@ -43,7 +43,7 @@ description: Stream Protocol 完整 API 参考：涵盖观测器接口、展示�
 | ----------------------------------------------------------------------- | ---------------------------------------- |
 | `DisplayFold(run_id, *, attempt=0, full_content=False, processor=None)` | 创建用于转换与展示累积的 fold            |
 | `fold.events(source)`                                                   | 将原生源条目转换为序列化 AG-UI 事件      |
-| `fold.fold(events, source=None)`                                        | 累积事件并返回序号与条目引用             |
+| `fold.fold(events, source=None)`                                        | 累积事件并返回序号与条目补丁             |
 | `fold.export()`                                                         | 导出全部条目及续接状态的独立副本         |
 | `DisplayFold.restore(snapshot, processor=None)`                         | 恢复该检查点                             |
 | `fold.capture_delta()`                                                  | 导出上次捕获以来的变更条目及当前续接状态 |
