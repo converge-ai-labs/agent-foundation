@@ -4840,5 +4840,13 @@
   "Discard pending selections": "लंबित चयन छोड़ें",
   "Saved subscriptions continue setup in Events. Discarding selections does not remove saved subscriptions.": "सहेजी गई सदस्यताओं का सेटअप इवेंट में जारी रहता है। चयन छोड़ने से सहेजी गई सदस्यताएँ नहीं हटतीं।",
   "Subscription creation was interrupted. Retry to check the result.": "सदस्यता बनाना बाधित हुआ। परिणाम जाँचने के लिए दोबारा प्रयास करें।",
-  "Could not create subscription.": "सदस्यता नहीं बनाई जा सकी।"
+  "Could not create subscription.": "सदस्यता नहीं बनाई जा सकी।",
+  "Select an available destination.": "कोई उपलब्ध गंतव्य चुनें।",
+  "Search sessions by title or ID…": "शीर्षक या ID से सत्र खोजें…",
+  "Select a thread or paste its ID…": "थ्रेड चुनें या उसकी ID पेस्ट करें…",
+  "Choose a session or paste a complete Thread ID.": "सत्र चुनें या पूरी थ्रेड ID पेस्ट करें।",
+  "No matching destinations.": "कोई मेल खाता गंतव्य नहीं मिला।",
+  "This destination is no longer available. Select another one.": "यह गंतव्य अब उपलब्ध नहीं है। कोई दूसरा चुनें।",
+  "Choose a session to browse its threads, or paste a Thread ID below.": "थ्रेड देखने के लिए सत्र चुनें, या नीचे थ्रेड ID पेस्ट करें।",
+  "Threads": "थ्रेड"
 }
