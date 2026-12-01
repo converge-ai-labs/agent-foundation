@@ -64,14 +64,14 @@ _MAX_OUTPUT_CHARS = 64 * 1024
 _MAX_PENDING_FOLLOWUP_MESSAGES = 64
 _INBOX_REMINDER_SOURCE = "a13n-harness-ui.inbox-reminder"
 _INBOX_REMINDER = (
-    "<inbox-reminder>Call post_to_inbox once when delivering a requested result (result), reaching a major "
+    "<inbox-reminder>Call {tool} once when delivering a requested result (result), reaching a major "
     "checkpoint (milestone), or pausing to wait for a human decision (needs_human). Skip routine chat and "
     "quick back-and-forth.</inbox-reminder>"
 )
 _INBOX_LONG_RUN_SECONDS = 600
 _INBOX_LONG_RUN_REMINDER = (
     "<inbox-reminder>This Run has worked for over 10 minutes without an Inbox item. "
-    "Call post_to_inbox when you reach a major checkpoint, deliver the result, or pause for a decision."
+    "Call {tool} when you reach a major checkpoint, deliver the result, or pause for a decision."
     "</inbox-reminder>"
 )
 
@@ -812,6 +812,14 @@ class ThreadCollaborationCapability(AbstractModelContextCapability):
             and self.composition.inbox_enabled
         )
 
+    @property
+    def _is_acp(self) -> bool:
+        return self.composition is not None and self.composition.root.source_kind == "acp_agent"
+
+    @property
+    def _inbox_tool_reference(self) -> str:
+        return "the harness-host MCP server's post_to_inbox tool" if self._is_acp else "post_to_inbox"
+
     def _guidance(self, name: str) -> str:
         from a13n_harness_ui.builtin_guidance import instruction_reference_root, ui_guidance
 
@@ -875,11 +883,12 @@ class ThreadCollaborationCapability(AbstractModelContextCapability):
                         " When carrying out another chat's task, finish it and report back."
                     )
         if self._inbox_available:
+            questions = "an available structured question tool" if self._is_acp else "ask_user_question"
             instructions += (
-                "\nUse post_to_inbox as a cross-chat alert once per requested deliverable (result), major checkpoint "
-                "(milestone), or turn that pauses for a user decision (needs_human); skip routine chat and quick "
-                "back-and-forth. Write both title and message in the user's language. "
-                "Inbox alerts do not collect answers—ask in chat or with ask_user_question as needed."
+                f"\nUse {self._inbox_tool_reference} as a cross-chat alert once per requested deliverable (result), "
+                "major checkpoint (milestone), or turn that pauses for a user decision (needs_human); skip routine "
+                "chat and quick back-and-forth. Write both title and message in the user's language. "
+                f"Inbox alerts do not collect answers—ask in chat or with {questions} as needed."
             )
         if self._notes_available and self.source_thread_id != BOT_THREAD_ID:
             instructions += (
@@ -923,7 +932,7 @@ class ThreadCollaborationCapability(AbstractModelContextCapability):
             source_id=_INBOX_REMINDER_SOURCE,
             context_group="runtime_state",
             placement=ModelContextPlacement.REQUEST_EPILOGUE,
-            content=_INBOX_REMINDER,
+            content=_INBOX_REMINDER.format(tool=self._inbox_tool_reference),
         )
         # Every new input carries it; compaction or handoff can drop it mid-Run.
         if request.kind is ModelContextRequestKind.INPUT or not request.history.contains(reminder):
@@ -933,7 +942,7 @@ class ThreadCollaborationCapability(AbstractModelContextCapability):
             key="long-run",
             context_group="runtime_state",
             placement=ModelContextPlacement.REQUEST_EPILOGUE,
-            content=_INBOX_LONG_RUN_REMINDER,
+            content=_INBOX_LONG_RUN_REMINDER.format(tool=self._inbox_tool_reference),
         )
         if (
             not self._inbox_posted

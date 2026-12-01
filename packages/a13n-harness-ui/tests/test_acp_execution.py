@@ -65,7 +65,16 @@ def test_acp_host_tool_hint_follows_available_channels(question: bool, inbox: bo
     assert ("harness-host ask_user_question" in hint) == question
     assert ("structured choices or confirmations" in hint) == question
     assert ("within the active prompt" in hint) == question
-    assert ("harness-host post_to_inbox for Inbox outcomes and decision alerts" in hint) == inbox
+    assert ("the harness-host MCP server's post_to_inbox tool for Inbox outcomes and decision alerts" in hint) == inbox
+
+
+def test_acp_host_tool_hint_covers_a_catalog_without_interaction_tools() -> None:
+    hint = _host_tool_hint(frozenset({"get_thread"}))
+    assert hint is not None
+    assert "instructions or runtime context blocks are exposed through the harness-host MCP server." in hint
+    assert "Call each one by its exact declared name in your tool catalog" in hint
+    assert "ask_user_question" not in hint
+    assert "post_to_inbox" not in hint
 
 
 def test_new_acp_session_prior_conversation_omits_retained_text_preview():
@@ -1467,6 +1476,9 @@ async def test_acp_prompt_context_deduplication_pruning_and_compaction_reset(tmp
         await app.acp_options(thread.thread_id, AcpOptionChange(id="model", value="a"))
         first_text = await echoed_prompt()
         assert "<thread-links" in first_text
+        reminder = "<inbox-reminder>Call the harness-host MCP server's post_to_inbox tool once"
+        assert reminder in first_text
+        assert "Call post_to_inbox" not in first_text
         assert '<agent-context source="a13n-harness-ui">' in first_text
         assert "Current Model: a\nUse the current Model name when attributing work to a model.\n" in first_text
 
@@ -1496,7 +1508,7 @@ async def test_acp_prompt_context_deduplication_pruning_and_compaction_reset(tmp
         assert '<agent-context source="a13n-harness-ui">' in refreshed_text
         assert "Current Model: b\n" in refreshed_text
         assert "<surface-context" in refreshed_text
-        assert "<inbox-reminder>" in refreshed_text
+        assert reminder in refreshed_text
         assert '<url url="https://example.com/acp" label="ACP Artifact" />' in refreshed_text
         assert "Current Environment mounts" not in refreshed_text
         assert "This input was submitted through Harness UI WebUI." not in refreshed_text
@@ -1504,9 +1516,15 @@ async def test_acp_prompt_context_deduplication_pruning_and_compaction_reset(tmp
         system_prompt = json.loads(await reply("echo-instructions"))
         joined_instructions = "\n".join(block["text"] for block in system_prompt["content"])
         assert "Global Harness UI guidance." in joined_instructions
-        assert "Use harness-host post_to_inbox for Inbox outcomes and decision alerts." in joined_instructions
+        assert "instructions or runtime context blocks are exposed through the harness-host MCP server." in (
+            joined_instructions
+        )
+        assert "Call each one by its exact declared name in your tool catalog" in joined_instructions
+        assert "Use the harness-host MCP server's post_to_inbox tool for Inbox outcomes" in joined_instructions
+        assert "Use the harness-host MCP server's post_to_inbox tool as a cross-chat alert" in joined_instructions
+        assert "Use post_to_inbox" not in joined_instructions
         assert "Inbox alerts do not collect answers" in joined_instructions
-        assert "Use harness-host ask_user_question" not in joined_instructions
+        assert "ask_user_question" not in joined_instructions
 
 
 async def test_acp_skills_discovery_index_direct_slash_and_host_paths(

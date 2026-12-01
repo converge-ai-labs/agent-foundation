@@ -537,9 +537,19 @@ export function InboxPage() {
   );
 }
 
-export const isInboxPost = (tool: ToolView) =>
-  tool.name === "post_to_inbox" &&
-  (!tool.provider || tool.provider === "function");
+export function isInboxPost(tool: ToolView) {
+  if (
+    tool.name !== "post_to_inbox" ||
+    (tool.provider && tool.provider !== "function")
+  )
+    return false;
+  const { phase } = describeTool(tool);
+  return (
+    phase === "Receiving input" ||
+    phase === "Awaiting result" ||
+    phase === "Result received"
+  );
+}
 
 type ThreadInboxPost = Schema<"ThreadInboxPost">;
 
