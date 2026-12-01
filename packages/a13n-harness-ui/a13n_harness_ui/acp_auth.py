@@ -20,12 +20,8 @@ from pydantic import BaseModel, Field, model_validator
 
 from a13n_harness_ui.acp_inputs import AcpInputs
 from a13n_harness_ui.acp_sessions import (
-    MODEL_OPTION_GRACE_SECONDS,
     AcpOptionPreviewChange,
     AcpOptionsPreview,
-    acp_commands,
-    acp_options,
-    acp_options_scope,
     local_transport,
 )
 from a13n_harness_ui.configuration.models import AcpAgentCandidate, AcpAgentResource
@@ -148,38 +144,13 @@ async def _agy_browser_login(command: str, transport: LocalStdioTransport, inter
 async def preview_acp_options(
     resource: AcpAgentResource, cwd: str, request: AcpOptionPreviewChange | None
 ) -> AcpOptionsPreview:
-    scope = acp_options_scope(resource, cwd)
-    selections = {} if request is None else dict(request.selection.values)
-    if request is not None and request.selection.scope != scope:
-        raise HarnessUiError("The ACP Agent or workspace changed. Select its options again.", code="acp_option_invalid")
+    from a13n_harness_ui.acp_sessions import AcpSessions
+
+    sessions = AcpSessions()
     try:
-        async with asyncio.timeout(15), AcpSessionRuntime.open(local_transport(resource, cwd)) as runtime:
-            session_id = await runtime.open_session(AcpSessionSetup(cwd=cwd))
-            try:
-                await runtime.wait_for_model_option(MODEL_OPTION_GRACE_SECONDS)
-                if request is not None and request.change is not None:
-                    change = request.change
-                    selections[change.id] = change.value
-                    model = next((option for option in acp_options(runtime) if option.is_model), None)
-                    strict = frozenset({change.id}) if model and change.id == model.id else frozenset(selections)
-                else:
-                    strict = frozenset(selections)
-                await runtime.restore_options(selections, strict=strict)
-                options = acp_options(runtime)
-                return AcpOptionsPreview(
-                    scope=scope,
-                    options=options,
-                    commands=acp_commands(runtime) or (),
-                    selections={item.id: item.value for item in options if selections.get(item.id) == item.value},
-                )
-            finally:
-                capabilities = runtime.capabilities.session_capabilities
-                if capabilities is not None and capabilities.close is not None:
-                    await runtime.connection.close_session(session_id)
-    except AcpError as exc:
-        raise HarnessUiError(str(exc), code=exc.code) from exc
-    except (RequestError, ConnectionError, OSError, TimeoutError) as exc:
-        raise HarnessUiError("Could not read the external ACP options.", code="acp_session_unavailable") from exc
+        return await sessions.preview_options(resource, cwd, request)
+    finally:
+        await sessions.close()
 
 
 async def acp_auth(

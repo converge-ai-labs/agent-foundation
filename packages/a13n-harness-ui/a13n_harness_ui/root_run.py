@@ -430,6 +430,7 @@ class RootRunCoordinator:
             return
         async with self._acp_prune_lock:
             sessions = self._executor.acp_sessions
+            await sessions.prune_idle_previews()
             candidates = sessions.idle_candidates()
             remaining = len(candidates)
             for thread_id in candidates:

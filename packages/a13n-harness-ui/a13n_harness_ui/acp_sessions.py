@@ -6,24 +6,33 @@ import asyncio
 import os
 import shutil
 from collections.abc import AsyncIterator, Mapping
-from contextlib import AsyncExitStack, asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from time import monotonic
 
-from a13n_harness.acp import AcpChannel, AcpError, AcpHostToolBridge, AcpSessionRuntime, LocalStdioTransport
+from a13n_harness.acp import (
+    AcpChannel,
+    AcpError,
+    AcpHostToolBridge,
+    AcpSessionRuntime,
+    AcpSessionSetup,
+    LocalStdioTransport,
+)
 from acp import RequestError, schema
 from anyio import CancelScope
 from pydantic import BaseModel, Field
 
 from a13n_harness_ui.configuration import canonical_digest
 from a13n_harness_ui.configuration.models import ACP_AGENT_PRESETS, AcpAgentPreset, AcpAgentResource
-from a13n_harness_ui.errors import ThreadError
+from a13n_harness_ui.errors import HarnessUiError, ThreadError
 from a13n_harness_ui.surfaces import SurfaceModel
 
 # A short grace period for peers that publish their model selector after session setup.
 MODEL_OPTION_GRACE_SECONDS = 0.5
 IDLE_SESSION_LIMIT = 16
+PREVIEW_SESSION_LIMIT = 2
+ACP_OPTIONS_CACHE_TTL_SECONDS = 1800.0
 _IDLE_SESSION_SECONDS = 300.0
 
 
@@ -253,11 +262,42 @@ class _ThreadSession:
             await resident.resources.aclose()
 
 
+@dataclass(slots=True)
+class _PreviewResident:
+    runtime: AcpSessionRuntime
+    session_id: str
+    resources: AsyncExitStack
+    defaults: dict[str, str | bool]
+    applied: dict[str, str | bool] = field(default_factory=dict)
+    dirty: bool = False
+
+
+@dataclass(slots=True)
+class _PreviewSession:
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    resident: _PreviewResident | None = None
+    last_used: float = field(default_factory=monotonic)
+
+    async def retire(self) -> None:
+        if self.resident is not None:
+            resident, self.resident = self.resident, None
+            with CancelScope(shield=True):
+                try:
+                    capabilities = resident.runtime.capabilities.session_capabilities
+                    if resident.runtime.connected and capabilities is not None and capabilities.close is not None:
+                        with suppress(Exception):
+                            async with asyncio.timeout(2):
+                                await resident.runtime.connection.close_session(resident.session_id)
+                finally:
+                    await resident.resources.aclose()
+
+
 class AcpSessions:
     """Keep one connection per Thread and retire it when its authority changes."""
 
     def __init__(self) -> None:
         self._threads: dict[str, _ThreadSession] = {}
+        self._previews: dict[str, _PreviewSession] = {}
         self._closed = False
 
     @asynccontextmanager
@@ -425,6 +465,158 @@ class AcpSessions:
             entry.last_used = monotonic()
             return options, resident.unrestored_options
 
+    async def preview_options(
+        self, resource: AcpAgentResource, cwd: str, request: AcpOptionPreviewChange | None
+    ) -> AcpOptionsPreview:
+        if self._closed:
+            raise HarnessUiError("Could not read the external ACP options.", code="acp_session_unavailable")
+        scope = acp_options_scope(resource, cwd)
+        if request is not None and request.selection.scope != scope:
+            raise HarnessUiError(
+                "The ACP Agent or workspace changed. Select its options again.", code="acp_option_invalid"
+            )
+        entry = self._previews.setdefault(scope, _PreviewSession())
+        result: AcpOptionsPreview | None = None
+        retain = False
+        async with entry.lock:
+            if self._closed or self._previews.get(scope) is not entry:
+                raise HarnessUiError("Could not read the external ACP options.", code="acp_session_unavailable")
+            for attempt in range(2):
+                selections = {} if request is None else dict(request.selection.values)
+                resident = entry.resident
+                reused = resident is not None and resident.runtime.connected
+                if not reused and resident is not None:
+                    await entry.retire()
+                    resident = None
+                if reused and resident is not None:
+                    dropped = set(resident.applied) - set(selections)
+                    if resident.dirty or any(resident.defaults.get(key, "") == "" for key in dropped):
+                        await entry.retire()
+                        resident = None
+                        reused = False
+                try:
+                    async with asyncio.timeout(15):
+                        if resident is not None and (set(resident.applied) - set(selections)):
+                            reset = {
+                                key: value
+                                for key, value in resident.defaults.items()
+                                if key not in selections and value != ""
+                            }
+                            if reset:
+                                await resident.runtime.restore_options(reset)
+                            resident.applied = {}
+                            if (
+                                not selections
+                                and {item.id: item.current_value for item in resident.runtime.config_options}
+                                != resident.defaults
+                            ):
+                                await entry.retire()
+                                resident = None
+                                reused = False
+                        if resident is None:
+                            async with AsyncExitStack() as resources:
+                                runtime = await resources.enter_async_context(
+                                    AcpSessionRuntime.open(local_transport(resource, cwd))
+                                )
+                                session_id = await runtime.open_session(AcpSessionSetup(cwd=cwd))
+                                await runtime.wait_for_model_option(MODEL_OPTION_GRACE_SECONDS)
+                                defaults = {item.id: item.current_value for item in runtime.config_options}
+                                resident = entry.resident = _PreviewResident(
+                                    runtime=runtime,
+                                    session_id=session_id,
+                                    resources=resources.pop_all(),
+                                    defaults=defaults,
+                                )
+                        runtime = resident.runtime
+                        if request is not None and request.change is not None:
+                            change = request.change
+                            selections[change.id] = change.value
+                            model = next((option for option in acp_options(runtime) if option.is_model), None)
+                            strict = (
+                                frozenset({change.id}) if model and change.id == model.id else frozenset(selections)
+                            )
+                        else:
+                            strict = frozenset(selections)
+                        if selections or strict:
+                            resident.dirty = True
+                            await runtime.restore_options(selections, strict=strict)
+                        options = acp_options(runtime)
+                        commands = acp_commands(runtime) or ()
+                        applied = {item.id: item.value for item in options if selections.get(item.id) == item.value}
+                        resident.applied = applied
+                        resident.dirty = False
+                        retain = any(option.is_model for option in options)
+                        if not retain:
+                            await entry.retire()
+                        result = AcpOptionsPreview(
+                            scope=scope,
+                            options=options,
+                            commands=commands,
+                            selections=applied,
+                        )
+                        break
+                except AcpError as exc:
+                    if exc.code != "acp_option_invalid":
+                        await entry.retire()
+                    raise HarnessUiError(str(exc), code=exc.code) from exc
+                except (RequestError, ConnectionError, OSError, TimeoutError) as exc:
+                    await entry.retire()
+                    if reused and attempt == 0:
+                        continue
+                    raise HarnessUiError(
+                        "Could not read the external ACP options.", code="acp_session_unavailable"
+                    ) from exc
+                except BaseException:
+                    await entry.retire()
+                    raise
+                finally:
+                    entry.last_used = monotonic()
+            if entry.resident is None and self._previews.get(scope) is entry:
+                del self._previews[scope]
+        if retain:
+            await self.prune_idle_previews(keep=scope)
+        assert result is not None
+        return result
+
+    async def prune_idle_previews(self, *, keep: str | None = None) -> None:
+        candidates = sorted(
+            (entry.last_used, scope)
+            for scope, entry in self._previews.items()
+            if not entry.lock.locked() and entry.resident is not None
+        )
+        remaining = len(candidates)
+        now = monotonic()
+        for last_used, scope in candidates:
+            if self._closed:
+                return
+            if scope == keep:
+                continue
+            if remaining <= PREVIEW_SESSION_LIMIT and now - last_used < _IDLE_SESSION_SECONDS:
+                break
+            entry = self._previews.get(scope)
+            if entry is None or entry.lock.locked():
+                remaining -= 1
+                continue
+            async with entry.lock:
+                if entry.resident is not None and (
+                    remaining > PREVIEW_SESSION_LIMIT or monotonic() - entry.last_used >= _IDLE_SESSION_SECONDS
+                ):
+                    await entry.retire()
+                    if self._previews.get(scope) is entry:
+                        del self._previews[scope]
+            remaining -= 1
+
+    async def retire_preview(self, scope: str) -> None:
+        entry = self._previews.get(scope)
+        if entry is not None:
+            async with entry.lock:
+                if self._previews.get(scope) is entry:
+                    del self._previews[scope]
+                    await entry.retire()
+
+    async def clear_previews(self) -> None:
+        await asyncio.gather(*(self.retire_preview(scope) for scope in tuple(self._previews)))
+
     async def retire(self, thread_id: str) -> None:
         entry = self._threads.get(thread_id)
         if entry is not None:
@@ -435,4 +627,7 @@ class AcpSessions:
 
     async def close(self) -> None:
         self._closed = True
-        await asyncio.gather(*(self.retire(thread_id) for thread_id in tuple(self._threads)))
+        await asyncio.gather(
+            *(self.retire(thread_id) for thread_id in tuple(self._threads)),
+            *(self.retire_preview(scope) for scope in tuple(self._previews)),
+        )

@@ -229,13 +229,8 @@ it.each(["saved", "new"] as const)(
     let now = Date.now();
     vi.spyOn(Date, "now").mockImplementation(() => now);
     let reads = 0;
-    let staleRead: AbortSignal | undefined;
     let finishWrite!: () => void;
-    let finishStaleRead!: () => void;
     const writeReady = new Promise<void>((resolve) => (finishWrite = resolve));
-    const staleReadReady = new Promise<void>(
-      (resolve) => (finishStaleRead = resolve),
-    );
     const writes: unknown[] = [];
     vi.mocked(fetch).mockImplementation(async (input) => {
       const request = input as Request;
@@ -276,10 +271,6 @@ it.each(["saved", "new"] as const)(
       if (path === optionsPath) {
         if (request.method === "GET") {
           const options = ++reads === 1 ? [mode] : [mode, model];
-          if (saved && reads === 3) {
-            staleRead = request.signal;
-            await staleReadReady;
-          }
           return json(saved ? options : { scope: "fixture", options });
         }
         writes.push(await request.json());
@@ -309,13 +300,13 @@ it.each(["saved", "new"] as const)(
     expect(within(row).getByText("Not selected")).toBeTruthy();
     expect(panel.textContent).toContain("No model selected");
     expect(reads).toBe(2);
+    // Age past the global 15s default staleTime; a complete model catalog stays fresh.
+    now += 60_000;
     await user.keyboard("{Escape}");
     await user.click(panel);
     const cachedRow = await screen.findByRole("button", { name: "Model" });
     expect(within(cachedRow).getByText("Not selected")).toBeTruthy();
     expect(reads).toBe(2);
-    // Age the successful read before the existing stale-read/write race.
-    now += 60_000;
     await user.click(cachedRow);
     await user.click(screen.getByRole("button", { name: "Fixture Model A" }));
     if (saved) {
@@ -325,15 +316,10 @@ it.each(["saved", "new"] as const)(
         expect(panel.getAttribute("aria-expanded")).toBe("false"),
       );
       await user.click(panel);
-      await waitFor(() => expect(reads).toBe(3));
+      expect(reads).toBe(2);
       finishWrite();
     }
     await waitFor(() => expect(panel.textContent).toContain("Fixture Model A"));
-    if (saved) {
-      expect(staleRead?.aborted).toBe(true);
-      await act(async () => finishStaleRead());
-      expect(panel.textContent).toContain("Fixture Model A");
-    }
     const change = { id: "engine", value: "model-a" };
     expect(writes).toEqual([
       saved ? change : { selection: { scope: "fixture" }, change },

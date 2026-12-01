@@ -364,7 +364,13 @@ function NewConversation({
     path: { agent_id: acpAgent ?? "" },
     query: { project_id: acpProject },
   };
+  const acpBaseKey = ["acp-agent-options", acpKey] as const;
   const acpQueryKey = ["new-acp-options", draft.threadId, acpKey] as const;
+  const acpSaved =
+    draft.acp?.key === acpKey &&
+    Object.keys(draft.acp.selection.values ?? {}).length
+      ? draft.acp.selection
+      : undefined;
   const acp = useQuery<Schema<"AcpOptionsPreview">>({
     queryKey: acpQueryKey,
     enabled: acpEnabled,
@@ -372,13 +378,32 @@ function NewConversation({
     refetchOnWindowFocus: false,
     staleTime: ({ state }) =>
       acpModelOption(state.data?.options) ? Infinity : 0,
+    initialData: () => {
+      if (acpSaved) return undefined;
+      const cached =
+        queries.getQueryData<Schema<"AcpOptionsPreview">>(acpBaseKey);
+      return acpModelOption(cached?.options) ? cached : undefined;
+    },
+    initialDataUpdatedAt: () =>
+      queries.getQueryState(acpBaseKey)?.dataUpdatedAt,
     queryFn: async ({ signal }) => {
-      const base = await result(
-        transport.client.GET("/api/acp-agents/{agent_id}/options", {
-          params: acpParams,
-          signal,
-        }),
-      );
+      const cachedBase =
+        queries.getQueryData<Schema<"AcpOptionsPreview">>(acpBaseKey);
+      const base = acpModelOption(cachedBase?.options)
+        ? cachedBase!
+        : await queries.fetchQuery<Schema<"AcpOptionsPreview">>({
+            queryKey: acpBaseKey,
+            retry: false,
+            staleTime: ({ state }) =>
+              acpModelOption(state.data?.options) ? Infinity : 0,
+            queryFn: ({ signal: baseSignal }) =>
+              result(
+                transport.client.GET("/api/acp-agents/{agent_id}/options", {
+                  params: acpParams,
+                  signal: baseSignal,
+                }),
+              ),
+          });
       const saved = draft.acp?.key === acpKey ? draft.acp.selection : undefined;
       if (
         saved?.scope === base.scope &&
@@ -398,6 +423,10 @@ function NewConversation({
             error.code !== "acp_option_invalid"
           )
             throw error;
+          await queries.invalidateQueries({
+            queryKey: acpBaseKey,
+            exact: true,
+          });
           if (
             !acpModelOption(base.options) &&
             Object.keys(saved.values ?? {}).some(
@@ -448,6 +477,13 @@ function NewConversation({
       };
       draft.save();
       queries.setQueryData(vars.queryKey, updated);
+    },
+    onError: (error, vars) => {
+      if (error instanceof ApiError && error.code === "acp_option_invalid")
+        void queries.invalidateQueries({
+          queryKey: ["acp-agent-options", vars.key],
+          exact: true,
+        });
     },
   });
   const resetAcpChange = acpChange.reset;

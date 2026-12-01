@@ -1124,11 +1124,19 @@ async def test_acp_presets_resolve_npx_adapters_and_options_cache_ttl_expires(
     )
     settings = HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data"), pricing_auto_update=False)
     async with open_harness_ui_app(settings, configuration_path=root, instrumentation=None) as app:
+        from a13n_harness_ui.acp_sessions import ACP_OPTIONS_CACHE_TTL_SECONDS
+
         first_preview = await app.acp_agent_options("acp-fixture", "project-main")
         assert len(app._acp_options_cache) == 1
         scope = next(iter(app._acp_options_cache))
         app._acp_options_cache[scope] = (app._acp_options_cache[scope][0] - 120.0, first_preview)
+        assert await app.acp_agent_options("acp-fixture", "project-main") is first_preview
+        app._acp_options_cache[scope] = (
+            app._acp_options_cache[scope][0] - ACP_OPTIONS_CACHE_TTL_SECONDS,
+            first_preview,
+        )
         refreshed_preview = await app.acp_agent_options("acp-fixture", "project-main")
+        assert refreshed_preview is not first_preview
         assert refreshed_preview.options == first_preview.options
 
         ordered_thread = await app.create_thread()
@@ -2180,3 +2188,75 @@ async def test_idle_acp_retains_selected_prewarm_and_reopens_recoverable_session
         await app._root_runs._prune_idle_acp()
         assert not app._acp_sessions.options(first)
         assert app._acp_sessions.options(pinned)[0].value == "plan"
+
+
+async def test_acp_preview_reuses_warm_session_across_option_edits_and_prunes_idle(tmp_path, monkeypatch):
+    from a13n_harness_ui import acp_sessions
+    from a13n_harness_ui.acp_sessions import AcpOptionPreviewChange, AcpOptionSelection
+    from a13n_harness_ui.app import open_harness_ui_app
+    from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
+
+    config = _ui_peer_config(tmp_path, "unique-session", "null-model")
+    settings = HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data"), pricing_auto_update=False)
+    async with open_harness_ui_app(settings, configuration_path=config, instrumentation=None) as app:
+        catalog = await app.acp_agent_options("acp-fixture", None)
+        scope = catalog.scope
+        initial_resident = app._acp_sessions._previews[scope].resident
+        assert initial_resident is not None
+        initial_session_id = initial_resident.session_id
+
+        mode_plan = await app.acp_agent_options(
+            "acp-fixture",
+            None,
+            AcpOptionPreviewChange(
+                selection=AcpOptionSelection(scope=scope),
+                change=AcpOptionChange(id="mode", value="plan"),
+            ),
+        )
+        assert mode_plan.selections == {"mode": "plan"}
+        assert app._acp_sessions._previews[scope].resident is initial_resident
+        assert app._acp_sessions._previews[scope].resident.session_id == initial_session_id
+
+        # A fresh draft dropping "mode" resets in place to default "chat" on the same warm session.
+        model_b = await app.acp_agent_options(
+            "acp-fixture",
+            None,
+            AcpOptionPreviewChange(
+                selection=AcpOptionSelection(scope=scope),
+                change=AcpOptionChange(id="model", value="b"),
+            ),
+        )
+        assert [(opt.id, opt.value) for opt in model_b.options] == [("mode", "chat"), ("model", "b")]
+        assert model_b.selections == {"model": "b"}
+        assert app._acp_sessions._previews[scope].resident is initial_resident
+
+        # Dropping a selection whose peer default was unselected ("") reopens cleanly.
+        reset_unselected = await app.acp_agent_options(
+            "acp-fixture",
+            None,
+            AcpOptionPreviewChange(
+                selection=AcpOptionSelection(scope=scope),
+                change=AcpOptionChange(id="mode", value="plan"),
+            ),
+        )
+        assert [(opt.id, opt.value) for opt in reset_unselected.options] == [("mode", "plan"), ("model", "")]
+        reopened = app._acp_sessions._previews[scope].resident
+        assert reopened is not None and reopened.session_id != initial_session_id
+
+        # If the idle preview process dies, the next option change recovers transparently.
+        await reopened.resources.aclose()
+        recovered = await app.acp_agent_options(
+            "acp-fixture",
+            None,
+            AcpOptionPreviewChange(
+                selection=AcpOptionSelection(scope=scope),
+                change=AcpOptionChange(id="model", value="a"),
+            ),
+        )
+        assert recovered.selections == {"model": "a"}
+        assert app._acp_sessions._previews[scope].resident is not None
+        assert app._acp_sessions._previews[scope].resident is not reopened
+
+        monkeypatch.setattr(acp_sessions, "_IDLE_SESSION_SECONDS", 0)
+        await app._root_runs._prune_idle_acp()
+        assert scope not in app._acp_sessions._previews

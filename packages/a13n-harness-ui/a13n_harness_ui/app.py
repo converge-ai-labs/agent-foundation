@@ -50,9 +50,9 @@ from a13n_harness_ui.acp_auth import (
     AcpPresetAuthRequest,
     acp_auth,
     auth_input_scope,
-    preview_acp_options,
 )
 from a13n_harness_ui.acp_sessions import (
+    ACP_OPTIONS_CACHE_TTL_SECONDS,
     AcpCommand,
     AcpOption,
     AcpOptionChange,
@@ -2033,10 +2033,11 @@ class HarnessUiApp:
             scope = acp_options_scope(resource, cwd)
             now = time.monotonic()
             if request is None and (cached := self._acp_options_cache.get(scope)) is not None:
-                if now - cached[0] < 60.0:
+                if now - cached[0] < ACP_OPTIONS_CACHE_TTL_SECONDS:
                     return cached[1]
                 self._acp_options_cache.pop(scope, None)
-            result = await preview_acp_options(resource, cwd, request)
+                await self._acp_sessions.retire_preview(scope)
+            result = await self._acp_sessions.preview_options(resource, cwd, request)
             if request is None and any(option.is_model for option in result.options):
                 if len(self._acp_options_cache) >= 32:
                     self._acp_options_cache.pop(next(iter(self._acp_options_cache)))
@@ -2067,6 +2068,7 @@ class HarnessUiApp:
             self._acp_auth_active.discard(scope)
             if request.action != "probe":
                 self._acp_options_cache.clear()
+                await self._acp_sessions.clear_previews()
 
     async def acp_auth_inputs(self, agent_id: str) -> tuple[McpInputRequestView, ...]:
         return await self._acp_input_requests(auth_input_scope(agent_id))

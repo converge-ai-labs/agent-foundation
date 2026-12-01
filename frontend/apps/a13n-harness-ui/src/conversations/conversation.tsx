@@ -1777,6 +1777,7 @@ function ConversationContent({
                         if (
                           acpOptionsEnabled &&
                           !acpActive &&
+                          !acpChange.isPending &&
                           (!modelOption ||
                             acpOptions.isStale ||
                             acpOptions.isError)

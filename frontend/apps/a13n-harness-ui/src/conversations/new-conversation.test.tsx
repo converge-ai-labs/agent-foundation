@@ -3360,6 +3360,113 @@ it("blocks sending while ACP options load, authenticate, update, or fail on New 
   expect(send.disabled).toBe(false);
 });
 
+it("reuses the loaded ACP starting catalog immediately when opening a new draft", async () => {
+  let optionGets = 0;
+  let optionPosts = 0;
+  const originalFetch = vi.mocked(globalThis.fetch).getMockImplementation()!;
+  vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
+    const request = input instanceof Request ? input : new Request(input, init);
+    const pathname = new URL(request.url).pathname;
+    if (pathname === "/api/selectors")
+      return json({
+        agents: [
+          {
+            agent_id: "acp-agy",
+            name: "Antigravity",
+            kind: "acp_agent",
+            preset: "antigravity",
+          },
+        ],
+        models: [],
+        environments: [
+          {
+            profile_id: "environment-native",
+            name: "Full Control",
+            mode: "full-control",
+          },
+        ],
+      });
+    if (pathname.endsWith("configuration-preview"))
+      return json({
+        configuration: {
+          project_id: null,
+          agent_source: { kind: "acp_agent", id: "acp-agy" },
+          environment_profile_id: "environment-native",
+        },
+      });
+    if (pathname === "/api/acp-agents/acp-agy/options") {
+      if (request.method === "GET") {
+        optionGets += 1;
+        return json({
+          scope: "s1",
+          options: [
+            {
+              id: "model",
+              name: "Model",
+              category: "model",
+              value: "m1",
+              choices: [
+                { name: "Model 1", value: "m1" },
+                { name: "Model 2", value: "m2" },
+              ],
+            },
+          ],
+          selections: {},
+        });
+      }
+      optionPosts += 1;
+      return json({
+        scope: "s1",
+        options: [
+          {
+            id: "model",
+            name: "Model",
+            category: "model",
+            value: "m2",
+            choices: [
+              { name: "Model 1", value: "m1" },
+              { name: "Model 2", value: "m2" },
+            ],
+          },
+        ],
+        selections: { model: "m2" },
+      });
+    }
+    return originalFetch(input, init);
+  });
+
+  const user = userEvent.setup();
+  const first = mount();
+  const trigger = await screen.findByRole("button", {
+    name: "Agent & Model settings",
+  });
+  await waitFor(() => expect(trigger.textContent).toContain("Model 1"));
+  expect(optionGets).toBe(1);
+
+  await user.click(trigger);
+  await user.click(await screen.findByRole("button", { name: "Model" }));
+  await user.click(await screen.findByRole("button", { name: "Model 2" }));
+  await waitFor(() => expect(trigger.textContent).toContain("Model 2"));
+  expect(optionPosts).toBe(1);
+
+  first.unmount();
+  localStorage.clear();
+  creations = new NewDraftStore();
+  const next = creations.get(drafts);
+  drafts.set(next.threadId, next.composer);
+  mount();
+  const nextTrigger = await screen.findByRole("button", {
+    name: "Agent & Model settings",
+  });
+  expect(nextTrigger.textContent).toContain("Model 1");
+  expect(nextTrigger.querySelector("[data-acp-loading]")).toBeNull();
+  const send = screen.getByRole("button", {
+    name: "Send",
+  }) as HTMLButtonElement;
+  expect(send.title).not.toBe("Loading Antigravity options…");
+  expect(optionGets).toBe(1);
+});
+
 it("prioritizes preview loading over coordinator warnings when coordinatorByDefault is enabled", async () => {
   let resolvePreview!: (response: Response) => void;
   const originalFetch = vi.mocked(globalThis.fetch).getMockImplementation()!;

@@ -27,7 +27,7 @@ export function useAcpOptions(
   continuation?: string | null,
 ) {
   const { client } = useTransport();
-  return useQuery({
+  return useQuery<Schema<"AcpOption">[]>({
     queryKey: [
       "thread",
       threadId,
@@ -38,6 +38,7 @@ export function useAcpOptions(
     enabled: enabled && !active,
     retry: false,
     refetchOnWindowFocus: false,
+    staleTime: ({ state }) => (acpModelOption(state.data) ? Infinity : 0),
     queryFn: ({ signal }) =>
       result(
         client.GET("/api/threads/{thread_id}/acp-options", {
