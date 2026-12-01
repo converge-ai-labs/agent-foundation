@@ -1,7 +1,8 @@
 """Opt-in public EIP VM integration: python3 vm_linux.py BINARY BACKEND.
 
 Requires Linux KVM and the selected SDK feature. The test allocates 1 GiB of
-guest memory. Strip debug binaries before testing to reduce bootstrap I/O.
+guest memory by default; use --memory-mib 512 to exercise an embedded slim worker
+in a smaller guest. Strip debug binaries before testing to reduce bootstrap I/O.
 """
 
 import argparse
@@ -50,7 +51,7 @@ def image_cache_artifacts(cache):
     return artifacts
 
 
-def verify(binary, backend):
+def verify(binary, backend, memory_mib):
     with tempfile.TemporaryDirectory(prefix="a13n-vm-public-") as temporary:
         root = Path(temporary)
         device = Device(
@@ -71,7 +72,7 @@ def verify(binary, backend):
                     "backend": backend,
                     "image": "mirror.gcr.io/library/ubuntu:24.04",
                     "cpus": 1,
-                    "memory_mib": 1024,
+                    "memory_mib": memory_mib,
                     "mounts": [],
                 },
             }
@@ -235,5 +236,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("binary")
     parser.add_argument("backend", choices=["boxlite", "microsandbox"])
+    parser.add_argument("--memory-mib", type=int, default=1024)
     arguments = parser.parse_args()
-    verify(str(Path(arguments.binary).resolve()), arguments.backend)
+    verify(str(Path(arguments.binary).resolve()), arguments.backend, arguments.memory_mib)

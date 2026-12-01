@@ -66,7 +66,6 @@ impl Runtime {
         let directory = tempfile::Builder::new()
             .prefix("session-")
             .tempdir_in(parent)?;
-        let executable = std::env::current_exe()?;
         protected.push(state.generation().to_path_buf());
         super::vm::persist_backend(directory.path(), vm.backend)?;
         let directory = directory.keep();
@@ -95,7 +94,7 @@ impl Runtime {
                     &vm,
                     worker,
                     &directory,
-                    &executable,
+                    None,
                     &config.sandbox,
                     &config.grant_sources,
                     &protected,

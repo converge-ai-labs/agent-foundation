@@ -107,7 +107,18 @@ Pass this object as `session.open.configuration` on a Device with inherited netw
 }
 ```
 
+Official Linux VM releases and sandbox images embed a slim Envd executable for the guest. The host daemon stages that worker for each VM Session; host desktop and VM features stay in the distributed executable. Local builds that omit the embedded worker stage the running Envd executable instead.
+
 The example allocates 1 GiB of guest memory. BoxLite 0.14.1 streams the worker executable into the guest root filesystem without staging a complete archive in guest temporary storage. Size guest memory for the workload and leave room on the VM filesystem for the worker executable.
+
+To build the same single-binary layout locally, first build and stage the slim worker. The release profile already strips both binaries:
+
+```bash
+cargo build --release --locked -p a13n-envd --no-default-features --features ""
+cp target/release/a13n-envd target/release/a13n-envd-guest-worker
+A13N_ENVD_GUEST_WORKER_BINARY="$PWD/target/release/a13n-envd-guest-worker" \
+  cargo build --release --locked -p a13n-envd --features vm
+```
 
 VM startup errors distinguish invalid configuration, unsupported backends, timeouts and runtime failures. A bootstrap-copy failure reports the backend, configured `memory_mib`, worker size and a storage-specific remedy. The `a13n-envd.vm_start_failed` JSON diagnostic on stderr includes the failed stage and the SDK cause; bootstrap tokens are never logged.
 
@@ -132,7 +143,7 @@ A13N_ENVD_TEST_BINARY="$PWD/target/debug/a13n-envd-vm-test" \
   uv run --locked pytest packages/a13n-envd-client/tests/eip/test_vm_e2e.py
 ```
 
-The stripped copy reduces the data copied during bootstrap and keeps Cargo's original binary intact.
+The stripped copy reduces the data copied during bootstrap and keeps Cargo's original binary intact. To exercise the embedded worker in a 512 MiB guest, run `vm_linux.py` against the two-stage `target/release/a13n-envd` with `--memory-mib 512`.
 
 ## Rust integration boundary
 
