@@ -80,8 +80,8 @@
   max-height: none;
   border-radius: var(--a13n-radius-group);
 }
-/* A field takes the whole row; short values (numbers and choices) pair up,
-   so a URL or key is never squeezed beside its neighbour. */
+/* Fields use the whole row; only short numeric inputs pair up. Choices
+   already arrange their label and control side by side within that row. */
 .schemaFields {
   container-type: inline-size;
   display: grid;

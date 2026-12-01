@@ -4816,5 +4816,8 @@
   "Model provider built-in. Used first when supported and unrestricted; otherwise falls back to Host backends below.": "Model provider built-in. Used first when supported and unrestricted; otherwise falls back to Host backends below.",
   "Domain restrictions or tool permissions require a Host backend.": "Domain restrictions or tool permissions require a Host backend.",
   "Add an eligible Host backend to enable this tool.": "Add an eligible Host backend to enable this tool.",
-  "A selected backend is unavailable or does not support this operation and its restrictions.": "A selected backend is unavailable or does not support this operation and its restrictions."
+  "A selected backend is unavailable or does not support this operation and its restrictions.": "A selected backend is unavailable or does not support this operation and its restrictions.",
+  "Authentication configuration": "Authentication configuration",
+  "Choose the application and permissions to use. Account credentials and instance details are entered securely on Composio.": "Choose the application and permissions to use. Account credentials and instance details are entered securely on Composio.",
+  "Composio managed OAuth 2.0": "Composio managed OAuth 2.0"
 }

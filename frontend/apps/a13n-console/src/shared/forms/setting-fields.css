@@ -83,6 +83,28 @@
     grid-column: 1 / -1;
   }
 
+  /* Stack choices in narrow containers, including dialogs and nested schemas. */
+  @container (width < 420px) {
+    &:has(> [role="combobox"]) {
+      grid-template-columns: minmax(0, 1fr);
+      row-gap: 4px;
+
+      > :is(
+        [data-slot="field-label"],
+        [data-slot="field-label-row"],
+        [role="combobox"],
+        [data-slot="field-description"]
+      ) {
+        grid-column: 1;
+        grid-row: auto;
+        justify-self: start;
+      }
+      > [role="combobox"] {
+        max-width: 100%;
+      }
+    }
+  }
+
   /* Short numeric settings keep room for their explanation on small screens. */
   @media (width < 640px) {
     &[data-field-layout="setting"] {

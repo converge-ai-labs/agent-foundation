@@ -219,7 +219,7 @@ export function SchemaFields({
               key={key}
               placeholder={t("Select…")}
               value={typeof current === "string" ? current : undefined}
-              className={`min-w-0 ${styles.short}`}
+              className="min-w-0"
               required={required}
               onValueChange={(next) => change(key, next)}
               label={label}
