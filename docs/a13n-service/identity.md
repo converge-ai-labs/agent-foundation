@@ -36,7 +36,7 @@ Manage existing principals' access via `GET /api/v1/organizations/{organization_
 Issue personal keys in **API keys** (`POST /api/v1/users/me/keys` with `{name, workspace_id, expires_at?}`, login session required). Copy the returned `secret` once and send it as `Authorization: Bearer $A13N_API_KEY`:
 
 ```sh
-curl "$A13N_URL/api/v1/workspaces/$WORKSPACE_ID" -H "Authorization: Bearer $A13N_API_KEY"
+curl "${A13N_SERVICE_URL%/}/api/v1/workspaces/$WORKSPACE_ID" -H "Authorization: Bearer $A13N_API_KEY"
 ```
 
 Revoke keys via `DELETE /api/v1/users/me/keys/{key_id}` (or `/api/v1/workspaces/{workspace_id}/keys` as workspace admin) with `If-Match`.

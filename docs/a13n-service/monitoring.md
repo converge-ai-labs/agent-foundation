@@ -71,7 +71,7 @@ Start with the Operations dashboard and the optional realtime alerts in the capa
 Inspect token totals, cache rates, and USD spend in Console under **Insights → Usage** (with per-member filtering for workspace admins), or query the API over a half-open `[start, end)` RFC 3339 window (up to 366 days):
 
 ```sh
-curl --get "$A13N_URL/api/v1/usage/overview" \
+curl --get "${A13N_SERVICE_URL%/}/api/v1/usage/overview" \
   -H "Authorization: Bearer $A13N_API_KEY" \
   --data-urlencode "start=$START" \
   --data-urlencode "end=$END" \

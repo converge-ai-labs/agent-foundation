@@ -55,7 +55,7 @@ When a thread has no `workspace` mount, Service reserves an instance from the ag
 Create a template via API:
 
 ```sh
-curl -sS -X POST "$A13N_URL/api/v1/environment-templates" \
+curl -sS -X POST "${A13N_SERVICE_URL%/}/api/v1/environment-templates" \
   -H "Authorization: Bearer $A13N_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"name":"Python sandbox","provider_id":"eprov_...",
@@ -111,7 +111,7 @@ In Console, open **Environments → Instances → Create environment → Configu
 Via API (requires provider `write` permission):
 
 ```sh
-curl -sS -X POST "$A13N_URL/api/v1/environments" \
+curl -sS -X POST "${A13N_SERVICE_URL%/}/api/v1/environments" \
   -H "Authorization: Bearer $A13N_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"name":"Shared workbench","provider_id":"eprov_...",
@@ -126,7 +126,7 @@ Directly configured instances own their lifecycle policy. When both `idle_policy
 Create an instance from a saved template (requires provider `run` permission). Omit `idle_policy` to inherit the template's timers live, or include `idle_policy` to override them for this instance:
 
 ```sh
-curl -sS -X POST "$A13N_URL/api/v1/environments" \
+curl -sS -X POST "${A13N_SERVICE_URL%/}/api/v1/environments" \
   -H "Authorization: Bearer $A13N_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"template_id":"envtpl_...","name":"Shared data",
@@ -202,7 +202,7 @@ Finish active runs and remove thread mounts before deleting an instance. In Cons
 Attach an existing instance to a thread using the **thread's** ETag:
 
 ```sh
-curl -sS -X POST "$A13N_URL/api/v1/threads/$THREAD/environments" \
+curl -sS -X POST "${A13N_SERVICE_URL%/}/api/v1/threads/$THREAD/environments" \
   -H "Authorization: Bearer $A13N_API_KEY" \
   -H "Content-Type: application/json" -H "If-Match: $THREAD_ETAG" \
   -d "{\"name\":\"data\",\"environment_id\":\"$ENVIRONMENT\"}"
@@ -261,7 +261,7 @@ If Service workers can reach your computer directly over HTTPS (or loopback HTTP
 3. Register it with workspace `write` permission:
 
 ```sh
-curl -sS -X POST "$A13N_URL/api/v1/environments" \
+curl -sS -X POST "${A13N_SERVICE_URL%/}/api/v1/environments" \
   -H "Authorization: Bearer $A13N_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"endpoint":"https://build-box.example.com:8443","token":"YOUR_ENVD_TOKEN","name":"Build box"}'

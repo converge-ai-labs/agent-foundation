@@ -10,7 +10,7 @@ description: 创建独立的版本化文件记忆与 Mem0 语义记录记忆，�
 具备工作区 `write` 权限时，创建 PostgreSQL 文件记忆存储（`guidance.system_preset` 支持 `"general"` 或 `"journal"`）：
 
 ```sh
-curl -X POST "$A13N_URL/api/v1/memories" \
+curl -X POST "${A13N_SERVICE_URL%/}/api/v1/memories" \
   -H "Authorization: Bearer $A13N_API_KEY" -H "Content-Type: application/json" \
   -d '{"name": "Team conventions", "type": "postgres",
        "guidance": {"system_preset": "general", "custom": "Record decisions with their reason.", "timezone": "UTC"},
@@ -38,7 +38,7 @@ curl -X POST "$A13N_URL/api/v1/memories" \
 2. **创建记录记忆：**
 
 ```sh
-curl -X POST "$A13N_URL/api/v1/memories" \
+curl -X POST "${A13N_SERVICE_URL%/}/api/v1/memories" \
   -H "Authorization: Bearer $A13N_API_KEY" -H "Content-Type: application/json" \
   -d '{"name": "User facts", "type": "mem0_platform", "provider_id": "memprov_...",
        "guide": "Record one stable fact about the user per record."}'
@@ -53,7 +53,7 @@ curl -X POST "$A13N_URL/api/v1/memories" \
 携带**线程**的 `If-Match` 在单个线程上挂载最多 8 个独立记忆（也可在智能体 `config.memory_mounts` 中设置默认挂载）：
 
 ```sh
-curl -X POST "$A13N_URL/api/v1/threads/$THREAD/memories" \
+curl -X POST "${A13N_SERVICE_URL%/}/api/v1/threads/$THREAD/memories" \
   -H "Authorization: Bearer $A13N_API_KEY" -H "Content-Type: application/json" -H "If-Match: $THREAD_ETAG" \
   -d '{"name": "team", "memory_id": "mem_...", "access": "write"}'
 ```

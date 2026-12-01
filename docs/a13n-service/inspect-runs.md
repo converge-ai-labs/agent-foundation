@@ -44,7 +44,7 @@ Analysis requires a trace query backend. Starting it automatically maintains the
 Use `attribute` in `POST /api/v1/finding-analyses` to filter by the same non-`a13n.` root-span attributes as the Traces list. Specify up to eight `key:value` selectors; all must match, and values can contain colons. For custom business keys such as `order.id`, record them on the root span; Session and Run labels stay separate.
 
 ```sh
-curl -fsS "$A13N_URL/api/v1/finding-analyses" \
+curl -fsS "${A13N_SERVICE_URL%/}/api/v1/finding-analyses" \
   -H "Authorization: Bearer $A13N_API_KEY" \
   -H 'Content-Type: application/json' \
   -H 'Idempotency-Key: analyze-order-123' \

@@ -27,7 +27,7 @@ description: 在 Service 工作空间中配置 Webhook 接收端点，校验 HMA
 将 `AGENT` 设为已有 agent 的 ID，`WEBHOOK_URL` 设为接收端的 HTTPS 地址。此请求使用 admin key：
 
 ```sh
-curl -sS -X POST "$A13N_URL/api/v1/subscriptions" \
+curl -sS -X POST "${A13N_SERVICE_URL%/}/api/v1/subscriptions" \
   -H "Authorization: Bearer $A13N_API_KEY" \
   -H "Content-Type: application/json" \
   -d "{\"name\": \"Run outcomes\", \"url\": \"$WEBHOOK_URL\", \

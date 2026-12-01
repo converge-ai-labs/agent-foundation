@@ -7,10 +7,10 @@ description: Service HTTP API 的鉴权请求头、工作区路由、Idempotency
 
 ## 认证
 
-在请求头中携带[工作区 API 密钥](identity.md#api-keys)（`Authorization: Bearer $A13N_API_KEY`）：
+将 `A13N_SERVICE_URL` 设为部署的基础 URL（例如 `https://service.example.com`），将 `A13N_API_KEY` 设为[工作区 API 密钥](identity.md#api-keys)。在请求头中以 Bearer 令牌的形式发送密钥：
 
 ```sh
-curl -i "$A13N_URL/api/v1/agents" -H "Authorization: Bearer $A13N_API_KEY"
+curl -i "${A13N_SERVICE_URL%/}/api/v1/agents" -H "Authorization: Bearer $A13N_API_KEY"
 ```
 
 使用登录 Cookie（`/api/v1/auth/login`）的浏览器客户端在发起非 `GET`/`HEAD`/`OPTIONS` 请求时须携带 `X-CSRF-Token`，且 `Origin` 须匹配 `server.public_url`。账号设置、签发密钥与发送邀请必须使用登录会话。
@@ -29,7 +29,7 @@ curl -i "$A13N_URL/api/v1/agents" -H "Authorization: Bearer $A13N_API_KEY"
 
 ```sh
 ETAG='"ap_example:1"'
-curl -i -X PATCH "$A13N_URL/api/v1/agents/ap_example" \
+curl -i -X PATCH "${A13N_SERVICE_URL%/}/api/v1/agents/ap_example" \
   -H "Authorization: Bearer $A13N_API_KEY" \
   -H "Content-Type: application/json" -H "If-Match: $ETAG" \
   -d '{"description": "Answers billing questions"}'

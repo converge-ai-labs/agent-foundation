@@ -96,10 +96,10 @@ Search runs offline over titles, headings and Markdown bundled with the installe
 
 For a skill import, use HTTP for the ZIP bytes, then MCP for the JSON resource operation. Your client needs its own HTTP or shell capability and a key with the required permissions.
 
-Set `A13N_URL` to the Service origin, `A13N_API_KEY` to the workspace key, and `UPLOAD_KEY` to a fresh key for this upload. Keep it for retries. With a valid local `release-notes.zip` [skill package](skills.md#add-a-skill), run:
+Set `A13N_SERVICE_URL` to the Service origin, `A13N_API_KEY` to the workspace key, and `UPLOAD_KEY` to a fresh key for this upload. Keep it for retries. With a valid local `release-notes.zip` [skill package](skills.md#add-a-skill), run:
 
 ```sh
-curl --fail-with-body "$A13N_URL/api/v1/uploads" \
+curl --fail-with-body "${A13N_SERVICE_URL%/}/api/v1/uploads" \
   -H "Authorization: Bearer $A13N_API_KEY" \
   -H "Idempotency-Key: $UPLOAD_KEY" -F file=@release-notes.zip
 ```
@@ -114,7 +114,7 @@ To download a revision, set `SKILL_ID` and `REVISION_ID` to its returned identif
 
 ```sh
 curl --fail-with-body \
-  "$A13N_URL/api/v1/skills/$SKILL_ID/revisions/$REVISION_ID/content" \
+  "${A13N_SERVICE_URL%/}/api/v1/skills/$SKILL_ID/revisions/$REVISION_ID/content" \
   -H "Authorization: Bearer $A13N_API_KEY" -o downloaded-release-notes.zip
 ```
 
@@ -125,7 +125,7 @@ See [uploads and assets](files-and-webhooks.md#uploads) for upload limits and me
 Use MCP to select an agent; use HTTP to submit its input. Set `AGENT_ID` to that agent's ID and `MESSAGE_KEY` to a new key for this message. The workspace key must authorize execution. Reuse `MESSAGE_KEY` only when retrying the same submission:
 
 ```sh
-curl --fail-with-body "$A13N_URL/api/v1/threads" \
+curl --fail-with-body "${A13N_SERVICE_URL%/}/api/v1/threads" \
   -H "Authorization: Bearer $A13N_API_KEY" \
   -H "Content-Type: application/json" -H "Idempotency-Key: $MESSAGE_KEY" \
   -d "{\"agent_id\":\"$AGENT_ID\",\"payload\":{\"content\":[{\"type\":\"text\",\"text\":\"Summarize these notes.\"}]}}"
@@ -134,9 +134,9 @@ curl --fail-with-body "$A13N_URL/api/v1/threads" \
 Save `thread.id` and `entry.id` as `THREAD_ID` and `ENTRY_ID`. While input is queued, the response's `run` may be null. Read the entry until `assigned_run_id` identifies its run, then set `RUN_ID` and read that run:
 
 ```sh
-curl --fail-with-body "$A13N_URL/api/v1/threads/$THREAD_ID/inbox/$ENTRY_ID" \
+curl --fail-with-body "${A13N_SERVICE_URL%/}/api/v1/threads/$THREAD_ID/inbox/$ENTRY_ID" \
   -H "Authorization: Bearer $A13N_API_KEY"
-curl --fail-with-body "$A13N_URL/api/v1/runs/$RUN_ID" \
+curl --fail-with-body "${A13N_SERVICE_URL%/}/api/v1/runs/$RUN_ID" \
   -H "Authorization: Bearer $A13N_API_KEY"
 ```
 

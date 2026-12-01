@@ -10,10 +10,10 @@ Service 实时会话让客户端连接到使用原生实时模型的 Agent。语
 为 Agent 选择使用实时调用 API 的[模型](models.md)作为主模型。在应用后端使用具备 `run` 权限的[工作区 API 密钥](connect-application.md)，先查询能力，再申请一次性票据：
 
 ```bash
-curl -fsS "$A13N_URL/api/v1/realtime?agent_id=$AGENT_ID" \
+curl -fsS "${A13N_SERVICE_URL%/}/api/v1/realtime?agent_id=$AGENT_ID" \
   -H "Authorization: Bearer $A13N_API_KEY"
 
-curl -fsS "$A13N_URL/api/v1/realtime/sessions" \
+curl -fsS "${A13N_SERVICE_URL%/}/api/v1/realtime/sessions" \
   -H "Authorization: Bearer $A13N_API_KEY" -H 'Content-Type: application/json' \
   -d "{\"agent_id\":\"$AGENT_ID\",\"transport\":\"websocket\"}"
 ```

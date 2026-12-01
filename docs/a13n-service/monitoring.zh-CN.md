@@ -71,7 +71,7 @@ metrics_port = 9464
 在 Console 打开 **Insights → Usage** 查看 Token 总量、缓存命中率与 USD 预估费用（工作区管理员支持按成员筛选），或在左闭右开 `[start, end)` RFC 3339 时间窗（最长 366 天）内通过 API 查询：
 
 ```sh
-curl --get "$A13N_URL/api/v1/usage/overview" \
+curl --get "${A13N_SERVICE_URL%/}/api/v1/usage/overview" \
   -H "Authorization: Bearer $A13N_API_KEY" \
   --data-urlencode "start=$START" \
   --data-urlencode "end=$END" \

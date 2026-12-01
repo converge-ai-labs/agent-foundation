@@ -100,7 +100,7 @@ Service 会避免同一计划重复执行未完成的工作：如果前一次触
 如需通过 API 立即触发一次手动测试运行：
 
 ```bash
-curl -X POST "$A13N_URL/api/v1/schedules/sched_abc123/dispatch" \
+curl -X POST "${A13N_SERVICE_URL%/}/api/v1/schedules/sched_abc123/dispatch" \
   -H "Authorization: Bearer $A13N_API_KEY" \
   -H "If-Match: $SCHEDULE_ETAG" \
   -H "Idempotency-Key: $(uuidgen)" \

@@ -10,7 +10,7 @@ Mount standalone **File memories** (PostgreSQL-backed Markdown trees with revisi
 Create a PostgreSQL-backed file store (`write` permission required; `guidance.system_preset` accepts `"general"` or `"journal"`):
 
 ```sh
-curl -X POST "$A13N_URL/api/v1/memories" \
+curl -X POST "${A13N_SERVICE_URL%/}/api/v1/memories" \
   -H "Authorization: Bearer $A13N_API_KEY" -H "Content-Type: application/json" \
   -d '{"name": "Team conventions", "type": "postgres",
        "guidance": {"system_preset": "general", "custom": "Record decisions with their reason.", "timezone": "UTC"},
@@ -38,7 +38,7 @@ Inspect, edit, or restore versioned files (64 KiB max per file, 32 MiB per memor
 2. **Create the record memory:**
 
 ```sh
-curl -X POST "$A13N_URL/api/v1/memories" \
+curl -X POST "${A13N_SERVICE_URL%/}/api/v1/memories" \
   -H "Authorization: Bearer $A13N_API_KEY" -H "Content-Type: application/json" \
   -d '{"name": "User facts", "type": "mem0_platform", "provider_id": "memprov_...",
        "guide": "Record one stable fact about the user per record."}'
@@ -53,7 +53,7 @@ At run start, `recall` (default `true`) injects the top matching records (`memor
 Attach up to 8 standalone memories per thread using the **thread's** `If-Match` (or set agent-wide defaults in `agent.config.memory_mounts`):
 
 ```sh
-curl -X POST "$A13N_URL/api/v1/threads/$THREAD/memories" \
+curl -X POST "${A13N_SERVICE_URL%/}/api/v1/threads/$THREAD/memories" \
   -H "Authorization: Bearer $A13N_API_KEY" -H "Content-Type: application/json" -H "If-Match: $THREAD_ETAG" \
   -d '{"name": "team", "memory_id": "mem_...", "access": "write"}'
 ```

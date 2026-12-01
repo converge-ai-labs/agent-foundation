@@ -65,7 +65,7 @@ All write operations (creating agents, updating models, saving schedules) requir
 Developers can invoke Composer programmatically via the Service HTTP API using a workspace API key:
 
 ```bash
-curl --fail-with-body -sS -X POST "$A13N_URL/api/v1/agent-composer" \
+curl --fail-with-body -sS -X POST "${A13N_SERVICE_URL%/}/api/v1/agent-composer" \
   -H "Authorization: Bearer $A13N_API_KEY" \
   -H "Content-Type: application/json" \
   -o composer.json

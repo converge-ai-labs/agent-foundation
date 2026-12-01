@@ -16,7 +16,7 @@ description: 在 Console 中查看沙箱环境的实时 CPU、内存、磁盘与
 
 Local Cache 将样本保存在负责采集的 Service 进程内存中。Redis 协调所有权和跨副本查询。进程重启或所有权变化可能丢失历史；需要跨这些事件保留数据时，应使用外部后端。
 
-也可以通过 HTTP 查询最近 15 分钟。将 `A13N_URL` 设为 Service origin，`A13N_API_KEY` 设为具有读取权限的工作空间密钥，`ENVIRONMENT_ID` 设为已选择的环境 ID。私有环境还要求所有者或管理员权限。以下 shell 示例使用 `curl` 和 `date` 输出的 Unix 秒级时间戳：
+也可以通过 HTTP 查询最近 15 分钟。将 `A13N_SERVICE_URL` 设为 Service origin，`A13N_API_KEY` 设为具有读取权限的工作空间密钥，`ENVIRONMENT_ID` 设为已选择的环境 ID。私有环境还要求所有者或管理员权限。以下 shell 示例使用 `curl` 和 `date` 输出的 Unix 秒级时间戳：
 
 ```sh
 END=$(date +%s)
@@ -25,7 +25,7 @@ curl --fail-with-body --silent --show-error \
   -H "Authorization: Bearer $A13N_API_KEY" \
   -H 'Content-Type: application/json' \
   --data "{\"metric\":\"system_memory_used_bytes\",\"history\":\"temporary\",\"start\":$START,\"end\":$END,\"step\":60}" \
-  "${A13N_URL%/}/api/v1/environments/$ENVIRONMENT_ID/metrics/query"
+  "${A13N_SERVICE_URL%/}/api/v1/environments/$ENVIRONMENT_ID/metrics/query"
 ```
 
 使用 Local Cache 时，检查 `observation.status` 和 `history.series`。保存监控绑定后，可通过观察图表是否出现最新采样点来确认数据采集链路已打通。图表持续为空时，先检查选中的数据源、目标就绪状态和采样器。使用 pull 数据源时，还要检查 `GET /api/v1/environments/{environment_id}/metrics/collector` 和采集器的目标状态。

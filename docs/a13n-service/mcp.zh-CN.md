@@ -96,10 +96,10 @@ API 工具结果包含 `status`、`headers` 和未经改写的 JSON `body`。原
 
 导入 skill 时，先用 HTTP 传 ZIP 字节，再用 MCP 执行 JSON 资源操作。客户端需要自己的 HTTP 或 shell 能力，以及具备相应权限的 key。
 
-将 `A13N_URL` 设为 Service 地址，`A13N_API_KEY` 设为工作空间 key，`UPLOAD_KEY` 设为本次上传的新键，并在重试时保留。准备有效的本地 `release-notes.zip` [skill 包](skills.md#add-a-skill)，执行：
+将 `A13N_SERVICE_URL` 设为 Service 地址，`A13N_API_KEY` 设为工作空间 key，`UPLOAD_KEY` 设为本次上传的新键，并在重试时保留。准备有效的本地 `release-notes.zip` [skill 包](skills.md#add-a-skill)，执行：
 
 ```sh
-curl --fail-with-body "$A13N_URL/api/v1/uploads" \
+curl --fail-with-body "${A13N_SERVICE_URL%/}/api/v1/uploads" \
   -H "Authorization: Bearer $A13N_API_KEY" \
   -H "Idempotency-Key: $UPLOAD_KEY" -F file=@release-notes.zip
 ```
@@ -114,7 +114,7 @@ curl --fail-with-body "$A13N_URL/api/v1/uploads" \
 
 ```sh
 curl --fail-with-body \
-  "$A13N_URL/api/v1/skills/$SKILL_ID/revisions/$REVISION_ID/content" \
+  "${A13N_SERVICE_URL%/}/api/v1/skills/$SKILL_ID/revisions/$REVISION_ID/content" \
   -H "Authorization: Bearer $A13N_API_KEY" -o downloaded-release-notes.zip
 ```
 
@@ -125,7 +125,7 @@ curl --fail-with-body \
 用 MCP 选择 agent，用 HTTP 提交输入。将 `AGENT_ID` 设为该 agent 的 ID，`MESSAGE_KEY` 设为这条消息的新键。工作空间 key 必须有执行权限。只在重试同一次提交时复用 `MESSAGE_KEY`：
 
 ```sh
-curl --fail-with-body "$A13N_URL/api/v1/threads" \
+curl --fail-with-body "${A13N_SERVICE_URL%/}/api/v1/threads" \
   -H "Authorization: Bearer $A13N_API_KEY" \
   -H "Content-Type: application/json" -H "Idempotency-Key: $MESSAGE_KEY" \
   -d "{\"agent_id\":\"$AGENT_ID\",\"payload\":{\"content\":[{\"type\":\"text\",\"text\":\"Summarize these notes.\"}]}}"
@@ -134,9 +134,9 @@ curl --fail-with-body "$A13N_URL/api/v1/threads" \
 将 `thread.id` 和 `entry.id` 保存为 `THREAD_ID` 和 `ENTRY_ID`。输入排队时，响应中的 `run` 可能为 null。读取条目，直到 `assigned_run_id` 指出对应运行，再设置 `RUN_ID` 并读取运行：
 
 ```sh
-curl --fail-with-body "$A13N_URL/api/v1/threads/$THREAD_ID/inbox/$ENTRY_ID" \
+curl --fail-with-body "${A13N_SERVICE_URL%/}/api/v1/threads/$THREAD_ID/inbox/$ENTRY_ID" \
   -H "Authorization: Bearer $A13N_API_KEY"
-curl --fail-with-body "$A13N_URL/api/v1/runs/$RUN_ID" \
+curl --fail-with-body "${A13N_SERVICE_URL%/}/api/v1/runs/$RUN_ID" \
   -H "Authorization: Bearer $A13N_API_KEY"
 ```
 
