@@ -419,14 +419,8 @@ class SessionHub:
                 watched = self.sessions.get(reader.scope)
                 if watched is not None:
                     return self._subscription(watched, reader)
-            prepared, threads = await self._prepare_watch(reader.scope)
+            watched = await self._watch(reader.scope)
             async with self.lock:
-                watched = self.sessions.get(reader.scope)
-                if watched is None:
-                    watched = self.sessions[reader.scope] = prepared
-                    for thread_id, watch, cursor in threads:
-                        watched.threads[thread_id] = watch
-                        self._add(thread_id, reader.scope, cursor)
                 return self._subscription(watched, reader)
 
     def leave(self, reader: Reader) -> None:
@@ -451,6 +445,17 @@ class SessionHub:
     def nudge(self) -> None:
         """Refresh now: a reader met a run or attempt it does not follow yet."""
         self.nudged.set()
+
+    async def _watch(self, scope: Scope) -> Watched:
+        prepared, threads = await self._prepare_watch(scope)
+        async with self.lock:
+            watched = self.sessions.get(scope)
+            if watched is None:
+                watched = self.sessions[scope] = prepared
+                for thread_id, watch, cursor in threads:
+                    watched.threads[thread_id] = watch
+                    self._add(thread_id, scope, cursor)
+            return watched
 
     async def _prepare_watch(self, scope: Scope) -> tuple[Watched, list[tuple[str, Watch, str]]]:
         async with short_session(self.runtime.storage) as session:
