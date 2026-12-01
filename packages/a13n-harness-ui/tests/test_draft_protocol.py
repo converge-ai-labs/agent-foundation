@@ -23,7 +23,7 @@ from .test_host_git import git, repository
 from .test_interactive_protocol import frame_until, listener, listener_with_app
 from .test_shared_drafts import replica, sync
 
-pytestmark = pytest.mark.anyio
+pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("migrated_databases")]
 
 
 async def join(connection: ClientConnection) -> dict[str, Any]:

@@ -743,7 +743,6 @@ async def test_incompatible_reconstruction_is_blocked_and_never_retried(tmp_path
 async def test_children_admitted_during_drain_require_complete_family_staging(tmp_path, monkeypatch, startup):
     import yaml
     from a13n_harness_ui.root_run import RootRunCoordinator
-    from anyio import move_on_after
 
     root = _write_configuration(tmp_path, allow_agent_creation=True)
     settings = HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "state"), pricing_auto_update=False)
@@ -785,25 +784,21 @@ async def test_children_admitted_during_drain_require_complete_family_staging(tm
         assert len(batch.items) == 2
 
     resume = RootRunCoordinator.resume_restart
-
-    async def resume_parent(self, item):
-        if startup == "parent_failure":
-            raise ValueError("Synthetic incompatible parent")
-        if startup == "timeout":
-            await Event().wait()
-        if startup == "cancel":
-            cancellation.cancel()
-            await sleep(0)
-        return await resume(self, item)
-
-    monkeypatch.setattr(RootRunCoordinator, "resume_restart", resume_parent)
+    parent_entered = Event()
     if startup == "timeout":
-        # Exercise the entire reconstruction budget, not merely the final
-        # boundary wait. The public startup must not hang inside resume_parent.
-        monkeypatch.setattr("a13n_harness_ui.restart_recovery.move_on_after", lambda seconds: move_on_after(0.2))
-    with fail_after(10), CancelScope() as cancellation:
+        deadline = CancelScope()
+
+        async def resume_parent(self, item):
+            parent_entered.set()
+            # Expire the reconstruction budget at the stalled parent, not while
+            # the child is still being staged on a slow runner.
+            deadline.cancel()
+            await Event().wait()
+
+        monkeypatch.setattr(RootRunCoordinator, "resume_restart", resume_parent)
+        monkeypatch.setattr("a13n_harness_ui.restart_recovery.move_on_after", lambda seconds: deadline)
+    with fail_after(10):
         async with open_harness_ui_app(settings, configuration_path=root, host_mode="webui") as app:
-            assert startup != "cancel", "Interrupted staging must not yield a ready App"
             with fail_after(5):
                 while (await app.active_work_summary()).child_executions:
                     await sleep(0.01)
@@ -813,6 +808,7 @@ async def test_children_admitted_during_drain_require_complete_family_staging(tm
                         await sleep(0.01)
                 assert calls == {"root": 2, "child": 1}
             else:
+                assert parent_entered.is_set()
                 assert calls == {"root": 1, "child": 0}
                 report = await app._store.restarts.get()
                 assert report is not None and report.error

@@ -26,18 +26,18 @@ def test_module_entrypoint_exposes_cli_help() -> None:
         assert option in result.stdout
 
 
-@pytest.mark.parametrize("arguments", [["update"], ["update", "--help"]])
-def test_update_entrypoint_never_loads_runtime_or_terminal_renderer(arguments: list[str]) -> None:
-    script = f"""
+def test_update_entrypoint_never_loads_runtime_or_terminal_renderer() -> None:
+    script = """
 import sys
 from pathlib import Path
 from a13n_harness_ui import updater
 from a13n_harness_ui.cli import main
 updater.update_command = lambda: updater.UpdateCommand('uv', Path('/tools'))
 updater.run_update = lambda command: None
-main({arguments!r})
-for prefix in ('a13n_harness', 'pydantic', 'sqlalchemy', 'prompt_toolkit', 'httpx2', 'a13n_harness_ui.app'):
-    assert not any(name == prefix or name.startswith(prefix + '.') for name in sys.modules), prefix
+for arguments in (['update'], ['update', '--help']):
+    main(arguments)
+    for prefix in ('a13n_harness', 'pydantic', 'sqlalchemy', 'prompt_toolkit', 'httpx2', 'a13n_harness_ui.app'):
+        assert not any(name == prefix or name.startswith(prefix + '.') for name in sys.modules), (arguments, prefix)
 """
     result = subprocess.run(
         [sys.executable, "-c", script],
@@ -111,10 +111,20 @@ def test_terminal_entrypoint_exits_cleanly_and_restores_pty(tmp_path: Path) -> N
     import termios
 
     settings = _write_settings(tmp_path)
+    settings.write_text('schema_version: "1"\nprocess:\n  pricing_auto_update: false\n')
+    # Apply the offline catalog in the child, then run the real module entrypoint.
+    script = """
+import runpy
+from a13n_harness_ui import model_catalog
+async def bundled():
+    return model_catalog.bundled_models()
+model_catalog.fetch_directory = bundled
+runpy.run_module('a13n_harness_ui', run_name='__main__', alter_sys=True)
+"""
     master, slave = pty.openpty()
     original = termios.tcgetattr(slave)
     process = subprocess.Popen(
-        [sys.executable, "-m", "a13n_harness_ui", "--config", str(settings)],
+        [sys.executable, "-c", script, "--config", str(settings), "--no-update-check"],
         stdin=slave,
         stdout=slave,
         stderr=slave,
