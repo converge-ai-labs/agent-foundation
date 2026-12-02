@@ -93,6 +93,7 @@ function mount({
   coordinator = false,
   live = false,
   starred = false,
+  pinned = false,
   unread = false,
   worker = false,
   activeWorkerCount = 0,
@@ -105,6 +106,7 @@ function mount({
   coordinator?: boolean;
   live?: boolean;
   starred?: boolean;
+  pinned?: boolean;
   unread?: boolean;
   worker?: boolean;
   activeWorkerCount?: number;
@@ -120,6 +122,8 @@ function mount({
       role: coordinator ? "coordinator" : worker ? "worker" : "ordinary",
       archived,
       starred,
+      pinned,
+      pinned_at: pinned ? "2026-12-02T00:00:00Z" : null,
       unread,
       read_state_version: unread ? 1 : 0,
       metadata_version: 3,
@@ -342,6 +346,51 @@ it("does not offer stars for coordinator workers", async () => {
     screen.getByRole("button", { name: "Actions for Example" }),
   );
   expect(screen.queryByRole("menuitem", { name: "Star chat" })).toBeNull();
+  expect(screen.queryByRole("menuitem", { name: "Pin chat" })).toBeNull();
+});
+
+it.each([false, true])(
+  "toggles a shared pin while running without navigation (pinned=%s)",
+  async (pinned) => {
+    mount({ pinned, running: true });
+    expect(screen.getByText("Running")).toBeTruthy();
+    await userEvent.click(
+      screen.getByRole("button", { name: "Actions for Example" }),
+    );
+    await userEvent.click(
+      await screen.findByRole("menuitem", {
+        name: `${pinned ? "Unpin" : "Pin"} chat`,
+      }),
+    );
+    await waitFor(() => expect(requests).toHaveLength(1));
+    expect(await requests[0].json()).toEqual({
+      expected_version: 3,
+      patch: { pinned: !pinned },
+    });
+    expect(screen.getByLabelText("Location").textContent).toBe(
+      "/threads/thread-one",
+    );
+  },
+);
+
+it("keeps failed pin changes explicit without optimistic updates and omits pin on Live threads", async () => {
+  fail = true;
+  mount();
+  await userEvent.click(
+    screen.getByRole("button", { name: "Actions for Example" }),
+  );
+  await userEvent.click(
+    await screen.findByRole("menuitem", { name: "Pin chat" }),
+  );
+  await screen.findByText("Chat changed. Try again after refreshing.");
+  expect(requests).toHaveLength(1);
+  cleanup();
+  fail = false;
+  mount({ live: true });
+  await userEvent.click(
+    screen.getByRole("button", { name: "Actions for Example" }),
+  );
+  expect(screen.queryByRole("menuitem", { name: "Pin chat" })).toBeNull();
 });
 
 it("opens a worker draft from a running Coordinator without sending it a message", async () => {

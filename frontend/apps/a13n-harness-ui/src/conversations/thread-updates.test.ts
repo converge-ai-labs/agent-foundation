@@ -170,6 +170,126 @@ it.each([false, true])(
   },
 );
 
+it("promotes a newly pinned chat into the cached pinned list and invalidates unpinned project queries on unpin", async () => {
+  vi.useFakeTimers();
+  const client = new QueryClient();
+  const pinnedKey = [
+    "threads",
+    "",
+    undefined,
+    false,
+    "all",
+    100,
+    false,
+    false,
+    false,
+    undefined,
+    false,
+    true,
+  ];
+  const projectKey = [
+    "threads",
+    "",
+    "project-one",
+    false,
+    "all",
+    5,
+    false,
+    true,
+    true,
+    undefined,
+    false,
+    false,
+  ];
+  const initial = { ...thread, pinned: false, pinned_at: null };
+  client.setQueryData(pinnedKey, {
+    pages: [{ rows: [], total: 0 }],
+    pageParams: [undefined],
+  });
+  client.setQueryData(projectKey, {
+    pages: [{ rows: [{ thread: initial, project_name: "One" }], total: 1 }],
+    pageParams: [undefined],
+  });
+
+  const pinned = {
+    ...initial,
+    pinned: true,
+    pinned_at: "2026-12-02T00:00:00Z",
+    metadata_version: 2,
+  };
+  applyThreadMutation(client, pinned);
+  const pinnedPage = client.getQueryData<{
+    pages: Array<{
+      rows: Array<{ thread: Schema<"ThreadSummary">; observedAt?: number }>;
+    }>;
+  }>(pinnedKey);
+  expect(pinnedPage?.pages[0].rows.map((row) => row.thread.thread_id)).toEqual([
+    thread.thread_id,
+  ]);
+  expect(pinnedPage?.pages[0].rows[0].observedAt).toBeUndefined();
+
+  // Simulate post-pin state where projectKey no longer holds the pinned thread.
+  client.setQueryData(projectKey, {
+    pages: [{ rows: [], total: 0 }],
+    pageParams: [undefined],
+  });
+  const unpinned = {
+    ...pinned,
+    pinned: false,
+    pinned_at: null,
+    metadata_version: 3,
+  };
+  applyThreadMutation(client, unpinned);
+  await vi.advanceTimersByTimeAsync(200);
+  expect(client.getQueryState(pinnedKey)?.isInvalidated).toBe(true);
+  expect(client.getQueryState(projectKey)?.isInvalidated).toBe(true);
+  client.clear();
+});
+
+it("does not let a stale pinned mutation response resurrect a thread already unpinned at a newer version", () => {
+  const client = new QueryClient();
+  const pinnedKey = [
+    "threads",
+    "",
+    undefined,
+    false,
+    "all",
+    100,
+    false,
+    true,
+    false,
+    undefined,
+    false,
+    true,
+  ];
+  const newerUnpinned = {
+    ...thread,
+    pinned: false,
+    pinned_at: null,
+    metadata_version: 3,
+  };
+  client.setQueryData(["thread", thread.thread_id, "detail"], {
+    thread: newerUnpinned,
+    continuation_id: "C1",
+    available_actions: ["run"],
+  });
+  client.setQueryData(pinnedKey, {
+    pages: [{ rows: [], total: 0 }],
+    pageParams: [undefined],
+  });
+  applyThreadMutation(client, {
+    ...thread,
+    pinned: true,
+    pinned_at: "2026-12-02T00:00:00Z",
+    metadata_version: 2,
+  });
+  const pinnedPage = client.getQueryData<{
+    pages: Array<{ rows: Array<{ thread: Schema<"ThreadSummary"> }> }>;
+  }>(pinnedKey);
+  expect(pinnedPage?.pages[0].rows).toEqual([]);
+  client.clear();
+});
+
 it("keeps shared reading revisions independent of metadata and response order", () => {
   const read = { ...thread, unread: false, read_state_version: 4 };
   const stale = {

@@ -45,6 +45,8 @@ function thread(id: string, project: string | null = "project-one") {
     root_activity: { state: "inactive" },
     archived: false,
     starred: false,
+    pinned: false,
+    pinned_at: null as string | null,
     unread: false,
     read_state_version: 0,
     metadata_version: 1,
@@ -84,6 +86,7 @@ function page(
         (item) =>
           item.configuration.project_id === project &&
           item.starred &&
+          !item.pinned &&
           !item.archived,
       )
       .map((item) => ({
@@ -91,15 +94,24 @@ function page(
         project_name: project ?? "No project",
       })),
     active_rows: activeThreads
-      .filter((item) => item.configuration.project_id === project)
+      .filter(
+        (item) => item.configuration.project_id === project && !item.pinned,
+      )
       .map((item) => ({
         thread: withWorkerCount(item),
         project_name: project ?? "No project",
       })),
-    rows: ids.map((id) => ({
-      thread: thread(id, project),
-      project_name: project ?? "No project",
-    })),
+    rows: ids
+      .filter(
+        (id) =>
+          !pinnedThreads.some(
+            (item) => item.thread_id === id && item.pinned && !item.archived,
+          ),
+      )
+      .map((id) => ({
+        thread: thread(id, project),
+        project_name: project ?? "No project",
+      })),
     next_cursor: next,
     total: 7,
   };
@@ -116,6 +128,7 @@ let inboxUnread: number;
 let activity: URL[];
 let activeThreads: ReturnType<typeof thread>[];
 let starredThreads: ReturnType<typeof thread>[];
+let pinnedThreads: ReturnType<typeof thread>[];
 let writes: Request[];
 let lookups: string[][];
 let coordinators: ReturnType<typeof thread>[];
@@ -128,6 +141,7 @@ let failResultRead: boolean;
 let cwd: string;
 let pauseMore: Promise<void> | null;
 let pauseActivity: Promise<void> | null;
+let pausePinned: Promise<void> | null;
 let pageAborted: boolean;
 let recentTitle: string;
 let recentThreads: ReturnType<typeof thread>[];
@@ -141,6 +155,7 @@ beforeEach(async () => {
   activity = [];
   activeThreads = [];
   starredThreads = [];
+  pinnedThreads = [];
   writes = [];
   lookups = [];
   coordinators = [];
@@ -153,6 +168,7 @@ beforeEach(async () => {
   cwd = "/outside";
   pauseMore = null;
   pauseActivity = null;
+  pausePinned = null;
   pageAborted = false;
   recentTitle = "Recent 1";
   recentThreads = [
@@ -222,8 +238,11 @@ beforeEach(async () => {
           return json({ error: { message: "Unavailable" } }, 503);
         const body = await request.json();
         lookups.push(body.thread_ids);
+        const candidates = new Map<string, ReturnType<typeof thread>>();
+        for (const item of [...coordinators, ...pinnedThreads])
+          candidates.set(item.thread_id, item);
         return json({
-          threads: coordinators
+          threads: [...candidates.values()]
             .filter((item) => body.thread_ids.includes(item.thread_id))
             .map(withWorkerCount),
         });
@@ -232,14 +251,30 @@ beforeEach(async () => {
         writes.push(request.clone());
         if (url.pathname.endsWith("/metadata")) {
           const id = decodeURIComponent(url.pathname.split("/")[3]);
-          const item = [
+          const body = await request.json();
+          let item = [
+            ...pinnedThreads,
             ...starredThreads,
             ...coordinators,
             ...workerThreads,
             ...recentThreads,
           ].find((entry) => entry.thread_id === id);
+          if (!item && body.patch && "pinned" in body.patch) {
+            item = thread(id);
+            pinnedThreads.push(item);
+          }
           if (item) {
-            Object.assign(item, (await request.json()).patch);
+            Object.assign(item, body.patch);
+            if ("pinned" in body.patch) {
+              item.pinned_at = body.patch.pinned
+                ? new Date().toISOString()
+                : null;
+              if (
+                body.patch.pinned &&
+                !pinnedThreads.some((entry) => entry.thread_id === id)
+              )
+                pinnedThreads.push(item);
+            }
             item.metadata_version++;
             return json(withWorkerCount(item));
           }
@@ -307,9 +342,70 @@ beforeEach(async () => {
         (item) => url.pathname === `/api/threads/${item.thread_id}`,
       );
       if (worker) return json({ thread: worker });
+      const pinnedThread = pinnedThreads.find(
+        (item) =>
+          url.pathname === `/api/threads/${encodeURIComponent(item.thread_id)}`,
+      );
+      if (pinnedThread)
+        return json({
+          thread: withWorkerCount(pinnedThread),
+          deferred_requests: [],
+        });
       if (url.pathname === "/api/threads/selected-old")
         return json({ thread: thread("selected-old") });
       if (url.pathname === "/api/threads/activity") {
+        if (url.searchParams.get("pinned") === "true") {
+          if (pausePinned) await pausePinned;
+          const allPinned = new Map<string, ReturnType<typeof thread>>();
+          for (const item of [
+            ...pinnedThreads,
+            ...starredThreads,
+            ...coordinators,
+            ...activeThreads,
+            ...recentThreads,
+          ]) {
+            if (item.pinned && !item.archived)
+              allPinned.set(item.thread_id, item);
+          }
+          const rows = [...allPinned.values()]
+            .filter((item) => !offPageOwners.has(item.thread_id))
+            .sort((left, right) => {
+              const a = left.pinned_at ?? left.touched_at ?? "";
+              const b = right.pinned_at ?? right.touched_at ?? "";
+              return (
+                b.localeCompare(a) ||
+                right.thread_id.localeCompare(left.thread_id)
+              );
+            });
+          const activePinnedWorkers =
+            url.searchParams.get("include_active") === "true"
+              ? workerThreads.filter(
+                  (item) =>
+                    !item.archived &&
+                    item.root_activity.state !== "inactive" &&
+                    !!item.coordinator_thread_id &&
+                    allPinned.has(item.coordinator_thread_id),
+                )
+              : [];
+          return json({
+            rows: rows.map((item) => ({
+              thread: withWorkerCount(item),
+              project_name:
+                projects.find(
+                  (p) => p.project_id === item.configuration.project_id,
+                )?.name ?? "No project",
+            })),
+            active_rows: activePinnedWorkers.map((item) => ({
+              thread: item,
+              project_name:
+                projects.find(
+                  (p) => p.project_id === item.configuration.project_id,
+                )?.name ?? "No project",
+            })),
+            next_cursor: null,
+            total: allPinned.size,
+          });
+        }
         activity.push(url);
         if (
           url.searchParams.get("limit") === "30" &&
@@ -319,8 +415,10 @@ beforeEach(async () => {
           if (failMore)
             return json({ error: { message: "Recent list unavailable" } }, 503);
           const project = url.searchParams.get("project_id");
+          const pinnedFilter = url.searchParams.get("pinned");
           const scoped = (item: ReturnType<typeof thread>) =>
             !item.archived &&
+            (pinnedFilter === "false" ? !item.pinned : true) &&
             (!project || item.configuration.project_id === project);
           const active = activeThreads.filter(scoped);
           const rows = recentThreads.filter(
@@ -411,7 +509,10 @@ beforeEach(async () => {
           );
           result.rows = [
             ...coordinators.filter(
-              (item) => !item.archived && !offPageOwners.has(item.thread_id),
+              (item) =>
+                !item.archived &&
+                !item.pinned &&
+                !offPageOwners.has(item.thread_id),
             ),
             ...workerThreads.slice(0, 1),
           ]
@@ -2849,4 +2950,220 @@ it("does not resurrect an archived owner for an idle worker in Recent, while kee
   });
   expect(within(row).queryByRole("img", { name: "New result" })).toBeNull();
   vi.restoreAllMocks();
+});
+
+it("omits the global Pinned section when no chats are pinned, and shows/hides it between shortcuts and Projects across pin and unpin", async () => {
+  const user = userEvent.setup();
+  mount();
+  const group = await screen.findByRole("region", { name: "One" });
+  expect(screen.queryByRole("region", { name: "Pinned" })).toBeNull();
+
+  fireEvent.click(
+    within(group).getByRole("button", { name: /^One/, expanded: false }),
+  );
+  await within(group).findByRole("link", { name: "Recent 2" });
+
+  await user.click(
+    within(group).getByRole("button", { name: "Actions for Recent 2" }),
+  );
+  await user.click(await screen.findByRole("menuitem", { name: "Pin chat" }));
+
+  const pinned = await screen.findByRole("region", { name: "Pinned" });
+  expect(within(pinned).getByRole("link", { name: "Recent 2" })).toBeTruthy();
+  expect(within(group).queryByRole("link", { name: "Recent 2" })).toBeNull();
+  // Global Pinned section sits after shortcuts (Inbox) and before the Projects list.
+  const shortcuts = screen.getByRole("navigation", { name: "Chat shortcuts" });
+  expect(
+    shortcuts.compareDocumentPosition(pinned) &
+      Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+  expect(
+    pinned.compareDocumentPosition(group) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+  expect(screen.getByLabelText("Current route").textContent).toBe("/");
+
+  // Unpinning returns the chat to its Project and removes the entire Pinned section.
+  await user.click(
+    within(pinned).getByRole("button", { name: "Actions for Recent 2" }),
+  );
+  await user.click(await screen.findByRole("menuitem", { name: "Unpin chat" }));
+  await waitFor(() =>
+    expect(screen.queryByRole("region", { name: "Pinned" })).toBeNull(),
+  );
+  await within(group).findByRole("link", { name: "Recent 2" });
+  expect(screen.getByLabelText("Current route").textContent).toBe("/");
+});
+
+it("keeps pinned chats ordered newest-pinned first across Projects and Recent views without expanding collapsed Projects on selection", async () => {
+  const user = userEvent.setup();
+  pinnedThreads = [
+    {
+      ...thread("Earlier pin", "project-one"),
+      pinned: true,
+      pinned_at: "2026-12-01T10:00:00Z",
+    },
+    {
+      ...thread("Latest pin", "project-two"),
+      pinned: true,
+      pinned_at: "2026-12-02T10:00:00Z",
+    },
+  ];
+  mount("/threads/Latest%20pin");
+  const pinned = await screen.findByRole("region", { name: "Pinned" });
+  const links = within(pinned).getAllByRole("link");
+  expect(
+    links.map((item) => item.querySelector("strong")!.textContent),
+  ).toEqual(["Latest pin", "Earlier pin"]);
+  // Project Two stays collapsed because its selected chat is already surfaced in Pinned.
+  const projectTwo = await screen.findByRole("region", { name: "Two" });
+  expect(
+    within(projectTwo)
+      .getByRole("button", { name: /^Two/ })
+      .getAttribute("aria-expanded"),
+  ).toBe("false");
+  // Tooltip preserves owning project context on single-line pinned rows.
+  expect(links[0].querySelector("strong")!.getAttribute("title")).toBe(
+    "Latest pin · Two",
+  );
+
+  // Switching to Recent view keeps Pinned above Recent without duplicating pinned chats.
+  await user.click(
+    screen.getByRole("button", { name: "Conversation display" }),
+  );
+  await user.click(
+    await screen.findByRole("menuitemradio", { name: "Conversations" }),
+  );
+  const recent = await screen.findByRole("region", { name: "Recent chats" });
+  expect(
+    pinned.compareDocumentPosition(recent) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+  expect(within(recent).queryByRole("link", { name: "Latest pin" })).toBeNull();
+  expect(
+    within(recent).queryByRole("link", { name: "Earlier pin" }),
+  ).toBeNull();
+});
+
+it("hides an archived pinned chat immediately from Pinned without waiting for list refresh", async () => {
+  const user = userEvent.setup();
+  pinnedThreads = [
+    {
+      ...thread("Pinned spec", "project-one"),
+      pinned: true,
+      pinned_at: "2026-12-02T10:00:00Z",
+    },
+  ];
+  mount();
+  const pinned = await screen.findByRole("region", { name: "Pinned" });
+  await within(pinned).findByRole("link", { name: "Pinned spec" });
+  await user.click(
+    within(pinned).getByRole("button", { name: "Actions for Pinned spec" }),
+  );
+  await user.click(
+    await screen.findByRole("menuitem", { name: "Archive chat" }),
+  );
+  await waitFor(() =>
+    expect(screen.queryByRole("region", { name: "Pinned" })).toBeNull(),
+  );
+});
+
+it("shows active worker counts and disables archiving for a pinned idle Coordinator", async () => {
+  const user = userEvent.setup();
+  const lead = {
+    ...thread("Pinned lead", "project-one"),
+    role: "coordinator" as const,
+    auto_followup: true,
+    pinned: true,
+    pinned_at: "2026-12-02T10:00:00Z",
+  };
+  coordinators = [lead];
+  workerThreads = [
+    {
+      ...thread("worker-1", "project-one"),
+      role: "worker" as const,
+      coordinator_thread_id: lead.thread_id,
+      root_activity: { state: "running" },
+    },
+    {
+      ...thread("worker-2", "project-one"),
+      role: "worker" as const,
+      coordinator_thread_id: lead.thread_id,
+      root_activity: { state: "running" },
+    },
+  ];
+  mount();
+  const pinned = await screen.findByRole("region", { name: "Pinned" });
+  expect(await within(pinned).findByLabelText("2 workers active")).toBeTruthy();
+  await user.click(
+    within(pinned).getByRole("button", { name: "Actions for Pinned lead" }),
+  );
+  const archive = await screen.findByRole("menuitem", { name: "Archive chat" });
+  expect(archive.getAttribute("aria-disabled")).toBe("true");
+});
+
+it("keeps collapsed Projects closed when deep-linking a worker whose pinned Coordinator loads late or off-page", async () => {
+  let releasePinned!: () => void;
+  pausePinned = new Promise<void>((resolve) => {
+    releasePinned = resolve;
+  });
+  const lead = {
+    ...thread("Offpage pinned lead", "project-two"),
+    role: "coordinator" as const,
+    auto_followup: true,
+    pinned: true,
+    pinned_at: "2026-12-01T10:00:00Z",
+  };
+  coordinators = [lead];
+  offPageOwners = new Set([lead.thread_id]);
+  workerThreads = [
+    {
+      ...thread("deep-worker", "project-two"),
+      role: "worker" as const,
+      coordinator_thread_id: lead.thread_id,
+    },
+  ];
+  mount("/threads/deep-worker");
+  const projectTwo = await screen.findByRole("region", { name: "Two" });
+  // Pinned section anchors the off-page pinned Coordinator via owner lookup while Project Two stays collapsed.
+  const pinned = await screen.findByRole("region", { name: "Pinned" });
+  await within(pinned).findByRole("link", { name: /Offpage pinned lead/ });
+  expect(
+    within(projectTwo)
+      .getByRole("button", { name: /^Two/ })
+      .getAttribute("aria-expanded"),
+  ).toBe("false");
+  releasePinned();
+  await waitFor(() =>
+    expect(
+      within(projectTwo)
+        .getByRole("button", { name: /^Two/ })
+        .getAttribute("aria-expanded"),
+    ).toBe("false"),
+  );
+});
+
+it("orders pinned chats by UTC timestamp across sub-second formats and labels projectless and unavailable tooltips", async () => {
+  pinnedThreads = [
+    {
+      ...thread("Whole second", null),
+      pinned: true,
+      pinned_at: "2026-12-02T10:00:00Z",
+    },
+    {
+      ...thread("Sub second newer", "missing-project"),
+      pinned: true,
+      pinned_at: "2026-12-02T10:00:00.120000Z",
+    },
+  ];
+  mount();
+  const pinned = await screen.findByRole("region", { name: "Pinned" });
+  const links = await within(pinned).findAllByRole("link");
+  expect(
+    links.map((item) => item.querySelector("strong")!.textContent),
+  ).toEqual(["Sub second newer", "Whole second"]);
+  expect(links[0].querySelector("strong")!.getAttribute("title")).toBe(
+    "Sub second newer · Unavailable projects",
+  );
+  expect(links[1].querySelector("strong")!.getAttribute("title")).toBe(
+    "Whole second · Without a project",
+  );
 });

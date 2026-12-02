@@ -24,6 +24,7 @@ import {
   DotsThree,
   GitFork,
   PencilSimple,
+  PushPin,
   ShareNetwork,
   SlidersHorizontal,
   Star,
@@ -87,10 +88,14 @@ function ThreadRowView({
   row,
   activeWorkerCount = 0,
   disclosure,
+  pinnedSection = false,
+  projectName,
 }: {
   row: ActivityRow;
   activeWorkerCount?: number;
   disclosure?: { expanded: boolean; onToggle: () => void };
+  pinnedSection?: boolean;
+  projectName?: string;
 }) {
   const { t } = useTranslation();
   const drag = useContext(NavigationDragContext);
@@ -138,6 +143,35 @@ function ThreadRowView({
   const actionsId = useId();
   const actionsButton = useRef<HTMLButtonElement>(null);
   const canStar = row.thread.role !== "worker" && !row.thread.parent_thread_id;
+  const canPin =
+    canStar &&
+    !row.thread.memory_scope &&
+    row.thread.thread_id !== "thread_bot" &&
+    row.thread.configuration.agent_source.kind !== "live";
+  const pinLabel = row.thread.pinned ? t("Unpin chat") : t("Pin chat");
+  const pin = useMutation({
+    mutationFn: () =>
+      result(
+        transport.client.PATCH("/api/threads/{thread_id}/metadata", {
+          params: { path: { thread_id: row.thread.thread_id } },
+          body: {
+            expected_version: row.thread.metadata_version,
+            patch: { pinned: !row.thread.pinned },
+          },
+        }),
+      ),
+    onSuccess: (updated) => applyThreadMutation(queries, updated),
+    onSettled: () => {
+      refreshThread(queries, row.thread.thread_id, "metadata");
+      refreshActivity(queries, transport, row.thread.thread_id);
+      if (document.activeElement === document.body)
+        actionsButton.current?.focus();
+    },
+  });
+  const togglePin = () => {
+    if (pin.isPending) return;
+    pin.mutate();
+  };
   const starLabel = row.thread.starred ? t("Unstar chat") : t("Star chat");
   const star = useMutation({
     mutationFn: () =>
@@ -215,7 +249,7 @@ function ThreadRowView({
         data-nav-thread={sortable ? row.thread.thread_id : undefined}
         data-nav-source={drag?.moving === row.thread.thread_id || undefined}
       >
-        {disclosure && (
+        {disclosure ? (
           <button
             type="button"
             className={styles.threadDisclosure}
@@ -234,6 +268,12 @@ function ThreadRowView({
               }
             />
           </button>
+        ) : (
+          pinnedSection && (
+            <span className={styles.threadPinIcon} aria-hidden="true">
+              <PushPin size={14} />
+            </span>
+          )
         )}
         <NavLink
           draggable={false}
@@ -277,7 +317,15 @@ function ThreadRowView({
           }
         >
           <span className={styles.threadLabel}>
-            <strong title={title}>{title}</strong>
+            <strong
+              title={
+                pinnedSection && projectName
+                  ? `${title} · ${projectName}`
+                  : title
+              }
+            >
+              {title}
+            </strong>
             {row.thread.role === "coordinator" &&
               title !== t("Coordinator") && (
                 <span className={styles.srOnly}>{t("Coordinator")}</span>
@@ -335,7 +383,12 @@ function ThreadRowView({
               <Button ref={actionsButton} variant="ghost" size="icon-xs" />
             }
             className={styles.threadActions}
-            aria-busy={star.isPending || fork.isPending || markUnread.isPending}
+            aria-busy={
+              pin.isPending ||
+              star.isPending ||
+              fork.isPending ||
+              markUnread.isPending
+            }
             aria-label={t("Actions for {{name}}", { name: title })}
           >
             <DotsThree className="size-3.5" />
@@ -393,6 +446,12 @@ function ThreadRowView({
               >
                 <EnvelopeSimple />
                 {t("Mark unread")}
+              </MenuItem>
+            )}
+            {canPin && (
+              <MenuItem disabled={pin.isPending} onClick={togglePin}>
+                <PushPin weight={row.thread.pinned ? "fill" : "regular"} />
+                {pinLabel}
               </MenuItem>
             )}
             {canStar && (
@@ -482,6 +541,7 @@ function ThreadRowView({
       <ErrorNotice
         error={
           markUnread.error ||
+          pin.error ||
           star.error ||
           archive.error ||
           fork.error ||
@@ -506,5 +566,7 @@ export const ThreadRow = memo(
     before.row.pending_decision === after.row.pending_decision &&
     before.activeWorkerCount === after.activeWorkerCount &&
     before.disclosure?.expanded === after.disclosure?.expanded &&
-    before.disclosure?.onToggle === after.disclosure?.onToggle,
+    before.disclosure?.onToggle === after.disclosure?.onToggle &&
+    before.pinnedSection === after.pinnedSection &&
+    before.projectName === after.projectName,
 );

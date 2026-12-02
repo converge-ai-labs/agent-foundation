@@ -48,6 +48,7 @@ def test_tool_execution_migration_preserves_threads_and_roundtrips_empty_schema(
                 "unread": 0,
                 "read_state_version": 0,
                 "acp_state_json": None,
+                "pinned_at": None,
             }
     finally:
         engine.dispose()

@@ -50,6 +50,17 @@
   display: grid;
   gap: 2px;
 }
+.pinnedSection {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex-shrink: 0;
+  min-height: 0;
+}
+.pinnedList {
+  max-height: min(32vh, 210px);
+  overflow: hidden auto;
+}
 .sidebarReadNotice {
   display: grid;
   grid-template-columns: 16px minmax(0, 1fr);
@@ -308,7 +319,8 @@
     transition: none;
   }
 }
-.threadDisclosure {
+.threadDisclosure,
+.threadPinIcon {
   display: flex;
   align-items: center;
   justify-content: center;
@@ -321,9 +333,16 @@
   border-radius: 8px;
   background: transparent;
   color: var(--a13n-secondary);
+}
+.threadDisclosure {
   cursor: pointer;
 }
-.threadRow:has(.threadDisclosure) .threadLink {
+.threadPinIcon {
+  color: var(--a13n-tertiary);
+  pointer-events: none;
+}
+.threadRow:has(.threadDisclosure) .threadLink,
+.threadRow:has(.threadPinIcon) .threadLink {
   padding-inline-start: 8px;
 }
 .threadDisclosure:focus-visible {

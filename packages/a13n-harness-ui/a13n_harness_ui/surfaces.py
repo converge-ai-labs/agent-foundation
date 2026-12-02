@@ -170,6 +170,8 @@ class ThreadSummary(SurfaceModel):
     touched_at: datetime | None = None
     archived: bool
     starred: bool = False
+    pinned: bool = False
+    pinned_at: datetime | None = None
     unread: bool = False
     read_state_version: int = Field(default=0, ge=0)
     configuration: ThreadConfigurationView
@@ -221,6 +223,7 @@ class ThreadMetadataPatch(SurfaceModel):
     title: str | None = Field(default=None, max_length=512)
     archived: bool | None = None
     starred: bool | None = None
+    pinned: bool | None = None
 
     @model_validator(mode="after")
     def _valid_patch(self) -> Self:
@@ -230,6 +233,8 @@ class ThreadMetadataPatch(SurfaceModel):
             raise ValueError("archived cannot be null when supplied")
         if "starred" in self.model_fields_set and self.starred is None:
             raise ValueError("starred cannot be null when supplied")
+        if "pinned" in self.model_fields_set and self.pinned is None:
+            raise ValueError("pinned cannot be null when supplied")
         return self
 
 

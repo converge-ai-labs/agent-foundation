@@ -272,6 +272,54 @@ it.each([false, true])(
   },
 );
 
+it("reconciles pinned and unpinned queries when a remote pin state changes", async () => {
+  vi.useFakeTimers();
+  const client = new QueryClient();
+  const pinnedKey = [
+    "threads",
+    "",
+    undefined,
+    false,
+    "all",
+    100,
+    false,
+    false,
+    false,
+    undefined,
+    false,
+    true,
+  ];
+  const unpinnedKey = [
+    "threads",
+    "",
+    "one",
+    false,
+    "all",
+    5,
+    false,
+    true,
+    true,
+    undefined,
+    false,
+    false,
+  ];
+  const original = row("target");
+  original.thread.pinned = false;
+  client.setQueryData(pinnedKey, page([]));
+  client.setQueryData(unpinnedKey, page([original]));
+  const pinned = row("target");
+  pinned.thread.pinned = true;
+  pinned.thread.pinned_at = "2026-12-02T00:00:00Z";
+  applyActivityUpdates(client, [pinned], ["target"]);
+  expect(
+    client.getQueryData<InfiniteData<Page>>(unpinnedKey)?.pages[0].rows,
+  ).toEqual([]);
+  await vi.advanceTimersByTimeAsync(200);
+  expect(client.getQueryState(pinnedKey)?.isInvalidated).toBe(true);
+  expect(client.getQueryState(unpinnedKey)?.isInvalidated).toBe(true);
+  client.clear();
+});
+
 it("does not reconcile activity for an unrelated Coordinator or unchanged search membership", async () => {
   vi.useFakeTimers();
   const client = new QueryClient();
@@ -323,4 +371,44 @@ it("defers secondary membership reads when an observation lookup resolves while 
     client.clear();
     transport.close();
   }
+});
+
+it("reconciles the pinned query when a worker owned by a pinned Coordinator starts running", async () => {
+  vi.useFakeTimers();
+  const client = new QueryClient();
+  const pinnedKey = [
+    "threads",
+    "",
+    undefined,
+    false,
+    "all",
+    100,
+    false,
+    true,
+    false,
+    undefined,
+    false,
+    true,
+  ];
+  const coordinatorRow: Row = {
+    thread: {
+      ...row("coord-1").thread,
+      role: "coordinator",
+      pinned: true,
+      pinned_at: "2026-12-02T00:00:00Z",
+    },
+  } as Row;
+  client.setQueryData(pinnedKey, page([coordinatorRow]));
+  const runningWorker: Row = {
+    thread: {
+      ...row("worker-1").thread,
+      role: "worker",
+      coordinator_thread_id: "coord-1",
+      root_activity: { state: "running", run_id: "run-1" },
+    },
+  } as Row;
+  applyActivityUpdates(client, [runningWorker], ["worker-1"]);
+  await vi.advanceTimersByTimeAsync(200);
+  expect(client.getQueryState(pinnedKey)?.isInvalidated).toBe(true);
+  client.clear();
 });

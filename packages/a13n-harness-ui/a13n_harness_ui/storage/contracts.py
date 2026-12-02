@@ -232,6 +232,7 @@ class Thread(StoredContract):
     touched_at: datetime | None = None
     archived: bool = False
     starred: bool = False
+    pinned_at: datetime | None = None
     unread: bool = False
     read_state_version: int = Field(default=0, ge=0)
     configuration: ThreadConfiguration
@@ -240,6 +241,10 @@ class Thread(StoredContract):
     completion: ThreadCompletion | None = None
     last_execution: ThreadExecution | None = None
     read_model: ThreadReadModel | None = None
+
+    @property
+    def pinned(self) -> bool:
+        return self.pinned_at is not None
 
     @field_validator("created_at", "updated_at")
     @classmethod

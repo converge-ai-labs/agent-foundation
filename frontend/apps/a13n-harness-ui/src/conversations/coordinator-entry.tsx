@@ -18,6 +18,8 @@ export function CoordinatorEntry({
   selectedUpdatedAt,
   disclosed,
   onDisclosureChange,
+  pinnedSection = false,
+  projectName,
 }: {
   row: NavigationRow;
   activeWorkerCount: number;
@@ -27,6 +29,8 @@ export function CoordinatorEntry({
   selectedUpdatedAt: number;
   disclosed?: boolean;
   onDisclosureChange?: (id: string, open: boolean) => void;
+  pinnedSection?: boolean;
+  projectName?: string;
 }) {
   const { t } = useTranslation();
   const [localExpanded, setLocalExpanded] = useState(false);
@@ -133,6 +137,8 @@ export function CoordinatorEntry({
         disclosure={
           hasWorkers ? { expanded: open, onToggle: toggle } : undefined
         }
+        pinnedSection={pinnedSection}
+        projectName={projectName}
       />
       {open && (
         <div

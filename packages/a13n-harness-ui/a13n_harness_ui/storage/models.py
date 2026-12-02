@@ -381,6 +381,7 @@ class ThreadRecord(Base):
     touched_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True, index=True)
     archived: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     starred: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=text("0"))
+    pinned_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True)
     created_at: Mapped[datetime] = mapped_column(UtcDateTime(), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(UtcDateTime(), nullable=False, index=True)
     initial_state_schema_version: Mapped[str] = mapped_column(String(64), nullable=False)
@@ -417,6 +418,15 @@ Index(
     ThreadRecord.updated_at,
     ThreadRecord.thread_id,
     sqlite_where=text("unread = 1 AND memory_scope IS NULL AND parent_thread_id IS NULL AND archived IS 0"),
+)
+
+Index(
+    "ix_thread_pinned",
+    ThreadRecord.pinned_at.desc(),
+    ThreadRecord.thread_id.desc(),
+    sqlite_where=text(
+        "pinned_at IS NOT NULL AND +memory_scope IS NULL AND +parent_thread_id IS NULL AND archived IS 0"
+    ),
 )
 
 

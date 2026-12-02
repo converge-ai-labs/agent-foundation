@@ -116,13 +116,14 @@ class _ThreadFilters(TypedDict, total=False):
     include_archived: bool
     archived_only: bool
     starred: bool | None
+    pinned: bool | None
     unread: bool | None
     project_ids: tuple[str, ...] | None
     projectless: bool
     coordinator_thread_id: str | None
     independent_only: bool
     visible_thread_ids: tuple[str, ...] | None
-    sort: Literal["updated", "activity", "touched"]
+    sort: Literal["updated", "activity", "touched", "pinned"]
     active_only: bool | None
     active_thread_ids: tuple[str, ...]
     cursor: str | None
@@ -148,10 +149,11 @@ class _ThreadCursor(SurfaceModel):
     coordinator_thread_id: str | None = None
     independent_only: bool = False
     visible_thread_ids: tuple[str, ...] | None = None
-    sort: Literal["updated", "activity", "touched"] = "updated"
+    sort: Literal["updated", "activity", "touched", "pinned"] = "updated"
     include_archived: bool
     archived_only: bool = False
     starred: bool | None = None
+    pinned: bool | None = None
     unread: bool | None = None
     active_only: bool | None = None
     updated_at: datetime
@@ -233,13 +235,14 @@ class ThreadProjectionService:
         include_archived: bool = False,
         archived_only: bool = False,
         starred: bool | None = None,
+        pinned: bool | None = None,
         unread: bool | None = None,
         project_ids: tuple[str, ...] | None = None,
         projectless: bool = False,
         coordinator_thread_id: str | None = None,
         independent_only: bool = False,
         visible_thread_ids: tuple[str, ...] | None = None,
-        sort: Literal["updated", "activity", "touched"] = "updated",
+        sort: Literal["updated", "activity", "touched", "pinned"] = "updated",
         active_only: bool | None = None,
         active_thread_ids: tuple[str, ...] = (),
         cursor: str | None = None,
@@ -268,6 +271,7 @@ class ThreadProjectionService:
                 or decoded.include_archived is not include_archived
                 or decoded.archived_only is not archived_only
                 or decoded.starred is not starred
+                or decoded.pinned is not pinned
                 or decoded.unread is not unread
                 or (
                     decoded.project_ids_digest != project_ids_digest
@@ -290,6 +294,7 @@ class ThreadProjectionService:
             include_archived=include_archived,
             archived_only=archived_only,
             starred=starred,
+            pinned=pinned,
             unread=unread,
             project_ids=project_ids,
             projectless=projectless,
@@ -318,12 +323,14 @@ class ThreadProjectionService:
                     include_archived=include_archived,
                     archived_only=archived_only,
                     starred=starred,
+                    pinned=pinned,
                     unread=unread,
                     active_only=active_only,
                     updated_at={
                         "updated": last.updated_at,
                         "activity": last.activity_at or last.created_at,
                         "touched": last.touched_at or last.created_at,
+                        "pinned": last.pinned_at or last.created_at,
                     }[sort],
                     # A filter can cover many unavailable Projects; keep its cursor bounded.
                     project_ids_digest=project_ids_digest,
@@ -773,6 +780,8 @@ class ThreadProjectionService:
             touched_at=thread.touched_at,
             archived=thread.archived,
             starred=thread.starred,
+            pinned=thread.pinned,
+            pinned_at=thread.pinned_at,
             unread=False if owner is not None else thread.unread,
             read_state_version=thread.read_state_version,
             configuration=_configuration(thread.configuration),

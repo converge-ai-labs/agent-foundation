@@ -8234,6 +8234,22 @@
             }
           },
           {
+            "name": "pinned",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Pinned"
+            }
+          },
+          {
             "name": "coordinator_thread_id",
             "in": "query",
             "required": false,
@@ -29140,6 +29156,24 @@
             "title": "Starred",
             "type": "boolean"
           },
+          "pinned": {
+            "default": false,
+            "title": "Pinned",
+            "type": "boolean"
+          },
+          "pinned_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Pinned At"
+          },
           "unread": {
             "default": false,
             "title": "Unread",
@@ -36180,6 +36214,17 @@
               }
             ],
             "title": "Starred"
+          },
+          "pinned": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pinned"
           }
         },
         "title": "ThreadMetadataPatch",

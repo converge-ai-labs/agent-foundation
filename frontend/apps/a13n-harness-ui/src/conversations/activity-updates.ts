@@ -28,13 +28,31 @@ const pending = new WeakMap<QueryClient, Pending>();
 
 function belongs(query: Query, row: Row, client: QueryClient) {
   const [, , projectId, archived, scope, , archivedOnly] = query.queryKey;
-  const [, , , , , , , , , coordinatorId, independentOnly] = query.queryKey;
+  const [, , , , , , , , , coordinatorId, independentOnly, pinned] =
+    query.queryKey;
   const thread = row.thread;
   if (coordinatorId && thread.coordinator_thread_id !== coordinatorId)
     return false;
   if (independentOnly && thread.role === "worker") return false;
   if (archivedOnly ? !thread.archived : !archived && thread.archived)
     return false;
+  if (pinned === true) {
+    if (!thread.pinned) {
+      if (thread.role !== "worker" || !thread.coordinator_thread_id)
+        return false;
+      const data = query.state.data as InfiniteData<Page> | undefined;
+      const ownsPinnedCoordinator = data?.pages.some((page) =>
+        page.rows.some(
+          (item) =>
+            item.thread.thread_id === thread.coordinator_thread_id &&
+            item.thread.pinned &&
+            !item.thread.archived,
+        ),
+      );
+      if (!ownsPinnedCoordinator) return false;
+    }
+  }
+  if (pinned === false && thread.pinned) return false;
   const project = thread.configuration.project_id;
   if (projectId && project !== projectId) return false;
   if (scope === "projectless" && project != null) return false;
@@ -128,6 +146,8 @@ export function applyActivityUpdates(
         old.thread.touched_at !== next.thread.touched_at ||
         old.thread.archived !== next.thread.archived ||
         old.thread.starred !== next.thread.starred ||
+        Boolean(old.thread.pinned) !== Boolean(next.thread.pinned) ||
+        old.thread.pinned_at !== next.thread.pinned_at ||
         old.thread.configuration.project_id !==
           next.thread.configuration.project_id ||
         (old.thread.root_activity.state === "inactive") !==

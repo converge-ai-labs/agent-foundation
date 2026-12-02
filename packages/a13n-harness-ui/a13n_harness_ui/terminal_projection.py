@@ -166,6 +166,7 @@ class TerminalProjectionService:
         archived_only: bool = False,
         include_active: bool = False,
         include_starred: bool = False,
+        pinned: bool | None = None,
         coordinator_thread_id: str | None = None,
         independent_only: bool = False,
         cursor: str | None = None,
@@ -189,7 +190,8 @@ class TerminalProjectionService:
             independent_only=independent_only,
             include_archived=include_archived,
             archived_only=archived_only,
-            sort="touched",
+            pinned=pinned,
+            sort="pinned" if pinned is True else "touched",
             active_thread_ids=active_ids,
         )
 
@@ -205,16 +207,41 @@ class TerminalProjectionService:
                 if partition_cursor is None:
                     return threads
 
-        inactive = False if include_active else None
-        active_threads = await partition(active=True) if cursor is None and active_ids else []
-        starred_threads = await partition(active=inactive, starred=True) if cursor is None and include_starred else []
-        page = await list_records(
-            starred=False if include_starred else None,
-            active_only=inactive,
-            cursor=cursor,
-            limit=limit,
-            count="unpartitioned",
-        )
+        if pinned is True:
+            global_pinned_nav = (
+                cursor is None
+                and include_active
+                and bool(active_ids)
+                and not query
+                and project_id is None
+                and project_scope == "all"
+                and coordinator_thread_id is None
+                and not independent_only
+                and not include_archived
+                and not archived_only
+            )
+            active_threads = (
+                list(await self._store.threads.active_workers_for_pinned(active_ids)) if global_pinned_nav else []
+            )
+            starred_threads: list[Thread] = []
+            page = await list_records(
+                cursor=cursor,
+                limit=limit,
+                count="filtered",
+            )
+        else:
+            inactive = False if include_active else None
+            active_threads = await partition(active=True) if cursor is None and active_ids else []
+            starred_threads = (
+                await partition(active=inactive, starred=True) if cursor is None and include_starred else []
+            )
+            page = await list_records(
+                starred=False if include_starred else None,
+                active_only=inactive,
+                cursor=cursor,
+                limit=limit,
+                count="unpartitioned",
+            )
         rows = await self._activity_rows((*active_threads, *starred_threads, *page.threads), source)
         recent_offset = len(active_threads) + len(starred_threads)
         return ThreadActivityPage(
