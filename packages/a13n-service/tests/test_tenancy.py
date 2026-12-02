@@ -24,6 +24,7 @@ from a13n_service.infra.errors import ServiceError
 from a13n_service.infra.http import etag
 from a13n_service.infra.ids import new_object_id
 from a13n_service.infra.outbox import Claim, Delivery, Handler, OutboxKind, OutboxRow, Policy, settle
+from a13n_service.resources.agents.routes import router as agents_router
 from a13n_service.settings import Mail as MailSettings
 from a13n_service.settings import Settings
 from a13n_service.tenancy import grants as grant_changes
@@ -33,6 +34,8 @@ from a13n_service.tenancy.authorize import VERBS, Principal, Verb
 from a13n_service.tenancy.credentials import issue_link
 from a13n_service.tenancy.expiry import expire_credentials
 from a13n_service.tenancy.mail import Mail, SmtpMailer, deliver_mail, queue_mail
+from a13n_service.tenancy.member_routes import router as members_router
+from a13n_service.tenancy.organization_routes import router as organizations_router
 from a13n_service.tenancy.schemas import WorkspaceCreate
 from a13n_service.tenancy.tables import GrantRow, InvitationRow, OrganizationRow, PrincipalRow, TokenRow, WorkspaceRow
 from a13n_service.tenancy.users import set_account_status
@@ -40,9 +43,17 @@ from a13n_service.tenancy.workspaces import create_workspace
 from pydantic import ValidationError
 from sqlalchemy import delete, func, select, update
 
+from .conftest import domain_http
+
 pytestmark = pytest.mark.anyio
 ADMIN, PASSWORD = "admin@example.com", "test-password-1234"
 MEMBER_PASSWORD = "member-password-1234"
+
+
+@pytest.fixture
+async def tenancy_http(runtime):
+    async with domain_http(runtime, members_router, organizations_router, agents_router) as served:
+        yield served
 
 
 def new_client(service: SimpleNamespace, **headers: str) -> httpx2.AsyncClient:
@@ -79,7 +90,8 @@ async def join(
     return client
 
 
-async def test_organization_admin_recovers_a_workspace_member_without_smtp(service: SimpleNamespace) -> None:
+async def test_organization_admin_recovers_a_workspace_member_without_smtp(tenancy_http: SimpleNamespace) -> None:
+    service = tenancy_http
     async with AsyncExitStack() as stack:
         member = await join(service, stack, "recovery@example.com", "admin")
         user_id = (await member.get("/api/v1/users/me")).json()["id"]
@@ -163,7 +175,8 @@ async def sent_links(service: SimpleNamespace) -> list[tuple[str, str]]:
     return links
 
 
-async def test_organizations_and_workspaces(service) -> None:  # type: ignore[no-untyped-def]
+async def test_organizations_and_workspaces(tenancy_http) -> None:  # type: ignore[no-untyped-def]
+    service = tenancy_http
     client = service.client
     organizations = (await client.get("/api/v1/organizations")).json()["items"]
     assert [(item["id"], item["permissions"]) for item in organizations] == [
@@ -251,7 +264,8 @@ async def test_business_resources_resolve_only_in_the_request_workspace(service,
     assert (other.json()["workspace_id"], composer.json()["workspace_id"]) == (second, service.tenant.workspace_id)
 
 
-async def test_grants_expand_principals_and_keep_an_organization_admin(service) -> None:  # type: ignore[no-untyped-def]
+async def test_grants_expand_principals_and_keep_an_organization_admin(tenancy_http) -> None:  # type: ignore[no-untyped-def]
+    service = tenancy_http
     client = service.client
     async with AsyncExitStack() as stack:
         viewer = await join(service, stack, "viewer@example.com", "viewer")
@@ -287,7 +301,8 @@ async def test_grants_expand_principals_and_keep_an_organization_admin(service) 
         assert (await client.delete(f"{service.workspace}/grants/{mine['id']}")).status_code == 404
 
 
-async def test_role_changes_replace_the_grant(service) -> None:  # type: ignore[no-untyped-def]
+async def test_role_changes_replace_the_grant(tenancy_http) -> None:  # type: ignore[no-untyped-def]
+    service = tenancy_http
     client = service.client
     async with AsyncExitStack() as stack:
         member = await join(service, stack, "member@example.com", "viewer")
@@ -336,7 +351,8 @@ async def test_role_changes_replace_the_grant(service) -> None:  # type: ignore[
     assert demoted.status_code == 409 and demoted.json()["error"]["details"]["reason"] == "last_organization_admin"
 
 
-async def test_organization_members(service) -> None:  # type: ignore[no-untyped-def]
+async def test_organization_members(tenancy_http) -> None:  # type: ignore[no-untyped-def]
+    service = tenancy_http
     client, members = service.client, f"{service.organization}/members"
     async with AsyncExitStack() as stack:
         viewer = await join(service, stack, "viewer@example.com", "viewer")
@@ -404,7 +420,8 @@ async def test_custom_roles_and_grant_sources(serve, settings: Settings) -> None
         assert refused.status_code == 403 and "unknown role" in refused.json()["error"]["message"]
 
 
-async def test_audit_pages_and_denials(service) -> None:  # type: ignore[no-untyped-def]
+async def test_audit_pages_and_denials(tenancy_http) -> None:  # type: ignore[no-untyped-def]
+    service = tenancy_http
     client = service.client
     for name in ("one", "two"):
         await client.post(f"{service.organization}/workspaces", json={"name": name})
@@ -428,7 +445,8 @@ async def test_audit_pages_and_denials(service) -> None:  # type: ignore[no-unty
     assert denial.details == {"verb": "admin", "credential_workspace_id": service.tenant.workspace_id}
 
 
-async def test_account_trail_shows_only_the_callers_events(service) -> None:  # type: ignore[no-untyped-def]
+async def test_account_trail_shows_only_the_callers_events(tenancy_http) -> None:  # type: ignore[no-untyped-def]
+    service = tenancy_http
     client, trail = service.client, "/api/v1/users/me/audit-events"
     admin_id = service.tenant.principal_id
     profile = (await client.get("/api/v1/users/me")).json()
@@ -543,7 +561,8 @@ async def test_invitations_with_manual_links(service, runs_kit) -> None:  # type
     assert gone.json()["error"]["details"]["reason"] == "revoked"
 
 
-async def test_only_a_login_session_sends_invitations(service) -> None:  # type: ignore[no-untyped-def]
+async def test_only_a_login_session_sends_invitations(tenancy_http) -> None:  # type: ignore[no-untyped-def]
+    service = tenancy_http
     """The login an accepted invitation starts would outlive the API key that sent it, as a key-minted key would;
     every operation reserved for a login session refuses a key the same way."""
     client = service.client
@@ -678,7 +697,8 @@ async def test_mail_delivery_settles_and_dead_letters(runtime, tenant) -> None: 
     }
 
 
-async def test_service_accounts_and_workspace_keys(service) -> None:  # type: ignore[no-untyped-def]
+async def test_service_accounts_and_workspace_keys(tenancy_http) -> None:  # type: ignore[no-untyped-def]
+    service = tenancy_http
     client, accounts = service.client, f"{service.workspace}/service-accounts"
     created = await client.post(accounts, json={"name": "ci"})
     assert created.status_code == 201 and created.json()["role"] == "runner"
@@ -757,7 +777,8 @@ async def test_service_accounts_and_workspace_keys(service) -> None:  # type: ig
     assert "service_account.disable" in await audit_actions(service, target_id=account["id"])
 
 
-async def test_service_account_description(service) -> None:  # type: ignore[no-untyped-def]
+async def test_service_account_description(tenancy_http) -> None:  # type: ignore[no-untyped-def]
+    service = tenancy_http
     client, accounts = service.client, f"{service.workspace}/service-accounts"
     described = await client.post(accounts, json={"name": "ci", "description": "Deploys from CI"})
     assert described.status_code == 201 and described.json()["description"] == "Deploys from CI"
@@ -800,7 +821,8 @@ async def test_archived_workspaces_allow_only_offboarding(service) -> None:  # t
         assert (await member.get(path)).status_code == 404
 
 
-async def test_profile_password_and_login_sessions(service) -> None:  # type: ignore[no-untyped-def]
+async def test_profile_password_and_login_sessions(tenancy_http) -> None:  # type: ignore[no-untyped-def]
+    service = tenancy_http
     client = service.client
     profile = await client.get("/api/v1/users/me")
     assert profile.headers["etag"] == etag(profile.json()["id"], profile.json()["version"])
@@ -933,7 +955,8 @@ async def test_paths_resolve_only_within_membership(service) -> None:  # type: i
         }
 
 
-async def test_invitation_needs_the_inviters_current_authority(service) -> None:  # type: ignore[no-untyped-def]
+async def test_invitation_needs_the_inviters_current_authority(tenancy_http) -> None:  # type: ignore[no-untyped-def]
+    service = tenancy_http
     client = service.client
     async with AsyncExitStack() as stack:
         deputy = await join(service, stack, "deputy@example.com", "admin", scope=service.organization)
@@ -963,7 +986,8 @@ async def test_invitation_needs_the_inviters_current_authority(service) -> None:
     assert event.details["principal_id"] == joined_id and event.details["invitation_id"]
 
 
-async def test_administration_rechecks_authority_inside_its_transaction(service, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+async def test_administration_rechecks_authority_inside_its_transaction(tenancy_http, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    service = tenancy_http
     from a13n_service.tenancy import access as access_module
 
     locking = asyncio.Event()
@@ -994,7 +1018,8 @@ async def test_administration_rechecks_authority_inside_its_transaction(service,
     assert await audit_actions(service, outcome="denied") == ["workspace.create"]
 
 
-async def test_admin_reads_do_not_wait_for_administration(service) -> None:  # type: ignore[no-untyped-def]
+async def test_admin_reads_do_not_wait_for_administration(tenancy_http) -> None:  # type: ignore[no-untyped-def]
+    service = tenancy_http
     storage, access, organization_id = service.runtime.storage, service.runtime.access, service.tenant.organization_id
     async with short_session(storage) as session:
         admin = await principal_for(session, access, service.tenant.principal_id)
@@ -1008,7 +1033,8 @@ async def test_admin_reads_do_not_wait_for_administration(service) -> None:  # t
     assert [event.action for event in page.items] == ["organization.bootstrap"]
 
 
-async def test_users_disable_their_own_account(service) -> None:  # type: ignore[no-untyped-def]
+async def test_users_disable_their_own_account(tenancy_http) -> None:  # type: ignore[no-untyped-def]
+    service = tenancy_http
     client = service.client
     assert (
         await client.post("/api/v1/users/me/disable", json={"current_password": "not-my-password"})
@@ -1066,7 +1092,8 @@ async def test_archiving_revokes_pending_invitations(service, runs_kit) -> None:
     assert event is not None and event.details == {"revoked_invitations": 1}
 
 
-async def test_disabling_an_account_ends_its_sessions_and_links(service) -> None:  # type: ignore[no-untyped-def]
+async def test_disabling_an_account_ends_its_sessions_and_links(tenancy_http) -> None:  # type: ignore[no-untyped-def]
+    service = tenancy_http
     storage = service.runtime.storage
     async with AsyncExitStack() as stack:
         member = await join(service, stack, "member@example.com", "viewer")
@@ -1098,7 +1125,8 @@ async def test_disabling_an_account_ends_its_sessions_and_links(service) -> None
     assert live == 1  # the new login's session only
 
 
-async def test_administrators_change_each_others_grants_across_organizations(service, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+async def test_administrators_change_each_others_grants_across_organizations(tenancy_http, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    service = tenancy_http
     """An authority check locks its actor so that neither a grant change of that actor in another organization
     waits for it, nor two such changes deadlock."""
     client, tenant = service.client, service.tenant
@@ -1237,7 +1265,8 @@ async def test_smtp_sends_are_bounded_as_a_whole() -> None:
             await closed.wait()
 
 
-async def test_organization_grants_preserve_membership_and_scope_boundaries(service) -> None:
+async def test_organization_grants_preserve_membership_and_scope_boundaries(tenancy_http) -> None:
+    service = tenancy_http
     admin = service.client
     org_grants = f"{service.organization}/grants"
     async with AsyncExitStack() as stack:

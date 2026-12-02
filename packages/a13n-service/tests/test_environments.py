@@ -14,22 +14,35 @@ import pytest
 from a13n_service.distribution import OSS
 from a13n_service.infra.db import transaction
 from a13n_service.providers.registry import Registry
+from a13n_service.resources.agents.routes import router as agents_router
+from a13n_service.resources.assets.routes import router as assets_router
+from a13n_service.resources.environment_templates.routes import router as templates_router
+from a13n_service.resources.models.routes import router as models_router
+from a13n_service.resources.providers.routes import router as providers_router
+from a13n_service.resources.uploads.routes import router as uploads_router
 from a13n_service.runs.attempts import Lease
 from a13n_service.runs.claim import claim as claim_run
+from a13n_service.runs.devices.routes import router as devices_router
 from a13n_service.runs.environments import lifecycle
 from a13n_service.runs.environments.execution import open_mounts
 from a13n_service.runs.environments.external import seal
 from a13n_service.runs.environments.lifecycle import Fault, Outcome, claim, perform, publish
 from a13n_service.runs.environments.lifecycle import advance as dispatch_pending
 from a13n_service.runs.environments.maintenance import maintain_environments
+from a13n_service.runs.environments.provider_routes import router as lifecycle_router
+from a13n_service.runs.environments.routes import router as environments_router
 from a13n_service.runs.environments.schemas import DEFAULT_MOUNT_PERMISSIONS, MAX_MOUNTS
 from a13n_service.runs.environments.tables import EnvironmentRow
+from a13n_service.runs.provider_routes import router as deletion_router
+from a13n_service.runs.routes import router as runs_router
 from a13n_service.runs.schemas import EnvironmentMount
 from a13n_service.runs.tables import RunRow, ThreadRow
 from a13n_service.tenancy.access import principal_for
 from a13n_service.tenancy.authorize import ExecutionAuthority, WorkspaceScope
+from a13n_service.tenancy.member_routes import router as members_router
 from sqlalchemy import select, text
 
+from .conftest import domain_http
 from .environments_support import (
     BACKEND,
     DEFAULT_SESSION,
@@ -51,8 +64,23 @@ pytestmark = pytest.mark.anyio
 
 
 @pytest.fixture
-async def env(service) -> SimpleNamespace:  # type: ignore[no-untyped-def]
-    return await with_fake_providers(service)
+async def env(runtime):
+    async with domain_http(
+        runtime,
+        providers_router,
+        lifecycle_router,
+        deletion_router,
+        models_router,
+        agents_router,
+        uploads_router,
+        assets_router,
+        devices_router,
+        runs_router,
+        templates_router,
+        environments_router,
+        members_router,
+    ) as served:
+        yield await with_fake_providers(served)
 
 
 @pytest.mark.parametrize(
@@ -1308,7 +1336,6 @@ async def test_timed_out_management_publishes_observed_state(env, monkeypatch) -
 
 @pytest.mark.parametrize("mode", [True, "on_demand", "warmup"])
 async def test_text_only_does_not_prepare_without_environment_tools(env, scripted_model, runs_kit, mode):
-    await runs_kit.pause_sweeps(env)
     agent = await runs_kit.create_agent(
         env,
         scripted_model,
@@ -1329,7 +1356,6 @@ async def test_text_only_does_not_prepare_without_environment_tools(env, scripte
 
 @pytest.mark.parametrize("lazy,override", [(False, None), ("eager", None), (False, True), (False, "on_demand")])
 async def test_preparation_policy_applies_to_all_mounts_before_the_model(env, scripted_model, runs_kit, lazy, override):
-    await runs_kit.pause_sweeps(env)
     agent = await runs_kit.create_agent(
         env, scripted_model, lazy_environment=lazy, default_environment_template_id=env.template["id"]
     )
@@ -1729,7 +1755,6 @@ async def test_service_executes_computer_observation_and_retains_its_screenshot(
 
     from . import environments_support as support
 
-    await runs_kit.pause_sweeps(env)
     permissions = EnvironmentPermissionSet(operations={"environment.computer.observe", "environment.computer.describe"})
     monkeypatch.setattr(
         support,
@@ -2227,7 +2252,6 @@ async def test_bootstrap_projects_then_aligns_and_captures_final_files(
 ):
     from a13n_service.resources.environment_instances.tables import EnvironmentBootstrapSnapshotRow
 
-    await runs_kit.pause_sweeps(env)
     identity, root = local_instance
     guide = root / "a" / "AGENTS.md"
     if initial is not None:
@@ -2292,7 +2316,6 @@ async def test_warmup_reuses_the_inflight_operation_and_outlives_text_completion
     from . import environments_support
     from .environments_support import FakeProvider
 
-    await runs_kit.pause_sweeps(env)
     dispatched = asyncio.Event()
     release = asyncio.Event()
     tool_entered = asyncio.Event()
