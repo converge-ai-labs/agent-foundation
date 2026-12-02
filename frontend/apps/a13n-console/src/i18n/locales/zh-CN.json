@@ -5005,5 +5005,18 @@
   "Replace the Cloudflare API token (optional)": "更换 Cloudflare API 令牌（可选）",
   "Service will remove this deployment’s Cloudflare resources, provider, and saved credentials.": "Service 会移除此部署的 Cloudflare 资源、供应商和已保存的凭据。",
   "Update available": "有可用更新",
-  "Local directories run on the worker. Docker uses the administrator’s engine and network settings. Cloud providers run in their own accounts, including Cloudflare Containers.": "本地目录在 Worker 上运行。Docker 使用管理员配置的引擎和网络。Cloudflare Containers 等云供应商使用各自的云账号。"
+  "Local directories run on the worker. Docker uses the administrator’s engine and network settings. Cloud providers run in their own accounts, including Cloudflare Containers.": "本地目录在 Worker 上运行。Docker 使用管理员配置的引擎和网络。Cloudflare Containers 等云供应商使用各自的云账号。",
+  "No task guidance yet": "尚未说明适用任务",
+  "Set {{name}} as default": "将 {{name}} 设为默认",
+  "Clear default for {{name}}": "取消 {{name}} 的默认设置",
+  "Edit task guidance for {{name}}": "编辑 {{name}} 的适用任务",
+  "Edit task guidance": "编辑适用任务",
+  "Allowed models": "可用模型",
+  "Agents use this description to choose a model for a subagent’s task.": "智能体根据这段说明为子智能体的任务选择模型。",
+  "Model changed": "模型已更改",
+  "Reload the model to save your description against its latest version.": "重新加载模型，再将说明保存到最新版本。",
+  "Choose which models this agent can use for dynamic subagents.": "选择此智能体为动态子智能体可用的模型。",
+  "No models selected.": "未选择模型。",
+  "Choose a non-realtime model as the default for subagents.": "请选择一个非实时模型作为子智能体的默认模型。",
+  "Describe the tasks this model is best for, such as fast exploration or deep coding.": "说明该模型最擅长的任务，例如快速探索或深入编码。"
 }

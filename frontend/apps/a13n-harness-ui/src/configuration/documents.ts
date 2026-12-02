@@ -141,8 +141,9 @@ export function updateDocument(
 ): string {
   const document = readDocument(source);
   if (!document) throw new Error("Fix the YAML syntax before editing fields.");
-  if (value === undefined) document.deleteIn(path);
-  else document.setIn(path, value);
+  if (value === undefined) {
+    if (document.hasIn(path)) document.deleteIn(path);
+  } else document.setIn(path, value);
   return document.toString();
 }
 

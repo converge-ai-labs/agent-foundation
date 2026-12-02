@@ -1,6 +1,14 @@
+import {
+  ArrowBendDownRightIcon,
+  CompassIcon,
+  PlusIcon,
+} from "@phosphor-icons/react";
 import { useState } from "react";
 import {
   ChoiceField,
+  ModalFrame,
+  ResourcePolicyList,
+  Textarea,
   SearchPicker,
   SettingsRow,
   SettingsSection,
@@ -21,6 +29,13 @@ export function SettingsDemo({
   setDark: (value: boolean) => void;
 }) {
   const [location, setLocation] = useState("personal");
+  const [selected, setSelected] = useState(true);
+  const [fixedDefault, setFixedDefault] = useState(false);
+  const [guidance, setGuidance] = useState("");
+  const [editingGuidance, setEditingGuidance] = useState(false);
+  const reviewer = t("Explorer", "探索者");
+  const add = t("Add resource", "添加资源");
+  const edit = t("Edit task guidance", "编辑适用任务");
   return (
     <>
       <div>
@@ -97,6 +112,86 @@ export function SettingsDemo({
             ]}
           />
         </SettingsRow>
+      </SettingsSection>
+      <SettingsSection title={t("Resource policy", "资源策略")}>
+        <ResourcePolicyList
+          label={t("Allowed resources", "可用资源")}
+          labels={{
+            defaultBadge: t("Default", "默认"),
+            missingDescription: t("No task guidance yet", "尚未填写适用任务"),
+            unavailable: t("Unavailable", "不可用"),
+            setDefault: (name) =>
+              t(`Set ${name} as default`, `将 ${name} 设为默认`),
+            clearDefault: (name) =>
+              t(`Clear default for ${name}`, `取消 ${name} 的默认设置`),
+            editDescription: (name) =>
+              t(`Edit task guidance for ${name}`, `编辑 ${name} 的适用任务`),
+            remove: (name) => t(`Remove ${name}`, `移除 ${name}`),
+          }}
+          picker={
+            <SearchPicker
+              label={add}
+              placeholder={add}
+              placeholderIcon={<PlusIcon size={14} aria-hidden="true" />}
+              emptyMessage={t("No more resources", "没有更多资源")}
+              disabled={selected}
+              groups={[
+                {
+                  label: add,
+                  options: [
+                    {
+                      value: "explorer",
+                      label: reviewer,
+                      icon: <CompassIcon />,
+                    },
+                  ],
+                },
+              ]}
+              onValueChange={() => setSelected(true)}
+            />
+          }
+          rows={[
+            {
+              id: "inherit",
+              name: t("Inherit current selection", "沿用当前选择"),
+              icon: <ArrowBendDownRightIcon />,
+              description: t("Always available", "始终可用"),
+              isDefault: !fixedDefault,
+              onToggleDefault: fixedDefault
+                ? () => setFixedDefault(false)
+                : undefined,
+            },
+            ...(selected
+              ? [
+                  {
+                    id: "explorer",
+                    name: reviewer,
+                    icon: <CompassIcon />,
+                    description: guidance,
+                    isDefault: fixedDefault,
+                    onToggleDefault: () => setFixedDefault(!fixedDefault),
+                    onEditDescription: () => setEditingGuidance(true),
+                    onRemove: () => {
+                      setSelected(false);
+                      setFixedDefault(false);
+                    },
+                  },
+                ]
+              : []),
+          ]}
+        />
+        <ModalFrame
+          open={editingGuidance}
+          onOpenChange={setEditingGuidance}
+          title={edit}
+          closeLabel={t("Close", "关闭")}
+        >
+          <Textarea
+            aria-label={edit}
+            value={guidance}
+            onChange={(event) => setGuidance(event.target.value)}
+          />
+        </ModalFrame>
       </SettingsSection>
       <SettingsSection title={t("Appearance", "外观")}>
         <SettingsRow

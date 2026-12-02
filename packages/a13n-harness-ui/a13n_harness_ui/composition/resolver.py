@@ -67,7 +67,9 @@ from a13n_harness_ui.storage.contracts import Thread, ThreadConfiguration
 from a13n_harness_ui.surfaces import RunModelOverrides
 
 from .models import (
+    AgentCreationChoice,
     DependencyProvenance,
+    ModelCreationChoice,
     ResolvedAcpNode,
     ResolvedAgentNode,
     ResolvedCapabilityRecipe,
@@ -82,6 +84,7 @@ from .models import (
     ResolvedRunExtensionRecipe,
     ResolvedSubagent,
     normalize_codex_model_overrides,
+    task_guidance,
 )
 
 PACKAGE_SYSTEM_PROMPT = DEFAULT_SYSTEM_PROMPT
@@ -370,6 +373,26 @@ class AgentCompositionResolver:
                 allowed_native and (creation.allowed_models or any(agent.model is not None for agent in allowed_native))
             )
         )
+        creation_agents = tuple(
+            AgentCreationChoice(
+                id=resource.id,
+                name=resource.name,
+                description=resource.description,
+                kind=resource.kind,
+                model_id=resource.model if isinstance(resource, AgentResource) else None,
+            )
+            for resource in sorted((*source.agents.values(), *source.acp_agents.values()), key=lambda item: item.id)
+            if creation.allows_agent(resource.id)
+        )
+
+        def creation_models(parent: str | None = None) -> tuple[ModelCreationChoice, ...]:
+            ids = creation.subagent_models(parent) if parent is not None else creation.allowed_models
+            return tuple(
+                ModelCreationChoice(id=model.id, name=model.name, description=model.description)
+                for model_id in ids
+                if (model := source.models.get(model_id)) is not None
+            )
+
         if selection.agent_source_kind == "live":
             if model_overrides is not None:
                 raise CompositionError("Select the Live executor Model in Live settings.", code="live_model_override")
@@ -384,6 +407,8 @@ class AgentCompositionResolver:
                 run_configuration=source.document.run_configuration,
                 tool_execution=ToolExecutionConfig.model_validate(source.document.tools.execution.model_dump()),
                 agent_creation=creation,
+                creation_agents=creation_agents,
+                creation_models=creation_models(),
                 subagents=source.document.subagents,
                 root=self._live_node(source),
                 environment_profile=self.environment_profile(source, FULL_CONTROL_PROFILE_ID),
@@ -462,6 +487,8 @@ class AgentCompositionResolver:
             tool_execution=ToolExecutionConfig.model_validate(source.document.tools.execution.model_dump()),
             ask_user_question_mode=source.document.tools.question_mode,
             agent_creation=creation,
+            creation_agents=creation_agents,
+            creation_models=creation_models(root.model.model_id if isinstance(root, ResolvedAgentNode) else None),
             subagents=source.document.subagents,
             role=selection.role,
             coordinator_thread_id=selection.coordinator_thread_id,
@@ -645,7 +672,8 @@ class AgentCompositionResolver:
                 children.append(
                     ResolvedSubagent(
                         name=child_resource.id,
-                        description=f"Delegate suitable work to {child_resource.name}.",
+                        description=task_guidance(child_resource.description)
+                        or f"Delegate suitable work to {child_resource.name}.",
                         source_kind="agent",
                         source_id=child_resource.id,
                         definition=child,
@@ -894,6 +922,7 @@ class AgentCompositionResolver:
             group = source.subscription_groups.get(group_id)
             return ResolvedModelRecipe(
                 model_id=item.id,
+                description=item.description,
                 route=item.route,
                 base_model=item.base_model,
                 authentication=auth,
@@ -935,6 +964,7 @@ class AgentCompositionResolver:
         settings = apply_prompt_cache_defaults(normalized.route, normalized.settings, source.document.auto_prompt_cache)
         return ResolvedModelRecipe(
             model_id=item.id,
+            description=item.description,
             subscription_group=group,
             route=normalized.route,
             base_model=item.base_model,

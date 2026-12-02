@@ -117,8 +117,11 @@ class AcpOptionPreviewChange(SurfaceModel):
     change: AcpOptionChange | None = None
 
 
+_ACP_NON_PEER_FIELDS = {"default_options", "description"}
+
+
 def acp_options_scope(resource: AcpAgentResource, cwd: str) -> str:
-    return canonical_digest({"resource": resource.model_dump(mode="json", exclude={"default_options"}), "cwd": cwd})
+    return canonical_digest({"resource": resource.model_dump(mode="json", exclude=_ACP_NON_PEER_FIELDS), "cwd": cwd})
 
 
 def acp_session_digest(
@@ -129,7 +132,7 @@ def acp_session_digest(
     role: ThreadRole | None,
 ) -> str:
     payload = {
-        "root": node.model_dump(mode="json", exclude={"resource": {"default_options"}}),
+        "root": node.model_dump(mode="json", exclude={"resource": _ACP_NON_PEER_FIELDS}),
         "cwd": cwd,
         "additional_directories": (*additional_directories, *((str(thread_files),) if thread_files else ())),
     }

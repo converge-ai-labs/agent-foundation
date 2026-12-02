@@ -10,7 +10,11 @@ import {
 } from "../shell/settings";
 import layout from "./settings.module.css";
 import type { ReactNode } from "react";
-import { ArrowCounterClockwise, Trash } from "@phosphor-icons/react";
+import {
+  ArrowCounterClockwise,
+  Trash,
+  WarningIcon,
+} from "@phosphor-icons/react";
 import management from "./management.module.css";
 import { Link } from "react-router";
 import { useRootConfiguration } from "./root-configuration";
@@ -234,47 +238,73 @@ export function AgentFields({
       )}
       <ToolSearchFields source={source} onChange={onChange} />
       <SettingsSection variant="grouped" title={t("Delegation")}>
-        {children.map((item, index) => (
-          <SettingsRow
-            key={index}
-            label={item.agent ? agentName(item.agent) : item.markdown!}
-            description={
-              item.agent ? (
-                <ModelIdentity
-                  model={selectors.data?.models?.find(
-                    (model) =>
-                      model.model_id ===
-                      selectors.data?.agents.find(
-                        (agent) => agent.agent_id === item.agent,
-                      )?.model_id,
-                  )}
-                  name={
-                    selectors.data?.models?.find(
-                      (model) =>
-                        model.model_id ===
-                        selectors.data?.agents.find(
-                          (agent) => agent.agent_id === item.agent,
-                        )?.model_id,
-                    )?.name ?? t("No model selected")
-                  }
-                />
-              ) : (
-                t("Markdown - inherits this Agent's model")
-              )
-            }
-          >
-            <Button
-              variant="ghost"
-              aria-label={t("Remove subagent {{name}}", {
-                name: item.agent ?? item.markdown,
-              })}
-              onClick={() => remove("subagents", index)}
+        {children.map((item, index) => {
+          const childModelId = item.agent
+            ? selectors.data?.agents.find(
+                (agent) => agent.agent_id === item.agent,
+              )?.model_id
+            : undefined;
+          const allowed =
+            root.configuration?.agent_creation?.allowed_models ??
+            root.configuration?.subagents?.dynamic?.allowed_models ??
+            [];
+          const excluded = Boolean(
+            root.configuration &&
+            childModelId &&
+            childModelId !== raw.model &&
+            !allowed.includes(childModelId),
+          );
+          const model = selectors.data?.models?.find(
+            (model) => model.model_id === childModelId,
+          );
+          return (
+            <SettingsRow
+              key={index}
+              label={item.agent ? agentName(item.agent) : item.markdown!}
+              description={
+                item.agent ? (
+                  <span className="grid gap-1">
+                    <ModelIdentity
+                      model={model}
+                      name={
+                        model?.name ?? childModelId ?? t("No model selected")
+                      }
+                    />
+                    {excluded && (
+                      <span className="flex items-start gap-1">
+                        <WarningIcon
+                          className="mt-0.5 size-3.5 shrink-0 text-[var(--a13n-warning)]"
+                          aria-hidden="true"
+                        />
+                        <span>
+                          {t(
+                            "This model is outside the allowed list. This subagent can run only when the chat uses that model.",
+                          )}{" "}
+                          <Link className="underline" to="/settings/agents">
+                            {t("Manage allowed models")}
+                          </Link>
+                        </span>
+                      </span>
+                    )}
+                  </span>
+                ) : (
+                  t("Markdown - inherits this Agent's model")
+                )
+              }
             >
-              <Trash aria-hidden="true" />
-              {t("Remove")}
-            </Button>
-          </SettingsRow>
-        ))}
+              <Button
+                variant="ghost"
+                aria-label={t("Remove subagent {{name}}", {
+                  name: item.agent ?? item.markdown,
+                })}
+                onClick={() => remove("subagents", index)}
+              >
+                <Trash aria-hidden="true" />
+                {t("Remove")}
+              </Button>
+            </SettingsRow>
+          );
+        })}
         <ResourceChoice
           loading={sources.isPending}
           label={t("Add subagent")}
@@ -315,14 +345,17 @@ export function AgentFields({
               ),
           ]}
         />
-        {!!root.configuration?.subagents?.include?.length && (
+        {root.configuration && (
           <div className={styles.sectionNote}>
             <h3>{t("Instance roles")}</h3>
-            <p>{root.configuration.subagents.include.join(", ")}</p>
+            {!!root.configuration.subagents?.include?.length && (
+              <p>{root.configuration.subagents.include.join(", ")}</p>
+            )}
             <small>
               {t("Appended when this Agent runs as a root.")}{" "}
               <Link
-                to={`/settings/source?path=${encodeURIComponent(root.path!)}`}
+                to="/settings/agents"
+                className="underline underline-offset-2"
               >
                 {t("Manage instance roles")}
               </Link>

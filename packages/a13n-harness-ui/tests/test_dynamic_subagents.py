@@ -334,6 +334,7 @@ async def test_spawn_uses_effective_model_policy(tmp_path, monkeypatch, default,
                 "kind": "model",
                 "id": "model-alt",
                 "name": "Alt",
+                "description": "Deep   coding\n" + "x" * 1200,
                 "route": "openai:gpt-5-mini",
                 "authentication": {"kind": "api_key", "env": "TEST_KEY"},
             }
@@ -346,10 +347,13 @@ async def test_spawn_uses_effective_model_policy(tmp_path, monkeypatch, default,
         if "send_parent_message" in tools:
             yield "CHILD_RESULT"
         elif not returned(messages):
-            models = "model-alt, model-main" if default else "model-main"
-            assert f"model accepts {models}; when omitted, it uses {default or 'model-main'}." in (
-                tools["spawn_subagent"].description or ""
-            )
+            description = tools["spawn_subagent"].description or ""
+            assert f"Omit model to use {default or 'model-main'}." in description
+            assert "- model-main" in description
+            if default:
+                assert f"- model-alt (Alt) (default): Deep coding {'x' * 1012}\n" in description
+            else:
+                assert "- model-alt" not in description
             args = {"name": "reviewer", "prompt": "TASK", **model_arg}
             yield {0: DeltaToolCall(name="spawn_subagent", json_args=json.dumps(args))}
         else:

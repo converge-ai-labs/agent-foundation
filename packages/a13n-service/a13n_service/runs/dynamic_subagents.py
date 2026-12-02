@@ -1,6 +1,7 @@
 """Task-specific definitions derived once from an accepted parent's capabilities."""
 
 from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass
 from typing import Annotated
 
 from a13n_harness import AgentContext
@@ -167,6 +168,20 @@ async def derive(
     )
 
 
+@dataclass(frozen=True, slots=True)
+class DynamicModelChoice:
+    key: str
+    name: str
+    description: str = ""
+
+
+def dynamic_model_keys(config: AgentConfig, *, realtime_parent: bool) -> tuple[str, ...]:
+    keys = set(config.subagents.dynamic.allowed_models)
+    if not realtime_parent:
+        keys.add(config.model)
+    return tuple(sorted(keys))
+
+
 class SpawnCapability(AbstractCapability[AgentContext]):
     id = "a13n.service.dynamic-subagents"
 
@@ -176,11 +191,14 @@ class SpawnCapability(AbstractCapability[AgentContext]):
         config: AgentConfig,
         *,
         realtime_parent: bool,
+        models: tuple[DynamicModelChoice, ...],
     ):
         self.spawn, self.config = spawn, config
-        self.models = set(config.subagents.dynamic.allowed_models)
-        if not realtime_parent:
-            self.models.add(config.model)
+        by_key = {model.key: model for model in models}
+        self.models = tuple(
+            by_key.get(key, DynamicModelChoice(key, key))
+            for key in dynamic_model_keys(config, realtime_parent=realtime_parent)
+        )
 
     def get_instructions(self) -> str:
         selected = self.config
@@ -192,12 +210,20 @@ class SpawnCapability(AbstractCapability[AgentContext]):
             "client_tools": [item.name for item in selected.client_tools],
             "plugins": [item.instance_name for item in selected.plugins],
         }
+        default = selected.subagents.dynamic.default_model or selected.model
+        lines = []
+        for model in self.models:
+            label = f"{model.key} ({model.name})" if model.name != model.key else model.key
+            if model.key == default:
+                label += " (default)"
+            guidance = " ".join(model.description.split())[:1024].rstrip()
+            lines.append(f"- {label}: {guidance}" if guidance else f"- {label}")
         return (
             "spawn_subagent starts an asynchronous task-specific leaf agent sharing your environments. "
             "Its instructions extend your authored instructions. Omit selection categories to inherit them, "
             "or pass a subset (empty lists remove a category). No conversation history is copied. "
             f"Available selection identifiers: {inventory}. "
-            f"Allowed models: {sorted(self.models)}."
+            f"Omit model to use {default}.\nAllowed models:\n" + "\n".join(lines)
         )
 
     def get_toolset(self) -> FunctionToolset[AgentContext]:

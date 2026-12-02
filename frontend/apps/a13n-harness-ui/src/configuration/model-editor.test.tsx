@@ -8,6 +8,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -272,6 +273,29 @@ function mount(initial = original, onReady = vi.fn()) {
     </MemoryRouter>,
   );
 }
+it("edits the model's task guidance from the Connection panel", async () => {
+  const initial = original.replace(
+    "name: Existing",
+    "name: Existing\ndescription: Best for exploration",
+  );
+  mount(initial);
+  const panel = await screen.findByRole("tabpanel", { name: "Connection" });
+  const guidance = within(panel).getByRole<HTMLTextAreaElement>("textbox", {
+    name: "When to use",
+  });
+  expect(guidance.value).toBe("Best for exploration");
+  expect(source()).toBe(initial);
+
+  fireEvent.change(guidance, { target: { value: "Best for deep coding" } });
+  expect(parse(source())).toMatchObject({
+    description: "Best for deep coding",
+    route: parse(original).route,
+    settings: parse(original).settings,
+  });
+  fireEvent.change(guidance, { target: { value: "" } });
+  expect(parse(source()).description).toBeUndefined();
+});
+
 it("selects a base model and returns to automatic without editing the gateway route", async () => {
   mount();
   const user = userEvent.setup();

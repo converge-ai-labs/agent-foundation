@@ -128,9 +128,17 @@ async def test_dynamic_snapshot_archive_replay_execution_resume_and_fork(service
 @pytest.mark.anyio
 async def test_spawn_tool_client_tool_wait_resume_and_leaf_boundary(service, scripted_model, runs_kit):  # type: ignore[no-untyped-def]
     await runs_kit.pause_sweeps(service)
-    parent = await runs_kit.create_agent(
+    key = await runs_kit.create_model(service, scripted_model)
+    model_url = f"{service.api}/models/{key}"
+    model = await service.client.get(model_url)
+    updated = await service.client.patch(
+        model_url, json={"description": "Analyze  invoices\n" + "x" * 1250}, headers={"if-match": model.headers["etag"]}
+    )
+    assert updated.status_code == 200, updated.text
+    parent = await runs_kit.add_agent(
         service,
-        scripted_model,
+        "parent",
+        key,
         subagents={"dynamic": {"enabled": True}},
         client_tools=[
             {
@@ -170,6 +178,12 @@ async def test_spawn_tool_client_tool_wait_resume_and_leaf_boundary(service, scr
     )
     assert spawn_receipt["execution_id"] == child_id
     assert "arrives here automatically" in spawn_receipt["message"]
+    instructions = "\n".join(
+        message["content"] for message in requests[0]["messages"] if message["role"] in {"system", "developer"}
+    )
+    assert f"Omit model to use {key}.\nAllowed models:\n- {key}" in instructions
+    assert f"(default): Analyze invoices {'x' * 1007}" in instructions
+    assert "x" * 1008 not in instructions
     child_request = requests[-1]
     names = {item["function"]["name"] for item in child_request["tools"]}
     assert "review_invoice" in names and not {"spawn_subagent", "delegate", "resume_subagent"} & names

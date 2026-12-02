@@ -898,6 +898,7 @@ class AgentSummary(SurfaceModel):
     kind: Literal["agent", "acp_agent"] = "agent"
     agent_id: str = Field(min_length=1, max_length=128)
     name: str = Field(min_length=1, max_length=256)
+    description: str = ""
     model_id: str | None = Field(default=None, min_length=1, max_length=128)
     preset: str | None = Field(default=None, min_length=1, max_length=64, exclude_if=lambda value: value is None)
     source_path: str = Field(min_length=1, max_length=4096)
@@ -916,6 +917,7 @@ class SelectableResourceSummary(SurfaceModel):
 class ModelSummary(SurfaceModel):
     model_id: str = Field(min_length=1, max_length=128)
     name: str = Field(min_length=1, max_length=256)
+    description: str = ""
     route: str = Field(min_length=1)
     thinking: ThinkingControl | None = None
     fast: FastControl | None = None

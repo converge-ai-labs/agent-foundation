@@ -99,6 +99,7 @@ from a13n_service.providers.realtime import PROTOCOLS
 from a13n_service.resources.agents import stored
 from a13n_service.resources.assets.service import read_asset_content
 from a13n_service.resources.models.service import resolve_model
+from a13n_service.resources.models.tables import ModelRow
 from a13n_service.runs import agent, checkpoints, claim, compactions, deferred, definitions, inbox, inputs, placement
 from a13n_service.runs.accept import advance, delegation
 from a13n_service.runs.admission import (
@@ -126,7 +127,7 @@ from a13n_service.runs.coalesce import Coalescer
 from a13n_service.runs.compaction_model import CompactionRun, Selection
 from a13n_service.runs.contents import Contents
 from a13n_service.runs.display import DisplayFold, Snapshot, Tail, open_tool_calls
-from a13n_service.runs.dynamic_subagents import SpawnCapability
+from a13n_service.runs.dynamic_subagents import DynamicModelChoice, SpawnCapability, dynamic_model_keys
 from a13n_service.runs.environments.clients.recovery import Recovery as ClientRecovery
 from a13n_service.runs.environments.execution import EnvironmentUnavailable, Source, open_mounts, prepare
 from a13n_service.runs.environments.lifecycle import public_message
@@ -200,6 +201,7 @@ class _Plan:
     principal: Principal
     authority: ExecutionAuthority
     agent: ResolvedAgent
+    dynamic_models: tuple[DynamicModelChoice, ...]
     host: HostPlan
     root_run_id: str
     # Model requests the run made so far, across attempts, and the run's own limit on them.
@@ -419,6 +421,15 @@ async def _plan(runtime: Runtime, lease: Lease) -> _Plan:
         assigned = [Offered.of(entry) for entry in await inbox.assigned_entries(session, run.id)]
         used = (await totals(session, run.id))["requests"]
         root = (await delegation(session, thread, run.id)).root_run_id
+        dynamic_models: tuple[DynamicModelChoice, ...] = ()
+        if resolved.revision_id is not None and resolved.config.subagents.dynamic.enabled and root == run.id:
+            keys = dynamic_model_keys(resolved.config, realtime_parent=lease.realtime)
+            rows = await session.execute(
+                select(ModelRow.key, ModelRow.name, ModelRow.description).where(
+                    ModelRow.workspace_id == scope.workspace_id, ModelRow.key.in_(keys)
+                )
+            )
+            dynamic_models = tuple(DynamicModelChoice(key, name, description) for key, name, description in rows)
         child_messages = thread.origin == "child"
         subagent_controls = (
             await session.scalar(
@@ -522,6 +533,7 @@ async def _plan(runtime: Runtime, lease: Lease) -> _Plan:
         principal=principal,
         authority=authority,
         agent=resolved,
+        dynamic_models=dynamic_models,
         host=host,
         root_run_id=root,
         used=used,
@@ -893,7 +905,10 @@ class _Attempt:
                         *(
                             [
                                 SpawnCapability(
-                                    self._operator(node).spawn, node.config, realtime_parent=self.lease.realtime
+                                    self._operator(node).spawn,
+                                    node.config,
+                                    realtime_parent=self.lease.realtime,
+                                    models=self.plan.dynamic_models,
                                 )
                             ]
                             if node.revision_id is not None

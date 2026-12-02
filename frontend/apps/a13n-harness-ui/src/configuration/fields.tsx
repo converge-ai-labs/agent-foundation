@@ -7,7 +7,6 @@ import {
   shortcutLabel,
   type ShortcutAction,
 } from "../shell/workbench-shortcuts";
-import { HelpTip } from "../shell/help-tip";
 import { acpPresetBrand, ModelIcon } from "../shell/model-identity";
 import {
   SettingsChoice as ChoiceField,
@@ -20,20 +19,19 @@ import { Link } from "react-router";
 import management from "./management.module.css";
 import layout from "./settings.module.css";
 import { AddModelButton } from "./models";
-import { AgentSelectionField } from "./agent-selection";
+import { AgentPolicyFields } from "./agent-policy-fields";
+import { ResourceDescriptionField } from "./resource-description";
 import {
   AcpDefaultOptions,
   type AcpOptionsSource,
 } from "./acp-default-options";
-import { ModelSelectionField } from "./model-selection";
-import { Button, FormField, Input, Switch, Textarea } from "a13n-ui";
+import { Button, FormField, Switch, Textarea } from "a13n-ui";
 import { ResourceChoice } from "./resource-choice";
 import { useQuery } from "@tanstack/react-query";
 import { useSelectors, useSources, useTransport } from "../transport/context";
 import { result } from "../transport/client";
 import { ErrorNotice } from "../shell/ui";
 import { readDocument, updateDocument } from "./documents";
-import { readCreationModels, updateCreationModels } from "./creation-models";
 import styles from "../shell/workbench.module.css";
 import { ResourceMultiSelect } from "./selection";
 import { useRootConfiguration } from "./root-configuration";
@@ -148,38 +146,6 @@ export function ResourceFields({
       ? selected.filter((value): value is string => typeof value === "string")
       : null;
   };
-  const allowedAgentsPath = ["agent_creation", "allowed_agents"];
-  const defaultAgentPath = ["agent_creation", "default_agent"];
-  const allowedAgentsRaw = strings(allowedAgentsPath);
-  const allowedAgents = allowedAgentsRaw ?? [];
-  const { allowedModels, defaultModel } = readCreationModels(document);
-  const dynamicSubagentsEnabled =
-    get(["subagents", "dynamic", "enabled"]) === true;
-  const creationAgentOptions = (selectors.data?.agents ?? [])
-    .filter(
-      (agent) =>
-        allowedAgentsRaw === null || allowedAgentsRaw.includes(agent.agent_id),
-    )
-    .map((agent) => {
-      const presetBrand =
-        agent.kind === "acp_agent" ? acpPresetBrand(agent.preset) : undefined;
-      const model =
-        agent.kind === "acp_agent"
-          ? undefined
-          : (selectors.data?.models ?? []).find(
-              (item) => item.model_id === agent.model_id,
-            );
-      return {
-        value: agent.agent_id,
-        label: agent.name,
-        badge: agent.kind === "acp_agent" ? t("ACP agent") : undefined,
-        icon: presetBrand ? (
-          <ModelIcon modelIdentity={presetBrand} />
-        ) : model ? (
-          <ModelIcon model={model} />
-        ) : undefined,
-      };
-    });
   const list = (
     label: string,
     path: string[],
@@ -342,6 +308,10 @@ export function ResourceFields({
             <>
               <SettingsSection variant="grouped" title={t("General")}>
                 {field(t("Name"), ["name"])}
+                <ResourceDescriptionField
+                  value={text(["description"])}
+                  onChange={(value) => set(["description"], value || undefined)}
+                />
                 <ResourceChoice
                   label={t("ACP preset")}
                   value={presetValue}
@@ -493,6 +463,10 @@ export function ResourceFields({
         <>
           <SettingsSection variant="grouped" title={t("General")}>
             {field(t("Name"), ["name"])}
+            <ResourceDescriptionField
+              value={text(["description"])}
+              onChange={(value) => set(["description"], value || undefined)}
+            />
             <ResourceChoice
               label={t("Model")}
               value={text(["model"])}
@@ -973,152 +947,7 @@ export function ResourceFields({
             )}
             {(!group || group === "agents") && (
               <>
-                <SettingsSection title={t("Agent creation")}>
-                  <AgentSelectionField
-                    label={t("Allowed agents")}
-                    description={
-                      allowedAgentsRaw === null
-                        ? t(
-                            "With no agents selected, all configured agents are allowed for new chats and workers.",
-                          )
-                        : allowedAgents.length
-                          ? t(
-                              "Agents can only use these configured agents for new chats and workers.",
-                            )
-                          : t(
-                              "Agent creation is disabled because allowed_agents is empty in configuration. Select agents to allow them.",
-                            )
-                    }
-                    agents={selectors.data?.agents ?? []}
-                    models={selectors.data?.models ?? []}
-                    value={allowedAgents}
-                    onChange={(value) => {
-                      let updated = updateDocument(
-                        source,
-                        allowedAgentsPath,
-                        value,
-                      );
-                      // Clear the default agent when it is excluded by a non-empty allowlist.
-                      const fallback = text(defaultAgentPath);
-                      if (
-                        fallback &&
-                        value !== undefined &&
-                        !value.includes(fallback)
-                      )
-                        updated = updateDocument(
-                          updated,
-                          defaultAgentPath,
-                          undefined,
-                        );
-                      onChange(updated);
-                    }}
-                  />
-                  <ResourceChoice
-                    label={t("Default agent")}
-                    description={t(
-                      "Used when creating a new chat or worker without specifying an agent.",
-                    )}
-                    value={text(defaultAgentPath)}
-                    loading={selectors.isPending || sources.isPending}
-                    onValueChange={(value) =>
-                      set(defaultAgentPath, value || undefined)
-                    }
-                    options={[
-                      { value: "", label: t("Same as current agent") },
-                      ...creationAgentOptions,
-                    ]}
-                  />
-                  <ModelSelectionField
-                    label={t("Allowed models")}
-                    description={
-                      allowedModels.length
-                        ? t(
-                            "Agents can use these models for new chats, workers, and subagents. Subagents can also use the current chat’s model.",
-                          )
-                        : t(
-                            "Subagents can always use the current chat’s model. With no extra models selected, new chats and workers use their Agent’s model.",
-                          )
-                    }
-                    models={selectors.data?.models ?? []}
-                    value={allowedModels}
-                    onChange={(value) =>
-                      onChange(
-                        updateCreationModels(source, { allowedModels: value }),
-                      )
-                    }
-                  />
-                  {allowedModels.length > 0 && (
-                    <ResourceChoice
-                      label={t("Default model")}
-                      description={t(
-                        "Used when the agent does not choose a model. With None, dynamic subagents use the current chat’s model.",
-                      )}
-                      value={defaultModel}
-                      loading={selectors.isPending || sources.isPending}
-                      onValueChange={(value) =>
-                        onChange(
-                          updateCreationModels(source, { defaultModel: value }),
-                        )
-                      }
-                      options={[
-                        { value: "", label: t("None") },
-                        ...models.filter((model) =>
-                          allowedModels.includes(model.value),
-                        ),
-                      ]}
-                    />
-                  )}
-                </SettingsSection>
-                <SettingsSection
-                  title={
-                    <span className="flex items-center gap-1">
-                      {t("Subagents")}
-                      <HelpTip label={t("About subagents")}>
-                        {t(
-                          "Subagents run in the background inside the current chat. They do not add chats to your list. Follow them in Activity. Their results return to the main agent automatically.",
-                        )}
-                      </HelpTip>
-                    </span>
-                  }
-                >
-                  <SettingsRow
-                    label={t("Let the agent create subagents")}
-                    controlId="dynamic-subagents-enabled"
-                  >
-                    <Switch
-                      id="dynamic-subagents-enabled"
-                      checked={dynamicSubagentsEnabled}
-                      onCheckedChange={(enabled) =>
-                        set(
-                          ["subagents", "dynamic", "enabled"],
-                          enabled || undefined,
-                        )
-                      }
-                    />
-                  </SettingsRow>
-                  <SettingsRow
-                    label={t("Maximum running subagents")}
-                    controlId="subagents-max-concurrent"
-                    description={t("Shared by all subagents of one chat.")}
-                  >
-                    <Input
-                      id="subagents-max-concurrent"
-                      type="number"
-                      min={1}
-                      step={1}
-                      className={styles.settingControl}
-                      value={Number(get(["subagents", "max_concurrent"]) ?? 8)}
-                      onChange={(event) => {
-                        const value = Number(event.target.value);
-                        if (Number.isInteger(value) && value > 0)
-                          set(
-                            ["subagents", "max_concurrent"],
-                            value === 8 ? undefined : value,
-                          );
-                      }}
-                    />
-                  </SettingsRow>
-                </SettingsSection>
+                <AgentPolicyFields source={source} onChange={onChange} />
                 <section id="tool-execution">
                   <SettingsSection
                     variant="grouped"

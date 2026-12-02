@@ -944,6 +944,15 @@ body:has(.settingsContent) [data-slot="select-list"] {
   width: min(100%, 320px);
 }
 @media (max-width: 639px) {
+  .settingsContent .pageHeader:has(> .actions > :nth-child(3)) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .settingsContent .pageHeader > .actions:has(> :nth-child(3)) {
+    grid-column: 1;
+    grid-row: 3;
+    justify-content: flex-start;
+    margin-top: 4px;
+  }
   .search {
     width: 100%;
   }
@@ -1024,31 +1033,6 @@ body:has(.settingsContent) [data-slot="select-list"] {
   color: var(--a13n-text);
   font-weight: 500;
   margin-bottom: 4px;
-}
-.modelSelection {
-  padding-bottom: 8px;
-}
-/* Options keep their hover padding while checkboxes align with row text. */
-.modelSelectionList {
-  margin-inline: -8px;
-}
-.agentSelectionLabel {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  max-width: 100%;
-}
-.agentSelectionName {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.agentSelectionKind {
-  flex: none;
-  font-size: 12px;
-  color: var(--a13n-secondary);
 }
 /* Unknown route: a centered state, like other empty states. */
 .notFound {

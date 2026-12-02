@@ -1,3 +1,4 @@
+import { ResourceDescriptionField } from "./resource-description";
 import { useTranslation } from "react-i18next";
 import { ModelIdentity } from "../shell/model-identity";
 import { useContext, useRef, useState } from "react";
@@ -544,6 +545,7 @@ function AddModelDialog({
   const queries = useQueryClient();
   const [id] = useState(() => `model-${crypto.randomUUID().slice(0, 8)}`);
   const [name, setName] = useState("");
+  const [description, setDescription] = useState("");
   const [recipe, setRecipe] = useState<Schema<"ModelRecipe"> | null>(null);
   const [recipeReady, setRecipeReady] = useState(false);
   const save = useMutation({
@@ -555,6 +557,9 @@ function AddModelDialog({
               model: recipe!,
               new_model_id: id,
               new_model_name: name.trim() || recipe!.route,
+              new_model_description: description.trim()
+                ? description
+                : undefined,
               environment_profile: "environment-native",
               enable_live: false,
             },
@@ -617,6 +622,13 @@ function AddModelDialog({
               label={t("Model name")}
               value={name}
               onChange={setName}
+            />
+          }
+          descriptionField={
+            <ResourceDescriptionField
+              model
+              value={description}
+              onChange={setDescription}
             />
           }
           value={recipe}

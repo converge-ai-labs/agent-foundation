@@ -17,6 +17,7 @@ def resource_page(
     cursor: str | None,
     limit: int,
     allowed_agent_ids: tuple[str, ...] | None = None,
+    allowed_model_ids: tuple[str, ...] | None = None,
 ) -> dict[str, Any]:
     """Page small summaries, binding continuation to the accepted generation and query."""
     if not 1 <= limit <= 100 or (query is not None and len(query) > 512):
@@ -25,6 +26,8 @@ def resource_page(
     cursor_scope: list[Any] = [kind, normalized]
     if kind == "agents" and allowed_agent_ids is not None:
         cursor_scope.append(list(allowed_agent_ids))
+    if kind == "models" and allowed_model_ids is not None:
+        cursor_scope.append(list(allowed_model_ids))
     prefix = f"{source.source_digest}:{canonical_digest(cursor_scope)}:"
     offset = 0
     if cursor is not None:
@@ -51,12 +54,18 @@ def resource_page(
         if kind == "agents":
             agent = source.agents.get(item.id)
             if agent is None:
-                summary.update(kind="acp_agent", model_id=None)
+                summary.update(kind="acp_agent", model_id=None, description=source.acp_agents[item.id].description)
             else:
-                summary.update(model_id=agent.model, capability_ids=[entry.capability for entry in agent.capabilities])
+                summary.update(
+                    model_id=agent.model,
+                    description=agent.description,
+                    capability_ids=[entry.capability for entry in agent.capabilities],
+                )
         elif kind == "models":
             model = source.models[item.id]
-            summary.update(route=model.route)
+            summary.update(route=model.route, description=model.description)
+            if allowed_model_ids is not None:
+                summary["allowed_for_creation"] = model.id in allowed_model_ids
         else:
             project = source.projects[item.id]
             summary.update(root_count=len(project.roots), default_agent_id=project.defaults.agent)
