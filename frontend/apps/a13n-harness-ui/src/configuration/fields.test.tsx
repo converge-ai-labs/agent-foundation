@@ -422,10 +422,14 @@ it("keeps Project environment axes unspecified until explicitly edited", async (
     agent: "agent-main",
     default_environment: "thread-files",
   });
-  await user.click(screen.getByText("When applying to existing chats"));
   await user.click(
-    screen.getByRole("button", {
-      name: "Local only",
+    screen.getByRole("combobox", {
+      name: "Remote environments when applying Project defaults",
+    }),
+  );
+  await user.click(
+    await screen.findByRole("option", {
+      name: "Remove remote environments (local only)",
     }),
   );
   value = parse(screen.getByTestId("source").textContent ?? "");
@@ -435,13 +439,21 @@ it("keeps Project environment axes unspecified until explicitly edited", async (
     environment_bindings: [],
   });
   await user.click(
-    screen.getByRole("button", {
-      name: "Keep current",
+    screen.getByRole("combobox", {
+      name: "Remote environments when applying Project defaults",
     }),
   );
-  expect(parse(screen.getByTestId("source").textContent ?? "")).toEqual(
-    parse(initial),
+  await user.click(
+    await screen.findByRole("option", {
+      name: "Keep existing remote environments",
+    }),
   );
+  expect(
+    parse(screen.getByTestId("source").textContent ?? "").defaults,
+  ).toEqual({
+    agent: "agent-main",
+    default_environment: "thread-files",
+  });
 });
 
 it("allows the last local Project root to be removed only with Device bindings", async () => {
@@ -461,14 +473,11 @@ it("allows the last local Project root to be removed only with Device bindings",
       }) as HTMLButtonElement
     ).disabled,
   ).toBe(true);
-  fireEvent.click(screen.getByText("When applying to existing chats"));
   expect(
-    (
-      screen.getByRole("button", {
-        name: "Keep current",
-      }) as HTMLButtonElement
-    ).disabled,
-  ).toBe(true);
+    screen.queryByRole("combobox", {
+      name: "Remote environments when applying Project defaults",
+    }),
+  ).toBeNull();
 });
 
 it("removes a missing Device offline and saves its replacement default with the collection", async () => {
@@ -554,7 +563,6 @@ it("shows default-on memory without rewriting YAML and preserves organizer choic
       .getByRole("switch", { name: "Automatic organization" })
       .getAttribute("aria-checked"),
   ).toBe("true");
-  await user.click(screen.getByText("Memory updates"));
   expect(screen.getByTestId("source").textContent).toBe(initial);
   fireEvent.change(
     screen.getByRole("textbox", { name: "Update instructions" }),
@@ -563,6 +571,10 @@ it("shows default-on memory without rewriting YAML and preserves organizer choic
   await user.click(
     screen.getByRole("switch", { name: "Automatic organization" }),
   );
+  expect(screen.queryByRole("combobox", { name: "Update model" })).toBeNull();
+  expect(
+    screen.queryByRole("textbox", { name: "Update instructions" }),
+  ).toBeNull();
   await user.click(screen.getByRole("switch", { name: "File memory" }));
   expect(parse(screen.getByTestId("source").textContent!).memory).toEqual({
     enabled: false,
@@ -631,7 +643,6 @@ it("allows typing multiple skill directories and preserves advanced options", as
     'schema_version: "1"\nkind: agent\nid: agent-one\nname: Helper\ncapabilities:\n  - capability: skills\n    configuration: {roots: [], custom: keep}\n',
   );
   const user = userEvent.setup();
-  await user.click(screen.getByText("Capabilities", { exact: true }));
   const roots = await screen.findByRole("textbox", {
     name: "Additional skill directories",
   });
@@ -649,7 +660,6 @@ it("edits web options without replacing nested custom constraints", async () => 
     'schema_version: "1"\nkind: agent\nid: agent-one\nname: Helper\ncapabilities:\n  - capability: web\n    configuration:\n      search: {backends: [native, default], allow_domains: [example.com]}\n      download: {max_bytes: 1234}\n',
   );
   const user = userEvent.setup();
-  await user.click(screen.getByText("Capabilities", { exact: true }));
   await user.click(await screen.findByText("Web options"));
   const search = within(screen.getByRole("region", { name: "Search" }));
   await user.click(search.getByRole("switch", { name: "Native" }));

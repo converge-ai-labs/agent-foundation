@@ -24,6 +24,9 @@ export function useRootConfiguration(enabled = true) {
   return {
     ...query,
     path: root?.relative_path,
+    loading:
+      enabled &&
+      (sources.isPending || (!!root?.content_available && query.isPending)),
     configuration: readDocument(query.data?.content ?? "")?.toJS(),
   };
 }

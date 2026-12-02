@@ -568,10 +568,10 @@ it("edits Run-only local and remote selections without changing the Thread", asy
       description: "2 environments - 2 directories",
     }),
   );
-  await user.click(screen.getByTitle("/old"));
+  await user.click(screen.getByRole("button", { name: "Edit directory 1" }));
   const path = screen.getByRole("textbox", { name: "Server directory" });
   await user.clear(path);
-  await user.type(path, "/selected");
+  await user.type(path, "/selected{Enter}");
   expect(onChange).not.toHaveBeenCalled();
   await user.click(screen.getByRole("button", { name: "Use for next run" }));
   expect(onChange).toHaveBeenCalledWith({

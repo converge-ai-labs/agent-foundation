@@ -687,14 +687,6 @@
   color: var(--a13n-secondary);
   font-size: var(--a13n-text-body);
 }
-.back {
-  display: inline-flex;
-  gap: 8px;
-  align-items: center;
-  font-size: var(--a13n-text-body);
-  text-decoration: none;
-  align-self: flex-start;
-}
 .muted {
   color: var(--a13n-secondary) !important;
   font-size: var(--a13n-text-body) !important;
@@ -882,6 +874,15 @@
     width: 100%;
   }
 }
+.settingsLayout {
+  --settings-gutter: clamp(24px, 5vw, 64px);
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
 .settingsContent {
   display: flex;
   flex-direction: column;
@@ -890,8 +891,11 @@
   min-width: 0;
   min-height: 0;
   overflow: hidden auto;
-  padding: 24px clamp(24px, 5vw, 64px) 48px;
+  padding: 24px var(--settings-gutter) 48px;
   scrollbar-gutter: stable both-edges;
+}
+.settingsContent:has(> [data-resource-editor]) {
+  padding-top: 0;
 }
 .settingsContent :is([data-slot="select-trigger"], button[role="combobox"]) {
   width: fit-content;
@@ -936,9 +940,6 @@ body:has(.settingsContent) [data-slot="select-list"] {
 .settingsContent .pageHeader p {
   font-size: var(--a13n-text-body);
 }
-.settingsContent:has(.editorActions) {
-  padding-bottom: 0;
-}
 .search {
   width: min(100%, 320px);
 }
@@ -973,20 +974,8 @@ body:has(.settingsContent) [data-slot="select-list"] {
   max-width: 760px;
   min-width: 0;
 }
-.sourceHeader > .pageHeader {
-  align-items: center;
-}
 .sourceSubsection {
   gap: 12px;
-}
-.sourceAdvanced {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  min-width: 0;
-}
-.sourceAdvanced > button {
-  align-self: flex-start;
 }
 .sourceCode {
   display: grid;
@@ -1006,41 +995,6 @@ body:has(.settingsContent) [data-slot="select-list"] {
   margin: 0;
   font-size: var(--a13n-text-body);
   color: var(--a13n-secondary);
-}
-.sourceHeader {
-  display: grid;
-  gap: 16px;
-}
-.sourceHeader > .pageHeader > :first-child {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-.sourceHeader > .pageHeader > .actions {
-  flex-shrink: 0;
-}
-.editorActions {
-  position: sticky;
-  bottom: 0;
-  z-index: 1;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 12px;
-  padding-block: 12px;
-  border-top: 1px solid var(--a13n-border);
-  background: var(--a13n-canvas);
-}
-.editorError {
-  flex-basis: 100%;
-  min-width: 0;
-}
-.editorState {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  color: var(--a13n-secondary);
-  font-size: var(--a13n-text-body);
 }
 .configurationForm {
   display: flex;
@@ -1070,34 +1024,6 @@ body:has(.settingsContent) [data-slot="select-list"] {
   color: var(--a13n-text);
   font-weight: 500;
   margin-bottom: 4px;
-}
-.selectionOptions {
-  display: grid;
-  gap: 12px;
-  padding-bottom: 16px;
-}
-.selectionList {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
-  gap: 4px 16px;
-  max-height: 240px;
-  overflow: hidden auto;
-}
-.selectionOption {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 8px;
-  border-radius: 6px;
-  font-size: var(--a13n-text-body);
-  cursor: pointer;
-  overflow-wrap: anywhere;
-}
-.selectionOption:hover {
-  background: var(--a13n-hover);
-}
-.selectionOption > span {
-  min-width: 0;
 }
 .modelSelection {
   padding-bottom: 8px;
@@ -1242,8 +1168,10 @@ body:has(.settingsContent) [data-slot="select-list"] {
 }
 
 @media (max-width: 600px) {
+  .settingsLayout {
+    --settings-gutter: 24px;
+  }
   .settingsContent {
-    padding: 24px 24px 32px;
     scrollbar-gutter: auto;
   }
 }
