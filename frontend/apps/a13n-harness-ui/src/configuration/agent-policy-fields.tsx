@@ -68,6 +68,9 @@ export function AgentPolicyFields({
   const defaultAgent = text(defaultAgentPath);
   const { allowedModels, defaultModel } = readCreationModels(document);
   const enabledRoles = ids(rolesPath) ?? [];
+  const subagentsUnavailable =
+    !!selectors.data &&
+    !selectors.data.agents.some((agent) => agent.kind === "agent");
   const mode =
     choosingAgents || allowedAgents?.length
       ? "selected"
@@ -338,9 +341,13 @@ export function AgentPolicyFields({
       </SettingsSection>
       <SettingsSection
         title={t("Subagents")}
-        description={t(
-          "Subagents work within the current chat and return their results to the parent agent.",
-        )}
+        description={
+          subagentsUnavailable
+            ? t(
+                "Unavailable until a native Harness agent is configured. Saved settings are kept.",
+              )
+            : t("These settings apply only to native Harness agents.")
+        }
       >
         <SettingsRow
           label={t("Let the agent create subagents")}
@@ -348,6 +355,7 @@ export function AgentPolicyFields({
         >
           <Switch
             id="dynamic-subagents-enabled"
+            disabled={subagentsUnavailable}
             checked={read(["subagents", "dynamic", "enabled"]) === true}
             onCheckedChange={(enabled) =>
               set(["subagents", "dynamic", "enabled"], enabled || undefined)
@@ -359,7 +367,7 @@ export function AgentPolicyFields({
             {t("Instance roles")}
           </div>
           <p className="text-xs text-muted-foreground">
-            {t("These built-in roles are available to each root agent.")}
+            {t("Built-in roles for native root agents.")}
           </p>
           {roles.map((role) => (
             <SettingsRow
@@ -379,6 +387,7 @@ export function AgentPolicyFields({
             >
               <Switch
                 id={`role-${role.id}`}
+                disabled={subagentsUnavailable}
                 checked={enabledRoles.includes(role.id)}
                 onCheckedChange={(checked) => {
                   const next = checked
@@ -397,6 +406,7 @@ export function AgentPolicyFields({
         >
           <Input
             id="subagents-max-concurrent"
+            disabled={subagentsUnavailable}
             type="number"
             min={1}
             step={1}
@@ -416,7 +426,7 @@ export function AgentPolicyFields({
       <SettingsSection
         title={t("Allowed models")}
         description={t(
-          "Extra models for dynamic and attached subagents and for model overrides on new chats and workers.",
+          "Harness models for subagents and for model overrides when starting native chats and workers. External ACP agents choose their own models.",
         )}
       >
         <ResourcePolicyList

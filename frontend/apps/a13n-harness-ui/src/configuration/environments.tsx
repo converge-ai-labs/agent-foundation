@@ -6,7 +6,11 @@ import { useTransport } from "../transport/context";
 import { result } from "../transport/client";
 import { ErrorNotice } from "../shell/ui";
 import { useTranslation } from "../i18n";
-import { SettingsChoice as ChoiceField } from "../shell/settings";
+import {
+  SettingsChoice as ChoiceField,
+  SettingsRow,
+  UnavailableSettingsRow,
+} from "../shell/settings";
 import styles from "./environments.module.css";
 
 import type { Schema } from "../transport/client";
@@ -20,6 +24,7 @@ import { ProjectFolders } from "./project-folders";
 import {
   changeLocalRoots,
   directoryCount,
+  FULL_CONTROL_PROFILE_ID,
   selectedWorkingDirectory,
   localAlias,
   type EnvironmentSelection,
@@ -38,6 +43,7 @@ export function EnvironmentsEditor({
   allowUnsetDefault = false,
   requireWorkspace = false,
   checkLocalReadiness = false,
+  localAcp = false,
   defaultDirectoryActions,
   onChange,
 }: {
@@ -48,6 +54,7 @@ export function EnvironmentsEditor({
   allowUnsetDefault?: boolean;
   requireWorkspace?: boolean;
   checkLocalReadiness?: boolean;
+  localAcp?: boolean;
   defaultDirectoryActions?: ReactNode;
   onChange: (patch: EnvironmentSelection) => void;
 }) {
@@ -59,6 +66,8 @@ export function EnvironmentsEditor({
     (item) => item.profile_id === inheritedProfile,
   )?.name;
   const selected = selectedWorkingDirectory(value);
+  const bindings = value.environment_bindings ?? [];
+  const isFullControl = profileId === FULL_CONTROL_PROFILE_ID;
   const readiness: LocalReadinessTarget | null =
     checkLocalReadiness &&
     roots[0]?.trim() &&
@@ -73,72 +82,144 @@ export function EnvironmentsEditor({
       >
         <LocalFolders
           roots={roots}
-          allowEmpty={!requireWorkspace || !!value.environment_bindings?.length}
+          allowEmpty={!requireWorkspace || !!bindings.length}
           defaultIndex={roots.findIndex(
             (_, index) => localAlias(index) === selected,
           )}
           readiness={readiness}
           onChange={(next) => onChange(changeLocalRoots(value, next))}
         />
-        <ChoiceField
-          label={t("Local mode")}
-          description={
-            profile?.mode === "full-control"
-              ? t("Runs as the server account without a sandbox.")
-              : profile?.description
-          }
-          value={value.environment_profile_id ?? ""}
-          onValueChange={(environment_profile_id) =>
-            onChange({
-              environment_profile_id: environment_profile_id || undefined,
-            })
-          }
-          options={[
-            {
-              value: "",
-              label:
-                inheritLabel ??
-                (inheritedName
-                  ? t("Use default ({{name}})", { name: inheritedName })
-                  : t("Use default")),
-            },
-            ...profiles.map((item) => ({
-              value: item.profile_id,
-              label: item.name,
-            })),
-            ...(value.environment_profile_id &&
-            !profiles.some(
-              (item) => item.profile_id === value.environment_profile_id,
-            )
-              ? [
-                  {
-                    value: value.environment_profile_id,
-                    label: t("{{name}} - Unavailable", {
-                      name: value.environment_profile_id,
-                    }),
-                    disabled: true,
-                  },
-                ]
-              : []),
-          ]}
-        />
+        {localAcp ? (
+          <SettingsRow
+            label={t("Local mode")}
+            description={t(
+              "Local ACP agents require Full Control, which runs as the server account without a sandbox.",
+            )}
+          >
+            <span className="text-muted-foreground">
+              {isFullControl
+                ? t("Full Control")
+                : t("{{name}} - Unavailable", {
+                    name: profile?.name ?? profileId ?? t("Default mode"),
+                  })}
+            </span>
+          </SettingsRow>
+        ) : (
+          <ChoiceField
+            label={t("Local mode")}
+            description={
+              profile?.mode === "full-control"
+                ? t("Runs as the server account without a sandbox.")
+                : profile?.description
+            }
+            value={value.environment_profile_id ?? ""}
+            onValueChange={(environment_profile_id) =>
+              onChange({
+                environment_profile_id: environment_profile_id || undefined,
+              })
+            }
+            options={[
+              {
+                value: "",
+                label:
+                  inheritLabel ??
+                  (inheritedName
+                    ? t("Use default ({{name}})", { name: inheritedName })
+                    : t("Use default")),
+              },
+              ...profiles.map((item) => ({
+                value: item.profile_id,
+                label: item.name,
+              })),
+              ...(value.environment_profile_id &&
+              !profiles.some(
+                (item) => item.profile_id === value.environment_profile_id,
+              )
+                ? [
+                    {
+                      value: value.environment_profile_id,
+                      label: t("{{name}} - Unavailable", {
+                        name: value.environment_profile_id,
+                      }),
+                      disabled: true,
+                    },
+                  ]
+                : []),
+            ]}
+          />
+        )}
+        {localAcp && !isFullControl && !bindings.length && (
+          <div className="pb-3">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() =>
+                onChange({ environment_profile_id: FULL_CONTROL_PROFILE_ID })
+              }
+            >
+              {t("Use Full Control")}
+            </Button>
+          </div>
+        )}
       </section>
-      <EnvironmentBindings
-        bindings={value.environment_bindings ?? []}
-        localRoots={roots}
-        defaultEnvironment={value.default_environment}
-        allowEmpty={!requireWorkspace || roots.length > 0}
-        onChange={(environment_bindings, default_environment) =>
-          onChange({ environment_bindings, default_environment })
-        }
-      />
-      <DefaultWorkingDirectory
-        value={value}
-        allowUnsetDefault={allowUnsetDefault}
-        onChange={(default_environment) => onChange({ default_environment })}
-      >
-        {defaultDirectoryActions}
-      </DefaultWorkingDirectory>
+      {localAcp ? (
+        <section
+          className={styles.localEnvironment}
+          aria-label={t("Remote environments")}
+        >
+          <UnavailableSettingsRow
+            label={t("Remote environments")}
+            description={t(
+              "Local ACP agents run on the Harness server without remote Devices.",
+            )}
+          />
+          <BindingSummary bindings={bindings} defaultEnvironment={selected} />
+        </section>
+      ) : (
+        <EnvironmentBindings
+          bindings={bindings}
+          localRoots={roots}
+          defaultEnvironment={value.default_environment}
+          allowEmpty={!requireWorkspace || roots.length > 0}
+          onChange={(environment_bindings, default_environment) =>
+            onChange({ environment_bindings, default_environment })
+          }
+        />
+      )}
+      {localAcp && bindings.length > 0 && (
+        <div className={styles.remoteHeading}>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={() =>
+              onChange({
+                ...(!isFullControl
+                  ? { environment_profile_id: FULL_CONTROL_PROFILE_ID }
+                  : {}),
+                environment_bindings: [],
+                ...(bindings.some((binding) => binding.alias === selected)
+                  ? { default_environment: null }
+                  : {}),
+              })
+            }
+          >
+            {isFullControl
+              ? t("Remove remote selections")
+              : t("Use Full Control and remove remote selections")}
+          </Button>
+        </div>
+      )}
+      {(!localAcp || !bindings.length) && (
+        <DefaultWorkingDirectory
+          value={value}
+          allowUnsetDefault={allowUnsetDefault}
+          onChange={(default_environment) => onChange({ default_environment })}
+        >
+          {defaultDirectoryActions}
+        </DefaultWorkingDirectory>
+      )}
     </div>
   );
 }

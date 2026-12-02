@@ -4,6 +4,15 @@ import type { Schema } from "../transport/client";
 export type EnvironmentSelection = Schema<"EnvironmentSelectionPatch">;
 export type EnvironmentBinding = Schema<"EnvironmentBindingSelection">;
 
+export const FULL_CONTROL_PROFILE_ID = "environment-native";
+
+export function incompatibleAcpEnvironment(value: EnvironmentSelection) {
+  return (
+    value.environment_profile_id !== FULL_CONTROL_PROFILE_ID ||
+    !!value.environment_bindings?.length
+  );
+}
+
 /** A Device and execution policy own a group of working directories, not vice versa. */
 export type DeviceEnvironment = {
   key: string;

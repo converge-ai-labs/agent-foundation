@@ -13,6 +13,7 @@ import {
   SettingsChoice as ChoiceField,
   SettingsRow,
   SettingsSection,
+  UnavailableSettingsRow,
 } from "../shell/settings";
 import layout from "../shell/workbench.module.css";
 import { DebugData } from "../shell/debug";
@@ -24,6 +25,7 @@ import {
   EnvironmentsSummary,
   invalidEnvironments,
 } from "../configuration/environments";
+import { incompatibleAcpEnvironment } from "../configuration/environment-selection";
 import styles from "./conversation.module.css";
 
 function ConfigurationSummary({
@@ -35,6 +37,7 @@ function ConfigurationSummary({
 }) {
   const { t } = useTranslation();
   const { data: catalog } = useSelectors();
+  const acp = configuration.agent_source.kind === "acp_agent";
   const show = (...fields: string[]) =>
     !changed || fields.some((field) => changed.includes(field));
   const resourceNames = (
@@ -60,11 +63,13 @@ function ConfigurationSummary({
           </dd>
         </div>
       )}
-      {show("default_model_id") && (
+      {show("default_model_id", "agent_source", "agent_id") && (
         <div>
           <dt>{t("Default model")}</dt>
           <dd>
-            {configuration.default_model_id ? (
+            {acp ? (
+              t("Managed by the ACP agent")
+            ) : configuration.default_model_id ? (
               <ModelIdentity
                 model={catalog?.models?.find(
                   (model) => model.model_id === configuration.default_model_id,
@@ -98,14 +103,23 @@ function ConfigurationSummary({
           </dd>
         </div>
       )}
-      {show("harness_plugin_ids") && (
+      {show("harness_plugin_ids", "agent_source", "agent_id") && (
         <div>
           <dt>{t("Plugins")}</dt>
           <dd>
-            {resourceNames(
-              configuration.harness_plugin_ids,
-              catalog?.harness_plugins,
-            )}
+            {acp
+              ? configuration.harness_plugin_ids?.length
+                ? t("Saved for native agents: {{names}}", {
+                    names: resourceNames(
+                      configuration.harness_plugin_ids,
+                      catalog?.harness_plugins,
+                    ),
+                  })
+                : t("Unavailable")
+              : resourceNames(
+                  configuration.harness_plugin_ids,
+                  catalog?.harness_plugins,
+                )}
           </dd>
         </div>
       )}
@@ -274,23 +288,31 @@ export function ConversationConfiguration({
                     <dt>{t("Agent")}</dt>
                     <dd>{data.captured.agent.name}</dd>
                   </div>
-                  <div>
-                    <dt>{t("Model")}</dt>
-                    <dd>{data.captured.agent.model_id || t("Not captured")}</dd>
-                  </div>
-                  <div>
-                    <dt>{t("Thinking (requested)")}</dt>
-                    <dd>
-                      {data.captured.agent.thinking_summary ??
-                        t("Not captured")}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt>{t("Reasoning mode (requested)")}</dt>
-                    <dd>
-                      {reasoningModeLabel(data.captured.agent.reasoning_mode)}
-                    </dd>
-                  </div>
+                  {data.captured.agent.source_kind !== "acp_agent" && (
+                    <>
+                      <div>
+                        <dt>{t("Model")}</dt>
+                        <dd>
+                          {data.captured.agent.model_id || t("Not captured")}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt>{t("Thinking (requested)")}</dt>
+                        <dd>
+                          {data.captured.agent.thinking_summary ??
+                            t("Not captured")}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt>{t("Reasoning mode (requested)")}</dt>
+                        <dd>
+                          {reasoningModeLabel(
+                            data.captured.agent.reasoning_mode,
+                          )}
+                        </dd>
+                      </div>
+                    </>
+                  )}
                   <div className={styles.detailLongRow}>
                     <dt>{t("Captured environments")}</dt>
                     <dd>
@@ -302,12 +324,15 @@ export function ConversationConfiguration({
                       />
                     </dd>
                   </div>
-                  <div>
-                    <dt>{t("Capabilities")}</dt>
-                    <dd>
-                      {data.captured.capability_ids.join(", ") || t("None")}
-                    </dd>
-                  </div>
+                  {(data.captured.agent.source_kind !== "acp_agent" ||
+                    data.captured.capability_ids.length > 0) && (
+                    <div>
+                      <dt>{t("Capabilities")}</dt>
+                      <dd>
+                        {data.captured.capability_ids.join(", ") || t("None")}
+                      </dd>
+                    </div>
+                  )}
                 </dl>
                 <DebugData
                   label={t("Configuration used")}
@@ -384,6 +409,9 @@ function ProjectDefaultsDialog({
   });
   const stale = apply.error instanceof ApiError && apply.error.status === 409;
   const changes = Object.keys(reviewed?.patch ?? {});
+  const incompatiblePreview =
+    reviewed?.replacement.agent_source.kind === "acp_agent" &&
+    incompatibleAcpEnvironment(reviewed.replacement);
   const applyLabel =
     mode === "environments" ? t("Apply environments") : t("Apply defaults");
   const refresh = () => {
@@ -414,6 +442,7 @@ function ProjectDefaultsDialog({
             disabled={
               !reviewed ||
               !changes.length ||
+              incompatiblePreview ||
               preview.isFetching ||
               !!preview.error ||
               apply.isError
@@ -486,6 +515,13 @@ function ProjectDefaultsDialog({
             <p>{t("No changes to apply.")}</p>
           ))
         )}
+        {incompatiblePreview && (
+          <p>
+            {t(
+              "These defaults cannot be applied: local ACP agents require Full Control without remote Devices.",
+            )}
+          </p>
+        )}
         {apply.error && (
           <>
             <ErrorNotice error={apply.error} />
@@ -534,8 +570,23 @@ export function ThreadSelections({
   const [base, setBase] = useState<Schema<"ThreadConfiguration"> | null>(null);
   const configuration = base ?? latest;
   const [patch, updatePatch] = useState<Schema<"ThreadConfigurationPatch">>({});
+  const agentId = patch.agent_id ?? configuration.agent_source.id;
+  const agent = selectors.data?.agents.find(
+    (item) => item.agent_id === agentId,
+  );
+  const acp =
+    (agent?.kind ??
+      (agentId === configuration.agent_source.id
+        ? configuration.agent_source.kind
+        : undefined)) === "acp_agent";
+  const environments = { ...configuration, ...patch };
+  const selection = { ...patch };
+  if (acp) {
+    delete selection.default_model_id;
+    delete selection.harness_plugin_ids;
+  }
   const setPatch = (next: Schema<"ThreadConfigurationPatch">) => {
-    setBase(configuration);
+    setBase(Object.keys(next).length ? configuration : null);
     updatePatch(next);
   };
   const dirty = Object.keys(patch).length > 0;
@@ -547,7 +598,7 @@ export function ThreadSelections({
       result(
         client.PATCH("/api/threads/{thread_id}/configuration", {
           params: { path: { thread_id: threadId } },
-          body: { expected_version: configuration.version, patch },
+          body: { expected_version: configuration.version, patch: selection },
         }),
       ),
     onSuccess: (updated) => {
@@ -574,7 +625,7 @@ export function ThreadSelections({
   });
   const actions = (
     <div className={styles.settingsActions}>
-      {!!Object.keys(patch).length && (
+      {dirty && (
         <Button
           variant="ghost"
           aria-label={t("Discard selection edits")}
@@ -589,14 +640,15 @@ export function ThreadSelections({
         </Button>
       )}
 
-      {(!embedded || !!Object.keys(patch).length) && (
+      {(!embedded || dirty) && (
         <Button
           loading={mutation.isPending}
           disabled={
-            !Object.keys(patch).length ||
+            !Object.keys(selection).length ||
             mutation.isError ||
             stale ||
-            invalidEnvironments({ ...configuration, ...patch })
+            invalidEnvironments(environments) ||
+            (acp && incompatibleAcpEnvironment(environments))
           }
           onClick={() => mutation.mutate()}
         >
@@ -628,32 +680,55 @@ export function ThreadSelections({
         />
         <ChoiceField
           label={t("Agent")}
-          value={patch.agent_id ?? configuration.agent_source.id}
-          onValueChange={(agent_id) => setPatch({ ...patch, agent_id })}
+          value={agentId}
+          onValueChange={(agent_id) => {
+            const next: Schema<"ThreadConfigurationPatch"> = {
+              ...patch,
+              agent_id,
+            };
+            if (
+              selectors.data?.agents.find((item) => item.agent_id === agent_id)
+                ?.kind === "acp_agent"
+            ) {
+              delete next.default_model_id;
+            }
+            if (agent_id === configuration.agent_source.id)
+              delete next.agent_id;
+            setPatch(next);
+          }}
           options={(selectors.data?.agents ?? []).map((agent) => ({
             value: agent.agent_id,
             label: agent.name,
           }))}
         />
-        <ChoiceField
-          label={t("Default model")}
-          value={
-            patch.default_model_id === undefined
-              ? (configuration.default_model_id ?? "")
-              : (patch.default_model_id ?? "")
-          }
-          onValueChange={(value) =>
-            setPatch({ ...patch, default_model_id: value || null })
-          }
-          options={[
-            { value: "", label: t("Follow Agent model") },
-            ...(selectors.data?.models ?? []).map((model) => ({
-              value: model.model_id,
-              label: model.name,
-              icon: <ModelIcon model={model} />,
-            })),
-          ]}
-        />
+        {acp ? (
+          <UnavailableSettingsRow
+            label={t("Default model")}
+            description={t(
+              "Choose ACP models and options from Agent & Model in the composer.",
+            )}
+          />
+        ) : (
+          <ChoiceField
+            label={t("Default model")}
+            value={
+              patch.default_model_id === undefined
+                ? (configuration.default_model_id ?? "")
+                : (patch.default_model_id ?? "")
+            }
+            onValueChange={(value) =>
+              setPatch({ ...patch, default_model_id: value || null })
+            }
+            options={[
+              { value: "", label: t("Follow Agent model") },
+              ...(selectors.data?.models ?? []).map((model) => ({
+                value: model.model_id,
+                label: model.name,
+                icon: <ModelIcon model={model} />,
+              })),
+            ]}
+          />
+        )}
       </SettingsSection>
       {patch.project_id !== undefined && (
         <p className={styles.settingsHint}>
@@ -663,7 +738,8 @@ export function ThreadSelections({
       <SettingsSection title={t("Environments")}>
         <div className={layout.fieldGroup}>
           <EnvironmentsEditor
-            value={{ ...configuration, ...patch }}
+            value={environments}
+            localAcp={acp}
             profiles={selectors.data?.environments}
             inheritedProfile={configuration.environment_profile_id}
             inheritLabel={t("Keep chat local mode")}
@@ -691,70 +767,74 @@ export function ThreadSelections({
                 options: selectors.data?.mcp_servers,
               },
             ] as const
-          ).map(({ key, label, options }) => (
-            <div key={key}>
-              <SettingsRow label={label}>
-                <span className={layout.hint}>
-                  {options?.length
-                    ? t("{{count}} selected", {
-                        count: (patch[key] ?? configuration[key] ?? []).length,
-                      })
-                    : t("None configured")}
-                </span>
-              </SettingsRow>
-              {options?.map((option) => {
-                const selected = patch[key] ?? configuration[key] ?? [];
-                return (
-                  <SettingsRow
-                    key={option.resource_id}
-                    label={option.name}
-                    description={
-                      key === "mcp_server_ids" ? (
-                        <>
-                          <Link
-                            to={`/settings/source?path=${encodeURIComponent(option.source_path)}`}
-                          >
-                            {option.selected_tool_count == null
-                              ? t("All tools")
-                              : t("{{count}} selected tools", {
-                                  count: option.selected_tool_count,
-                                })}
-                          </Link>
-                          {selectors.data?.agents
-                            .find(
-                              (agent) =>
-                                agent.agent_id ===
-                                (patch.agent_id ??
-                                  configuration.agent_source.id),
-                            )
-                            ?.tool_search_mcp_servers?.includes(
+          ).map(({ key, label, options }) =>
+            acp && key === "harness_plugin_ids" ? (
+              <UnavailableSettingsRow
+                key={key}
+                label={label}
+                description={t(
+                  "Only native Harness agents use Harness plugins. Saved selections are kept.",
+                )}
+              />
+            ) : (
+              <div key={key}>
+                <SettingsRow label={label}>
+                  <span className={layout.hint}>
+                    {options?.length
+                      ? t("{{count}} selected", {
+                          count: (patch[key] ?? configuration[key] ?? [])
+                            .length,
+                        })
+                      : t("None configured")}
+                  </span>
+                </SettingsRow>
+                {options?.map((option) => {
+                  const selected = patch[key] ?? configuration[key] ?? [];
+                  return (
+                    <SettingsRow
+                      key={option.resource_id}
+                      label={option.name}
+                      description={
+                        key === "mcp_server_ids" ? (
+                          <>
+                            <Link
+                              to={`/settings/source?path=${encodeURIComponent(option.source_path)}`}
+                            >
+                              {option.selected_tool_count == null
+                                ? t("All tools")
+                                : t("{{count}} selected tools", {
+                                    count: option.selected_tool_count,
+                                  })}
+                            </Link>
+                            {agent?.tool_search_mcp_servers?.includes(
                               option.resource_id,
                             ) && t(" - On demand")}
-                        </>
-                      ) : undefined
-                    }
-                    controlId={`thread-${threadId}-${key}-${option.resource_id}`}
-                  >
-                    <Checkbox
-                      id={`thread-${threadId}-${key}-${option.resource_id}`}
-                      checked={selected.includes(option.resource_id)}
-                      disabled={mutation.isPending}
-                      onCheckedChange={(checked) =>
-                        setPatch({
-                          ...patch,
-                          [key]: checked
-                            ? [...selected, option.resource_id]
-                            : selected.filter(
-                                (id) => id !== option.resource_id,
-                              ),
-                        })
+                          </>
+                        ) : undefined
                       }
-                    />
-                  </SettingsRow>
-                );
-              })}
-            </div>
-          ))}
+                      controlId={`thread-${threadId}-${key}-${option.resource_id}`}
+                    >
+                      <Checkbox
+                        id={`thread-${threadId}-${key}-${option.resource_id}`}
+                        checked={selected.includes(option.resource_id)}
+                        disabled={mutation.isPending}
+                        onCheckedChange={(checked) =>
+                          setPatch({
+                            ...patch,
+                            [key]: checked
+                              ? [...selected, option.resource_id]
+                              : selected.filter(
+                                  (id) => id !== option.resource_id,
+                                ),
+                          })
+                        }
+                      />
+                    </SettingsRow>
+                  );
+                })}
+              </div>
+            ),
+          )}
         </SettingsSection>
         <Link className={layout.hint} to="/settings/connections">
           {t("Manage connections")}
