@@ -135,7 +135,9 @@ function compareBotMessages(a: Schema<"BotMessage">, b: Schema<"BotMessage">) {
 
 export function BotNavigation() {
   const { t } = useTranslation();
+  const { data } = useBot();
   const unread = useUnread(BOT_THREAD_ID);
+  if (!data?.enabled) return null;
   return (
     <NavLink to="/bot" className={`${row.row} ${styles.navigation}`}>
       <Robot aria-hidden="true" />
