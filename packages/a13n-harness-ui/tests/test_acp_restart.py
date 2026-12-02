@@ -1,10 +1,8 @@
-"""Exercise ACP restart handoff across App lifetimes with a real stdio peer."""
+"""Exercise ACP restart handoff across App lifetimes with scripted ACP frames."""
 
 from __future__ import annotations
 
-import json
 import sys
-from pathlib import Path
 
 import pytest
 from a13n_harness.acp import AcpSessionRuntime
@@ -14,23 +12,27 @@ from a13n_harness_ui.configuration.models import AcpAgentResource
 from a13n_harness_ui.goal import GoalCapability, saved_goal
 from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
 from a13n_harness_ui.storage import open_local_store
+from a13n_harness_ui.storage.repositories import ThreadRepository
 from a13n_harness_ui.surfaces import NewThreadDefaults, RootOperationStatus
-from anyio import Event, create_task_group, fail_after, sleep
+from anyio import Event, create_task_group, fail_after
 from pydantic_ai.messages import ModelResponse, TextPart, UserPromptPart
 
-from .test_app import _write_configuration
-from .test_external_tool_executions import admit, answer, wait_until
+from .acp_test_support import FramePeer, script_local_peer
+from .app_test_support import _write_configuration
+from .fixtures.acp_restart_script import RestartJournal, restart_peer
+from .test_external_tool_executions import admit, answer
 from .test_restart_recovery import install_model, release_during_shutdown
 
 pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("migrated_databases")]
-_PEER = Path(__file__).parent / "fixtures" / "acp_restart_peer.py"
 _PROMPT = "Finish the original work."
 _GUIDANCE = "Initial Agent instructions from the captured setup."
 
 
-def configure(tmp_path, transport="resume", behavior="interrupt", shutdown_timeout_seconds=5):
+def configure(tmp_path, monkeypatch, transport="resume", behavior="interrupt", shutdown_timeout_seconds=5):
     config = _write_configuration(tmp_path)
-    journal = tmp_path / "acp.jsonl"
+    journal = RestartJournal()
+    args = ("acp-restart-test-peer",)
+    script_local_peer(monkeypatch, args, lambda: FramePeer(restart_peer(journal, transport, behavior)))
     resource = AcpAgentResource(
         schema_version="1",
         kind="acp_agent",
@@ -38,7 +40,7 @@ def configure(tmp_path, transport="resume", behavior="interrupt", shutdown_timeo
         name="Restart Fixture",
         instructions=_GUIDANCE,
         command=sys.executable,
-        args=(str(_PEER), str(journal), transport, behavior),
+        args=args,
     )
     folder = tmp_path / "acp_agents"
     folder.mkdir()
@@ -49,19 +51,6 @@ def configure(tmp_path, transport="resume", behavior="interrupt", shutdown_timeo
         pricing_auto_update=False,
     )
     return settings, config, journal
-
-
-def protocol(journal, method=None):
-    if not journal.exists():
-        return []
-    messages = [json.loads(line) for line in journal.read_text().splitlines()]
-    return [item for item in messages if method is None or item["method"] == method]
-
-
-async def wait_for_prompt(journal, number=1):
-    with fail_after(10):
-        while len(protocol(journal, "session/prompt")) < number:
-            await sleep(0.01)
 
 
 async def new_acp_thread(app, **kwargs):
@@ -78,17 +67,18 @@ async def checkpoint(store, thread_id, reference):
 
 
 async def wait_for_completion(app, thread_id):
+    operation = await app._root_runs.active(thread_id) or await app._root_runs.latest(thread_id)
+    assert operation is not None
     with fail_after(10):
-        while True:
-            thread = await app._store.threads.get(thread_id)
-            if thread is not None and thread.completion is not None:
-                return thread
-            await sleep(0.01)
+        await app.wait_root_operation(operation.receipt.receipt_id)
+    thread = await app._store.threads.get(thread_id)
+    assert thread is not None and thread.completion is not None
+    return thread
 
 
 @pytest.mark.parametrize("transport", ["resume", "load"])
 async def test_acp_shutdown_reopens_session_without_repeating_user_input(tmp_path, monkeypatch, transport):
-    settings, config, journal = configure(tmp_path, transport)
+    settings, config, journal = configure(tmp_path, monkeypatch, transport)
     prompt = AcpSessionRuntime.prompt
 
     async def require_release(self, content, *, binding, context=()):
@@ -101,7 +91,7 @@ async def test_acp_shutdown_reopens_session_without_repeating_user_input(tmp_pat
     async with open_harness_ui_app(settings, configuration_path=config, host_mode="webui") as app:
         thread = await new_acp_thread(app)
         receipt = await app.submit_thread(thread_id=thread.thread_id, prompt=_PROMPT)
-        await wait_for_prompt(journal)
+        await journal.wait_for_prompt()
         offered = await app.steer_root_operation(
             receipt_id=receipt.receipt_id, message="Undispatched restart steering", allow_acp_interrupt=False
         )
@@ -122,7 +112,7 @@ async def test_acp_shutdown_reopens_session_without_repeating_user_input(tmp_pat
         assert "Undispatched restart steering" not in str(saved.harness_state.message_history)
         assert "Partial reply 1." in str(saved.harness_state.message_history)
         assert await store.threads.acp_state(thread.thread_id) is not None
-    cancels = protocol(journal, "session/cancel")
+    cancels = journal.protocol("session/cancel")
     assert len(cancels) == 1 and cancels[0]["params"]["sessionId"] == "restart-fixture"
 
     async with open_harness_ui_app(settings, configuration_path=config, host_mode="webui") as app:
@@ -142,10 +132,10 @@ async def test_acp_shutdown_reopens_session_without_repeating_user_input(tmp_pat
         shown = [part.text for entry in transcript.entries for part in entry.parts if part.text]
         assert shown.count(_PROMPT) == 1
         assert "Partial reply 1." in shown and "ACP finished." in shown
-    methods = [message["method"] for message in protocol(journal)]
+    methods = [message["method"] for message in journal.protocol()]
     assert methods.count("session/new") == 1 and methods.count(f"session/{transport}") == 1
     assert methods[-3:] == [f"session/{transport}", "session/set_config_option", "session/prompt"]
-    _, resumed = protocol(journal, "session/prompt")
+    _, resumed = journal.protocol("session/prompt")
     text = str(resumed["params"]["prompt"])
     assert "The host application restarted" in text and "retained outputs" in text and _PROMPT not in text
     assert "Undispatched restart steering" not in text
@@ -153,13 +143,13 @@ async def test_acp_shutdown_reopens_session_without_repeating_user_input(tmp_pat
 
 @pytest.mark.parametrize("phase", ["queued", "idle"])
 async def test_undispatched_tool_completion_is_offered_once_after_acp_restart(tmp_path, monkeypatch, phase):
-    settings, config, journal = configure(tmp_path, behavior="early" if phase == "idle" else "interrupt")
+    settings, config, journal = configure(tmp_path, monkeypatch, behavior="early" if phase == "idle" else "interrupt")
     received, release = Event(), Event()
     if phase == "idle":
         run_prompt = AcpTurn._run_prompt
 
         async def pause_before_dispatch(self, *args, **kwargs):
-            if len(protocol(journal, "session/prompt")) == 1 and not received.is_set():
+            if len(journal.protocol("session/prompt")) == 1 and not received.is_set():
                 received.set()
                 await release.wait()
             return await run_prompt(self, *args, **kwargs)
@@ -171,7 +161,7 @@ async def test_undispatched_tool_completion_is_offered_once_after_acp_restart(tm
     ):
         thread_id = (await new_acp_thread(app)).thread_id
         receipt = await app.submit_thread(thread_id=thread_id, prompt=_PROMPT)
-        await wait_for_prompt(journal)
+        await journal.wait_for_prompt()
         if phase == "idle":
             assert (await app.wait_root_operation(receipt.receipt_id)).status is RootOperationStatus.completed
         else:
@@ -188,42 +178,47 @@ async def test_undispatched_tool_completion_is_offered_once_after_acp_restart(tm
         await answer(app, thread_id, record.execution_id)
         with fail_after(10):
             await received.wait()
-        assert "Private answer" not in journal.read_text()
+        assert "Private answer" not in str(journal.protocol())
         if phase == "idle":
             group.start_soon(release_during_shutdown, app, release)
 
     assert await saved_batch(settings) is not None
     async with open_local_store(settings.storage) as store:
         assert [item.execution_id for item in await store.tool_executions.pending(thread_id)] == [record.execution_id]
+    acknowledged = Event()
+    select = ThreadRepository.select_continuation
+
+    async def observe_acknowledgement(self, **kwargs):
+        thread = await select(self, **kwargs)
+        if record.execution_id in kwargs.get("tool_completions", ()):
+            acknowledged.set()
+        return thread
+
+    monkeypatch.setattr(ThreadRepository, "select_continuation", observe_acknowledgement)
     async with open_harness_ui_app(settings, configuration_path=config, host_mode="webui") as app:
-        repository = app._store.tool_executions
-
-        async def consumed():
-            execution = await repository.get(thread_id, record.execution_id)
-            return execution.record.delivery_acknowledged
-
-        await wait_until(consumed)
-        assert await repository.pending(thread_id) == ()
-    assert sum("Private answer" in str(frame) for frame in protocol(journal, "session/prompt")) == 1
+        with fail_after(10):
+            await acknowledged.wait()
+        assert await app._store.tool_executions.pending(thread_id) == ()
+    assert sum("Private answer" in str(frame) for frame in journal.protocol("session/prompt")) == 1
 
 
-async def test_acp_natural_completion_during_drain_is_not_replayed(tmp_path):
-    settings, config, journal = configure(tmp_path, behavior="natural")
+async def test_acp_natural_completion_during_drain_is_not_replayed(tmp_path, monkeypatch):
+    settings, config, journal = configure(tmp_path, monkeypatch, behavior="natural")
     async with open_harness_ui_app(settings, configuration_path=config, host_mode="webui") as app:
         thread = await new_acp_thread(app)
         await app.submit_thread(thread_id=thread.thread_id, prompt=_PROMPT)
-        await wait_for_prompt(journal)
-    assert len(protocol(journal, "session/cancel")) == 1
+        await journal.wait_for_prompt()
+    assert len(journal.protocol("session/cancel")) == 1
     assert await saved_batch(settings) is None
     async with open_harness_ui_app(settings, configuration_path=config, host_mode="webui") as app:
         assert (await app.get_thread(thread.thread_id)).thread.completion is not None
         assert await app._root_runs.active(thread.thread_id) is None
-    assert len(protocol(journal, "session/prompt")) == 1
+    assert len(journal.protocol("session/prompt")) == 1
 
 
 @pytest.mark.parametrize("race", [False, True])
 async def test_acp_user_stop_excludes_restart(tmp_path, monkeypatch, race):
-    settings, config, journal = configure(tmp_path)
+    settings, config, journal = configure(tmp_path, monkeypatch)
     watcher_entered = Event()
     original = AcpSessionRuntime.cancel
     if race:
@@ -242,7 +237,7 @@ async def test_acp_user_stop_excludes_restart(tmp_path, monkeypatch, race):
     ):
         thread = await new_acp_thread(app)
         receipt = await app.submit_thread(thread_id=thread.thread_id, prompt=_PROMPT)
-        await wait_for_prompt(journal)
+        await journal.wait_for_prompt()
 
         async def stop():
             with fail_after(10):
@@ -255,14 +250,14 @@ async def test_acp_user_stop_excludes_restart(tmp_path, monkeypatch, race):
             group.start_soon(stop)
         else:
             await stop()
-    assert len(protocol(journal, "session/cancel")) == 1
+    assert len(journal.protocol("session/cancel")) == 1
     assert await saved_batch(settings) is None
 
 
 @pytest.mark.parametrize("case", ["unsupported", "resume-error", "options-error"])
 async def test_acp_restart_exclusion_or_failure_does_not_block_native_family(tmp_path, monkeypatch, case):
     unsupported = case == "unsupported"
-    settings, config, journal = configure(tmp_path, "none" if unsupported else "resume", case)
+    settings, config, journal = configure(tmp_path, monkeypatch, "none" if unsupported else "resume", case)
     native_started, native_release = Event(), Event()
     requests = 0
 
@@ -287,7 +282,7 @@ async def test_acp_restart_exclusion_or_failure_does_not_block_native_family(tmp
         native = await app.create_thread()
         await app.submit_thread(thread_id=acp.thread_id, prompt=_PROMPT)
         await app.submit_thread(thread_id=native.thread_id, prompt="Native request")
-        await wait_for_prompt(journal)
+        await journal.wait_for_prompt()
         with fail_after(10):
             await native_started.wait()
         if unsupported:
@@ -311,15 +306,17 @@ async def test_acp_restart_exclusion_or_failure_does_not_block_native_family(tmp
         ).status == RootOperationStatus.completed
         receipt = await app.submit_thread(thread_id=native.thread_id, prompt="New native work")
         assert (await app.wait_root_operation(receipt.receipt_id)).status == RootOperationStatus.completed
-    assert len(protocol(journal, "session/prompt")) == 1
+    assert len(journal.protocol("session/prompt")) == 1
 
 
 async def test_acp_chained_graceful_restarts_resume_and_notify_coordinator(tmp_path, monkeypatch):
-    settings, config, journal = configure(tmp_path, behavior="chained")
+    settings, config, journal = configure(tmp_path, monkeypatch, behavior="chained")
     notices = []
+    notified = Event()
 
     async def model(messages, info):
         notices.append(str(messages))
+        notified.set()
         return ModelResponse(parts=[TextPart("Noted the saved completion.")])
 
     install_model(monkeypatch, model)
@@ -327,11 +324,11 @@ async def test_acp_chained_graceful_restarts_resume_and_notify_coordinator(tmp_p
         lead = await app.create_thread(coordinator=True)
         worker = await new_acp_thread(app, coordinator_thread_id=lead.thread_id)
         await app._root_runs.submit_prompt(thread_id=worker.thread_id, prompt=_PROMPT)
-        await wait_for_prompt(journal)
+        await journal.wait_for_prompt()
     first = await saved_batch(settings)
     assert first is not None and first.state == "ready"
     async with open_harness_ui_app(settings, configuration_path=config, host_mode="webui") as app:
-        await wait_for_prompt(journal, 2)
+        await journal.wait_for_prompt(2)
         consumed = await app._store.restarts.get()
         assert consumed is not None and consumed.state == "consumed"  # ACP still does not arm process-loss.
     second = await saved_batch(settings)
@@ -339,16 +336,18 @@ async def test_acp_chained_graceful_restarts_resume_and_notify_coordinator(tmp_p
     assert [item.thread_id for item in second.items] == [worker.thread_id]
     async with open_harness_ui_app(settings, configuration_path=config, host_mode="webui") as app:
         await wait_for_completion(app, worker.thread_id)
+        with fail_after(10):
+            await notified.wait()
         await wait_for_completion(app, lead.thread_id)
         assert len(notices) == 1 and "Status: completed" in notices[0] and worker.thread_id in notices[0]
-    assert len(protocol(journal, "session/resume")) == len(protocol(journal, "session/cancel")) == 2
+    assert len(journal.protocol("session/resume")) == len(journal.protocol("session/cancel")) == 2
 
 
 @pytest.mark.parametrize("phase", ["session-open", "goal-boundary", "goal-interrupted", "goal-compaction"])
 async def test_acp_restores_undispatched_prompt_and_goal_progress(tmp_path, monkeypatch, phase):
     goal = phase != "session-open"
     behavior = phase if goal else "early"
-    settings, config, journal = configure(tmp_path, behavior=behavior)
+    settings, config, journal = configure(tmp_path, monkeypatch, behavior=behavior)
     reached, release = Event(), Event()
     if phase == "session-open":
         open_session = AcpSessionRuntime.open_session
@@ -378,13 +377,13 @@ async def test_acp_restores_undispatched_prompt_and_goal_progress(tmp_path, monk
         thread = await new_acp_thread(app)
         await app.submit_thread(thread_id=thread.thread_id, prompt=_PROMPT, mode="goal" if goal else "normal")
         if phase in {"goal-interrupted", "goal-compaction"}:
-            await wait_for_prompt(journal)
+            await journal.wait_for_prompt()
         else:
             with fail_after(10):
                 await reached.wait()
             group.start_soon(release_during_shutdown, app, release)
-    assert len(protocol(journal, "session/prompt")) == int(goal)
-    assert len(protocol(journal, "session/cancel")) == int(phase in {"goal-interrupted", "goal-compaction"})
+    assert len(journal.protocol("session/prompt")) == int(goal)
+    assert len(journal.protocol("session/cancel")) == int(phase in {"goal-interrupted", "goal-compaction"})
     batch = await saved_batch(settings)
     assert batch is not None and batch.state == "ready"
     if goal:
@@ -401,7 +400,7 @@ async def test_acp_restores_undispatched_prompt_and_goal_progress(tmp_path, monk
             result = saved_goal((await checkpoint(app._store, thread.thread_id, completed.continuation)).harness_state)
             iteration = paused.iteration + int(phase == "goal-compaction")
             assert result is not None and result.status == "verified" and result.iteration == iteration
-    resumed = protocol(journal, "session/prompt")[int(goal)]
+    resumed = journal.protocol("session/prompt")[int(goal)]
     text = str(resumed["params"]["prompt"])
     assert "The host application restarted" in text
     if phase == "session-open":
@@ -411,8 +410,8 @@ async def test_acp_restores_undispatched_prompt_and_goal_progress(tmp_path, monk
 
 
 @pytest.mark.parametrize("exit_mode", ["cli", "abnormal"])
-async def test_acp_cli_and_abnormal_exit_do_not_publish_handoffs(tmp_path, exit_mode):
-    settings, config, journal = configure(tmp_path)
+async def test_acp_cli_and_abnormal_exit_do_not_publish_handoffs(tmp_path, monkeypatch, exit_mode):
+    settings, config, journal = configure(tmp_path, monkeypatch)
 
     async def run():
         async with open_harness_ui_app(
@@ -420,7 +419,7 @@ async def test_acp_cli_and_abnormal_exit_do_not_publish_handoffs(tmp_path, exit_
         ) as app:
             thread = await new_acp_thread(app)
             await app.submit_thread(thread_id=thread.thread_id, prompt=_PROMPT)
-            await wait_for_prompt(journal)
+            await journal.wait_for_prompt()
             assert await app._store.restarts.get() is None
             if exit_mode == "abnormal":
                 raise RuntimeError("Abnormal exit")
@@ -431,4 +430,4 @@ async def test_acp_cli_and_abnormal_exit_do_not_publish_handoffs(tmp_path, exit_
     else:
         await run()
     assert await saved_batch(settings) is None
-    assert len(protocol(journal, "session/prompt")) == 1
+    assert len(journal.protocol("session/prompt")) == 1

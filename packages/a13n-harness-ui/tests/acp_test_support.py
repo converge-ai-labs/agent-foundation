@@ -7,11 +7,14 @@ import json
 import os
 import socket
 import sys
+from collections.abc import Callable, Iterable
 from contextlib import asynccontextmanager, suppress
 from functools import partial
 from pathlib import Path
+from typing import Any
 
 import a13n_harness_ui.model_accounts.codex_transport as codex
+from a13n_harness.acp import LocalStdioTransport
 from a13n_harness.capabilities.tool_review import ToolReviewAssessment, ToolReviewResult
 from a13n_harness.tools.permissions import ToolPermissionsCapability
 from pydantic_ai.messages import ToolCallPart, ToolReturnPart, UserPromptPart
@@ -84,6 +87,42 @@ main()
 """
 
 
+class FramePeer:
+    """Inject scripted ACP messages while exercising the real SDK session and notification handlers."""
+
+    def __init__(self, handle: Callable[[dict[str, Any]], Iterable[dict[str, Any]]]) -> None:
+        self.handle = handle
+        self.incoming: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
+
+    @asynccontextmanager
+    async def open(self):
+        try:
+            yield self
+        finally:
+            await self.close()
+
+    async def send(self, message: dict[str, Any]) -> None:
+        for reply in self.handle(message):
+            self.incoming.put_nowait(reply)
+
+    async def receive(self) -> dict[str, Any] | None:
+        return await self.incoming.get()
+
+    async def close(self) -> None:
+        self.incoming.put_nowait(None)
+
+
+def script_local_peer(monkeypatch, arguments: tuple[str, ...], create: Callable[[], FramePeer]) -> None:
+    original = LocalStdioTransport.open
+
+    def open_peer(self: LocalStdioTransport):
+        if self.arguments == arguments:
+            return create().open()
+        return original(self)
+
+    monkeypatch.setattr(LocalStdioTransport, "open", open_peer)
+
+
 class Rpc:
     def __init__(
         self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter | None, stdin_peer: socket.socket | None = None
@@ -146,7 +185,9 @@ async def _initialize(rpc: Rpc, *, unattended: bool, init_meta: dict[str, str] |
 
 
 @asynccontextmanager
-async def _in_process_agent(path: Path, tmp_path: Path, monkeypatch, *, unattended: bool = False, model_factory=None):
+async def _in_process_agent(
+    path: Path, tmp_path: Path, monkeypatch, *, unattended: bool = False, model_factory=None, initialize: bool = True
+):
     """Run the real App and SDK dispatch without the CLI's global stdio setup."""
     from typing import cast
 
@@ -190,7 +231,8 @@ async def _in_process_agent(path: Path, tmp_path: Path, monkeypatch, *, unattend
         task = asyncio.create_task(serve(server_reader, server_writer))
         rpc = Rpc(reader, writer)
         try:
-            await _initialize(rpc, unattended=unattended)
+            if initialize:
+                await _initialize(rpc, unattended=unattended)
             yield rpc
         finally:
             writer.close()
@@ -209,7 +251,12 @@ async def _agent(
     discard_stdout: bool = False,
     init_meta: dict[str, str] | None = None,
     stdin_sockets: tuple[socket.socket, socket.socket] | None = None,
+    barrier_fd: int | None = None,
 ):
+    barrier = {"pass_fds": (barrier_fd,)} if barrier_fd is not None else {}
+    environment = os.environ.copy()
+    if barrier_fd is not None:
+        environment["ACP_TEST_BARRIER_FD"] = str(barrier_fd)
     process = await asyncio.create_subprocess_exec(
         sys.executable,
         "-c",
@@ -220,12 +267,13 @@ async def _agent(
         str(tmp_path / "data"),
         "acp",
         *(("--unattended",) if unattended else ()),
-        env=os.environ.copy(),
+        env=environment,
         cwd=tmp_path,
         stdin=stdin_sockets[1] if stdin_sockets else asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
         limit=8192 if discard_stdout else 65536,
+        **barrier,
     )
     if stdin_sockets:
         stdin_sockets[1].close()

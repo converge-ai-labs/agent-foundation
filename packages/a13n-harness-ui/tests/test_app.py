@@ -324,14 +324,13 @@ async def test_invalid_first_candidate_starts_with_diagnostics_and_observer_acce
         assert status.accepted_generation_digest is None
         assert status.candidate_error_code is not None
 
-        _write_configuration(tmp_path)
-        with fail_after(3):
-            while True:
-                status = await app.status()
-                # Acceptance publishes the generation before post-accept work clears diagnostics.
-                if status.accepted_generation_digest is not None and status.candidate_error_code is None:
-                    break
-                await sleep(0.05)
+        async with app.summary_events() as events:
+            _write_configuration(tmp_path)
+            with fail_after(5):
+                while (await events.receive()).kind != "configuration":
+                    pass
+        status = await app.status()
+        assert status.accepted_generation_digest is not None
         assert status.candidate_error_code is None
         assert (await app.current_configuration()).document.defaults.agent == "agent-assistant"
 
@@ -360,19 +359,14 @@ async def test_startup_retains_last_accepted_generation_until_repaired_tree_is_s
         assert status.accepted_generation_digest == first.source_digest
         assert status.candidate_error_code is not None
 
-        _write_configuration(tmp_path, instructions="Second")
-        with fail_after(3):
-            while True:
-                current = await app.current_configuration()
-                status = await app.status()
-                # Acceptance publishes the generation before post-accept work clears diagnostics.
-                if (
-                    current is not None
-                    and current.source_digest != first.source_digest
-                    and status.candidate_error_code is None
-                ):
-                    break
-                await sleep(0.05)
+        async with app.summary_events() as events:
+            _write_configuration(tmp_path, instructions="Second")
+            with fail_after(5):
+                while (await events.receive()).kind != "configuration":
+                    pass
+        current = await app.current_configuration()
+        assert current is not None and current.source_digest != first.source_digest
+        assert (await app.status()).candidate_error_code is None
         assert current.agents["agent-assistant"].instructions == "Second"
 
 

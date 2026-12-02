@@ -423,14 +423,20 @@ async def test_focus_socket_releases_bootstrap_while_remaining_subscribed(tmp_pa
     from a13n_harness_ui.display_history import DisplayPublication
     from a13n_stream_protocol.display import DisplayFold
     from ag_ui.core import CustomEvent
-    from anyio import sleep
 
     captured = []
+    released = Event()
     original = HarnessUiApp._capture_thread_watch
+
+    def on_release(_reference):
+        if all(reference() is None for reference in captured):
+            released.set()
 
     async def capture(self, *args):
         watch = await original(self, *args)
-        captured.extend([weakref.ref(watch.snapshot), weakref.ref(watch.root_stream.events[-1])])
+        captured.extend(
+            [weakref.ref(watch.snapshot, on_release), weakref.ref(watch.root_stream.events[-1], on_release)]
+        )
         return watch
 
     monkeypatch.setattr(HarnessUiApp, "_capture_thread_watch", capture)
@@ -473,10 +479,6 @@ async def test_focus_socket_releases_bootstrap_while_remaining_subscribed(tmp_pa
                     if frame.get("kind") == "ready":
                         break
             assert replayed and len(captured) == 2
-            with fail_after(5):
-                while any(reference() is not None for reference in captured):
-                    gc.collect()
-                    await sleep(0.01)
             assert app._live_hub._subscribers
             await app._live_hub.publish(
                 run_kind="child",
@@ -488,6 +490,9 @@ async def test_focus_socket_releases_bootstrap_while_remaining_subscribed(tmp_pa
             )
             received = await frame_until(client, lambda value: value.get("frame", {}).get("kind") == "event")
             assert received["frame"]["event"]["payload"]["name"] == "still-live"
+            gc.collect()
+            with fail_after(5):
+                await released.wait()
 
 
 async def test_idle_focus_resume_acknowledges_attached_cursor_without_skipping_events(tmp_path: Path) -> None:

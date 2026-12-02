@@ -40,6 +40,9 @@ from pydantic_ai.agent.spec import AgentSpec
 from pydantic_ai.messages import BinaryContent, ModelRequest, TextContent, UserPromptPart
 from pydantic_ai.toolsets import FunctionToolset
 
+from .acp_test_support import FramePeer, script_local_peer
+from .fixtures.acp_model_script import model_peer
+
 pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("migrated_databases")]
 
 _PEER = Path(__file__).resolve().parents[2] / "a13n-harness/tests/fixtures/acp_peer.py"
@@ -1044,17 +1047,77 @@ async def test_acp_usage_includes_cache_and_thinking_without_double_counting(
     ledger._flush.assert_awaited_once()
 
 
-async def test_acp_cache_accounting_without_context_occupancy(tmp_path: Path) -> None:
-    import httpx
+async def test_acp_cache_accounting_without_context_occupancy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from a13n_harness_ui.app import open_harness_ui_app
+    from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
     from a13n_harness_ui.surfaces import RootOperationStatus
+    from a13n_harness_ui.webui import create_webui
+    from httpx import ASGITransport, AsyncClient
 
-    from .protocol_test_support import listener_with_app
+    cached_by_prompt = {
+        "observe": {"cachedReadTokens": 5, "cachedWriteTokens": 3},
+        "observe-cache-zero": {"cachedReadTokens": 0, "cachedWriteTokens": 0},
+        "observe-cache-missing": {},
+        "observe-cache-write-missing": {"cachedReadTokens": 5},
+    }
 
-    config = _ui_peer_config(tmp_path, "cache-usage-without-context")
+    def reply(request: dict[str, Any]) -> list[dict[str, Any]]:
+        if "id" not in request:
+            return []
+        method = request["method"]
+        if method == "initialize":
+            result = {"protocolVersion": 1, "agentCapabilities": {"sessionCapabilities": {"systemPrompt": {}}}}
+        elif method == "session/new":
+            result = {"sessionId": "usage-session"}
+        elif method == "session/prompt":
+            (prompt,) = [
+                block["text"]
+                for block in request["params"]["prompt"]
+                if block["type"] == "text" and block["text"] in cached_by_prompt
+            ]
+            result = {
+                "stopReason": "end_turn",
+                "usage": {
+                    "inputTokens": 8,
+                    "outputTokens": 2,
+                    "thoughtTokens": 3,
+                    "totalTokens": 18,
+                    **cached_by_prompt[prompt],
+                },
+            }
+        else:
+            raise AssertionError(method)
+        return [{"jsonrpc": "2.0", "id": request["id"], "result": result}]
+
+    args = ("acp-usage-test-peer",)
+    script_local_peer(monkeypatch, args, lambda: FramePeer(reply))
+    config = _ui_peer_config(tmp_path)
+    resource = _resource().model_copy(update={"args": args})
+    (tmp_path / "acp_agents/fixture.yaml").write_text(resource.model_dump_json(exclude_none=True))
+    settings = HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data"), pricing_auto_update=False)
+    api_key = "test-usage-key"
+    opened = None
+
+    @asynccontextmanager
+    async def factory():
+        nonlocal opened
+        async with open_harness_ui_app(
+            settings, configuration_path=config, host_mode="webui", instrumentation=None
+        ) as app:
+            opened = app
+            yield app
+
+    server = create_webui(factory, api_key=api_key, no_update_check=True)
     async with (
-        listener_with_app(tmp_path, sharing=False, configuration_path=config) as (http, _, app),
-        httpx.AsyncClient(base_url=http, headers={"Authorization": "Bearer test-only-key"}, trust_env=False) as client,
+        server.router.lifespan_context(server),
+        AsyncClient(
+            transport=ASGITransport(app=server),
+            base_url="http://localhost",
+            headers={"Authorization": f"Bearer {api_key}"},
+        ) as client,
     ):
+        assert opened is not None
+        app = opened
         for prompts, reads, writes, unknown_reads, unknown_writes in (
             (("observe",), 5, 3, 0, 0),
             (("observe-cache-zero",), 0, 0, 0, 0),
@@ -2054,18 +2117,22 @@ async def test_acp_projects_peer_model_on_first_prompt(
     from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
     from a13n_harness_ui.surfaces import RootOperationStatus
 
+    handle, model_update = model_peer(peer_mode)
+    channel = FramePeer(handle)
     waits: list[float] = []
     wait_for_model_option = AcpSessionRuntime.wait_for_model_option
 
     async def observe_model_wait(runtime: AcpSessionRuntime, timeout: float) -> None:
         waits.append(timeout)
+        channel.incoming.put_nowait(model_update)
         await wait_for_model_option(runtime, timeout)
 
     monkeypatch.setattr(AcpSessionRuntime, "wait_for_model_option", observe_model_wait)
+    args = ("acp-model-test-peer", peer_mode)
+    script_local_peer(monkeypatch, args, lambda: channel)
     config = _ui_peer_config(tmp_path)
-    peer = Path(__file__).with_name("fixtures") / "acp_model_peer.py"
     resource = _resource().model_copy(
-        update={"args": (str(peer), peer_mode), "preset": "antigravity" if peer_mode == "delayed" else "custom"}
+        update={"args": args, "preset": "antigravity" if peer_mode == "delayed" else "custom"}
     )
     (tmp_path / "acp_agents/fixture.yaml").write_text(resource.model_dump_json(exclude_none=True))
     settings = HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data"), pricing_auto_update=False)
