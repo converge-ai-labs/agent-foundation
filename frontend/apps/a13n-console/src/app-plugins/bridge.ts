@@ -69,7 +69,11 @@ export {
   FieldValidity,
   Label,
   Badge,
+  StatusPill,
+  ModalFrame,
   useToast,
+  type StatusPillProps,
+  type StatusPillVariant,
   type SelectButtonProps,
   type SegmentedControlOption,
   type SegmentedControlProps,
@@ -89,6 +93,8 @@ export {
   DetailLayout,
   DetailPage,
   Page,
+  PageActions,
+  useTabParam,
   Panel,
   Rail,
   RailNote,
@@ -105,6 +111,12 @@ export {
   Empty,
   ListRow,
   ListRows,
+  ListRowsEmpty,
+  ResourceIdentity,
+  ArchivedFilter,
+  useCursor,
+  ResourcePicker,
+  type PickerItem,
   Pagination,
   ResourceTable,
   SortButton,
@@ -113,6 +125,11 @@ export {
 } from "../shared/collection";
 export {
   FieldHelp,
+  CodeBlock,
+  JsonView,
+  DateTimeField,
+  SwitchField,
+  EnabledField,
   FormActions,
   FormSection,
   TextAreaField,
@@ -127,13 +144,38 @@ export {
   type DurationFieldProps,
   type UnitNumberFieldProps,
 } from "../shared/forms";
-export { Confirm } from "../shared/dialogs";
+export {
+  Confirm,
+  ConflictNotice,
+  ResourceModalTitle,
+  useMountedModal,
+  type ConflictAction,
+} from "../shared/dialogs";
+export {
+  IconTile,
+  CopyButton,
+  CopyableId,
+  CopyableResourceKey,
+  Identifier,
+  ResourceKeyChip,
+  ResourceReference,
+  avatarTint,
+  nameInitials,
+} from "../shared/identity";
+export {
+  TimeRangePicker,
+  RefreshButton,
+  formatDuration,
+  type RangeSelection,
+} from "../shared/time-range";
 export {
   ErrorNotice,
   ErrorPage,
   ErrorToast,
   InlineLoading,
   Loading,
+  NotFoundPage,
+  StatePill,
   Timestamp,
 } from "../shared/feedback";
 export { ApiError, ProtocolError } from "../service-client";

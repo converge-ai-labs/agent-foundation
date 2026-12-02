@@ -11,7 +11,9 @@ python3 -m dev.sdk_env run --profile human -- python3 -m dev.sdk_env.smoke
 uv run python -m dev.sdk_env run --cwd /path/to/sdk -- ./scripts/accept-installed
 ```
 
-`--image` defaults to the published 0.8.0 multi-platform digest. Supply another Service OCI reference to test a later release. `--source-ref <full-commit-sha>` builds the Service image from a local commit descended from 0.8.0. It needs that commit, its ancestry, and the full build inputs in Git; it builds from committed files, not the working tree. Both modes run the same provisioning and never fall back to each other. The source build uses the repository's Service Dockerfile and therefore takes longer, especially on a cold cache.
+`--image` defaults to the published Service 0.9.0 multi-platform digest. Supply another Service OCI reference to test a different release. The bundled HTTP smoke uses the 0.9.0 wire protocol; when targeting 0.8.x, run a command built for that release.
+
+`--source-ref <full-commit-sha>` builds from a local commit descended from the 0.8.0 release. Keep that commit, its ancestry, and the full build inputs in Git. Both modes use the same provisioning. Source builds use the repository's Service Dockerfile and take longer, especially on a cold cache.
 
 An SDK CI job can check out this repository at a reviewed commit using sparse paths `dev/sdk_env` and `dev/fixtures`, then run from that checkout using `--cwd` to select its own repository. It does not build Service or install Agent Foundation dependencies in image mode. Install the SDK artifact inside the SDK repository's CI workflow.
 

@@ -18,6 +18,8 @@ import {
   WebhooksLogoIcon,
   type Icon,
 } from "@phosphor-icons/react";
+import { useTranslation } from "react-i18next";
+import { appIcons } from "../../app-plugins/navigation-icons";
 import { workspacePath } from "../../shared/paths";
 import type { Schema } from "../../shared/api";
 import { useAccess } from "../../layout/workspace";
@@ -208,7 +210,14 @@ export function resolveSection(
 }
 
 export function useSettingsNavigation() {
+  const { t } = useTranslation();
   const { workspace, can, organizationCan } = useAccess();
+  const localize = (section: SettingsSectionDefinition) => ({
+    ...section,
+    label: t(section.label),
+    title: section.title ? t(section.title) : undefined,
+    description: section.description ? t(section.description) : undefined,
+  });
   const workspaceApps = useAppSettings("workspace");
   const organizationApps = useAppSettings("organization");
   const appSections = (
@@ -218,25 +227,25 @@ export function useSettingsNavigation() {
       value: settingsKey(section.appId, section.id),
       label: section.label,
       description: section.description,
-      icon: PuzzlePieceIcon,
+      icon: appIcons[section.navigationIcon ?? "puzzle"],
     }));
   return [
     {
       scope: "personal" as const,
-      label: "Personal",
+      label: t("Personal"),
       path: "/settings",
-      sections: sections.personal,
+      sections: sections.personal.map(localize),
     },
     ...(workspace
       ? [
           {
             scope: "workspace" as const,
-            label: "Workspace",
+            label: t("Workspace"),
             path: `${workspacePath(workspace)}/settings`,
             sections: [
-              ...sections.workspace.filter(
-                (item) => !item.permission || can(item.permission),
-              ),
+              ...sections.workspace
+                .filter((item) => !item.permission || can(item.permission))
+                .map(localize),
               ...appSections(workspaceApps),
             ],
           },
@@ -246,10 +255,10 @@ export function useSettingsNavigation() {
       ? [
           {
             scope: "organization" as const,
-            label: "Organization",
+            label: t("Organization"),
             path: "/organization/settings",
             sections: [
-              ...sections.organization,
+              ...sections.organization.map(localize),
               ...appSections(organizationApps),
             ],
           },

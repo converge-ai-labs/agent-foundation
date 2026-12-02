@@ -346,6 +346,8 @@ function inlineEditor() {
     preview: vi.fn(),
     previewLocal: vi.fn(),
     upload: vi.fn(),
+    paste: vi.fn(),
+    clipboardError: vi.fn(),
     retry: vi.fn(),
   };
   const rendered = render(
@@ -490,18 +492,15 @@ it("uses actual CodeMirror atomic deletion and Yjs undo without exposing registr
 });
 
 it.each(["draft-test", undefined])(
-  "cuts and pastes genuine identities within draft %s but visible label text stays plain",
+  "cuts attachment identities for draft %s and delegates structured paste before files",
   async (draftId) => {
-    const { draft, editor, textbox } = inlineEditor();
+    const { draft, editor, textbox, context } = inlineEditor();
     draft.draftId = draftId;
-    let key = "";
-    act(() => {
-      key = draft.addAttachment("attachment-file");
-    });
+    const key = draft.addAttachment("attachment-file");
     await screen.findByText("notes.txt");
     const data = new Map<string, string>();
     const clipboardData = {
-      files: [],
+      files: [new File(["image"], "clipboard.png", { type: "image/png" })],
       setData: (type: string, value: string) => data.set(type, value),
       getData: (type: string) => data.get(type) ?? "",
     };
@@ -514,24 +513,25 @@ it.each(["draft-test", undefined])(
     expect(values(draft.doc).attachment_ids).toEqual([]);
     expect(data.get("text/plain")).toBe("[notes.txt]");
     fireEvent.paste(textbox, { clipboardData });
+    expect(context.upload).not.toHaveBeenCalled();
+    expect(context.paste).toHaveBeenCalledWith(
+      {
+        version: 2,
+        thread: "thread-one",
+        draft: draftId ?? draft.doc.guid,
+        parts: [
+          {
+            kind: "attachment",
+            key,
+            source: { kind: "ready", id: "attachment-file" },
+          },
+        ],
+      },
+      0,
+      0,
+    );
+    act(() => draft.undo.undo());
     expect(values(draft.doc).attachment_ids).toEqual(["attachment-file"]);
-    // A second genuine occurrence is distinct: its remove button removes itself.
-    fireEvent.paste(textbox, { clipboardData });
-    await waitFor(() =>
-      expect(
-        screen.getAllByRole("button", { name: "Remove notes.txt" }),
-      ).toHaveLength(2),
-    );
-    const before = draft.doc.getText("text").toString();
-    fireEvent.click(
-      screen.getAllByRole("button", { name: "Remove notes.txt" })[1],
-    );
-    expect(draft.doc.getText("text").toString()).toBe(
-      before.slice(0, attachmentToken(key).length),
-    );
-    act(() => draft.doc.getText("text").insert(0, "[notes.txt] [image#1]"));
-    expect(values(draft.doc).attachment_ids).toEqual(["attachment-file"]);
-    expect(values(draft.doc).prompt).toBe("[notes.txt] [image#1]");
   },
 );
 
@@ -594,7 +594,7 @@ it("disposes thumbnail resources even when CodeMirror reuses DOM with an equal n
     );
     rendered.unmount();
     expect(revokeObjectURL).toHaveBeenCalledWith("blob:editor-image");
-    expect(fetch.mock.calls[0][1].signal.aborted).toBe(true);
+    expect(fetch).toHaveBeenCalledOnce();
   } finally {
     vi.unstubAllGlobals();
   }

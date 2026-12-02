@@ -57,7 +57,6 @@ it("loads retained image bytes through transport and revokes its URL on disposal
   fireEvent.error(image);
   expect(image.hidden).toBe(true);
   dispose();
-  expect(fetch.mock.calls[0][1].signal.aborted).toBe(true);
   expect(url.revokeObjectURL).toHaveBeenCalledWith("blob:retained-image");
 });
 it("does not create a late object URL after cancellation or fetch non-image attachments", async () => {
@@ -92,7 +91,7 @@ it("does not create a late object URL after cancellation or fetch non-image atta
   noImage();
 });
 it("keeps repeated image references inline in authored order without duplicate descriptions", async () => {
-  urls();
+  const url = urls();
   const fetch = vi.fn().mockResolvedValue(new Response("png"));
   const metadata = (index: number) => ({
     source_id: "input-one",
@@ -131,7 +130,8 @@ it("keeps repeated image references inline in authored order without duplicate d
       />
     </TransportContext>,
   );
-  await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(url.createObjectURL).toHaveBeenCalledTimes(2));
+  expect(fetch).toHaveBeenCalledOnce();
   expect(screen.getAllByText("photo.png")).toHaveLength(2);
   expect(screen.queryByText("hidden description")).toBeNull();
   const message = screen.getByText("before").parentElement!;

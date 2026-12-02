@@ -164,6 +164,7 @@ export function createTransport(
     socketUrl,
     shareId,
     key,
+    signal: lifetime.signal,
     close() {
       lifetime.abort();
     },

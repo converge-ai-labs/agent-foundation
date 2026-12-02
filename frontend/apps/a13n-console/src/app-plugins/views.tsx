@@ -33,9 +33,11 @@ class ContributionBoundary extends Component<
 export function AppSurface({
   appId,
   component: Content,
+  loading = <Loading page />,
 }: {
   appId: string;
   component: ComponentType;
+  loading?: ReactNode;
 }) {
   const { t } = useTranslation();
   const { pathname } = useLocation();
@@ -57,7 +59,7 @@ export function AppSurface({
       )}
     >
       <AppContext.Provider value={appId}>
-        <Suspense fallback={<Loading page />}>
+        <Suspense fallback={loading}>
           <Content />
         </Suspense>
       </AppContext.Provider>
@@ -75,7 +77,8 @@ export function AppRoute() {
   const page = loaded?.contribution?.pages?.find(
     (entry) => entry.id === pageId,
   );
-  if (pending) return <Loading page />;
+  const loading = <Loading page variant="page" />;
+  if (pending) return loading;
   if (loaded?.error || error)
     return (
       <ErrorPage
@@ -126,6 +129,7 @@ export function AppRoute() {
       key={`${appId}:${pageId}`}
       appId={appId!}
       component={page.component}
+      loading={loading}
     />
   );
 }
@@ -162,6 +166,7 @@ export function useAppSettings(scope: AppSettings["scope"]) {
   const { apps } = useAppPlugins();
   const { can, organizationCan } = useAccess();
   const { i18n } = useTranslation();
+  const language = i18n.resolvedLanguage ?? i18n.language;
   return apps.flatMap(({ app, contribution }) =>
     (contribution?.settings ?? [])
       .filter(
@@ -175,9 +180,10 @@ export function useAppSettings(scope: AppSettings["scope"]) {
       .map((section) => ({
         appId: app.app_id,
         ...section,
-        label: appText(section.label, i18n.language),
+        navigationIcon: contribution?.navigation?.icon,
+        label: appText(section.label, language),
         description: section.description
-          ? appText(section.description, i18n.language)
+          ? appText(section.description, language)
           : undefined,
       })),
   );

@@ -1,5 +1,5 @@
 import type { Transport } from "../transport/client";
-import { attachmentPath } from "./attachment-thumbnail";
+import { attachmentPath } from "./attachment-path";
 import {
   classifyAttachmentPreview,
   decodeUtf8Text,
@@ -168,8 +168,12 @@ export async function loadRetainedAttachment(
       .fetch(attachmentPath(threadId, attachmentId), {
         signal: controller.signal,
       })
-      .then((response) => response.blob())
+      .then((response) => {
+        controller.signal.throwIfAborted();
+        return response.blob();
+      })
       .then((blob) => {
+        controller.signal.throwIfAborted();
         const entry: CachedAttachment = { blob, size: blob.size };
         cache.set(key, entry);
         return entry;

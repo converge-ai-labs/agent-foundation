@@ -56,12 +56,16 @@ export function SettingsLayout({
     ) ??
     current.sections.find((item) => item.value in content) ??
     current.sections[0];
+  const description =
+    selected.value === "providers"
+      ? t(providerCategory(search.get("category")).description)
+      : selected.description;
   const term = filter.trim().toLocaleLowerCase();
   const visible = groups
     .map((group) => ({
       ...group,
       sections: group.sections.filter((item) =>
-        `${t(group.label)} ${t(item.label)}`.toLocaleLowerCase().includes(term),
+        `${group.label} ${item.label}`.toLocaleLowerCase().includes(term),
       ),
     }))
     .filter((group) => group.sections.length);
@@ -100,7 +104,7 @@ export function SettingsLayout({
               {t("Settings")}
               <CaretDownIcon size={14} />
             </Button>
-            <span>{t(selected.label)}</span>
+            <span>{selected.label}</span>
           </div>
           <aside
             id="settings-outline"
@@ -130,7 +134,7 @@ export function SettingsLayout({
                   key={group.scope}
                   data-scope={group.scope}
                 >
-                  <h2 className={styles.scopeLabel}>{t(group.label)}</h2>
+                  <h2 className={styles.scopeLabel}>{group.label}</h2>
                   {group.sections.map((item) => (
                     <Link
                       key={item.value}
@@ -143,7 +147,7 @@ export function SettingsLayout({
                       }
                     >
                       <item.icon size={14} />
-                      {t(item.label)}
+                      {item.label}
                     </Link>
                   ))}
                 </section>
@@ -162,18 +166,8 @@ export function SettingsLayout({
               {heading && (
                 <header className={styles.heading} data-settings-part="heading">
                   <div className="min-w-0">
-                    <h1>{t(selected.title ?? selected.label)}</h1>
-                    {(selected.value === "providers" ||
-                      selected.description) && (
-                      <p>
-                        {t(
-                          selected.value === "providers"
-                            ? providerCategory(search.get("category"))
-                                .description
-                            : selected.description!,
-                        )}
-                      </p>
-                    )}
+                    <h1>{selected.title ?? selected.label}</h1>
+                    {description && <p>{description}</p>}
                   </div>
                   <div
                     className={styles.headingActions}

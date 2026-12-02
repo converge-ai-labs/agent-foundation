@@ -58,14 +58,13 @@ export function usePageTitle(workspaceName?: string) {
           })),
         )
         .find((section) => section.key === settingsSegment);
-  const appTitle = appPage
-    ? appText(appPage.label, i18n.resolvedLanguage ?? "en")
-    : undefined;
+  const language = i18n.resolvedLanguage ?? i18n.language;
+  const appTitle = appPage ? appText(appPage.label, language) : undefined;
   useEffect(() => {
     const section = sectionName(pathname);
     const name = pageName(pathname);
     document.title =
       appTitle ??
       (section ? t(section) : name ? t(name) : (workspaceName ?? PRODUCT));
-  }, [pathname, workspaceName, appTitle, t, i18n.resolvedLanguage]);
+  }, [pathname, workspaceName, appTitle, t, language]);
 }

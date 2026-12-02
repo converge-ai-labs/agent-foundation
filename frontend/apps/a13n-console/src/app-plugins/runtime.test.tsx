@@ -168,6 +168,18 @@ function Runtime({ path }: { path: string }) {
 function mount(path: string, onCaughtError?: (error: unknown) => void) {
   return render(<Runtime path={path} />, { onCaughtError });
 }
+it("uses a page skeleton while the App catalog loads on a deep link", async () => {
+  let finishRead!: (value: unknown) => void;
+  const delayedRead = new Promise<unknown>((resolve) => {
+    finishRead = resolve;
+  });
+  catalogRead = () => delayedRead;
+  mount("/apps/acme.reports/overview");
+  expect(screen.getByRole("status").getAttribute("data-variant")).toBe("page");
+  finishRead(inventory());
+  await screen.findByRole("heading", { name: "Installed report" });
+});
+
 it("loads an enabled module into host providers, scopes requests and separates workspace caches", async () => {
   const mounted = mount("/apps/acme.reports/overview");
   await screen.findByRole("heading", { name: "Installed report" });

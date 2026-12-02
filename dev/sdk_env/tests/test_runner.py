@@ -50,9 +50,11 @@ def test_redaction_projects_only_known_safe_fields():
 @pytest.mark.parametrize(
     ("case", "code"), [("ok", 0), ("child-fail", 42), ("startup-fail", 1), ("sigint", 130), ("sigterm", 143)]
 )
-def test_cleanup_is_project_scoped_on_every_exit(monkeypatch, tmp_path, case, code):
+@pytest.mark.parametrize("image", [None, "example.com/service:custom"])
+def test_cleanup_is_project_scoped_on_every_exit(monkeypatch, tmp_path, case, code, image):
     project = "a13n-sdk-owned-for-test"
     docker: list[list[str]] = []
+    selected_image = image or runner.DEFAULT_IMAGE
     sdk_env = {"A13N_API_KEY": "only-for-child", "A13N_WORKSPACE": "test-workspace"}
     monkeypatch.setattr(runner, "new_project", lambda: project)
     monkeypatch.setattr(runner, "wait_ready", lambda _client: None)
@@ -64,6 +66,7 @@ def test_cleanup_is_project_scoped_on_every_exit(monkeypatch, tmp_path, case, co
             return 0, b"test-sha\n"
         if args[0] == "docker":
             assert args[7] == project
+            assert kwargs["env"]["SDK_ENV_IMAGE"] == selected_image
             docker.append(args[8:])
             match args[8]:
                 case "up" if case == "startup-fail":
@@ -84,7 +87,7 @@ def test_cleanup_is_project_scoped_on_every_exit(monkeypatch, tmp_path, case, co
 
     monkeypatch.setattr(runner, "process", process)
     stage = argparse.Namespace(
-        source_ref=None, image=None, profile=None, cwd=None, timeout=5, diagnostics=tmp_path / "logs"
+        source_ref=None, image=image, profile=None, cwd=None, timeout=5, diagnostics=tmp_path / "logs"
     )
     # Exercise run() without changing pytest's own signal handlers.
     monkeypatch.setattr(runner, "ignore_signals", lambda: None)
@@ -92,6 +95,7 @@ def test_cleanup_is_project_scoped_on_every_exit(monkeypatch, tmp_path, case, co
     assert docker[-1] == ["down", "--volumes", "--remove-orphans", "--timeout", "20"]
     record = json.loads((stage.diagnostics / project / "run.json").read_text())
     assert record["stage_outcomes"]["cleanup"] == "ok"
+    assert record["service_ref"] == selected_image
     assert "only-for-child" not in json.dumps(record)
 
 

@@ -128,7 +128,7 @@ Use MCP to select an agent; use HTTP to submit its input. Set `AGENT_ID` to that
 curl --fail-with-body "${A13N_SERVICE_URL%/}/api/v1/threads" \
   -H "Authorization: Bearer $A13N_API_KEY" \
   -H "Content-Type: application/json" -H "Idempotency-Key: $MESSAGE_KEY" \
-  -d "{\"agent_id\":\"$AGENT_ID\",\"payload\":{\"content\":[{\"type\":\"text\",\"text\":\"Summarize these notes.\"}]}}"
+  -d "{\"agent_id\":\"$AGENT_ID\",\"input\":{\"content\":[{\"type\":\"text\",\"text\":\"Summarize these notes.\"}]}}"
 ```
 
 Save `thread.id` and `entry.id` as `THREAD_ID` and `ENTRY_ID`. While input is queued, the response's `run` may be null. Read the entry until `assigned_run_id` identifies its run, then set `RUN_ID` and read that run:
