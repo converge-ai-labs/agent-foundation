@@ -1166,7 +1166,9 @@ class SessionBackend:
                 kind="notice",
             )
         if outcome is not None and operation.status == RootOperationStatus.completed:
-            if not renderer.assistant_seen or renderer.gap:
+            if (outcome.execution.output is not None or outcome.execution.output_omitted) and (
+                not renderer.assistant_seen or renderer.gap
+            ):
                 if renderer.gap:
                     renderer.append("[Recovered final answer after incomplete live output]\n", kind="notice")
                 if outcome.execution.output_omitted:

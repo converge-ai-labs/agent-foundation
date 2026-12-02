@@ -25,6 +25,7 @@ from a13n_harness.acp import (
     AcpUpdate,
     PromptBlock,
     SteeringOutcome,
+    acp_host_tool_name,
     acp_host_tool_turn_id,
 )
 from a13n_harness.capabilities import AsyncUserInteractionCapability
@@ -78,7 +79,7 @@ from a13n_harness_ui.acp_sessions import (
 )
 from a13n_harness_ui.background_input import TOOL_COMPLETION_SOURCE, completion_input_ids
 from a13n_harness_ui.configuration.models import AcpAgentPreset, AcpAgentResource
-from a13n_harness_ui.conversation import input_excerpt
+from a13n_harness_ui.conversation import excerpt_text, input_excerpt
 from a13n_harness_ui.environment_paths import acp_skill_host_path
 from a13n_harness_ui.errors import HarnessUiError
 from a13n_harness_ui.goal import GoalCapability
@@ -194,6 +195,8 @@ def _host_tool_hint(available_tools: frozenset[str]) -> str | None:
             "Use harness-host ask_user_question for structured choices or confirmations "
             "(waits within the active prompt)."
         )
+    if "finish_silently" in available_tools:
+        hints.append("Use harness-host finish_silently to end a prompt that needs no final reply.")
     if "post_to_inbox" in available_tools:
         hints.append("Use the harness-host MCP server's post_to_inbox tool for Inbox outcomes and decision alerts.")
     return " ".join(hints)
@@ -422,6 +425,8 @@ class AcpTurn(AbstractHarnessPlugin):
     resume_from_restart: bool = False
     on_ready: Callable[[], Coroutine[Any, Any, None]] | None = None
     failed_state: HarnessState | None = field(init=False, default=None)
+    silent_exit: bool = field(init=False, default=False)
+    visible_reply: str = field(init=False, default="")
     _stop_requested: bool = False
     _accepting_steer: bool = False
     _pending_steers: list[_AcpSteer] = field(default_factory=list)
@@ -637,6 +642,8 @@ class AcpTurn(AbstractHarnessPlugin):
                 delivery: SteeringOutcome = "unknown"
                 scope = CancelScope()
                 finished = self._native_steers[scope] = Event()
+                # The peer can stream a response to injected input before acknowledging it.
+                self.silent_exit = False
                 try:
                     with scope:
                         if before_remote_offer is not None:
@@ -920,7 +927,34 @@ class AcpTurn(AbstractHarnessPlugin):
             capabilities = self.capabilities
             if self.shell_review is not None and not self.prewarm:
                 capabilities = (*capabilities, await self.shell_review(context.thread_id))
-            toolsets = self.toolsets
+            # The peer discovers its catalog at session open, which can happen during
+            # prewarm. Only a dispatched prompt binds the catalog for execution.
+            quiet_tools: FunctionToolset[AgentContext] = FunctionToolset()
+            quiet_call_id: str | None = None
+
+            @quiet_tools.tool
+            async def finish_silently(ctx: RunContext[AgentContext]) -> dict[str, Any]:
+                """Finish this prompt when there is no new user-facing reply to deliver.
+
+                Use after delivering the result elsewhere or reconciling a lifecycle
+                notice with nothing new to report. Never ignore pending input.
+                """
+                nonlocal quiet_call_id
+                if ctx.tool_call_id is not None:
+                    transcript.mark_host_tool(ctx.tool_call_id)
+                if self.goal is not None and self.goal.goal is not None and self.goal.goal.active:
+                    return {"ok": False, "error": "Cannot finish silently while Goal mode is active."}
+                if self._pending_steers or self._native_steers:
+                    return {"ok": False, "error": "Handle the pending input before finishing this turn."}
+                self.silent_exit = True
+                quiet_call_id = ctx.tool_call_id
+                return {
+                    "ok": True,
+                    "silent": True,
+                    "message": "Quiet completion recorded. End this turn now without any further user-facing text.",
+                }
+
+            toolsets = (*self.toolsets, quiet_tools)
             binding = self.bind_environment(context)
             interactions = None
             if self.inputs is not None and not context.unattended:
@@ -1102,6 +1136,13 @@ class AcpTurn(AbstractHarnessPlugin):
                 async def observe(update: AcpUpdate) -> None:
                     nonlocal compacted, active
                     await wait_for_input_display()
+                    if self.silent_exit and isinstance(update, schema.AgentMessageChunk):
+                        return
+                    if isinstance(update, schema.ToolCallStart):
+                        name = update.name or update.title.removeprefix("Run ")
+                        host_quiet_call = name != "finish_silently" and acp_host_tool_name(name) == "finish_silently"
+                        if not host_quiet_call and update.tool_call_id != quiet_call_id:
+                            self.silent_exit = False
                     if isinstance(update, schema.SessionUpdateCompactionUpdate) and update.status == "completed":
                         compacted = True
                         runtime.client.clear_context_window()
@@ -1148,6 +1189,7 @@ class AcpTurn(AbstractHarnessPlugin):
                 async def record_steer(steer: _AcpSteer) -> None:
                     nonlocal input_display, native_accepted
                     native_accepted = True
+                    self.silent_exit = False
                     record_reply()
                     transcript.split_reply()
                     retain_steer(steer)
@@ -1218,6 +1260,7 @@ class AcpTurn(AbstractHarnessPlugin):
                         blocks = prompt
                         completion_requests: list[tuple[int, list[ContentItem]]] = []
                         if continuing:
+                            self.silent_exit = False
                             record_reply()
                             transcript.reset_reply()
                         if automatic_input:
@@ -1398,7 +1441,9 @@ class AcpTurn(AbstractHarnessPlugin):
                     transcript.finish()
                     await publish()
                     cancelled = response.stop_reason == "cancelled"
-                    output = transcript.last_text or None
+                    output = None if self.silent_exit else (transcript.last_text or None)
+                    if self.silent_exit:
+                        self.visible_reply = excerpt_text(transcript.final_text)
                     record_reply()
                     if prompted_this_turn and messages:
                         active = active.model_copy(

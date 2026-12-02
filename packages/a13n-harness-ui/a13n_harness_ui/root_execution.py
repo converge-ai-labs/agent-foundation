@@ -147,6 +147,8 @@ class RootRunOutcome:
     post_run: PostRunSession | None = None
     prediction_resolver: HarnessUiModelResolver | None = None
     usage_reporter: UsageReporter | UsageDeltaReporter | None = None
+    visible_reply: str | None = None
+    quiet_completion: bool = False
 
     def post_run_model_resolver(self, account: MainAccountSelection | None) -> RunModelResolver | None:
         if self.prediction_resolver is None:
@@ -1027,6 +1029,8 @@ class RootRunExecutor:
         stream_entry_attempted = False
         run_error: BaseException | None = None
         excerpts: ExcerptCollector | None = None
+        quiet_completion = False
+        visible_reply: str | None = None
         try:
             stream = reconstructed.executable.stream(
                 prompt,
@@ -1232,11 +1236,22 @@ class RootRunExecutor:
                             result = result.replace(state=updated_state)
                     run_completed = stream is not None and result.status == "completed" and run_error is None
                     completed_run_id = stream.run_id if stream is not None and run_completed else None
+                    visible_reply = (
+                        acp_turn.visible_reply if acp_turn is not None else (excerpts.visible_reply if excerpts else "")
+                    ) or None
                     if thread.thread_id == BOT_THREAD_ID and completed_run_id is not None:
                         if not await self._store.bot.has_visible_result(
                             direct_reply=isinstance(result.output, str) and bool(result.output.strip())
                         ):
                             completed_run_id = None
+                    elif (
+                        run_completed
+                        and (acp_turn is None or acp_turn.silent_exit)
+                        and result.output is None
+                        and visible_reply is None
+                    ):
+                        quiet_completion = True
+                        completed_run_id = None
                     result_display: DisplayHistory | None = None
                     result_completions: tuple[str, ...] | None = None
                     if result.state is not None:
@@ -1416,6 +1431,8 @@ class RootRunExecutor:
             post_run=stream.post_run if stream is not None else None,
             prediction_resolver=reconstructed.model_resolver if prediction is not None else None,
             usage_reporter=usage_reporter,
+            visible_reply=visible_reply,
+            quiet_completion=quiet_completion,
         )
 
     @asynccontextmanager

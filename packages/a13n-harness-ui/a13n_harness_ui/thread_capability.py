@@ -497,6 +497,7 @@ class ThreadToolController:
         coordinator = (await self._threads.coordinators((owner_id,))).get(owner_id)
         if coordinator is None or not coordinator.auto_followup:
             return
+        quiet_guidance = " If nothing new needs reporting and no user reply is pending, call finish_silently."
         message = (
             f"Host notification: Thread {operation.receipt.thread_id} ended a root operation "
             f"in Project {project_id}. Receipt: {operation.receipt.receipt_id}. "
@@ -504,6 +505,7 @@ class ThreadToolController:
             "Use get_thread to inspect its saved results and reconcile your tasks and notes. "
             "This lifecycle notice is separate from any worker report; an ended operation does not prove "
             "the task succeeded. Do not send an acknowledgement or repeat an already integrated report."
+            + quiet_guidance
         )
         if started:
             message = (
@@ -512,6 +514,7 @@ class ThreadToolController:
                 "The task is already admitted; do not recreate or redispatch it. Include this worker in your "
                 "coordination, inspect its current state with get_thread, and review its saved outcome when available. "
                 "Its first input may not be saved yet. This notice is not a completion report; do not acknowledge it."
+                + quiet_guidance
             )
         notice = _LifecycleNotice(
             text=message,
@@ -520,7 +523,7 @@ class ThreadToolController:
                 f"in Project {project_id} (latest: Thread {operation.receipt.thread_id}, "
                 f"Receipt {operation.receipt.receipt_id}, Status: {'started' if started else operation.status.value}). "
                 "Use list_threads and get_thread to inspect your workers' saved results and reconcile your tasks and notes. "
-                "Do not send an acknowledgement or repeat an already integrated report."
+                "Do not send an acknowledgement or repeat an already integrated report." + quiet_guidance
             ),
         )
         try:
