@@ -19,6 +19,8 @@ const decode = (value) =>
     .replaceAll("&quot;", '"')
     .replaceAll("&#x27;", "'");
 const pages = new Map();
+// Navigation links repeat across pages in the immutable export.
+const resolvedTargets = new Map();
 for (const file of htmlFiles(out)) {
   const html = readFileSync(file, "utf8");
   pages.set(file, {
@@ -39,21 +41,30 @@ function resolveTarget(file, path) {
   else if (path === basePath || path.startsWith(`${basePath}/`))
     target = join(out, decodeURIComponent(path.slice(basePath.length)));
   else return undefined;
-  if (existsSync(target) && statSync(target).isDirectory())
-    target = join(target, "index.html");
-  return target;
+  let resolved = resolvedTargets.get(target);
+  if (resolved === undefined) {
+    resolved = null;
+    if (existsSync(target)) {
+      if (statSync(target).isDirectory()) {
+        const index = join(target, "index.html");
+        if (existsSync(index)) resolved = index;
+      } else resolved = target;
+    }
+    resolvedTargets.set(target, resolved);
+  }
+  return resolved;
 }
 
 const errors = [];
 for (const [file, page] of pages) {
+  const source = relative(out, file);
   for (const link of page.links) {
     if (/^[a-z][a-z0-9+.-]*:/i.test(link) || link.startsWith("//")) continue;
     const [path, fragment] = link.split("#", 2);
     const target = path ? resolveTarget(file, path) : file;
-    const source = relative(out, file);
-    if (!target) errors.push(`${source} -> ${link}: outside ${basePath}`);
-    else if (!existsSync(target))
-      errors.push(`${source} -> ${link}: missing page`);
+    if (target === undefined)
+      errors.push(`${source} -> ${link}: outside ${basePath}`);
+    else if (target === null) errors.push(`${source} -> ${link}: missing page`);
     else if (
       fragment &&
       pages.has(target) &&
