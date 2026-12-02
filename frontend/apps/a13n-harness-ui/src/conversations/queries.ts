@@ -60,6 +60,7 @@ export function useThreads(
     archivedOnly = false,
     includeActive = false,
     includeStarred = false,
+    pinned,
     coordinatorThreadId,
     independentOnly = false,
   }: {
@@ -69,6 +70,7 @@ export function useThreads(
     archivedOnly?: boolean;
     includeActive?: boolean;
     includeStarred?: boolean;
+    pinned?: boolean;
     coordinatorThreadId?: string;
     independentOnly?: boolean;
   } = {},
@@ -88,6 +90,7 @@ export function useThreads(
       includeStarred,
       coordinatorThreadId,
       independentOnly,
+      pinned,
     ],
     enabled,
     initialPageParam: undefined as string | undefined,
@@ -103,6 +106,7 @@ export function useThreads(
               archived_only: archivedOnly,
               include_active: includeActive,
               include_starred: includeStarred,
+              pinned,
               coordinator_thread_id: coordinatorThreadId,
               independent_only: independentOnly,
               cursor: pageParam,
@@ -142,6 +146,7 @@ export function useThreads(
     archivedOnly,
     includeActive,
     includeStarred,
+    pinned,
     coordinatorThreadId,
     independentOnly,
   ]);
@@ -156,8 +161,19 @@ export function useThreads(
       : undefined;
   const data = list.data ?? retained;
   const filtered = useMemo(() => {
-    const keep = (row: Schema<"ThreadActivityView">) =>
+    const keepArchived = (row: Schema<"ThreadActivityView">) =>
       archivedOnly ? row.thread.archived : archived || !row.thread.archived;
+    const keep = (row: Schema<"ThreadActivityView">) =>
+      keepArchived(row) &&
+      (pinned === undefined ? true : Boolean(row.thread.pinned) === pinned);
+    // Global pinned queries carry active workers of pinned Coordinators in active_rows.
+    const keepActive = (row: Schema<"ThreadActivityView">) =>
+      keepArchived(row) &&
+      (pinned === true
+        ? Boolean(row.thread.pinned) || row.thread.role === "worker"
+        : pinned === false
+          ? !row.thread.pinned
+          : true);
     return (
       data && {
         ...data,
@@ -165,7 +181,7 @@ export function useThreads(
           ...page,
           rows: page.rows.filter(keep),
           ...(page.active_rows && {
-            active_rows: page.active_rows.filter(keep),
+            active_rows: page.active_rows.filter(keepActive),
           }),
           ...(page.starred_rows && {
             starred_rows: page.starred_rows.filter(keep),
@@ -173,7 +189,7 @@ export function useThreads(
         })),
       }
     );
-  }, [data, archived, archivedOnly]);
+  }, [data, archived, archivedOnly, pinned]);
   return {
     data: filtered,
     error: list.error,

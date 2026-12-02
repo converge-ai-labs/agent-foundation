@@ -8,6 +8,7 @@ import {
   useContext,
   useEffect,
   useId,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -47,7 +48,12 @@ import { result, type Schema } from "../transport/client";
 import { ErrorNotice } from "../shell/ui";
 import { ConnectionNoticeContext } from "../shell/connection";
 import { useLookupFailed, useResultTracker } from "./results";
-import { refreshThreadLists, useThread, useThreads } from "./queries";
+import {
+  refreshThreadLists,
+  useThread,
+  useThreadOwners,
+  useThreads,
+} from "./queries";
 import {
   useProjectExpansion,
   useProjectOrder,
@@ -105,6 +111,34 @@ function SidebarReadNotice({
   );
 }
 
+function normalizeIsoUtc(value?: string | null): string {
+  if (!value) return "";
+  const match =
+    /^(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-]\d{2}:\d{2})?$/.exec(
+      value,
+    );
+  if (!match) {
+    const parsed = Date.parse(value);
+    return Number.isNaN(parsed) ? value : new Date(parsed).toISOString();
+  }
+  const [, base, frac = "", zone = "Z"] = match;
+  if (zone !== "Z") {
+    const parsed = Date.parse(value);
+    if (!Number.isNaN(parsed)) {
+      const msIso = new Date(parsed).toISOString();
+      const subMs = frac.slice(3, 6).padEnd(3, "0");
+      return msIso.replace(/Z$/, `${subMs}Z`);
+    }
+  }
+  return `${base.replace(" ", "T")}.${frac.slice(0, 6).padEnd(6, "0")}Z`;
+}
+
+function compareIsoDesc(left?: string | null, right?: string | null): number {
+  const a = normalizeIsoUtc(left);
+  const b = normalizeIsoUtc(right);
+  return a === b ? 0 : b < a ? -1 : 1;
+}
+
 export function ConversationNavigation() {
   const { t } = useTranslation();
   const newChatShortcut = useWorkbenchShortcut("new_chat");
@@ -117,6 +151,22 @@ export function ConversationNavigation() {
   const selectedId = match?.params.threadId ?? "";
   const selectedDetail = useThread(selectedId);
   const selected = selectedDetail.data?.thread;
+  const selectedOwnerId = selected?.coordinator_thread_id ?? "";
+  const selectedOwnerLookup = useThreadOwners(
+    selectedOwnerId ? [selectedOwnerId] : [],
+    !!selectedOwnerId,
+  );
+  const selectedOwner = selectedOwnerLookup.data?.find(
+    (item) => item.thread_id === selectedOwnerId,
+  );
+  const selectedOwnerPending =
+    !!selectedOwnerId &&
+    !selectedOwner &&
+    (selectedOwnerLookup.isPending || selectedOwnerLookup.isFetching) &&
+    !selectedOwnerLookup.isError;
+  const selectedOwnerIsPinned = Boolean(
+    selectedOwner?.pinned && !selectedOwner.archived,
+  );
   const [view, setView] = useState<"projects" | "recent">(() =>
     readPreference("navigation-view", "projects") === "recent"
       ? "recent"
@@ -132,6 +182,110 @@ export function ConversationNavigation() {
   const [adding, setAdding] = useState(false);
   const [renaming, setRenaming] = useState<Group | null>(null);
   const [expanded, setExpanded] = useProjectExpansion();
+  const [pinnedDisclosed, setPinnedDisclosed] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const setPinnedDisclosedGroup = useCallback((id: string, open: boolean) => {
+    setPinnedDisclosed((previous) => {
+      if (previous.has(id) === open) return previous;
+      const next = new Set(previous);
+      if (open) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  }, []);
+  const pinnedList = useThreads("", undefined, false, {
+    enabled: true,
+    limit: 100,
+    pinned: true,
+    includeActive: true,
+  });
+  const rawPinnedIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const page of pinnedList.data?.pages ?? []) {
+      for (const { thread } of page.rows) {
+        if (thread.pinned && !thread.archived) ids.add(thread.thread_id);
+      }
+    }
+    if (selected?.pinned && !selected.archived) ids.add(selected.thread_id);
+    if (selectedOwnerIsPinned && selectedOwner)
+      ids.add(selectedOwner.thread_id);
+    return ids;
+  }, [pinnedList.data, selected, selectedOwner, selectedOwnerIsPinned]);
+  const pinnedBelongs = useCallback(
+    (thread: Schema<"ThreadSummary">) =>
+      !thread.archived &&
+      ((Boolean(thread.pinned) && thread.role !== "worker") ||
+        (thread.role === "worker" &&
+          !!thread.coordinator_thread_id &&
+          rawPinnedIds.has(thread.coordinator_thread_id))),
+    [rawPinnedIds],
+  );
+  const pinnedObservations = useNavigationObservations({
+    list: pinnedList,
+    enabled: true,
+    belongs: pinnedBelongs,
+    selected,
+    selectedUpdatedAt: selectedDetail.dataUpdatedAt,
+  });
+  const pinnedRows = useMemo(
+    () =>
+      [...pinnedObservations.observed.values()]
+        .filter(
+          ({ thread }) =>
+            thread.role !== "worker" &&
+            Boolean(thread.pinned) &&
+            !thread.archived,
+        )
+        .sort((left, right) => {
+          const byTime = compareIsoDesc(
+            left.thread.pinned_at ??
+              left.thread.touched_at ??
+              left.thread.created_at,
+            right.thread.pinned_at ??
+              right.thread.touched_at ??
+              right.thread.created_at,
+          );
+          if (byTime !== 0) return byTime;
+          return left.thread.thread_id === right.thread.thread_id
+            ? 0
+            : right.thread.thread_id < left.thread.thread_id
+              ? -1
+              : 1;
+        }),
+    [pinnedObservations.observed],
+  );
+  const pinnedIds = useMemo(() => {
+    const ids = new Set(pinnedRows.map((row) => row.thread.thread_id));
+    if (selectedOwnerIsPinned && selectedOwner)
+      ids.add(selectedOwner.thread_id);
+    return ids;
+  }, [pinnedRows, selectedOwner, selectedOwnerIsPinned]);
+  const projectNames = useMemo(
+    () =>
+      new Map(
+        (projects.data ?? []).map((project) => [
+          project.project_id,
+          project.name,
+        ]),
+      ),
+    [projects.data],
+  );
+  const pinnedByGroup = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const { thread } of pinnedRows) {
+      const project = thread.configuration.project_id;
+      const groupId =
+        project == null
+          ? "@projectless"
+          : projectNames.has(project)
+            ? project
+            : "@unavailable";
+      counts.set(groupId, (counts.get(groupId) ?? 0) + 1);
+    }
+    return counts;
+  }, [pinnedRows, projectNames]);
+  const showPinnedSection = pinnedRows.length > 0;
   const order = useProjectOrder(
     (projects.data ?? []).map((project) => project.project_id),
   );
@@ -229,8 +383,15 @@ export function ConversationNavigation() {
     scope: "unavailable",
     name: t("Unavailable projects"),
   });
+  const selectedInPinned =
+    !!selected &&
+    (pinnedIds.has(selected.thread_id) ||
+      Boolean(selected.pinned && !selected.archived) ||
+      selectedOwnerIsPinned ||
+      (!!selected.coordinator_thread_id &&
+        pinnedIds.has(selected.coordinator_thread_id)));
   const activeGroup =
-    selected && projects.data
+    selected && projects.data && !selectedOwnerPending && !selectedInPinned
       ? selected.configuration.project_id == null
         ? "@projectless"
         : projects.data?.some(
@@ -285,6 +446,85 @@ export function ConversationNavigation() {
             )}
             retry={() => void tracker?.refresh()}
           />
+        )}
+        {!showPinnedSection && (
+          <>
+            <ErrorNotice
+              error={pinnedObservations.owners.error}
+              retry={() => void pinnedObservations.owners.refetch()}
+            />
+            <ErrorNotice
+              error={pinnedList.error}
+              retry={() => void pinnedList.refetch()}
+            />
+          </>
+        )}
+        {showPinnedSection && (
+          <NavigationDragContext.Provider value={null}>
+            <section aria-label={t("Pinned")} className={styles.pinnedSection}>
+              <div className={styles.navigationHeading}>
+                <span>{t("Pinned")}</span>
+              </div>
+              <div className={`${styles.pinnedList} a13n-scrollbar`}>
+                {pinnedRows.map((row) => {
+                  const projectId = row.thread.configuration.project_id;
+                  const projectName =
+                    projectId == null
+                      ? t("Without a project")
+                      : (projectNames.get(projectId) ??
+                        t("Unavailable projects"));
+                  return row.thread.role === "coordinator" ? (
+                    <CoordinatorEntry
+                      key={row.thread.thread_id}
+                      row={row}
+                      activeWorkerCount={
+                        pinnedObservations.activeWorkerCounts.get(
+                          row.thread.thread_id,
+                        ) ?? 0
+                      }
+                      hasObservedWorker={pinnedObservations.ownersWithObservedWorkers.has(
+                        row.thread.thread_id,
+                      )}
+                      enabled
+                      disclosed={pinnedDisclosed.has(row.thread.thread_id)}
+                      onDisclosureChange={setPinnedDisclosedGroup}
+                      selected={selected}
+                      selectedUpdatedAt={selectedDetail.dataUpdatedAt}
+                      pinnedSection
+                      projectName={projectName}
+                    />
+                  ) : (
+                    <ThreadRow
+                      key={row.thread.thread_id}
+                      row={row}
+                      pinnedSection
+                      projectName={projectName}
+                    />
+                  );
+                })}
+                <ErrorNotice
+                  error={pinnedObservations.owners.error}
+                  retry={() => void pinnedObservations.owners.refetch()}
+                />
+                <ErrorNotice
+                  error={pinnedList.error}
+                  retry={() => void pinnedList.refetch()}
+                />
+                {pinnedList.hasNextPage && (
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    className={styles.showMore}
+                    loading={pinnedList.isFetchingNextPage}
+                    onClick={() => void pinnedList.fetchNextPage()}
+                    aria-label={t("Show more pinned chats")}
+                  >
+                    {t("Show more")}
+                  </Button>
+                )}
+              </div>
+            </section>
+          </NavigationDragContext.Provider>
         )}
         <div className={styles.navigationHeading}>
           <span>{view === "recent" ? t("Recent") : t("Projects")}</span>
@@ -359,6 +599,8 @@ export function ConversationNavigation() {
                 chatOrder={chatOrder}
                 drag={drag}
                 rename={() => setRenaming(group)}
+                pinnedIds={pinnedIds}
+                pinnedCount={pinnedByGroup.get(group.id) ?? 0}
               />
             ))}
           </div>
@@ -368,6 +610,7 @@ export function ConversationNavigation() {
                 enabled
                 selected={selected}
                 selectedUpdatedAt={selectedDetail.dataUpdatedAt}
+                pinnedIds={pinnedIds}
               />
             </NavigationDragContext.Provider>
           )}
@@ -407,6 +650,8 @@ function ProjectGroup({
   order,
   chatOrder,
   drag,
+  pinnedIds,
+  pinnedCount,
 }: {
   group: Group;
   expanded: boolean;
@@ -419,6 +664,8 @@ function ProjectGroup({
   order: ReturnType<typeof useProjectOrder>;
   chatOrder: ReturnType<typeof useChatOrder>;
   drag: ReturnType<typeof useNavigationDrag>;
+  pinnedIds: ReadonlySet<string>;
+  pinnedCount: number;
 }) {
   const { t } = useTranslation();
   const navigate = useNavigate();
@@ -444,6 +691,13 @@ function ProjectGroup({
   const projects = useProjects();
   const belongs = useCallback(
     (thread: Schema<"ThreadSummary">) => {
+      if (thread.pinned) return false;
+      if (
+        thread.role === "worker" &&
+        thread.coordinator_thread_id &&
+        pinnedIds.has(thread.coordinator_thread_id)
+      )
+        return false;
       const project = thread.configuration.project_id;
       return group.scope === "projectless"
         ? project == null
@@ -453,7 +707,7 @@ function ProjectGroup({
             !projects.data.some((item) => item.project_id === project)
           : project === group.projectId;
     },
-    [group.scope, group.projectId, projects.data],
+    [group.scope, group.projectId, projects.data, pinnedIds],
   );
   const list = useThreads("", group.projectId, false, {
     scope: group.scope,
@@ -461,6 +715,7 @@ function ProjectGroup({
     limit: 5,
     includeActive: true,
     includeStarred: true,
+    pinned: false,
   });
   const {
     observed,
@@ -600,7 +855,9 @@ function ProjectGroup({
                 {list.data && (
                   <p>
                     <ChatCircle size={16} />
-                    {t("Chat count", { count: list.data.pages[0].total })}
+                    {t("Chat count", {
+                      count: list.data.pages[0].total + pinnedCount,
+                    })}
                   </p>
                 )}
                 {(activeRows.length > 0 || unreadCount > 0) && (
@@ -804,7 +1061,9 @@ function ProjectGroup({
             </div>
           )}
           {list.isSuccess && !list.isPreviousData && !rows.length && (
-            <small className={styles.emptyGroup}>{t("No chats yet")}</small>
+            <small className={styles.emptyGroup}>
+              {pinnedCount > 0 ? t("All chats are pinned") : t("No chats yet")}
+            </small>
           )}
           <ErrorNotice error={list.error} retry={() => void list.refetch()} />
           {(hasHiddenRows || list.hasNextPage) && (

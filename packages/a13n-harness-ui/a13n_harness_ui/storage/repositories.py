@@ -658,6 +658,36 @@ class ThreadRepository:
             )
             return set(rows)
 
+    async def active_workers_for_pinned(self, active_thread_ids: Iterable[str]) -> tuple[Thread, ...]:
+        """Return unarchived active workers whose owning Coordinator is pinned and unarchived."""
+        ids = tuple(set(active_thread_ids))
+        if not ids:
+            return ()
+        owner = aliased(ThreadRecord)
+        async with short_session(self._sessions) as session:
+            records = await session.execute(
+                select(ThreadRecord, ThreadConfigurationRecord)
+                .options(
+                    defer(ThreadRecord.search_text, raiseload=True),
+                    defer(ThreadRecord.external_context_json, raiseload=True),
+                    defer(ThreadRecord.acp_state_json, raiseload=True),
+                )
+                .join(ThreadConfigurationRecord, ThreadConfigurationRecord.thread_id == ThreadRecord.thread_id)
+                .join(CoordinatorWorkerRecord, CoordinatorWorkerRecord.worker_thread_id == ThreadRecord.thread_id)
+                .join(owner, owner.thread_id == CoordinatorWorkerRecord.coordinator_thread_id)
+                .where(
+                    ThreadRecord.thread_id.in_(ids),
+                    ThreadRecord.archived.is_(False),
+                    ThreadRecord.memory_scope.is_(None),
+                    ThreadRecord.parent_thread_id.is_(None),
+                    owner.pinned_at.is_not(None),
+                    owner.archived.is_(False),
+                )
+            )
+            return tuple(
+                _thread_value(record, _configuration_value(configuration)) for record, configuration in records
+            )
+
     async def coordinator_worker_ids(self, coordinator_thread_id: str) -> tuple[str, ...]:
         async with short_session(self._sessions) as session:
             return tuple(
@@ -1109,9 +1139,10 @@ class ThreadRepository:
         include_archived: bool = False,
         archived_only: bool = False,
         starred: bool | None = None,
+        pinned: bool | None = None,
         unread: bool | None = None,
         project_ids: tuple[str, ...] | None = None,
-        sort: Literal["updated", "activity", "touched"] = "updated",
+        sort: Literal["updated", "activity", "touched", "pinned"] = "updated",
         thread_ids: tuple[str, ...] | None = None,
         exclude_thread_ids: tuple[str, ...] = (),
         coordinator_thread_id: str | None = None,
@@ -1130,8 +1161,26 @@ class ThreadRepository:
             "updated": ThreadRecord.updated_at,
             "activity": func.coalesce(ThreadRecord.activity_at, ThreadRecord.created_at),
             "touched": func.coalesce(ThreadRecord.touched_at, ThreadRecord.created_at),
+            "pinned": ThreadRecord.pinned_at,
         }[sort]
-        ordered_roots = sort == "touched" and not memory and not include_children and thread_ids is None and not unread
+        ordered_roots = (
+            sort == "touched"
+            and not memory
+            and not include_children
+            and thread_ids is None
+            and not unread
+            and pinned is not True
+        )
+        pinned_roots = (
+            sort == "pinned"
+            and pinned is True
+            and not memory
+            and not include_children
+            and not include_archived
+            and not archived_only
+            and thread_ids is None
+            and not unread
+        )
         async with short_session(self._sessions) as session:
             by_project = project_id is not None or project_ids is not None or projectless
             configuration_join = ThreadConfigurationRecord.thread_id == ThreadRecord.thread_id
@@ -1178,6 +1227,10 @@ class ThreadRepository:
                 predicates.append(ThreadRecord.archived.is_(True))
             elif not include_archived:
                 predicates.append(ThreadRecord.archived.is_(False))
+            if pinned is True:
+                predicates.append(ThreadRecord.pinned_at.is_not(None))
+            elif pinned is False:
+                predicates.append(ThreadRecord.pinned_at.is_(None))
             if unread is True:
                 predicates.append(ThreadRecord.unread == True)  # noqa: E712 - literal matches the partial index
                 predicates.append(ThreadRecord.thread_id.not_in(workers))
@@ -1193,9 +1246,12 @@ class ThreadRepository:
                 partition.append(ThreadRecord.starred.is_(starred))
             if exclude_thread_ids:
                 partition.append(ThreadRecord.thread_id.not_in(exclude_thread_ids))
-            ordered_scope = [root_memory_scope, root_parent_scope] if ordered_roots else scope
+            ordered_scope = [root_memory_scope, root_parent_scope] if (ordered_roots or pinned_roots) else scope
+            count_scope = [root_memory_scope, root_parent_scope] if pinned_roots else scope
             statement = statement.where(*ordered_scope, *predicates, *partition)
-            count_statement = count_statement.where(*scope, *predicates, *(partition if count == "filtered" else ()))
+            count_statement = count_statement.where(
+                *count_scope, *predicates, *(partition if count == "filtered" else ())
+            )
             if coordinator_workers is not None:
                 membership = ThreadRecord.thread_id.in_(coordinator_workers)
                 count_statement = count_statement.where(membership)
@@ -1287,6 +1343,7 @@ class ThreadRepository:
         title: str | None,
         archived: bool,
         starred: bool | None = None,
+        pinned: bool | None = None,
         updated_at: datetime | None = None,
     ) -> Thread:
         now = _utc(updated_at)
@@ -1298,13 +1355,23 @@ class ThreadRepository:
             if record.metadata_version != expected_version:
                 _conflict("thread_metadata_conflict", expected_version, record.metadata_version)
             selected_starred = record.starred if starred is None else starred
-            if record.title == title and record.archived is archived and record.starred is selected_starred:
+            selected_pinned = (record.pinned_at is not None) if pinned is None else pinned
+            if (
+                record.title == title
+                and record.archived is archived
+                and record.starred is selected_starred
+                and (record.pinned_at is not None) is selected_pinned
+            ):
                 return _thread_value(record, _configuration_value(configuration))
             record.metadata_version += 1
             record.title = title
             record.search_text = _search_text(record)
             record.archived = archived
             record.starred = selected_starred
+            if pinned is True and record.pinned_at is None:
+                record.pinned_at = now
+            elif pinned is False:
+                record.pinned_at = None
             record.updated_at = now
             await session.flush()
             return _thread_value(record, _configuration_value(configuration))
@@ -2162,6 +2229,7 @@ def _thread_value(record: ThreadRecord, configuration: ThreadConfiguration) -> T
         touched_at=record.touched_at,
         archived=record.archived,
         starred=record.starred,
+        pinned_at=record.pinned_at,
         unread=record.unread,
         read_state_version=record.read_state_version,
         configuration=configuration,

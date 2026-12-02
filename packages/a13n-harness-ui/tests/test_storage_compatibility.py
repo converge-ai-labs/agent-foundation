@@ -74,6 +74,7 @@ def older_package(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path
             connection.execute(text("ALTER TABLE thread ADD COLUMN completed_at DATETIME"))
             connection.execute(text("ALTER TABLE thread ADD COLUMN touched_at DATETIME"))
             connection.execute(text("ALTER TABLE thread ADD COLUMN starred BOOLEAN NOT NULL DEFAULT 0"))
+            connection.execute(text("ALTER TABLE thread ADD COLUMN pinned_at DATETIME"))
             connection.execute(text("ALTER TABLE thread ADD COLUMN memory_scope VARCHAR(256)"))
             connection.execute(text("CREATE UNIQUE INDEX uq_thread_memory_scope ON thread (memory_scope)"))
             connection.execute(text("ALTER TABLE thread ADD COLUMN read_model_digest VARCHAR(64)"))
@@ -259,6 +260,7 @@ def test_comment_retirement_preserves_threads_and_requires_backup_for_rollback(t
                 "unread": 0,
                 "read_state_version": 0,
                 "acp_state_json": None,
+                "pinned_at": None,
             }
             assert "output_comment" not in inspect(connection).get_table_names()
             assert "output_comment_tombstone" not in inspect(connection).get_table_names()
@@ -312,6 +314,7 @@ async def test_memory_migration_preserves_existing_threads_and_enforces_scope_id
                 "unread": 0,
                 "read_state_version": 0,
                 "acp_state_json": None,
+                "pinned_at": None,
             }
             assert connection.execute(text("SELECT * FROM thread_configuration")).mappings().one() == before_config
         async with open_harness_ui_app(settings, configuration_path=configuration) as app:

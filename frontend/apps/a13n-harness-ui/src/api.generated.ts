@@ -10110,6 +10110,16 @@ export interface components {
              */
             starred?: boolean;
             /**
+             * Pinned
+             * @default false
+             */
+            pinned?: boolean;
+            /**
+             * Pinned At
+             * @default null
+             */
+            pinned_at?: string | null;
+            /**
              * Unread
              * @default false
              */
@@ -12713,6 +12723,8 @@ export interface components {
             archived?: boolean | null;
             /** Starred */
             starred?: boolean | null;
+            /** Pinned */
+            pinned?: boolean | null;
         };
         /** ThreadMetadataMutation */
         ThreadMetadataMutation: {
@@ -18688,6 +18700,7 @@ export interface operations {
                 archived_only?: boolean;
                 include_active?: boolean;
                 include_starred?: boolean;
+                pinned?: boolean | null;
                 coordinator_thread_id?: string | null;
                 independent_only?: boolean;
                 cursor?: string | null;

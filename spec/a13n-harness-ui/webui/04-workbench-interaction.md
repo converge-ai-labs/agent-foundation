@@ -68,9 +68,11 @@ In owner chats, **Sent to Inbox** cards show an unread dot or a quiet **Done** l
 
 An accepted owner prompt, steer or decision response also reads prior Inbox items in that chat, including posts without a transcript card. These rules apply to ordinary chats, Coordinators and Bot. Turning off automatic reading disables both rules. **Open in chat** and the notification’s **View message** still mark the explicitly opened item read.
 
-### Shared Conversation Stars
+### Shared Conversation Pins and Stars
 
-Independent roots and Coordinators offer **Star/Unstar conversation** in their row menu (starred rows show a quiet filled mark noting stars are shared). Activation never navigates or confirms; errors stay inline without silent retry. Within read history, all starred rows load and precede unstarred rows in touch-time order. Application confirmations use styled dialogs rather than native browser dialogs.
+Independent roots and Coordinators (excluding reserved Bot, Live, and Memory Threads) offer **Pin chat** / **Unpin chat** in their row menu. Pinned conversations appear in one global **Pinned** section between the top shortcuts (**New**, **Search**, **Inbox**, **Bot**) and **Projects** / **Recent**, ordered newest-pinned first (`pinned_at` descending) so active churn does not displace them. When no unarchived conversations are pinned, the entire **Pinned** section is omitted to preserve sidebar height. Pinned conversations keep their live status, active worker count, unread mark, and worker disclosure in **Pinned**; while pinned, they are omitted from their Project and Recent lists (including the 5-row Project recent quota, the Project group's unread badge count, and the group's **Mark all read** batch), and selecting a pinned conversation or its owned worker keeps collapsed Projects collapsed. Unpinning returns the conversation to its usual Project and Recent order without changing navigation touch time; activation never navigates or confirms, and errors stay inline.
+
+Independent roots and Coordinators also offer **Star/Unstar conversation** in their row menu (starred rows show a quiet filled mark noting stars are shared). Activation never navigates or confirms; errors stay inline without silent retry. Within read history, all starred rows load and precede unstarred rows in touch-time order. Application confirmations use styled dialogs rather than native browser dialogs.
 
 ## Workbench Keyboard Shortcuts
 
@@ -101,7 +103,7 @@ Read/unread state belongs to the trusted instance and is shared across owner bro
 
 - **State and mutations:** SQLite stores one boolean and monotonic `read_state_version` per Thread (constant storage per conversation). A successful independent root or Coordinator Run with a new [saved completion marker](../03-local-storage-and-recovery.md#saved-root-completions) sets unread atomically. A quiet completion without visible assistant text preserves the existing marker and unread state. Coordinator worker completion markers do not set unread; Bot sets unread and advances `read_state_version` on each visible assistant publication. Row menus offer **Mark unread** on independent roots and Coordinators (advancing `read_state_version` to fence stale read reports; Coordinator workers reject manual unread marks).
 - **Automatic read:** Automatic clearing requires the saved transcript rendered in a visible, focused document scrolled to the bottom, sending exact `(completion_version, read_state_version)`. Marking the open chat unread preserves that completion's unread mark until the chat is reopened or a newer completion is visible.
-- **Mark all read:** Group menus offer **Mark all read** in batches of up to 100 non-archived unread non-worker Threads, capturing both versions at activation. Failed batches can be retried from the affected group.
+- **Mark all read:** Group menus offer **Mark all read** in batches of up to 100 non-archived unread non-worker Threads shown in that group (excluding conversations currently pinned in the global **Pinned** section), capturing both versions at activation. Failed batches can be retried from the affected group.
 
 ## Update Notices
 

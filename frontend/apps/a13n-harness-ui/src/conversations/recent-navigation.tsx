@@ -1,3 +1,4 @@
+import { useCallback } from "react";
 import { useTranslation } from "../i18n";
 import { Button } from "a13n-ui";
 import type { Schema } from "../transport/client";
@@ -12,21 +13,34 @@ import {
   type NavigationRow,
 } from "./navigation-observations";
 
-const belongs = () => true;
+const EMPTY_PINNED_IDS: ReadonlySet<string> = new Set();
 
 export function RecentNavigation({
   enabled,
   selected,
   selectedUpdatedAt,
+  pinnedIds = EMPTY_PINNED_IDS,
 }: {
   enabled: boolean;
   selected?: Schema<"ThreadSummary">;
   selectedUpdatedAt: number;
+  pinnedIds?: ReadonlySet<string>;
 }) {
   const { t } = useTranslation();
+  const belongs = useCallback(
+    (thread: Schema<"ThreadSummary">) =>
+      !thread.pinned &&
+      !(
+        thread.role === "worker" &&
+        !!thread.coordinator_thread_id &&
+        pinnedIds.has(thread.coordinator_thread_id)
+      ),
+    [pinnedIds],
+  );
   const list = useThreads("", undefined, false, {
     enabled,
     includeActive: true,
+    pinned: false,
   });
   const {
     observed,
@@ -45,6 +59,7 @@ export function RecentNavigation({
     .filter(
       ({ thread }) =>
         thread.role !== "worker" &&
+        !thread.pinned &&
         (!thread.archived || anchoredOwnerIds.has(thread.thread_id)),
     )
     .sort((left, right) => {
@@ -78,7 +93,9 @@ export function RecentNavigation({
         </div>
       )}
       {list.isSuccess && list.data?.pages[0]?.total === 0 && !rows.length && (
-        <small className={styles.emptyGroup}>{t("No chats yet")}</small>
+        <small className={styles.emptyGroup}>
+          {pinnedIds.size > 0 ? t("All chats are pinned") : t("No chats yet")}
+        </small>
       )}
       <ErrorNotice error={owners.error} retry={() => void owners.refetch()} />
       <ErrorNotice error={list.error} retry={() => void list.refetch()} />
