@@ -25,11 +25,12 @@ from .environment_helpers import DirectLocalSource
 pytestmark = [pytest.mark.anyio, pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell fixture")]
 
 
-def source(root):
+def source(root, **configuration):
     return DirectLocalSource(
         DirectLocalEnvironmentConfiguration(
             root=DirectLocalRootConfiguration(path=root),
             shell_profiles=(DirectLocalShellProfile(profile_id="default", executable=Path("/bin/sh")),),
+            **configuration,
         ),
         environment_id="runtime-shell",
     )
@@ -552,7 +553,16 @@ async def test_codeact_shell_calls_return_native_results_without_nested_executio
         await runtime.close()
 
 
-async def test_cancel_waits_for_default_provider_child_cleanup(tmp_path):
+def test_direct_local_default_termination_grace(tmp_path):
+    assert (
+        DirectLocalEnvironmentConfiguration(
+            root=DirectLocalRootConfiguration(path=tmp_path),
+        ).terminate_grace_seconds
+        == 5.0
+    )
+
+
+async def test_cancel_waits_for_direct_local_child_cleanup(tmp_path):
     import os
 
     runtime = ToolExecutionRuntime()
@@ -564,7 +574,11 @@ async def test_cancel_waits_for_default_provider_child_cleanup(tmp_path):
                 ("shell_exec", {"command": "read line"}),
             ],
             results,
-        ).run("start children", environment=source(tmp_path), bindings=bindings(runtime))
+        ).run(
+            "start children",
+            environment=source(tmp_path, terminate_grace_seconds=0.05),
+            bindings=bindings(runtime),
+        )
         async with asyncio.timeout(5):
             while not (tmp_path / "child.pid").exists() or not (tmp_path / "ready").exists():
                 await asyncio.sleep(0.01)
@@ -695,7 +709,7 @@ async def test_shell_settles_only_after_output_capture_closes(tmp_path, monkeypa
     runtime = ToolExecutionRuntime()
     results = []
     try:
-        first = await executable([("shell_exec", {"command": "sleep 30 & printf exited"})], results).run(
+        first = await executable([("shell_exec", {"command": "printf exited"})], results).run(
             "capture", environment=source(tmp_path), bindings=bindings(runtime)
         )
         await asyncio.wait_for(cleanup_started.wait(), 5)

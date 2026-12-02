@@ -217,31 +217,43 @@ def cloned_database(stores: Stores) -> Iterator[str]:
         admin.dispose()
 
 
-def free_port() -> int:
-    with socket.socket() as listener:
-        listener.bind(("127.0.0.1", 0))
-        return listener.getsockname()[1]
-
-
 class ServiceProcess:
     """One `a13n-service run` process; tests signal it like an operator or a crashing host would."""
 
-    def __init__(self, role: str, config: Path, log: Path):
-        self.role, self.config, self.log = role, config, log
-        self.port = free_port()
-        self.url = f"https://127.0.0.1:{self.port}"
+    def __init__(self, role: str, config: Path, log: Path, *, host: str):
+        self.role, self.config, self.log, self.host = role, config, log, host
+        self.port = 0
         self.process: subprocess.Popen[bytes] | None = None
 
+    @property
+    def url(self) -> str:
+        return f"https://127.0.0.1:{self.port}"
+
     def start(self) -> None:
-        with self.log.open("ab") as output:
+        assert not self.running
+        with socket.socket() as listener, self.log.open("ab") as output:
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            listener.bind((self.host, self.port))
+            self.port = listener.getsockname()[1]
             self.process = subprocess.Popen(
-                [str(CLI), "--config", str(self.config), "run", "--role", self.role],
+                [
+                    sys.executable,
+                    "-m",
+                    "e2e.service.serve",
+                    str(listener.fileno()),
+                    "--config",
+                    str(self.config),
+                    "run",
+                    "--role",
+                    self.role,
+                ],
                 env=service_environment(A13N_SERVER__PORT=str(self.port), A13N_SERVER__PUBLIC_URL=self.url),
                 stdin=subprocess.DEVNULL,
                 stdout=output,
                 stderr=subprocess.STDOUT,
                 cwd=ROOT,
                 start_new_session=True,
+                pass_fds=(listener.fileno(),),
             )
 
     @property

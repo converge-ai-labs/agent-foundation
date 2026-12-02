@@ -4,10 +4,6 @@
   gap: 10px;
   min-width: 0;
 }
-.project {
-  display: grid;
-  gap: 4px;
-}
 .localEnvironment,
 .remote .environment {
   min-width: 0;
@@ -25,21 +21,6 @@
 }
 .remoteHeading button {
   font-weight: 400;
-}
-.applyDetails {
-  color: var(--a13n-secondary);
-  font-size: var(--a13n-text-body);
-  line-height: 20px;
-}
-.applyDetails summary {
-  width: fit-content;
-  cursor: pointer;
-}
-.applyDetails p {
-  margin-block: 6px 2px;
-}
-.applyDetails button {
-  padding-inline: 0;
 }
 .editor [data-slot="settings-row"] > :first-child {
   display: contents;
@@ -138,6 +119,20 @@
   font-size: var(--a13n-text-body);
   line-height: 20px;
 }
+.defaultDirectory {
+  min-width: 0;
+  border-radius: var(--harness-radius-panel);
+  background: var(--a13n-surface);
+  padding: 4px var(--harness-group-inset);
+}
+.defaultDirectory > p {
+  color: var(--a13n-secondary);
+  padding-block: 8px;
+}
+.policySummary {
+  color: var(--a13n-secondary);
+  font-size: var(--a13n-text-sm);
+}
 .defaultDirectory [data-slot="settings-row"] {
   grid-template-columns: minmax(0, 1fr) fit-content(65%);
 }
@@ -203,4 +198,28 @@
 .summaryPath {
   overflow-wrap: anywhere;
   color: var(--a13n-secondary);
+}
+
+.remoteCardHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.readiness {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--harness-radius-control);
+  background: var(--a13n-elevated);
+  border: 1px solid var(--a13n-border-soft);
+  font-size: var(--a13n-text-sm);
+  overflow-wrap: anywhere;
+}
+.readiness p {
+  color: var(--a13n-secondary);
+  margin-block: 3px;
 }

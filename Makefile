@@ -340,22 +340,30 @@ test: a13n-harness-ui-skills ## Run Python workspace tests
 eip-generate: sync ## Generate checked EIP descriptor, Python surface, and inspection artifacts
 	@uv run --locked python -m scripts.eip_codegen generate
 
+EIP_BINARY ?= $(CURDIR)/target/debug/a13n-envd
+EIP_CLIENT_TESTS := packages/a13n-envd-client/tests/eip
+EIP_HARNESS_TESTS := packages/a13n-harness/tests/providers_environment
+EIP_GENERATOR_TESTS := scripts/tests/test_eip_codegen.py
+
 .PHONY: eip-verify
-eip-verify: sync ## Verify checked EIP artifacts without modifying the repository
-	@uv run --locked python -m scripts.eip_codegen verify
+eip-verify: ## Verify checked EIP artifacts without modifying the repository
+	@uv run --locked --package a13n-workspace python -m scripts.eip_codegen verify
+	@uv run --locked --package a13n-workspace python -m pytest $(EIP_GENERATOR_TESTS)
 
 .PHONY: eip-integration-test
-eip-integration-test: sync ## Run EIP generation, runtime, cross-language, wire-model and Service external-target integration tests
-	@cargo build --locked --package a13n-envd $(ENVD_CARGO_ARGS)
-	@test -x "$(CURDIR)/target/debug/a13n-envd"
-	@A13N_ENVD_TEST_BINARY="$(CURDIR)/target/debug/a13n-envd" A13N_ENVD_EXECUTABLE="$(CURDIR)/target/debug/a13n-envd" uv run --locked python -m pytest $(if $(EIP_TEST_REPORT_DIR),--junitxml=$(EIP_TEST_REPORT_DIR)/eip.xml) scripts/tests/test_eip_codegen.py packages/a13n-envd-client/tests/eip packages/a13n-harness/tests/providers_environment/test_local_envd.py packages/a13n-harness/tests/providers_environment/test_local_envd_e2e.py packages/a13n-harness/tests/providers_environment/test_remote_envd.py packages/a13n-harness/tests/providers_environment/test_remote_envd_e2e.py
-	@A13N_ENVD_TEST_BINARY="$(CURDIR)/target/debug/a13n-envd" uv run --project examples/environment-provider --locked python -m pytest $(if $(EIP_TEST_REPORT_DIR),--junitxml=$(EIP_TEST_REPORT_DIR)/eip-example.xml) examples/environment-provider/tests
-	@A13N_ENVD_TEST_BINARY="$(CURDIR)/target/debug/a13n-envd" uv run --locked python -m pytest $(if $(EIP_TEST_REPORT_DIR),--junitxml=$(EIP_TEST_REPORT_DIR)/eip-service.xml) packages/a13n-service/tests/test_environments_envd.py
-	@uv run --locked pyright packages/a13n-envd-client/a13n_envd_client packages/a13n-harness/a13n_harness/environment packages/a13n-harness/a13n_harness/providers/environment
+eip-integration-test: ## Run EIP native wire, adapter, example and Service external-target integration tests
+	$(if $(filter file,$(origin EIP_BINARY)),cargo test --locked --package a13n-envd $(ENVD_CARGO_ARGS) --lib --test device_startup --no-run)
+	@cargo test --locked --package a13n-envd $(ENVD_CARGO_ARGS) --lib eip::tests::
+	@test -x "$(EIP_BINARY)"
+	@uv sync --locked --package a13n-service --package a13n-workspace
+	@A13N_ENVD_TEST_BINARY="$(EIP_BINARY)" A13N_ENVD_EXECUTABLE="$(EIP_BINARY)" uv run --locked --no-sync python -m pytest $(if $(EIP_TEST_REPORT_DIR),--junitxml=$(EIP_TEST_REPORT_DIR)/eip.xml) $(EIP_CLIENT_TESTS)/test_generated_protocol.py $(EIP_CLIENT_TESTS)/test_device_sessions.py $(EIP_CLIENT_TESTS)/test_http_e2e.py $(EIP_CLIENT_TESTS)/test_reverse_websocket_e2e.py $(EIP_CLIENT_TESTS)/test_stdio_e2e.py $(EIP_HARNESS_TESTS)/test_local_envd_e2e.py $(EIP_HARNESS_TESTS)/test_remote_envd_e2e.py
+	@A13N_ENVD_TEST_BINARY="$(EIP_BINARY)" uv run --project examples/environment-provider --locked python -m pytest $(if $(EIP_TEST_REPORT_DIR),--junitxml=$(EIP_TEST_REPORT_DIR)/eip-example.xml) examples/environment-provider/tests
+	@A13N_ENVD_TEST_BINARY="$(EIP_BINARY)" uv run --locked --no-sync python -m pytest $(if $(EIP_TEST_REPORT_DIR),--junitxml=$(EIP_TEST_REPORT_DIR)/eip-service.xml) packages/a13n-service/tests/test_environments_envd.py
 
 .PHONY: eip-test
 eip-test: eip-integration-test ## Run complete EIP integration and daemon tests
-	@cargo test --locked --package a13n-envd
+	@uv run --locked --no-sync python -m pytest $(EIP_CLIENT_TESTS) $(EIP_HARNESS_TESTS)/test_local_envd.py $(EIP_HARNESS_TESTS)/test_remote_envd.py --ignore=$(EIP_CLIENT_TESTS)/test_generated_protocol.py --ignore=$(EIP_CLIENT_TESTS)/test_device_sessions.py --ignore=$(EIP_CLIENT_TESTS)/test_http_e2e.py --ignore=$(EIP_CLIENT_TESTS)/test_reverse_websocket_e2e.py --ignore=$(EIP_CLIENT_TESTS)/test_stdio_e2e.py
+	@cargo test --locked --package a13n-envd $(ENVD_CARGO_ARGS)
 
 .PHONY: envd-app-install envd-app-test
 envd-app-install: ## Install the macOS Envd app around ENVD_BINARY; pass ENVD_APP_ARGS=--replace to upgrade

@@ -701,7 +701,12 @@ def test_service_e2e_owns_automated_scenarios(path: str, selected: bool) -> None
         ("deploy/kubernetes/values.yaml", True),
         ("deploy/docker/images/sandbox/Dockerfile", True),
         ("crates/a13n-envd/src/main.rs", True),
-        ("packages/a13n-service/a13n_service/providers/environment/kubernetes.py", True),
+        ("packages/a13n-service/a13n_service/providers/environments/kubernetes/management.py", True),
+        ("packages/a13n-harness/a13n_harness/providers/environment/kubernetes/runtime.py", True),
+        ("packages/a13n-service/a13n_service/providers/browser/kubernetes.py", True),
+        ("deploy/docker/images/browser/Dockerfile", True),
+        ("e2e/service/deployed_browser.py", True),
+        ("scripts/tests/test_k8s_local.py", True),
         ("e2e/service/test_kubernetes.py", True),
     ],
 )
@@ -793,16 +798,22 @@ def test_docker_journey_consumes_the_source_matched_image_or_successful_same_run
     assert jobs["scenarios"]["needs"] == "changes"
     assert jobs["sandbox-image"]["needs"] == "sandbox-binary"
     assert "needs.changes.outputs.image == ''" in jobs["sandbox-binary"]["if"]
-    for name in ("docker", "deployment"):
-        assert jobs[name]["needs"] == ["changes", "sandbox-image"]
-        assert "needs.changes.outputs.image != '' || needs.sandbox-image.result == 'success'" in jobs[name]["if"]
+    assert jobs["docker"]["needs"] == ["changes", "sandbox-image"]
+    result = "needs.changes.outputs.image != '' || needs.sandbox-image.result == 'success'"
+    assert result in jobs["docker"]["if"]
+    deployment = jobs["deployment"]
+    assert deployment["needs"] == ["changes", "sandbox-image", "deployment-images"]
+    assert result in deployment["with"]["sandbox_ready"]
+    assert "needs.deployment-images.result == 'success'" in deployment["with"]["deploy_images_ready"]
+    for component in ("service", "browser"):
+        assert deployment["with"][f"{component}_image"] == f"${{{{ needs.changes.outputs.{component}_image }}}}"
     steps = jobs["docker"]["steps"]
     load = next(step for step in steps if step.get("uses") == "./.github/actions/load-ci-sandbox")
     assert load["with"]["tag"] == "a13n-sandbox:local"
     run = next(step for step in steps if step.get("run", "").startswith("make service-e2e "))
     assert steps.index(load) < steps.index(run)
     assert "--require-all" in run["run"] and "if" not in run
-    assert "-k docker" in run["run"]
+    assert "--lane docker" in run["run"]
     assert workflow["jobs"]["scenarios"]["strategy"]["fail-fast"] is False
     reports = next(step for step in steps if step.get("uses", "").startswith("actions/upload-artifact@"))
     assert reports["with"]["name"] == "service-e2e-docker-${{ github.run_attempt }}"
@@ -838,7 +849,7 @@ def test_service_e2e_gate_requires_support_and_scenarios(support: str, scenarios
 
 @pytest.mark.parametrize(
     "cases,accepted",
-    [("", False), ("<testcase/>", True)]
+    [("", False), ("<testcase/>", True), ("<testcase/><testcase/>", False)]
     + [(f"<testcase><{status}/></testcase>", False) for status in ("skipped", "failure", "error")],
 )
 def test_service_e2e_report_requires_success(tmp_path: Path, cases: str, accepted: bool) -> None:
@@ -853,7 +864,7 @@ def test_service_e2e_report_requires_success(tmp_path: Path, cases: str, accepte
     result = subprocess.run(
         ["bash", "-eo", "pipefail", "-c", step["run"]],
         cwd=tmp_path,
-        env={**os.environ, "GITHUB_STEP_SUMMARY": str(tmp_path / "summary.md")},
+        env={**os.environ, "EXPECTED": "1", "GITHUB_STEP_SUMMARY": str(tmp_path / "summary.md")},
         capture_output=True,
         check=False,
     )
@@ -938,7 +949,7 @@ def test_cluster_jobs_load_the_same_sandbox_before_startup():
         load = next(step for step in steps if step.get("uses") == "./.github/actions/load-ci-sandbox")
         assert load["with"] == {"image": "${{ inputs.image }}", "tag": "a13n-sandbox:ci"}
         assert steps.index(load) < next(
-            i for i, step in enumerate(steps) if step["name"] == "Require successful cluster creation"
+            i for i, step in enumerate(steps) if step["name"] == "Create the pinned cluster and wait for readiness"
         )
     assert jobs["helm"]["env"]["K8S_SANDBOX_IMAGE"] == "a13n-sandbox:ci"
 
@@ -952,7 +963,7 @@ def test_harness_keeps_full_discovery_and_native_browser_coverage() -> None:
     assert unit["if"] == "matrix.name == 'tests' || matrix.name == 'Windows'"
     assert "scripts/run_python_tests.py" in unit["run"]
     assert "--workers 4 packages/a13n-harness/tests" in unit["run"]
-    assert unit["env"]["PYTEST_ADDOPTS"] == "-vv --junitxml=test-results/harness.xml --durations=30 -r a"
+    assert unit["env"]["PYTEST_ADDOPTS"] == "-q --junitxml=test-results/harness.xml --durations=30 -r a"
     browser = next(step for step in steps if step.get("name") == "Test native Chromium browser workflows")
     assert browser["if"] == "matrix.name == 'browser'"
     assert "test_browser_cdp_native.py" in browser["run"] and "test_browser_workflows_native.py" in browser["run"]
@@ -1079,9 +1090,25 @@ def test_service_python_versions_cross_the_selected_tasks() -> None:
     tests = next(step for step in job["steps"] if step.get("name") == "Test a13n Service")
     assert tests["if"] == "startsWith(matrix.task.name, 'tests-')"
     assert tests["env"]["TEST_TARGETS"] == "${{ matrix.task.targets }}"
-    for name in ("Check Service contract export", "Test Service contract export"):
-        export = next(step for step in job["steps"] if step.get("name") == name)
-        assert export["if"] == "matrix.task.name == 'checks'"
+    export = next(step for step in job["steps"] if step.get("name") == "Test Service contract export")
+    assert export["if"] == "matrix.task.name == 'checks'"
+    assert "scripts/tests/test_service_contract.py" in export["run"]
+    assert not any(step.get("name") == "Check Service contract export" for step in job["steps"])
+
+
+def test_native_desktop_cache_is_scoped_and_checks_archive_hashes() -> None:
+    steps = yaml.safe_load((WORKFLOWS / "ci-a13n-service.yml").read_text())["jobs"]["validation"]["steps"]
+    resolve = next(step for step in steps if step.get("name") == "Resolve native Browser desktop packages")
+    cache = next(step for step in steps if step.get("name") == "Cache native Browser desktop packages")
+    install = next(step for step in steps if step.get("name") == "Install native Browser desktop dependencies")
+    assert all(step["if"] == "matrix.task.name == 'native'" for step in (resolve, cache, install))
+    assert set(resolve["env"]["DESKTOP_PACKAGES"].split()) == {"openbox", "websockify", "x11vnc", "xauth", "xvfb"}
+    assert "Acquire::ForceHash=sha256" in resolve["run"]
+    assert cache["with"]["key"].endswith("${{ steps.desktop-packages.outputs.digest }}")
+    assert "restore-keys" not in cache["with"]
+    assert cache["with"]["path"].endswith("/*.deb")
+    assert install["run"].index("sha256sum --check") < install["run"].index("--download-only")
+    assert install["run"].count("--no-install-recommends") == 2
 
 
 def test_setup_uv_caches_set_explicit_cache_suffix() -> None:
@@ -1101,3 +1128,13 @@ def test_setup_uv_caches_set_explicit_cache_suffix() -> None:
                     if uv_python:
                         assert uv_python in suffix, (path.name, job_name, suffix, uv_python)
     assert cached_steps >= 20
+
+
+def test_core_distribution_build_has_one_ci_owner():
+    harness = yaml.safe_load((WORKFLOWS / "ci-a13n-harness.yml").read_text())
+    stream = yaml.safe_load((WORKFLOWS / "ci-a13n-stream-protocol.yml").read_text())
+    harness_steps = harness["jobs"]["harness"]["steps"]
+    stream_steps = stream["jobs"]["protocol"]["steps"]
+    assert not any("uv build --package a13n-harness" in step.get("run", "") for step in harness_steps)
+    assert any("uv build --package a13n-harness" in step.get("run", "") for step in stream_steps)
+    assert any("--require-local-dependencies" in step.get("run", "") for step in stream_steps)

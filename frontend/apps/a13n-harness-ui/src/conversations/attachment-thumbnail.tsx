@@ -3,8 +3,7 @@ import type { Schema, Transport } from "../transport/client";
 import { useTransport } from "../transport/context";
 import styles from "./conversation.module.css";
 
-export const attachmentPath = (threadId: string, id: string) =>
-  `/api/threads/${encodeURIComponent(threadId)}/attachments/${encodeURIComponent(id)}`;
+import { loadRetainedAttachment } from "./attachment-cache";
 
 // Both editor widgets and transcript thumbnails use the authenticated retained
 // bytes endpoint. Never load media URLs or current server filesystem paths.
@@ -28,12 +27,10 @@ export function retainedImage(
     image.hidden = true;
   };
   if (attachment.media_type.startsWith("image/"))
-    void transport
-      .fetch(attachmentPath(threadId, attachment.attachment_id), {
-        signal: controller.signal,
-      })
-      .then((response) => response.blob())
-      .then((blob) => {
+    void loadRetainedAttachment(transport, threadId, attachment.attachment_id, {
+      signal: controller.signal,
+    })
+      .then(({ blob }) => {
         if (controller.signal.aborted) return;
         url = URL.createObjectURL(blob);
         image.src = url;

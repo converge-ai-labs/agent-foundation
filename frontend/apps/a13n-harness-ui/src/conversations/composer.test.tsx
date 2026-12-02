@@ -2533,3 +2533,320 @@ it("attaches skill_references for direct leading /skill-name submits while prese
   expect(loadSkills).toHaveBeenCalledTimes(1);
   expect(post.mock.calls[1][1].body.skill_references).toBeUndefined();
 });
+
+function clipboardForTest() {
+  const data = new Map<string, string>();
+  return {
+    files: [] as File[],
+    setData: (type: string, value: string) => data.set(type, value),
+    getData: (type: string) => data.get(type) ?? "",
+  };
+}
+
+function selectAllComposer(input: HTMLElement) {
+  const view = EditorView.findFromDOM(input.parentElement!.parentElement!)!;
+  act(() =>
+    view.dispatch({ selection: { anchor: 0, head: view.state.doc.length } }),
+  );
+}
+
+function pairedClipboardComposers({
+  local = false,
+  denied = false,
+  queued = false,
+  locked = false,
+  pending = false,
+} = {}) {
+  const source = new ThreadDraft();
+  source.draftId = "draft-source";
+  const target = new ThreadDraft();
+  target.draftId = "draft-target";
+  for (const draft of [source, target])
+    vi.spyOn(draft, "connect").mockReturnValue({
+      presence: () => {},
+      close: () => {},
+    });
+  const sourceAttachment = {
+    attachment_id: "attachment-source",
+    name: "original.txt",
+    media_type: "text/plain",
+    size: 5,
+  };
+  const response = { ...sourceAttachment, attachment_id: "attachment-target" };
+  const get = vi.fn().mockResolvedValue({ data: sourceAttachment });
+  const fetch = vi.fn(async (path: string, request?: RequestInit) => {
+    if (request?.method === "POST")
+      return new Response(JSON.stringify(response));
+    if (denied) throw new ApiError("Forbidden", 403, "share_forbidden");
+    expect(path).toBe(
+      "/api/threads/thread-source/attachments/attachment-source",
+    );
+    return new Response("bytes");
+  });
+  const transport = {
+    fetch,
+    client: { GET: get },
+    shareId: denied ? "share-test" : undefined,
+  } as unknown as Transport;
+  const queries = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  const drafts = new Map([
+    ["thread-source", source],
+    ["thread-target", target],
+  ]);
+  const renderComposer = (threadId: string, isLocal: boolean) => (
+    <Composer
+      key={threadId}
+      threadId={threadId}
+      local={isLocal}
+      queuedInput={
+        threadId === "thread-target" && queued
+          ? { locked, pending, submit: vi.fn() }
+          : undefined
+      }
+      activity={{ state: "inactive" } as Schema<"RootActivityView">}
+      profile={{ display_name: "Alice", color: "#2563eb" }}
+      unauthorized={() => {}}
+      reconcile={() => {}}
+    />
+  );
+  const wrapper = (threadId: string, isLocal: boolean) => (
+    <QueryClientProvider client={queries}>
+      <TransportContext value={transport}>
+        <ComposerDrafts value={drafts}>
+          <input aria-label="Other field" />
+          {renderComposer(threadId, isLocal)}
+        </ComposerDrafts>
+      </TransportContext>
+    </QueryClientProvider>
+  );
+  const rendered = render(wrapper("thread-source", false));
+  return {
+    ...rendered,
+    source,
+    target,
+    fetch,
+    get,
+    open: () => rendered.rerender(wrapper("thread-target", local)),
+  };
+}
+
+it("reuses the same-draft occurrence without uploading and moves mixed content to another Thread as one edit", async () => {
+  const { source, target, fetch, open } = pairedClipboardComposers();
+  act(() => {
+    source.doc.getText("text").insert(0, "before after");
+    source.addAttachment("attachment-source", 7);
+    target.doc.getText("text").insert(0, "replace me");
+    target.undo.stopCapturing();
+  });
+  await screen.findByText("original.txt");
+  const data = clipboardForTest();
+  const editor = screen.getByRole("textbox", { name: "Shared prompt" });
+  selectAllComposer(editor);
+  fireEvent.cut(editor, { clipboardData: data });
+  expect(source.doc.getText("text").toString()).toBe("");
+  fireEvent.paste(editor, { clipboardData: data });
+  await waitFor(() =>
+    expect(values(source.doc).attachment_ids).toEqual(["attachment-source"]),
+  );
+  expect(fetch).not.toHaveBeenCalled();
+  open();
+  const destination = screen.getByRole("textbox", { name: "Shared prompt" });
+  selectAllComposer(destination);
+  data.files.push(new File(["ignored"], "image.png", { type: "image/png" }));
+  fireEvent.paste(destination, { clipboardData: data });
+  await waitFor(() =>
+    expect(values(target.doc)).toEqual({
+      prompt: "before after",
+      attachment_ids: ["attachment-target"],
+    }),
+  );
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(fetch.mock.calls[1][1]?.body).toMatchObject({
+    name: "original.txt",
+    type: "text/plain",
+    size: 5,
+  });
+  act(() => target.undo.undo());
+  expect(target.doc.getText("text").toString()).toBe("replace me");
+});
+
+it("transfers a cut local File across routes into New chat without uploading", async () => {
+  const { source, target, fetch, open } = pairedClipboardComposers({
+    local: true,
+  });
+  const file = new File(["original"], "local.txt", { type: "text/plain" });
+  act(() => {
+    const key = source.addAttachment("failed");
+    source.uploads.set(key, { file, status: "failed" });
+    source.notify();
+  });
+  const data = clipboardForTest();
+  const editor = screen.getByRole("textbox", { name: "Shared prompt" });
+  selectAllComposer(editor);
+  fireEvent.cut(editor, { clipboardData: data });
+  expect(source.doc.getText("text").toString()).toBe("");
+  source.uploads.clear(); // The clipboard snapshot owns the reference now.
+  open();
+  fireEvent.paste(screen.getByRole("textbox", { name: "Message" }), {
+    clipboardData: data,
+  });
+  await waitFor(() =>
+    expect([...target.uploads.values()]).toEqual([{ file, status: "staged" }]),
+  );
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it.each(["denied", "locked", "pending", "limit"] as const)(
+  "preserves the target selection when clipboard transfer is %s",
+  async (mode) => {
+    const { source, target, fetch, open } = pairedClipboardComposers({
+      denied: mode === "denied",
+      queued: mode === "locked" || mode === "pending",
+      locked: mode === "locked",
+      pending: mode === "pending",
+    });
+    act(() => {
+      source.addAttachment("attachment-source");
+      target.doc.getText("text").insert(0, "keep me");
+      if (mode === "limit")
+        for (let i = 0; i < 8; i++)
+          target.addAttachment(`attachment-target-${i}`);
+    });
+    const data = clipboardForTest();
+    const editor = screen.getByRole("textbox", { name: "Shared prompt" });
+    selectAllComposer(editor);
+    fireEvent.copy(editor, { clipboardData: data });
+    open();
+    const before = target.doc.getText("text").toString();
+    const destination = screen.getByRole("textbox", { name: "Shared prompt" });
+    const view = EditorView.findFromDOM(
+      destination.parentElement!.parentElement!,
+    )!;
+    act(() => view.dispatch({ selection: { anchor: 0, head: 7 } }));
+    fireEvent.paste(destination, { clipboardData: data });
+    if (mode === "denied")
+      expect(
+        await screen.findByText(
+          "Couldn't paste all attachments. Copy the selection again or paste as plain text.",
+        ),
+      ).toBeTruthy();
+    else if (mode === "limit")
+      expect(
+        await screen.findByText("Select up to eight attachments."),
+      ).toBeTruthy();
+    expect(target.doc.getText("text").toString()).toBe(before);
+    expect(view.state.selection.main.to).toBe(7);
+    expect(
+      fetch.mock.calls.some(([, request]) => request?.method === "POST"),
+    ).toBe(false);
+  },
+);
+
+it.each(["focus", "composition", "upload failure"] as const)(
+  "handles %s while transferring clipboard attachments",
+  async (mode) => {
+    const { source, target, fetch, open } = pairedClipboardComposers();
+    act(() => {
+      source.doc.getText("text").insert(0, "Paste these bytes ");
+      source.addAttachment("attachment-source");
+      target.doc.getText("text").insert(0, "Keep this selection");
+      target.undo.stopCapturing();
+    });
+    let release!: (response: Response) => void;
+    fetch.mockImplementationOnce(
+      () => new Promise<Response>((resolve) => (release = resolve)),
+    );
+    if (mode === "upload failure")
+      fetch.mockRejectedValueOnce(new ApiError("Storage unavailable", 503));
+    const data = clipboardForTest();
+    const editor = screen.getByRole("textbox", { name: "Shared prompt" });
+    selectAllComposer(editor);
+    fireEvent.copy(editor, { clipboardData: data });
+    open();
+    const destination = screen.getByRole("textbox", { name: "Shared prompt" });
+    selectAllComposer(destination);
+    act(() => destination.focus());
+    fireEvent.paste(destination, { clipboardData: data });
+    await waitFor(() => expect(fetch).toHaveBeenCalledOnce());
+    const other = screen.getByRole("textbox", { name: "Other field" });
+    if (mode === "focus") act(() => other.focus());
+    if (mode === "composition") {
+      fireEvent.compositionStart(destination);
+      expect(fetch.mock.calls[0][1]?.signal?.aborted).toBe(true);
+      fireEvent.compositionEnd(destination);
+    }
+    await act(async () => release(new Response("bytes")));
+    if (mode === "composition") {
+      expect(target.doc.getText("text").toString()).toBe("Keep this selection");
+      expect(fetch).toHaveBeenCalledOnce();
+    } else if (mode === "focus") {
+      expect(values(target.doc).attachment_ids).toEqual(["attachment-target"]);
+      expect(document.activeElement).toBe(other);
+    } else {
+      expect(values(target.doc).prompt).toBe("Paste these bytes ");
+      expect([...target.uploads.values()][0]).toMatchObject({
+        status: "failed",
+        file: { name: "original.txt", size: 5 },
+      });
+      act(() => target.undo.undo());
+      expect(target.doc.getText("text").toString()).toBe("Keep this selection");
+    }
+  },
+);
+
+it.each([false, true])(
+  "stages authorized ready bytes in New chat except for a queued composer (queued: %s)",
+  async (queued) => {
+    const { source, target, fetch, open } = pairedClipboardComposers({
+      local: true,
+      queued,
+    });
+    act(() => {
+      source.addAttachment("attachment-source");
+    });
+    const data = clipboardForTest();
+    const editor = screen.getByRole("textbox", { name: "Shared prompt" });
+    selectAllComposer(editor);
+    fireEvent.copy(editor, { clipboardData: data });
+    open();
+    fireEvent.paste(screen.getByRole("textbox", { name: "Message" }), {
+      clipboardData: data,
+    });
+    if (queued)
+      await waitFor(() =>
+        expect(values(target.doc).attachment_ids).toEqual([
+          "attachment-target",
+        ]),
+      );
+    else
+      await waitFor(() =>
+        expect([...target.uploads.values()][0]).toMatchObject({
+          status: "staged",
+          file: { name: "original.txt", size: 5 },
+        }),
+      );
+    expect(fetch).toHaveBeenCalledTimes(queued ? 2 : 1);
+  },
+);
+
+it("reuses a ready handle from a different incarnation of the same Thread with a fresh token", async () => {
+  const { source, fetch } = pairedClipboardComposers();
+  let key = "";
+  act(() => {
+    key = source.addAttachment("attachment-source");
+  });
+  await screen.findByText("original.txt");
+  const data = clipboardForTest();
+  const editor = screen.getByRole("textbox", { name: "Shared prompt" });
+  selectAllComposer(editor);
+  fireEvent.cut(editor, { clipboardData: data });
+  source.draftId = "draft-other";
+  fireEvent.paste(editor, { clipboardData: data });
+  await waitFor(() =>
+    expect(values(source.doc).attachment_ids).toEqual(["attachment-source"]),
+  );
+  expect(source.doc.getText("text").toString()).not.toContain(key);
+  expect(fetch).not.toHaveBeenCalled();
+});

@@ -40,8 +40,18 @@ on:
       - ".github/workflows/ci-deploy.yml"
       - "deploy/kubernetes/**"
       - "deploy/docker/images/a13n-service/**"
+      - "deploy/docker/images/browser/**"
+      - "frontend/apps/a13n-console/**"
+      - "frontend/packages/a13n-ui/**"
+      - "frontend/patches/**"
+      - "frontend/*.json"
+      - "frontend/pnpm-*.yaml"
+      - "proto/a13n-service/openapi.json"
+      - "docs/a13n-service/**"
+      - "scripts/export-a13n-service-openapi.py"
       - "scripts/deploy_smoke.py"
       - "scripts/k8s_local.py"
+      - "scripts/tests/test_k8s_local.py"
       - "dev/service/**"
   push:
     branches: [main]
@@ -69,6 +79,9 @@ jobs:
       service: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.paths.outputs.service == 'true' }}
       deploy: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.paths.outputs.deploy == 'true' }}
       image: ${{ steps.sandbox.outputs.image }}
+      service_image: ${{ steps.deploy-images.outputs.service_image }}
+      browser_image: ${{ steps.deploy-images.outputs.browser_image }}
+      missing_images: ${{ steps.deploy-images.outputs.missing_images }}
     steps:
       - uses: actions/checkout@v6
         with:
@@ -131,7 +144,26 @@ jobs:
               - "e2e/service/stack.py"
               - "dev/fixtures/**"
               - "scripts/tests/test_service_e2e_tooling.py"
-              - "packages/a13n-service/a13n_service/providers/environment/kubernetes.py"
+              - "packages/a13n-service/a13n_service/providers/environments/kubernetes/**"
+              - "packages/a13n-harness/a13n_harness/providers/environment/kubernetes/**"
+              - "deploy/docker/images/browser/**"
+              - "packages/a13n-service/a13n_service/providers/browser/kubernetes.py"
+              - "packages/a13n-service/a13n_service/providers/browser/runtime.py"
+              - "packages/a13n-service/a13n_service/providers/environment/desktop_guest.py"
+              - "frontend/apps/a13n-console/**"
+              - "frontend/packages/a13n-ui/**"
+              - "frontend/patches/**"
+              - "frontend/*.json"
+              - "frontend/pnpm-*.yaml"
+              - "proto/a13n-service/openapi.json"
+              - "docs/a13n-service/**"
+              - "scripts/export-a13n-service-openapi.py"
+              - "dev/service/kubernetes.py"
+              - "dev/service/tests/test_kubernetes.py"
+              - "scripts/tests/test_k8s_local.py"
+              - "e2e/service/deployed_browser.py"
+              - "e2e/service/selection.py"
+              - "e2e/service/serve.py"
               - "packages/a13n-service/a13n_service/cli.py"
               - "packages/a13n-service/a13n_service/app.py"
               - "packages/a13n-service/a13n_service/migrations/**"
@@ -147,6 +179,25 @@ jobs:
           github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
           steps.paths.outputs.service == 'true' || steps.paths.outputs.deploy == 'true'
         run: bash .github/scripts/ci-sandbox-image.sh
+
+      - name: Resolve source-matched Service and Browser images
+        id: deploy-images
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || steps.paths.outputs.deploy == 'true'
+        run: |
+          python3 - <<'PYCODE'
+          import json
+          import os
+          from scripts.k8s_local import development_image
+
+          images = {"a13n-service": development_image("a13n-service"), "browser": development_image("browser")}
+          missing = [{"component": name, "repository": "a13n-browser" if name == "browser" else name}
+                     for name, image in images.items() if not image]
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              print(f"service_image={images['a13n-service']}", file=output)
+              print(f"browser_image={images['browser']}", file=output)
+              print(f"missing_images={json.dumps(missing)}", file=output)
+          print(f"Resolved deployment images: {images}; build from checkout: {missing}")
+          PYCODE
 
   support:
     name: Service E2E support
@@ -184,9 +235,9 @@ jobs:
       matrix:
         include:
           - name: memory-recovery
-            selection: test_memory or test_recovery
+            count: 4
           - name: other
-            selection: not (test_memory or test_recovery or docker)
+            count: 9
     needs: changes
     if: needs.changes.outputs.service == 'true'
     runs-on: ubuntu-24.04
@@ -219,13 +270,16 @@ jobs:
       - name: Run every journey but the opt-in hosted ones; an unavailable dependency fails it
         env:
           A13N_ENVD_TEST_BINARY: ${{ github.workspace }}/target/debug/a13n-envd
-          SELECTION: ${{ matrix.selection }}
-        run: make service-e2e SERVICE_E2E_ARGS="--require-all -k '$SELECTION' --junitxml=test-results/service-e2e.xml"
+          LANE: ${{ matrix.name }}
+        run: make service-e2e SERVICE_E2E_ARGS="--require-all --lane $LANE --junitxml=test-results/service-e2e.xml"
       - name: Report collected, executed and skipped journeys
         if: always()
         shell: bash
+        env:
+          EXPECTED: ${{ matrix.count }}
         run: |
           python - <<'PYCODE' | tee -a "$GITHUB_STEP_SUMMARY"
+          import os
           import xml.etree.ElementTree as ET
 
           cases = ET.parse("test-results/service-e2e.xml").getroot().findall(".//testcase")
@@ -233,7 +287,7 @@ jobs:
           failed = [case for case in cases if case.find("failure") is not None or case.find("error") is not None]
           print(f"Service E2E: {len(cases)} collected, {len(cases) - len(skipped)} executed, "
                 f"{len(skipped)} skipped, {len(failed)} failed")
-          assert cases and not skipped and not failed, "Every selected Service E2E scenario must pass without skipping"
+          assert len(cases) == int(os.environ["EXPECTED"]) and not skipped and not failed, "Every selected Service E2E scenario must pass without skipping"
           PYCODE
       - name: Retain Service E2E reports
         if: always()
@@ -278,14 +332,54 @@ jobs:
           overwrite: true
           if-no-files-found: error
 
+  deployment-images:
+    name: Build missing checkout ${{ matrix.repository }} image
+    needs: changes
+    if: needs.changes.outputs.deploy == 'true' && needs.changes.outputs.missing_images != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.changes.outputs.missing_images) }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/docker/images/${{ matrix.component }}/Dockerfile
+          platforms: linux/amd64
+          tags: ${{ matrix.repository }}:ci
+          build-args: |
+            BUILD_VERSION=dev
+            BUILD_REVISION=${{ github.sha }}
+          outputs: type=docker,dest=${{ runner.temp }}/checkout-image.tar
+          cache-from: type=gha,scope=${{ matrix.repository }}-dev
+          cache-to: type=gha,scope=ci-deploy-${{ matrix.component }},mode=max,ignore-error=true
+      - run: zstd -T0 -1 "$RUNNER_TEMP/checkout-image.tar" -o "$RUNNER_TEMP/checkout-image.tar.zst"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ci-deploy-${{ matrix.component }}
+          path: ${{ runner.temp }}/checkout-image.tar.zst
+          compression-level: 0
+          retention-days: 1
+          overwrite: true
+          if-no-files-found: error
+
   deployment:
-    needs: [changes, sandbox-image]
+    needs: [changes, sandbox-image, deployment-images]
     if: >-
-      !cancelled() && needs.changes.outputs.deploy == 'true' &&
-      (needs.changes.outputs.image != '' || needs.sandbox-image.result == 'success')
+      !cancelled() && (needs.changes.result == 'failure' || needs.changes.outputs.deploy == 'true')
     uses: ./.github/workflows/ci-deploy.yml
     with:
       image: ${{ needs.changes.outputs.image }}
+      service_image: ${{ needs.changes.outputs.service_image }}
+      browser_image: ${{ needs.changes.outputs.browser_image }}
+      sandbox_ready: ${{ needs.changes.result == 'success' && (needs.changes.outputs.image != '' || needs.sandbox-image.result == 'success') }}
+      deploy_images_ready: ${{ needs.changes.result == 'success' && (needs.changes.outputs.missing_images == '[]' || needs.deployment-images.result == 'success') }}
 
   docker:
     name: Service E2E Docker
@@ -312,7 +406,7 @@ jobs:
           image: ${{ needs.changes.outputs.image }}
           tag: a13n-sandbox:local
       - name: Run Docker provider journeys without skips
-        run: make service-e2e SERVICE_E2E_ARGS="--require-all -k docker --junitxml=test-results/service-e2e.xml"
+        run: make service-e2e SERVICE_E2E_ARGS="--require-all --lane docker --junitxml=test-results/service-e2e.xml"
       - name: Retain Docker journey reports
         if: always()
         uses: actions/upload-artifact@v4

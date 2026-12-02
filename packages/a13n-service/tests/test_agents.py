@@ -38,6 +38,7 @@ from a13n_service.infra.ids import new_object_id
 from a13n_service.infra.platform import PLATFORM_GROUPS
 from a13n_service.resources.agents import composer as builtin_composer
 from a13n_service.resources.agents import definition, stored, toolsets
+from a13n_service.resources.agents.routes import router as agents_router
 from a13n_service.resources.agents.schemas import (
     AgentConfig,
     AgentConfigurationChanges,
@@ -59,9 +60,13 @@ from a13n_service.resources.agents.service import (
 )
 from a13n_service.resources.agents.tables import AgentRow
 from a13n_service.resources.connections.schemas import ConnectionSelection
+from a13n_service.resources.models.routes import router as models_router
 from a13n_service.resources.models.schemas import ModelConfig
 from a13n_service.resources.models.service import ResolvedModel
+from a13n_service.resources.providers.routes import router as providers_router
 from a13n_service.resources.revisions import resolve_head
+from a13n_service.resources.skills.routes import router as skills_router
+from a13n_service.resources.uploads.routes import router as uploads_router
 from a13n_service.runs.agent import ResolvedAgent, ResolvedSubagent, build, resolve
 from a13n_service.settings import Settings
 from a13n_service.tenancy.authorize import (
@@ -76,8 +81,19 @@ from pydantic import BaseModel, ConfigDict, JsonValue, TypeAdapter, ValidationEr
 from pydantic_ai.output import ToolOutput
 from sqlalchemy import select, update
 
+from .conftest import domain_http
+
 pytestmark = pytest.mark.anyio
 PNG = b"\x89PNG\r\n\x1a\n" + bytes(24)
+
+
+@pytest.fixture
+async def service(runtime):
+    async with domain_http(
+        runtime, agents_router, models_router, providers_router, skills_router, uploads_router
+    ) as served:
+        yield served
+
 
 MODEL, MCP, GITHUB = "gpt", new_object_id("con"), new_object_id("con")
 HELPER, HELPER_REVISION, FRESH = new_object_id("ap"), new_object_id("apr"), new_object_id("ap")
@@ -466,10 +482,7 @@ def test_background_compaction_build_preserves_policy_and_keeps_children_synchro
 
 
 @pytest.mark.parametrize("enabled", [False, True])
-async def test_summarize_selection_controls_tools_and_continues_from_saved_summary(enabled):
-    from a13n_harness import HarnessState, RunBindings
-    from pydantic_ai.models.function import DeltaToolCall, FunctionModel
-
+def test_summary_policy_is_applied_independently_to_root_and_subagent(enabled):
     selected = config(
         summarize=enabled,
         model_characteristics={"context_window_tokens": 10000},
@@ -488,34 +501,6 @@ async def test_summarize_selection_controls_tools_and_continues_from_saved_summa
         any(isinstance(item, HandoffCapability) for item in executable.definition.subagents[0].agent.capabilities)
         is not enabled
     )
-    seen = []
-
-    async def stream(messages, info):
-        seen.append(str(messages))
-        assert ("summarize" in {tool.name for tool in info.function_tools}) is enabled
-        if enabled and len(seen) == 1:
-            yield {
-                0: DeltaToolCall(
-                    name="summarize", json_args='{"content":"Keep the release decision."}', tool_call_id="summary"
-                )
-            }
-        else:
-            yield "Continuing."
-
-    async def model_resolver(context, model_id):
-        return FunctionModel(stream_function=stream)
-
-    bindings = RunBindings.embedded(model_resolver=model_resolver)
-    result = await executable.run("Finish the release", bindings=bindings)
-    assert result.output_or_raise() == "Continuing."
-    assert len(seen) == (2 if enabled else 1)
-    assert result.state is not None
-    restored = HarnessState.model_validate_json(result.state.model_dump_json())
-    continued = await executable.run("Continue", previous_state=restored, bindings=bindings)
-    assert continued.output_or_raise() == "Continuing."
-    if enabled:
-        assert "Keep the release decision." in seen[-2]
-        assert "Keep the release decision." in seen[-1]
 
 
 async def test_summarize_survives_service_checkpoint_and_next_run(executing, scripted_model, runs_kit):

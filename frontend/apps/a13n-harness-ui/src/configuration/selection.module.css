@@ -1,0 +1,63 @@
+.trigger {
+  max-width: 100%;
+  min-width: 0;
+  justify-content: flex-end;
+  text-align: end;
+  color: var(--a13n-secondary);
+  background: transparent;
+  border-color: transparent;
+}
+.trigger[data-mode="custom"] {
+  color: var(--a13n-text);
+}
+.trigger:hover {
+  background: var(--a13n-hover);
+}
+.trigger span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.popup {
+  width: min(320px, calc(100vw - 24px));
+}
+.picker {
+  display: grid;
+  gap: 12px;
+}
+.modes {
+  width: 100%;
+}
+.modes > button {
+  flex: 1;
+}
+.list {
+  max-height: 220px;
+}
+.option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+  overflow-wrap: anywhere;
+  padding: 4px 8px;
+  margin-inline: -8px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.option:hover {
+  background: var(--a13n-hover);
+}
+.option small,
+.empty {
+  color: var(--a13n-secondary);
+}
+.option small {
+  margin-inline-start: auto;
+}
+@media (pointer: coarse) {
+  .option {
+    min-height: 44px;
+  }
+}

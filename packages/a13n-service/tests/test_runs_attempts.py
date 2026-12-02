@@ -15,6 +15,10 @@ from a13n_harness.usage import USAGE_CAPABILITY_ID, ModelUsageRecord
 from a13n_service.infra.db import short_session, transaction
 from a13n_service.infra.errors import ServiceError
 from a13n_service.infra.outbox import OutboxRow
+from a13n_service.resources.agents.routes import router as agents_router
+from a13n_service.resources.models.routes import router as models_router
+from a13n_service.resources.providers.routes import router as providers_router
+from a13n_service.resources.subscriptions.routes import router as subscriptions_router
 from a13n_service.runs import checkpoints
 from a13n_service.runs import execute as execute_module
 from a13n_service.runs import seal as seal_module
@@ -23,6 +27,7 @@ from a13n_service.runs.attempts import AttemptControl, AuthorityRevoked, Lease, 
 from a13n_service.runs.checkpoints import FORMAT
 from a13n_service.runs.claim import claim
 from a13n_service.runs.execute import execute
+from a13n_service.runs.routes import router as runs_router
 from a13n_service.runs.runtime import Runtime
 from a13n_service.runs.schemas import Outcome
 from a13n_service.runs.seal import LeaseExpirer, seal_attempt
@@ -32,11 +37,31 @@ from a13n_service.runs.usage import UsageBuffer, UsageReport, ingest_late
 from a13n_service.runs.worker import Worker
 from a13n_service.tenancy.access import RoleGrant
 from a13n_service.tenancy.authorize import Principal
+from a13n_service.tenancy.member_routes import router as members_router
+from a13n_service.tenancy.organization_routes import router as organizations_router
 from a13n_service.tenancy.tables import GrantRow
 from sqlalchemy import delete, event, func, select, text, update
 from sqlalchemy.exc import TimeoutError as PoolTimeout
 
+from .conftest import domain_http
+
 pytestmark = pytest.mark.anyio
+
+
+@pytest.fixture
+async def service(runtime):
+    async with domain_http(
+        runtime,
+        agents_router,
+        models_router,
+        providers_router,
+        runs_router,
+        subscriptions_router,
+        organizations_router,
+        members_router,
+    ) as served:
+        yield served
+
 
 LEASE = Lease(
     run_id="run_test",
@@ -425,8 +450,6 @@ async def test_a_cancelled_attempt_still_records_its_usage(
 
 
 async def test_a_stale_attempt_changes_nothing_after_a_takeover(service, scripted_model, runs_kit) -> None:  # type: ignore[no-untyped-def]
-    # This test drives expiry and takeover; a concurrent sweep can make claim skip the locked run.
-    await runs_kit.pause_sweeps(service)
     runtime = service.runtime
     subscription = await service.client.post(
         f"{service.api}/subscriptions",
@@ -609,7 +632,6 @@ async def test_a_heartbeat_stops_cancelled_and_revoked_runs_and_renews_nothing_w
 async def test_the_lease_expiry_sweep_passes_a_run_it_cannot_recover(
     service, scripted_model, runs_kit, monkeypatch, caplog
 ) -> None:  # type: ignore[no-untyped-def]
-    await runs_kit.pause_sweeps(service)
     agent = await runs_kit.create_agent(service, scripted_model)
     failing, recovered = [(await runs_kit.start_thread(service, agent, text))["run"]["id"] for text in ("one", "two")]
     assert len(await claim(service.runtime, worker_id="worker-test", worker_build="test", limit=2)) == 2
@@ -707,7 +729,6 @@ async def test_an_unavailable_dependency_ends_a_tool_calls_attempt(
     service, scripted_model, runs_kit, monkeypatch
 ) -> None:  # type: ignore[no-untyped-def]
     """An outage is not the tool call's failure for the model to read: the attempt ends, and a later one retries."""
-    await runs_kit.pause_sweeps(service)
     agent = await runs_kit.delegating(service, scripted_model, "async")
     scripted_model.call("subagent_info", {}, call_id="call_info", to="Role: coordinator")
     run_id = (await runs_kit.start_thread(service, agent, "look around"))["run"]["id"]
@@ -727,7 +748,6 @@ async def test_an_unavailable_dependency_ends_a_tool_calls_attempt(
 async def test_url_input_that_cannot_be_reached_is_fetched_by_a_later_attempt(
     service, scripted_model, runs_kit
 ) -> None:  # type: ignore[no-untyped-def]
-    await runs_kit.pause_sweeps(service)
     agent = await runs_kit.create_agent(service, scripted_model)
     offline = {"agent_id": agent["id"], "input": {"content": [{"type": "url", "url": "http://127.0.0.1:9/page"}]}}
     response = await service.client.post(f"{service.api}/threads", json=offline, headers=runs_kit.fresh_key())
@@ -746,7 +766,6 @@ async def test_url_input_that_cannot_be_reached_is_fetched_by_a_later_attempt(
 async def test_an_outcome_commits_only_with_its_seal(service, scripted_model, runs_kit, monkeypatch) -> None:  # type: ignore[no-untyped-def]
     """The final checkpoint and the seal are one transaction: when the seal fails neither lands, and a later attempt
     continues from the checkpoint before the model request that produced the outcome."""
-    await runs_kit.pause_sweeps(service)
     agent = await runs_kit.create_agent(service, scripted_model)
     run_id = (await runs_kit.start_thread(service, agent, "hi"))["run"]["id"]
     sealing = execute_module.seal
@@ -1025,7 +1044,6 @@ async def test_harness_model_hook_preserves_causal_error_for_attempt_recovery(
 
     monkeypatch.setattr(owner, method, fail_once)
     monkeypatch.setattr(HarnessRunStream, "__aexit__", capture)
-    await runs_kit.pause_sweeps(service)
     agent = await runs_kit.create_agent(service, scripted_model)
     run_id = (await runs_kit.start_thread(service, agent, "recover from host hook failure"))["run"]["id"]
     task = await runs_kit.attempt(service)
@@ -1079,7 +1097,6 @@ async def test_permanent_model_failure_survives_usage_cleanup_pool_timeout(
 
     monkeypatch.setattr(scripted_model, "_complete", reject)
     monkeypatch.setattr(usage, "ingest_delta", fail_cleanup)
-    await runs_kit.pause_sweeps(service)
     agent = await runs_kit.create_agent(service, scripted_model)
     run_id = (await runs_kit.start_thread(service, agent, "model error"))["run"]["id"]
     await (await runs_kit.attempt(service))
@@ -1095,7 +1112,6 @@ async def test_permanent_model_failure_survives_usage_cleanup_pool_timeout(
 async def test_harness_hook_programming_error_is_not_retried(service, scripted_model, runs_kit, monkeypatch) -> None:
     from a13n_service.runs.tool_executions.state import SharedCodeActState
 
-    await runs_kit.pause_sweeps(service)
     agent = await runs_kit.create_agent(service, scripted_model)
     run_id = (await runs_kit.start_thread(service, agent, "host hook failure"))["run"]["id"]
     original = SharedCodeActState.snapshot

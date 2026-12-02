@@ -1,126 +1,192 @@
+import { useId, useState } from "react";
+import { Link } from "react-router";
+import { CaretDown } from "@phosphor-icons/react";
+import {
+  Button,
+  Checkbox,
+  FormField,
+  Input,
+  Popover,
+  PopoverPopup,
+  PopoverTrigger,
+  ScrollArea,
+  SegmentedControl,
+} from "a13n-ui";
 import { useTranslation } from "../i18n";
 import { SettingsRow } from "../shell/settings";
-import { useId, useState } from "react";
-import { Checkbox, ChoiceField, FormField, Input } from "a13n-ui";
-import styles from "../shell/workbench.module.css";
+import styles from "./selection.module.css";
 
-// Absence inherits; an empty list explicitly selects nothing. Choosing Custom
-// opens the checklist without silently enabling the first installed resource.
-export function SelectionField({
+export type InheritedSelection =
+  | { state: "loading" | "unavailable" }
+  | { state: "resolved"; ids: readonly string[]; agent?: string };
+
+type ResourceOption = { value: string; label: string };
+
+export function ResourceMultiSelect({
   label,
   value,
   options,
   onChange,
   inherited,
+  allowInherit = true,
+  configureTo,
+  loading = false,
 }: {
-  inherited?: string;
   label: string;
   value: string[] | null | undefined;
-  options: { value: string; label: string }[];
+  options: readonly ResourceOption[];
   onChange: (value: string[] | undefined) => void;
+  inherited?: InheritedSelection;
+  allowInherit?: boolean;
+  configureTo: string;
+  loading?: boolean;
 }) {
   const { t } = useTranslation();
   const id = useId();
-  const [editing, setEditing] = useState(false);
+  const [open, setOpen] = useState(false);
+  const [editingEmpty, setEditingEmpty] = useState(false);
   const [search, setSearch] = useState("");
-  const mode =
-    value == null ? "default" : value.length || editing ? "custom" : "none";
-  const selected = value ?? [];
+  const savedMode =
+    value == null && allowInherit
+      ? "default"
+      : value?.length
+        ? "custom"
+        : "none";
+  const mode = open && editingEmpty && !value?.length ? "custom" : savedMode;
+  const inheritedIds = inherited?.state === "resolved" ? inherited.ids : [];
+  const selected = mode === "default" ? inheritedIds : (value ?? []);
   const choices = [
     ...options,
     ...selected
-      .filter((id) => !options.some((option) => option.value === id))
-      .map((id) => ({ value: id, label: t("{{id}} (unavailable)", { id }) })),
+      .filter((item) => !options.some(({ value }) => value === item))
+      .map((item) => ({
+        value: item,
+        label: t("{{id}} (unavailable)", { id: item }),
+      })),
   ];
   const visible = choices.filter((option) =>
     `${option.label} ${option.value}`
       .toLocaleLowerCase()
       .includes(search.toLocaleLowerCase()),
   );
+  const summaryIds = savedMode === "default" ? inheritedIds : (value ?? []);
+  const items =
+    summaryIds
+      .map(
+        (item) =>
+          options.find(({ value }) => value === item)?.label ??
+          t("{{id}} (unavailable)", { id: item }),
+      )
+      .join(", ") || t("None");
+  const summary =
+    savedMode === "default"
+      ? inherited?.state === "resolved"
+        ? inherited.agent
+          ? t("Inherited from {{agent}}: {{items}}", {
+              agent: inherited.agent,
+              items,
+            })
+          : t("Global default: {{items}}", { items })
+        : inherited?.state === "loading"
+          ? t("Loading defaults…")
+          : t("Defaults unavailable")
+      : savedMode === "custom"
+        ? t("Custom ({{count}}): {{items}}", { count: selected.length, items })
+        : t("None");
   return (
-    <div>
-      <SettingsRow
-        label={label}
-        controlId={id}
-        description={
-          mode === "custom"
-            ? t("{{count}} selected - replaces the inherited list", {
-                count: selected.length,
-              })
-            : mode === "default"
-              ? inherited
-              : undefined
-        }
-      >
-        <ChoiceField
-          id={id}
-          label={label}
-          hideLabel
-          className={styles.settingControl}
-          aria-describedby={mode === "custom" ? `${id}-description` : undefined}
-          value={mode}
-          options={[
-            { value: "default", label: t("Use default") },
-            { value: "none", label: t("None") },
-            { value: "custom", label: t("Custom selection") },
-          ]}
-          onValueChange={(mode) => {
-            setEditing(mode === "custom");
+    <SettingsRow label={label} controlId={id}>
+      <Popover
+        open={open}
+        onOpenChange={(open) => {
+          setOpen(open);
+          if (!open) {
+            setEditingEmpty(false);
             setSearch("");
-            onChange(
-              mode === "default"
-                ? undefined
-                : mode === "custom"
-                  ? selected
-                  : [],
-            );
-          }}
-        />
-      </SettingsRow>
-      {mode === "custom" && (
-        <div
-          className={styles.selectionOptions}
-          role="group"
+          }
+        }}
+      >
+        <PopoverTrigger
+          id={id}
+          render={
+            <Button
+              variant="ghost"
+              className={styles.trigger}
+              data-mode={savedMode}
+              aria-label={`${label}: ${summary}`}
+            />
+          }
+        >
+          <span>{summary}</span>
+          <CaretDown aria-hidden />
+        </PopoverTrigger>
+        <PopoverPopup
+          align="end"
+          className={styles.popup}
           aria-label={t("{{label}} resources", { label })}
         >
-          {choices.length > 8 && (
-            <FormField
-              label={t("Find {{label}}", { label: label.toLowerCase() })}
-              hideLabel
-            >
-              <Input
-                type="search"
-                placeholder={t("Find resources…")}
-                value={search}
-                onChange={(event) => setSearch(event.target.value)}
-              />
-            </FormField>
-          )}
-          <div className={`${styles.selectionList} a13n-scrollbar`}>
-            {!choices.length && (
-              <p>{t("No options yet. Add a configuration first.")}</p>
-            )}
-            {!!choices.length && !visible.length && (
-              <p>{t("No matching resources.")}</p>
-            )}
-            {visible.map((option) => (
-              <label key={option.value} className={styles.selectionOption}>
-                <Checkbox
-                  checked={selected.includes(option.value)}
-                  onCheckedChange={(checked) =>
-                    onChange(
-                      checked
-                        ? [...selected, option.value]
-                        : selected.filter((id) => id !== option.value),
-                    )
-                  }
+          <div className={styles.picker}>
+            <SegmentedControl
+              className={styles.modes}
+              label={t("Selection mode")}
+              value={mode}
+              onValueChange={(next) => {
+                if (next === mode) return;
+                setEditingEmpty(next === "custom");
+                if (next === "default") onChange(undefined);
+                if (next === "none") onChange([]);
+              }}
+              options={[
+                ...(allowInherit
+                  ? [{ value: "default", label: t("Default") }]
+                  : []),
+                { value: "custom", label: t("Custom") },
+                { value: "none", label: t("None") },
+              ]}
+            />
+            {choices.length > 6 && (
+              <FormField label={t("Find resources…")} hideLabel>
+                <Input
+                  type="search"
+                  placeholder={t("Find resources…")}
+                  value={search}
+                  onChange={(event) => setSearch(event.target.value)}
                 />
-                <span>{option.label}</span>
-              </label>
-            ))}
+              </FormField>
+            )}
+            {loading && !choices.length ? (
+              <p role="status">{t("Loading resources…")}</p>
+            ) : !choices.length ? (
+              <p className={styles.empty}>
+                {t("No configured resources.")}{" "}
+                <Link to={configureTo}>{t("Configure resources")}</Link>
+              </p>
+            ) : !visible.length ? (
+              <p>{t("No matching resources.")}</p>
+            ) : (
+              <ScrollArea autoHeight className={styles.list}>
+                {visible.map((option) => (
+                  <label key={option.value} className={styles.option}>
+                    <Checkbox
+                      checked={selected.includes(option.value)}
+                      onCheckedChange={(checked) => {
+                        const next = checked
+                          ? [...selected, option.value]
+                          : selected.filter((item) => item !== option.value);
+                        setEditingEmpty(next.length === 0);
+                        onChange(next);
+                      }}
+                    />
+                    <span>{option.label}</span>
+                    {mode === "default" && selected.includes(option.value) && (
+                      <small>{t("Inherited")}</small>
+                    )}
+                  </label>
+                ))}
+              </ScrollArea>
+            )}
           </div>
-        </div>
-      )}
-    </div>
+        </PopoverPopup>
+      </Popover>
+    </SettingsRow>
   );
 }

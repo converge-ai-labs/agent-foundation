@@ -15,6 +15,8 @@ export function ImagePreview({
   name,
   close,
   actions,
+  feedback,
+  onImageLoad,
   loading = false,
   error,
   retry,
@@ -23,6 +25,8 @@ export function ImagePreview({
   name: string;
   close: () => void;
   actions?: import("react").ReactNode;
+  feedback?: import("react").ReactNode;
+  onImageLoad?: (image: HTMLImageElement) => void;
   loading?: boolean;
   error?: unknown;
   retry?: () => void;
@@ -69,6 +73,7 @@ export function ImagePreview({
             </DialogClose>
           </div>
         </header>
+        {feedback && <div className={styles.feedback}>{feedback}</div>}
         <div className={styles.canvas} data-actual-size={actualSize}>
           {loading && <p role="status">{t("Loading image…")}</p>}
           <ErrorNotice error={error} retry={retry} />
@@ -90,7 +95,12 @@ export function ImagePreview({
               }
               onClick={() => setActualSize(!actualSize)}
             >
-              <img src={src} alt={name} onError={() => setFailedSource(src)} />
+              <img
+                src={src}
+                alt={name}
+                onLoad={(event) => onImageLoad?.(event.currentTarget)}
+                onError={() => setFailedSource(src)}
+              />
             </button>
           )}
         </div>

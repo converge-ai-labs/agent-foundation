@@ -34,13 +34,21 @@ import {
   CircleNotch,
 } from "@phosphor-icons/react";
 import type { EditorView } from "@codemirror/view";
+import * as Y from "yjs";
+import {
+  getClipboardFile,
+  maxComposerAttachmentBytes,
+  maxComposerAttachments,
+  maxComposerFileBytes,
+  type ComposerClipboard,
+} from "./composer-clipboard";
+import { attachmentPath } from "./attachment-path";
 import {
   attachmentSelections,
   attachmentToken,
   isReadyAttachment,
 } from "./inline-attachments";
-import { ImagePreview } from "../shell/image-preview";
-import { RetainedImagePreview } from "./image-preview";
+import { AttachmentImagePreview, RetainedImagePreview } from "./image-preview";
 import {
   AttachmentPreviewSheet,
   attachmentTargetIdentity,
@@ -710,6 +718,14 @@ export function Composer({
   } | null>(null);
   const upload = useRef<HTMLInputElement>(null);
   const editor = useRef<EditorView | null>(null);
+  const importing = useRef<AbortController | null>(null);
+  const inputLocked = useRef(false);
+  inputLocked.current =
+    editingMessage || !!queuedInput?.locked || !!queuedInput?.pending;
+  useEffect(
+    () => () => importing.current?.abort(),
+    [threadId, draft.doc, transport],
+  );
   const sendButton = useRef<HTMLButtonElement>(null);
   const restoreEditorFocus = useRef(false);
   useEffect(() => {
@@ -827,7 +843,7 @@ export function Composer({
   }, [synchronized, draft.status, local, pageVisible]);
   const [imagePreview, setImagePreview] = useState<
     | { kind: "retained"; attachment: Schema<"ThreadAttachment"> }
-    | { kind: "local"; name: string; url: string }
+    | { kind: "local"; file: File }
     | null
   >(null);
   const [drawerPreview, setDrawerPreview] =
@@ -872,12 +888,6 @@ export function Composer({
   useEffect(() => {
     if (!isPageVisible()) draft.notify();
   }, [draft, preparing, editingMessage, queuedInput?.pending]);
-  useEffect(
-    () => () => {
-      if (imagePreview?.kind === "local") URL.revokeObjectURL(imagePreview.url);
-    },
-    [imagePreview],
-  );
   const busy = activity.state !== "inactive";
   const pending =
     editingMessage ||
@@ -1056,6 +1066,7 @@ export function Composer({
     );
   const submit = async (action: "send" | "steer") => {
     if (dictating || (action === "send" ? !canSend : !canSteer)) return;
+    importing.current?.abort();
     if (queuedInput) {
       queuedInput.submit();
       return;
@@ -1239,87 +1250,338 @@ export function Composer({
       setNotice({ attachmentKey: key, failure });
     }
   }
-  async function uploadFiles(
+  type InsertPart =
+    | string
+    | { key: string; size: number }
+    | { id: string; size: number }
+    | { size: number; name: string; file: () => Promise<File> | File };
+  function filePart(file: File): InsertPart {
+    return { size: file.size, name: file.name, file: () => file };
+  }
+  const attachmentMetadata = (
+    source: string,
+    id: string,
+    signal: AbortSignal,
+  ) =>
+    result(
+      transport.client.GET(
+        "/api/threads/{thread_id}/attachments/{attachment_id}/metadata",
+        {
+          params: { path: { thread_id: source, attachment_id: id } },
+          signal,
+        },
+      ),
+    );
+  const cachedMetadata = (id: string) =>
+    queries.getQueryData<Schema<"ThreadAttachment">>([
+      "thread",
+      threadId,
+      "attachment",
+      id,
+    ]);
+
+  function uploadFiles(
     files: File[],
     from = editor.current?.state.selection.main.from ??
       draft.doc.getText("text").length,
     to = editor.current?.state.selection.main.to ?? from,
   ) {
-    if (
-      !files.length ||
-      preparation.current ||
-      queuedInput?.pending ||
-      queuedInput?.locked
-    )
-      return;
+    if (files.length) void insertComposerParts(files.map(filePart), from, to);
+    if (upload.current) upload.current.value = "";
+  }
+
+  function pasteComposer(payload: ComposerClipboard, from: number, to: number) {
+    void insertComposerParts(payload, from, to);
+  }
+
+  async function insertComposerParts(
+    input: InsertPart[] | ComposerClipboard,
+    from: number,
+    to: number,
+  ) {
+    const locked = () =>
+      !!preparation.current ||
+      inputLocked.current ||
+      draft.submission.kind === "pending" ||
+      draft.submission.kind === "unknown" ||
+      !!draft.replacement;
+    if (locked() || composing.current) return;
     setError("");
-    try {
-      const attachments = attachmentSelections(draft.doc);
-      // A pointer drop or a partial DOM selection can land inside a widget.
-      for (const item of attachments) {
-        if (item.from < from && from < item.to)
-          from = from === to ? item.to : item.from;
-        if (item.from < to && to < item.to) to = item.to;
+    importing.current?.abort();
+    const controller = new AbortController();
+    importing.current = controller;
+    const signal = transport.signal
+      ? AbortSignal.any([controller.signal, transport.signal])
+      : controller.signal;
+    const doc = draft.doc;
+    const incarnation = draft.draftId;
+    const view = editor.current;
+    const text = doc.getText("text");
+    const registry = doc.getMap<string>("attachments");
+    const clipboard = !Array.isArray(input);
+    const active = () =>
+      !signal.aborted &&
+      editor.current === view &&
+      draft.doc === doc &&
+      !locked() &&
+      (incarnation === undefined || draft.draftId === incarnation);
+    const expand = (start: number, end: number) => {
+      for (const item of attachmentSelections(draft.doc)) {
+        if (item.from < start && start < item.to)
+          start = start === end ? item.to : item.from;
+        if (item.from < end && end < item.to) end = item.to;
       }
-      const remaining = attachments.filter(
-        (item) => item.to <= from || item.from >= to,
+      return { from: start, to: end };
+    };
+    // Preserve the selected text (and caret intent) while authenticated source
+    // reads are in flight, without holding stale absolute offsets across CRDT edits.
+    const anchors = {
+      start: Y.createRelativePositionFromTypeIndex(text, from),
+      end: Y.createRelativePositionFromTypeIndex(
+        text,
+        to,
+        from === to ? 0 : -1,
+      ),
+      value: text.toString().slice(from, to),
+    };
+    const position = () => {
+      if (!active()) return;
+      const start = Y.createAbsolutePositionFromRelativePosition(
+        anchors.start,
+        doc,
       );
-      if (remaining.length + files.length > 8) {
-        setError("Select up to eight attachments.");
+      const end = Y.createAbsolutePositionFromRelativePosition(
+        anchors.end,
+        doc,
+      );
+      const selection = view?.state.selection.main;
+      if (
+        !start ||
+        !end ||
+        start.index > end.index ||
+        text.toString().slice(start.index, end.index) !== anchors.value ||
+        (clipboard &&
+          selection &&
+          (selection.from !== start.index || selection.to !== end.index))
+      )
         return;
-      }
-      const total =
-        remaining.reduce((size, { key, id }) => {
-          const retained = queries.getQueryData<Schema<"ThreadAttachment">>([
-            "thread",
-            threadId,
-            "attachment",
-            id,
-          ]);
-          return (
-            size + (retained?.size ?? draft.uploads.get(key)?.file.size ?? 0)
+      return expand(start.index, end.index);
+    };
+    const unavailable = () =>
+      new Error(
+        t(
+          "Couldn't paste all attachments. Copy the selection again or paste as plain text.",
+        ),
+      );
+    const metadata = new Map<string, Promise<Schema<"ThreadAttachment">>>();
+    const resolvedMetadata = new Map<string, Schema<"ThreadAttachment">>();
+    const readMetadata = (source: string, id: string) => {
+      const record = `${source}/${id}`;
+      const pending =
+        metadata.get(record) ??
+        attachmentMetadata(source, id, signal)
+          .then((value) => {
+            resolvedMetadata.set(record, value);
+            return value;
+          })
+          .catch((failure: unknown) => {
+            throw clipboard ? unavailable() : failure;
+          });
+      metadata.set(record, pending);
+      return pending;
+    };
+    const sizeOfTarget = (key: string, id: string | undefined) => {
+      const upload = draft.uploads.get(key);
+      if (upload) return upload.file.size;
+      if (!isReadyAttachment(id)) return 0;
+      return (
+        cachedMetadata(id)?.size ??
+        resolvedMetadata.get(`${threadId}/${id}`)?.size ??
+        readMetadata(threadId, id).then((item) => item.size)
+      );
+    };
+    const moved = () =>
+      new Error(
+        t(
+          "The selection changed before the attachments were ready. Paste again where you want them.",
+        ),
+      );
+    try {
+      const replacing = expand(from, to);
+      const remaining = () =>
+        attachmentSelections(draft.doc).filter(
+          (item) => item.to <= replacing.from || item.from >= replacing.to,
+        );
+      const count = Array.isArray(input)
+        ? input.length
+        : input.parts.filter((part) => part.kind === "attachment").length;
+      if (remaining().length + count > maxComposerAttachments)
+        throw new Error(t("Select up to eight attachments."));
+
+      let parts: InsertPart[];
+      if (Array.isArray(input)) parts = input;
+      else {
+        const sameThread = input.thread === threadId;
+        const sameDraft =
+          sameThread &&
+          input.draft === (incarnation ?? doc.guid) &&
+          input.parts.every(
+            (part) => part.kind === "text" || registry.has(part.key),
           );
-        }, 0) + files.reduce((size, file) => size + file.size, 0);
-      if (total > 20 * 1024 * 1024) {
-        setError("Selected attachments exceed 20 MiB.");
-        return;
+        const reads = new Map<string, Promise<File>>();
+        parts = await Promise.all(
+          input.parts.map(async (part): Promise<InsertPart> => {
+            if (part.kind === "text") return part.text.replaceAll("\ufffc", "");
+            const { key, source } = part;
+            if (
+              sameDraft &&
+              (isReadyAttachment(registry.get(key)) || draft.uploads.has(key))
+            )
+              return { key, size: await sizeOfTarget(key, registry.get(key)) };
+            if (source.kind === "local") {
+              const file = getClipboardFile(transport, input.ticket, key);
+              if (file) return filePart(file);
+            }
+            if (source.kind !== "ready") throw unavailable();
+            const id = source.id;
+            const item =
+              (sameThread ? cachedMetadata(id) : undefined) ??
+              (await readMetadata(input.thread, id));
+            if (sameThread) return { id, size: item.size };
+            return {
+              name: item.name,
+              size: item.size,
+              file: () => {
+                let pending = reads.get(id);
+                if (!pending) {
+                  pending = transport
+                    .fetch(attachmentPath(input.thread, id), { signal })
+                    .then((response) => response.blob())
+                    .then((blob) => {
+                      if (blob.size !== item.size) throw unavailable();
+                      return new File([blob], item.name, {
+                        type: item.media_type,
+                      });
+                    })
+                    .catch(() => {
+                      throw unavailable();
+                    });
+                  reads.set(id, pending);
+                }
+                return pending;
+              },
+            };
+          }),
+        );
       }
-      for (const file of files)
-        if (file.size > 10 * 1024 * 1024) {
-          setError("{{name}} exceeds 10 MiB.", { name: file.name });
-          return;
+      for (const part of parts) {
+        if (typeof part !== "string" && part.size > maxComposerFileBytes)
+          throw new Error(
+            "name" in part
+              ? t("{{name}} exceeds 10 MiB.", { name: part.name })
+              : t("An attachment exceeds 10 MiB."),
+          );
+      }
+      const incoming = parts.reduce(
+        (sum, part) => sum + (typeof part === "string" ? 0 : part.size),
+        0,
+      );
+      const validateTarget = (range: { from: number; to: number }) => {
+        const kept = attachmentSelections(draft.doc).filter(
+          (item) => item.to <= range.from || item.from >= range.to,
+        );
+        if (kept.length + count > maxComposerAttachments)
+          throw new Error(t("Select up to eight attachments."));
+        return kept.map(({ key, id }) => sizeOfTarget(key, id));
+      };
+      const assertSize = (sizes: number[]) => {
+        if (
+          incoming + sizes.reduce((total, size) => total + size, 0) >
+          maxComposerAttachmentBytes
+        )
+          throw new Error(t("Selected attachments exceed 20 MiB."));
+      };
+      const range = position();
+      if (!range) throw moved();
+      const retained = validateTarget(range);
+      assertSize(
+        retained.every((value) => typeof value === "number")
+          ? retained
+          : await Promise.all(retained),
+      );
+      const resolvePart = (part: InsertPart) => {
+        if (typeof part === "string" || "key" in part || "id" in part)
+          return part;
+        const file = part.file();
+        return file instanceof File
+          ? { file }
+          : file.then((ready) => ({ file: ready }));
+      };
+      const resolved = parts.map(resolvePart);
+      const ready = resolved.every((part) => !(part instanceof Promise))
+        ? resolved
+        : await Promise.all(resolved);
+      const current = position();
+      if (!current) throw moved();
+      const sizes = validateTarget(current);
+      // Newly inserted peers may have changed the destination while bytes loaded.
+      // Don't start another await after the last position/selection check.
+      if (!sizes.every((value) => typeof value === "number")) {
+        void Promise.allSettled(sizes);
+        throw moved();
+      }
+      assertSize(sizes);
+
+      const pending: { key: string; file: File }[] = [];
+      const entries: [string, string][] = [];
+      let insert = "";
+      for (const part of ready) {
+        if (typeof part === "string") insert += part;
+        else if ("key" in part) {
+          if (!registry.has(part.key)) throw unavailable();
+          insert += attachmentToken(part.key);
+        } else {
+          const key = `inline-${crypto.randomUUID()}`;
+          entries.push([key, "id" in part ? part.id : "pending"]);
+          if ("file" in part) pending.push({ key, file: part.file });
+          insert += attachmentToken(key);
         }
-      // Replace the selection and reserve all positions as one undoable edit.
-      let at = from;
-      const pending = draft.doc.transact(() => {
-        if (to > from) draft.doc.getText("text").delete(from, to - from);
-        return files.map((file) => {
-          const key = draft.addAttachment("pending", at);
+      }
+      draft.undo.stopCapturing();
+      doc.transact(() => {
+        for (const [key, id] of entries) registry.set(key, id);
+        for (const { key, file } of pending)
           draft.uploads.set(key, {
             file,
             status: local && !queuedInput ? "staged" : "pending",
           });
-          at += attachmentToken(key).length;
-          return { key, file };
-        });
+        if (current.to > current.from)
+          text.delete(current.from, current.to - current.from);
+        text.insert(current.from, insert);
       });
       draft.undo.stopCapturing();
-      editor.current?.dispatch({
-        selection: { anchor: at },
-        scrollIntoView: true,
+      view?.dispatch({
+        selection: { anchor: current.from + insert.length },
+        scrollIntoView: !clipboard || view.hasFocus,
       });
-      editor.current?.focus();
+      if (!clipboard) view?.focus();
       if (!local || queuedInput)
-        await Promise.all(pending.map(({ key, file }) => uploadOne(key, file)));
-      else draft.notify();
+        void Promise.all(pending.map(({ key, file }) => uploadOne(key, file)));
     } catch (failure) {
-      setError(
-        failure instanceof Error ? failure.message : "Upload failed.",
-        undefined,
-        failure instanceof Error,
-      );
+      if (
+        !signal.aborted &&
+        editor.current === view &&
+        draft.doc === doc &&
+        !locked()
+      )
+        setError(
+          failure instanceof Error ? failure.message : unavailable().message,
+          undefined,
+          true,
+        );
     } finally {
-      if (upload.current) upload.current.value = "";
+      controller.abort();
+      if (importing.current === controller) importing.current = null;
     }
   }
   function showAttachment(id: string, attachment?: Schema<"ThreadAttachment">) {
@@ -1602,6 +1864,7 @@ export function Composer({
               prediction={prediction}
               onComposition={(active) => {
                 composing.current = active;
+                if (active) importing.current?.abort();
                 setComposing(active);
                 if (!active && !isPageVisible())
                   queueMicrotask(() => draft.notify());
@@ -1622,8 +1885,7 @@ export function Composer({
                     setDrawerPreview(null);
                     setImagePreview({
                       kind: "local",
-                      name: file.name,
-                      url: URL.createObjectURL(file),
+                      file,
                     });
                   } else {
                     setImagePreview(null);
@@ -1631,6 +1893,8 @@ export function Composer({
                   }
                 },
                 upload: uploadFiles,
+                paste: pasteComposer,
+                clipboardError: (message) => setError(message, undefined, true),
                 retry: (key) => {
                   const item = draft.uploads.get(key);
                   if (
@@ -1867,9 +2131,10 @@ export function Composer({
         />
       )}
       {imagePreview?.kind === "local" && (
-        <ImagePreview
-          src={imagePreview.url}
-          name={imagePreview.name}
+        <AttachmentImagePreview
+          blob={imagePreview.file}
+          name={imagePreview.file.name}
+          mediaType={imagePreview.file.type}
           close={() => setImagePreview(null)}
         />
       )}

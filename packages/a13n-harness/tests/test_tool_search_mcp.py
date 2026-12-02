@@ -44,19 +44,22 @@ async def _http_mcp(server: FastMCP, *, json_response: bool = True):
         listener.listen()
         port = listener.getsockname()[1]
         app = server.http_app(path="/mcp", stateless_http=True, json_response=json_response)
-        http = uvicorn.Server(uvicorn.Config(app, log_level="error", access_log=False))
-        task = asyncio.create_task(http.serve(sockets=[listener]))
-        try:
-            async with asyncio.timeout(10):
-                while not http.started:
-                    if task.done():
-                        task.result()
-                    await asyncio.sleep(0.01)
-            yield f"http://127.0.0.1:{port}/mcp"
-        finally:
-            http.should_exit = True
-            async with asyncio.timeout(10):
-                await task
+        started = asyncio.Event()
+
+        class ReadyServer(uvicorn.Server):
+            async def startup(self, sockets=None):
+                await super().startup(sockets=sockets)
+                started.set()
+
+        http = ReadyServer(uvicorn.Config(app, log_level="error", access_log=False))
+        async with asyncio.TaskGroup() as tasks:
+            task = tasks.create_task(http.serve(sockets=[listener]))
+            try:
+                await asyncio.wait_for(started.wait(), 10)
+                yield f"http://127.0.0.1:{port}/mcp"
+            finally:
+                http.should_exit = True
+                await asyncio.wait_for(task, 10)
 
 
 @pytest.mark.parametrize("codeact", [False, True])

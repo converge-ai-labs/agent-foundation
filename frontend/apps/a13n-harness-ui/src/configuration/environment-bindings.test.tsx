@@ -1,7 +1,14 @@
 // @vitest-environment jsdom
 import { useState } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router";
@@ -374,7 +381,7 @@ it("adds directories inside an existing environment and applies access changes t
   expect(
     screen.getAllByRole("region", { name: "Build machine environment" }),
   ).toHaveLength(1);
-  expect(screen.getByText("Read only - 2 directories")).toBeTruthy();
+  expect(screen.getByText("Read only · 2 directories")).toBeTruthy();
   await user.click(
     screen.getByRole("button", { name: "Edit Build machine environment" }),
   );
@@ -401,6 +408,29 @@ it("adds directories inside an existing environment and applies access changes t
   expect(
     JSON.parse(screen.getByTestId("selection").textContent!).bindings,
   ).toHaveLength(2);
+});
+
+it("summarizes custom remote policy without exposing the internal alias", async () => {
+  mount(
+    <Fields
+      initial={[
+        {
+          ...binding,
+          alias: "internal-build-route",
+          permission_ceiling: { operations: [readOnly[0]] },
+          session: { working_directory: "/workspace" },
+        },
+      ]}
+    />,
+  );
+  const card = within(
+    await screen.findByRole("region", { name: "Build machine environment" }),
+  );
+  expect(card.getByText(/Custom permissions: 1 allowed action/)).toBeTruthy();
+  expect(
+    card.getByText(/Custom network and access rules are kept/),
+  ).toBeTruthy();
+  expect(card.queryByText(/internal-build-route/)).toBeNull();
 });
 
 it("retains an invalid alias and remote path while translating the validation error", async () => {

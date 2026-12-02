@@ -57,6 +57,47 @@ async def inventory(runtime: KubernetesRuntime) -> list[dict[str, Any]]:
     return records
 
 
+async def set_pod_finalizer(runtime: KubernetesRuntime, resource: Resource, finalizer: str, *, present: bool) -> bool:
+    """Change only this finalizer on the named Pod UID; False means that Pod no longer exists."""
+    from kubernetes_asyncio.client import CoreV1Api
+    from kubernetes_asyncio.client.exceptions import ApiException
+
+    assert resource.kind == "Pod" and resource.uid is not None
+    core = CoreV1Api(runtime.api)
+    async with asyncio.timeout(30):
+        while True:
+            pod = await runtime.get("Pod", resource.name)
+            if pod is None or pod["metadata"]["uid"] != resource.uid:
+                return False
+            metadata = pod["metadata"]
+            finalizers = metadata.get("finalizers", [])
+            if (finalizer in finalizers) == present:
+                return True
+            changed = [*finalizers, finalizer] if present else [name for name in finalizers if name != finalizer]
+            try:
+                await core.patch_namespaced_pod(
+                    resource.name,
+                    runtime.connection.namespace,
+                    {
+                        "metadata": {
+                            "uid": resource.uid,
+                            "resourceVersion": metadata["resourceVersion"],
+                            "finalizers": changed,
+                        }
+                    },
+                    _content_type="application/merge-patch+json",
+                )
+            except ApiException as error:
+                if error.status == 404:
+                    return False
+                if error.status != 409:
+                    raise
+                # Pod status also advances resourceVersion; fetch fresh metadata before retrying.
+                await asyncio.sleep(0.1)
+            else:
+                return True
+
+
 async def cleanup(
     runtime: KubernetesRuntime, resources: list[Resource], *, delete_storage: bool, confirmed: bool
 ) -> list[dict[str, str]]:

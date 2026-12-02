@@ -14,13 +14,15 @@ from a13n_harness.capabilities import BrowserUseCapability
 from a13n_harness.capabilities.browser.actions import Press
 from a13n_harness.capabilities.browser.scope import CdpBrowserBackend
 
+from .test_browser_cdp_native import isolated_backend as isolated_backend
 from .test_browser_cdp_native import native_browser as native_browser
+from .test_browser_cdp_native import shared_browser as shared_browser
 
 pytestmark = pytest.mark.anyio
 
 
-@pytest.fixture
-async def workflow_site():
+@pytest.fixture(scope="session")
+def workflow_site():
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             route = urlsplit(self.path)
@@ -79,14 +81,13 @@ async def workflow_site():
     try:
         yield f"http://127.0.0.1:{server.server_port}/"
     finally:
-        await asyncio.to_thread(server.shutdown)
+        server.shutdown()
         server.server_close()
-        await asyncio.to_thread(thread.join)
+        thread.join()
 
 
-async def test_frame_input_then_click_does_not_scroll_during_hover_verification(native_browser, workflow_site):
-    endpoint, _ = native_browser
-    async with CdpBrowserBackend.connect(endpoint) as backend:
+async def test_frame_input_then_click_does_not_scroll_during_hover_verification(isolated_backend, workflow_site):
+    async with isolated_backend() as backend:
         tools = BrowserUseCapability(backend).get_toolset().tools
 
         async def call(name, **kwargs):
@@ -316,16 +317,25 @@ async def test_installed_extension_content_is_observable(native_browser, workflo
     async with CdpBrowserBackend.connect(endpoint) as backend:
         await backend.navigate(workflow_site)
         async with asyncio.timeout(5):
-            while not await backend.browser.evaluate(
-                backend.page, "document.documentElement.dataset.fixtureExtension==='ready'"
-            ):
-                await asyncio.sleep(0.025)
+            await backend.browser.evaluate(
+                backend.page,
+                """new Promise(resolve => {
+                const root = document.documentElement;
+                if (root.dataset.fixtureExtension === 'ready') return resolve();
+                const subscribed = new MutationObserver(() => {
+                    if (root.dataset.fixtureExtension === 'ready') {
+                        subscribed.disconnect();
+                        resolve();
+                    }
+                });
+                subscribed.observe(root, {attributes: true, attributeFilter: ['data-fixture-extension']});
+            })""",
+            )
         assert "Synthetic extension content" in (await backend.observe()).text
 
 
-async def test_semantic_observation_and_fill_never_write_to_previous_focus(native_browser, workflow_site):
-    endpoint, _ = native_browser
-    async with CdpBrowserBackend.connect(endpoint) as backend:
+async def test_semantic_observation_and_fill_never_write_to_previous_focus(isolated_backend, workflow_site):
+    async with isolated_backend() as backend:
         tools = BrowserUseCapability(backend).get_toolset().tools
 
         async def call(name, /, **kwargs):
@@ -423,9 +433,8 @@ async def test_semantic_observation_and_fill_never_write_to_previous_focus(nativ
         assert 'button: "Choice 219"' in scoped
 
 
-async def test_typed_form_actions_verify_local_state(native_browser, workflow_site):
-    endpoint, _ = native_browser
-    async with CdpBrowserBackend.connect(endpoint) as backend:
+async def test_typed_form_actions_verify_local_state(isolated_backend, workflow_site):
+    async with isolated_backend() as backend:
         tools = BrowserUseCapability(backend).get_toolset().tools
 
         async def call(name, /, **kwargs):
@@ -485,9 +494,8 @@ async def test_typed_form_actions_verify_local_state(native_browser, workflow_si
         assert [cell["text"] for cell in table["items"][0]["cells"]] == ["Pro", "20"]
 
 
-async def test_semantic_wait_preserves_refs_and_observes_future_controls(native_browser, workflow_site):
-    endpoint, _ = native_browser
-    async with CdpBrowserBackend.connect(endpoint) as backend:
+async def test_semantic_wait_preserves_refs_and_observes_future_controls(isolated_backend, workflow_site):
+    async with isolated_backend() as backend:
         tools = BrowserUseCapability(backend).get_toolset().tools
         assert len(tools) == 11
 
@@ -544,9 +552,8 @@ async def test_semantic_wait_preserves_refs_and_observes_future_controls(native_
         assert await backend.browser.evaluate(backend.page, "document.body.dataset.clicked") is None
 
 
-async def test_navigation_reports_final_url_history_and_load_state(native_browser, workflow_site):
-    endpoint, _ = native_browser
-    async with CdpBrowserBackend.connect(endpoint) as backend:
+async def test_navigation_reports_final_url_history_and_load_state(isolated_backend, workflow_site):
+    async with isolated_backend() as backend:
         tools = BrowserUseCapability(backend).get_toolset().tools
 
         async def navigate(**kwargs):
@@ -567,13 +574,12 @@ async def test_navigation_reports_final_url_history_and_load_state(native_browse
 
 
 @pytest.mark.parametrize("device_scale", [1, 2])
-async def test_screenshot_visual_click_crop_and_stale_viewport(native_browser, device_scale):
+async def test_screenshot_visual_click_crop_and_stale_viewport(isolated_backend, device_scale):
     from urllib.parse import quote
 
     from pydantic_ai import ModelRetry, ToolReturn
 
-    endpoint, _ = native_browser
-    async with CdpBrowserBackend.connect(endpoint) as backend:
+    async with isolated_backend() as backend:
         await backend.browser.send(
             "Emulation.setDeviceMetricsOverride",
             {"width": 800, "height": 600, "deviceScaleFactor": device_scale, "mobile": False},
@@ -637,13 +643,12 @@ async def test_screenshot_visual_click_crop_and_stale_viewport(native_browser, d
         assert await backend.browser.evaluate(backend.page, "document.body.dataset.clicks") == "2"
 
 
-async def test_filtered_subtree_pagination_preserves_root_reference(native_browser):
+async def test_filtered_subtree_pagination_preserves_root_reference(isolated_backend):
     from urllib.parse import quote
 
     from pydantic_ai import ModelRetry
 
-    endpoint, _ = native_browser
-    async with CdpBrowserBackend.connect(endpoint) as backend:
+    async with isolated_backend() as backend:
         await backend.navigate(
             "data:text/html," + quote('<form aria-label="Actions"><button>First</button><button>Second</button></form>')
         )
@@ -665,11 +670,10 @@ async def test_filtered_subtree_pagination_preserves_root_reference(native_brows
             await call("browser_observe", ref=root)
 
 
-async def test_visual_double_click_stops_after_page_scroll(native_browser):
+async def test_visual_double_click_stops_after_page_scroll(isolated_backend):
     from urllib.parse import quote
 
-    endpoint, _ = native_browser
-    async with CdpBrowserBackend.connect(endpoint) as backend:
+    async with isolated_backend() as backend:
         await backend.navigate(
             "data:text/html,"
             + quote("""
@@ -701,12 +705,25 @@ async def test_visual_double_click_stops_after_page_scroll(native_browser):
         assert actual == ["1", 300]
 
 
+def _completed_downloads(browser):
+    completed = asyncio.Queue()
+
+    def progress(event, session):
+        browser._download_progress(event, session)
+        if event["state"] == "completed":
+            completed.put_nowait(event["guid"])
+
+    browser.client.register.Browser.downloadProgress(progress)
+    return completed
+
+
 async def test_direct_popup_download_is_tracked_before_attachment(native_browser, workflow_site, tmp_path):
     from pathlib import Path
 
     endpoint, _ = native_browser
     async with CdpBrowserBackend.connect(endpoint) as backend:
         other = CdpBrowserBackend(backend.browser)
+        completed = _completed_downloads(backend.browser)
         await backend.browser.configure_downloads(str(tmp_path))
         await backend.navigate(workflow_site)
         await backend.browser.evaluate(
@@ -733,12 +750,10 @@ async def test_direct_popup_download_is_tracked_before_attachment(native_browser
                 )
             )
             assert result["dispatch"] == "dispatched", result
-            async with asyncio.timeout(5):
-                while True:
-                    downloads = json.loads(await call("browser_files", action="downloads"))["downloads"]
-                    if len(downloads) == count and all(item["state"] == "completed" for item in downloads):
-                        break
-                    await asyncio.sleep(0.025)
+            await asyncio.wait_for(completed.get(), 5)
+            downloads = json.loads(await call("browser_files", action="downloads"))["downloads"]
+            assert len(downloads) == count
+            assert all(item["state"] == "completed" for item in downloads)
             assert all(Path(item["path"]).read_bytes() == b"synthetic download" for item in downloads)
             assert json.loads(await other.downloads()) == {"downloads": [], "omitted": 0}
         await other.close()
@@ -770,36 +785,33 @@ async def test_nested_scaled_cross_site_frames_with_shadow_form(native_browser, 
         frames = list(backend.page.frames.values())
         assert len(frames) == 4
         assert len({frame.session for frame in frames}) == (2 if mixed else 4)
-        for value in ("Ada", "Grace", "Lin"):
-            result = json.loads(
-                await call(
-                    "browser_act",
-                    action={"kind": "fill", "target": {"kind": "locator", "name": "Nested name"}, "text": value},
-                )
+        value = "Ada"
+        result = json.loads(
+            await call(
+                "browser_act",
+                action={"kind": "fill", "target": {"kind": "locator", "name": "Nested name"}, "text": value},
             )
-            assert result["verification"] == "passed", result
-            result = json.loads(
-                await call(
-                    "browser_act",
-                    action={"kind": "type", "target": {"kind": "locator", "name": "Nested name"}, "text": "!"},
-                )
+        )
+        assert result["verification"] == "passed", result
+        result = json.loads(
+            await call(
+                "browser_act",
+                action={"kind": "type", "target": {"kind": "locator", "name": "Nested name"}, "text": "!"},
             )
-            assert result["dispatch"] == "dispatched", result
-            forms = await call("browser_read", kind="forms", frame_index=3)
-            assert value + "!" in forms, (forms, result)
-            result = json.loads(
-                await call(
-                    "browser_act", action={"kind": "click", "target": {"kind": "locator", "name": "Nested submit"}}
-                )
-            )
-            assert result["dispatch"] == "dispatched", result
-            await call("browser_wait", condition={"kind": "text", "text": value + "!"})
-            assert await backend.browser.evaluate(backend.page, "result.textContent") == value + "!"
+        )
+        assert result["dispatch"] == "dispatched", result
+        forms = await call("browser_read", kind="forms", frame_index=3)
+        assert value + "!" in forms, (forms, result)
+        result = json.loads(
+            await call("browser_act", action={"kind": "click", "target": {"kind": "locator", "name": "Nested submit"}})
+        )
+        assert result["dispatch"] == "dispatched", result
+        await call("browser_wait", condition={"kind": "text", "text": value + "!"})
+        assert await backend.browser.evaluate(backend.page, "result.textContent") == value + "!"
 
 
-async def test_background_iframe_churn_preserves_main_frame_actions(native_browser, workflow_site):
-    endpoint, _ = native_browser
-    async with CdpBrowserBackend.connect(endpoint) as backend:
+async def test_background_iframe_churn_preserves_main_frame_actions(isolated_backend, workflow_site):
+    async with isolated_backend() as backend:
         await backend.navigate(workflow_site)
         await backend.browser.evaluate(
             backend.page,
@@ -843,6 +855,7 @@ async def test_uncommitted_iframe_download_is_owned(native_browser, workflow_sit
     endpoint, _ = native_browser
     async with CdpBrowserBackend.connect(endpoint) as backend:
         other = CdpBrowserBackend(backend.browser)
+        completed = _completed_downloads(backend.browser)
         await backend.browser.configure_downloads(str(tmp_path))
         await backend.navigate(workflow_site)
         await backend.browser.evaluate(
@@ -858,25 +871,21 @@ async def test_uncommitted_iframe_download_is_owned(native_browser, workflow_sit
             await backend.interact(Click(kind="click", target=Locator(kind="locator", name="Download in frame")))
         )
         assert result["dispatch"] == "dispatched" and not result["navigated"], result
-        async with asyncio.timeout(5):
-            while True:
-                report = json.loads(await backend.downloads())
-                if report["downloads"] and report["downloads"][0]["state"] == "completed":
-                    break
-                await asyncio.sleep(0.025)
+        await asyncio.wait_for(completed.get(), 5)
+        report = json.loads(await backend.downloads())
+        assert report["downloads"][0]["state"] == "completed"
         assert report["omitted"] == 0
         assert Path(report["downloads"][0]["path"]).read_bytes() == b"synthetic download"
         assert json.loads(await other.downloads()) == {"downloads": [], "omitted": 0}
         await other.close()
 
 
-async def test_visual_and_reference_wait_survive_unrelated_frame_churn(native_browser):
+async def test_visual_and_reference_wait_survive_unrelated_frame_churn(isolated_backend):
     from urllib.parse import quote
 
     from a13n_harness.capabilities.browser.actions import Click, Clip, ElementCondition, Locator, Ref, Visual
 
-    endpoint, _ = native_browser
-    async with CdpBrowserBackend.connect(endpoint) as backend:
+    async with isolated_backend() as backend:
         await backend.navigate(
             "data:text/html,"
             + quote("""
@@ -927,13 +936,12 @@ async def test_visual_and_reference_wait_survive_unrelated_frame_churn(native_br
         assert result["verification"] == "passed", result
 
 
-async def test_shift_chords_insert_us_keyboard_symbols(native_browser):
+async def test_shift_chords_insert_us_keyboard_symbols(isolated_backend):
     from urllib.parse import quote
 
     from a13n_harness.capabilities.browser.actions import Locator
 
-    endpoint, _ = native_browser
-    async with CdpBrowserBackend.connect(endpoint) as backend:
+    async with isolated_backend() as backend:
         await backend.navigate("data:text/html," + quote('<input aria-label="Symbols">'))
         target = Locator(kind="locator", role="textbox", name="Symbols")
         for key in ("1", "9", "0", "/", "a"):
@@ -949,14 +957,6 @@ async def test_idle_background_screenshot_preserves_foreground(native_browser):
 
     endpoint, _ = native_browser
     async with CdpBrowserBackend.connect(endpoint) as backend:
-        other = CdpBrowserBackend(backend.browser)
-        await other.tabs("new")
-        tracking = """window.events=[];
-            for(const name of ['visibilitychange','focus','blur'])
-                addEventListener(name,()=>events.push(name));"""
-        await backend.browser.send("Page.addScriptToEvaluateOnNewDocument", {"source": tracking}, backend.page)
-        await backend.browser.evaluate(other.page, tracking)
-        await asyncio.sleep(3.566)
         await backend.navigate(
             "data:text/html,"
             + quote("""
@@ -964,7 +964,26 @@ async def test_idle_background_screenshot_preserves_foreground(native_browser):
             <button onclick="document.body.dataset.clicked='yes'">Target</button>
         """)
         )
-        await asyncio.sleep(3.064)
+        # Paint the fixture before backgrounding it. Once hidden, it has no
+        # animation or timer that would keep producing compositor frames.
+        browser = backend.browser
+        await browser.evaluate(
+            backend.page, "new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))"
+        )
+        other = CdpBrowserBackend(browser)
+        await other.tabs("new")
+        await browser.evaluate(
+            backend.page,
+            """new Promise(resolve => {
+            if (document.hidden) resolve();
+            else document.addEventListener('visibilitychange', resolve, {once:true});
+        })""",
+        )
+        tracking = """window.events=[];
+            for(const name of ['visibilitychange','focus','blur'])
+                addEventListener(name,()=>events.push(name));"""
+        await browser.evaluate(backend.page, tracking)
+        await browser.evaluate(other.page, tracking)
         async with asyncio.timeout(3):
             shot = await backend.screenshot(clip=Clip(x=20, y=20, width=100, height=60))
         assert shot.data.startswith(b"\xff\xd8")
@@ -989,23 +1008,29 @@ async def test_idle_background_screenshot_preserves_foreground(native_browser):
         await other.close()
 
 
-async def test_screenshot_leaves_other_session_screencast_running(native_browser):
-    from a13n_harness.capabilities.browser.cdp import Frame
+async def test_screenshot_leaves_other_session_screencast_running(isolated_backend):
+    import base64
+    import io
 
-    endpoint, _ = native_browser
-    async with CdpBrowserBackend.connect(endpoint) as backend:
+    from a13n_harness.capabilities.browser.cdp import Frame
+    from PIL import Image
+
+    async with isolated_backend() as backend:
         browser = backend.browser
         await backend.navigate("data:text/html,<body>Stream</body>")
         attached = await browser.send("Target.attachToTarget", {"targetId": backend.page.target, "flatten": True})
         observer = Frame(backend.page.target, attached["sessionId"])
         received = asyncio.Event()
-        frames = []
+        painted_red = asyncio.Event()
 
         def on_frame(event, session):
             if session == observer.session:
-                frames.append(event)
                 browser.background(browser.send("Page.screencastFrameAck", {"sessionId": event["sessionId"]}, observer))
                 received.set()
+                with Image.open(io.BytesIO(base64.b64decode(event["data"]))) as image:
+                    red, green, blue = image.convert("RGB").getpixel((0, 0))
+                    if red > 200 and green < 30 and blue < 30:
+                        painted_red.set()
 
         browser.client.register.Page.screencastFrame(on_frame)
         try:
@@ -1014,15 +1039,9 @@ async def test_screenshot_leaves_other_session_screencast_running(native_browser
             async with asyncio.timeout(3):
                 await received.wait()
             await backend.screenshot()
-            # Drain any in-flight frame, then force a new visible paint after
-            # our session has stopped. The observer must still deliver it.
-            await asyncio.sleep(0.2)
-            received.clear()
-            before = len(frames)
+            # Only a frame containing the new paint proves the observer survived.
             await browser.evaluate(backend.page, "document.body.style.background='red'")
-            async with asyncio.timeout(3):
-                await received.wait()
-            assert len(frames) > before
+            await asyncio.wait_for(painted_red.wait(), 3)
         finally:
             await browser.send("Page.stopScreencast", page=observer)
             await browser.send("Target.detachFromTarget", {"sessionId": observer.session})

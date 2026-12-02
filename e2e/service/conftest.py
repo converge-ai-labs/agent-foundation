@@ -1,10 +1,11 @@
 """Shared Service processes, isolated workspaces, and dedicated stacks for process faults."""
 
 import asyncio
+import json
 import re
 from collections.abc import AsyncIterator, Generator, Iterator
 from contextlib import ExitStack, contextmanager
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 import httpx2
@@ -18,6 +19,7 @@ from dev.fixtures.process import fixture_process
 
 from .api import Workspace, eventually, expect
 from .scripted import ScriptedModel
+from .selection import LANES, Journey
 from .stack import (
     EMAIL,
     PASSWORD,
@@ -34,6 +36,8 @@ from .stack import (
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
+    parser.addoption("--lane", choices=sorted(LANES), help="Run one CI journey lane")
+    parser.addoption("--inventory", type=Path, help="Write the journey inventory during --collect-only")
     parser.addoption(
         "--require-all",
         action="store_true",
@@ -47,6 +51,10 @@ def pytest_addoption(parser: pytest.Parser) -> None:
 
 
 def pytest_configure(config: pytest.Config) -> None:
+    if config.getoption("--inventory") and not config.getoption("collectonly"):
+        raise pytest.UsageError("--inventory requires --collect-only")
+    config.addinivalue_line("markers", "ci_lane(name): explicitly assign a journey to a CI lane")
+    config.addinivalue_line("markers", "worker_fault: journey that replaces one worker on the dedicated fault stack")
     config.addinivalue_line("markers", "kubernetes: a journey on an explicitly configured development cluster")
     config.addinivalue_line("markers", "hosted(type): a journey on a hosted sandbox vendor, run only when asked for")
     config.addinivalue_line(
@@ -55,21 +63,35 @@ def pytest_configure(config: pytest.Config) -> None:
     )
 
 
+def journey(item: pytest.Item) -> Journey:
+    hosted = item.get_closest_marker("hosted")
+    lane = item.get_closest_marker("ci_lane")
+    return Journey(
+        item.nodeid,
+        lane.args[0] if lane else None,
+        bool(item.get_closest_marker("kubernetes")),
+        hosted.args[0] if hosted else None,
+    )
+
+
+@pytest.hookimpl(tryfirst=True)
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
-    """Hosted journeys run only when asked for: with `--hosted`, a `-m` expression naming the `hosted` marker, or a
-    `-k` expression naming the journey's vendor type; any other selection leaves them out."""
     named = set(re.findall(r"\w+", config.getoption("keyword") or ""))
     markers = set(re.findall(r"\w+", config.getoption("markexpr") or ""))
     hosted = config.getoption("--hosted") or "hosted" in markers
+    lane = config.getoption("--lane")
+    collected = {item: journey(item) for item in items}
+    if (inventory := config.getoption("--inventory")) is not None:
+        inventory.write_text(json.dumps([asdict(entry) for entry in collected.values()]))
     left_out = [
         item
-        for item in items
-        if ((marker := item.get_closest_marker("hosted")) and not hosted and marker.args[0] not in named)
-        or (item.get_closest_marker("kubernetes") and "kubernetes" not in named | markers)
+        for item, entry in collected.items()
+        if not entry.enabled(lane=lane, hosted=hosted, named=named, markers=markers)
     ]
     if left_out:
         config.hook.pytest_deselected(items=left_out)
-        items[:] = [item for item in items if item not in left_out]
+        excluded = set(left_out)
+        items[:] = [item for item in items if item not in excluded]
 
 
 @pytest.hookimpl(wrapper=True)
@@ -119,7 +141,7 @@ class Stack:
 
     async def start_worker(self, worker: ServiceProcess) -> None:
         """Start a deferred worker after the intended worker has claimed the run."""
-        assert worker.process is None, "worker already started"
+        assert not worker.running, "worker already started"
         worker.start()
         await asyncio.to_thread(wait_ready, [worker], trust(self.stores))
 
@@ -144,8 +166,8 @@ def running_service(
         config = write_config(
             directory / "service.toml", stores, database, directory / "objects", worker_slots=worker_slots, host=host
         )
-        control = ServiceProcess("control", config, directory / "control.log")
-        workers = [ServiceProcess("worker", config, directory / f"worker-{index}.log") for index in (1, 2)]
+        control = ServiceProcess("control", config, directory / "control.log", host=host)
+        workers = [ServiceProcess("worker", config, directory / f"worker-{index}.log", host=host) for index in (1, 2)]
         for process in [control, *workers]:
             cleanup.callback(process.kill)
         # Fault journeys defer the successor instead of suspending a worker that may hold database locks.
@@ -167,13 +189,25 @@ def shared_service(stores: Stores, tmp_path_factory: pytest.TempPathFactory) -> 
         yield service
 
 
-async def settled(service: Service, workspace_id: str) -> None:
+@pytest.fixture(scope="session")
+def docker_service(stores: Stores, tmp_path_factory: pytest.TempPathFactory) -> Iterator[Service]:
+    with running_service(stores, tmp_path_factory.mktemp("docker-service"), host="0.0.0.0") as service:
+        yield service
+
+
+@pytest.fixture(scope="session")
+def fault_service(stores: Stores, tmp_path_factory: pytest.TempPathFactory) -> Iterator[Service]:
+    with running_service(stores, tmp_path_factory.mktemp("fault-service"), start_workers=1) as service:
+        yield service
+
+
+async def settled(service: Service, workspace_id: str, *, workers: list[ServiceProcess]) -> None:
     """Do not reuse a Service while the previous journey can still do work."""
     remaining: list[dict] = []
 
     async def idle() -> bool:
         nonlocal remaining
-        for process in [service.control, *service.workers]:
+        for process in [service.control, *workers]:
             if not process.running:
                 pytest.exit(f"Shared Service process exited: {process.log}\n{process.tail()}", returncode=1)
         remaining = read_rows(
@@ -197,12 +231,17 @@ async def settled(service: Service, workspace_id: str) -> None:
 @pytest.fixture
 async def stack(stores: Stores, tmp_path: Path, request: pytest.FixtureRequest) -> AsyncIterator[Stack]:
     isolated = request.node.get_closest_marker("isolated_service")
+    worker_fault = request.node.get_closest_marker("worker_fault") is not None
     with ExitStack() as cleanup:
-        service = (
-            cleanup.enter_context(running_service(stores, tmp_path, **isolated.kwargs))
-            if isolated
-            else request.getfixturevalue("shared_service")
-        )
+        if isolated:
+            service = cleanup.enter_context(running_service(stores, tmp_path, **isolated.kwargs))
+        elif worker_fault:
+            service = request.getfixturevalue("fault_service")
+        elif journey(request.node).lane == "docker":
+            service = request.getfixturevalue("docker_service")
+        else:
+            service = request.getfixturevalue("shared_service")
+        workers = list(service.workers)
         model_url = cleanup.enter_context(fixture_process("dev.fixtures.scripted_model"))
         async with (
             httpx2.AsyncClient(
@@ -230,7 +269,7 @@ async def stack(stores: Stores, tmp_path: Path, request: pytest.FixtureRequest) 
                     api=Workspace(client, {**stores.tenant, "workspace_id": workspace["id"]}),
                     model=model,
                     control=service.control,
-                    workers=service.workers,
+                    workers=workers,
                     redis=redis,
                     database=service.database,
                     directory=tmp_path,
@@ -238,8 +277,19 @@ async def stack(stores: Stores, tmp_path: Path, request: pytest.FixtureRequest) 
                 )
             finally:
                 try:
-                    if not isolated:
-                        await settled(service, workspace["id"])
+                    if worker_fault:
+                        if request.node.stash.get(FAILED, False):
+                            pytest.exit(
+                                "Dedicated worker-fault stack cannot be reused after an incomplete journey",
+                                returncode=1,
+                            )
+                        primary, successor = workers
+                        assert not primary.running and successor.running
+                        await settled(service, workspace["id"], workers=[successor])
+                        # Keep the survivor warm; the next fault starts the replacement in the other slot.
+                        service.workers[:] = [successor, primary]
+                    elif not isolated:
+                        await settled(service, workspace["id"], workers=workers)
                 finally:
                     await model.aclose()
                     if request.node.stash.get(FAILED, False):

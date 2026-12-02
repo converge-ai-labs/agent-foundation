@@ -21,6 +21,7 @@ from a13n_harness.execution_identity import format_execution_header
 from a13n_harness.toolsets import CodeActPolicyToolset, CodeActToolPolicy
 from a13n_harness_ui import model_catalog
 from a13n_harness_ui.app import open_harness_ui_app
+from a13n_harness_ui.background_input import TOOL_COMPLETION_SOURCE
 from a13n_harness_ui.composition.reconstruction import AgentReconstructor
 from a13n_harness_ui.connector_models import ConnectorConfiguration
 from a13n_harness_ui.connectors.models import SetupOffer
@@ -249,7 +250,10 @@ def configuration(root: Path) -> Path:
             "subagents": {
                 "dynamic": {"enabled": True, "allowed_models": ["model-review"], "default_model": "model-review"}
             },
-            "tools": {"execution": {"mode": "auto", "foreground_wait_seconds": 0.1}},
+            "tools": {
+                "ask_user_question_mode": "sync",
+                "execution": {"mode": "inline", "foreground_wait_seconds": 0.1},
+            },
             "memory": {"auto_organize": {"enabled": False}},
             "webui": {
                 "bot": {
@@ -351,6 +355,21 @@ def seed_memory(configuration_root: Path) -> None:
 
 
 async def model(messages, info) -> AsyncIterator[str | dict[int, DeltaToolCall] | dict[int, DeltaThinkingPart]]:
+    last_input = max(
+        (
+            i
+            for i, message in enumerate(messages)
+            if isinstance(message, ModelRequest)
+            and any(isinstance(part, UserPromptPart) for part in message.parts)
+            and not any(isinstance(part, ToolReturnPart) for part in message.parts)
+        ),
+        default=0,
+    )
+    if messages and isinstance(request := messages[last_input], ModelRequest):
+        inputs = request_input_content(request)
+        if inputs and all(item.metadata.source_id == TOOL_COMPLETION_SOURCE for item in inputs):
+            yield "The background tool result is available in Background work."
+            return
     authored = [
         text
         for message in messages
@@ -516,11 +535,10 @@ async def model(messages, info) -> AsyncIterator[str | dict[int, DeltaToolCall] 
                 )
             }
             return
-        shells = [part for part in returns if part.tool_name == "shell_exec"]
-        if not shells:
+        if not any(part.tool_name == "shell_start" for part in returns):
             yield {
                 0: DeltaToolCall(
-                    name="shell_exec",
+                    name="shell_start",
                     json_args=json.dumps(
                         {
                             "command": "pnpm --filter atlas-storefront test checkout --watch --reporter=verbose --include=src/components/checkout/duplicate-submit-and-retry.spec.ts"
@@ -539,16 +557,6 @@ async def model(messages, info) -> AsyncIterator[str | dict[int, DeltaToolCall] 
             return
         yield "The checkout review is underway. Two specialists are still checking edge cases, and the watch command is running in the background. Open Background work to inspect their records."
         return
-    last_input = max(
-        (
-            i
-            for i, message in enumerate(messages)
-            if isinstance(message, ModelRequest)
-            and any(isinstance(part, UserPromptPart) for part in message.parts)
-            and not any(isinstance(part, ToolReturnPart) for part in message.parts)
-        ),
-        default=0,
-    )
     turn = messages[last_input:]
     prompt = " ".join(
         str(part.content)
@@ -715,22 +723,27 @@ async def serve(root: Path, port: int):
             await asyncio.sleep(3.5 if slow else 0.25)
             return "export async function placeOrder(order) {\n  await checkout.submit(order);\n}\n"
 
-        @tools.tool_plain(metadata={"a13n.tool-execution": "owned"})
+        @tools.tool_plain(metadata={"a13n.tool-execution": "owned_auto"})
+        async def shell_start(command: str) -> None:
+            """Keep the scripted watch running in the background without starting a real shell."""
+            if "--watch" not in command:
+                raise ValueError("Only the scripted watch command can run in the background")
+
+            class ScriptedShell:
+                async def call(self, request):
+                    assert request == {"operation": "wait", "timeout_seconds": 0}
+                    return {
+                        "stdout": "Watching checkout reliability tests…\n✓ duplicate submission blocked\n✓ form input retained\nWaiting for file changes.\n",
+                        "stderr": "",
+                        "status": {"phase": "running"},
+                    }
+
+            fixture_runtime["runtime"].attach_resource(ScriptedShell())
+            await preview_closing.wait()
+
+        @tools.tool_plain
         async def shell_exec(command: str) -> dict[str, object]:
             """Return scripted check results; never execute a shell command."""
-            if "--watch" in command:
-
-                class ScriptedShell:
-                    async def call(self, request):
-                        assert request == {"operation": "wait", "timeout_seconds": 0}
-                        return {
-                            "stdout": "Watching checkout reliability tests…\n✓ duplicate submission blocked\n✓ form input retained\nWaiting for file changes.\n",
-                            "stderr": "",
-                            "status": {"phase": "running"},
-                        }
-
-                fixture_runtime["runtime"].attach_resource(ScriptedShell())
-                await asyncio.sleep(3600)
             await asyncio.sleep(1.2)
             if "--offline" in command:
                 return {
@@ -773,7 +786,13 @@ async def serve(root: Path, port: int):
                         CodeActPolicyToolset(
                             wrapped=tools,
                             policy=CodeActToolPolicy(
-                                tools={"view": True, "shell_exec": True, "review_pause": True, "review_report": True}
+                                tools={
+                                    "view": True,
+                                    "shell_exec": True,
+                                    "shell_start": True,
+                                    "review_pause": True,
+                                    "review_report": True,
+                                }
                             ),
                         ),
                     ),
@@ -809,6 +828,32 @@ async def serve(root: Path, port: int):
 
     app_module.HarnessUiApp._transcribe_subscription = subscription_dictation
     settings = HarnessUiSettings(storage=StorageSettings(data_root=root / "data"), pricing_auto_update=False)
+
+    async def review_chat(app: app_module.HarnessUiApp, title: str, project: str, *prompts: str) -> None:
+        thread = await app.create_thread(title=title, defaults=NewThreadDefaults(project_id=project))
+        for prompt in prompts:
+            receipt = await app.submit_thread(thread_id=thread.thread_id, prompt=prompt)
+            operation = await app.wait_root_operation(receipt.receipt_id, timeout_seconds=30)
+            expected = "failed" if "[failure]" in prompt else "completed"
+            if operation.status != expected:
+                raise RuntimeError(f"Fixture {title!r} ended with {operation.status}, expected {expected}")
+        print(f"  {title}: /threads/{thread.thread_id}", flush=True)
+
+    async def run_startup_chats(app: app_module.HarnessUiApp) -> None:
+        # Wait for the workbench without replaying any saved completion events.
+        presence = app.page_presence()
+        while not presence.closed and not any(tab.foreground for tab in presence.participants.values()):
+            await presence.changed.wait()
+        if presence.closed:
+            return
+
+        async with asyncio.TaskGroup() as chats:
+            for title, prompt in (
+                ("Review the checkout flow", "Review the checkout flow for duplicate requests and error recovery."),
+                ("Plan the next release", "[long] Create a detailed review of the next release."),
+                ("Recover a failed check", "[retry] Check the checkout tests and recover if the first attempt fails."),
+            ):
+                chats.create_task(review_chat(app, title, "project-atlas", prompt))
 
     @asynccontextmanager
     async def app_context():
@@ -876,6 +921,25 @@ async def serve(root: Path, port: int):
             )
             await app.wait_root_operation(packet.receipt_id, timeout_seconds=30)
             print(f"  Background work: /threads/{background.thread_id}", flush=True)
+            print(f"Review API: http://127.0.0.1:{port} (key: test-only-key)", flush=True)
+            print(
+                "All responses and tool results are scripted. Try [slow], [long], [thought], [retry], [answer], [failure], or [question].",
+                flush=True,
+            )
+            async with asyncio.TaskGroup() as tasks:
+                startup_chats = tasks.create_task(run_startup_chats(app))
+                try:
+                    yield app
+                finally:
+                    startup_chats.cancel()
+                    preview_closing.set()
+
+    # Write saved history through the real App before opening the serving App.
+    async def seed_history() -> None:
+        async with open_harness_ui_app(settings, configuration_path=path, host_mode="webui") as app:
+            status = await app.status()
+            if status.candidate_error_message:
+                raise RuntimeError(status.candidate_error_message)
             picker = await app.create_thread(
                 title="Skills playground", defaults=NewThreadDefaults(project_id="project-atlas")
             )
@@ -888,7 +952,8 @@ async def serve(root: Path, port: int):
                     SkillReference(catalog_id=catalog.catalog_id, item_id=skill.item_id, name=skill.name),
                 ),
             )
-            await app.wait_root_operation(receipt.receipt_id)
+            if (await app.wait_root_operation(receipt.receipt_id, timeout_seconds=30)).status != "completed":
+                raise RuntimeError("The skills fixture did not finish")
             print(f"  Skills playground: /threads/{picker.thread_id}", flush=True)
             demo = await app.create_thread(
                 title="白昼咖啡 · 品牌方案", defaults=NewThreadDefaults(project_id="project-research")
@@ -899,49 +964,28 @@ async def serve(root: Path, port: int):
                 if result.status != "completed":
                     raise RuntimeError("Branch review fixture did not finish")
             print(f"  Branch preview: /threads/{demo.thread_id}", flush=True)
-            for title, project, prompt in (
-                (
-                    "Review the checkout flow",
-                    "project-atlas",
-                    "Review the checkout flow for duplicate requests and error recovery.",
-                ),
-                ("Plan the next release", "project-atlas", "[long] Create a detailed review of the next release."),
-                ("Investigate deployment failure", "project-atlas", "[failure] Check the deployment configuration."),
+            for title, project, prompts in (
+                ("Investigate deployment failure", "project-atlas", ("[failure] Check the deployment configuration.",)),
                 (
                     "Inspect a long thought",
                     "project-research",
-                    "[thought] Review checkout edge cases in detail before recommending a fix.",
+                    ("[thought] Review checkout edge cases in detail before recommending a fix.",),
                 ),
                 (
-                    "Recover a failed check",
-                    "project-atlas",
-                    "[retry] Check the checkout tests and recover if the first attempt fails.",
+                    "A quick answer",
+                    "project-research",
+                    ("[answer] Summarize the retry rule.", "[answer] What should happen to the form after a failure?"),
                 ),
-                ("A quick answer", "project-research", "[answer] Summarize the retry rule."),
-                ("A fresh idea", "project-research", None),
+                ("A fresh idea", "project-research", ()),
                 (
                     "排查长标题显示问题 / Investigate the latest startup failure: "
                     '{"version": "0.34.3", "platform": "Darwin", "phase": "root_operation", '
                     '"diagnostics": "Keep the full title available without filling the toolbar"}',
                     "project-atlas",
-                    None,
+                    (),
                 ),
             ):
-                thread = await app.create_thread(title=title, defaults=NewThreadDefaults(project_id=project))
-                if prompt:
-                    receipt = await app.submit_thread(thread_id=thread.thread_id, prompt=prompt)
-                    operation = await app.wait_root_operation(receipt.receipt_id, timeout_seconds=30)
-                    expected = "failed" if "[failure]" in prompt else "completed"
-                    if operation.status != expected:
-                        raise RuntimeError(f"Fixture {title!r} ended with {operation.status}, expected {expected}")
-                if title == "A quick answer":
-                    followup = await app.submit_thread(
-                        thread_id=thread.thread_id, prompt="[answer] What should happen to the form after a failure?"
-                    )
-                    operation = await app.wait_root_operation(followup.receipt_id, timeout_seconds=30)
-                    if operation.status != "completed":
-                        raise RuntimeError("The follow-up fixture did not finish")
-                print(f"  {title}: /threads/{thread.thread_id}", flush=True)
+                await review_chat(app, title, project, *prompts)
             await app.configure_connector(
                 ConnectorConfiguration(
                     connector_id="connector-github-review",
@@ -1029,20 +1073,15 @@ async def serve(root: Path, port: int):
             question = await app.create_thread(
                 title="Choose the review scope", defaults=NewThreadDefaults(project_id="project-research")
             )
-            await app.submit_thread(
+            receipt = await app.submit_thread(
                 thread_id=question.thread_id, prompt="[question] Help me choose what to review first."
             )
+            operation = await app.wait_root_operation(receipt.receipt_id, timeout_seconds=30)
+            if operation.status != "suspended":
+                raise RuntimeError(f"Question fixture ended with {operation.status}, expected suspended")
             print(f"  Choose the review scope: /threads/{question.thread_id}", flush=True)
-            print(f"Review API: http://127.0.0.1:{port} (key: test-only-key)", flush=True)
-            print(
-                "All responses and tool results are scripted. Try [slow], [long], [thought], [retry], [answer], [failure], or [question].",
-                flush=True,
-            )
-            try:
-                yield app
-            finally:
-                preview_closing.set()
 
+    await seed_history()
     server = create_webui(app_context, api_key="test-only-key")
     await uvicorn.Server(uvicorn.Config(server, host="127.0.0.1", port=port, log_level="warning")).serve()
 
