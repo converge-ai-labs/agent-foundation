@@ -11,6 +11,7 @@ import sys
 from contextlib import ExitStack
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Thread
 
 import uvicorn
 from a13n_harness_ui import model_catalog
@@ -49,9 +50,6 @@ async def main() -> None:
         native_root = root / "native"
         if share_computer:
             native_root.mkdir()
-            (native_root / "sample.txt").write_bytes(b"first\r\nsecond\r\n")
-            (native_root / "binary.bin").write_bytes(b"\x00\x01\xff")
-            (native_root / "large.txt").write_bytes(b"x" * (512 * 1024 + 1))
             repository = native_root / "repository"
             repository.mkdir()
             git_env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
@@ -77,86 +75,27 @@ async def main() -> None:
             (repository / "new.txt").write_text("untracked\n", encoding="utf-8")
         configuration = root / "config" / "a13n-harness-ui.yaml"
         configuration.parent.mkdir(exist_ok=True)
-        setup = "--setup" in sys.argv
-        if not setup:
-            timeout = 120 if "--hitl" in sys.argv else 30 if "--slow" in sys.argv else 2
-            configuration.write_text(
-                'schema_version: "1"\ndefaults:\n  agent: agent-fixture\nbrowser:\n  mode: disabled\n'
-                f"tools:\n  ask_user_question_mode: sync\n  interaction_timeout_seconds: {timeout}\n",
-                encoding="utf-8",
-            )
-        sources = (
-            {}
-            if setup
-            else {
-                "models/fixture.yaml": 'schema_version: "1"\nkind: model\nid: model-fixture\nname: Fixture\nroute: openai:gpt-5\nauthentication: {kind: api_key, env: FIXTURE_MODEL_KEY}\n',
-                "models/alternate.yaml": 'schema_version: "1"\nkind: model\nid: model-alternate\nname: Alternate\nroute: openai:gpt-5\nauthentication: {kind: api_key, env: FIXTURE_MODEL_KEY}\n',
-                "agents/fixture.yaml": 'schema_version: "1"\nkind: agent\nid: agent-fixture\nname: Fixture\nmodel: model-fixture\ncapabilities:\n  - capability: skills\n',
-            }
+        timeout = 30 if "--slow" in sys.argv else 2
+        configuration.write_text(
+            'schema_version: "1"\ndefaults:\n  agent: agent-fixture\nbrowser:\n  mode: disabled\n'
+            f"tools:\n  ask_user_question_mode: sync\n  interaction_timeout_seconds: {timeout}\n",
+            encoding="utf-8",
         )
+        sources = {
+            "models/fixture.yaml": 'schema_version: "1"\nkind: model\nid: model-fixture\nname: Fixture\nroute: openai:gpt-5\nauthentication: {kind: api_key, env: FIXTURE_MODEL_KEY}\n',
+            "models/alternate.yaml": 'schema_version: "1"\nkind: model\nid: model-alternate\nname: Alternate\nroute: openai:gpt-5\nauthentication: {kind: api_key, env: FIXTURE_MODEL_KEY}\n',
+            "agents/fixture.yaml": 'schema_version: "1"\nkind: agent\nid: agent-fixture\nname: Fixture\nmodel: model-fixture\ncapabilities:\n  - capability: skills\n',
+        }
         for name, content in sources.items():
             path = configuration.parent / name
             path.parent.mkdir(exist_ok=True)
             path.write_text(content, encoding="utf-8")
 
-        if "--hitl" in sys.argv:
-            from a13n_harness_ui.composition.reconstruction import AgentReconstructor
-            from pydantic_ai.capabilities import Capability
-            from pydantic_ai.tools import ToolDefinition
-            from pydantic_ai.toolsets import ExternalToolset, FunctionToolset
-
-            configuration.write_text(
-                configuration.read_text()
-                + "security:\n  shell_review:\n    enable: true\n    model: model-fixture\n    risk_threshold: high\n",
-                encoding="utf-8",
-            )
-            agent_path = configuration.parent / "agents/fixture.yaml"
-            agent_path.write_text(
-                agent_path.read_text()
-                + "  - capability: dynamic_environment\n"
-                + "    configuration: {files_enabled: true, shell_enabled: true}\n",
-                encoding="utf-8",
-            )
-            reconstruct = AgentReconstructor.reconstruct
-
-            def with_hitl_tools(self, composition, *, root_capabilities=(), **kwargs):
-                tools = FunctionToolset(id="hitl-fixture")
-
-                @tools.tool_plain(requires_approval=True)
-                def publish_fixture(value: str) -> str:
-                    return f"Published: {value}"
-
-                external = ExternalToolset(
-                    [
-                        ToolDefinition(
-                            name="lookup_fixture", parameters_json_schema={"type": "object", "properties": {}}
-                        )
-                    ],
-                    id="hitl-external",
-                )
-                return reconstruct(
-                    self,
-                    composition,
-                    root_capabilities=(*root_capabilities, Capability(id="hitl-fixture", toolsets=(tools, external))),
-                    **kwargs,
-                )
-
-            AgentReconstructor.reconstruct = with_hitl_tools
-
         attempts = 0
-        work_release = asyncio.Event()
-        goal_release = asyncio.Event()
 
         async def model(messages, info):
             nonlocal attempts
             attempts += 1
-            if "--goal" in sys.argv:
-                if attempts == 1:
-                    yield "Implementation complete; checking the evidence next."
-                else:
-                    await goal_release.wait()
-                    yield "Every requirement checked.\n[GOAL_COMPLETE]"
-                return
             if "--execution-layout" in sys.argv:
                 # Long, multi-page turns for independent conversation/execution QA.
                 step = attempts % 41
@@ -171,90 +110,6 @@ async def main() -> None:
                     }
                 else:
                     yield "Execution layout complete. " + "The final answer stays outside the execution reader. " * 12
-                return
-            if "--work" in sys.argv:
-                if attempts == 1:
-                    yield {
-                        0: DeltaToolCall(
-                            name="task_create",
-                            tool_call_id="work-task",
-                            json_args=json.dumps(
-                                {"subject": "Review observations", "description": "Retain across Runs"}
-                            ),
-                        ),
-                        1: DeltaToolCall(
-                            name="note_write",
-                            tool_call_id="work-note",
-                            json_args=json.dumps({"key": "decision", "value": "Owner-published work"}),
-                        ),
-                    }
-                else:
-                    yield "Observing work. "
-                    await work_release.wait()
-                    work_release.clear()
-                    yield "Complete."
-                return
-            if "--hitl" in sys.argv:
-                if not info.function_tools:
-                    yield {
-                        0: DeltaToolCall(
-                            name=info.output_tools[0].name,
-                            json_args='{"risk":"high","reason":"Writes a fixture marker"}',
-                        )
-                    }
-                    return
-                prompts = [
-                    part.content
-                    for message in messages
-                    if isinstance(message, ModelRequest)
-                    for part in message.parts
-                    if isinstance(part, UserPromptPart)
-                ]
-                returns = [
-                    part
-                    for message in messages
-                    if isinstance(message, ModelRequest)
-                    for part in message.parts
-                    if isinstance(part, ToolReturnPart)
-                ]
-                if returns:
-                    yield "Handled: " + " | ".join(str(part.content) for part in returns)
-                elif any("shell review" in str(prompt) for prompt in prompts):
-                    marker = root / "approved-marker.txt"
-                    yield {
-                        0: DeltaToolCall(
-                            name="shell_exec",
-                            tool_call_id="shell-review",
-                            json_args=json.dumps({"command": f'echo reviewed > "{marker}"'}),
-                        )
-                    }
-                else:
-                    yield {
-                        0: DeltaToolCall(
-                            name="publish_fixture",
-                            tool_call_id="generic-approval",
-                            json_args=json.dumps({"value": "draft"}),
-                        ),
-                        1: DeltaToolCall(name="lookup_fixture", tool_call_id="external-result", json_args="{}"),
-                        2: DeltaToolCall(
-                            name="ask_user_question",
-                            tool_call_id="mixed-question",
-                            json_args=json.dumps(
-                                {
-                                    "questions": [
-                                        {
-                                            "header": "Direction",
-                                            "question": "Where?",
-                                            "options": [
-                                                {"label": "Left", "description": "Go left"},
-                                                {"label": "Right", "description": "Go right"},
-                                            ],
-                                        }
-                                    ]
-                                }
-                            ),
-                        ),
-                    }
                 return
             if "--fail" in sys.argv and not any(
                 "Continue completing the previous task." in str(part.content)
@@ -330,15 +185,6 @@ async def main() -> None:
                     }
                 return
             yield "Protocol "
-            if any(
-                "wait for skill inspection" in str(part.content)
-                for message in messages
-                if isinstance(message, ModelRequest)
-                for part in message.parts
-                if isinstance(part, UserPromptPart)
-            ):
-                # The protocol test cancels this Run after inspecting active steering.
-                await asyncio.Event().wait()
             if "--slow" in sys.argv:
                 await asyncio.sleep(6)
             yield "response"
@@ -383,46 +229,44 @@ async def main() -> None:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         port = int(sys.argv[sys.argv.index("--port") + 1]) if "--port" in sys.argv else 0
         sock.bind(("127.0.0.1", port))
-        native = uvicorn.Server(
+
+        class ProtocolServer(uvicorn.Server):
+            async def startup(self, sockets: list[socket.socket] | None = None) -> None:
+                await super().startup(sockets)
+                if self.started:
+                    print(
+                        "A13N_WEBUI_TEST_READY "
+                        + json.dumps(
+                            {
+                                "origin": f"http://127.0.0.1:{sock.getsockname()[1]}",
+                                "native_root": str(native_root.resolve()),
+                                "fixture_root": str(root.resolve()),
+                            }
+                        ),
+                        flush=True,
+                    )
+
+        native = ProtocolServer(
             uvicorn.Config(
                 server, log_level="error", lifespan="on", ws="websockets-sansio", timeout_graceful_shutdown=2
             )
         )
-        task = asyncio.create_task(native.serve(sockets=[sock]))
-        try:
+        loop = asyncio.get_running_loop()
+
+        def await_stop() -> None:
+            # Blocking stdin is portable, but must not join this reader if the
+            # listener itself exits. Read the descriptor without Python buffering.
             try:
-                async with asyncio.timeout(10):
-                    while not native.started:
-                        if task.done():
-                            await task
-                            raise RuntimeError("Protocol listener stopped before startup")
-                        await asyncio.sleep(0.01)
-            except TimeoutError:
-                print(
-                    "Protocol listener timed out waiting for App lifespan and HTTP readiness",
-                    file=sys.stderr,
-                    flush=True,
-                )
-                raise
-            print(
-                json.dumps(
-                    {
-                        "origin": f"http://127.0.0.1:{sock.getsockname()[1]}",
-                        "native_root": str(native_root.resolve()),
-                        "fixture_root": str(root.resolve()),
-                    }
-                ),
-                flush=True,
-            )
-            releases = {"release-work": work_release, "release-goal": goal_release}
-            while (command := (await asyncio.to_thread(sys.stdin.readline)).strip()) in releases:
-                releases[command].set()
-        finally:
-            work_release.set()
-            goal_release.set()
-            native.should_exit = True
-            async with asyncio.timeout(10):
-                await task
+                os.read(sys.stdin.fileno(), 4096)
+                loop.call_soon_threadsafe(setattr, native, "should_exit", True)
+            except (ValueError, OSError, RuntimeError):
+                # Stdin or the loop can already be closed on process shutdown.
+                return
+
+        Thread(target=await_stop, name="protocol-fixture-stop", daemon=True).start()
+        await native.serve(sockets=[sock])
+        if not native.started:
+            raise RuntimeError("Protocol listener stopped before startup")
 
 
 if __name__ == "__main__":

@@ -321,7 +321,7 @@ async def test_media_native_first_with_configured_auxiliary_in_root_and_child(
                     json_args=json.dumps(
                         {
                             **(
-                                {"file_path": str(tmp_path / "sample.png")}
+                                {"file_path": "sample.png"}
                                 if source_kind == "file"
                                 else {"url": "https://cdn.example.com/image.png"}
                             ),
@@ -350,6 +350,7 @@ async def test_media_native_first_with_configured_auxiliary_in_root_and_child(
         operation = await app.wait_root_operation(receipt.receipt_id)
         assert operation.status is RootOperationStatus.completed, operation
     assert returns
+    assert not any(isinstance(part.content, dict) and "error" in part.content for part in returns), returns
     if native:
         assert auxiliary_threads == []
         assert binaries and binaries[0].data == image_bytes

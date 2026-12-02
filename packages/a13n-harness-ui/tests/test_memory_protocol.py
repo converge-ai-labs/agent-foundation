@@ -11,8 +11,8 @@ from anyio import Event, fail_after, sleep
 from pydantic_ai.models.function import FunctionModel
 from websockets.asyncio.client import connect
 
+from .protocol_test_support import listener
 from .test_configuration_protocol import HEADERS
-from .test_interactive_protocol import listener
 from .test_memory import _seed
 
 pytestmark = pytest.mark.anyio

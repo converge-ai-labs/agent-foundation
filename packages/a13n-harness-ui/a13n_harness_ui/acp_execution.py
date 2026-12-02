@@ -481,7 +481,7 @@ class AcpTurn(AbstractHarnessPlugin):
         if not isinstance(path, str):
             return [schema.TextContentBlock(text=value.content)]
         host_path = self._retained_host_path(namespace)
-        resolved_path = str(host_path) if host_path is not None else path
+        resolved_path = host_path.as_posix() if host_path is not None else path
         attachment = namespace.get("attachment")
         attachment_dict = attachment if isinstance(attachment, dict) else {}
         raw_name = attachment_dict.get("name")
@@ -576,7 +576,7 @@ class AcpTurn(AbstractHarnessPlugin):
                     blocks.append(
                         schema.TextContentBlock(
                             text=(
-                                f"{kind} attachment {att_name!r} ({part.media_type}) is saved on disk at {host_path}. "
+                                f"{kind} attachment {att_name!r} ({part.media_type}) is saved on disk at {host_path.as_posix()}. "
                                 "Inspect it from disk because this session does not accept inline media blocks."
                             )
                         )

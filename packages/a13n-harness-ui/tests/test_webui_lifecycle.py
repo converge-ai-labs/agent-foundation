@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import os
-import shlex
+import re
 import signal
 import socket
 import subprocess
@@ -222,15 +223,22 @@ from a13n_logging import configure_logging, LogFormat
 from a13n_harness_ui.app import open_harness_ui_app
 from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
 from a13n_harness_ui.model_runtime import HarnessUiModelResolver
-from a13n_harness_ui.webui import run
+from a13n_harness_ui.webui import WebUIServer, run
 from pydantic_ai.models.function import FunctionModel
 
 root = Path(sys.argv[1])
+events = socket.socket(fileno=int(sys.argv[5]))
+startup = WebUIServer.startup
+async def ready(self, sockets=None):
+    await startup(self, sockets)
+    if self.started:
+        events.sendall(b'R')
+WebUIServer.startup = ready
 async def stream(messages, info):
     try:
         yield 'Working'
-        (root / 'run-started').touch()
-        await asyncio.sleep(3600)
+        events.sendall(b'S')
+        await asyncio.Event().wait()
     finally:
         (root / 'run-stopped').touch()
 async def resolve(self, context, model_id):
@@ -246,7 +254,7 @@ original_enter = Shutdown.enter
 def enter(self, phase):
     original_enter(self, phase)
     if phase == 'saving restart boundaries':
-        (root / 'draining').touch()
+        events.sendall(b'D')
 Shutdown.enter = enter
 settings = HarnessUiSettings(storage=StorageSettings(data_root=root / 'data'), pricing_auto_update=False, shutdown_timeout_seconds=float(sys.argv[3]))
 try:
@@ -265,7 +273,8 @@ def test_signals_close_live_browser_streams_and_owned_run_and_pty(tmp_path: Path
     configuration.write_text(configuration.read_text() + "browser:\n  mode: disabled\n")
     # No personal shell startup files, provider traffic or browser dependency.
     env = {**os.environ, "HOME": str(tmp_path), "SHELL": "/bin/sh", "ENV": "/dev/null", "BASH_ENV": "/dev/null"}
-    with socket.socket() as sock:
+    reader, writer = socket.socketpair()
+    with writer, socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
         process = subprocess.Popen(
@@ -278,17 +287,19 @@ def test_signals_close_live_browser_streams_and_owned_run_and_pty(tmp_path: Path
                 str(sock.fileno()),
                 "60",
                 str(port),
+                str(writer.fileno()),
             ],
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
             env=env,
-            pass_fds=(sock.fileno(),),
+            pass_fds=(sock.fileno(), writer.fileno()),
         )
     terminal_pid = None
     output = ""
     try:
         with (
+            reader,
             httpx.Client(
                 base_url=f"http://127.0.0.1:{port}",
                 headers={"Authorization": "Bearer lifecycle-test-key"},
@@ -297,16 +308,9 @@ def test_signals_close_live_browser_streams_and_owned_run_and_pty(tmp_path: Path
             ) as api,
             ExitStack() as clients,
         ):
-            deadline = time.monotonic() + 30
-            while True:
-                assert process.poll() is None, process.communicate()[0]
-                try:
-                    if api.get("/readyz").status_code == 200:
-                        break
-                except httpx.ConnectError:
-                    pass
-                assert time.monotonic() < deadline, "Listener never became ready"
-                time.sleep(0.02)
+            reader.settimeout(60)
+            assert reader.recv(1) == b"R", "Listener closed before startup"
+            assert api.get("/readyz").status_code == 200
             created = api.post("/api/threads", json={})
             assert created.status_code == 200, created.text
             thread = created.json()["thread_id"]
@@ -346,30 +350,21 @@ def test_signals_close_live_browser_streams_and_owned_run_and_pty(tmp_path: Path
                     {
                         "kind": "input",
                         "control_epoch": controlled["terminal"]["control_epoch"],
-                        "text": (
-                            f"echo $$ > {shlex.quote(str(tmp_path / 'shell-pid.tmp'))} && "
-                            f"mv {shlex.quote(str(tmp_path / 'shell-pid.tmp'))} "
-                            f"{shlex.quote(str(tmp_path / 'shell-pid'))}\n"
-                        ),
+                        "text": "printf '\\n__PID_%s__\\n' \"$$\"\n",
                     }
                 )
             )
-            deadline = time.monotonic() + 5
-            while not (tmp_path / "shell-pid").exists():
-                assert time.monotonic() < deadline, "PTY did not accept input"
-                time.sleep(0.02)
-            terminal_pid = int((tmp_path / "shell-pid").read_text())
+            output_bytes = bytearray()
+            deadline = time.monotonic() + 10
+            while (match := re.search(rb"__PID_(\d+)__", output_bytes)) is None:
+                frame = json.loads(ws.recv(timeout=max(0, deadline - time.monotonic())))
+                output_bytes.extend(base64.b64decode(frame.get("data_base64", "")))
+            terminal_pid = int(match[1])
             assert psutil.pid_exists(terminal_pid)
-            deadline = time.monotonic() + 5
-            while not (tmp_path / "run-started").exists():
-                assert time.monotonic() < deadline, "Run did not start"
-                time.sleep(0.02)
+            reader.settimeout(15)
+            assert reader.recv(1) == b"S", "Run did not start"
             process.send_signal(signal.SIGTERM)
-            deadline = time.monotonic() + 5
-            while not (tmp_path / "draining").exists():
-                assert process.poll() is None
-                assert time.monotonic() < deadline, "App did not enter lifespan shutdown"
-                time.sleep(0.01)
+            assert reader.recv(1) == b"D", "App did not enter lifespan shutdown"
             process.send_signal(signal.SIGINT)
             output, _ = process.communicate(timeout=8)
             for stream in (realtime, ws):

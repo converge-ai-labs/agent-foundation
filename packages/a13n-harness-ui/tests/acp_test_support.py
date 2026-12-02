@@ -7,7 +7,7 @@ import json
 import os
 import socket
 import sys
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from functools import partial
 from pathlib import Path
 
@@ -36,7 +36,7 @@ async def stream(model, messages, info, *, workspace):
             p for m in messages for p in m.parts if isinstance(p, ToolReturnPart) and p.tool_name == "shell_exec"
         ]
         if not returns:
-            command = f"printf '%s' ran > '{workspace / 'shell-marker'}'"
+            command = "echo ran > shell-marker"
             yield {0: DeltaToolCall(name="shell_exec", json_args=json.dumps({"command": command}))}
             return
         result = str(returns[0].content)
@@ -49,7 +49,7 @@ async def stream(model, messages, info, *, workspace):
         return
     if any("wait here" in p for p in prompts) and not any("steer now" in p for p in prompts):
         yield "waiting"
-        await asyncio.sleep(30)
+        await asyncio.Event().wait()
     tool_names = {t.name for t in info.function_tools}
     if any("show tools" in p for p in prompts):
         assert "post_to_inbox" not in tool_names, "WebUI Inbox tool was exposed in ACP"
@@ -162,22 +162,41 @@ async def _in_process_agent(path: Path, tmp_path: Path, monkeypatch, *, unattend
     monkeypatch.setattr(codex, "SubscriptionCodexModel", model_factory or default_model)
     monkeypatch.setattr(ToolPermissionsCapability, "review", review)
     source = await load_harness_ui_settings(path, data_root=tmp_path / "data")
-    async with open_harness_ui_app(source.settings, configuration_path=source.path, unattended=unattended) as app:
-        client, server = socket.socketpair()
-        with client, server:
-            reader, writer = await asyncio.open_connection(sock=client)
-            server_reader, server_writer = await asyncio.open_connection(sock=server)
-            agent = AcpAgent(app, unattended=unattended)
-            connection = AgentSideConnection(cast(Agent, agent), server_writer, server_reader)
-            rpc = Rpc(reader, writer)
-            try:
-                await _initialize(rpc, unattended=unattended)
-                yield rpc
-            finally:
-                agent.disconnect()
-                await connection.close()
-                writer.close()
+
+    async def serve(server_reader: asyncio.StreamReader, server_writer: asyncio.StreamWriter) -> None:
+        closing = None
+        try:
+            async with open_harness_ui_app(
+                source.settings, configuration_path=source.path, unattended=unattended
+            ) as app:
+                agent = AcpAgent(app, unattended=unattended)
+                connection = AgentSideConnection(cast(Agent, agent), server_writer, server_reader, listening=False)
+                try:
+                    await connection.listen()
+                finally:
+                    agent.disconnect()
+                    server_writer.transport.abort()
+                    # Match stdio: App shutdown must not wait for SDK handlers.
+                    closing = asyncio.create_task(connection.close())
+        finally:
+            if closing is not None:
+                with suppress(ConnectionError):
+                    await closing
+
+    client, server = socket.socketpair()
+    with client, server:
+        reader, writer = await asyncio.open_connection(sock=client)
+        server_reader, server_writer = await asyncio.open_connection(sock=server)
+        task = asyncio.create_task(serve(server_reader, server_writer))
+        rpc = Rpc(reader, writer)
+        try:
+            await _initialize(rpc, unattended=unattended)
+            yield rpc
+        finally:
+            writer.close()
+            with suppress(ConnectionError):
                 await writer.wait_closed()
+            await asyncio.wait_for(task, 45)
 
 
 @asynccontextmanager

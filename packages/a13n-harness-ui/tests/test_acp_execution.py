@@ -12,7 +12,13 @@ from typing import Any
 
 import pytest
 from a13n_harness import HarnessBuilder
-from a13n_harness.acp import AcpSessionRuntime, AcpSessionSetup, acp_host_tool_turn_id
+from a13n_harness.acp import (
+    AcpEnvironmentClient,
+    AcpSessionRuntime,
+    AcpSessionSetup,
+    LocalStdioTransport,
+    acp_host_tool_turn_id,
+)
 from a13n_harness.context import AgentContext
 from a13n_harness_ui.acp_auth import AcpAuthRequest, acp_auth, auth_input_scope
 from a13n_harness_ui.acp_execution import AcpTurn, _host_tool_hint, _prior_conversation
@@ -28,6 +34,7 @@ from a13n_harness_ui.configuration import canonical_digest
 from a13n_harness_ui.configuration.models import AcpAgentResource
 from a13n_harness_ui.errors import HarnessUiError
 from a13n_harness_ui.mcp_runtime.inputs import Inputs, McpInputResponse
+from acp import RequestError, schema
 from pydantic_ai import RunContext
 from pydantic_ai.agent.spec import AgentSpec
 from pydantic_ai.messages import BinaryContent, ModelRequest, TextContent, UserPromptPart
@@ -170,10 +177,94 @@ def _selection(scope: str, **values: str) -> AcpOptionSelection:
     return AcpOptionSelection(scope=scope, values=values)
 
 
-async def test_acp_preview_reuses_process_and_resets_dropped_or_partial_choices(tmp_path: Path) -> None:
+class PreviewRuntime:
+    """Scripted SDK runtime for the UI-owned preview residency/selection policy."""
+
+    def __init__(self, client: AcpEnvironmentClient, calls: list[str], flags: set[str], *, model_ready: bool):
+        self.client, self.calls, self.flags = client, calls, flags
+        self.model_ready = model_ready
+        self.connected = True
+        self.session_idle = True
+        self.config_options: tuple[schema.SessionConfigOptionSelect, ...] = ()
+
+    async def open_session(self, setup: AcpSessionSetup) -> None:
+        self.calls.append("session/new")
+        self.config_options = tuple(
+            schema.SessionConfigOptionSelect(
+                type="select",
+                id=category,
+                name=category,
+                category=category,
+                current_value=current,
+                options=[schema.SessionConfigSelectOption(value=value, name=value) for value in choices],
+            )
+            for category, current, choices in (("model", "", ("a", "b")), ("mode", "chat", ("chat", "plan")))
+            if category != "model" or self.model_ready
+        )
+
+    async def wait_for_model_option(self, grace: float) -> None:
+        pass
+
+    async def close_session(self) -> bool:
+        if "close-session" not in self.flags:
+            return False
+        self.calls.append("session/close")
+        if "reject-close" in self.flags:
+            raise RequestError.method_not_found("session/close")
+        return True
+
+    async def set_config_option(self, key: str, value: str | bool) -> None:
+        self.calls.append("session/set_config_option")
+        self.config_options = tuple(
+            item.model_copy(update={"current_value": value})
+            if item.id == key
+            else item.model_copy(update={"current_value": "plan"})
+            if item.id == "mode" and key == "model" and value == "a" and "sticky-model-mode" in self.flags
+            else item
+            for item in self.config_options
+        )
+
+
+@pytest.fixture
+def scripted_preview(monkeypatch):
+    calls: list[str] = []
+    runtimes: list[PreviewRuntime] = []
+    pending_model = asyncio.Event()
+
+    @asynccontextmanager
+    async def open_runtime(transport: LocalStdioTransport, *, client: AcpEnvironmentClient):
+        flags = set(transport.arguments[4:])
+        runtime = PreviewRuntime(
+            client, calls, flags, model_ready="wait-for-model" not in flags or pending_model.is_set()
+        )
+        calls.append("initialize")
+        runtimes.append(runtime)
+        try:
+            yield runtime
+        finally:
+            runtime.connected = False
+
+    monkeypatch.setattr(AcpSessionRuntime, "open", staticmethod(open_runtime))
+    return calls, runtimes, pending_model
+
+
+class NotifyingLock(asyncio.Lock):
+    def __init__(self):
+        super().__init__()
+        self.queued = asyncio.Event()
+
+    async def acquire(self) -> bool:
+        if self.locked():
+            self.queued.set()
+        return await super().acquire()
+
+
+async def test_acp_preview_reuses_connection_and_resets_dropped_or_partial_choices(
+    tmp_path: Path, scripted_preview
+) -> None:
     sessions = AcpSessions()
-    journal = tmp_path / "journal"
-    resource = _preview_resource("close-session", f"steer-journal={journal}")
+    methods, _, _ = scripted_preview
+    resource = _preview_resource("close-session")
     cwd = str(tmp_path)
     try:
         base = await sessions.preview_options(resource, cwd)
@@ -194,7 +285,7 @@ async def test_acp_preview_reuses_process_and_resets_dropped_or_partial_choices(
             ),
         )
         assert edited.selections == {"model": "b", "mode": "plan"}
-        assert [json.loads(line)["kind"] for line in journal.read_text().splitlines()] == [
+        assert methods == [
             "initialize",
             "session/new",
             "session/set_config_option",
@@ -212,7 +303,6 @@ async def test_acp_preview_reuses_process_and_resets_dropped_or_partial_choices(
             )
         assert invalid.value.code == "acp_option_invalid"
         assert await sessions.preview_options(resource, cwd) == base
-        methods = [json.loads(line)["kind"] for line in journal.read_text().splitlines()]
         assert methods.count("initialize") == 1
         assert methods.count("session/new") == 4
         assert methods.count("session/close") == 3
@@ -221,9 +311,11 @@ async def test_acp_preview_reuses_process_and_resets_dropped_or_partial_choices(
 
 
 @pytest.mark.parametrize("same_draft", [False, True])
-async def test_acp_preview_overwrite_replays_from_clean_defaults(tmp_path: Path, same_draft: bool) -> None:
-    journal = tmp_path / "journal"
-    resource = _preview_resource("close-session", "sticky-model-mode", f"steer-journal={journal}")
+async def test_acp_preview_overwrite_replays_from_clean_defaults(
+    tmp_path: Path, same_draft: bool, scripted_preview
+) -> None:
+    methods, _, _ = scripted_preview
+    resource = _preview_resource("close-session", "sticky-model-mode")
     sessions = AcpSessions()
     cwd = str(tmp_path)
     try:
@@ -238,7 +330,6 @@ async def test_acp_preview_overwrite_replays_from_clean_defaults(tmp_path: Path,
         )
         assert second.selections == {"model": "b"}
         assert {option.id: option.value for option in second.options} == {"model": "b", "mode": "chat"}
-        methods = [json.loads(line)["kind"] for line in journal.read_text().splitlines()]
         assert methods.count("initialize") == 1
         assert methods.count("session/new") == 2
         assert methods.count("session/close") == 1
@@ -246,9 +337,9 @@ async def test_acp_preview_overwrite_replays_from_clean_defaults(tmp_path: Path,
         await sessions.close()
 
 
-async def test_acp_preview_can_retry_an_incomplete_restored_selection(tmp_path: Path) -> None:
-    gate = tmp_path / "model-ready"
-    resource = _preview_resource(f"model-gate={gate}")
+async def test_acp_preview_can_retry_an_incomplete_restored_selection(tmp_path: Path, scripted_preview) -> None:
+    _, _, model_ready = scripted_preview
+    resource = _preview_resource("wait-for-model")
     sessions = AcpSessions()
     cwd = str(tmp_path)
     try:
@@ -257,21 +348,21 @@ async def test_acp_preview_can_retry_an_incomplete_restored_selection(tmp_path: 
         incomplete = await sessions.preview_options(resource, cwd, request)
         assert incomplete.selections == {} and not any(option.is_model for option in incomplete.options)
         assert not sessions._previews
-        gate.touch()
+        model_ready.set()
         assert (await sessions.preview_options(resource, cwd, request)).selections == {"model": "a"}
     finally:
         await sessions.close()
 
 
 @pytest.mark.parametrize("failure", ["unsupported", "rejected", "disconnected"])
-async def test_acp_preview_falls_back_to_fresh_process(tmp_path: Path, failure: str) -> None:
+async def test_acp_preview_falls_back_to_fresh_connection(tmp_path: Path, failure: str, scripted_preview) -> None:
     notifications: list[str | None] = []
     sessions = AcpSessions(on_options_change=notifications.append)
-    journal = tmp_path / "journal"
+    methods, runtimes, _ = scripted_preview
     flags = () if failure == "unsupported" else ("close-session",)
     if failure == "rejected":
         flags += ("reject-close",)
-    resource = _preview_resource(*flags, f"steer-journal={journal}")
+    resource = _preview_resource(*flags)
     cwd = str(tmp_path)
     try:
         base = await sessions.preview_options(resource, cwd)
@@ -283,12 +374,10 @@ async def test_acp_preview_falls_back_to_fresh_process(tmp_path: Path, failure: 
         retired = sessions._previews[base.scope, canonical_digest({})].resident
         assert retired is not None
         if failure == "disconnected":
-            with pytest.raises(ConnectionError):
-                await retired.runtime.connection.ext_method("fixture/exit", {})
+            runtimes[-1].connected = False
         assert await sessions.preview_options(resource, cwd) == base
         retired.runtime.client._notify_config_options_change()
         assert notifications == []
-        methods = [json.loads(line)["kind"] for line in journal.read_text().splitlines()]
         assert methods.count("initialize") == 2
         assert methods.count("session/new") == 2
         assert methods.count("session/close") == (failure == "rejected")
@@ -296,7 +385,7 @@ async def test_acp_preview_falls_back_to_fresh_process(tmp_path: Path, failure: 
         await sessions.close()
 
 
-async def test_acp_preview_prune_and_waiting_read_open_new_entry(tmp_path: Path) -> None:
+async def test_acp_preview_prune_and_waiting_read_open_new_entry(tmp_path: Path, scripted_preview) -> None:
     sessions = AcpSessions()
     resource = _preview_resource("close-session")
     cwd = str(tmp_path)
@@ -305,6 +394,7 @@ async def test_acp_preview_prune_and_waiting_read_open_new_entry(tmp_path: Path)
         entry = sessions._previews[base.scope, canonical_digest({})]
         resident = entry.resident
         assert resident is not None
+        lock = entry.lock = NotifyingLock()
         entry.last_used -= 600
         closing, can_close = asyncio.Event(), asyncio.Event()
 
@@ -317,7 +407,7 @@ async def test_acp_preview_prune_and_waiting_read_open_new_entry(tmp_path: Path)
             group.create_task(sessions.prune_idle_previews())
             await closing.wait()
             read = group.create_task(sessions.preview_options(resource, cwd))
-            await asyncio.sleep(0)
+            await lock.queued.wait()
             can_close.set()
         assert read.result() == base
         assert sessions._previews[base.scope, canonical_digest({})] is not entry
@@ -326,7 +416,7 @@ async def test_acp_preview_prune_and_waiting_read_open_new_entry(tmp_path: Path)
 
 
 async def test_acp_preview_pruning_does_not_wait_on_queued_read(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scripted_preview
 ) -> None:
     sessions = AcpSessions()
     resource = _preview_resource("close-session")
@@ -347,6 +437,7 @@ async def test_acp_preview_pruning_does_not_wait_on_queued_read(
     try:
         a, b = [await sessions.preview_options(resource, str(path)) for path in paths[:2]]
         entry = sessions._previews[a.scope, canonical_digest({})]
+        lock = entry.lock = NotifyingLock()
         monkeypatch.setattr(sessions, "_read_preview", gated_read)
         async with asyncio.timeout(10), asyncio.TaskGroup() as group:
             reads = []
@@ -354,7 +445,7 @@ async def test_acp_preview_pruning_does_not_wait_on_queued_read(
                 reads.append(group.create_task(sessions.preview_options(resource, str(path))))
                 await started[index].wait()
             second_a = group.create_task(sessions.preview_options(resource, str(paths[0])))
-            await asyncio.sleep(0)
+            await lock.queued.wait()
             release[0].set()
             release[1].set()
             await started[3].wait()
@@ -957,7 +1048,7 @@ async def test_acp_cache_accounting_without_context_occupancy(tmp_path: Path) ->
     import httpx
     from a13n_harness_ui.surfaces import RootOperationStatus
 
-    from .test_interactive_protocol import listener_with_app
+    from .protocol_test_support import listener_with_app
 
     config = _ui_peer_config(tmp_path, "cache-usage-without-context")
     async with (
@@ -1027,13 +1118,21 @@ async def test_acp_host_inputs_and_inbox_links(tmp_path: Path, flow: str, monkey
                 receipt = await app.submit_thread(
                     thread_id=thread.thread_id, prompt="initial line\n" * 80, attachment_ids=(attachment.attachment_id,)
                 )
-                async with asyncio.timeout(15):
+
+                async def peer_read_files() -> None:
                     while "Files read" not in str((await live.receive()).payload):
                         pass
-                steer = await app.steer_root_operation(receipt_id=receipt.receipt_id, message="steered line\n" * 80)
-                assert steer.accepted
-                outcome = await app.wait_root_operation(receipt.receipt_id)
-                assert outcome.status is RootOperationStatus.completed, outcome.failure
+
+                async with asyncio.timeout(15), asyncio.TaskGroup() as tasks:
+                    ready = tasks.create_task(peer_read_files())
+                    settled = tasks.create_task(app.wait_root_operation(receipt.receipt_id))
+                    done, _ = await asyncio.wait((ready, settled), return_when=asyncio.FIRST_COMPLETED)
+                    assert settled not in done, settled.result() if settled in done else None
+                    await ready
+                    steer = await app.steer_root_operation(receipt_id=receipt.receipt_id, message="steered line\n" * 80)
+                    assert steer.accepted
+                    outcome = await settled
+                    assert outcome.status is RootOperationStatus.completed, outcome.failure
             assert (await app.get_thread(thread.thread_id)).thread.excerpt.latest_reply == "Steering file read"
             transcript = await app.get_thread_transcript(thread_id=thread.thread_id)
             replies = [part.text for entry in transcript.entries for part in entry.parts if part.kind == "assistant"]
@@ -1602,63 +1701,58 @@ async def test_acp_thread_fork_branch_and_bidirectional_agent_switching(
         assert back_reply is not None and "native reply on fork" in back_reply
 
 
-@pytest.mark.anyio
-async def test_acp_presets_resolve_npx_adapters_and_peer_updates_preserve_order(
+def test_acp_presets_choose_discovered_executables(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from a13n_harness_ui.acp_sessions import acp_presets, resolve_acp_argv
+
+    fake_bin = str(tmp_path / "bin")
+    suffix = ".cmd" if os.name == "nt" else ""
+    installed = {
+        name: str(Path(fake_bin) / f"{name}{suffix}") for name in ("claude", "npx", "copilot", "goose", "kimi")
+    }
+
+    def which(command: str, *, path: str | None = None) -> str | None:
+        assert path == fake_bin
+        return installed.get(command)
+
+    monkeypatch.setattr("a13n_harness_ui.acp_sessions.local_environment", lambda _env=None: {"PATH": fake_bin})
+    monkeypatch.setattr("a13n_harness_ui.acp_sessions.shutil.which", which)
+    presets = {item.id: item for item in acp_presets()}
+    assert {
+        "antigravity",
+        "claude_code",
+        "codex",
+        "gemini_cli",
+        "github_copilot",
+        "opencode",
+        "goose",
+        "kimi_cli",
+    } <= presets.keys()
+    assert presets["antigravity"].args == ("acp",)
+    assert presets["claude_code"].detected_path == installed["npx"]
+    assert presets["claude_code"].executable == "npx"
+    assert presets["claude_code"].args == ("-y", "@zed-industries/claude-agent-acp")
+    assert presets["codex"].detected_path is None
+    assert presets["github_copilot"].detected_path == installed["copilot"]
+    claude = AcpAgentResource(
+        schema_version="1",
+        kind="acp_agent",
+        id="acp-claude",
+        name="Claude Code",
+        preset="claude_code",
+        args=("--verbose",),
+    )
+    assert resolve_acp_argv(claude, path=fake_bin) == ("npx", "-y", "@zed-industries/claude-agent-acp", "--verbose")
+    codex = AcpAgentResource(schema_version="1", kind="acp_agent", id="acp-codex", name="Codex", preset="codex")
+    assert resolve_acp_argv(codex, path=fake_bin) == ("codex-acp",)
+
+
+async def test_acp_peer_updates_preserve_order_when_title_save_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import asyncio
-    import json
-
-    from a13n_harness.acp import AcpSessionRuntime
-    from a13n_harness_ui.acp_sessions import acp_presets, resolve_acp_argv
     from a13n_harness_ui.app import open_harness_ui_app
-    from a13n_harness_ui.configuration.models import AcpAgentResource
     from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
     from a13n_harness_ui.surfaces import RootOperationStatus
     from acp import schema
-
-    # 1. Built-in presets cover mainstream ACP CLIs and fall back to npx for adapter packages.
-    fake_bin = tmp_path / "bin"
-    fake_bin.mkdir()
-    for name in ("claude", "npx", "copilot", "goose", "kimi"):
-        exe = fake_bin / name
-        exe.write_text("#!/bin/sh\nexit 0\n")
-        exe.chmod(0o755)
-    with pytest.MonkeyPatch.context() as mp:
-        mp.setenv("PATH", str(fake_bin))
-        mp.setattr("a13n_harness_ui.acp_sessions.local_environment", lambda _env=None: {"PATH": str(fake_bin)})
-        presets = {item.id: item for item in acp_presets()}
-        assert {
-            "antigravity",
-            "claude_code",
-            "codex",
-            "gemini_cli",
-            "github_copilot",
-            "opencode",
-            "goose",
-            "kimi_cli",
-        } <= presets.keys()
-        assert presets["antigravity"].args == ("acp",)
-        assert presets["claude_code"].detected_path == str(fake_bin / "npx")
-        assert presets["claude_code"].executable == "npx"
-        assert presets["claude_code"].args == ("-y", "@zed-industries/claude-agent-acp")
-        assert presets["codex"].detected_path is None  # codex CLI itself is not installed in fake_bin
-        assert presets["github_copilot"].detected_path == str(fake_bin / "copilot")
-        assert resolve_acp_argv(
-            AcpAgentResource(
-                schema_version="1",
-                kind="acp_agent",
-                id="acp-claude",
-                name="Claude Code",
-                preset="claude_code",
-                args=("--verbose",),
-            ),
-            path=str(fake_bin),
-        ) == ("npx", "-y", "@zed-industries/claude-agent-acp", "--verbose")
-        assert resolve_acp_argv(
-            AcpAgentResource(schema_version="1", kind="acp_agent", id="acp-codex", name="Codex", preset="codex"),
-            path=str(fake_bin),
-        ) == ("codex-acp",)
 
     # Optional title persistence may fail without losing ordered remote updates.
     root = tmp_path / "a13n-harness-ui.yaml"

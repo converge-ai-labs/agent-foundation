@@ -47,10 +47,8 @@ def test_migrator_configures_busy_timeout(tmp_path: Path, timeout_seconds: float
     migrator._run(check_timeout)
 
 
-@pytest.mark.parametrize("timeout_seconds,hold_seconds", [(None, 6.0), (0.05, None)])
-async def test_database_waits_for_external_writer(
-    tmp_path: Path, timeout_seconds: float | None, hold_seconds: float | None
-) -> None:
+@pytest.mark.parametrize("timeout_seconds", [None, 0.05])
+async def test_database_waits_for_external_writer(tmp_path: Path, timeout_seconds: float | None) -> None:
     settings = StorageSettings(data_root=tmp_path)
     if timeout_seconds is not None:
         settings = settings.model_copy(update={"busy_timeout_seconds": timeout_seconds})
@@ -61,23 +59,24 @@ async def test_database_waits_for_external_writer(
         writer = await asyncio.create_subprocess_exec(
             sys.executable,
             "-c",
-            "import sqlite3, sys, time\n"
+            "import sqlite3, sys\n"
             "with sqlite3.connect(sys.argv[1]) as connection:\n"
             "    connection.execute('BEGIN IMMEDIATE')\n"
             "    print('locked', flush=True)\n"
-            "    if sys.argv[2] == 'wait':\n"
-            "        sys.stdin.readline()\n"
-            "    else:\n"
-            "        time.sleep(float(sys.argv[2]))\n",
+            "    sys.stdin.readline()\n",
             str(path),
-            "wait" if hold_seconds is None else str(hold_seconds),
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
-        try:
-            assert writer.stdout is not None
-            assert (await asyncio.wait_for(writer.stdout.readline(), timeout=10)).strip() == b"locked"
+        attempting = Event()
+        loop = asyncio.get_running_loop()
+
+        def entering(connection, cursor, statement, parameters, context, executemany):
+            if statement == "BEGIN IMMEDIATE":
+                loop.call_soon_threadsafe(attempting.set)
+
+        async def write() -> None:
             expectation = (
                 nullcontext()
                 if timeout_seconds is None
@@ -86,13 +85,31 @@ async def test_database_waits_for_external_writer(
             with expectation:
                 async with transaction(database.sessions) as session:
                     await session.execute(text("INSERT INTO planned_restart (singleton_id, payload) VALUES (1, '{}')"))
+
+        # One process owns the lock until this App actually attempts its write.
+        engine = database.engine.sync_engine
+        event.listen(engine, "before_cursor_execute", entering)
+        attempt = None
+        try:
+            assert writer.stdout is not None
+            assert (await asyncio.wait_for(writer.stdout.readline(), timeout=10)).strip() == b"locked"
+            attempt = asyncio.create_task(write())
+            with fail_after(10):
+                await attempting.wait()
+                if timeout_seconds is not None:
+                    await attempt
         finally:
+            event.remove(engine, "before_cursor_execute", entering)
             try:
                 _, stderr = await asyncio.wait_for(writer.communicate(b"release\n"), timeout=15)
             except TimeoutError:
                 writer.kill()
                 await writer.wait()
                 raise
+            finally:
+                if attempt is not None:
+                    with fail_after(10):
+                        await attempt
         assert writer.returncode == 0, stderr.decode()
         async with short_session(database.sessions) as session:
             count = (await session.execute(text("SELECT count(*) FROM planned_restart"))).scalar_one()

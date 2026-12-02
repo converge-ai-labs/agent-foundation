@@ -615,6 +615,10 @@ jobs:
           packages/a13n-harness-ui/tests/test_entrypoint.py
           packages/a13n-harness-ui/tests/test_acp.py::test_acp_stdio_wire
           packages/a13n-harness-ui/tests/test_acp_transport.py::test_windows_stdio_pipe_transport
+          packages/a13n-harness-ui/tests/test_acp_execution.py::test_acp_host_inputs_and_inbox_links[files]
+          packages/a13n-harness-ui/tests/test_acp_execution.py::test_acp_attachments_embedded_context_image_fallback_and_multimodal_steering
+          packages/a13n-harness-ui/tests/test_chat_titles.py::test_async_first_title_and_explicit_regeneration
+          packages/a13n-harness-ui/tests/test_chat_titles.py::test_chat_title_instructions_yaml_serialization
           packages/a13n-harness-ui/tests/test_external_editor.py
           packages/a13n-harness-ui/tests/test_thread_files.py
           packages/a13n-harness-ui/tests/test_checkpoint_pruning.py

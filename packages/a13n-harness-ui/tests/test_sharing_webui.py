@@ -326,7 +326,7 @@ async def test_guest_realtime_scope_and_revocation_disconnect(tmp_path):
     from websockets.asyncio.client import connect
     from websockets.exceptions import ConnectionClosed
 
-    from .test_interactive_protocol import frame_until, listener_with_app
+    from .protocol_test_support import frame_until, listener_with_app
 
     configuration = coordinator_configuration(tmp_path)
     async with listener_with_app(tmp_path, configuration_path=configuration) as (http, ws, app):
@@ -397,7 +397,7 @@ async def test_guest_draft_permission_downgrade_and_presence_scope(tmp_path):
     from websockets.asyncio.client import connect
     from websockets.exceptions import ConnectionClosed
 
-    from .test_interactive_protocol import frame_until, listener_with_app
+    from .protocol_test_support import frame_until, listener_with_app
     from .test_presence_protocol import report
 
     configuration = coordinator_configuration(tmp_path)
@@ -612,7 +612,7 @@ async def test_prompt_guest_can_read_and_receive_a_prediction_only_in_the_shared
     from pydantic_ai.models.function import FunctionModel
     from websockets.asyncio.client import connect
 
-    from .test_interactive_protocol import frame_until, listener_with_app
+    from .protocol_test_support import frame_until, listener_with_app
 
     configuration = _write_configuration(tmp_path)
     with configuration.open("a") as config:

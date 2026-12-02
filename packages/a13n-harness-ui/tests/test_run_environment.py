@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 
 import pytest
+import yaml
 from a13n_harness.capabilities.browser import BrowserUseCapability
 from a13n_harness_ui.app import open_harness_ui_app
 from a13n_harness_ui.browser import Binding
@@ -30,7 +31,9 @@ def _write_configuration(tmp_path):
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     project = configuration / "projects" / "main.yaml"
-    project.write_text(project.read_text().replace(str(configuration / "workspace"), str(workspace)))
+    document = yaml.safe_load(project.read_text(encoding="utf-8"))
+    document["roots"][0]["path"] = workspace.as_posix()
+    project.write_text(yaml.safe_dump(document), encoding="utf-8")
     return path
 
 
