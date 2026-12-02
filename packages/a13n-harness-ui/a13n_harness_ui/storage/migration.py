@@ -168,6 +168,10 @@ class DatabaseMigrator:
     def _configure(self, connection: Connection, *, foreign_keys: bool = True) -> None:
         connection.exec_driver_sql(f"PRAGMA foreign_keys={'ON' if foreign_keys else 'OFF'}")
         connection.exec_driver_sql(f"PRAGMA busy_timeout={int(self._busy_timeout_seconds * 1000)}")
+        # WAL can write the first database page. Set the file format before it
+        # does, and leave every initialized database's vacuum mode unchanged.
+        if self._path.stat().st_size == 0:
+            connection.exec_driver_sql("PRAGMA auto_vacuum=INCREMENTAL")
         connection.exec_driver_sql("PRAGMA journal_mode=WAL")
         connection.exec_driver_sql("PRAGMA synchronous=FULL")
         if connection.in_transaction():

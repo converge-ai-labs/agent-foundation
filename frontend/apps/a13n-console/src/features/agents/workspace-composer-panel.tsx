@@ -1,4 +1,4 @@
-import { Button } from "a13n-ui";
+import { Button, PopoverTitle } from "a13n-ui";
 import {
   ArrowsOutSimpleIcon,
   ArrowsInSimpleIcon,
@@ -228,9 +228,22 @@ export default function WorkspaceComposerPanel({
           }
           reference={
             <div className={styles.references}>
-              {reference && (
+              {selectedReference && (
                 <AttachmentChip
-                  label={selectedReference?.label ?? reference.label}
+                  label={selectedReference.label}
+                  previewLabel={t("Preview {{name}}", {
+                    name: selectedReference.label,
+                  })}
+                  previewContent={
+                    <>
+                      <PopoverTitle className="text-sm">
+                        {t("Reference sent with your message")}
+                      </PopoverTitle>
+                      <pre className="mt-2 max-h-[min(45dvh,20rem)] overflow-auto whitespace-pre-wrap text-xs leading-relaxed [overflow-wrap:anywhere]">
+                        {JSON.stringify(selectedReference, null, 2)}
+                      </pre>
+                    </>
+                  }
                   icon={<LinkSimpleIcon size={13} />}
                   actions={
                     <Button

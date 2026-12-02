@@ -5,12 +5,13 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-from collections.abc import Generator
+from collections.abc import Generator, Iterator, Mapping
 from contextlib import suppress
 from datetime import UTC, datetime
 from enum import StrEnum
 from functools import partial
 from pathlib import Path
+from threading import Lock
 from time import sleep
 from typing import TYPE_CHECKING, Annotated, TypeVar
 from uuid import uuid4
@@ -20,6 +21,7 @@ from a13n_logging import get_logger
 from anyio import to_thread
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter, ValidationError, field_validator
 
+from a13n_harness_ui._json_chunks import iter_json_chunks
 from a13n_harness_ui.errors import ObjectIntegrityError, StoreIntegrityError
 
 from .layout import StorageLayout
@@ -154,6 +156,14 @@ class ImmutableObjectStore:
         self._layout = layout
         self._settings = settings
         self._producer_release = producer_release
+        self._count_delta = 0
+        self._count_lock = Lock()
+
+    def take_count_delta(self) -> int:
+        with self._count_lock:
+            delta = self._count_delta
+            self._count_delta = 0
+            return delta
 
     async def publish(
         self,
@@ -293,7 +303,13 @@ class ImmutableObjectStore:
 
     async def remove(self, reference: ObjectRef) -> None:
         """Remove an object whose owner has released it; callers coordinate reference use."""
-        await to_thread.run_sync(_unlink_with_retry, self._path_for(reference))
+
+        def remove() -> None:
+            if _unlink_with_retry(self._path_for(reference)):
+                with self._count_lock:
+                    self._count_delta -= 1
+
+        await to_thread.run_sync(remove)
 
     async def references(self, kind: ObjectKind | None = None) -> tuple[ObjectRef, ...]:
         """List object files currently present in the local store."""
@@ -413,34 +429,49 @@ class ImmutableObjectStore:
                 code="object_payload_invalid",
                 details={"object_kind": object_kind.value},
             ) from exc
-        fields = _encoded_fields(envelope)
-        digest = hashlib.sha256(_canonical_fields(fields, identity=True)).hexdigest()
+        header_fields = _encoded_header_fields(envelope)
+        sort_payload = envelope.payload_codec_version == "1"
+        identity_hasher = hashlib.sha256()
+        identity_len = 0
+        for chunk in _iter_canonical_envelope(
+            header_fields, envelope.payload, sort_payload=sort_payload, identity=True
+        ):
+            identity_hasher.update(chunk)
+            identity_len += len(chunk)
+        digest = identity_hasher.hexdigest()
         envelope = envelope.model_copy(update={"logical_digest": digest})
-        fields["logical_digest"] = _canonical_json(digest)
+        header_fields["logical_digest"] = _canonical_json(digest)
         target = self._path_for(envelope.ref)
         if target.exists():
-            del fields
+            del header_fields
             return self._read_ref(envelope.ref)
-        uncompressed = _canonical_fields(fields)
-        del fields
-        if len(uncompressed) > self._settings.max_object_bytes:
+        uncompressed_len = (
+            identity_len
+            + len(b',"created_at":')
+            + len(header_fields["created_at"])
+            + len(b',"logical_digest":')
+            + len(header_fields["logical_digest"])
+        )
+        if uncompressed_len > self._settings.max_object_bytes:
+            del header_fields
             raise StoreIntegrityError(
-                f"Immutable object requires {len(uncompressed)} uncompressed bytes; "
+                f"Immutable object requires {uncompressed_len} uncompressed bytes; "
                 f"the configured limit is {self._settings.max_object_bytes} bytes. "
                 "Increase process.max_object_bytes and restart the application before retrying.",
                 code="object_too_large",
                 details={
                     "object_kind": object_kind.value,
-                    "actual_bytes": len(uncompressed),
+                    "actual_bytes": uncompressed_len,
                     "max_object_bytes": self._settings.max_object_bytes,
                 },
             )
-        compressed = zstandard.ZstdCompressor(level=1, write_checksum=True).compress(uncompressed)
         stage = self._layout.staging / f"{uuid4().hex}.json.zst.tmp"
         try:
-            self._write_stage(stage, compressed)
-            del compressed
-            if self._decompress_path(stage) != uncompressed:
+            digests = self._write_stage_stream(
+                stage, header_fields, envelope.payload, sort_payload=sort_payload, uncompressed_len=uncompressed_len
+            )
+            del header_fields
+            if not self._verify_stage_stream(stage, expected_size=uncompressed_len, digests=digests):
                 raise ObjectIntegrityError(
                     "Staged immutable object did not verify to its source envelope.",
                     code="object_staging_mismatch",
@@ -450,14 +481,62 @@ class ImmutableObjectStore:
             # Once linked, a reader of the published object may contend with this unlink.
             _unlink_with_retry(stage)
 
-    def _write_stage(self, path: Path, content: bytes) -> None:
+    def _write_stage_stream(
+        self,
+        path: Path,
+        header_fields: Mapping[str, bytes],
+        payload: JsonValue,
+        *,
+        sort_payload: bool,
+        uncompressed_len: int,
+    ) -> tuple[bytes, bytes]:
+        full_hasher = hashlib.sha256()
+        frame_hasher = hashlib.sha256()
+        compressor = zstandard.ZstdCompressor(level=1, write_checksum=True).compressobj(size=uncompressed_len)
         descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(descriptor, "wb", closefd=True) as stream:
+            for chunk in _iter_canonical_envelope(header_fields, payload, sort_payload=sort_payload):
+                full_hasher.update(chunk)
+                compressed = compressor.compress(chunk)
+                frame_hasher.update(compressed)
+                stream.write(compressed)
+            last = compressor.flush()
+            frame_hasher.update(last)
+            stream.write(last)
+        return full_hasher.digest(), frame_hasher.digest()
+
+    def _verify_stage_stream(self, path: Path, *, expected_size: int, digests: tuple[bytes, bytes]) -> bool:
         try:
-            with os.fdopen(descriptor, "wb", closefd=True) as stream:
-                stream.write(content)
-        except BaseException:
-            path.unlink(missing_ok=True)
-            raise
+            compressed_size = path.stat().st_size
+            if compressed_size > self._settings.max_object_bytes * 2:
+                return False
+            with path.open("rb") as raw:
+                # The streaming reader can accept a missing checksum footer or a
+                # concatenated empty frame. Compare the exact frame we produced.
+                if hashlib.file_digest(raw, "sha256").digest() != digests[1]:
+                    return False
+                raw.seek(0)
+                header = raw.read(32)
+                frame = zstandard.get_frame_parameters(header)
+                if not frame.has_checksum:
+                    return False
+                if (
+                    frame.content_size not in {zstandard.CONTENTSIZE_UNKNOWN, zstandard.CONTENTSIZE_ERROR}
+                    and frame.content_size != expected_size
+                ):
+                    return False
+                raw.seek(0)
+                hasher = hashlib.sha256()
+                total = 0
+                with zstandard.ZstdDecompressor().stream_reader(raw, read_size=65536, closefd=False) as reader:
+                    while chunk := reader.read(65536):
+                        total += len(chunk)
+                        if total > expected_size:
+                            return False
+                        hasher.update(chunk)
+                return total == expected_size and hasher.digest() == digests[0]
+        except (OSError, zstandard.ZstdError):
+            return False
 
     def _publish_stage(self, stage: Path, envelope: ObjectEnvelope) -> ObjectEnvelope:
         reference = envelope.ref
@@ -476,6 +555,8 @@ class ImmutableObjectStore:
             return published
         if os.name != "nt":
             target.chmod(0o600)
+        with self._count_lock:
+            self._count_delta += 1
         return envelope
 
     def _read_ref(self, reference: ObjectRef) -> ObjectEnvelope:
@@ -551,15 +632,20 @@ class ImmutableObjectStore:
                 "Immutable object envelope is malformed or incompatible.",
                 code="object_envelope_invalid",
             ) from exc
-        fields = _encoded_fields(envelope)
-        canonical = _canonical_fields(fields)
-        if canonical != uncompressed:
+        header_fields = _encoded_header_fields(envelope)
+        sort_payload = envelope.payload_codec_version == "1"
+        if not _matches_canonical_envelope(header_fields, envelope.payload, uncompressed, sort_payload=sort_payload):
             raise ObjectIntegrityError(
                 "Immutable object content is not in canonical form.",
                 code="object_not_canonical",
             )
-        del canonical, uncompressed
-        expected = hashlib.sha256(_canonical_fields(fields, identity=True)).hexdigest()
+        del uncompressed
+        identity_hasher = hashlib.sha256()
+        for chunk in _iter_canonical_envelope(
+            header_fields, envelope.payload, sort_payload=sort_payload, identity=True
+        ):
+            identity_hasher.update(chunk)
+        expected = identity_hasher.hexdigest()
         if expected != envelope.logical_digest:
             raise ObjectIntegrityError(
                 "Immutable object logical digest does not match its content.",
@@ -578,10 +664,12 @@ class ImmutableObjectStore:
         )
 
 
-def _unlink_with_retry(path: Path) -> None:
+def _unlink_with_retry(path: Path) -> bool:
     for delay in (0.01, 0.02, 0.04, 0.08, 0.16):
         try:
-            path.unlink(missing_ok=True)
+            path.unlink()
+        except FileNotFoundError:
+            return False
         except PermissionError as exc:
             # A Windows reader can block deletion (32), and a concurrent delete
             # can briefly report access denied (5). POSIX permission errors are final.
@@ -589,34 +677,69 @@ def _unlink_with_retry(path: Path) -> None:
                 raise
             sleep(delay)
         else:
-            return
-    path.unlink(missing_ok=True)
+            return True
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        return False
+    return True
 
 
-def _encoded_fields(envelope: ObjectEnvelope) -> dict[str, bytes]:
-    """Encode each value once for both the full envelope and its logical identity."""
-    fields = {
-        key: _canonical_json(value) for key, value in envelope.model_dump(mode="json", exclude={"payload"}).items()
-    }
-    # Encode the validated JsonValue directly to avoid another container-tree copy.
-    fields["payload"] = _canonical_json(envelope.payload, sort_keys=envelope.payload_codec_version == "1")
-    return fields
+def _encoded_header_fields(envelope: ObjectEnvelope) -> dict[str, bytes]:
+    """Encode non-payload envelope metadata once; payload streams in bounded chunks."""
+    return {key: _canonical_json(value) for key, value in envelope.model_dump(mode="json", exclude={"payload"}).items()}
 
 
-def _canonical_fields(fields: dict[str, bytes], *, identity: bool = False) -> bytes:
+def _iter_canonical_json(value: object, *, sort_keys: bool = True) -> Iterator[bytes | memoryview]:
+    try:
+        yield from iter_json_chunks(value, sort_keys=sort_keys)
+    except (TypeError, ValueError) as exc:
+        raise StoreIntegrityError(
+            "Immutable object payload is not finite canonical JSON.", code="object_payload_invalid"
+        ) from exc
+
+
+def _iter_canonical_envelope(
+    header_fields: Mapping[str, bytes],
+    payload: JsonValue,
+    *,
+    sort_payload: bool,
+    identity: bool = False,
+) -> Iterator[bytes | memoryview]:
     # Codec 2 retains payload mapping order: providers render structured tool
     # results as text, so sorting a checkpoint would change the resumed prompt.
     # Envelope keys remain sorted under both codecs.
     # Only top-level publication metadata is excluded from logical identity.
-    parts = [b"{"]
-    for key in sorted(fields):
+    keys = sorted((*header_fields.keys(), "payload"))
+    yield b"{"
+    first = True
+    for key in keys:
         if identity and key in {"logical_digest", "created_at"}:
             continue
-        if len(parts) > 1:
-            parts.append(b",")
-        parts.extend((_canonical_json(key), b":", fields[key]))
-    parts.append(b"}")
-    return b"".join(parts)
+        if not first:
+            yield b","
+        first = False
+        yield _canonical_json(key)
+        yield b":"
+        if key == "payload":
+            yield from _iter_canonical_json(payload, sort_keys=sort_payload)
+        else:
+            yield header_fields[key]
+    yield b"}"
+
+
+def _matches_canonical_envelope(
+    header_fields: Mapping[str, bytes], payload: JsonValue, target: bytes, *, sort_payload: bool
+) -> bool:
+    view = memoryview(target)
+    offset = 0
+    total = len(view)
+    for chunk in _iter_canonical_envelope(header_fields, payload, sort_payload=sort_payload):
+        end = offset + len(chunk)
+        if end > total or view[offset:end] != chunk:
+            return False
+        offset = end
+    return offset == total
 
 
 def _canonical_json(value: object, *, sort_keys: bool = True) -> bytes:

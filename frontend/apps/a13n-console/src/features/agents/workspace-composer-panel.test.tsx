@@ -13,7 +13,6 @@ import { Link, MemoryRouter, useLocation } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
 import { ToastProvider } from "a13n-ui";
 import { WorkspaceComposer, ComposerShortcut } from "./workspace-composer";
-import { readComposerReference } from "./composer-reference";
 
 const api = vi.hoisted(() => ({ POST: vi.fn(), GET: vi.fn() }));
 vi.mock("../../auth/context", () => ({
@@ -96,12 +95,30 @@ it("keeps drafts and retries the first submission in place, then continues and e
   expect(
     api.POST.mock.calls.filter(([path]) => path.endsWith("/threads")),
   ).toHaveLength(0);
-  expect(panel.getByText("Schedules")).toBeDefined();
+  expect(
+    panel.getByRole("button", { name: "Preview Schedules" }),
+  ).toBeDefined();
   await user.click(screen.getByRole("link", { name: "View schedule" }));
   await user.click(
     panel.getByRole("button", { name: "Reference current page" }),
   );
-  expect(panel.getByText("Schedules · sch_test")).toBeDefined();
+  const chip = panel.getByRole("button", {
+    name: "Preview Schedules · sch_test",
+  });
+  await user.click(chip);
+  const preview = await screen.findByRole("dialog", {
+    name: "Reference sent with your message",
+  });
+  const reference = JSON.parse(preview.querySelector("pre")!.textContent!);
+  expect(reference).toEqual({
+    label: "Schedules · sch_test",
+    value: {
+      page: "/workspace/ws_test/schedules/sch_test/",
+      workspace_id: "ws_test",
+      schedule_id: "sch_test",
+    },
+  });
+  await user.keyboard("{Escape}");
   await user.type(input, "When did this schedule run?");
   await user.click(panel.getByRole("button", { name: "Close" }));
   await user.click(open);
@@ -118,19 +135,10 @@ it("keeps drafts and retries the first submission in place, then continues and e
   );
   expect(starts).toHaveLength(2);
   expect(starts[0]).toEqual(starts[1]);
-  expect(
-    readComposerReference(starts[0]![1].body.input.content[0].text),
-  ).toEqual({
-    text: "When did this schedule run?",
-    reference: {
-      label: "Schedules · sch_test",
-      value: {
-        workspace_id: "ws_test",
-        page: "/workspace/ws_test/schedules/sch_test/",
-        schedule_id: "sch_test",
-      },
-    },
-  });
+  expect(starts[0]![1].body.input.content[0].text).toBe(
+    "When did this schedule run?\n\nConsole reference: " +
+      JSON.stringify(reference),
+  );
   await user.click(panel.getByRole("button", { name: "Remove reference" }));
   await user.type(input, "Continue");
   await user.click(send);

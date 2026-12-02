@@ -263,7 +263,7 @@ async def test_concurrent_collectors_and_bounded_passes(tmp_path, monkeypatch):
         both = asyncio.Event()
         entered = 0
 
-        async def snapshot():
+        async def snapshot(kind=None):
             nonlocal entered
             refs = await inventory()
             entered += 1

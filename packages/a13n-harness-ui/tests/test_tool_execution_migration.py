@@ -19,9 +19,8 @@ def test_tool_execution_migration_preserves_threads_and_roundtrips_empty_schema(
                 {"initial": "a" * 64},
             )
             before = dict(connection.execute(text("SELECT * FROM thread")).mappings().one())
-        migrator.upgrade()
-        migrator.upgrade()
-        migrator.verify_current()
+        migrator._run(lambda config: command.upgrade(config, "c3960e3bebe4"), write=True)
+        migrator._run(lambda config: command.upgrade(config, "c3960e3bebe4"), write=True)
         with engine.begin() as connection:
             assert dict(connection.execute(text("SELECT * FROM thread")).mappings().one()) == {
                 **before,
@@ -41,6 +40,7 @@ def test_tool_execution_migration_preserves_threads_and_roundtrips_empty_schema(
         migrator._run(lambda config: command.downgrade(config, "1f69a2ed231f"), write=True)
         assert "tool_execution" not in inspect(engine).get_table_names()
         migrator.upgrade()
+        migrator.verify_current()
         with engine.connect() as connection:
             assert dict(connection.execute(text("SELECT * FROM thread")).mappings().one()) == {
                 **before,

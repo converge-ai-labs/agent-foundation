@@ -717,15 +717,26 @@ class RootRunExecutor:
             def terminal_state(state: HarnessState) -> HarnessState:
                 return state if strict_inputs is None else strict_inputs.prepare_cut(state)[0]
 
-            async def save_checkpoint(state: HarnessState) -> tuple[str, str]:
+            async def save_checkpoint(
+                state: HarnessState, live_messages: Sequence[ModelMessage] | None = None
+            ) -> tuple[str, str]:
                 nonlocal thread, run_checkpoint, checkpoint_error
                 assert stream is not None
                 steers: tuple[str, ...] = ()
+                exported_state = state
+                # The export may replace in-memory binary data with stored references.
+                raw_history = state.message_history_json
+                if not isinstance(raw_history, bytes) or b'"a13n.stored"' in raw_history:
+                    live_messages = None
                 if strict_inputs is not None:
-                    state, steers = strict_inputs.prepare_cut(state, primary=True)
+                    state, steers = strict_inputs.prepare_cut(state, primary=True, messages=live_messages)
 
-                def decode_checkpoint_history() -> tuple[tuple[ModelMessage, ...], tuple[str, ...]]:
-                    decoded = state.message_history
+                def resolve_checkpoint_history() -> tuple[Sequence[ModelMessage], tuple[str, ...]]:
+                    decoded: Sequence[ModelMessage] = (
+                        live_messages
+                        if live_messages is not None and state is exported_state
+                        else state.message_history
+                    )
                     raw = state.message_history_json
                     completions = (
                         ()
@@ -734,7 +745,7 @@ class RootRunExecutor:
                     )
                     return decoded, completions
 
-                history, completions = await to_thread.run_sync(decode_checkpoint_history)
+                history, completions = await to_thread.run_sync(resolve_checkpoint_history)
                 frozen = display.capture(history)
                 excerpt = await to_thread.run_sync(checkpoint_excerpt, thread.excerpt, history)
                 # RootCheckpointCapability joins this operation and its marker
@@ -751,10 +762,9 @@ class RootRunExecutor:
                     excerpt=excerpt,
                     activity_changed=excerpt != thread.excerpt,
                     tool_completions=completions,
-                    messages=history,
+                    messages=None,
                     terminal=False,
                 )
-                del history
                 if on_checkpoint is not None:
                     on_checkpoint(selected)
                 if selected.status != "selected" or selected.reference is None:
@@ -764,7 +774,8 @@ class RootRunExecutor:
                 run_checkpoint = selected.reference
                 thread = thread.model_copy(update={"continuation": selected.reference, "excerpt": excerpt})
                 if strict_inputs is not None:
-                    strict_inputs.commit(state, steers)
+                    strict_inputs.commit(state, steers, messages=history)
+                del history
                 if self._restart is not None and admission.restart_eligible and acp_turn is None:
                     await self._restart.boundary(
                         RestartItem(
@@ -871,6 +882,7 @@ class RootRunExecutor:
                         before_response=partial(self._restart.invalidate, thread_id)
                         if self._restart is not None
                         else None,
+                        pass_messages=True,
                     ),
                     _ToolPresentationCapability(retain_tool_presentation),
                     *self._conversation_capabilities(
@@ -1064,7 +1076,7 @@ class RootRunExecutor:
                         if isinstance(item, HarnessRunResultEvent):
                             display.observe(item)
                             result = item.result
-                        publication = display.drain()
+                        publication = display.drain(materialize_appends=thread_id == BOT_THREAD_ID)
                         if publication is not None:
                             try:
                                 if thread_id == BOT_THREAD_ID and self._bot_display_publisher is not None:
@@ -1101,7 +1113,7 @@ class RootRunExecutor:
                     display.publication_failed()
                     try:
                         await self._bot_display_publisher(
-                            display.drain(),
+                            display.drain(materialize_appends=True),
                             run_error is not None,
                             result.output
                             if result is not None and isinstance(result.output, str) and run_error is None
@@ -1576,6 +1588,8 @@ class RootRunExecutor:
                     compaction_settlement=settlement,
                     tool_completions=completions,
                 )
+                if terminal and self._tool_executions is not None:
+                    await self._tool_executions.mark_state_persisted(thread.thread_id, state)
                 # Only this Run's previous successful checkpoint is replaceable.
                 # Previous Runs, completions, and finalized restart handoffs stay immutable.
                 if superseded is not None and superseded == thread.continuation and superseded != published_ref:

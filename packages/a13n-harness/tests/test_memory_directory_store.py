@@ -58,6 +58,35 @@ async def test_writes_are_compare_and_swap_on_content_versions(tmp_path: Path) -
     assert (await store.read("notes/tea.md")).text == "likes coffee\n"
 
 
+async def test_listing_reuses_unchanged_file_metadata_and_observes_replacement(tmp_path, monkeypatch):
+    store = DirectoryFileStore(tmp_path)
+    target = tmp_path / "memory.md"
+    target.write_text("first\n")
+    reads = 0
+    read_bytes = Path.read_bytes
+
+    def result(path):
+        nonlocal reads
+        if path == target:
+            reads += 1
+        return read_bytes(path)
+
+    monkeypatch.setattr(Path, "read_bytes", result)
+    first = await store.list()
+    assert await store.list() == first
+    assert reads == 1
+    replacement = tmp_path / "replacement.md"
+    replacement.write_text("other\n")
+    stamp = target.stat()
+    os.utime(replacement, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    replacement.replace(target)
+    [changed] = await store.list()
+    assert changed.version != first[0].version and changed.description == "other"
+    assert reads == 2
+    target.unlink()
+    assert await store.list() == []
+
+
 async def test_identical_content_has_the_same_version(tmp_path: Path) -> None:
     store = DirectoryFileStore(tmp_path)
     a = await store.write("a.md", "same\n", expected=None, origin=ORIGIN)

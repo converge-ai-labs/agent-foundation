@@ -43,7 +43,13 @@ async def test_discovery_unborn_nested_worktree_bare_and_detached(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     service = HostGit(enabled=True)
-    assert (await service.discover(str(tmp_path))).state == "not_repository"
+    # With --basetemp inside a source worktree this parent is already in Git.
+    outer = git(tmp_path, "rev-parse", "--show-toplevel", check=False)
+    discovery = await service.discover(str(tmp_path))
+    if outer:
+        assert discovery.repository is not None and Path(discovery.repository.root).samefile(outer)
+    else:
+        assert discovery.state == "not_repository"
     root = repository(tmp_path / "repo")
     found = (await service.discover(str(root))).repository
     assert found is not None and found.head_oid is None and found.branch == "main"
@@ -72,6 +78,42 @@ async def test_discovery_unborn_nested_worktree_bare_and_detached(
     with pytest.raises(HarnessUiError) as error:
         await service.status(str(bare))
     assert error.value.code == "host_git_not_repository"
+
+
+@pytest.mark.anyio
+async def test_status_scan_coalesces_inflight_reads_but_does_not_cache(tmp_path, monkeypatch):
+    root = repository(tmp_path / "repo")
+    service = HostGit(enabled=True)
+    repo = (await service.discover(str(root))).repository
+    assert repo is not None
+    pending = anyio.Event()
+    release = anyio.Event()
+    originals = service._status
+    calls = 0
+
+    async def scan(*args):
+        nonlocal calls
+        calls += 1
+        pending.set()
+        await release.wait()
+        return await originals(*args)
+
+    monkeypatch.setattr(service, "_status", scan)
+    results = []
+
+    async def query():
+        results.append(await service._coalesced_status(repo, False))
+
+    async with anyio.create_task_group() as group:
+        group.start_soon(query)
+        await pending.wait()
+        group.start_soon(query)
+        await anyio.wait_all_tasks_blocked()
+        release.set()
+    assert len(results) == 2 and results[0] == results[1]
+    assert calls == 1
+    await service._coalesced_status(repo, False)
+    assert calls == 2
 
 
 @pytest.mark.anyio

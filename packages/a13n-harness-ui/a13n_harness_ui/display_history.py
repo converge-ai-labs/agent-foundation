@@ -19,6 +19,25 @@ from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
 _STATE_KEY = "a13n.harness-ui.display-history"
 _COMPLETED_KEY = "a13n.harness-ui.completed"
 _OBSERVATION_JSON = TypeAdapter(dict[str, Any])
+_SIMPLE_DELTA_TYPES = frozenset({"TEXT_MESSAGE_CONTENT", "REASONING_MESSAGE_CONTENT", "TOOL_CALL_ARGS"})
+
+
+def _observation_size(observation: Observed) -> int:
+    event = observation.event
+    if (
+        event.get("type") in _SIMPLE_DELTA_TYPES
+        and isinstance(delta := event.get("delta"), str)
+        and len(delta) < 12000
+        and event.get("rawEvent") is None
+        and event.get("metadata") is None
+        and observation.item is not None
+        and len(observation.item.changes) == 1
+        and isinstance(change := observation.item.changes[0], ItemUpdate)
+        and not change.set
+        and not change.unset
+    ):
+        return 256 + 2 * len(delta.encode("utf-8"))
+    return len(observation.model_dump_json().encode("utf-8"))
 
 
 class DisplayHistory(BaseModel):
@@ -191,6 +210,7 @@ class DisplayHistoryCollector:
                 first=(self.saved.items[0].ordinal if self.saved.items else 1),
             )
             self.fold.changed.clear()
+            self.fold._full_changed.clear()
         from a13n_harness_ui.acp_execution import AcpDisplayEvent
 
         if isinstance(source, HarnessEvent) and isinstance(source.event, AcpDisplayEvent):
@@ -225,7 +245,7 @@ class DisplayHistoryCollector:
                         del self._progress[next(iter(self._progress))]
                     self._progress[key] = observation
                 continue
-            size = len(observation.model_dump_json().encode("utf-8"))
+            size = _observation_size(observation)
             # Smaller than the default live subscriber buffer. Loss replaces the
             # entire suffix with an explicit reset, never a partial raw journal.
             if len(self._observations) >= 32 or self._observation_bytes + size > 256 * 1024:
@@ -234,13 +254,13 @@ class DisplayHistoryCollector:
             self._observations.append(observation)
             self._observation_bytes += size
 
-    def drain(self) -> DisplayPublication | None:
+    def drain(self, *, materialize_appends: bool = True) -> DisplayPublication | None:
         fold = self.fold
         if fold is None or (not self._observations and not self._progress and not self._reset):
             return None
-        self._live_keys.update(fold.changed)
-        keys = self._live_keys if self._reset else fold.changed
-        items = tuple(fold.live_item(key) for key in sorted(keys, key=lambda key: fold.items[key].ordinal))
+        items = fold.take_materialized_changes(
+            reset=self._reset, live_keys=self._live_keys, materialize_appends=materialize_appends
+        )
         publication = DisplayPublication(
             observations=tuple(self._observations),
             items=items,
@@ -252,7 +272,6 @@ class DisplayHistoryCollector:
             ),
         )
         self._progress.clear()
-        fold.changed.clear()
         self._observations.clear()
         self._observation_bytes = 0
         self._reset = False

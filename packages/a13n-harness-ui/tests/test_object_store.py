@@ -68,6 +68,16 @@ async def test_object_round_trip_is_canonical_and_reuses_exact_content(tmp_path:
         assert paths[0].stat().st_mode & 0o777 == 0o600
 
 
+@pytest.mark.parametrize("sort_keys", [False, True])
+def test_canonical_stream_splits_large_strings_in_nested_history(sort_keys):
+    text = '"审\\\\\n\t\x00🙂' * 20_000
+    payload = {"z": [[[[[{"z": text, "a": list(range(200))}]]]]], "a": [text]}
+    expected = json.dumps(payload, ensure_ascii=False, allow_nan=False, sort_keys=sort_keys, separators=(",", ":"))
+    chunks = tuple(objects._iter_canonical_json(payload, sort_keys=sort_keys))
+    assert b"".join(chunks) == expected.encode()
+    assert max(map(len, chunks)) < 200_000
+
+
 async def test_remove_tolerates_concurrent_unlink_after_access_denied(tmp_path, monkeypatch):
     store, layout = _object_store(tmp_path)
     envelope = await store.publish(object_kind=ObjectKind.continuation, object_schema_version="1", payload={})
@@ -138,7 +148,7 @@ async def test_publish_retries_unlinking_the_staging_link(tmp_path, monkeypatch)
 
 
 @pytest.mark.parametrize("codec", ["1", "2"])
-async def test_object_verification_encodes_payload_once_and_preserves_canonical_identity(tmp_path, monkeypatch, codec):
+async def test_object_stream_preserves_canonical_identity_without_whole_payload_encoding(tmp_path, monkeypatch, codec):
     import hashlib
 
     # Metadata-like keys nested inside the payload must remain in its identity.
@@ -161,7 +171,7 @@ async def test_object_verification_encodes_payload_once_and_preserves_canonical_
     envelope = await store.publish(
         object_kind=ObjectKind.continuation, object_schema_version="1", payload=payload, payload_codec_version=codec
     )
-    assert payload_encodes == 1  # Source encoding is verified directly against decompressed frames.
+    assert payload_encodes == 0  # Publication hashes and compresses bounded chunks.
     path = next(layout.objects.rglob("*.json.zst"))
     raw = zstandard.ZstdDecompressor().decompress(path.read_bytes())
     dumped = envelope.model_dump(mode="json")
@@ -181,7 +191,7 @@ async def test_object_verification_encodes_payload_once_and_preserves_canonical_
     assert envelope.logical_digest == expected
     payload_encodes = 0
     assert await store.read(envelope.ref) == envelope
-    assert payload_encodes == 1
+    assert payload_encodes == 0
     # Equivalent JSON with different whitespace is still not a canonical object.
     path.write_bytes(zstandard.ZstdCompressor(write_checksum=True).compress(json.dumps(fields).encode()))
     with pytest.raises(ObjectIntegrityError) as error:
@@ -200,22 +210,18 @@ async def test_object_encoding_uses_validated_payload_without_copying_its_contai
         payload_codec_version=codec,
         payload={"z": [{"nested": [None, True, 1, -0.0, "中文"]}], "a": {}},
     )
-    canonical_json = objects._canonical_json
     original = envelope.model_dump(mode="json")
-    seen = []
+    original_dump = objects.ObjectEnvelope.model_dump
 
-    def encode(value, *, sort_keys=True):
-        if isinstance(value, dict):
-            seen.append(value)
-        return canonical_json(value, sort_keys=sort_keys)
+    def dump(self, **kwargs):
+        assert kwargs["exclude"] == {"payload"}
+        return original_dump(self, **kwargs)
 
-    monkeypatch.setattr(objects, "_canonical_json", encode)
-    encoded = objects._encoded_fields(envelope)
-    assert len(seen) == 1
-    assert seen[0] is envelope.payload
-    assert encoded == {
-        key: canonical_json(value, sort_keys=key != "payload" or codec == "1") for key, value in original.items()
-    }
+    monkeypatch.setattr(objects.ObjectEnvelope, "model_dump", dump)
+    fields = objects._encoded_header_fields(envelope)
+    assert "payload" not in fields
+    raw = b"".join(objects._iter_canonical_envelope(fields, envelope.payload, sort_payload=codec == "1"))
+    assert raw == objects._canonical_json(dict(sorted(original.items())), sort_keys=codec == "1")
 
 
 async def test_object_publish_uses_level_one_and_reuses_existing_level_three_frames(tmp_path: Path) -> None:
@@ -399,9 +405,8 @@ async def test_payload_reader_preserves_json_types_without_reencoding_with_stdli
     assert copysign(1, restored.values[7]) == -1
     assert restored.model_extra == {"future": {"nested": values}}
     assert path.read_bytes() == original
-    # Codec 2 verifies its order-preserving encoding once, but typed decoding
-    # still avoids an additional stdlib encoding of the payload.
-    assert payload_encodes == (1 if codec == "2" else 0)
+    # Typed decoding and canonical verification avoid whole-payload encoding.
+    assert payload_encodes == 0
 
 
 @pytest.mark.parametrize("entry", [{"future": True}, {"count": "3", "future": True}])
@@ -580,17 +585,25 @@ async def test_checkpoint_mapping_order_participates_in_identity_and_integrity(t
     assert error.value.code == "object_digest_mismatch"
 
 
-async def test_object_publication_detects_corrupted_staging_frame(tmp_path, monkeypatch):
+@pytest.mark.parametrize("damage", ["replace", "drop-checksum", "append-frame"])
+async def test_object_publication_detects_corrupted_staging_frame(tmp_path, monkeypatch, damage):
     store, layout = _object_store(tmp_path)
-    original_write = store._write_stage
+    original_write = store._write_stage_stream
 
-    def corrupt_stage(path, content):
-        original_write(
-            path,
-            zstandard.ZstdCompressor(level=1, write_checksum=True).compress(b'{"tampered":true}'),
-        )
+    def corrupt_stage(path, *args, **kwargs):
+        digest = original_write(path, *args, **kwargs)
+        raw = path.read_bytes()
+        match damage:
+            case "drop-checksum":
+                raw = raw[:-1]
+            case "append-frame":
+                raw += zstandard.ZstdCompressor().compress(b"")
+            case _:
+                raw = zstandard.ZstdCompressor(write_checksum=True).compress(b'{"tampered":true}')
+        path.write_bytes(raw)
+        return digest
 
-    monkeypatch.setattr(store, "_write_stage", corrupt_stage)
+    monkeypatch.setattr(store, "_write_stage_stream", corrupt_stage)
     with pytest.raises(ObjectIntegrityError) as error:
         await store.publish(
             object_kind=ObjectKind.continuation,

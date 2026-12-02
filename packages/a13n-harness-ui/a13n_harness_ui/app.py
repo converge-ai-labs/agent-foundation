@@ -21,7 +21,6 @@ import httpx2
 from a13n_envd_client.eip.v1 import DirectoryListResult
 from a13n_envd_client.websocket import WebSocketConnection
 from a13n_harness import HarnessInstrumentation
-from a13n_harness._json import dump_json_bytes
 from a13n_harness.content import ContentItem, ContentMetadata
 from a13n_harness.environment import EnvironmentRunExtensionFactory
 from a13n_harness.errors import ModelResolutionError
@@ -54,6 +53,7 @@ from pydantic_ai import BinaryContent, ToolReturn, prices
 from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.messages import TextContent, UserContent
 
+from a13n_harness_ui._json_chunks import iter_json_chunks
 from a13n_harness_ui.acp_auth import (
     ACP_SETUP_AUTH_SCOPE,
     AcpAuthRequest,
@@ -531,6 +531,21 @@ def _cwd_project_id(source: LoadedHarnessUiConfiguration, directory: str) -> str
 
 def _new_cwd_project_id(directory: str) -> str:
     return "project-cwd-" + hashlib.sha256(directory.encode()).hexdigest()[:20]
+
+
+def _bounded_json_preview(value: object, limit: int) -> tuple[str, bool]:
+    """Keep only the requested JSON prefix, including for large nested strings."""
+    parts: list[str] = []
+    remaining = limit
+    for chunk in iter_json_chunks(value, sort_keys=False):
+        text = bytes(chunk).decode()
+        if len(text) > remaining:
+            if remaining:
+                parts.append(text[:remaining])
+            return "".join(parts), True
+        parts.append(text)
+        remaining -= len(text)
+    return "".join(parts), False
 
 
 class HarnessUiApp:
@@ -3194,6 +3209,10 @@ class HarnessUiApp:
             get_logger(__name__).warning(
                 "Historical usage model lookup failed", extra={"error_type": type(exc).__name__}
             )
+        try:
+            await self._store.refresh_object_count()
+        except Exception as exc:
+            get_logger(__name__).warning("Initial object count scan failed", extra={"error_type": type(exc).__name__})
         while True:
             try:
                 repaired = await self._store.repair_read_models()
@@ -3202,7 +3221,6 @@ class HarnessUiApp:
                     await self._summary_hub.publish(
                         kind="thread_work", thread_id=thread_id, work_sections=("tasks", "notes")
                     )
-                await self._store.refresh_object_count()
             except Exception as exc:
                 # Query maintenance is repairable, not an App-lifetime task.
                 get_logger(__name__).warning("Read model maintenance failed", extra={"error_type": type(exc).__name__})
@@ -3216,7 +3234,9 @@ class HarnessUiApp:
             ("object_library", self._prune_object_library),
             ("compaction", self._prune_compactions),
             ("checkpoint", self._store.checkpoints.prune),
-            ("tool_execution", self._store.tool_executions.prune),
+            ("tool_execution", partial(self._store.tool_executions.prune, limit=500)),
+            ("inspection", self._store.inspections.prune),
+            ("object_count", self._store.refresh_object_count),
         ):
             try:
                 await prune()
@@ -3649,13 +3669,16 @@ class HarnessUiApp:
                 and "output_chars" in value
             ):
                 value = value["result"]
-            text = value if isinstance(value, str) else dump_json_bytes(value).decode()
+            if isinstance(value, str):
+                text, value_truncated = value[:65536], len(value) > 65536
+            else:
+                text, value_truncated = _bounded_json_preview(value, 65536)
             return ToolExecutionOutputView(
                 execution=execution_view(record, saved.external),
                 input=input_text,
                 input_truncated=input_truncated,
-                text=text[:65536],
-                truncated=truncated or len(text) > 65536,
+                text=text,
+                truncated=truncated or value_truncated,
                 state="available",
                 live=live,
             )

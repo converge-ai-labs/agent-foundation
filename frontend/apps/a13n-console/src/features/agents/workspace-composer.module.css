@@ -1,4 +1,5 @@
 .shell {
+  --composer-panel-width: clamp(360px, 30vw, 520px);
   display: flex;
   align-items: flex-start;
   min-height: 100dvh;
@@ -7,11 +8,15 @@
   flex: 1;
   min-width: 0;
 }
+.shell[data-open="true"] > .workspace {
+  margin-inline-end: var(--composer-panel-width);
+}
 .panel {
-  position: sticky;
+  position: fixed;
   top: 0;
+  inset-inline-end: 0;
   height: 100dvh;
-  width: clamp(360px, 30vw, 520px);
+  width: var(--composer-panel-width);
   min-width: 0;
   display: flex;
   flex-direction: column;

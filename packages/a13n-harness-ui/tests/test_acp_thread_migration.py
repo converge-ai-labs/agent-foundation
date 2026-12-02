@@ -38,8 +38,7 @@ def test_acp_source_upgrade_preserves_native_rows(tmp_path: Path) -> None:
             connection.execute(insert_config, native)
             with pytest.raises(IntegrityError, match="CHECK constraint failed"):
                 connection.execute(insert_config, acp)
-        migrator.upgrade()
-        migrator.verify_current()
+        migrator._run(lambda config: command.upgrade(config, "c3960e3bebe4"), write=True)
         with engine.begin() as connection:
             connection.execute(insert_config, acp)
         with Session(engine) as session:
@@ -54,6 +53,7 @@ def test_acp_source_upgrade_preserves_native_rows(tmp_path: Path) -> None:
             assert values["external"].mcp_server_ids == ("mcp-test",)
         with pytest.raises(RuntimeError, match="external ACP Threads exist"):
             migrator._run(lambda config: command.downgrade(config, previous), write=True)
+        migrator.upgrade()
         migrator.verify_current()
     finally:
         engine.dispose()
