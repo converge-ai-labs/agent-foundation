@@ -32,7 +32,10 @@ export function retainedImage(
       .fetch(attachmentPath(threadId, attachment.attachment_id), {
         signal: controller.signal,
       })
-      .then((response) => response.blob())
+      .then((response) => {
+        controller.signal.throwIfAborted();
+        return response.blob();
+      })
       .then((blob) => {
         if (controller.signal.aborted) return;
         url = URL.createObjectURL(blob);

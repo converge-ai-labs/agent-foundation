@@ -349,11 +349,9 @@ it.each(["saved", "new"] as const)(
     try {
       render(<BrowserApp />);
       // The first saved chat waits for the cold route and its initial reads.
-      const panel = await screen.findByRole(
-        "button",
-        { name: "Agent & Model settings" },
-        { timeout: 3000 },
-      );
+      const panel = await screen.findByRole("button", {
+        name: "Agent & Model settings",
+      });
       await waitFor(() => expect(reads).toBe(1));
       expect(panel.textContent).not.toContain("Fixture Model A");
       const user = userEvent.setup();
@@ -877,6 +875,7 @@ it.each([true, false])(
     const fetcher = vi
       .fn()
       .mockResolvedValue(local ? json({}) : json({ error: { message } }, 500));
+    if (local) window.history.replaceState(null, "", "/#api_key=candidate");
     vi.stubGlobal("fetch", fetcher);
     render(<BrowserApp />);
     try {
@@ -888,6 +887,7 @@ it.each([true, false])(
         local ? "服务器返回了不兼容的状态响应。" : message,
       );
       expect(fetcher).toHaveBeenCalledOnce();
+      expect(localStorage.getItem("a13n-harness-ui.api-key")).toBeNull();
     } finally {
       await act(async () => {
         await i18n.changeLanguage("en");
@@ -925,15 +925,6 @@ it.each([true, false])(
     }
   },
 );
-
-it("rejects incompatible status without caching access", async () => {
-  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(json({})));
-  render(<BrowserApp />);
-  await screen.findByText(
-    "This server returned an incompatible status response.",
-  );
-  expect(localStorage.getItem("a13n-harness-ui.api-key")).toBeNull();
-});
 
 it("forgets the retained credential and closes protected views", async () => {
   localStorage.setItem("a13n-harness-ui.api-key", "remembered");

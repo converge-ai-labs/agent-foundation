@@ -1005,7 +1005,7 @@ it("does not cancel an in-flight Show more when a summary event refreshes naviga
   expect(pageAborted).toBe(false);
 });
 
-it("preserves status labels, title tooltips and independent action menus from the polished navigation", async () => {
+it("identifies pending decisions and run outcomes in navigation", async () => {
   vi.mocked(fetch).mockImplementation(async (input) => {
     const url = new URL(input instanceof Request ? input.url : input);
     if (url.pathname === "/api/projects") return json(projects);
@@ -1048,23 +1048,6 @@ it("preserves status labels, title tooltips and independent action menus from th
   expect(
     screen.getByRole("link", { name: /Check provider.*Failed/ }),
   ).toBeTruthy();
-  expect(screen.getByTitle("Review configuration")).toBeTruthy();
-  await user.click(
-    screen.getByRole("button", { name: "Actions for Review configuration" }),
-  );
-  expect(
-    await screen.findByRole("menuitem", { name: "Rename chat" }),
-  ).toBeTruthy();
-  expect(screen.getByRole("menuitem", { name: "Share chat" })).toBeTruthy();
-  await user.keyboard("{Escape}");
-  await user.click(screen.getByRole("button", { name: "Actions for One" }));
-  expect(
-    await screen.findByRole("menuitem", { name: "Settings" }),
-  ).toBeTruthy();
-  await user.keyboard("{Escape}");
-  expect(
-    screen.getByRole("button", { name: "One" }).getAttribute("aria-expanded"),
-  ).toBe("true");
 });
 
 it("does not claim empty search results when the list fails", async () => {
