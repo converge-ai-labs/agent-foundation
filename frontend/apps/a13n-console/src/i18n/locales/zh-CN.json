@@ -5025,6 +5025,7 @@
   "Agent Composer": "Agent Composer",
   "Ask about this page or make a change in your workspace.": "询问当前页面，或让 Composer 帮你修改工作区配置。",
   "Continue in the full conversation": "在完整会话中继续",
+  "Reference sent with your message": "随消息发送的引用",
   "Remove reference": "移除引用",
   "Reference current page": "引用当前页面"
 }

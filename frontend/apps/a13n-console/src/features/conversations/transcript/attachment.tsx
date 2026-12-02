@@ -1,4 +1,4 @@
-import { Button } from "a13n-ui";
+import { Button, Popover, PopoverPopup, PopoverTrigger } from "a13n-ui";
 import { DownloadSimpleIcon, PaperclipIcon } from "@phosphor-icons/react";
 import { useQuery } from "@tanstack/react-query";
 import { useContext, type ReactNode } from "react";
@@ -25,6 +25,7 @@ export function AttachmentChip({
   actions,
   onPreview,
   previewLabel,
+  previewContent,
 }: {
   label: string;
   secondary?: string;
@@ -32,19 +33,41 @@ export function AttachmentChip({
   actions?: ReactNode;
   onPreview?: () => void;
   previewLabel?: string;
+  previewContent?: ReactNode;
 }) {
   const content = (
     <>
       {icon ?? <PaperclipIcon size={13} aria-hidden="true" />}
       <span className={styles.attachmentCopy}>
-        <strong title={label}>{label}</strong>
+        <strong title={previewContent ? undefined : label}>{label}</strong>
         {secondary && <small>{secondary}</small>}
       </span>
     </>
   );
   return (
     <span className={styles.attachment}>
-      {onPreview ? (
+      {previewContent ? (
+        <Popover>
+          <PopoverTrigger
+            type="button"
+            className={styles.attachmentPreview}
+            aria-label={previewLabel}
+            openOnHover
+            delay={100}
+            closeDelay={200}
+          >
+            {content}
+          </PopoverTrigger>
+          <PopoverPopup
+            side="top"
+            align="start"
+            sideOffset={0}
+            className="w-96 max-w-[calc(100vw-1rem)]"
+          >
+            {previewContent}
+          </PopoverPopup>
+        </Popover>
+      ) : onPreview ? (
         <button
           type="button"
           className={styles.attachmentPreview}

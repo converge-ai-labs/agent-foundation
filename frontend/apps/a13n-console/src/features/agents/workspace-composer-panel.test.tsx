@@ -92,6 +92,17 @@ it("keeps drafts and retries the first submission in place, then continues and e
   expect(
     api.POST.mock.calls.filter(([path]) => path.endsWith("/threads")),
   ).toHaveLength(0);
+  const chip = panel.getByRole("button", { name: "Preview Agents" });
+  await user.click(chip);
+  const preview = await screen.findByRole("dialog", {
+    name: "Reference sent with your message",
+  });
+  const reference = JSON.parse(preview.querySelector("pre")!.textContent!);
+  expect(reference.value).toEqual({
+    page: "/workspace/ws_test/agents",
+    workspace_id: "ws_test",
+  });
+  await user.keyboard("{Escape}");
   await user.type(input, "Which agents are available?");
   await user.click(panel.getByRole("button", { name: "Close" }));
   await user.click(open);
@@ -109,7 +120,7 @@ it("keeps drafts and retries the first submission in place, then continues and e
   expect(starts).toHaveLength(2);
   expect(starts[0]).toEqual(starts[1]);
   expect(starts[0]![1].body.input.content[0].text).toContain(
-    "/workspace/ws_test/agents",
+    "Console reference: " + JSON.stringify(reference),
   );
   await user.click(panel.getByRole("button", { name: "Remove reference" }));
   await user.type(input, "Continue");
