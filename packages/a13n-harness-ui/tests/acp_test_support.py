@@ -305,6 +305,54 @@ async def _agent(
         assert not await process.stdout.read(), "Unexpected trailing stdout"
 
 
+def observe_backpressured_eof(set_attribute, announce: Callable[[str], None]) -> None:
+    """Observe the production transport on either side of the process boundary."""
+    from a13n_harness_ui.acp_server import AcpAgent
+    from a13n_harness_ui.acp_stdio import _StdinReader
+    from a13n_harness_ui.app import HarnessUiApp
+
+    original_drain = asyncio.StreamWriter.drain
+    original_readuntil = _StdinReader.readuntil
+    original_feed_data = _StdinReader.feed_data
+    original_stop = HarnessUiApp._stop
+    announced: set[str] = set()
+
+    def notify(event: str) -> None:
+        if event not in announced:
+            announced.add(event)
+            announce(event)
+
+    async def drain(self):
+        _, high = self.transport.get_write_buffer_limits()
+        if self.transport.get_write_buffer_size() > high:
+            notify("stdout-blocked")
+        await original_drain(self)
+
+    async def inventory(self, session_id):
+        return {"fixture": "x" * (1024 * 1024)}
+
+    async def readuntil(self, separator):
+        line = await original_readuntil(self, separator)
+        if line == b"not JSON\n":
+            notify("parse-error-read")
+        return line
+
+    def feed_data(self, data):
+        original_feed_data(self, data)
+        if self._pipe is not None and not self._pipe.is_reading():
+            notify("stdin-high-water")
+
+    async def stop(self, **kwargs):
+        notify("app-stopping")
+        await original_stop(self, **kwargs)
+
+    set_attribute(asyncio.StreamWriter, "drain", drain)
+    set_attribute(AcpAgent, "_inventory", inventory)
+    set_attribute(_StdinReader, "readuntil", readuntil)
+    set_attribute(_StdinReader, "feed_data", feed_data)
+    set_attribute(HarnessUiApp, "_stop", stop)
+
+
 async def _wait_for_marker(path: Path, *, timeout: float = 45) -> None:
     async with asyncio.timeout(timeout):
         while not path.exists():

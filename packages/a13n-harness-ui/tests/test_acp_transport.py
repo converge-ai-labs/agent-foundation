@@ -6,7 +6,8 @@ import asyncio
 import json
 import os
 import socket
-from contextlib import ExitStack, asynccontextmanager
+from contextlib import ExitStack, asynccontextmanager, suppress
+from sys import platform
 from types import SimpleNamespace
 from typing import cast
 
@@ -16,52 +17,78 @@ from a13n_harness_ui.app import HarnessUiApp
 from acp import Client
 from acp.schema import TextContentBlock
 
-from .acp_test_support import PROFILE, _agent, _in_process_agent
+from .acp_test_support import (
+    PROFILE,
+    Rpc,
+    ToolPermissionsCapability,
+    _agent,
+    _in_process_agent,
+    _initialize,
+    _model,
+    codex,
+    observe_backpressured_eof,
+    review,
+)
 from .test_interactive import _seed
 
 pytestmark = pytest.mark.usefixtures("migrated_databases")
 
 
-_BARRIER = """
-import os
-import socket
-
-barrier = socket.socket(fileno=int(os.environ['ACP_TEST_BARRIER_FD']))
-
-def announce(event):
-    barrier.sendall(event.encode() + b'\\n')
-
-async def await_release():
-    barrier.setblocking(False)
-    try:
-        assert await asyncio.get_running_loop().sock_recv(barrier, 1) == b'x'
-    finally:
-        barrier.setblocking(True)
-"""
-
-
 @asynccontextmanager
-async def _barrier_agent(path, tmp_path, *, hooks, **kwargs):
-    peer, child = socket.socketpair()
-    with peer, child:
-        peer.setblocking(False)
-        reader, writer = await asyncio.open_connection(sock=peer)
+async def _posix_stdio_agent(path, tmp_path, monkeypatch, *, use_socket=False, init_meta=None):
+    """Run production stdio over test-owned descriptors without touching the worker's stdio."""
+    from a13n_harness_ui import acp_stdio
+    from a13n_harness_ui.app import open_harness_ui_app
+    from a13n_harness_ui.settings_loader import load_harness_ui_settings
 
-        async def expect(event):
-            async with asyncio.timeout(20):
-                assert await reader.readline() == event.encode() + b"\n"
+    monkeypatch.setattr(codex, "SubscriptionCodexModel", lambda name, **kwargs: _model(name, workspace=tmp_path))
+    monkeypatch.setattr(ToolPermissionsCapability, "review", review)
+    source = await load_harness_ui_settings(path, data_root=tmp_path / "data")
+    loop = asyncio.get_running_loop()
+    with ExitStack() as files:
+        peer = None
+        writer = None
+        if use_socket:
+            peer, server = socket.socketpair()
+            files.enter_context(peer)
+            peer.setblocking(False)
+            stdin = files.enter_context(os.fdopen(server.detach(), "rb", buffering=0))
+        else:
+            read_fd, write_fd = os.pipe()
+            stdin = files.enter_context(os.fdopen(read_fd, "rb", buffering=0))
+            peer_input = files.enter_context(os.fdopen(write_fd, "wb", buffering=0))
+            transport, protocol = await loop.connect_write_pipe(
+                lambda: asyncio.StreamReaderProtocol(asyncio.StreamReader()), peer_input
+            )
 
-        async def release():
-            writer.write(b"x")
-            await writer.drain()
+            def abort_input():
+                if not transport.is_closing():
+                    transport.abort()
 
+            files.callback(abort_input)
+            writer = asyncio.StreamWriter(transport, protocol, None, loop)
+        read_fd, write_fd = os.pipe()
+        peer_output = files.enter_context(os.fdopen(read_fd, "rb", buffering=0))
+        stdout = files.enter_context(os.fdopen(write_fd, "wb", buffering=0))
+        stderr = files.enter_context(open(os.devnull, "wb", buffering=0))
+        monkeypatch.setattr(
+            acp_stdio, "sys", SimpleNamespace(platform=platform, stdin=stdin, stdout=stdout, stderr=stderr)
+        )
+        # Don't let the asyncio reader absorb a whole output frame after the test stops reading.
+        reader = asyncio.StreamReader(limit=8192)
+        output_transport, _ = await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), peer_output)
+        files.callback(output_transport.close)
+        app = open_harness_ui_app(source.settings, configuration_path=source.path)
+        served = asyncio.create_task(acp_stdio.serve(app))
+        rpc = Rpc(reader, writer, peer)
         try:
-            async with _agent(path, tmp_path, hooks=_BARRIER + hooks, barrier_fd=child.fileno(), **kwargs) as rpc:
-                child.close()
-                yield rpc, expect, release
+            await _initialize(rpc, unattended=False, init_meta=init_meta)
+            yield rpc, served
         finally:
-            writer.close()
-            await writer.wait_closed()
+            if writer is None or not writer.is_closing():
+                with suppress(OSError):
+                    rpc.shutdown_input()
+            await asyncio.wait_for(served, 30)
 
 
 @pytest.mark.anyio
@@ -109,74 +136,57 @@ async def test_windows_stdio_pipe_transport(output):
 @pytest.mark.anyio
 async def test_large_initialize_and_input_burst_keep_connection(tmp_path, monkeypatch):
     path = await _seed(tmp_path, monkeypatch)
-    hooks = """
-from a13n_harness_ui.acp_server import AcpAgent
-from a13n_harness_ui.acp_stdio import _StdinReader
-from a13n_harness_ui.root_run import RootRunCoordinator
+    from a13n_harness_ui.acp_stdio import _StdinReader
+    from a13n_harness_ui.root_run import RootRunCoordinator
 
-original_start = RootRunCoordinator.start
-original_inventory = AcpAgent._inventory
-original_readuntil = _StdinReader.readuntil
-original_feed_data = _StdinReader.feed_data
-handler_gate = asyncio.Event()
-first_inventory = True
-reader_paused = False
-gate_next_read = False
-startup_input_paused = asyncio.Event()
+    original_start = RootRunCoordinator.start
+    original_inventory = AcpAgent._inventory
+    original_readuntil = _StdinReader.readuntil
+    original_feed_data = _StdinReader.feed_data
+    handler_waiting = asyncio.Event()
+    handler_gate = asyncio.Event()
+    reader_paused = asyncio.Event()
+    reader_gate = asyncio.Event()
+    startup_input_paused = asyncio.Event()
+    gate_next_read = False
 
-async def readuntil(self, separator):
-    global gate_next_read
-    if gate_next_read:
-        await await_release()
-        gate_next_read = False
-        asyncio.create_task(release_handler())
-    line = await original_readuntil(self, separator)
-    if line.startswith(b'{') and json.loads(line).get('id') == 3:
-        gate_next_read = True
-    return line
+    async def readuntil(self, separator):
+        nonlocal gate_next_read
+        if gate_next_read and not reader_gate.is_set():
+            await reader_gate.wait()
+        line = await original_readuntil(self, separator)
+        if line.startswith(b"{") and json.loads(line).get("id") == 3:
+            gate_next_read = True
+        return line
 
-def feed_data(self, data):
-    global reader_paused
-    original_feed_data(self, data)
-    if self._pipe is not None and not self._pipe.is_reading():
-        if gate_next_read and not reader_paused:
-            reader_paused = True
-            announce('reader-paused')
-        else:
-            startup_input_paused.set()
+    def feed_data(self, data):
+        original_feed_data(self, data)
+        if self._pipe is not None and not self._pipe.is_reading():
+            (reader_paused if gate_next_read else startup_input_paused).set()
 
-async def start(self):
-    # The startup reader hits high water before the SDK listener starts.
-    await asyncio.wait_for(startup_input_paused.wait(), 10)
-    return await original_start(self)
+    async def start(self):
+        # The startup reader hits high water before the SDK listener starts.
+        await asyncio.wait_for(startup_input_paused.wait(), 10)
+        return await original_start(self)
 
-async def release_handler():
-    await await_release()
-    handler_gate.set()
+    async def inventory(self, session_id):
+        if not handler_waiting.is_set():
+            handler_waiting.set()
+            await handler_gate.wait()
+        return await original_inventory(self, session_id)
 
-async def inventory(self, session_id):
-    global first_inventory
-    if first_inventory:
-        first_inventory = False
-        announce('handler-waiting')
-        await handler_gate.wait()
-    return await original_inventory(self, session_id)
-
-RootRunCoordinator.start = start
-AcpAgent._inventory = inventory
-_StdinReader.readuntil = readuntil
-_StdinReader.feed_data = feed_data
-"""
-    async with _barrier_agent(path, tmp_path, hooks=hooks, init_meta={"workspaceContext": "x" * (3 * 1024 * 1024)}) as (
-        rpc,
-        expect,
-        release,
-    ):
+    monkeypatch.setattr(RootRunCoordinator, "start", start)
+    monkeypatch.setattr(AcpAgent, "_inventory", inventory)
+    monkeypatch.setattr(_StdinReader, "readuntil", readuntil)
+    monkeypatch.setattr(_StdinReader, "feed_data", feed_data)
+    async with _posix_stdio_agent(
+        path, tmp_path, monkeypatch, init_meta={"workspaceContext": "x" * (3 * 1024 * 1024)}
+    ) as (rpc, _):
         await rpc.send("session/new", id=2, cwd=str(tmp_path), mcpServers=[])
         reply, _ = await rpc.response(2)
         session_id = reply["result"]["sessionId"]
         await rpc.send("_a13n/inventory", id=3, sessionId=session_id)
-        await expect("handler-waiting")
+        await asyncio.wait_for(handler_waiting.wait(), 20)
         ids = set(range(4, 12))
         burst = b"".join(
             json.dumps(
@@ -195,8 +205,8 @@ _StdinReader.feed_data = feed_data
         )
         sender = asyncio.create_task(rpc.send_bytes(burst))
         try:
-            await expect("reader-paused")
-            await release()
+            await asyncio.wait_for(reader_paused.wait(), 20)
+            reader_gate.set()
             await asyncio.wait_for(sender, 10)
         finally:
             if not sender.done():
@@ -207,9 +217,67 @@ _StdinReader.feed_data = feed_data
             assert "result" in reply, reply
             ids.remove(reply["id"])
         assert not ids
-        await release()
+        handler_gate.set()
         reply, _ = await rpc.response(3)
         assert "result" in reply, reply
+
+
+_PIPE_EOF_HOOKS = """
+import atexit
+import os
+import socket
+from acp_test_support import observe_backpressured_eof
+
+barrier = socket.socket(fileno=int(os.environ['ACP_TEST_BARRIER_FD']))
+
+def announce(event):
+    barrier.sendall(event.encode() + b'\\n')
+
+observe_backpressured_eof(setattr, announce)
+atexit.register(announce, 'app-exited')
+"""
+
+
+@asynccontextmanager
+async def _pipe_eof_agent(path, tmp_path):
+    peer, child = socket.socketpair()
+    with peer, child:
+        peer.setblocking(False)
+        reader, writer = await asyncio.open_connection(sock=peer)
+
+        async def expect(event):
+            async with asyncio.timeout(20):
+                assert await reader.readline() == event.encode() + b"\n"
+
+        try:
+            async with _agent(
+                path, tmp_path, hooks=_PIPE_EOF_HOOKS, barrier_fd=child.fileno(), discard_stdout=True
+            ) as rpc:
+                child.close()
+                yield rpc, expect
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+
+async def _assert_backpressured_eof(rpc, cwd, expect):
+    await rpc.send("session/new", id=2, cwd=str(cwd), mcpServers=[])
+    reply, _ = await rpc.response(2)
+    await rpc.send("_a13n/inventory", id=3, sessionId=reply["result"]["sessionId"])
+    await expect("stdout-blocked")
+    # Pause stdin while the SDK waits to write its parse error.
+    await rpc.send_bytes(b"not JSON\n")
+    await expect("parse-error-read")
+    sender = asyncio.create_task(rpc.send_bytes(b"\n" * (4 * 1024 * 1024)))
+    try:
+        await expect("stdin-high-water")
+    finally:
+        sender.cancel()
+        await asyncio.gather(sender, return_exceptions=True)
+    # Keep the socket's read side open and stdout unread through shutdown.
+    rpc.shutdown_input()
+    await expect("app-stopping")
+    await expect("app-exited")
 
 
 @pytest.mark.skipif(os.name == "nt", reason="Exercises POSIX stdio backpressure")
@@ -225,83 +293,28 @@ _StdinReader.feed_data = feed_data
 @pytest.mark.anyio
 async def test_eof_aborts_backpressured_stdout(tmp_path, monkeypatch, use_socket):
     path = await _seed(tmp_path, monkeypatch)
-    hooks = """
-from a13n_harness_ui.acp_server import AcpAgent
-from a13n_harness_ui.acp_stdio import _StdinReader
-from a13n_harness_ui.app import HarnessUiApp
+    if not use_socket:
+        # Keep one real interpreter exit with unread stdout (including SDK and
+        # event loop teardown after the App context itself has finished).
+        async with _pipe_eof_agent(path, tmp_path) as (rpc, expect):
+            await _assert_backpressured_eof(rpc, tmp_path, expect)
+        return
 
-original_drain = asyncio.StreamWriter.drain
-original_readuntil = _StdinReader.readuntil
-original_feed_data = _StdinReader.feed_data
-original_stop = HarnessUiApp._stop
+    events = {
+        name: asyncio.Event() for name in ("stdout-blocked", "parse-error-read", "stdin-high-water", "app-stopping")
+    }
+    observe_backpressured_eof(monkeypatch.setattr, lambda event: events[event].set())
+    async with _posix_stdio_agent(path, tmp_path, monkeypatch, use_socket=True) as (rpc, served):
 
-import atexit
-atexit.register(announce, 'app-exited')
-stdout_blocked = False
-stdin_high_water = False
+        async def expect(event):
+            async with asyncio.timeout(20):
+                if event == "app-exited":
+                    # The fixture owns teardown if the assertion times out.
+                    await asyncio.shield(served)
+                else:
+                    await events[event].wait()
 
-async def drain(self):
-    global stdout_blocked
-    _, high = self.transport.get_write_buffer_limits()
-    if not stdout_blocked and self.transport.get_write_buffer_size() > high:
-        stdout_blocked = True
-        announce('stdout-blocked')
-    await original_drain(self)
-
-async def inventory(self, session_id):
-    return {'fixture': 'x' * (1024 * 1024)}
-
-async def readuntil(self, separator):
-    line = await original_readuntil(self, separator)
-    if line == b'not JSON\\n':
-        announce('parse-error-read')
-    return line
-
-def feed_data(self, data):
-    original_feed_data(self, data)
-    global stdin_high_water
-    if not stdin_high_water and self._pipe is not None and not self._pipe.is_reading():
-        stdin_high_water = True
-        announce('stdin-high-water')
-
-async def stop(self, **kwargs):
-    announce('app-stopping')
-    await original_stop(self, **kwargs)
-
-asyncio.StreamWriter.drain = drain
-AcpAgent._inventory = inventory
-_StdinReader.readuntil = readuntil
-_StdinReader.feed_data = feed_data
-HarnessUiApp._stop = stop
-"""
-    with ExitStack() as resources:
-        sockets = None
-        if use_socket:
-            peer, child = socket.socketpair()
-            sockets = resources.enter_context(peer), resources.enter_context(child)
-        async with _barrier_agent(path, tmp_path, hooks=hooks, discard_stdout=True, stdin_sockets=sockets) as (
-            rpc,
-            expect,
-            _,
-        ):
-            await rpc.send("session/new", id=2, cwd=str(tmp_path), mcpServers=[])
-            reply, _ = await rpc.response(2)
-            await rpc.send("_a13n/inventory", id=3, sessionId=reply["result"]["sessionId"])
-            await expect("stdout-blocked")
-            # Pause stdin while the SDK waits to write its parse error.
-            await rpc.send_bytes(b"not JSON\n")
-            await expect("parse-error-read")
-            sender = asyncio.create_task(rpc.send_bytes(b"\n" * (4 * 1024 * 1024)))
-            try:
-                await expect("stdin-high-water")
-            finally:
-                sender.cancel()
-                await asyncio.gather(sender, return_exceptions=True)
-            # Do not flush past high water or close the socket's read side.
-            rpc.shutdown_input()
-            await expect("app-stopping")
-            # Keep stdout unread until the child has left the App and reached interpreter shutdown.
-            await expect("app-exited")
+        await _assert_backpressured_eof(rpc, tmp_path, expect)
 
 
 @pytest.mark.xdist_group("harness-ui-acp-summary-backpressure")

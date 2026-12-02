@@ -19,6 +19,16 @@ from .test_app import _settings, _write_configuration
 pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("migrated_databases")]
 
 
+async def wait_for_recovered_completion(app, thread_id: str, *, timeout: float = 10) -> None:
+    # Subscribe before reading durable state so a concurrent completion cannot
+    # fall between the first snapshot and the start of the wait.
+    async with app.summary_events() as changes:
+        with fail_after(timeout):
+            while (await app.get_thread(thread_id)).thread.completion is None:
+                while (await changes.receive()).thread_id != thread_id:
+                    pass
+
+
 async def release_during_shutdown(app, release, receipt_id=None):
     await app._restart.pause_requested.wait()
     if receipt_id is not None:
@@ -75,9 +85,7 @@ async def test_restored_parent_delegates_using_the_captured_child_definition(tmp
 
     monkeypatch.setattr(resolver, "PACKAGE_SYSTEM_PROMPT", "New package prompt")
     async with open_harness_ui_app(settings, configuration_path=root, host_mode="webui") as app:
-        with fail_after(10):
-            while (await app.get_thread(thread.thread_id)).thread.completion is None:
-                await sleep(0.01)
+        await wait_for_recovered_completion(app, thread.thread_id)
         heads, _ = await app._store.child_executions.list_for_parent(thread.thread_id)
         assert len(heads) == 1 and heads[0].segment_index == 0
         child = await app._store.objects.read_model(heads[0].run_composition, ResolvedRunComposition)
@@ -266,9 +274,7 @@ async def test_planned_restart_continues_without_repeating_input_or_tool(
             for p in m.parts
         )
     async with open_harness_ui_app(settings, configuration_path=root, host_mode="webui") as app:
-        with fail_after(10):
-            while (await app.get_thread(thread.thread_id)).thread.completion is None:
-                await sleep(0.01)
+        await wait_for_recovered_completion(app, thread.thread_id)
         assert len(requests) == 2
         if mode == "goal":
             goal = (await app.get_thread(thread.thread_id)).thread.goal
@@ -384,9 +390,7 @@ async def test_drain_timeout_recovers_the_exact_model_boundary(tmp_path, monkeyp
         saved = await store.read_continuation(thread.thread_id, current.continuation, include_display=True)
         assert not any(isinstance(p, TextPart) for m in saved.harness_state.message_history for p in m.parts)
     async with open_harness_ui_app(settings, configuration_path=root, host_mode="webui") as app:
-        with fail_after(10):
-            while (await app.get_thread(thread.thread_id)).thread.completion is None:
-                await sleep(0.01)
+        await wait_for_recovered_completion(app, thread.thread_id)
         assert requests == 2
 
 
@@ -803,9 +807,7 @@ async def test_children_admitted_during_drain_require_complete_family_staging(tm
                 while (await app.active_work_summary()).child_executions:
                     await sleep(0.01)
             if startup == "success":
-                with fail_after(5):
-                    while (await app.get_thread(thread.thread_id)).thread.completion is None:
-                        await sleep(0.01)
+                await wait_for_recovered_completion(app, thread.thread_id, timeout=5)
                 assert calls == {"root": 2, "child": 1}
             else:
                 assert parent_entered.is_set()
