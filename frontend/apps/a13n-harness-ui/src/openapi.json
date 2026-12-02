@@ -9177,45 +9177,6 @@
         }
       }
     },
-    "/api/threads/{thread_id}/deletion": {
-      "get": {
-        "summary": "Preview Thread Deletion",
-        "operationId": "preview_thread_deletion_api_threads__thread_id__deletion_get",
-        "parameters": [
-          {
-            "name": "thread_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Thread Id"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ThreadDeletionPreview"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
     "/api/threads/{thread_id}": {
       "delete": {
         "summary": "Delete Thread",
@@ -9238,33 +9199,6 @@
               "type": "integer",
               "minimum": 1,
               "title": "Expected Version"
-            }
-          },
-          {
-            "name": "delete_workers",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "boolean",
-              "default": false,
-              "title": "Delete Workers"
-            }
-          },
-          {
-            "name": "workers_digest",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string",
-                  "pattern": "^[0-9a-f]{64}$"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Workers Digest"
             }
           }
         ],
@@ -28356,46 +28290,6 @@
         ],
         "title": "ThreadConfigurationView",
         "type": "object"
-      },
-      "ThreadDeletionPreview": {
-        "properties": {
-          "thread_id": {
-            "type": "string",
-            "maxLength": 128,
-            "minLength": 1,
-            "title": "Thread Id"
-          },
-          "expected_version": {
-            "type": "integer",
-            "minimum": 1.0,
-            "title": "Expected Version"
-          },
-          "worker_count": {
-            "type": "integer",
-            "minimum": 0.0,
-            "title": "Worker Count"
-          },
-          "active_worker_count": {
-            "type": "integer",
-            "minimum": 0.0,
-            "title": "Active Worker Count"
-          },
-          "workers_digest": {
-            "type": "string",
-            "pattern": "^[0-9a-f]{64}$",
-            "title": "Workers Digest"
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "thread_id",
-          "expected_version",
-          "worker_count",
-          "active_worker_count",
-          "workers_digest"
-        ],
-        "title": "ThreadDeletionPreview"
       },
       "ThreadDetail": {
         "additionalProperties": false,

@@ -2063,6 +2063,21 @@ it("immediately hides an archived Coordinator with idle workers in the project s
   ).toBeNull();
   expect(lead.archived).toBe(true);
 
+  // While an unarchived worker is actively running, the archived owner anchors in
+  // Running, then disappears again from the default list once the worker settles.
+  activeThreads = [{ ...idleWorker, root_activity: { state: "running" } }];
+  await act(() => queryClient.invalidateQueries({ queryKey: ["threads"] }));
+  await within(group).findByRole("link", {
+    name: /Coordinator lead.*Coordinator.*Archived/,
+  });
+  activeThreads = [];
+  await act(() => queryClient.invalidateQueries({ queryKey: ["threads"] }));
+  await waitFor(() =>
+    expect(
+      within(group).queryByRole("link", { name: /Coordinator lead/ }),
+    ).toBeNull(),
+  );
+
   // Restoring brings the Coordinator and its worker disclosure back into the project list.
   lead.archived = false;
   lead.metadata_version++;

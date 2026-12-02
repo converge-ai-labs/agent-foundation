@@ -167,14 +167,6 @@ export class NewDraftStore {
   }
 
   discardDeleted(threadId: string) {
-    if (
-      this.current?.coordinatorThreadId === threadId &&
-      !this.current.created
-    ) {
-      this.current.coordinatorThreadId = undefined;
-      this.current.save();
-      return;
-    }
     if (this.current?.threadId !== threadId) return;
     this.dispose();
     this.current = undefined;

@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections import Counter, OrderedDict
-from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
@@ -328,15 +328,6 @@ class RootRunCoordinator:
         """Snapshot all preparing, running and cancelling roots in this App."""
 
         return tuple(self._active_by_thread)
-
-    def busy_thread_ids(self, thread_ids: Iterable[str]) -> frozenset[str]:
-        """Return candidate roots blocked by an active operation or pending message edit."""
-
-        return frozenset(
-            thread_id
-            for thread_id in thread_ids
-            if thread_id in self._active_by_thread or thread_id in self._message_edits
-        )
 
     async def active_count(self) -> int:
         """Return the number of process-local active root operations."""

@@ -3190,23 +3190,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/threads/{thread_id}/deletion": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Preview Thread Deletion */
-        get: operations["preview_thread_deletion_api_threads__thread_id__deletion_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/threads/{thread_id}": {
         parameters: {
             query?: never;
@@ -9805,19 +9788,6 @@ export interface components {
              * @default []
              */
             mcp_server_ids?: string[];
-        };
-        /** ThreadDeletionPreview */
-        ThreadDeletionPreview: {
-            /** Thread Id */
-            thread_id: string;
-            /** Expected Version */
-            expected_version: number;
-            /** Worker Count */
-            worker_count: number;
-            /** Active Worker Count */
-            active_worker_count: number;
-            /** Workers Digest */
-            workers_digest: string;
         };
         /** ThreadDetail */
         ThreadDetail: {
@@ -19126,37 +19096,6 @@ export interface operations {
             };
         };
     };
-    preview_thread_deletion_api_threads__thread_id__deletion_get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                thread_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ThreadDeletionPreview"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
     thread_api_threads__thread_id__get: {
         parameters: {
             query?: never;
@@ -19192,8 +19131,6 @@ export interface operations {
         parameters: {
             query: {
                 expected_version: number;
-                delete_workers?: boolean;
-                workers_digest?: string | null;
             };
             header?: never;
             path: {

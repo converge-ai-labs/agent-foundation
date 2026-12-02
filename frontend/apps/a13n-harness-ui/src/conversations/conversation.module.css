@@ -787,17 +787,6 @@
   color: var(--a13n-danger);
   font-size: var(--a13n-text-body);
 }
-.deleteNotice {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
-  font-size: var(--a13n-text-body);
-  color: var(--a13n-secondary);
-}
-.deleteNotice p {
-  margin: 0;
-}
 .userInput > .messageActions:has([role="alert"]),
 .assistantMessage > .messageActions:has([role="alert"]) {
   flex-wrap: wrap;
