@@ -12,7 +12,7 @@ from a13n_harness_ui.app import open_harness_ui_app
 from a13n_harness_ui.cli import CliRequest
 from a13n_harness_ui.composition import AgentCompositionResolver
 from a13n_harness_ui.configuration import load_harness_ui_configuration
-from a13n_harness_ui.configuration.setup import SetupSelection, preview_setup, publish_setup
+from a13n_harness_ui.configuration.setup import SetupSelection, publish_setup
 from a13n_harness_ui.extensions import HarnessUiExtensionCatalog
 from a13n_harness_ui.interactive.backend import SessionBackend
 from a13n_harness_ui.interactive.commands import Command, CommandRegistry
@@ -234,7 +234,6 @@ async def _seed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, shell_review
         shell_review=shell_review,
     )
     validate = AgentCompositionResolver(HarnessUiExtensionCatalog()).validate_generation
-    await preview_setup(path, selection, validate_candidate=validate)
     result = await publish_setup(path, selection, validate_candidate=validate)
     assert result.completed
     return path

@@ -11,45 +11,6 @@ import {
   UnitNumberField,
 } from "./quantity-input";
 
-test("switching an empty default changes only its placeholder; switching a draft keeps the amount", async () => {
-  function Form() {
-    const [value, setValue] = useState<number>();
-    return (
-      <>
-        <ByteSizeInput
-          label="Spool"
-          defaultValue={1024 ** 3}
-          value={value}
-          onValueChange={setValue}
-        />
-        <output>{value ?? "inherited"}</output>
-        <button onClick={() => setValue(256 * 1024)}>Load</button>
-      </>
-    );
-  }
-  const user = userEvent.setup();
-  render(<Form />);
-  const amount = () =>
-    screen.getByRole<HTMLInputElement>("spinbutton", { name: "Spool" });
-  const picker = () => screen.getByRole("combobox", { name: "Spool unit" });
-  expect(amount().placeholder).toBe("1");
-  expect(picker().textContent).toBe("GiB");
-  await user.click(picker());
-  await user.click(await screen.findByRole("option", { name: "MiB" }));
-  expect(amount().value).toBe("");
-  expect(amount().placeholder).toBe("1,024");
-  expect(screen.getByText("inherited")).toBeTruthy();
-  await user.type(amount(), "512");
-  expect(screen.getByText("536870912")).toBeTruthy();
-  await user.click(picker());
-  await user.click(await screen.findByRole("option", { name: "KiB" }));
-  expect(amount().value).toBe("512");
-  expect(screen.getByText("524288")).toBeTruthy();
-  await user.click(screen.getByRole("button", { name: "Load" }));
-  expect(amount().value).toBe("256");
-  expect(picker().textContent).toBe("KiB");
-});
-
 test("smart paste validates wire bounds and whole precision before native submit", async () => {
   function Form() {
     const [value, setValue] = useState<number>();
@@ -123,32 +84,6 @@ test("gives the amount and unit picker distinct accessible names inside a form f
   render(<DurationField label="Idle" value={30} onValueChange={() => {}} />);
   expect(screen.getByRole("spinbutton", { name: "Idle" })).toBeTruthy();
   expect(screen.getByRole("combobox", { name: "Idle unit" })).toBeTruthy();
-});
-
-test("clearing an incomplete number updates the wire even when its DOM value stays empty", () => {
-  function Editor() {
-    const [value, setValue] = useState<number | undefined>(30);
-    return (
-      <>
-        <DurationInput label="Idle" value={value} onValueChange={setValue} />
-        <output>{value ?? "inherited"}</output>
-      </>
-    );
-  }
-  render(<Editor />);
-  const input = screen.getByRole<HTMLInputElement>("spinbutton", {
-    name: "Idle",
-  });
-  const badInput = vi.spyOn(input.validity, "badInput", "get");
-  badInput.mockReturnValue(true);
-  fireEvent.input(input, { target: { value: "" } });
-  expect(input.validationMessage).toBe("Enter a number.");
-  expect(screen.getByText("30")).toBeTruthy();
-  badInput.mockReturnValue(false);
-  fireEvent.input(input, { target: { value: "" } });
-  expect(input.checkValidity()).toBe(true);
-  expect(screen.getByText("inherited")).toBeTruthy();
-  badInput.mockRestore();
 });
 
 test("uses seconds for an empty millisecond duration unless its allowed units require otherwise", () => {

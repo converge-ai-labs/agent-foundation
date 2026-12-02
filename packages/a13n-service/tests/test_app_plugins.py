@@ -375,9 +375,9 @@ async def test_background_adapter_selects_only_enabled_tenants_outside_sql(apps_
     assert calls == [service.tenant.organization_id]
 
 
-async def test_background_callbacks_isolate_tenant_failures_and_preserve_cancellation(service, app_sessions):
+async def test_background_callbacks_isolate_tenant_failures_and_preserve_cancellation(runtime, app_sessions):
     organizations = ["org_app_first", "org_app_second"]
-    async with transaction(service.runtime.storage) as session:
+    async with transaction(runtime.storage) as session:
         session.add_all(
             [
                 OrganizationRow(
@@ -386,8 +386,8 @@ async def test_background_callbacks_isolate_tenant_failures_and_preserve_cancell
                 for organization_id in organizations
             ]
         )
-    settings = service.runtime.settings.model_copy(
-        update={"control": service.runtime.settings.control.model_copy(update={"sweep_batch": 2})}
+    settings = runtime.settings.model_copy(
+        update={"control": runtime.settings.control.model_copy(update={"sweep_batch": 2})}
     )
     for failure in ("error", "cancel"):
         calls = []
@@ -401,7 +401,7 @@ async def test_background_callbacks_isolate_tenant_failures_and_preserve_cancell
                 raise asyncio.CancelledError
 
         apps = installed_apps(sweeps=(OrganizationSweep("reports", 1, 0.01, sweep),))
-        scoped = replace(service.runtime, settings=settings, apps=AppCatalog(tuple(app.manifest for app in apps)))
+        scoped = replace(runtime, settings=settings, apps=AppCatalog(tuple(app.manifest for app in apps)))
         [job] = app_sweeps(scoped, apps)
         if failure == "cancel":
             with pytest.raises(asyncio.CancelledError):
@@ -415,9 +415,9 @@ async def test_background_callbacks_isolate_tenant_failures_and_preserve_cancell
             assert calls == organizations
 
 
-async def test_background_admission_failure_does_not_skip_later_healthy_tenants(service, app_sessions):
+async def test_background_admission_failure_does_not_skip_later_healthy_tenants(runtime, app_sessions):
     organizations = ["org_app_first", "org_app_second", "org_app_third"]
-    async with transaction(service.runtime.storage) as session:
+    async with transaction(runtime.storage) as session:
         for organization_id in organizations:
             selection = {"enabled": [APP_ID]}
             if organization_id == organizations[1]:
@@ -430,7 +430,7 @@ async def test_background_admission_failure_does_not_skip_later_healthy_tenants(
         calls.append(organization_id)
 
     apps = installed_apps(sweeps=(OrganizationSweep("reports", 1, 10, sweep),))
-    scoped = replace(service.runtime, apps=AppCatalog(tuple(app.manifest for app in apps)))
+    scoped = replace(runtime, apps=AppCatalog(tuple(app.manifest for app in apps)))
     [job] = app_sweeps(scoped, apps)
     with pytest.raises(ExceptionGroup) as error:
         await job.run()

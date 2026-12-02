@@ -52,6 +52,10 @@ import {
   type ComposerBlock,
 } from "./composer";
 import { NewDraftStore, type NewDraft } from "./new-draft";
+import {
+  coordinatorAvailability,
+  previewReadiness,
+} from "./new-conversation-preview";
 import { attachmentSelections, isReadyAttachment } from "./inline-attachments";
 import { RunEnvironments, ThreadRunChoices } from "./thread-run-choices";
 import { refreshThreadLists } from "./queries";
@@ -368,7 +372,7 @@ function NewConversation({
       ? effectiveRoot
       : undefined,
   );
-  const canCoordinate = !!effective?.project_id && !preview.error;
+
   const effectiveAgent = selectors.data?.agents.find(
     (item) => item.agent_id === effective?.agent_source.id,
   );
@@ -571,6 +575,11 @@ function NewConversation({
         t,
       })
     : null;
+  const readiness = previewReadiness({
+    hasConfiguration: Boolean(preview.data),
+    isFetching: preview.isFetching,
+    isError: preview.isError,
+  });
   const runBlock: ComposerBlock | null = review.isPending
     ? {
         kind: "loading",
@@ -599,12 +608,12 @@ function NewConversation({
               ? { label: t("Remove assignment"), onClick: clearOwner }
               : undefined,
           }
-        : !preview.data && (preview.isFetching || !preview.isError)
+        : readiness === "pending"
           ? {
               kind: "loading",
               message: t("Updating chat settings…"),
             }
-          : preview.isError || !preview.data
+          : readiness === "failed"
             ? {
                 kind: "error",
                 message: t("Review chat settings before sending."),
@@ -788,14 +797,11 @@ function NewConversation({
                 ? undefined
                 : {
                     active: draft.created && composerDraft.coordinator === true,
-                    available: canCoordinate,
-                    unavailableReason: !effective?.project_id
-                      ? "no_project"
-                      : undefined,
-                    defaultEnabled:
-                      canCoordinate &&
-                      (draft.retainedCoordinatorDefault ??
-                        coordinatorByDefault),
+                    ...coordinatorAvailability(
+                      effective?.project_id,
+                      Boolean(preview.error),
+                      draft.retainedCoordinatorDefault ?? coordinatorByDefault,
+                    ),
                     locked: draft.attempted,
                   }
             }

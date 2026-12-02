@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from .acp_test_support import _FAKE, PROFILE, _in_process_agent
+from .acp_test_support import PROFILE, _in_process_agent
 from .test_interactive import _seed
 
 pytestmark = pytest.mark.usefixtures("migrated_databases")
@@ -360,19 +360,15 @@ async def test_new_prompt_acceptance_stream_and_resume(tmp_path, monkeypatch):
 
 @pytest.mark.anyio
 async def test_harness_acp_client_interoperates_with_ui_agent(tmp_path, monkeypatch):
-    from a13n_harness.acp import AcpRunBinding, AcpSessionRuntime, AcpSessionSetup, LocalStdioTransport
+    from a13n_harness.acp import AcpRunBinding, AcpSessionRuntime, AcpSessionSetup
+    from a13n_harness.acp.transport import StreamChannel
     from acp.schema import AgentMessageChunk, TextContentBlock
 
     path = await _seed(tmp_path, monkeypatch)
-    transport = LocalStdioTransport(
-        sys.executable,
-        str(tmp_path),
-        ("-c", _FAKE, "--config", str(path), "--data-root", str(tmp_path / "data"), "acp"),
-        inherit_environment=True,
-    )
     setup = AcpSessionSetup(str(tmp_path))
-    async with asyncio.timeout(45):
-        async with AcpSessionRuntime.open(transport) as runtime:
+    async with asyncio.timeout(45), _in_process_agent(path, tmp_path, monkeypatch, initialize=False) as rpc:
+        assert rpc.writer is not None
+        async with AcpSessionRuntime.open(StreamChannel(rpc.reader, rpc.writer)) as runtime:
             assert await runtime.open_session(setup)
             updates = []
             response = await runtime.prompt(

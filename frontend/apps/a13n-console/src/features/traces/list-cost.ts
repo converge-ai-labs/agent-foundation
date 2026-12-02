@@ -2,8 +2,8 @@ import { ApiError } from "../../service-client";
 import { useQuery } from "@tanstack/react-query";
 import { useClient } from "../../auth/context";
 import type { Schema } from "../../shared/api";
-import { observationCost } from "./cost";
-import { overviewData, type Observation } from "./overview";
+import { readTraceCost } from "./cost";
+import { overviewData } from "./overview";
 
 /** Bound background reads; an incomplete trace is never presented as a total. */
 export function useListCosts(
@@ -26,40 +26,26 @@ export function useListCosts(
       async function worker() {
         while (next < traces.length && !signal.aborted && !accessError) {
           const root = traces[next++];
-          const observations = new Map<string, Observation>();
-          const cursors = new Set<string>();
-          let cursor: string | undefined;
           results[root.trace_id] = null;
           try {
-            // At most 2,000 observations per trace. Larger traces stay unknown.
-            for (let page = 0; page < 20 && !accessError; page++) {
-              signal.throwIfAborted();
-              const collection = overviewData(
-                await client
-                  .workspace(workspace)
-                  .GET("/api/v1/traces/{trace_id}/spans", {
-                    params: {
-                      path: {
-                        trace_id: root.trace_id,
+            results[root.trace_id] = await readTraceCost(
+              root,
+              async (cursor) => {
+                signal.throwIfAborted();
+                if (accessError) return null;
+                return overviewData(
+                  await client
+                    .workspace(workspace)
+                    .GET("/api/v1/traces/{trace_id}/spans", {
+                      params: {
+                        path: { trace_id: root.trace_id },
+                        query: { view: "overview", limit: 100, cursor },
                       },
-                      query: { view: "overview", limit: 100, cursor },
-                    },
-                    signal,
-                  }),
-              );
-              for (const observation of collection.items)
-                observations.set(observation.id, observation);
-              if (collection.next_cursor === null) {
-                if (!observations.has(root.id)) observations.set(root.id, root);
-                results[root.trace_id] = observationCost([
-                  ...observations.values(),
-                ]).total;
-                break;
-              }
-              if (cursors.has(collection.next_cursor)) break;
-              cursors.add(collection.next_cursor);
-              cursor = collection.next_cursor;
-            }
+                      signal,
+                    }),
+                );
+              },
+            );
           } catch (error) {
             signal.throwIfAborted();
             if (

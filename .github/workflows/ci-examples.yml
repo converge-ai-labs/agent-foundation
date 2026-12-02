@@ -5,20 +5,30 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - ".github/workflows/ci-examples.yml"
+      - "Makefile"
       - "examples/**"
       - "packages/a13n-harness/pyproject.toml"
       - "packages/a13n-harness/*.py"
       - "packages/a13n-harness/a13n_harness/**"
+      - "packages/a13n-service/**"
+      - "packages/a13n-stream-protocol/**"
+      - "packages/a13n-logging/**"
+      - "packages/a13n-envd-client/**"
       - "pyproject.toml"
       - "uv.lock"
   push:
     branches: [main]
     paths:
       - ".github/workflows/ci-examples.yml"
+      - "Makefile"
       - "examples/**"
       - "packages/a13n-harness/pyproject.toml"
       - "packages/a13n-harness/*.py"
       - "packages/a13n-harness/a13n_harness/**"
+      - "packages/a13n-service/**"
+      - "packages/a13n-stream-protocol/**"
+      - "packages/a13n-logging/**"
+      - "packages/a13n-envd-client/**"
       - "pyproject.toml"
       - "uv.lock"
   schedule:
@@ -72,4 +82,4 @@ jobs:
           cache-dependency-path: examples/mcp-apps/package-lock.json
 
       - name: Run complete examples gate
-        run: make examples-check-all
+        run: make -j4 --output-sync=target examples-check-all

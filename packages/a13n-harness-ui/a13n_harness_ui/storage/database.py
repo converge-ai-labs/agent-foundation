@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Protocol, cast
 
 from a13n_harness.providers.environment.direct_local.protected_files import LocalFileProtection, protect_local_files
 from alembic.util.exc import CommandError
-from anyio import CancelScope, Lock, Semaphore, fail_after, move_on_after, to_thread
+from anyio import CancelScope, Lock, Semaphore, fail_after, to_thread
 from anyio.lowlevel import checkpoint_if_cancelled
 from sqlalchemy import URL, event, text
 from sqlalchemy.exc import OperationalError, SQLAlchemyError
@@ -104,7 +104,10 @@ async def open_database(path: Path, settings: StorageSettings) -> AsyncGenerator
             # counters. Inspect outstanding checkouts before disposal. Retain
             # protection for this process if handles may have escaped cleanup.
             checked_out = cast(AsyncAdaptedQueuePool, engine.pool).checkedout()
-            with move_on_after(settings.cleanup_timeout_seconds, shield=True):
+            # A cleanup deadline can cancel the await, but not aiosqlite's
+            # queued work. Keep the loop alive through its last close/stop
+            # acknowledgement, like the admitted session's connection return.
+            with CancelScope(shield=True):
                 await engine.dispose()
                 if checked_out == 0:
                     protection.close()

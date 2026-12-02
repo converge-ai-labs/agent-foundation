@@ -2,85 +2,27 @@
 
 from __future__ import annotations
 
-import asyncio
 import base64
 import json
 import os
-import socket
-from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
-import uvicorn
-from a13n_harness_ui.app import HarnessUiApp, open_harness_ui_app
+from a13n_harness_ui.app import open_harness_ui_app
 from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
 from a13n_harness_ui.webui import create_webui
 from anyio import fail_after, sleep
+from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
 from websockets.asyncio.client import ClientConnection, connect
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 
+from .protocol_test_support import frame_until, listener
+
 pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("migrated_databases")]
-
-
-@asynccontextmanager
-async def listener(
-    tmp_path: Path, *, sharing: bool = True, configuration_path: Path | None = None
-) -> AsyncGenerator[tuple[str, str]]:
-    async with listener_with_app(tmp_path, sharing=sharing, configuration_path=configuration_path) as (http, ws, _):
-        yield http, ws
-
-
-@asynccontextmanager
-async def listener_with_app(
-    tmp_path: Path, *, sharing: bool = True, configuration_path: Path | None = None
-) -> AsyncGenerator[tuple[str, str, HarnessUiApp]]:
-    settings = HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data"), pricing_auto_update=False)
-    app: HarnessUiApp | None = None
-
-    @asynccontextmanager
-    async def factory() -> AsyncGenerator[HarnessUiApp]:
-        nonlocal app
-        async with open_harness_ui_app(
-            settings,
-            configuration_path=configuration_path,
-            host_mode="webui",
-            share_computer=sharing,
-            instrumentation=None,
-        ) as opened:
-            app = opened
-            yield opened
-
-    server = create_webui(factory, api_key="test-only-key")
-    sock = socket.socket()
-    sock.bind(("127.0.0.1", 0))
-    port = sock.getsockname()[1]
-    native = uvicorn.Server(uvicorn.Config(server, log_level="error", lifespan="on", ws="websockets-sansio"))
-    task = asyncio.create_task(native.serve(sockets=[sock]))
-    try:
-        with fail_after(10):
-            while not native.started:
-                if task.done():
-                    await task
-                    raise AssertionError("Listener stopped before startup")
-                await sleep(0.01)
-        assert app is not None
-        yield f"http://127.0.0.1:{port}", f"ws://127.0.0.1:{port}", app
-    finally:
-        native.should_exit = True
-        with fail_after(10):
-            await task
-        sock.close()
-
-
-async def frame_until(client: ClientConnection, predicate: Callable[[dict[str, Any]], bool]) -> dict[str, Any]:
-    with fail_after(5):
-        while True:
-            frame = json.loads(await client.recv())
-            if predicate(frame):
-                return frame
 
 
 async def auth(client: ClientConnection) -> dict[str, Any]:
@@ -162,28 +104,35 @@ async def test_two_clients_terminal_git_refresh_disconnect_and_app_cleanup(
             assert (await client.get(f"/api/host/terminals/{identity}")).status_code == 404
 
 
-async def test_interactive_malformed_auth_and_sharing_opt_out(tmp_path: Path) -> None:
-    async with listener(tmp_path, sharing=False) as (http, ws):
-        path = ws + "/api/host/terminals/missing/connect"
+def test_interactive_malformed_auth_and_sharing_opt_out(tmp_path: Path) -> None:
+    @asynccontextmanager
+    async def factory():
+        settings = HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data"), pricing_auto_update=False)
+        async with open_harness_ui_app(settings, host_mode="webui", share_computer=False, instrumentation=None) as app:
+            yield app
+
+    server = create_webui(factory, api_key="test-only-key", no_update_check=True)
+    origin = "http://127.0.0.1"
+    path = "ws://127.0.0.1/api/host/terminals/missing/connect"
+    with TestClient(server, base_url=origin, headers={"Authorization": "Bearer test-only-key"}) as client:
         for malformed in (b"binary", "not-json", '{"api_key":"test-only-key","extra":1}'):
-            async with connect(path, proxy=None, origin=http) as client:
-                await client.send(malformed)
-                with pytest.raises(ConnectionClosed) as failure:
-                    await client.recv()
-                assert failure.value.rcvd.code == 4401
-        async with connect(path, proxy=None, origin=http) as client:
-            await client.send('{"api_key":"test-only-key"}')
-            error = json.loads(await client.recv())
-            assert error["error"]["code"] == "host_terminal_disabled"
-        async with httpx.AsyncClient(
-            base_url=http, headers={"Authorization": "Bearer test-only-key"}, trust_env=False
-        ) as client:
-            status = (await client.get("/api/status")).json()
-            assert not status["features"]["host_terminal"]
-            assert (await client.post("/api/host/terminals", json={"cwd": str(tmp_path)})).status_code == 403
-            contract = (await client.get("/api/openapi.json")).json()
-            assert contract["x-interactive"]["terminal"]["input"]["$ref"].endswith("TerminalCommand")
-            assert "TerminalFrame" in contract["components"]["schemas"]
+            with client.websocket_connect(path, headers={"Origin": origin}) as ws:
+                if isinstance(malformed, bytes):
+                    ws.send_bytes(malformed)
+                else:
+                    ws.send_text(malformed)
+                with pytest.raises(WebSocketDisconnect) as failure:
+                    ws.receive_text()
+                assert failure.value.code == 4401
+        with client.websocket_connect(path, headers={"Origin": origin}) as ws:
+            ws.send_json({"api_key": "test-only-key"})
+            assert ws.receive_json()["error"]["code"] == "host_terminal_disabled"
+        status = client.get("/api/status").raise_for_status().json()
+        assert not status["features"]["host_terminal"]
+        assert client.post("/api/host/terminals", json={"cwd": str(tmp_path)}).status_code == 403
+        contract = client.get("/api/openapi.json").raise_for_status().json()
+        assert contract["x-interactive"]["terminal"]["input"]["$ref"].endswith("TerminalCommand")
+        assert "TerminalFrame" in contract["components"]["schemas"]
 
 
 @pytest.mark.skipif(os.name != "posix", reason="Native POSIX PTY")

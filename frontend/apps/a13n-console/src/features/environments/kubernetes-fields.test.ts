@@ -1,5 +1,12 @@
 import { expect, it } from "vitest";
-import { storageSource, updateContainers } from "./kubernetes-fields";
+import {
+  changeEnvdLauncher,
+  changeNativeVolumeKind,
+  nativeVolumeKind,
+  storageSource,
+  updateContainers,
+  volumeReference,
+} from "./kubernetes-fields";
 
 it("tracks an execution container rename while retaining native fields", () => {
   const recipe = {
@@ -101,3 +108,34 @@ it("switches storage sources without leaving conflicting native bindings", () =>
   expect(existing.disposition).toBe("retain");
   expect(existing.existing_claim).toBe("");
 });
+
+it.each([
+  [{}, "root", { envd_launcher: "root" }],
+  [{ envd_launcher: "root" }, "template", {}],
+])(
+  "sets or removes the launcher override: %o to %s",
+  (initial, next, expected) => {
+    expect(
+      changeEnvdLauncher({ connection: "direct", ...initial }, next),
+    ).toEqual({ connection: "direct", ...expected });
+  },
+);
+
+it.each([
+  ["configMap", "name"],
+  ["secret", "secretName"],
+  ["persistentVolumeClaim", "claimName"],
+] as const)(
+  "preserves the native volume identity while changing its %s reference",
+  (kind, field) => {
+    const existing = { name: "data", [kind]: { [field]: "existing" } };
+    expect(nativeVolumeKind(existing)).toBe(kind);
+    expect(volumeReference[kind].field).toBe(field);
+    const temporary = changeNativeVolumeKind(existing, "emptyDir");
+    expect(temporary).toEqual({ name: "data", emptyDir: {} });
+    expect(changeNativeVolumeKind(temporary, kind)).toEqual({
+      name: "data",
+      [kind]: {},
+    });
+  },
+);

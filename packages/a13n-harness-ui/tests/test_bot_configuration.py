@@ -11,13 +11,16 @@ from a13n_harness.toolsets.computer import ComputerToolset
 from a13n_harness_ui.acp_sessions import AcpSessionState
 from a13n_harness_ui.app import open_harness_ui_app
 from a13n_harness_ui.bot_models import BOT_THREAD_ID, BotSubmit
-from a13n_harness_ui.composition import ThreadCompositionSelection
+from a13n_harness_ui.composition import AgentCompositionResolver, ThreadCompositionSelection
 from a13n_harness_ui.composition.models import ResolvedAcpNode
 from a13n_harness_ui.configuration import load_harness_ui_configuration
+from a13n_harness_ui.environment_profiles import FULL_CONTROL_PROFILE_ID
 from a13n_harness_ui.errors import ConfigurationError
+from a13n_harness_ui.extensions.catalog import HarnessUiExtensionCatalog
 from a13n_harness_ui.model_runtime import HarnessUiModelResolver
+from a13n_harness_ui.storage import ThreadConfiguration
 from a13n_harness_ui.storage.continuations import publish_continuation
-from a13n_harness_ui.storage.contracts import Continuation
+from a13n_harness_ui.storage.contracts import BotAgentSource, Continuation
 from a13n_harness_ui.storage.objects import ObjectKind
 from a13n_harness_ui.storage.read_models import project_continuation
 from anyio import Event, fail_after, sleep
@@ -29,6 +32,13 @@ from .test_app import _settings
 from .test_bot import _write_configuration, consumed, ready
 
 pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("migrated_databases")]
+
+
+def bot_selection() -> ThreadCompositionSelection:
+    return ThreadCompositionSelection.from_configuration(
+        BOT_THREAD_ID,
+        ThreadConfiguration(version=1, agent_source=BotAgentSource(), environment_profile_id=FULL_CONTROL_PROFILE_ID),
+    )
 
 
 @pytest.mark.parametrize("override", [False, True])
@@ -61,28 +71,30 @@ async def test_bot_inherits_selected_execution_policy_but_replaces_conversationa
     (tmp_path / "agents/child.yaml").write_text(
         'schema_version: "1"\nkind: agent\nid: agent-child\nname: Child\nmodel: model-primary\ninstructions: Child policy\n'
     )
-    async with open_harness_ui_app(_settings(tmp_path / "state"), configuration_path=root) as app:
-        thread = await app._threads.bot_thread()
-        source = await app.current_configuration()
-        composition = app._mcp_app_owners.resolver.resolve_run(source, ThreadCompositionSelection.from_thread(thread))
-        node = composition.root
-        assert node.source_kind == "bot"
-        assert node.base_agent_id == ("agent-coordinator" if explicit_agent else "agent-assistant")
-        assert node.model.model_id == ("model-alternate" if override else "model-primary")
-        assert node.instructions == ("Custom Bot policy",)
-        assert "Ordinary Agent role" not in str(node.system_prompt)
-        assert "Drive working Threads" in str(node.system_prompt)
-        capabilities = {item.capability: item.configuration for item in node.capabilities}
-        assert capabilities["compaction"]["trigger_tokens"] == 12345
-        assert capabilities["runtime_context"]["context_window_tokens"] == 42000
-        assert "handoff" in capabilities and "user_interaction" not in capabilities
-        assert capabilities["ToolPermissionsCapability"]["rules"] == {"create_project": "ask"}
-        assert capabilities["dynamic_environment"] == {"files_enabled": True, "shell_enabled": True}
-        assert node.children[0].definition.instructions == ("Child policy",)
-        inspection = await app.inspect_thread_configuration(BOT_THREAD_ID)
-        assert inspection.next_model_id == node.model.model_id
-        assert set(inspection.next_capability_ids) == set(capabilities)
-        assert inspection.captured is None
+    source = await load_harness_ui_configuration(root)
+    resolver = AgentCompositionResolver(HarnessUiExtensionCatalog())
+    node = resolver.resolve_run(source, bot_selection()).root
+    assert node.source_kind == "bot"
+    assert node.base_agent_id == ("agent-coordinator" if explicit_agent else "agent-assistant")
+    assert node.model.model_id == ("model-alternate" if override else "model-primary")
+    assert node.instructions == ("Custom Bot policy",)
+    assert "Ordinary Agent role" not in str(node.system_prompt)
+    assert "Drive working Threads" in str(node.system_prompt)
+    capabilities = {item.capability: item.configuration for item in node.capabilities}
+    assert capabilities["compaction"]["trigger_tokens"] == 12345
+    assert capabilities["runtime_context"]["context_window_tokens"] == 42000
+    assert "handoff" in capabilities and "user_interaction" not in capabilities
+    assert capabilities["ToolPermissionsCapability"]["rules"] == {"create_project": "ask"}
+    assert capabilities["dynamic_environment"] == {"files_enabled": True, "shell_enabled": True}
+    assert node.children[0].definition.instructions == ("Child policy",)
+    if explicit_agent and override:
+        # One App journey ties the resolved recipe to the public inspection contract.
+        async with open_harness_ui_app(_settings(tmp_path / "state"), configuration_path=root) as app:
+            await app._threads.bot_thread()
+            inspection = await app.inspect_thread_configuration(BOT_THREAD_ID)
+            assert inspection.next_model_id == node.model.model_id
+            assert set(inspection.next_capability_ids) == set(capabilities)
+            assert inspection.captured is None
 
 
 @pytest.mark.parametrize(
@@ -114,20 +126,19 @@ async def test_bot_environment_flags_inherit_and_override_independently(tmp_path
     if bot_value != "omitted":
         document["webui"]["bot"][key] = bot_value
     root.write_text(yaml.safe_dump(document))
-    async with open_harness_ui_app(_settings(tmp_path / "state"), configuration_path=root) as app:
-        source = await app.current_configuration()
-        thread = await app._threads.bot_thread()
-        node = app._mcp_app_owners.resolver.resolve_agent(source, ThreadCompositionSelection.from_thread(thread))
-        selected = next(item.configuration for item in node.capabilities if item.capability == "dynamic_environment")
-        effective = DynamicEnvironmentConfiguration.model_validate(selected)
-        inherited = True if agent_value is None else agent_value
-        assert {axis: getattr(effective, axis) for axis in keys} == {
-            axis: bot_value if axis == key and isinstance(bot_value, bool) else inherited for axis in keys
-        }
-        assert effective.computer_coordinate_space == "normalized_1000"
-        assert effective.file_tools == frozenset({"view"})
-        assert effective.shell_tools == frozenset({"shell_exec"})
-        assert effective.computer_tools == frozenset({"computer_accessibility_roots"})
+    source = await load_harness_ui_configuration(root)
+    resolver = AgentCompositionResolver(HarnessUiExtensionCatalog())
+    node = resolver.resolve_agent(source, bot_selection())
+    selected = next(item.configuration for item in node.capabilities if item.capability == "dynamic_environment")
+    effective = DynamicEnvironmentConfiguration.model_validate(selected)
+    inherited = True if agent_value is None else agent_value
+    assert {axis: getattr(effective, axis) for axis in keys} == {
+        axis: bot_value if axis == key and isinstance(bot_value, bool) else inherited for axis in keys
+    }
+    assert effective.computer_coordinate_space == "normalized_1000"
+    assert effective.file_tools == frozenset({"view"})
+    assert effective.shell_tools == frozenset({"shell_exec"})
+    assert effective.computer_tools == frozenset({"computer_accessibility_roots"})
 
 
 @pytest.mark.parametrize(("explicit_tools", "agent_value", "bot_value"), [(True, False, True), (False, True, False)])

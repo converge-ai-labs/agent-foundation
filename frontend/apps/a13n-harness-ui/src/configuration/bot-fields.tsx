@@ -14,6 +14,7 @@ import { ResourceChoice } from "./resource-choice";
 import { DurationInput } from "./quantity-input";
 import { ErrorNotice } from "../shell/ui";
 import { readDocument, updateDocument } from "./documents";
+import { botSetupChoices } from "./bot-configuration";
 import styles from "../shell/workbench.module.css";
 
 export function BotFields({
@@ -40,17 +41,9 @@ export function BotFields({
   const presets = [900, 1800, 3600, 7200, 14400, 28800, 86400];
   const [custom, setCustom] = useState(!presets.includes(interval));
   const models = selectors.data?.models ?? [];
-  const agents = (selectors.data?.agents ?? []).filter(
-    (agent) => agent.kind !== "acp_agent",
-  );
-  const defaultAgent = agents.find(
-    (agent) => agent.agent_id === document?.getIn(["defaults", "agent"]),
-  );
-  const selectedAgent = get("agent")
-    ? agents.find((agent) => agent.agent_id === get("agent"))
-    : defaultAgent;
-  const defaultModel = models.find(
-    (model) => model.model_id === selectedAgent?.model_id,
+  const { agents, defaultAgent, defaultModel } = botSetupChoices(
+    document,
+    selectors.data,
   );
   return (
     <SettingsSection title={!setup && showHeading ? t("Bot") : undefined}>

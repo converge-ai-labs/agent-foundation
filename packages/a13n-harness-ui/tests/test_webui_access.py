@@ -19,7 +19,7 @@ from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 
-from .test_interactive_protocol import listener_with_app
+from .protocol_test_support import listener_with_app
 
 pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("migrated_databases")]
 PUBLIC = "https://anui.wh1isper.top:8090"
@@ -86,6 +86,76 @@ async def test_bot_deep_link_serves_the_same_shell_without_swallowing_api_errors
                 response = await client.get(path, headers=AUTH)
                 assert response.status_code == 404
                 assert response.json()["error"]["code"] == "not_found"
+
+
+async def test_install_assets_are_public_allowlisted_and_keep_deep_links(tmp_path: Path) -> None:
+    from shutil import copyfile, copytree
+    from struct import unpack
+
+    source = Path(__file__).resolve().parents[3] / "frontend/apps/a13n-harness-ui"
+    assets = tmp_path / "static"
+    copytree(source / "public", assets)
+    copyfile(source / "index.html", assets / "index.html")
+    (assets / "assets").mkdir()
+    (assets / "assets/fixture-123.js").write_text("// immutable fixture", encoding="utf-8")
+    (assets / "private.txt").write_text("not a public asset", encoding="utf-8")
+    async with (
+        webui(tmp_path, [], static_root=assets) as (server, _),
+        httpx.AsyncClient(transport=httpx.ASGITransport(app=server), base_url="http://localhost") as client,
+    ):
+        response = await client.get("/manifest.webmanifest")
+        assert response.status_code == 200
+        assert response.headers["content-type"].startswith("application/manifest+json")
+        assert response.headers["cache-control"] == "no-cache"
+        manifest = response.json()
+        assert {key: manifest[key] for key in ("id", "start_url", "scope", "display", "name")} == {
+            "id": "/",
+            "start_url": "/",
+            "scope": "/",
+            "display": "standalone",
+            "name": "Harness UI",
+        }
+        assert {(icon["sizes"], icon["purpose"]) for icon in manifest["icons"]} >= {
+            ("192x192", "any"),
+            ("512x512", "any"),
+            ("512x512", "maskable"),
+        }
+        for icon in [*manifest["icons"], {"src": "/icons/apple-touch-icon.png", "sizes": "180x180"}]:
+            image = await client.get(icon["src"])
+            assert image.status_code == 200
+            assert image.headers["content-type"] == "image/png"
+            assert image.headers["cache-control"] == "no-cache"
+            assert image.content.startswith(b"\x89PNG\r\n\x1a\n")
+            assert "x".join(map(str, unpack(">II", image.content[16:24]))) == icon["sizes"]
+            assert image.content == (assets / icon["src"].lstrip("/")).read_bytes()
+        worker = await client.get("/sw.js")
+        assert worker.status_code == 200
+        assert worker.headers["content-type"].startswith("text/javascript")
+        assert worker.headers["cache-control"] == "no-cache"
+        assert worker.content == (assets / "sw.js").read_bytes()
+        assert (await client.get("/api/status")).status_code == 401
+        for path in ("/", "/new?project=project-one", "/settings/notifications", "/threads/thread-fixture"):
+            response = await client.get(path)
+            assert response.status_code == 200 and response.headers["cache-control"] == "no-cache"
+            assert "default-src 'self'" in response.headers["content-security-policy"]
+            assert 'rel="manifest"' in response.text and 'href="/manifest.webmanifest"' in response.text
+            assert 'crossorigin="use-credentials"' in response.text
+            assert 'rel="apple-touch-icon" href="/icons/apple-touch-icon.png"' in response.text
+        hashed = await client.get("/assets/fixture-123.js")
+        assert hashed.headers["cache-control"] == "public, max-age=31536000, immutable"
+        missing_public_assets = ("/manifest.webmanifest", "/icons/icon-192.png")
+        for path in missing_public_assets:
+            (assets / path.lstrip("/")).unlink()
+        for path in (
+            *missing_public_assets,
+            "/new/thread_" + "a" * 32,
+            "/icons/unknown.png",
+            "/private.txt",
+            "/api/unknown",
+            "/assets/missing.js",
+        ):
+            response = await client.get(path, headers=AUTH)
+            assert response.status_code == 404 and response.headers["content-type"].startswith("application/json")
 
 
 async def test_exact_public_origin_authentication_and_same_origin(tmp_path: Path) -> None:

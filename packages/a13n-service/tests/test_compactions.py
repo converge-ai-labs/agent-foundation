@@ -7,21 +7,31 @@ import pytest
 from a13n_harness.compaction import CompactionInput, CompactionResult
 from a13n_service.infra.db import lock, now, transaction
 from a13n_service.infra.outbox import OutboxRow
+from a13n_service.resources.agents.routes import router as agents_router
+from a13n_service.resources.models.routes import router as models_router
+from a13n_service.resources.providers.routes import router as providers_router
 from a13n_service.runs import compactions
 from a13n_service.runs.attempts import AttemptControl, LeaseLost
 from a13n_service.runs.claim import claim
 from a13n_service.runs.compaction_model import CompactionRun, Selection
 from a13n_service.runs.execute import _Attempt, _plan
+from a13n_service.runs.routes import router as runs_router
 from a13n_service.runs.schemas import Outcome
 from a13n_service.runs.seal import seal_attempt
 from a13n_service.runs.tables import CompactionRow, RunRow, ThreadRow, UsageRecordRow
 from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, UserPromptPart
 from pydantic_ai.models import ModelRequestParameters
-from pydantic_ai.models.openai import OpenAIChatModel
-from pydantic_ai.usage import RequestUsage
 from sqlalchemy import select, update
 
+from .conftest import domain_http
+
 pytestmark = pytest.mark.anyio
+
+
+@pytest.fixture
+async def service(runtime):
+    async with domain_http(runtime, agents_router, models_router, providers_router, runs_router) as served:
+        yield served
 
 
 def frozen(lease, *, identity="compaction-test", model_id="model"):
@@ -41,7 +51,6 @@ def frozen(lease, *, identity="compaction-test", model_id="model"):
 
 
 async def setup(service, scripted_model, runs_kit, *, background=True):
-    await runs_kit.pause_sweeps(service)
     agent = await runs_kit.create_agent(service, scripted_model, background_compaction={"enabled": background})
     await runs_kit.start_thread(service, agent, "hi")
     [lease] = await claim(service.runtime, worker_id="test", worker_build="test", limit=1)
@@ -71,42 +80,6 @@ async def test_one_unsettled_operation_and_independent_owner_expiry(service, scr
         await compactions.renew(service.runtime, owner)
 
 
-async def test_settlement_and_cleanup_rollback_together(service, scripted_model, runs_kit):
-    lease = await setup(service, scripted_model, runs_kit)
-    input = frozen(lease)
-    owner = await compactions.reserve(service.runtime, lease, input)
-    assert owner is not None
-    await compactions.publish(service.runtime, owner, input)
-    result = CompactionResult.from_summary(input.basis, "summary")
-    await compactions.publish(service.runtime, owner, result)
-    await compactions.publish(service.runtime, owner, result)
-    observed = await compactions.observe(service.runtime, lease.thread_id)
-    assert observed is not None
-    ack = compactions.Acknowledgement(observed.id, observed.input_digest, "applied")
-
-    async def commit(*, rollback):
-        async with transaction(service.runtime.storage) as session:
-            await lock(session, ThreadRow, lease.thread_id)
-            await compactions.acknowledge(session, service.runtime, lease.thread_id, ack, at=await now(session))
-            if rollback:
-                raise ValueError("checkpoint CAS failed")
-
-    with pytest.raises(ValueError, match="CAS"):
-        await commit(rollback=True)
-    assert await compactions.observe(service.runtime, lease.thread_id) is not None
-    async with transaction(service.runtime.storage) as session:
-        assert not list(await session.scalars(select(OutboxRow).where(OutboxRow.kind == "checkpoint_cleanup")))
-    await commit(rollback=False)
-    assert await compactions.observe(service.runtime, lease.thread_id) is None
-    async with transaction(service.runtime.storage) as session:
-        row = await session.get_one(CompactionRow, owner.operation_id)
-        assert (row.status, row.disposition) == ("ready", "applied")
-        [cleanup] = list(await session.scalars(select(OutboxRow).where(OutboxRow.kind == "checkpoint_cleanup")))
-        assert cleanup.payload["keys"] == [
-            compactions.key(lease.workspace_id, owner.operation_id, kind) for kind in ("input", "result")
-        ]
-
-
 async def test_archive_fences_late_publication(service, scripted_model, runs_kit):
     lease = await setup(service, scripted_model, runs_kit)
     input = frozen(lease)
@@ -123,7 +96,9 @@ async def test_archive_fences_late_publication(service, scripted_model, runs_kit
     assert await compactions.observe(service.runtime, lease.thread_id) is None
 
 
-async def test_generation_outlives_seal_and_cancelled_waiter_with_late_usage(service, scripted_model, runs_kit, caplog):
+async def test_generation_outlives_seal_and_cancelled_waiter_with_late_usage(
+    service, scripted_model, runs_kit, caplog, monkeypatch
+):
     from pydantic_ai.messages import InstructionDeltaPart, ModelMessagesTypeAdapter, ModelSettingsDeltaPart
 
     lease = await setup(service, scripted_model, runs_kit)
@@ -171,10 +146,24 @@ async def test_generation_outlives_seal_and_cancelled_waiter_with_late_usage(ser
     operation = await operator.submit(input)
     assert operation.status == "running"
     request = await scripted_model.request()
-    waiter = asyncio.create_task(operator.wait(lease.thread_id, input.basis.operation_id))
-    waiter.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await waiter
+    inspect = operator.owner.inspect
+    waiting = asyncio.Event()
+
+    async def observe(thread_id):
+        observed = await inspect(thread_id)
+        assert observed is not None and observed.status == "running"
+        waiting.set()
+        return observed
+
+    with monkeypatch.context() as patch:
+        patch.setattr(operator.owner, "inspect", observe)
+        waiter = asyncio.create_task(operator.wait(lease.thread_id, input.basis.operation_id))
+        try:
+            await asyncio.wait_for(waiting.wait(), 5)
+        finally:
+            waiter.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await waiter
     await seal_attempt(service.runtime, lease, Outcome.cancelled())
     gate.set()
     async with asyncio.timeout(10):
@@ -202,17 +191,8 @@ async def test_generation_outlives_seal_and_cancelled_waiter_with_late_usage(ser
 
 
 @pytest.mark.parametrize("next_run", [False, True], ids=["same-run", "next-run"])
-async def test_real_runs_overlap_then_commit_compaction(
-    skill_executing, scripted_model, runs_kit, monkeypatch, next_run
-):
+async def test_real_runs_overlap_then_commit_compaction(skill_executing, scripted_model, runs_kit, next_run):
     service = skill_executing
-
-    async def count_tokens(self, messages, model_settings, model_request_parameters):
-        # The local Chat Completions fixture has no counting endpoint. Only counting
-        # is scripted: execution, HTTP requests, checkpoints and settlement are real.
-        return RequestUsage(input_tokens=100)
-
-    monkeypatch.setattr(OpenAIChatModel, "count_tokens", count_tokens)
     agent = await runs_kit.create_agent(
         service,
         scripted_model,
@@ -276,7 +256,7 @@ async def test_real_runs_overlap_then_commit_compaction(
 
 
 @pytest.mark.parametrize(("disposition", "background"), [("applied", True), ("skipped", False)])
-async def test_exact_checkpoint_acknowledgement_survives_cas_failure(
+async def test_exact_checkpoint_acknowledgement_and_cleanup_roll_back_together(
     service, scripted_model, runs_kit, monkeypatch, disposition, background
 ):
     from a13n_harness import AgentSpec, HarnessBuilder, HarnessState
@@ -291,6 +271,7 @@ async def test_exact_checkpoint_acknowledgement_survives_cas_failure(
     await compactions.publish(service.runtime, owner, input)
     result = CompactionResult.from_summary(input.basis, "summary")
     await compactions.publish(service.runtime, owner, result)
+    await compactions.publish(service.runtime, owner, result)  # A lost reply may retry the same publication.
     previous = HarnessState.new(thread_id=lease.thread_id, message_history=input.request_messages[:-1])
     if disposition == "skipped":
         previous = HarnessState.new(
@@ -309,20 +290,22 @@ async def test_exact_checkpoint_acknowledgement_survives_cas_failure(
     assert plan.background_compaction is background
     assert plan.compaction_result == result
     attempt = _Attempt(service.runtime, lease, AttemptControl(), plan)
-    commit = checkpoints.commit
+    assert (attempt.compaction is not None) is background
+    acknowledge = compactions.acknowledge
 
     async def reject(*args, **kwargs):
-        await commit(*args, **kwargs)
-        raise ValueError("checkpoint CAS failed")
+        await acknowledge(*args, **kwargs)
+        raise ValueError("checkpoint transaction failed")
 
     with monkeypatch.context() as patch:
-        patch.setattr(checkpoints, "commit", reject)
-        with pytest.raises(ValueError, match="CAS"):
+        patch.setattr(compactions, "acknowledge", reject)
+        with pytest.raises(ValueError, match="checkpoint transaction"):
             await attempt._commit(state, cursors={}, snapshot=attempt.fold.snapshot())
     async with transaction(service.runtime.storage) as session:
         row = await session.get_one(CompactionRow, owner.operation_id)
         run = await session.get_one(RunRow, lease.run_id)
         assert row.settled_at is None and run.checkpoint is None
+        assert await session.scalar(select(OutboxRow.id).where(OutboxRow.kind == "checkpoint_cleanup")) is None
     # Committing an older checkpoint cannot acknowledge a newer in-memory decision.
     await attempt._commit(previous, cursors={}, snapshot=attempt.fold.snapshot())
     assert await compactions.observe(service.runtime, lease.thread_id) is not None
@@ -330,7 +313,14 @@ async def test_exact_checkpoint_acknowledgement_survives_cas_failure(
     assert await compactions.observe(service.runtime, lease.thread_id) is None
     async with transaction(service.runtime.storage) as session:
         row = await session.get_one(CompactionRow, owner.operation_id)
-        assert row.disposition == disposition
+        assert (row.status, row.disposition) == ("ready", disposition)
+        input_key, result_key = (
+            compactions.key(lease.workspace_id, owner.operation_id, kind) for kind in ("input", "result")
+        )
+        cleanups = await session.scalars(select(OutboxRow).where(OutboxRow.kind == "checkpoint_cleanup"))
+        assert [item.payload["keys"] for item in cleanups if input_key in item.payload["keys"]] == [
+            [input_key, result_key]
+        ]
         run = await session.get_one(RunRow, lease.run_id)
         pointer = checkpoints.StatePointer.model_validate(run.checkpoint)
     saved = checkpoints.RunState.model_validate_json(await checkpoints.load(service.runtime.objects, pointer))
@@ -366,7 +356,6 @@ async def test_retention_waits_for_idle_thread(service, scripted_model, runs_kit
 async def test_retention_ineligible_thread_does_not_starve_sweep(service, scripted_model, runs_kit):
     from datetime import timedelta
 
-    await runs_kit.pause_sweeps(service)
     agent = await runs_kit.create_agent(service, scripted_model)
     await runs_kit.start_thread(service, agent, "active")
     [active] = await claim(service.runtime, worker_id="test", worker_build="test", limit=1)
@@ -566,15 +555,8 @@ async def small_object_executing(settings, service_app):
         yield service
 
 
-async def test_oversized_frozen_input_uses_synchronous_fallback(
-    small_object_executing, scripted_model, runs_kit, monkeypatch
-):
+async def test_oversized_frozen_input_uses_synchronous_fallback(small_object_executing, scripted_model, runs_kit):
     service = small_object_executing
-
-    async def count_tokens(self, messages, model_settings, model_request_parameters):
-        return RequestUsage(input_tokens=100)
-
-    monkeypatch.setattr(OpenAIChatModel, "count_tokens", count_tokens)
     # Checkpoints compress/externalize history; frozen background inputs have a separate object bound.
     agent = await runs_kit.create_agent(
         service,
@@ -599,23 +581,3 @@ async def test_oversized_frozen_input_uses_synchronous_fallback(
     assert "Synchronous summary" in json.dumps(request["messages"])
     async with transaction(service.runtime.storage) as session:
         assert await session.scalar(select(CompactionRow.id)) is None
-
-
-async def test_agent_policy_selects_background_generation_and_preserves_ready_delivery(
-    service, scripted_model, runs_kit
-):
-    from a13n_service.resources.agents.schemas import AgentConfig
-
-    assert AgentConfig(model="test").background_compaction.enabled is False
-    lease = await setup(service, scripted_model, runs_kit, background=False)
-    plan = await _plan(service.runtime, lease)
-    assert plan.background_compaction is False
-    assert _Attempt(service.runtime, lease, AttemptControl(), plan).compaction is None
-    input = frozen(lease)
-    owner = await compactions.reserve(service.runtime, lease, input)
-    assert owner is not None
-    await compactions.publish(service.runtime, owner, input)
-    result = CompactionResult.from_summary(input.basis, "Retained summary")
-    await compactions.publish(service.runtime, owner, result)
-    refreshed = await _plan(service.runtime, lease)
-    assert refreshed.compaction_result == result

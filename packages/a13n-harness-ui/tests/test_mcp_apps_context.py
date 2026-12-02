@@ -7,10 +7,9 @@ from a13n_harness_ui.errors import HarnessUiError
 from a13n_harness_ui.mcp_apps.context import AppContextUpdate
 from pydantic import ValidationError
 
-from . import test_mcp_apps_operations as fixtures
-
-app_transport = fixtures.app_transport
-apps = fixtures.apps
+from .mcp_test_support import mcp_app_wire as mcp_app_wire
+from .test_mcp_apps_operations import _policy
+from .test_mcp_apps_operations import apps as apps
 
 
 def context(text: str) -> AppContextUpdate:
@@ -50,7 +49,7 @@ async def test_context_is_latest_view_local_explicit_and_discardable(apps) -> No
     with pytest.raises(HarnessUiError, match="changed"):
         await operations.capture_context("thread-1", (latest.reference,))
     new = await operations.update_context("thread-1", first.view_id, context("new selection"))
-    await fixtures._policy(operations, "deny")
+    await _policy(operations, "deny")
     with pytest.raises(HarnessUiError, match="denies"):
         await operations.capture_context("thread-1", (new.reference,))
     operations.close_view("thread-1", first.view_id)

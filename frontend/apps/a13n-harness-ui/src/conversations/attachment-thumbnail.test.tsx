@@ -74,9 +74,12 @@ it("does not create a late object URL after cancellation or fetch non-image atta
     attachment,
   );
   dispose();
-  resolve(new Response("late"));
+  const response = new Response("late");
+  const readBody = vi.spyOn(response, "blob");
+  resolve(response);
   await pending;
-  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(fetch.mock.calls[0][1].signal.aborted).toBe(true);
+  expect(readBody).not.toHaveBeenCalled();
   expect(url.createObjectURL).not.toHaveBeenCalled();
   const noImage = retainedImage(
     image,

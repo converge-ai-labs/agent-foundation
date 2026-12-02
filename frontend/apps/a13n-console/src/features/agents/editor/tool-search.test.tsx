@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import { ToolSearchSection } from "./tool-search";
@@ -122,12 +122,12 @@ it("preserves custom grouping behind a disclosure", async () => {
   expect(screen.queryByRole("button", { name: "Add group" })).toBeNull();
   await user.click(screen.getByRole("button", { name: /Advanced grouping/ }));
   await user.click(screen.getByRole("button", { name: "Add group" }));
-  await user.clear(screen.getByLabelText("Group name"));
-  await user.type(screen.getByLabelText("Group name"), "knowledge");
-  await user.type(
-    screen.getByLabelText("Group description"),
-    "Search team knowledge",
-  );
+  fireEvent.change(screen.getByLabelText("Group name"), {
+    target: { value: "knowledge" },
+  });
+  fireEvent.change(screen.getByLabelText("Group description"), {
+    target: { value: "Search team knowledge" },
+  });
   await user.click(screen.getByRole("checkbox", { name: "Knowledge" }));
   await user.click(screen.getByRole("checkbox", { name: "Files" }));
   await user.click(screen.getByRole("button", { name: "Save" }));

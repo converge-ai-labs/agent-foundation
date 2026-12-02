@@ -1512,12 +1512,16 @@ async def test_completion_consumption_rolls_back_with_checkpoint_transaction(tmp
         assert len(await store.tool_executions.pending("thread-a")) == 1
 
 
-async def test_completion_delivery_drains_later_pages_before_consumption(tmp_path):
+async def test_completion_delivery_drains_later_pages_before_consumption(tmp_path, monkeypatch):
+    from functools import partial
+
     from a13n_harness_ui.storage.runtime import open_local_store
 
     async with open_local_store(_settings(tmp_path).storage) as store:
+        # Exercise real SQLite paging and exclusion without hundreds of serial reads.
+        monkeypatch.setattr(store.tool_executions, "pending", partial(store.tool_executions.pending, limit=2))
         owner = ToolExecutions(store.tool_executions)
-        expected = {f"exec-{index:03}" for index in range(257)}
+        expected = {"exec-001", "exec-002", "exec-003"}
         for execution_id in sorted(expected):
             await complete(owner, execution_id)
         batches = []
@@ -1535,9 +1539,9 @@ async def test_completion_delivery_drains_later_pages_before_consumption(tmp_pat
             await owner.restore()
             with fail_after(5):
                 await delivered.wait()
-            assert [len(batch) for batch in batches] == [256, 1]
+            assert [len(batch) for batch in batches] == [2, 1]
             assert {value for batch in batches for value in batch} == expected
-            assert len(await store.tool_executions.pending("thread-a")) == 256
+            assert len(await store.tool_executions.pending("thread-a")) == 2
             assert await store.tool_executions.pending("thread-a", exclude=tuple(expected)) == ()
             await owner.close(timeout_seconds=0)
 

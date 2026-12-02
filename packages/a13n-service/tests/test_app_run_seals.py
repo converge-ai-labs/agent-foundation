@@ -51,9 +51,8 @@ async def test_seal_hints_commit_rollback_and_no_subscribers(service):
     assert await runtime.redis.xlen(STREAM_KEY) == 0
     async with transaction(runtime.storage) as session:
         await publish_after_commit(session, runtime, run, "completed")
-    async with asyncio.timeout(2):
-        while not (entries := await runtime.redis.xrange(STREAM_KEY)):
-            await asyncio.sleep(0.01)
+    async with asyncio.timeout(3):
+        [(_, entries)] = await runtime.redis.xread({STREAM_KEY: "0-0"}, block=0)
     event = RunSealEvent.model_validate_json(entries[0][1]["data"])
     assert event.run_id == run.id
     assert event.status == "completed"
@@ -232,11 +231,20 @@ async def test_worker_seal_reaches_control_listener(service, scripted_model, run
         organization = await session.get_one(OrganizationRow, service.tenant.organization_id)
         organization.settings = {**organization.settings, "app_plugins": {"enabled": ["test.seals"]}}
     await reset_group(control)
+    consumers = set()
+    listening = asyncio.Event()
+    xreadgroup = control.redis.xreadgroup
+
+    async def readgroup(group, consumer, *args, **kwargs):
+        consumers.add(consumer)
+        if len(consumers) == 2:
+            listening.set()
+        return await xreadgroup(group, consumer, *args, **kwargs)
+
+    monkeypatch.setattr(control.redis, "xreadgroup", readgroup)
     listeners = [asyncio.create_task(app_run_seals(control, (app,))) for _ in range(2)]
     try:
-        async with asyncio.timeout(3):
-            while len(await control.redis.xinfo_consumers(STREAM_KEY, GROUP)) < 2:
-                await asyncio.sleep(0.01)
+        await asyncio.wait_for(listening.wait(), 3)
         await runs_kit.pause_sweeps(service)
         agent = await runs_kit.create_agent(service, scripted_model)
         first = await runs_kit.start_thread(service, agent, "first", options={"labels": {"source": "accepted"}})
@@ -313,7 +321,9 @@ async def test_callback_timeout_and_waiting_opt_in_do_not_stop_listener(service)
             await task
 
 
-async def test_app_submission_serializes_same_key_and_checks_live_authority(service, scripted_model, runs_kit):
+async def test_app_submission_serializes_same_key_and_checks_live_authority(
+    service, scripted_model, runs_kit, monkeypatch
+):
     from a13n_service.infra.db import short_session
     from a13n_service.infra.errors import ServiceError
     from a13n_service.runs.schemas import Message
@@ -339,13 +349,25 @@ async def test_app_submission_serializes_same_key_and_checks_live_authority(serv
                 await release.wait()
             return result
 
-    first = asyncio.create_task(submit(True))
-    await asyncio.wait_for(ready.wait(), 2)
-    second = asyncio.create_task(submit())
-    await asyncio.sleep(0.1)
-    assert not second.done()
-    release.set()
-    (one, created), (two, replayed) = await asyncio.gather(first, second)
+    from a13n_service.runs import submit as submission
+
+    acquiring = asyncio.Event()
+    lock_organization = submission.lock_organization
+
+    async def observe_lock(*args, **kwargs):
+        acquiring.set()
+        return await lock_organization(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        async with asyncio.TaskGroup() as tasks:
+            first = tasks.create_task(submit(True))
+            await asyncio.wait_for(ready.wait(), 2)
+            patch.setattr(submission, "lock_organization", observe_lock)
+            second = tasks.create_task(submit())
+            await asyncio.wait_for(acquiring.wait(), 2)
+            assert not second.done()
+            release.set()
+    (one, created), (two, replayed) = first.result(), second.result()
     assert created and not replayed and one.entry.id == two.entry.id
     async with transaction(service.runtime.storage) as session:
         admission = await prepare_app_submission(session, service.runtime, tenant.workspace_id, tenant.principal_id)
@@ -474,10 +496,9 @@ async def test_slow_app_cannot_exhaust_another_apps_delivery_slots(service):
             await task
 
 
-async def test_stream_buffer_and_group_recreation_after_eviction(service):
+async def test_stream_buffer_and_group_recreation_after_eviction(runtime, monkeypatch):
     from a13n_service.app_plugin_runtime import app_run_seals
     from a13n_service.tenancy.tables import OrganizationRow
-    from redis.exceptions import ResponseError
 
     received = asyncio.Queue()
 
@@ -489,7 +510,7 @@ async def test_stream_buffer_and_group_recreation_after_eviction(service):
         "test",
         "1",
     )
-    runtime = replace(service.runtime, apps=AppCatalog((app.manifest,)))
+    runtime = replace(runtime, apps=AppCatalog((app.manifest,)))
     async with transaction(runtime.storage) as session:
         session.add(
             OrganizationRow(id="org_buffer", name="Buffer", settings={"app_plugins": {"enabled": [app.app_id]}})
@@ -507,25 +528,35 @@ async def test_stream_buffer_and_group_recreation_after_eviction(service):
     )
     # Retained after group creation, even with no control process reading.
     await runtime.redis.xadd(STREAM_KEY, {"data": event.model_dump_json()})
+    recreated = asyncio.Event()
+    empty_read = asyncio.Event()
+    create_group = runtime.redis.xgroup_create
+    read_group = runtime.redis.xreadgroup
+
+    async def observe_create(*args, **kwargs):
+        result = await create_group(*args, **kwargs)
+        recreated.set()
+        return result
+
+    async def observe_read(*args, **kwargs):
+        result = await read_group(*args, **kwargs)
+        if not result:
+            empty_read.set()
+        return result
+
+    monkeypatch.setattr(runtime.redis, "xgroup_create", observe_create)
+    monkeypatch.setattr(runtime.redis, "xreadgroup", observe_read)
     task = asyncio.create_task(app_run_seals(runtime, (app,)))
     try:
         assert await asyncio.wait_for(received.get(), 3) == "buffered"
-        # Wait beyond the configured block on the actual Service client; it must keep reading.
-        await asyncio.sleep(1.3)
+        # A real Redis block returned no messages; the consumer must keep reading.
+        await asyncio.wait_for(empty_read.wait(), 5)
         await runtime.redis.xadd(
             STREAM_KEY, {"data": event.model_copy(update={"run_id": "after-idle"}).model_dump_json()}
         )
         assert await asyncio.wait_for(received.get(), 3) == "after-idle"
         await runtime.redis.delete(STREAM_KEY)
-        async with asyncio.timeout(5):
-            while True:
-                try:
-                    groups = await runtime.redis.xinfo_groups(STREAM_KEY)
-                    if any(group["name"] == GROUP for group in groups):
-                        break
-                except ResponseError:
-                    pass
-                await asyncio.sleep(0.05)
+        await asyncio.wait_for(recreated.wait(), 5)
         await runtime.redis.xadd(
             STREAM_KEY, {"data": event.model_copy(update={"run_id": "recreated"}).model_dump_json()}
         )
@@ -536,7 +567,7 @@ async def test_stream_buffer_and_group_recreation_after_eviction(service):
             await task
 
 
-async def test_stale_consumers_are_pruned_without_removing_active_consumers(service, monkeypatch):
+async def test_stale_consumers_are_pruned_without_removing_active_consumers(runtime, monkeypatch):
     from a13n_service import app_plugin_runtime
 
     async def callback(runtime, event):
@@ -547,31 +578,51 @@ async def test_stale_consumers_are_pruned_without_removing_active_consumers(serv
         "test",
         "1",
     )
-    runtime = replace(service.runtime, apps=AppCatalog((app.manifest,)))
+    runtime = replace(runtime, apps=AppCatalog((app.manifest,)))
     await reset_group(runtime)
-    monkeypatch.setattr(app_plugin_runtime, "STALE_CONSUMER_IDLE_MS", 120)
+    threshold = app_plugin_runtime.STALE_CONSUMER_IDLE_MS
+    moment = 0.0
+    monkeypatch.setattr(app_plugin_runtime, "time", SimpleNamespace(monotonic=lambda: moment))
+    consumers = runtime.redis.xinfo_consumers
+    read_group = runtime.redis.xreadgroup
+    prune = app_plugin_runtime._prune_stale_consumers
+    passes = asyncio.Queue()
+    reading = asyncio.Event()
+    resume = asyncio.Event()
 
-    # Register a dead consumer (noack -> pending=0) and let it age past the idle threshold.
-    await runtime.redis.xreadgroup(GROUP, "control-dead-startup", {STREAM_KEY: ">"}, count=1, noack=True)
-    await asyncio.sleep(0.18)
+    async def consumer_ages(*args, **kwargs):
+        # Redis still owns the consumer set and removes the actual group members. Fix only the ages.
+        return [
+            dict(info, idle=threshold - 1 if info["name"] == "recent" else threshold)
+            for info in await consumers(*args, **kwargs)
+        ]
 
+    async def observe_prune(runtime, current, stream_key, group):
+        await prune(runtime, current, stream_key, group)
+        passes.put_nowait(current)
+
+    async def observe_read(*args, **kwargs):
+        rows = await read_group(*args, **kwargs)
+        reading.set()
+        await resume.wait()
+        return rows
+
+    for name in ("dead-at-startup", "recent"):
+        await read_group(GROUP, name, {STREAM_KEY: ">"}, count=1, noack=True)
+    monkeypatch.setattr(runtime.redis, "xinfo_consumers", consumer_ages)
+    monkeypatch.setattr(runtime.redis, "xreadgroup", observe_read)
+    monkeypatch.setattr(app_plugin_runtime, "_prune_stale_consumers", observe_prune)
     task = asyncio.create_task(app_plugin_runtime.app_run_seals(runtime, (app,)))
     try:
-        async with asyncio.timeout(3):
-            while True:
-                names = {info["name"] for info in await runtime.redis.xinfo_consumers(STREAM_KEY, GROUP)}
-                if "control-dead-startup" not in names and any(name.startswith("control-") for name in names):
-                    break
-                await asyncio.sleep(0.05)
-
-        # Simulate another peer crashing after startup; periodic pruning removes it while keeping live consumer.
-        await runtime.redis.xreadgroup(GROUP, "control-dead-runtime", {STREAM_KEY: ">"}, count=1, noack=True)
-        async with asyncio.timeout(4):
-            while True:
-                names = {info["name"] for info in await runtime.redis.xinfo_consumers(STREAM_KEY, GROUP)}
-                if "control-dead-runtime" not in names and any(name.startswith("control-") for name in names):
-                    break
-                await asyncio.sleep(0.05)
+        async with asyncio.timeout(5):
+            current = await passes.get()
+            await reading.wait()
+            assert {info["name"] for info in await consumers(STREAM_KEY, GROUP)} == {current, "recent"}
+            await read_group(GROUP, "dead-during-runtime", {STREAM_KEY: ">"}, count=1, noack=True)
+            moment += threshold / 1000
+            resume.set()
+            assert await passes.get() == current
+            assert {info["name"] for info in await consumers(STREAM_KEY, GROUP)} == {current, "recent"}
     finally:
         task.cancel()
         with pytest.raises(asyncio.CancelledError):

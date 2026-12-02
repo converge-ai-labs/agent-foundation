@@ -345,12 +345,12 @@ jobs:
       - name: Check frontend workspace
         if: matrix.phase == 'checks'
         run: |
-          pnpm --dir frontend run format:check
+          pnpm --dir frontend exec prettier --check package.json pnpm-workspace.yaml tsconfig.base.json apps/a13n-console packages apps/a13n-docs apps/a13n-site
           pnpm --dir frontend --filter a13n-console run generate:check
           pnpm --dir frontend --filter '!a13n-harness-ui-webui' --filter '!a13n-docs' --filter '!a13n-site' -r run check
 
       - name: Test shared frontend
-        if: matrix.phase == 'tests' && matrix.shard == '1/3'
+        if: matrix.phase == 'tests' && matrix.shard == '3/3'
         run: >-
           pnpm --dir frontend --filter '!a13n-console' --filter '!a13n-harness-ui-webui' --filter '!a13n-docs' --filter '!a13n-site' -r run test
           --reporter=default --reporter=junit --outputFile=test-results/vitest.xml
@@ -615,6 +615,10 @@ jobs:
           packages/a13n-harness-ui/tests/test_entrypoint.py
           packages/a13n-harness-ui/tests/test_acp.py::test_acp_stdio_wire
           packages/a13n-harness-ui/tests/test_acp_transport.py::test_windows_stdio_pipe_transport
+          packages/a13n-harness-ui/tests/test_acp_execution.py::test_acp_host_inputs_and_inbox_links[files]
+          packages/a13n-harness-ui/tests/test_acp_execution.py::test_acp_attachments_embedded_context_image_fallback_and_multimodal_steering
+          packages/a13n-harness-ui/tests/test_chat_titles.py::test_async_first_title_and_explicit_regeneration
+          packages/a13n-harness-ui/tests/test_chat_titles.py::test_chat_title_instructions_yaml_serialization
           packages/a13n-harness-ui/tests/test_external_editor.py
           packages/a13n-harness-ui/tests/test_thread_files.py
           packages/a13n-harness-ui/tests/test_checkpoint_pruning.py

@@ -58,47 +58,51 @@ accessibility-chromium-test: ## Test real Chromium AT-SPI (A13N_ATSPI_CHROMIUM=/
 sync: ## Synchronize the locked Python workspace
 	@uv sync --quiet --locked --all-packages
 
-.PHONY: examples-sync
-examples-sync: mcp-apps-example-assets ## Synchronize every independent example project
-	@for directory in $(EXAMPLE_DIRS); do uv sync --quiet --project "$$directory" --locked || exit $$?; done
+# Phony per-project targets let Make bound parallelism without sharing virtual environments.
+EXAMPLE_STEPS := sync lock-check format-check typecheck test build
+.PHONY: $(foreach step,$(EXAMPLE_STEPS),$(addsuffix /$(step),$(EXAMPLE_DIRS)))
+.PHONY: examples-sync examples-lock-check examples-format-check examples-typecheck examples-test examples-build
 
-.PHONY: examples-lock-check
-examples-lock-check: ## Verify every independent example lock file
-	@for directory in $(EXAMPLE_DIRS); do (cd "$$directory" && uv lock --check) || exit $$?; done
+examples-sync: $(addsuffix /sync,$(EXAMPLE_DIRS)) ## Synchronize every independent example project
+examples-lock-check: $(addsuffix /lock-check,$(EXAMPLE_DIRS)) ## Verify every independent example lock file
+examples-format-check: $(addsuffix /format-check,$(EXAMPLE_DIRS)) ## Check example lint and formatting
+examples-typecheck: $(addsuffix /typecheck,$(EXAMPLE_DIRS)) ## Type-check example sources and tests
+examples-test: $(addsuffix /test,$(EXAMPLE_DIRS)) ## Run focused example tests
+examples-build: $(addsuffix /build,$(EXAMPLE_DIRS)) ## Build every example distribution
 
-.PHONY: examples-format-check
-examples-format-check: examples-sync ## Check example lint and formatting
-	@for directory in $(EXAMPLE_DIRS); do (cd "$$directory" && uv run --locked ruff check --no-fix .) || exit $$?; done
-	@for directory in $(EXAMPLE_DIRS); do (cd "$$directory" && uv run --locked ruff format --check .) || exit $$?; done
+examples/mcp-apps/sync: mcp-apps-example-assets
+$(addsuffix /sync,$(EXAMPLE_DIRS)): %/sync:
+	@uv sync --quiet --project "$*" --locked
 
-.PHONY: examples-typecheck
-examples-typecheck: examples-sync ## Type-check example sources and tests
-	@for directory in $(EXAMPLE_DIRS); do (cd "$$directory" && uv run --locked pyright) || exit $$?; done
+$(addsuffix /lock-check,$(EXAMPLE_DIRS)): %/lock-check:
+	@(cd "$*" && uv lock --check)
 
-.PHONY: examples-test
-examples-test: examples-sync ## Run focused example tests
-	@for directory in $(EXAMPLE_DIRS); do (cd "$$directory" && uv run --locked pytest) || exit $$?; done
+$(addsuffix /format-check,$(EXAMPLE_DIRS)): %/format-check: %/sync
+	@(cd "$*" && uv run --no-sync ruff check --no-fix . && uv run --no-sync ruff format --check .)
 
-.PHONY: examples-smoke
-examples-smoke: examples-sync ## Run every offline example path
-	@(cd examples/plugins && uv run --locked plugin-example-capability-agent-spec)
-	@(cd examples/plugins && uv run --locked plugin-example-capability-code)
-	@(cd examples/plugins && uv run --locked plugin-example-environment-entrypoint)
-	@(cd examples/plugins && uv run --locked plugin-example-environment-code)
-	@(cd examples/plugins && uv run --locked plugin-example-environment-extension-entrypoint)
-	@(cd examples/plugins && uv run --locked plugin-example-environment-extension-code)
-	@(cd examples/plugins && uv run --locked plugin-example-harness-entrypoint)
-	@(cd examples/plugins && uv run --locked plugin-example-harness-code)
-	@(cd examples/plugins && uv run --locked python -m a13n_plugin_examples.demo_web)
+$(addsuffix /typecheck,$(EXAMPLE_DIRS)): %/typecheck: %/sync
+	@(cd "$*" && uv run --no-sync pyright)
+
+$(addsuffix /test,$(EXAMPLE_DIRS)): %/test: %/sync
+	@(cd "$*" && uv run --no-sync pytest)
+
+$(addsuffix /build,$(EXAMPLE_DIRS)): %/build: %/sync
+	@(cd "$*" && rm -rf dist && uv build)
+
+.PHONY: examples-smoke examples/plugins/smoke examples/environment-provider/smoke examples/agent-app/smoke
+examples-smoke: examples/plugins/smoke examples/environment-provider/smoke examples/agent-app/smoke ## Run every offline example path
+
+examples/plugins/smoke: examples/plugins/sync
+	@(cd examples/plugins && uv run --no-sync python -m a13n_plugin_examples.smoke)
+
+examples/environment-provider/smoke: examples/environment-provider/sync
 	@workspace_dir=$$(mktemp -d); trap 'rm -rf "$$workspace_dir"' EXIT; \
-		(cd examples/environment-provider && uv run --locked environment-provider-example direct_local --workspace "$$workspace_dir")
-	@state_dir=$$(mktemp -d); trap 'rm -rf "$$state_dir"' EXIT; \
-		(cd examples/agent-app && uv run --locked agent-app-example --state "$$state_dir/state.json" "first turn" "second turn") && \
-		(cd examples/agent-app && uv run --locked agent-app-example --state "$$state_dir/state.json" "turn after restart")
+		(cd examples/environment-provider && uv run --no-sync environment-provider-example direct_local --workspace "$$workspace_dir")
 
-.PHONY: examples-build
-examples-build: examples-sync ## Build every example distribution
-	@for directory in $(EXAMPLE_DIRS); do (cd "$$directory" && rm -rf dist && uv build) || exit $$?; done
+examples/agent-app/smoke: examples/agent-app/sync
+	@state_dir=$$(mktemp -d); trap 'rm -rf "$$state_dir"' EXIT; \
+		(cd examples/agent-app && uv run --no-sync agent-app-example --state "$$state_dir/state.json" "first turn" "second turn") && \
+		(cd examples/agent-app && uv run --no-sync agent-app-example --state "$$state_dir/state.json" "turn after restart")
 
 .PHONY: examples-check
 examples-check: examples-lock-check examples-format-check examples-typecheck ## Run example lint and type checks
@@ -265,18 +269,32 @@ deps-check: sync ## Check Python package dependency declarations
 	@(cd packages/a13n-logging && uv run --locked deptry a13n_logging)
 	@(cd packages/a13n-service && uv run --locked deptry a13n_service)
 
-.PHONY: lint
-lint: sync deps-check ## Run non-mutating repository lint checks
-	@uv lock --check
+.PHONY: lint lint-hygiene
+lint: deps-check lint-hygiene ## Run non-mutating repository lint checks
+
+# A validated PR merge base limits file hygiene to its delta; local lint scans all files.
+lint-hygiene: $(if $(LINT_BASE),,sync) ## Check repository file hygiene and formatting
+	@$(if $(LINT_BASE),uv sync --quiet --locked,uv lock --check)
 	@for hook in check-added-large-files check-case-conflict check-merge-conflict check-json check-toml check-yaml; do \
-		git ls-files --cached --others --exclude-standard -z | \
-			xargs -0 uv run --locked pre-commit run "$$hook" --files || exit $$?; \
+		if [ -n "$$LINT_BASE" ]; then \
+			uv run --no-sync pre-commit run "$$hook" --from-ref "$$LINT_BASE" --to-ref HEAD || exit $$?; \
+		else \
+			git ls-files --cached --others --exclude-standard -z | \
+				xargs -0 uv run --no-sync pre-commit run "$$hook" --files || exit $$?; \
+		fi; \
 	done
-	@git ls-files --cached --others --exclude-standard -z -- '*.md' | \
-		python3 -c 'import os,sys; sys.stdout.buffer.write(b"\0".join(p for p in sys.stdin.buffer.read().split(b"\0") if p and os.path.isfile(p)))' | \
-		xargs -0 uv run --locked mdformat --check --number
-	@uv run --locked ruff check --no-fix packages scripts
-	@uv run --locked ruff format --check packages scripts
+	@files=$$(mktemp); trap 'rm -f "$$files"' EXIT; \
+	if [ -n "$$LINT_BASE" ]; then \
+		git diff --name-only -z --no-renames --diff-filter=ACMRT "$$LINT_BASE" HEAD -- '*.md' > "$$files" || exit $$?; \
+	else \
+		git ls-files --cached --others --exclude-standard -z -- '*.md' > "$$files" || exit $$?; \
+	fi; \
+	if [ -s "$$files" ]; then \
+		python3 -c 'import os,sys; sys.stdout.buffer.write(b"\0".join(p for p in sys.stdin.buffer.read().split(b"\0") if p and os.path.isfile(p)))' < "$$files" | \
+		xargs -0 uv run --no-sync mdformat --check --number; \
+	fi
+	@uv run --no-sync ruff check --no-fix packages scripts
+	@uv run --no-sync ruff format --check packages scripts
 
 .PHONY: typecheck
 typecheck: sync service-boundaries ## Type-check Python package sources

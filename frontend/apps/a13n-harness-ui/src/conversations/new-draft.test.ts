@@ -1,4 +1,3 @@
-// @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { encode, ThreadDraft, values } from "./draft";
@@ -11,7 +10,22 @@ function store() {
   stores.push(next);
   return next;
 }
-beforeEach(() => localStorage.clear());
+class DraftStorage {
+  private entries = new Map<string, string>();
+  get length() {
+    return this.entries.size;
+  }
+  getItem(key: string) {
+    return this.entries.get(key) ?? null;
+  }
+  setItem(key: string, value: string) {
+    this.entries.set(key, value);
+  }
+  removeItem(key: string) {
+    this.entries.delete(key);
+  }
+}
+beforeEach(() => vi.stubGlobal("localStorage", new DraftStorage()));
 afterEach(() => {
   for (const item of stores.splice(0)) item.dispose();
   for (const composer of composers.values()) {
@@ -20,6 +34,7 @@ afterEach(() => {
   }
   composers.clear();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 it("persists only one slot and registers its recovered composer before saved Thread routes mount", () => {
@@ -88,7 +103,7 @@ it.each([
 });
 
 it("keeps composition usable and discloses failed persistence", () => {
-  vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+  vi.spyOn(DraftStorage.prototype, "setItem").mockImplementation(() => {
     throw new DOMException("Quota exceeded", "QuotaExceededError");
   });
   const owner = store();
@@ -110,7 +125,7 @@ it("does not reuse a completed Thread when storage cleanup is unavailable", () =
   const owner = store();
   const first = owner.get(composers);
   first.composer.doc.getText("text").insert(0, "First");
-  vi.spyOn(Storage.prototype, "removeItem").mockImplementation(() => {
+  vi.spyOn(DraftStorage.prototype, "removeItem").mockImplementation(() => {
     throw new Error("Storage unavailable");
   });
   first.composer.submission = {

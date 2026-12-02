@@ -1,14 +1,9 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
-import {
-  Button,
-  ModalFrame,
-  Menu,
-  MenuTrigger,
-  MenuPopup,
-  MenuItem,
-} from "../src";
+import { Button } from "../src/components/button";
+import { ModalFrame } from "../src/patterns/modal-frame";
+import { Menu, MenuTrigger, MenuPopup, MenuItem } from "../src/components/menu";
 
 it("retains content when the caller clears it during exit and uses fresh content on reopen", async () => {
   const finished = new Promise<Animation>(() => {});

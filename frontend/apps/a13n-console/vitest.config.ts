@@ -1,4 +1,6 @@
 import { defineConfig } from "vitest/config";
+import { durationSequencer } from "../../packages/a13n-ui/tests/duration-sequencer.ts";
+import durations from "./test-durations.json" with { type: "json" };
 export default defineConfig({
   // PromQL publishes both formats without exports; use its ESM entry like Vite.
   resolve: {
@@ -10,6 +12,7 @@ export default defineConfig({
   test: {
     // Threads share one process; forks re-load every dependency per worker.
     pool: "threads",
+    sequence: { sequencer: durationSequencer(durations) },
     deps: {
       optimizer: {
         client: {
@@ -44,6 +47,7 @@ export default defineConfig({
         test: {
           name: "unit",
           include: ["src/**/*.test.ts", "src/service-client/**/*.test.mjs"],
+          exclude: ["src/**/*.dom.test.ts"],
           environment: "node",
         },
       },
@@ -51,7 +55,7 @@ export default defineConfig({
         extends: true,
         test: {
           name: "dom",
-          include: ["src/**/*.test.tsx"],
+          include: ["src/**/*.test.tsx", "src/**/*.dom.test.ts"],
           environment: "jsdom",
           setupFiles: ["./tests/setup.ts"],
         },

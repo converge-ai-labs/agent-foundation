@@ -27,18 +27,22 @@ import styles from "../../shared/shared.module.css";
 import { MetricsSourcePicker } from "../monitoring/environment";
 import { useCloudflareDeployments } from "../providers/cloudflare-deployments";
 import { createManagedEnvironment, environmentApi } from "./api";
+import { IdleTimerFields, ReclamationFields } from "./idle-policy";
 import {
   idleDraft,
   idlePolicy,
-  IdleTimerFields,
   reclamationDraft,
   reclamationPolicy,
-  ReclamationFields,
-} from "./idle-policy";
+} from "./idle-policy-data";
 import editorStyles from "./environments.module.css";
 import { ProviderConfiguration } from "./provider-configuration";
 import { useEnvironmentTypes } from "./providers";
 import { EnvironmentRuntimeCatalog } from "./runtime-catalog";
+import {
+  cloudflareEligible,
+  providerForRuntime,
+  recipeDraftKey,
+} from "./template-selection";
 import { TemplateConnection } from "./template-connection";
 
 export interface ChosenProvider {
@@ -110,11 +114,11 @@ export function TemplateConfig({
       !!cloudflareProviders &&
       !cloudflareProviders.some((item) => item.enabled),
   ).query;
-  const showCloudflare =
-    !!cloudflareProviders?.length ||
-    (can("admin") &&
-      cloudflare.data &&
-      (cloudflare.data.available || cloudflare.data.items.length > 0));
+  const showCloudflare = cloudflareEligible(
+    cloudflareProviders?.length ?? 0,
+    can("admin"),
+    cloudflare.data,
+  );
   const runtimeTypes = types.data?.items.filter(
     (item) => item.type !== "cloudflare" || showCloudflare,
   );
@@ -135,7 +139,7 @@ export function TemplateConfig({
   const [configurationError, setConfigurationError] = useState<string>();
   // Connections of the same runtime share a recipe schema. Keep the draft
   // while creating or changing a connection, but never cross runtime schemas.
-  const configurationKey = standalone ? runtimeType : providerId;
+  const configurationKey = recipeDraftKey(standalone, runtimeType, providerId);
   const configuration = configurations[configurationKey] ?? "{}";
   function setConfiguration(value: string) {
     setConfigurations((current) => ({ ...current, [configurationKey]: value }));
@@ -157,12 +161,8 @@ export function TemplateConfig({
   function chooseRuntime(type: string) {
     save.reset();
     setRuntimeType(type);
-    const available =
-      providers.data?.filter((item) => item.enabled && item.type === type) ??
-      [];
-    const previous = available.find((item) => item.id === connections[type]);
     setProviderId(
-      previous?.id ?? (available.length === 1 ? available[0]!.id : ""),
+      providerForRuntime(providers.data ?? [], type, connections[type]),
     );
     setConfigurationError(undefined);
   }
