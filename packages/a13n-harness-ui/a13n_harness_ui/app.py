@@ -110,6 +110,7 @@ from a13n_harness_ui.configuration import (
     LoadedHarnessUiConfiguration,
     ResourceMutationRequest,
     apply_external_subagent_import,
+    canonical_digest,
     configuration_tree_fingerprint,
     delete_configuration_source,
     empty_harness_ui_configuration,
@@ -186,6 +187,7 @@ from a13n_harness_ui.errors import (
     HarnessUiError,
     LivePresentationError,
     RunCoordinationError,
+    StoreConflictError,
     StoreIntegrityError,
     ThreadError,
 )
@@ -346,7 +348,7 @@ from a13n_harness_ui.restart_recovery import recover_restart
 from a13n_harness_ui.root_execution import RootRunAdmission, RootRunExecutor
 from a13n_harness_ui.root_input import detach_input
 from a13n_harness_ui.root_inputs import InputDelivery, StrictRootInputs
-from a13n_harness_ui.root_run import MessageEditAdmission, RootRunCoordinator
+from a13n_harness_ui.root_run import _DELETE_STOP_SECONDS, MessageEditAdmission, RootRunCoordinator
 from a13n_harness_ui.saved_output_models import SavedChildOutputPage, SavedOutputTarget, SavedOutputView
 from a13n_harness_ui.saved_outputs import SavedOutputs
 from a13n_harness_ui.settings import HarnessUiSettings
@@ -416,6 +418,7 @@ from a13n_harness_ui.surfaces import (
     ThreadConfigurationMutationInput,
     ThreadConfigurationResolution,
     ThreadDeferredResponse,
+    ThreadDeletionPreview,
     ThreadDetail,
     ThreadFocusSnapshot,
     ThreadMetadataMutation,
@@ -640,6 +643,7 @@ class HarnessUiApp:
         self._shared_drafts_lock = Lock()
         self._page_presence = PagePresence()
         self._root_runs = root_runs
+        self._delete_stop_seconds = _DELETE_STOP_SECONDS
         self._tool_executions = tool_executions
         tool_executions.deliver = self._deliver_tool_completion
         tool_executions.deliver_subagent = self._deliver_subagent_input
@@ -2556,13 +2560,129 @@ class HarnessUiApp:
         if draft is not None:
             await draft.set_prediction(None)
 
-    async def delete_thread(self, *, thread_id: str, expected_version: int) -> tuple[str, ...]:
-        """Permanently remove an idle conversation and its subagent history."""
+    async def preview_thread_deletion(self, thread_id: str) -> ThreadDeletionPreview:
+        async with self._operation():
+            active_executions = await self._subagent_operator.active_execution_ids()
+            return await self._threads.preview_deletion(
+                thread_id,
+                active_root_ids=self._root_runs.busy_thread_ids,
+                active_execution_ids=active_executions,
+                busy_thread_ids=self._tool_executions.busy_thread_ids(),
+            )
+
+    async def _stop_threads_for_deletion(
+        self,
+        *,
+        fenced_roots: tuple[str, ...],
+        reservation: Event,
+        suppressed: set[str],
+        timeout_seconds: float,
+    ) -> frozenset[str]:
+        root_set = frozenset(fenced_roots)
+        family_ids = frozenset(await self._store.threads.family_thread_ids(fenced_roots))
+        suppressed.update(family_ids)
+        with move_on_after(timeout_seconds):
+            while True:
+                family_ids = frozenset(await self._store.threads.family_thread_ids(fenced_roots))
+                suppressed.update(family_ids)
+                self._tool_executions.cancel_deliveries(family_ids)
+                root_events = await self._root_runs.cancel_threads(fenced_roots)
+                child_events = await self._subagent_operator.cancel_for_roots(root_set, family_ids)
+                non_terminal = set(await self._store.threads.non_terminal_tool_executions(tuple(family_ids)))
+                for record in self._tool_executions.runtime.active:
+                    if record.thread_id in family_ids:
+                        non_terminal.add((record.thread_id, record.execution_id))
+                for tid, eid in non_terminal:
+                    existing = await self._tool_executions.runtime.info(tid, eid)
+                    if existing is not None and existing.external_kind is not None:
+                        await self._store.tool_executions.settle_external(tid, eid, status="cancelled")
+                    else:
+                        await self._tool_executions.runtime.cancel(tid, eid)
+                wait_events = (*root_events, *child_events)
+                if wait_events:
+                    async with create_task_group() as group:
+                        for event in wait_events:
+                            group.start_soon(event.wait)
+                family_ids = frozenset(await self._store.threads.family_thread_ids(fenced_roots))
+                suppressed.update(family_ids)
+                self._tool_executions.cancel_deliveries(family_ids)
+                still_roots = self._root_runs.busy_thread_ids(fenced_roots, ignore_deletion=reservation)
+                still_children = await self._subagent_operator.has_active_for_roots(root_set, family_ids)
+                still_tools = self._tool_executions.has_active_work(family_ids) or bool(
+                    await self._store.threads.non_terminal_tool_executions(tuple(family_ids))
+                )
+                if not still_roots and not still_children and not still_tools:
+                    return family_ids
+                await sleep(0.05)
+        raise RunCoordinationError(
+            "Active runs did not stop in time. Try deleting again in a moment.",
+            code="thread_delete_stop_timeout",
+        )
+
+    async def delete_thread(
+        self,
+        *,
+        thread_id: str,
+        expected_version: int,
+        delete_workers: bool = False,
+        workers_digest: str | None = None,
+        stop_active: bool = False,
+    ) -> tuple[str, ...]:
+        """Permanently remove a conversation (and confirmed Coordinator workers) with subagent history."""
         from a13n_harness_ui.object_store import ThreadObjectStore
 
+        if delete_workers and workers_digest is None:
+            raise ThreadError(
+                "Confirm this Coordinator's worker chats before deleting it.",
+                code="thread_workers_conflict",
+            )
+        if not delete_workers and workers_digest is not None:
+            raise ThreadError(
+                "Worker digest applies only when deleting a Coordinator's worker chats.",
+                code="thread_workers_conflict",
+            )
         deleted: tuple[str, ...] | None = None
         async with self._operation():
-            async with self._root_runs.require_inactive(thread_id):
+            worker_ids = await self._store.threads.coordinator_worker_ids(thread_id) if delete_workers else ()
+            if stop_active:
+                target = await self._threads.require_deletable(thread_id)
+                if target.metadata_version != expected_version:
+                    raise StoreConflictError(
+                        "The chat changed. Review it before deleting.", code="thread_metadata_conflict"
+                    )
+                if not delete_workers and await self._store.threads.coordinator_worker_ids(thread_id):
+                    raise StoreConflictError(
+                        "Delete this Coordinator's worker chats first.", code="thread_workers_conflict"
+                    )
+                if delete_workers and workers_digest != canonical_digest(worker_ids):
+                    raise StoreConflictError(
+                        "This Coordinator's worker chats changed. Review them before deleting.",
+                        code="thread_workers_conflict",
+                    )
+            fenced_roots = tuple(sorted({thread_id, *worker_ids}))
+            conflict_message = (
+                "Wait for active worker chats, subagents, and tools to finish before deleting." if worker_ids else None
+            )
+            async with AsyncExitStack() as stack:
+                reservation: Event | None = None
+                suppressed_family: frozenset[str] = frozenset()
+                if stop_active:
+                    reservation = await stack.enter_async_context(self._root_runs.reserve_deletion(fenced_roots))
+                    suppressed = await stack.enter_async_context(self._tool_executions.suppress_delivery(fenced_roots))
+                    suppressed_family = await self._stop_threads_for_deletion(
+                        fenced_roots=fenced_roots,
+                        reservation=reservation,
+                        suppressed=suppressed,
+                        timeout_seconds=self._delete_stop_seconds,
+                    )
+                for root_id in fenced_roots:
+                    await stack.enter_async_context(
+                        self._root_runs.require_inactive(
+                            root_id,
+                            deletion_reservation=reservation,
+                            conflict_message=conflict_message,
+                        )
+                    )
                 with CancelScope(shield=True):
                     owner = (await self._store.threads.worker_owners((thread_id,))).get(thread_id)
                     async with self._subagent_operator.guard_execution_admission() as active:
@@ -2570,7 +2690,10 @@ class HarnessUiApp:
                             thread_id,
                             expected_version=expected_version,
                             active_execution_ids=active,
-                            busy_thread_ids=self._tool_executions.busy_thread_ids(),
+                            busy_thread_ids=self._tool_executions.busy_thread_ids(exclude_queued_for=suppressed_family),
+                            delete_workers=delete_workers,
+                            workers_digest=workers_digest,
+                            fenced_worker_ids=frozenset(worker_ids),
                         )
                     for removed in deleted:
                         await self._acp_sessions.retire(removed)
@@ -2584,7 +2707,8 @@ class HarnessUiApp:
                         await self._thread_files.remove(removed)
                         await ThreadObjectStore(self._store.layout.root, removed).clear()
                     await self._retire_mcp_owners()
-                    await self._summary_hub.publish(kind="thread", thread_id=thread_id)
+                    for root_id in (thread_id, *worker_ids):
+                        await self._summary_hub.publish(kind="thread", thread_id=root_id)
                     if owner is not None:
                         await self._summary_hub.publish(kind="thread", thread_id=owner)
                 assert deleted is not None
@@ -3560,7 +3684,7 @@ class HarnessUiApp:
         *,
         source: Literal["async_subagent", "tool_execution"],
     ) -> bool | Literal["unknown"]:
-        if self._state is not AppState.ready:
+        if self._state is not AppState.ready or self._tool_executions.is_suppressed(thread_id):
             return False
         operation = await self._root_runs.active(thread_id)
         if thread_id == BOT_THREAD_ID and operation is None:

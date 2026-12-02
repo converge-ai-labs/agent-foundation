@@ -5,8 +5,8 @@ from __future__ import annotations
 import asyncio
 import json
 from collections import Counter, OrderedDict
-from collections.abc import AsyncGenerator, Awaitable, Callable
-from contextlib import asynccontextmanager
+from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -78,6 +78,7 @@ from a13n_harness_ui.tool_executions import ToolExecutions
 
 _MAX_WAIT_SECONDS = 60.0
 _EDIT_STOP_SECONDS = 8.0
+_DELETE_STOP_SECONDS = 10.0
 _MAX_VALUE_BYTES = 64 * 1024
 _JSON_ADAPTER = TypeAdapter(JsonValue)
 _JSON_MAPPING_ADAPTER = TypeAdapter(dict[str, JsonValue])
@@ -220,6 +221,7 @@ class RootRunCoordinator:
         self._operations: dict[str, _RootOperation] = {}
         self._active_by_thread: dict[str, str] = {}
         self._message_edits: dict[str, Event] = {}
+        self._deletions: dict[str, Event] = {}
         self._latest_terminal: OrderedDict[str, RootOperationView] = OrderedDict()
         self._terminal_receipts: OrderedDict[str, None] = OrderedDict()
         self._terminal_retention = terminal_retention
@@ -329,6 +331,31 @@ class RootRunCoordinator:
 
         return tuple(self._active_by_thread)
 
+    def busy_thread_ids(self, thread_ids: Iterable[str], *, ignore_deletion: Event | None = None) -> frozenset[str]:
+        """Return candidate roots blocked by an active operation, message edit, or deletion."""
+
+        return frozenset(
+            thread_id
+            for thread_id in thread_ids
+            if thread_id in self._active_by_thread
+            or thread_id in self._message_edits
+            or (thread_id in self._deletions and self._deletions[thread_id] is not ignore_deletion)
+        )
+
+    async def cancel_threads(self, thread_ids: Iterable[str]) -> tuple[Event, ...]:
+        """Request cooperative cancellation for active root operations on the given Threads."""
+        done_events: list[Event] = []
+        for thread_id in thread_ids:
+            receipt_id = self._active_by_thread.get(thread_id)
+            if receipt_id is None:
+                continue
+            operation = self._operations.get(receipt_id)
+            if operation is None:
+                continue
+            done_events.append(operation.done)
+            await self.cancel(receipt_id)
+        return tuple(done_events)
+
     async def active_count(self) -> int:
         """Return the number of process-local active root operations."""
 
@@ -395,13 +422,25 @@ class RootRunCoordinator:
                     self._fences_idle.set()
 
     @asynccontextmanager
-    async def require_inactive(self, thread_id: str, *, clear_interaction: bool = True) -> AsyncGenerator[None]:
+    async def require_inactive(
+        self,
+        thread_id: str,
+        *,
+        clear_interaction: bool = True,
+        deletion_reservation: Event | None = None,
+        conflict_message: str | None = None,
+    ) -> AsyncGenerator[None]:
         """Serialize an idle-only mutation against root admission for one Thread."""
 
         async with self._thread_fence(thread_id):
-            if thread_id in self._active_by_thread or thread_id in self._message_edits:
+            if (
+                thread_id in self._active_by_thread
+                or thread_id in self._message_edits
+                or self._deletions.get(thread_id) is not deletion_reservation
+            ):
                 raise RunCoordinationError(
-                    "Wait for the active root operation or message edit to finish before changing this Thread.",
+                    conflict_message
+                    or "Wait for the active root operation or message edit to finish before changing this Thread.",
                     code="thread_run_active",
                 )
             yield
@@ -446,6 +485,7 @@ class RootRunCoordinator:
                     thread_id in self._thread_fences
                     or thread_id in self._active_by_thread
                     or thread_id in self._message_edits
+                    or thread_id in self._deletions
                     or thread_id in self._interaction_waits
                 ):
                     remaining -= 1
@@ -480,14 +520,40 @@ class RootRunCoordinator:
         # A reservation excludes competing admissions and idle mutations while
         # the selected Run settles. The fence itself is released before Stop.
         async with self._thread_fence(thread_id):
-            if thread_id in self._message_edits:
-                raise RunCoordinationError("This Thread already has a pending message edit.", code="thread_run_active")
+            if thread_id in self._message_edits or thread_id in self._deletions:
+                raise RunCoordinationError(
+                    "This Thread already has a pending message edit or deletion.", code="thread_run_active"
+                )
             reservation = self._message_edits[thread_id] = Event()
             source = self._message_branch_source(thread_id)
         try:
             yield source, reservation
         finally:
             del self._message_edits[thread_id]
+            reservation.set()
+
+    @asynccontextmanager
+    async def reserve_deletion(self, thread_ids: Iterable[str]) -> AsyncGenerator[Event]:
+        """Exclude new admissions, edits, and follow-ups across target roots while stopping for deletion."""
+        ordered = tuple(sorted(set(thread_ids)))
+        reservation = Event()
+        async with AsyncExitStack() as fences:
+            for root_id in ordered:
+                await fences.enter_async_context(self._thread_fence(root_id))
+            for root_id in ordered:
+                if root_id in self._message_edits or root_id in self._deletions:
+                    raise RunCoordinationError(
+                        "Wait for the active message edit or deletion to finish before deleting.",
+                        code="thread_run_active",
+                    )
+            for root_id in ordered:
+                self._deletions[root_id] = reservation
+        try:
+            yield reservation
+        finally:
+            for root_id in ordered:
+                if self._deletions.get(root_id) is reservation:
+                    del self._deletions[root_id]
             reservation.set()
 
     async def wait_for_message_edit(self, thread_id: str) -> bool:
@@ -660,8 +726,10 @@ class RootRunCoordinator:
                     self._restart.require_input()
             if not self._accepting or self._task_group is None:
                 raise RunCoordinationError("Root coordination is not accepting work.", code="app_stopping")
-            if thread_id in self._active_by_thread or self._message_edits.get(thread_id) is not (
-                edit.reservation if edit is not None else None
+            if (
+                thread_id in self._active_by_thread
+                or thread_id in self._deletions
+                or self._message_edits.get(thread_id) is not (edit.reservation if edit is not None else None)
             ):
                 raise RunCoordinationError(
                     "This Thread already has an active root operation or message edit.",
@@ -1371,6 +1439,9 @@ class RootRunCoordinator:
                 continue
             if (reservation := self._message_edits.get(thread_id)) is not None:
                 await reservation.wait()
+                continue
+            if (deletion := self._deletions.get(thread_id)) is not None:
+                await deletion.wait()
                 continue
             try:
                 await self._submit(

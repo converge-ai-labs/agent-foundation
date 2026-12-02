@@ -787,6 +787,83 @@
   color: var(--a13n-danger);
   font-size: var(--a13n-text-body);
 }
+.deleteActiveSection {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 8px;
+  background: var(--a13n-surface);
+  border: 1px solid var(--a13n-border-soft);
+}
+.deleteActiveHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: var(--a13n-text-body);
+  font-weight: 500;
+  color: var(--a13n-text);
+  font-variant-numeric: tabular-nums;
+}
+.deleteActiveList {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.deleteActiveRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 28px;
+  padding: 2px 6px;
+  margin-inline: -6px;
+  border-radius: 6px;
+  text-decoration: none;
+  color: var(--a13n-text);
+  font-size: var(--a13n-text-body);
+}
+.deleteActiveRow:hover {
+  background: var(--a13n-hover);
+}
+.deleteActiveTitle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.deleteActiveTitle > svg {
+  flex-shrink: 0;
+  width: 14px;
+  height: 14px;
+}
+.deleteActiveTitle > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.deleteActiveMeta {
+  flex-shrink: 0;
+  color: var(--a13n-secondary);
+  font-size: var(--a13n-text-xs);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.deleteActiveMore {
+  margin: 2px 0 0;
+  color: var(--a13n-secondary);
+  font-size: var(--a13n-text-xs);
+  font-variant-numeric: tabular-nums;
+}
+@media (pointer: coarse) {
+  .deleteActiveRow {
+    min-height: 44px;
+  }
+}
 .userInput > .messageActions:has([role="alert"]),
 .assistantMessage > .messageActions:has([role="alert"]) {
   flex-wrap: wrap;

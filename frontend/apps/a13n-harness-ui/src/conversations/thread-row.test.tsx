@@ -88,6 +88,7 @@ function mount({
   worker = false,
   activeWorkerCount = 0,
   secondRow = false,
+  path,
 }: {
   archived?: boolean;
   running?: boolean;
@@ -99,6 +100,7 @@ function mount({
   worker?: boolean;
   activeWorkerCount?: number;
   secondRow?: boolean;
+  path?: string;
 } = {}) {
   const row = {
     pending_decision: null,
@@ -126,7 +128,9 @@ function mount({
     <QueryClientProvider client={queries}>
       <TransportContext value={createTransport("test", () => {})}>
         <MemoryRouter
-          initialEntries={[selected ? "/threads/thread-one" : "/settings"]}
+          initialEntries={[
+            path ?? (selected ? "/threads/thread-one" : "/settings"),
+          ]}
         >
           <NewConversationDrafts value={newDrafts}>
             <ResultsContext value={results}>
@@ -494,16 +498,71 @@ it("keeps deletion failures in the confirmation without navigating or retrying",
   expect(requests).toHaveLength(1);
 });
 
-it("disables deletion while a chat is running and hides it for Live", async () => {
+it("allows stopping and deleting a running chat while hiding deletion for Live", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (request: Request) => {
+      requests.push(request.clone());
+      const url = new URL(request.url);
+      if (url.pathname === "/api/threads/thread-one/deletion") {
+        return new Response(
+          JSON.stringify({
+            thread_id: "thread-one",
+            expected_version: 3,
+            role: "ordinary",
+            worker_count: 0,
+            archived_worker_count: 0,
+            active_count: 1,
+            active_worker_count: 0,
+            active_items: [
+              {
+                thread_id: "thread-one",
+                title: "Example",
+                role: "ordinary",
+                archived: false,
+                active_root: true,
+                active_subagents: 0,
+                active_tools: 0,
+              },
+            ],
+            workers_digest: "0".repeat(64),
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (request.method === "DELETE") {
+        return new Response(JSON.stringify(["thread-one"]), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response("{}", {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }),
+  );
   mount({ running: true });
   await userEvent.click(
     screen.getByRole("button", { name: "Actions for Example" }),
   );
-  expect(
-    (await screen.findByRole("menuitem", { name: "Delete chat" })).getAttribute(
-      "aria-disabled",
-    ),
-  ).toBe("true");
+  await userEvent.click(
+    await screen.findByRole("menuitem", { name: "Delete chat" }),
+  );
+  const dialog = await screen.findByRole("dialog", { name: "Delete chat?" });
+  await within(dialog).findByText("Running now (1)");
+  await userEvent.click(
+    within(dialog).getByRole("button", { name: "Stop and delete" }),
+  );
+  await waitFor(() =>
+    expect(screen.getByLabelText("Location").textContent).toBe("/new"),
+  );
+  const del = requests.find((r) => r.method === "DELETE");
+  expect(del).toBeTruthy();
+  const url = new URL(del!.url);
+  expect(url.searchParams.get("stop_active")).toBe("true");
+  expect(url.searchParams.get("delete_workers")).toBeNull();
+
   cleanup();
   mount({ live: true });
   await userEvent.click(
@@ -738,3 +797,229 @@ it.each(["right-click", "three-dot button"])(
     );
   },
 );
+
+it("previews Coordinator workers and active items, resets errors on refresh, handles races, and stops and deletes in one confirmed action", async () => {
+  let workerCount = 3;
+  let archivedWorkerCount = 1;
+  let activeCount = 2;
+  let activeItems = [
+    {
+      thread_id: "worker-1",
+      title: "Fix API",
+      role: "worker",
+      archived: false,
+      active_root: true,
+      active_subagents: 0,
+      active_tools: 0,
+    },
+  ];
+  let digest = "a".repeat(64);
+  let nextDeleteMode: "workers_conflict" | "run_active" | "ok" =
+    "workers_conflict";
+  let releasePreview: (() => void) | null = null;
+  let holdFirstPreview = true;
+
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (request: Request) => {
+      requests.push(request.clone());
+      const url = new URL(request.url);
+      if (url.pathname === "/api/threads/thread-one/deletion") {
+        if (holdFirstPreview) {
+          holdFirstPreview = false;
+          await new Promise<void>((resolve) => {
+            releasePreview = resolve;
+          });
+        }
+        return new Response(
+          JSON.stringify({
+            thread_id: "thread-one",
+            expected_version: 3,
+            role: "coordinator",
+            worker_count: workerCount,
+            archived_worker_count: archivedWorkerCount,
+            active_count: activeCount,
+            active_worker_count: activeCount,
+            active_items: activeItems,
+            workers_digest: digest,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (request.method === "DELETE") {
+        if (nextDeleteMode === "workers_conflict") {
+          nextDeleteMode = "run_active";
+          workerCount = 4;
+          digest = "b".repeat(64);
+          return new Response(
+            JSON.stringify({
+              error: {
+                code: "thread_workers_conflict",
+                message:
+                  "This Coordinator's worker chats changed. Review them before deleting.",
+              },
+            }),
+            { status: 409, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        if (nextDeleteMode === "run_active") {
+          nextDeleteMode = "ok";
+          activeCount = 1;
+          activeItems = [
+            {
+              thread_id: "worker-2",
+              title: "Archived runner",
+              role: "worker",
+              archived: true,
+              active_root: false,
+              active_subagents: 0,
+              active_tools: 1,
+            },
+          ];
+          return new Response(
+            JSON.stringify({
+              error: {
+                code: "thread_run_active",
+                message:
+                  "Wait for active worker chats, subagents, and tools to finish before deleting.",
+              },
+            }),
+            { status: 409, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        return new Response(
+          JSON.stringify([
+            "thread-one",
+            "worker-1",
+            "worker-2",
+            "worker-3",
+            "worker-4",
+          ]),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response("{}", {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }),
+  );
+
+  const draft = newDrafts.get(new Map());
+  draft.coordinatorThreadId = "thread-one";
+  draft.composer.doc.getText("text").insert(0, "Unsent worker prompt");
+
+  mount({
+    coordinator: true,
+    path: "/new?project=project-one&coordinator=thread-one",
+  });
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "Actions for Example" }));
+  await user.click(
+    await screen.findByRole("menuitem", { name: "Delete chat" }),
+  );
+
+  // Loading state avoids flashing single-chat copy before preview resolves.
+  const dialog = await screen.findByRole("dialog", { name: "Delete chat?" });
+  expect(dialog.textContent).toContain("Checking chat and worker status…");
+  expect(dialog.textContent).not.toContain("will be deleted for everyone");
+  expect(
+    (
+      within(dialog).getByRole("button", {
+        name: "Delete chat",
+      }) as HTMLButtonElement
+    ).disabled,
+  ).toBe(true);
+
+  releasePreview!();
+
+  // Active preview discloses archived count, active items with inspectable links, overflow, and Stop and delete all.
+  await within(dialog).findByText("Running now (2)");
+  expect(dialog.textContent).toContain("including 1 archived");
+  expect(dialog.textContent).toContain("+1 more running");
+  const activeLink = within(dialog).getByRole("link", {
+    name: /Fix API.*Running/,
+  });
+  expect(activeLink.getAttribute("href")).toBe("/threads/worker-1");
+  expect(
+    (
+      within(dialog).getByRole("button", {
+        name: "Stop and delete all",
+      }) as HTMLButtonElement
+    ).disabled,
+  ).toBe(false);
+
+  // Cancel leaves chats untouched.
+  await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+  expect(requests.filter((r) => r.method === "DELETE")).toHaveLength(0);
+
+  // Reopen, settle workers via Refresh, hit worker-set conflict, then idle-to-active race, then stop and delete.
+  await user.click(screen.getByRole("button", { name: "Actions for Example" }));
+  await user.click(
+    await screen.findByRole("menuitem", { name: "Delete chat" }),
+  );
+  const reopened = await screen.findByRole("dialog", { name: "Delete chat?" });
+  await within(reopened).findByText("Running now (2)");
+
+  activeCount = 0;
+  activeItems = [];
+  await user.click(within(reopened).getByRole("button", { name: "Refresh" }));
+  await within(reopened).findByRole("button", {
+    name: "Delete chat and 3 workers",
+  });
+
+  // Worker-set change race refreshes digest and count.
+  await user.click(
+    within(reopened).getByRole("button", { name: "Delete chat and 3 workers" }),
+  );
+  await within(reopened).findByText(
+    "This Coordinator's worker chats changed. Review them before deleting.",
+  );
+  await within(reopened).findByRole("button", {
+    name: "Delete chat and 4 workers",
+  });
+
+  // Idle-to-active race sends stop_active=false, fails without silently stopping, and reveals active archived item.
+  await user.click(
+    within(reopened).getByRole("button", { name: "Delete chat and 4 workers" }),
+  );
+  await within(reopened).findByText("Running now (1)");
+  expect(
+    within(reopened).getByRole("link", {
+      name: /Archived runner.*Tools · Archived/,
+    }),
+  ).toBeTruthy();
+
+  // Explicit Refresh clears stale deletion error banner.
+  await user.click(within(reopened).getByRole("button", { name: "Refresh" }));
+  await waitFor(() =>
+    expect(
+      within(reopened).queryByText(/Wait for active worker chats/),
+    ).toBeNull(),
+  );
+
+  // Confirm Stop and delete all: sends stop_active=true + fresh workers_digest, clears live ?coordinator= URL param.
+  await user.click(
+    within(reopened).getByRole("button", { name: "Stop and delete all" }),
+  );
+  await waitFor(() =>
+    expect(screen.getByLabelText("Search").textContent).toBe(
+      "?project=project-one",
+    ),
+  );
+  expect(screen.getByLabelText("Location").textContent).toBe("/new");
+
+  const deletes = requests.filter((r) => r.method === "DELETE");
+  expect(deletes).toHaveLength(3);
+  const secondUrl = new URL(deletes[1].url);
+  expect(secondUrl.searchParams.get("stop_active")).toBeNull();
+  const finalUrl = new URL(deletes[2].url);
+  expect(finalUrl.searchParams.get("expected_version")).toBe("3");
+  expect(finalUrl.searchParams.get("delete_workers")).toBe("true");
+  expect(finalUrl.searchParams.get("workers_digest")).toBe("b".repeat(64));
+  expect(finalUrl.searchParams.get("stop_active")).toBe("true");
+  expect(newDrafts.current?.coordinatorThreadId).toBeUndefined();
+  expect(values(newDrafts.current!.composer.doc).prompt).toBe(
+    "Unsent worker prompt",
+  );
+});

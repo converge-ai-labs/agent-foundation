@@ -469,11 +469,7 @@ function ThreadRowView({
               </MenuItem>
             )}
             {canDeleteThread(row.thread) && (
-              <MenuItem
-                variant="destructive"
-                disabled={row.thread.root_activity.state !== "inactive"}
-                onClick={() => setDeleting(true)}
-              >
+              <MenuItem variant="destructive" onClick={() => setDeleting(true)}>
                 <Trash />
                 {t("Delete chat")}
               </MenuItem>

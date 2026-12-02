@@ -237,6 +237,7 @@ from a13n_harness_ui.surfaces import (
     ThreadConfigurationMutationInput,
     ThreadConfigurationResolution,
     ThreadContextClear,
+    ThreadDeletionPreview,
     ThreadDetail,
     ThreadFocusSnapshot,
     ThreadLookup,
@@ -809,6 +810,8 @@ def create_webui(
             "thread_interaction_expired",
             "thread_edit_stop_timeout",
             "thread_edit_stop_failed",
+            "thread_delete_stop_timeout",
+            "thread_workers_conflict",
         }:
             status = 409
         elif code in {
@@ -2581,9 +2584,25 @@ def create_webui(
             coordinator_thread_id=document.coordinator_thread_id,
         )
 
+    @server.get("/api/threads/{thread_id}/deletion", response_model=ThreadDeletionPreview)
+    async def preview_thread_deletion(thread_id: str) -> ThreadDeletionPreview:
+        return await app().preview_thread_deletion(thread_id)
+
     @server.delete("/api/threads/{thread_id}", response_model=tuple[str, ...])
-    async def delete_thread(thread_id: str, expected_version: Annotated[int, Query(ge=1)]) -> tuple[str, ...]:
-        return await app().delete_thread(thread_id=thread_id, expected_version=expected_version)
+    async def delete_thread(
+        thread_id: str,
+        expected_version: Annotated[int, Query(ge=1)],
+        delete_workers: bool = False,
+        workers_digest: Annotated[str | None, Query(pattern=r"^[0-9a-f]{64}$")] = None,
+        stop_active: bool = False,
+    ) -> tuple[str, ...]:
+        return await app().delete_thread(
+            thread_id=thread_id,
+            expected_version=expected_version,
+            delete_workers=delete_workers,
+            workers_digest=workers_digest,
+            stop_active=stop_active,
+        )
 
     @server.get("/api/threads/{thread_id}", response_model=ThreadDetail)
     async def thread(thread_id: str) -> ThreadDetail:

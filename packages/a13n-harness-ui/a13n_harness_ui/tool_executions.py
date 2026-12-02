@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from collections import OrderedDict
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import UTC, datetime
 from functools import partial
@@ -89,6 +90,7 @@ class ToolExecutions:
         self._offered: dict[str, set[str]] = {}
         self._retry: set[str] = set()
         self._deliveries: dict[str, CancelScope] = {}
+        self._suppressed: set[str] = set()
         self._group: TaskGroup | None = None
         self.deliver: Callable[[str, str, tuple[str, ...]], Awaitable[bool | Literal["unknown"]]] | None = None
         if store is not None:
@@ -106,12 +108,55 @@ class ToolExecutions:
             or any(record.thread_id == thread_id for record in self.runtime.active)
         )
 
-    def busy_thread_ids(self) -> frozenset[str]:
+    def is_suppressed(self, thread_id: str) -> bool:
+        return thread_id in self._suppressed
+
+    @asynccontextmanager
+    async def suppress_delivery(self, thread_ids: Iterable[str]) -> AsyncGenerator[set[str]]:
+        """Pause background completion delivery for Threads draining toward deletion."""
+        owner = self
+        added: set[str] = set()
+
+        class _SuppressedSet(set[str]):
+            def add(self, element: str) -> None:
+                if element not in owner._suppressed:
+                    owner._suppressed.add(element)
+                    added.add(element)
+                super().add(element)
+
+            def update(self, *others: Iterable[str]) -> None:
+                for other in others:
+                    for element in other:
+                        self.add(element)
+
+        tracked: set[str] = _SuppressedSet()
+        tracked.update(thread_ids)
+        self.cancel_deliveries(tracked)
+        try:
+            yield tracked
+        finally:
+            for tid in added:
+                self._suppressed.discard(tid)
+                if tid in self._pending or tid in self._subagent_inputs:
+                    self.retry(tid, refresh=self.store is not None)
+
+    def cancel_deliveries(self, thread_ids: Iterable[str]) -> None:
+        for thread_id in thread_ids:
+            if (scope := self._deliveries.get(thread_id)) is not None:
+                scope.cancel()
+
+    def has_active_work(self, thread_ids: frozenset[str]) -> bool:
+        return any(record.thread_id in thread_ids for record in self.runtime.active) or any(
+            thread_id in self._deliveries or thread_id in self._scheduled for thread_id in thread_ids
+        )
+
+    def busy_thread_ids(self, *, exclude_queued_for: frozenset[str] = frozenset()) -> frozenset[str]:
         """Include completion delivery that can still resume a child lane."""
+        queued = (frozenset(self._pending) | frozenset(self._subagent_inputs)) - exclude_queued_for
         return (
-            frozenset(self._pending)
-            | frozenset(self._subagent_inputs)
+            queued
             | frozenset(self._scheduled)
+            | frozenset(self._deliveries)
             | frozenset(record.thread_id for record in self.runtime.active)
         )
 
@@ -284,7 +329,7 @@ class ToolExecutions:
         self.retry(thread_id, refresh=True)
 
     def _completed(self, record: ToolExecutionRecord) -> None:
-        if not self._accepting or not record.foreground_released:
+        if not self._accepting or not record.foreground_released or record.thread_id in self._suppressed:
             self._notify_settled(record.thread_id)
             return
         thread_id = record.thread_id
@@ -313,6 +358,7 @@ class ToolExecutions:
     def retry(self, thread_id: str, *, refresh: bool = False) -> None:
         if (
             not self._accepting
+            or thread_id in self._suppressed
             or self._group is None
             or (thread_id not in self._pending and thread_id not in self._subagent_inputs and not refresh)
         ):
