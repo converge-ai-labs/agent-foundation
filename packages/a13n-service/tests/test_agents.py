@@ -466,10 +466,7 @@ def test_background_compaction_build_preserves_policy_and_keeps_children_synchro
 
 
 @pytest.mark.parametrize("enabled", [False, True])
-async def test_summarize_selection_controls_tools_and_continues_from_saved_summary(enabled):
-    from a13n_harness import HarnessState, RunBindings
-    from pydantic_ai.models.function import DeltaToolCall, FunctionModel
-
+def test_summary_policy_is_applied_independently_to_root_and_subagent(enabled):
     selected = config(
         summarize=enabled,
         model_characteristics={"context_window_tokens": 10000},
@@ -488,34 +485,6 @@ async def test_summarize_selection_controls_tools_and_continues_from_saved_summa
         any(isinstance(item, HandoffCapability) for item in executable.definition.subagents[0].agent.capabilities)
         is not enabled
     )
-    seen = []
-
-    async def stream(messages, info):
-        seen.append(str(messages))
-        assert ("summarize" in {tool.name for tool in info.function_tools}) is enabled
-        if enabled and len(seen) == 1:
-            yield {
-                0: DeltaToolCall(
-                    name="summarize", json_args='{"content":"Keep the release decision."}', tool_call_id="summary"
-                )
-            }
-        else:
-            yield "Continuing."
-
-    async def model_resolver(context, model_id):
-        return FunctionModel(stream_function=stream)
-
-    bindings = RunBindings.embedded(model_resolver=model_resolver)
-    result = await executable.run("Finish the release", bindings=bindings)
-    assert result.output_or_raise() == "Continuing."
-    assert len(seen) == (2 if enabled else 1)
-    assert result.state is not None
-    restored = HarnessState.model_validate_json(result.state.model_dump_json())
-    continued = await executable.run("Continue", previous_state=restored, bindings=bindings)
-    assert continued.output_or_raise() == "Continuing."
-    if enabled:
-        assert "Keep the release decision." in seen[-2]
-        assert "Keep the release decision." in seen[-1]
 
 
 async def test_summarize_survives_service_checkpoint_and_next_run(executing, scripted_model, runs_kit):

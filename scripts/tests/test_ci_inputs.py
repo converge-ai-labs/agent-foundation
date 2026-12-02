@@ -942,9 +942,25 @@ def test_service_python_versions_cross_the_selected_tasks() -> None:
     tests = next(step for step in job["steps"] if step.get("name") == "Test a13n Service")
     assert tests["if"] == "startsWith(matrix.task.name, 'tests-')"
     assert tests["env"]["TEST_TARGETS"] == "${{ matrix.task.targets }}"
-    for name in ("Check Service contract export", "Test Service contract export"):
-        export = next(step for step in job["steps"] if step.get("name") == name)
-        assert export["if"] == "matrix.task.name == 'checks'"
+    export = next(step for step in job["steps"] if step.get("name") == "Test Service contract export")
+    assert export["if"] == "matrix.task.name == 'checks'"
+    assert "scripts/tests/test_service_contract.py" in export["run"]
+    assert not any(step.get("name") == "Check Service contract export" for step in job["steps"])
+
+
+def test_native_desktop_cache_is_scoped_and_checks_archive_hashes() -> None:
+    steps = yaml.safe_load((WORKFLOWS / "ci-a13n-service.yml").read_text())["jobs"]["validation"]["steps"]
+    resolve = next(step for step in steps if step.get("name") == "Resolve native Browser desktop packages")
+    cache = next(step for step in steps if step.get("name") == "Cache native Browser desktop packages")
+    install = next(step for step in steps if step.get("name") == "Install native Browser desktop dependencies")
+    assert all(step["if"] == "matrix.task.name == 'native'" for step in (resolve, cache, install))
+    assert set(resolve["env"]["DESKTOP_PACKAGES"].split()) == {"openbox", "websockify", "x11vnc", "xauth", "xvfb"}
+    assert "Acquire::ForceHash=sha256" in resolve["run"]
+    assert cache["with"]["key"].endswith("${{ steps.desktop-packages.outputs.digest }}")
+    assert "restore-keys" not in cache["with"]
+    assert cache["with"]["path"].endswith("/*.deb")
+    assert install["run"].index("sha256sum --check") < install["run"].index("--download-only")
+    assert install["run"].count("--no-install-recommends") == 2
 
 
 def test_setup_uv_caches_set_explicit_cache_suffix() -> None:

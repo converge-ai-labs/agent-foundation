@@ -22,6 +22,7 @@ from a13n_service.providers.tools import ToolDispatch
 from a13n_service.providers.tools.oauth import OAuthClient, OAuthError, renew_access
 from a13n_service.resources.connections.credentials import AccountFlow, HeadersSecret, OAuthTokens, protect, reveal
 from a13n_service.resources.connections.operations import claim_operation, recover_operations
+from a13n_service.resources.connections.routes import router as connections_router
 from a13n_service.resources.connections.runtime import open_connections, resolve_connections
 from a13n_service.resources.connections.schemas import ConnectionCreate, ConnectionSelection, ConnectionUpdate
 from a13n_service.resources.connections.service import (
@@ -32,9 +33,13 @@ from a13n_service.resources.connections.service import (
     validate_selection,
 )
 from a13n_service.resources.connections.tables import ConnectionRow
+from a13n_service.resources.connector_providers.routes import router as connector_providers_router
+from a13n_service.resources.providers.routes import router as providers_router
 from a13n_service.settings import Settings
 from a13n_service.tenancy.access import principal_for
 from a13n_service.tenancy.authorize import BUILT_IN_ROLES, Grant, Principal, WorkspaceScope, execution_authority
+from a13n_service.tenancy.member_routes import router as members_router
+from a13n_service.tenancy.organization_routes import router as organizations_router
 from a13n_service.tenancy.tables import WorkspaceRow
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
@@ -44,9 +49,19 @@ from pydantic_ai.messages import ModelMessage, ModelRequest, RetryPromptPart, To
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls, FunctionModel
 from sqlalchemy import select
 
+from .conftest import domain_http
 from .http_support import serve_http as serve
 
 pytestmark = pytest.mark.anyio
+
+
+@pytest.fixture
+async def connection_http(runtime):
+    async with domain_http(
+        runtime, connections_router, connector_providers_router, providers_router, members_router, organizations_router
+    ) as service:
+        yield service
+
 
 SECRET = "mcp-header-secret"
 CLIENT_SECRET = "oauth-client-secret"
@@ -421,7 +436,7 @@ async def test_entered_credentials_are_write_only_and_changes_need_the_current_e
     ]
 
 
-async def test_configuration_and_credentials_must_agree(service) -> None:  # type: ignore[no-untyped-def]
+async def test_configuration_and_credentials_must_agree(connection_http) -> None:  # type: ignore[no-untyped-def]
     url = "http://127.0.0.1:9/mcp"
     refused = [
         {"config": {"url": url}, "auth": "headers", "credential": {"headers": {"x-api-key": SECRET}}},
@@ -436,14 +451,14 @@ async def test_configuration_and_credentials_must_agree(service) -> None:  # typ
         {"config": {"app": "github", "actions": ["GITHUB_CREATE"]}},
     ]
     for body in refused:
-        response = await service.client.post(
-            service.api + "/connections", json={"type": "mcp", "name": "Remote", **body}
+        response = await connection_http.client.post(
+            connection_http.api + "/connections", json={"type": "mcp", "name": "Remote", **body}
         )
         assert response.status_code == 400, body
         assert SECRET not in response.text
-    bearer = await create(service, {"config": {"url": url}, "auth": "bearer", "credential": {"token": SECRET}})
+    bearer = await create(connection_http, {"config": {"url": url}, "auth": "bearer", "credential": {"token": SECRET}})
     assert bearer["status"] == "ready"
-    oauth = await create(service, {"config": {"url": url, "oauth": {"scopes": ["tools"]}}, "auth": "oauth"})
+    oauth = await create(connection_http, {"config": {"url": url, "oauth": {"scopes": ["tools"]}}, "auth": "oauth"})
     assert oauth["status"] == "pending" and not oauth["credential_configured"]
 
 
@@ -483,16 +498,16 @@ async def test_connections_follow_workspace_grants(service) -> None:  # type: ig
     assert (await create_connection(storage, member(workspace_id, "builder"), workspace_id, body, **context)).enabled
 
 
-async def test_caller_headers_and_selections_name_usable_connections(service) -> None:  # type: ignore[no-untyped-def]
+async def test_caller_headers_and_selections_name_usable_connections(connection_http) -> None:  # type: ignore[no-untyped-def]
     config = {"url": "http://127.0.0.1:9/mcp", "headers": ["x-api-key"], "tools": ["echo"]}
     created = await create(
-        service, {"config": config, "auth": "headers", "credential": {"headers": {"x-api-key": SECRET}}}
+        connection_http, {"config": config, "auth": "headers", "credential": {"headers": {"x-api-key": SECRET}}}
     )
-    workspace_id, connection_id = service.tenant.workspace_id, created["id"]
-    async with short_session(service.runtime.storage) as session:
+    workspace_id, connection_id = connection_http.tenant.workspace_id, created["id"]
+    async with short_session(connection_http.runtime.storage) as session:
         await validate_caller_headers(session, workspace_id, {connection_id: {"x-trace": "t1"}})
         selected = ConnectionSelection(connection_id=connection_id)
-        assert await validate_selection(session, admin(service), scope(service), selected) == "mcp"
+        assert await validate_selection(session, admin(connection_http), scope(connection_http), selected) == "mcp"
         refusals: list[tuple[str, Any]] = [
             ("collide", validate_caller_headers(session, workspace_id, {connection_id: {"x-api-key": "other"}})),
             ("not an enabled", validate_caller_headers(session, workspace_id, {"conn_missing": {"x-trace": "1"}})),
@@ -500,8 +515,8 @@ async def test_caller_headers_and_selections_name_usable_connections(service) ->
                 "does not expose",
                 validate_selection(
                     session,
-                    admin(service),
-                    scope(service),
+                    admin(connection_http),
+                    scope(connection_http),
                     ConnectionSelection(connection_id=connection_id, tools=("ping",)),
                 ),
             ),
@@ -509,18 +524,18 @@ async def test_caller_headers_and_selections_name_usable_connections(service) ->
         for message, refusal in refusals:
             with pytest.raises(ServiceError, match=message):
                 await refusal
-    await patch(service, created, {"enabled": False})
-    async with short_session(service.runtime.storage) as session:
+    await patch(connection_http, created, {"enabled": False})
+    async with short_session(connection_http.runtime.storage) as session:
         with pytest.raises(ServiceError, match="not an enabled"):
             await validate_caller_headers(session, workspace_id, {connection_id: {"x-trace": "t1"}})
         with pytest.raises(ServiceError, match="disabled"):
-            await validate_selection(session, admin(service), scope(service), selected)
+            await validate_selection(session, admin(connection_http), scope(connection_http), selected)
 
 
-async def test_mcp_tools_are_discovered_and_called_with_credential_and_caller_headers(service) -> None:  # type: ignore[no-untyped-def]
+async def test_mcp_tools_are_discovered_and_called_with_credential_and_caller_headers(connection_http) -> None:  # type: ignore[no-untyped-def]
     async with remote() as server:
         created = await create(
-            service,
+            connection_http,
             {
                 "config": {"url": f"{server.url}/mcp", "headers": ["x-api-key"], "tools": ["echo"]},
                 "auth": "headers",
@@ -528,16 +543,16 @@ async def test_mcp_tools_are_discovered_and_called_with_credential_and_caller_he
             },
         )
         item = f"/connections/{created['id']}"
-        tested = await post(service, item + "/test")
+        tested = await post(connection_http, item + "/test")
         assert tested["status"] == "succeeded", tested
         assert sorted(tool["name"] for tool in tested["tools"]) == ["echo", "ping"]
-        listed = (await service.client.get(service.api + item + "/tools")).json()
+        listed = (await connection_http.client.get(connection_http.api + item + "/tools")).json()
         assert [tool["name"] for tool in listed["items"]] == [tool["name"] for tool in tested["tools"]]
         assert all(request.get("x-api-key") == SECRET for request in server.requests)
 
         dispatches: list[ToolDispatch] = []
         selection = ConnectionSelection(connection_id=created["id"])
-        async with opened(service, [selection], {created["id"]: {"x-trace": "t1"}}, dispatches) as capabilities:
+        async with opened(connection_http, [selection], {created["id"]: {"x-trace": "t1"}}, dispatches) as capabilities:
             seen = await run_tool(capabilities, "echo", {"text": "hello"})
         assert seen["tools"] == ["echo"]
         assert seen["results"] == ["hello"] and server.echoed == ["hello"]
@@ -545,8 +560,8 @@ async def test_mcp_tools_are_discovered_and_called_with_credential_and_caller_he
         assert server.requests[-1]["x-trace"] == "t1" and server.requests[-1]["x-api-key"] == SECRET
 
         # A connection disabled during the run refuses the call before it is sent.
-        async with opened(service, [selection], {}, dispatches) as capabilities:
-            await patch(service, created, {"enabled": False})
+        async with opened(connection_http, [selection], {}, dispatches) as capabilities:
+            await patch(connection_http, created, {"enabled": False})
             seen = await run_tool(capabilities, "echo", {"text": "again"})
         assert server.echoed == ["hello"] and len(dispatches) == 1
         assert "disabled" in seen["results"][0]
@@ -554,23 +569,23 @@ async def test_mcp_tools_are_discovered_and_called_with_credential_and_caller_he
 
 @pytest.mark.parametrize(("category", "target", "default"), [(True, True, False), (False, True, True)])
 async def test_request_context_forwarding_respects_mcp_policy_and_header_priority(
-    service, monkeypatch, category, target, default
+    connection_http, monkeypatch, category, target, default
 ) -> None:  # type: ignore[no-untyped-def]
     from dataclasses import replace
 
     from a13n_harness import RequestContext
 
     monkeypatch.setenv("A13N_HARNESS_FORWARD_CONTEXT_HEADERS", str(default).lower())
-    settings = service.runtime.settings
-    service.runtime = replace(
-        service.runtime,
+    settings = connection_http.runtime.settings
+    connection_http.runtime = replace(
+        connection_http.runtime,
         settings=settings.model_copy(
             update={"providers": settings.providers.model_copy(update={"forward_mcp_context_headers": category})}
         ),
     )
     async with remote() as server:
         created = await create(
-            service,
+            connection_http,
             {
                 "config": {
                     "url": f"{server.url}/mcp",
@@ -585,7 +600,7 @@ async def test_request_context_forwarding_respects_mcp_policy_and_header_priorit
         selection = ConnectionSelection(connection_id=created["id"])
         context = RequestContext(headers={"x-business": "shared", "x-trace": "lower", "x-custom-key": "cannot-replace"})
         async with opened(
-            service, [selection], {created["id"]: {"x-trace": "caller"}}, [], request_context=context
+            connection_http, [selection], {created["id"]: {"x-trace": "caller"}}, [], request_context=context
         ) as capabilities:
             await run_tool(capabilities, "echo", {"text": "hello"})
         assert server.requests
@@ -594,7 +609,7 @@ async def test_request_context_forwarding_respects_mcp_policy_and_header_priorit
             for request in server.requests
         )
         assert all(request["x-trace"] == "caller" and request["x-custom-key"] == SECRET for request in server.requests)
-        async with opened(service, [selection], {}, []) as capabilities:
+        async with opened(connection_http, [selection], {}, []) as capabilities:
             await run_tool(capabilities, "echo", {"text": "fresh"})
         assert "x-business" not in server.requests[-1] and "x-trace" not in server.requests[-1]
 
@@ -662,11 +677,12 @@ async def test_oauth_authorization_code_flow_with_pkce_refresh_and_revocation(se
         assert failed["failure"]["reason"] == "rejected" and failed["failure"]["code"] == "access_denied"
 
 
-async def test_the_public_callback_bounds_state_guessing_per_client(service) -> None:  # type: ignore[no-untyped-def]
-    limit = service.runtime.settings.auth.login_limit
+async def test_the_public_callback_bounds_state_guessing_per_client(connection_http) -> None:  # type: ignore[no-untyped-def]
+    limit = connection_http.runtime.settings.auth.login_limit
     guess = {"state": "x" * 43, "code": "guess"}
     statuses = [
-        (await service.client.get("/api/v1/connections/callback", params=guess)).status_code for _ in range(limit + 1)
+        (await connection_http.client.get("/api/v1/connections/callback", params=guess)).status_code
+        for _ in range(limit + 1)
     ]
     assert statuses == [400] * limit + [429]
 
@@ -688,101 +704,101 @@ class HeldRefresh(RemoteServer):
         return await super()._token(request)
 
 
-async def test_starting_an_authorization_keeps_the_working_credential(service) -> None:  # type: ignore[no-untyped-def]
+async def test_starting_an_authorization_keeps_the_working_credential(connection_http) -> None:  # type: ignore[no-untyped-def]
     """Only a completed flow replaces the credential: a refresh in flight when a flow starts finishes and is kept,
     whether or not the flow is ever completed."""
     server = HeldRefresh()
     async with serve(server) as url:
         server.url = url
-        created = await create(service, {"config": {"url": f"{server.url}/mcp"}, "auth": "oauth"})
-        connection = await authorized(service, server, created)
+        created = await create(connection_http, {"config": {"url": f"{server.url}/mcp"}, "auth": "oauth"})
+        connection = await authorized(connection_http, server, created)
         item = f"/connections/{created['id']}"
-        await expire_soon(service, created["id"])
+        await expire_soon(connection_http, created["id"])
 
-        refreshing = asyncio.create_task(post(service, item + "/test"))
+        refreshing = asyncio.create_task(post(connection_http, item + "/test"))
         await server.arrived.wait()
         redirect = await post(
-            service, item + "/authorize", {"return_url": RETURN_URL}, **{"If-Match": etag(connection)}
+            connection_http, item + "/authorize", {"return_url": RETURN_URL}, **{"If-Match": etag(connection)}
         )
         server.release.set()
         assert (await refreshing)["status"] == "succeeded"
 
-        kept = await view(service, created["id"])
+        kept = await view(connection_http, created["id"])
         assert kept["status"] == "ready" and kept["credential_configured"] and kept["failure"] is None
         assert kept["authorization_pending"]
-        assert (await tokens(service, created["id"])).refresh_token == "refresh-2"
-        assert (await post(service, item + "/test"))["status"] == "succeeded"
+        assert (await tokens(connection_http, created["id"])).refresh_token == "refresh-2"
+        assert (await post(connection_http, item + "/test"))["status"] == "succeeded"
         assert server.requests[-1]["authorization"] == "Bearer access-2"
 
         state, code = server.grant(redirect["redirect_url"])
         callback = {"state": state, "code": code, "iss": server.url}
-        assert (await service.client.get(CALLBACK_PATH, params=callback)).status_code == 303
-        assert (await tokens(service, created["id"])).refresh_token == "refresh-3"
+        assert (await connection_http.client.get(CALLBACK_PATH, params=callback)).status_code == 303
+        assert (await tokens(connection_http, created["id"])).refresh_token == "refresh-3"
         assert server.presented == ["refresh-1"]
 
 
-async def test_tools_show_their_schemas_and_hints_and_a_test_is_recorded_without_a_new_etag(service) -> None:  # type: ignore[no-untyped-def]
+async def test_tools_show_their_schemas_and_hints_and_a_test_is_recorded_without_a_new_etag(connection_http) -> None:  # type: ignore[no-untyped-def]
     async with remote() as server:
-        created = await create(service, {"config": {"url": f"{server.url}/mcp"}})
+        created = await create(connection_http, {"config": {"url": f"{server.url}/mcp"}})
         assert created["last_test"] is None
         item = f"/connections/{created['id']}"
-        tested = await post(service, item + "/test")
+        tested = await post(connection_http, item + "/test")
         ping = next(tool for tool in tested["tools"] if tool["name"] == "ping")
         assert ping["annotations"] == {"readOnlyHint": True}
         assert ping["output_schema"]["properties"] == {"result": {"type": "string"}}
-        response = await service.client.get(service.api + item)
+        response = await connection_http.client.get(connection_http.api + item)
         connection = response.json()
         assert response.headers["etag"] == etag(created) and connection["updated_at"] == created["updated_at"]
         recorded = {field: tested[field] for field in ("connection_version", "status", "message", "tested_at")}
         assert connection["last_test"] == recorded and recorded["status"] == "succeeded"
 
     # The server is gone: the failed test replaces the outcome, with safe text only.
-    failed = await post(service, item + "/test")
+    failed = await post(connection_http, item + "/test")
     assert failed["status"] == "failed" and failed["message"] and failed["tools"] == []
-    assert (await service.client.get(service.api + item)).json()["last_test"]["status"] == "failed"
+    assert (await connection_http.client.get(connection_http.api + item)).json()["last_test"]["status"] == "failed"
 
     # An outcome for a later version is never replaced by a test of an earlier one.
-    async with transaction(service.runtime.storage) as session:
+    async with transaction(connection_http.runtime.storage) as session:
         locked = await session.get(ConnectionRow, created["id"])
         assert locked is not None and locked.last_test is not None
         locked.last_test = {**locked.last_test, "connection_version": created["version"] + 1}
-    await post(service, item + "/test")
-    kept = (await service.client.get(service.api + item)).json()["last_test"]
+    await post(connection_http, item + "/test")
+    kept = (await connection_http.client.get(connection_http.api + item)).json()["last_test"]
     assert kept["connection_version"] == created["version"] + 1
 
 
-async def test_a_connection_selects_from_a_server_larger_than_it_may_expose(service) -> None:  # type: ignore[no-untyped-def]
+async def test_a_connection_selects_from_a_server_larger_than_it_may_expose(connection_http) -> None:  # type: ignore[no-untyped-def]
     async with remote(extra_tools=130) as server:
-        created = await create(service, {"config": {"url": f"{server.url}/mcp"}})
+        created = await create(connection_http, {"config": {"url": f"{server.url}/mcp"}})
         item = f"/connections/{created['id']}"
-        tested = await post(service, item + "/test")
+        tested = await post(connection_http, item + "/test")
         assert tested["status"] == "succeeded" and len(tested["tools"]) == 132
 
         # Without any selection the connection would expose every listed tool; a run refuses that.
         dispatches: list[ToolDispatch] = []
         everything = ConnectionSelection(connection_id=created["id"])
-        async with opened(service, [everything], {}, dispatches) as capabilities:
+        async with opened(connection_http, [everything], {}, dispatches) as capabilities:
             with pytest.raises(DefinitionError, match="more than 128 tools"):
                 await run_tool(capabilities, "echo", {"text": "unsent"})
         # An agent's selection narrows the listing first.
         agent_subset = ConnectionSelection(connection_id=created["id"], tools=("echo", "tool_129"))
-        async with opened(service, [agent_subset], {}, dispatches) as capabilities:
+        async with opened(connection_http, [agent_subset], {}, dispatches) as capabilities:
             seen = await run_tool(capabilities, "echo", {"text": "hello"})
         assert seen["tools"] == ["echo", "tool_129"] and server.echoed == ["hello"]
 
         # So does the connection's own selection.
         config = {"url": f"{server.url}/mcp", "tools": ["ping", "tool_000"]}
-        response = await service.client.patch(
-            service.api + item, json={"config": config}, headers={"If-Match": etag(created)}
+        response = await connection_http.client.patch(
+            connection_http.api + item, json={"config": config}, headers={"If-Match": etag(created)}
         )
         assert response.status_code == 200, response.text
-        async with opened(service, [everything], {}, dispatches) as capabilities:
+        async with opened(connection_http, [everything], {}, dispatches) as capabilities:
             seen = await run_tool(capabilities, "ping", {})
         assert seen["tools"] == ["ping", "tool_000"] and seen["results"] == ["pong"]
         assert [dispatch.tool_name for dispatch in dispatches] == ["echo", "ping"]
 
 
-async def test_oauth_client_settings_and_secret_must_agree(service) -> None:  # type: ignore[no-untyped-def]
+async def test_oauth_client_settings_and_secret_must_agree(connection_http) -> None:  # type: ignore[no-untyped-def]
     url = "http://127.0.0.1:9/mcp"
     registered = {"client_id": "client-1", "token_endpoint_auth_method": "client_secret_post"}
     refused = [
@@ -792,66 +808,72 @@ async def test_oauth_client_settings_and_secret_must_agree(service) -> None:  # 
         {"config": {"url": url}, "auth": "bearer", "credential": {"token": SECRET}, "client_secret": CLIENT_SECRET},
     ]
     for body in refused:
-        response = await service.client.post(
-            service.api + "/connections", json={"type": "mcp", "name": "Remote", **body}
+        response = await connection_http.client.post(
+            connection_http.api + "/connections", json={"type": "mcp", "name": "Remote", **body}
         )
         assert response.status_code == 400, body
         assert CLIENT_SECRET not in response.text
     # A client that authenticates with a secret cannot authorize before one is entered.
-    created = await create(service, {"config": {"url": url, "oauth": registered}, "auth": "oauth"})
+    created = await create(connection_http, {"config": {"url": url, "oauth": registered}, "auth": "oauth"})
     assert not created["client_secret_configured"]
-    response = await service.client.post(
-        service.api + f"/connections/{created['id']}/authorize", json={}, headers={"If-Match": etag(created)}
+    response = await connection_http.client.post(
+        connection_http.api + f"/connections/{created['id']}/authorize", json={}, headers={"If-Match": etag(created)}
     )
     assert response.status_code == 409 and response.json()["error"]["details"]["reason"] == "client_secret_missing"
     # Clients registered in advance allow the deployment's callback.
-    response = await service.client.get("/api/v1/connections/redirect-uri")
+    response = await connection_http.client.get("/api/v1/connections/redirect-uri")
     assert response.status_code == 200 and response.json() == {"redirect_uri": CALLBACK}
 
 
-async def test_a_confidential_client_authenticates_with_its_write_only_secret(service) -> None:  # type: ignore[no-untyped-def]
+async def test_a_confidential_client_authenticates_with_its_write_only_secret(connection_http) -> None:  # type: ignore[no-untyped-def]
     async with remote(oauth=True, client_secret=CLIENT_SECRET) as server:
         oauth = {"client_id": "client-1", "token_endpoint_auth_method": "client_secret_basic"}
         config = {"url": f"{server.url}/mcp", "oauth": oauth}
-        created = await create(service, {"config": config, "auth": "oauth", "client_secret": CLIENT_SECRET})
+        created = await create(connection_http, {"config": config, "auth": "oauth", "client_secret": CLIENT_SECRET})
         assert created["client_secret_configured"] and not created["credential_configured"]
         item = f"/connections/{created['id']}"
-        stored = await row(service, created["id"])
+        stored = await row(connection_http, created["id"])
         assert stored.client_secret is not None and CLIENT_SECRET not in json.dumps(stored.client_secret)
 
-        redirect = await post(service, item + "/authorize", {"return_url": RETURN_URL}, **{"If-Match": etag(created)})
+        redirect = await post(
+            connection_http, item + "/authorize", {"return_url": RETURN_URL}, **{"If-Match": etag(created)}
+        )
         assert parse_qs(urlsplit(redirect["redirect_url"]).query)["client_id"] == ["client-1"]
         state, code = server.grant(redirect["redirect_url"])
         callback = {"state": state, "code": code, "iss": server.url}
-        assert (await service.client.get("/api/v1/connections/callback", params=callback)).status_code == 303
-        assert (await service.client.get(service.api + item)).json()["status"] == "ready"
-        async with transaction(service.runtime.storage) as session:
+        assert (await connection_http.client.get("/api/v1/connections/callback", params=callback)).status_code == 303
+        assert (await connection_http.client.get(connection_http.api + item)).json()["status"] == "ready"
+        async with transaction(connection_http.runtime.storage) as session:
             locked = await session.get(ConnectionRow, created["id"])
             assert locked is not None
             locked.expires_at = await now(session) + timedelta(seconds=5)
-        assert (await post(service, item + "/test"))["status"] == "succeeded"
+        assert (await post(connection_http, item + "/test"))["status"] == "succeeded"
         assert server.grants == [("authorization_code", "basic"), ("refresh_token", "basic")]
 
         # Other scopes keep the client and its secret; another client ID drops the secret.
-        current = (await service.client.get(service.api + item)).json()
+        current = (await connection_http.client.get(connection_http.api + item)).json()
         rescoped = {"config": {**config, "oauth": {**oauth, "scopes": ["tools"]}}}
-        response = await service.client.patch(service.api + item, json=rescoped, headers={"If-Match": etag(current)})
+        response = await connection_http.client.patch(
+            connection_http.api + item, json=rescoped, headers={"If-Match": etag(current)}
+        )
         assert response.status_code == 200, response.text
         current = response.json()
         assert current["client_secret_configured"] and not current["credential_configured"]
         moved = {"config": {**config, "oauth": {**oauth, "client_id": "client-2"}}}
-        response = await service.client.patch(service.api + item, json=moved, headers={"If-Match": etag(current)})
+        response = await connection_http.client.patch(
+            connection_http.api + item, json=moved, headers={"If-Match": etag(current)}
+        )
         assert response.status_code == 200 and not response.json()["client_secret_configured"]
-        assert (await row(service, created["id"])).client_secret is None
+        assert (await row(connection_http, created["id"])).client_secret is None
 
-    async with short_session(service.runtime.storage) as session:
+    async with short_session(connection_http.runtime.storage) as session:
         events = (
             await session.scalars(select(AuditEventRow.details).where(AuditEventRow.target_id == created["id"]))
         ).all()
     assert events and CLIENT_SECRET not in json.dumps(events)
 
 
-async def test_a_client_credentials_grant_authorizes_a_machine_account_without_a_browser(service) -> None:  # type: ignore[no-untyped-def]
+async def test_a_client_credentials_grant_authorizes_a_machine_account_without_a_browser(connection_http) -> None:  # type: ignore[no-untyped-def]
     async with remote(oauth=True, client_secret=CLIENT_SECRET) as server:
         oauth = {
             "client_id": "client-1",
@@ -859,65 +881,65 @@ async def test_a_client_credentials_grant_authorizes_a_machine_account_without_a
             "grant_type": "client_credentials",
         }
         body = {"config": {"url": f"{server.url}/mcp", "oauth": oauth}, "auth": "oauth", "client_secret": CLIENT_SECRET}
-        created = await create(service, body)
+        created = await create(connection_http, body)
         item = f"/connections/{created['id']}"
         # No browser takes part, so an API key may authorize it.
         authorized = await post(
-            service, item + "/authorize", {}, **{"If-Match": etag(created)}, **await api_key(service)
+            connection_http, item + "/authorize", {}, **{"If-Match": etag(created)}, **await api_key(connection_http)
         )
         assert authorized == {"redirect_url": None, "expires_at": None}
-        connection = (await service.client.get(service.api + item)).json()
+        connection = (await connection_http.client.get(connection_http.api + item)).json()
         assert connection["status"] == "ready" and connection["credential_configured"]
         assert not connection["authorization_pending"] and connection["failure"] is None
-        assert (await post(service, item + "/test"))["status"] == "succeeded"
+        assert (await post(connection_http, item + "/test"))["status"] == "succeeded"
         assert server.requests[-1]["authorization"] == "Bearer access-1"
 
         # An expiring token is renewed by asking again: there is no refresh token.
-        async with transaction(service.runtime.storage) as session:
+        async with transaction(connection_http.runtime.storage) as session:
             locked = await session.get(ConnectionRow, created["id"])
             assert locked is not None
             locked.expires_at = await now(session) + timedelta(seconds=5)
-        assert (await post(service, item + "/test"))["status"] == "succeeded"
+        assert (await post(connection_http, item + "/test"))["status"] == "succeeded"
         assert server.requests[-1]["authorization"] == "Bearer access-2"
         assert server.grants == [("client_credentials", "post"), ("client_credentials", "post")]
 
         # A new secret drops the tokens obtained with the old one; a rejected one is recorded, never echoed.
-        current = (await service.client.get(service.api + item)).json()
-        response = await service.client.patch(
-            service.api + item, json={"client_secret": "wrong-secret"}, headers={"If-Match": etag(current)}
+        current = (await connection_http.client.get(connection_http.api + item)).json()
+        response = await connection_http.client.patch(
+            connection_http.api + item, json={"client_secret": "wrong-secret"}, headers={"If-Match": etag(current)}
         )
         assert response.status_code == 200, response.text
         current = response.json()
         assert current["status"] == "pending" and not current["credential_configured"]
-        response = await service.client.post(
-            service.api + item + "/authorize", json={}, headers={"If-Match": etag(current)}
+        response = await connection_http.client.post(
+            connection_http.api + item + "/authorize", json={}, headers={"If-Match": etag(current)}
         )
         assert response.status_code == 503 and "wrong-secret" not in response.text
-        failed = (await service.client.get(service.api + item)).json()
+        failed = (await connection_http.client.get(connection_http.api + item)).json()
         assert failed["status"] == "pending" and failed["failure"]["code"] == "invalid_client"
 
         # Revoking ends the machine account's token and keeps the client's secret for a later authorization.
-        response = await service.client.patch(
-            service.api + item, json={"client_secret": CLIENT_SECRET}, headers={"If-Match": etag(failed)}
+        response = await connection_http.client.patch(
+            connection_http.api + item, json={"client_secret": CLIENT_SECRET}, headers={"If-Match": etag(failed)}
         )
-        await post(service, item + "/authorize", {}, **{"If-Match": etag(response.json())})
-        current = (await service.client.get(service.api + item)).json()
-        revoked = await post(service, item + "/revoke", **{"If-Match": etag(current)})
+        await post(connection_http, item + "/authorize", {}, **{"If-Match": etag(response.json())})
+        current = (await connection_http.client.get(connection_http.api + item)).json()
+        revoked = await post(connection_http, item + "/revoke", **{"If-Match": etag(current)})
         assert revoked["status"] == "pending" and revoked["client_secret_configured"]
         assert server.revoked == ["access-3"]
 
 
-async def test_the_sweep_fails_an_operation_whose_owner_vanished(service) -> None:  # type: ignore[no-untyped-def]
+async def test_the_sweep_fails_an_operation_whose_owner_vanished(connection_http) -> None:  # type: ignore[no-untyped-def]
     async with remote(oauth=True) as server:
-        created = await create(service, {"config": {"url": f"{server.url}/mcp"}, "auth": "oauth"})
-        await authorized(service, server, created)
-    storage = service.runtime.storage
+        created = await create(connection_http, {"config": {"url": f"{server.url}/mcp"}, "auth": "oauth"})
+        await authorized(connection_http, server, created)
+    storage = connection_http.runtime.storage
     async with transaction(storage) as session:
         locked = await session.get(ConnectionRow, created["id"], with_for_update=True)
         assert locked is not None
         claim_operation(locked, "refresh", current=await now(session) - timedelta(seconds=60), seconds=5)
     assert await recover_operations(storage, limit=10) == 1
-    recovered = await view(service, created["id"])
+    recovered = await view(connection_http, created["id"])
     assert recovered["status"] == "reauthorization_required" and not recovered["credential_configured"]
     assert recovered["failure"]["reason"] == "outcome_unknown"
     assert recovered["failure"]["code"] == "deadline_exceeded"
@@ -925,80 +947,80 @@ async def test_the_sweep_fails_an_operation_whose_owner_vanished(service) -> Non
 
 
 async def test_a_refresh_whose_owner_vanished_is_failed_before_its_refresh_token_is_presented_again(  # type: ignore[no-untyped-def]
-    service,
+    connection_http,
 ) -> None:
     """The owner may have rotated the refresh token before it crashed, so the next user never sends it again."""
     server = HeldRefresh()
     server.release.set()
     async with serve(server) as url:
         server.url = url
-        created = await create(service, {"config": {"url": f"{server.url}/mcp"}, "auth": "oauth"})
-        await authorized(service, server, created)
-        async with transaction(service.runtime.storage) as session:
+        created = await create(connection_http, {"config": {"url": f"{server.url}/mcp"}, "auth": "oauth"})
+        await authorized(connection_http, server, created)
+        async with transaction(connection_http.runtime.storage) as session:
             locked = await session.get(ConnectionRow, created["id"], with_for_update=True)
             assert locked is not None
             current = await now(session)
             locked.expires_at = current + timedelta(seconds=5)
             claim_operation(locked, "refresh", current=current - timedelta(seconds=60), seconds=5)
 
-        assert (await post(service, f"/connections/{created['id']}/test"))["status"] == "failed"
-        lost = await view(service, created["id"])
+        assert (await post(connection_http, f"/connections/{created['id']}/test"))["status"] == "failed"
+        lost = await view(connection_http, created["id"])
         assert lost["status"] == "reauthorization_required" and not lost["credential_configured"]
         assert lost["failure"]["operation_kind"] == "refresh" and lost["failure"]["code"] == "deadline_exceeded"
         assert server.presented == []
-    async with short_session(service.runtime.storage) as session:
+    async with short_session(connection_http.runtime.storage) as session:
         actions = (
             await session.scalars(select(AuditEventRow.action).where(AuditEventRow.target_id == created["id"]))
         ).all()
     assert "connection.operation.expire" in actions
 
 
-async def test_a_cancelled_caller_never_loses_the_rotated_credential(service) -> None:  # type: ignore[no-untyped-def]
+async def test_a_cancelled_caller_never_loses_the_rotated_credential(connection_http) -> None:  # type: ignore[no-untyped-def]
     """The renewal and its publication finish shielded; the caller's cancellation arrives afterwards."""
     server = HeldRefresh()
     async with serve(server) as url:
         server.url = url
-        created = await create(service, {"config": {"url": f"{server.url}/mcp"}, "auth": "oauth"})
-        connection = await authorized(service, server, created)
-        await expire_soon(service, created["id"])
+        created = await create(connection_http, {"config": {"url": f"{server.url}/mcp"}, "auth": "oauth"})
+        connection = await authorized(connection_http, server, created)
+        await expire_soon(connection_http, created["id"])
         async with anyio.create_task_group() as group:
-            group.start_soon(post, service, f"/connections/{created['id']}/test")
+            group.start_soon(post, connection_http, f"/connections/{created['id']}/test")
             await server.arrived.wait()
             group.cancel_scope.cancel()
             server.release.set()
 
-        renewed = await view(service, created["id"])
+        renewed = await view(connection_http, created["id"])
         assert renewed["status"] == "ready" and renewed["failure"] is None
         assert renewed["version"] == connection["version"]
-        assert (await tokens(service, created["id"])).refresh_token == "refresh-2"
-        assert (await post(service, f"/connections/{created['id']}/test"))["status"] == "succeeded"
+        assert (await tokens(connection_http, created["id"])).refresh_token == "refresh-2"
+        assert (await post(connection_http, f"/connections/{created['id']}/test"))["status"] == "succeeded"
         assert server.requests[-1]["authorization"] == "Bearer access-2" and server.presented == ["refresh-1"]
 
 
-async def test_only_a_lost_or_refused_grant_clears_the_credential(service) -> None:  # type: ignore[no-untyped-def]
+async def test_only_a_lost_or_refused_grant_clears_the_credential(connection_http) -> None:  # type: ignore[no-untyped-def]
     async with remote(oauth=True) as server:
-        created = await create(service, {"config": {"url": f"{server.url}/mcp"}, "auth": "oauth"})
-        connection = await authorized(service, server, created)
+        created = await create(connection_http, {"config": {"url": f"{server.url}/mcp"}, "auth": "oauth"})
+        connection = await authorized(connection_http, server, created)
         item = f"/connections/{created['id']}/test"
 
         # A refusal that never touched the grant keeps the credential; a later use renews again.
         server.refusal = (400, "temporarily_unavailable")
-        await expire_soon(service, created["id"])
-        assert (await post(service, item))["status"] == "failed"
-        kept = await view(service, created["id"])
+        await expire_soon(connection_http, created["id"])
+        assert (await post(connection_http, item))["status"] == "failed"
+        kept = await view(connection_http, created["id"])
         assert kept["status"] == "ready" and kept["credential_configured"]
         assert kept["failure"]["reason"] == "rejected" and kept["failure"]["code"] == "temporarily_unavailable"
         assert kept["version"] == connection["version"]
         server.refusal = None
-        assert (await post(service, item))["status"] == "succeeded"
-        assert (await tokens(service, created["id"])).refresh_token == "refresh-2"
-        assert (await view(service, created["id"]))["failure"] is None
+        assert (await post(connection_http, item))["status"] == "succeeded"
+        assert (await tokens(connection_http, created["id"])).refresh_token == "refresh-2"
+        assert (await view(connection_http, created["id"]))["failure"] is None
 
         # A refused grant is gone.
         server.refusal = (400, "invalid_grant")
-        await expire_soon(service, created["id"])
-        assert (await post(service, item))["status"] == "failed"
-        lost = await view(service, created["id"])
+        await expire_soon(connection_http, created["id"])
+        assert (await post(connection_http, item))["status"] == "failed"
+        lost = await view(connection_http, created["id"])
         assert lost["status"] == "reauthorization_required" and not lost["credential_configured"]
         assert lost["failure"]["code"] == "invalid_grant"
 
@@ -1014,22 +1036,22 @@ async def move_token_endpoint(service, connection_id: str, url: str) -> None:  #
         locked.credential = protect(keys, locked.organization_id, locked.id, "credential", moved)
 
 
-async def test_a_refresh_the_endpoint_policy_refuses_keeps_the_credential(service) -> None:  # type: ignore[no-untyped-def]
+async def test_a_refresh_the_endpoint_policy_refuses_keeps_the_credential(connection_http) -> None:  # type: ignore[no-untyped-def]
     """A refused destination is never dialed, so the grant is intact once the operator allows it again."""
     async with remote(oauth=True) as server:
-        created = await create(service, {"config": {"url": f"{server.url}/mcp"}, "auth": "oauth"})
-        await authorized(service, server, created)
+        created = await create(connection_http, {"config": {"url": f"{server.url}/mcp"}, "auth": "oauth"})
+        await authorized(connection_http, server, created)
         item = f"/connections/{created['id']}/test"
-        await move_token_endpoint(service, created["id"], f"{server.url}/token#fragment")
-        await expire_soon(service, created["id"])
-        assert (await post(service, item))["status"] == "failed"
-        kept = await view(service, created["id"])
+        await move_token_endpoint(connection_http, created["id"], f"{server.url}/token#fragment")
+        await expire_soon(connection_http, created["id"])
+        assert (await post(connection_http, item))["status"] == "failed"
+        kept = await view(connection_http, created["id"])
         assert kept["status"] == "ready" and kept["credential_configured"]
         assert kept["failure"]["reason"] == "rejected" and kept["failure"]["code"] == "token_endpoint_denied"
 
-        await move_token_endpoint(service, created["id"], f"{server.url}/token")
-        assert (await post(service, item))["status"] == "succeeded"
-        assert (await tokens(service, created["id"])).refresh_token == "refresh-2"
+        await move_token_endpoint(connection_http, created["id"], f"{server.url}/token")
+        assert (await post(connection_http, item))["status"] == "succeeded"
+        assert (await tokens(connection_http, created["id"])).refresh_token == "refresh-2"
 
 
 async def test_a_refresh_that_never_reached_the_token_endpoint_keeps_the_credential(  # type: ignore[no-untyped-def]
@@ -1089,29 +1111,31 @@ async def test_only_a_token_request_that_may_have_been_sent_has_an_unknown_outco
     assert (refused.value.code, refused.value.unknown) == ("token_endpoint_unreachable", unknown)
 
 
-async def test_token_renewal_keeps_the_etag_so_edits_and_tests_stay_current(service) -> None:  # type: ignore[no-untyped-def]
+async def test_token_renewal_keeps_the_etag_so_edits_and_tests_stay_current(connection_http) -> None:  # type: ignore[no-untyped-def]
     async with remote(oauth=True) as server:
-        created = await create(service, {"config": {"url": f"{server.url}/mcp"}, "auth": "oauth"})
-        connection = await authorized(service, server, created)
-        await expire_soon(service, created["id"])
-        tested = await post(service, f"/connections/{created['id']}/test")
+        created = await create(connection_http, {"config": {"url": f"{server.url}/mcp"}, "auth": "oauth"})
+        connection = await authorized(connection_http, server, created)
+        await expire_soon(connection_http, created["id"])
+        tested = await post(connection_http, f"/connections/{created['id']}/test")
         assert tested["status"] == "succeeded" and server.issued == 2
-        current = await view(service, created["id"])
+        current = await view(connection_http, created["id"])
         assert current["version"] == connection["version"] == tested["connection_version"]
         assert current["last_test"]["connection_version"] == current["version"]
         # The ETag read before the renewal still guards an edit.
-        renamed = await patch(service, connection, {"name": "Renamed"})
+        renamed = await patch(connection_http, connection, {"name": "Renamed"})
         assert renamed["version"] == connection["version"] + 1 and renamed["credential_configured"]
 
 
-async def test_browser_flows_need_a_login_session_and_are_bound_to_its_browser(service) -> None:  # type: ignore[no-untyped-def]
+async def test_browser_flows_need_a_login_session_and_are_bound_to_its_browser(connection_http) -> None:  # type: ignore[no-untyped-def]
     async with (
         remote(oauth=True) as server,
-        httpx2.AsyncClient(transport=httpx2.ASGITransport(app=service.app), base_url="https://service.test") as other,
+        httpx2.AsyncClient(
+            transport=httpx2.ASGITransport(app=connection_http.app), base_url="https://service.test"
+        ) as other,
     ):
-        created = await create(service, {"config": {"url": f"{server.url}/mcp"}, "auth": "oauth"})
-        item = f"{service.api}/connections/{created['id']}"
-        response = await service.client.post(
+        created = await create(connection_http, {"config": {"url": f"{server.url}/mcp"}, "auth": "oauth"})
+        item = f"{connection_http.api}/connections/{created['id']}"
+        response = await connection_http.client.post(
             item + "/authorize", json={"return_url": RETURN_URL}, headers={"If-Match": etag(created)}
         )
         assert response.status_code == 200, response.text
@@ -1128,128 +1152,138 @@ async def test_browser_flows_need_a_login_session_and_are_bound_to_its_browser(s
         refused = await other.get(CALLBACK_PATH, params=callback)
         assert refused.status_code == 303
         assert parse_qs(urlsplit(refused.headers["location"]).query)["error"] == ["browser_mismatch"]
-        dropped = await view(service, created["id"])
+        dropped = await view(connection_http, created["id"])
         assert dropped["status"] == "pending" and not dropped["authorization_pending"]
         assert dropped["failure"]["code"] == "browser_mismatch" and server.issued == 0
-        assert (await service.client.get(CALLBACK_PATH, params=callback)).status_code == 400
+        assert (await connection_http.client.get(CALLBACK_PATH, params=callback)).status_code == 400
 
         # The initiating browser completes its own flow.
-        current = await authorized(service, server, dropped)
+        current = await authorized(connection_http, server, dropped)
         assert current["status"] == "ready"
 
         # An API key never starts a browser flow: it could hand the authorization URL to someone else.
         response = await other.post(
             item + "/authorize",
             json={"return_url": RETURN_URL},
-            headers={"If-Match": etag(current), **await api_key(service)},
+            headers={"If-Match": etag(current), **await api_key(connection_http)},
         )
         assert response.status_code == 403, response.text
         assert response.json()["error"]["message"] == "This operation requires a login session"
         assert not any("a13n_flow_" in cookie for cookie in response.headers.get_list("set-cookie"))
-        assert not (await view(service, created["id"]))["authorization_pending"]
+        assert not (await view(connection_http, created["id"]))["authorization_pending"]
 
 
-async def test_a_callback_during_a_refresh_supersedes_the_refresh(service) -> None:  # type: ignore[no-untyped-def]
+async def test_a_callback_during_a_refresh_supersedes_the_refresh(connection_http) -> None:  # type: ignore[no-untyped-def]
     server = HeldRefresh()
     async with serve(server) as url:
         server.url = url
-        created = await create(service, {"config": {"url": f"{server.url}/mcp"}, "auth": "oauth"})
-        connection = await authorized(service, server, created)
+        created = await create(connection_http, {"config": {"url": f"{server.url}/mcp"}, "auth": "oauth"})
+        connection = await authorized(connection_http, server, created)
         item = f"/connections/{created['id']}"
         redirect = await post(
-            service, item + "/authorize", {"return_url": RETURN_URL}, **{"If-Match": etag(connection)}
+            connection_http, item + "/authorize", {"return_url": RETURN_URL}, **{"If-Match": etag(connection)}
         )
-        await expire_soon(service, created["id"])
-        refreshing = asyncio.create_task(post(service, item + "/test"))
+        await expire_soon(connection_http, created["id"])
+        refreshing = asyncio.create_task(post(connection_http, item + "/test"))
         await server.arrived.wait()
 
         state, code = server.grant(redirect["redirect_url"])
-        response = await service.client.get(CALLBACK_PATH, params={"state": state, "code": code, "iss": server.url})
+        response = await connection_http.client.get(
+            CALLBACK_PATH, params={"state": state, "code": code, "iss": server.url}
+        )
         assert response.status_code == 303, response.text
         assert parse_qs(urlsplit(response.headers["location"]).query)["status"] == ["ready"]
         server.release.set()
         assert (await refreshing)["status"] == "failed"
 
-        completed = await view(service, created["id"])
+        completed = await view(connection_http, created["id"])
         assert completed["status"] == "ready" and completed["failure"] is None
-        assert (await post(service, item + "/test"))["status"] == "succeeded"
+        assert (await post(connection_http, item + "/test"))["status"] == "succeeded"
         assert server.requests[-1]["authorization"] == "Bearer access-2" and server.presented == ["refresh-1"]
 
 
-async def test_browser_flows_return_to_the_service_origin_and_expire(service) -> None:  # type: ignore[no-untyped-def]
+async def test_browser_flows_return_to_the_service_origin_and_expire(connection_http) -> None:  # type: ignore[no-untyped-def]
     async with remote(oauth=True) as server:
-        created = await create(service, {"config": {"url": f"{server.url}/mcp"}, "auth": "oauth"})
-        item = f"{service.api}/connections/{created['id']}/authorize"
+        created = await create(connection_http, {"config": {"url": f"{server.url}/mcp"}, "auth": "oauth"})
+        item = f"{connection_http.api}/connections/{created['id']}/authorize"
         console = "http://127.0.0.1:8000/connections/callback"
         for refused in ("http://127.0.0.1:8000.evil.test/callback", "http://127.0.0.1:8001/", "http://127.0.0.1:8000"):
-            response = await service.client.post(
+            response = await connection_http.client.post(
                 item, json={"return_url": refused}, headers={"If-Match": etag(created)}
             )
             assert response.status_code == 400, refused
-        response = await service.client.post(item, json={"return_url": console}, headers={"If-Match": etag(created)})
+        response = await connection_http.client.post(
+            item, json={"return_url": console}, headers={"If-Match": etag(created)}
+        )
         assert response.status_code == 200, response.text
-        assert (await view(service, created["id"]))["authorization_pending"]
+        assert (await view(connection_http, created["id"]))["authorization_pending"]
 
-        async with transaction(service.runtime.storage) as session:
+        async with transaction(connection_http.runtime.storage) as session:
             locked = await session.get(ConnectionRow, created["id"], with_for_update=True)
             assert locked is not None
             locked.authorization_expires_at = await now(session) - timedelta(seconds=1)
-        assert not (await view(service, created["id"]))["authorization_pending"]
+        assert not (await view(connection_http, created["id"]))["authorization_pending"]
         state, code = server.grant(response.json()["redirect_url"])
-        expired = await service.client.get(CALLBACK_PATH, params={"state": state, "code": code, "iss": server.url})
+        expired = await connection_http.client.get(
+            CALLBACK_PATH, params={"state": state, "code": code, "iss": server.url}
+        )
         assert expired.status_code == 303 and expired.headers["location"].startswith(console + "?")
         assert parse_qs(urlsplit(expired.headers["location"]).query)["error"] == ["authorization_expired"]
 
 
-async def test_revocation_reports_what_the_remote_side_was_asked(service) -> None:  # type: ignore[no-untyped-def]
+async def test_revocation_reports_what_the_remote_side_was_asked(connection_http) -> None:  # type: ignore[no-untyped-def]
     async with remote(oauth=True) as server:
-        created = await create(service, {"config": {"url": f"{server.url}/mcp"}, "auth": "oauth"})
-        first = await authorized(service, server, created)
+        created = await create(connection_http, {"config": {"url": f"{server.url}/mcp"}, "auth": "oauth"})
+        first = await authorized(connection_http, server, created)
         # A new grant to the same client of the same issuer leaves the one it replaced alone: a server that keeps
         # one grant per user and client would end the new one with it.
-        second = await authorized(service, server, first)
+        second = await authorized(connection_http, server, first)
         assert server.revoked == [] and second["status"] == "ready"
-        assert (await post(service, f"/connections/{created['id']}/test"))["status"] == "succeeded"
+        assert (await post(connection_http, f"/connections/{created['id']}/test"))["status"] == "succeeded"
 
         server.revocation_status = 503
-        failed = await post(service, f"/connections/{created['id']}/revoke", **{"If-Match": etag(second)})
+        failed = await post(connection_http, f"/connections/{created['id']}/revoke", **{"If-Match": etag(second)})
         assert failed["remote_revocation"] == "failed" and not failed["credential_configured"]
         assert failed["failure"]["operation_kind"] == "revoke" and failed["failure"]["reason"] == "outcome_unknown"
 
         # Revoking is offboarding: a disabled connection's credential is still ended remotely.
         server.revocation_status = 200
-        third = await authorized(service, server, failed)
-        disabled = await patch(service, third, {"enabled": False})
-        revoked = await post(service, f"/connections/{created['id']}/revoke", **{"If-Match": etag(disabled)})
+        third = await authorized(connection_http, server, failed)
+        disabled = await patch(connection_http, third, {"enabled": False})
+        revoked = await post(connection_http, f"/connections/{created['id']}/revoke", **{"If-Match": etag(disabled)})
         assert revoked["remote_revocation"] == "revoked" and not revoked["credential_configured"]
         assert server.revoked == ["refresh-2", "refresh-3"]
 
-    bearer = await create(service, {"config": {"url": "http://127.0.0.1:9/mcp"}, "auth": "bearer"})
-    revoked = await post(service, f"/connections/{bearer['id']}/revoke", **{"If-Match": etag(bearer)})
+    bearer = await create(connection_http, {"config": {"url": "http://127.0.0.1:9/mcp"}, "auth": "bearer"})
+    revoked = await post(connection_http, f"/connections/{bearer['id']}/revoke", **{"If-Match": etag(bearer)})
     assert revoked["remote_revocation"] == "skipped"
 
 
-async def test_a_new_authorization_revokes_a_grant_made_to_another_client(service) -> None:  # type: ignore[no-untyped-def]
+async def test_a_new_authorization_revokes_a_grant_made_to_another_client(connection_http) -> None:  # type: ignore[no-untyped-def]
     async with remote(oauth=True, distinct_clients=True) as server:
-        created = await create(service, {"config": {"url": f"{server.url}/mcp"}, "auth": "oauth"})
-        first = await authorized(service, server, created)
-        second = await authorized(service, server, first)
+        created = await create(connection_http, {"config": {"url": f"{server.url}/mcp"}, "auth": "oauth"})
+        first = await authorized(connection_http, server, created)
+        second = await authorized(connection_http, server, first)
         assert server.revoked == ["refresh-1"] and second["status"] == "ready"
 
 
-async def test_revocation_ends_credentials_of_an_archived_workspace(service) -> None:  # type: ignore[no-untyped-def]
+async def test_revocation_ends_credentials_of_an_archived_workspace(connection_http) -> None:  # type: ignore[no-untyped-def]
     """Connections have no delete, so revoking is how offboarding ends the grants an archived workspace holds."""
     async with remote(oauth=True) as server:
-        created = await create(service, {"config": {"url": f"{server.url}/mcp"}, "auth": "oauth"})
-        connection = await authorized(service, server, created)
-        workspace = (await service.client.get(service.workspace)).json()
-        archived = await service.client.post(f"{service.workspace}/archive", headers={"If-Match": etag(workspace)})
+        created = await create(connection_http, {"config": {"url": f"{server.url}/mcp"}, "auth": "oauth"})
+        connection = await authorized(connection_http, server, created)
+        workspace = (await connection_http.client.get(connection_http.workspace)).json()
+        archived = await connection_http.client.post(
+            f"{connection_http.workspace}/archive", headers={"If-Match": etag(workspace)}
+        )
         assert archived.status_code == 200, archived.text
 
-        item = f"{service.api}/connections/{created['id']}"
-        renamed = await service.client.patch(item, json={"name": "Renamed"}, headers={"If-Match": etag(connection)})
+        item = f"{connection_http.api}/connections/{created['id']}"
+        renamed = await connection_http.client.patch(
+            item, json={"name": "Renamed"}, headers={"If-Match": etag(connection)}
+        )
         assert renamed.status_code == 422 and renamed.json()["error"]["details"]["kind"] == "workspace"
-        revoked = await post(service, f"/connections/{created['id']}/revoke", **{"If-Match": etag(connection)})
+        revoked = await post(connection_http, f"/connections/{created['id']}/revoke", **{"If-Match": etag(connection)})
         assert revoked["remote_revocation"] == "revoked" and not revoked["credential_configured"]
         assert server.revoked == ["refresh-1"]
 
@@ -1435,14 +1469,22 @@ async def complete_account(service, composio: Composio) -> dict:  # type: ignore
     ],
 )
 async def test_account_completion_checks_setup_identity(  # type: ignore[no-untyped-def]
-    service, monkeypatch: pytest.MonkeyPatch, scheme: str, selector: str, change: str
+    connection_http, monkeypatch: pytest.MonkeyPatch, scheme: str, selector: str, change: str
 ) -> None:
-    async with composio_connection(service, monkeypatch, scheme=scheme, selector=selector) as (composio, created):
+    async with composio_connection(connection_http, monkeypatch, scheme=scheme, selector=selector) as (
+        composio,
+        created,
+    ):
         item = f"/connections/{created['id']}"
-        await post(service, item + "/authorize", {}, **{"If-Match": etag(created)})
-        stored = await row(service, created["id"])
+        await post(connection_http, item + "/authorize", {}, **{"If-Match": etag(created)})
+        stored = await row(connection_http, created["id"])
         flow = reveal(
-            service.runtime.keys, stored.organization_id, stored.id, "authorization", stored.authorization, AccountFlow
+            connection_http.runtime.keys,
+            stored.organization_id,
+            stored.id,
+            "authorization",
+            stored.authorization,
+            AccountFlow,
         )
         assert flow.expected_metadata == {"auth_config_id": "ac_github", "auth_scheme": scheme}
         reads = composio.auth_config_reads
@@ -1460,13 +1502,13 @@ async def test_account_completion_checks_setup_identity(  # type: ignore[no-unty
             composio.account_auth = {}
         # The callback must not resolve a mutable selector again.
         composio.scheme = "BASIC"
-        result = await complete_account(service, composio)
+        result = await complete_account(connection_http, composio)
         valid = change == "valid"
         assert result["error"] == (None if valid else "account_metadata_mismatch")
         assert composio.auth_config_reads == reads
         assert composio.completions == (1 if scheme == "OAUTH2" else 0)
         assert composio.inspections == 1
-        stored = await row(service, created["id"])
+        stored = await row(connection_http, created["id"])
         assert (stored.credential is not None) is valid
         assert stored.status == ("ready" if valid else "pending")
         assert stored.authorization is None and stored.operation_id is None
@@ -1482,7 +1524,7 @@ async def test_account_completion_checks_setup_identity(  # type: ignore[no-unty
     ],
 )
 async def test_account_metadata_predicates_are_provider_neutral(  # type: ignore[no-untyped-def]
-    service, monkeypatch: pytest.MonkeyPatch, expected: dict, actual: dict, valid: bool
+    connection_http, monkeypatch: pytest.MonkeyPatch, expected: dict, actual: dict, valid: bool
 ) -> None:
     from a13n_harness.providers.connector.composio.runtime import ComposioProvider
 
@@ -1499,11 +1541,11 @@ async def test_account_metadata_predicates_are_provider_neutral(  # type: ignore
 
     monkeypatch.setattr(ComposioProvider, "start_setup", start)
     monkeypatch.setattr(ComposioProvider, "inspect_setup", inspect)
-    async with composio_connection(service, monkeypatch) as (composio, created):
-        await post(service, f"/connections/{created['id']}/authorize", {}, **{"If-Match": etag(created)})
-        result = await complete_account(service, composio)
+    async with composio_connection(connection_http, monkeypatch) as (composio, created):
+        await post(connection_http, f"/connections/{created['id']}/authorize", {}, **{"If-Match": etag(created)})
+        result = await complete_account(connection_http, composio)
         assert result["error"] == (None if valid else "account_metadata_mismatch")
-        assert ((await row(service, created["id"])).credential is not None) is valid
+        assert ((await row(connection_http, created["id"])).credential is not None) is valid
 
 
 async def test_composio_account_is_set_up_through_hosted_flow_and_runs_its_pinned_actions(  # type: ignore[no-untyped-def]
@@ -1618,10 +1660,10 @@ async def test_composio_account_is_set_up_through_hosted_flow_and_runs_its_pinne
         assert composio.revoked == ["ca_1", "ca_2"]
 
 
-async def test_mcp_native_runs_have_independent_authenticated_client_lifetimes(service) -> None:  # type: ignore[no-untyped-def]
+async def test_mcp_native_runs_have_independent_authenticated_client_lifetimes(connection_http) -> None:  # type: ignore[no-untyped-def]
     async with remote() as server:
         created = await create(
-            service,
+            connection_http,
             {
                 "config": {"url": f"{server.url}/mcp", "headers": ["x-api-key"], "tools": ["echo"]},
                 "auth": "headers",
@@ -1631,7 +1673,7 @@ async def test_mcp_native_runs_have_independent_authenticated_client_lifetimes(s
         dispatches: list[ToolDispatch] = []
         selection = ConnectionSelection(connection_id=created["id"])
         async with opened(
-            service, [selection], {created["id"]: {"x-trace": "shared-attempt"}}, dispatches
+            connection_http, [selection], {created["id"]: {"x-trace": "shared-attempt"}}, dispatches
         ) as capabilities:
             # Native attempts may overlap, and later attempts must not inherit a closed toolset/client.
             results = await asyncio.gather(
@@ -1647,7 +1689,7 @@ async def test_mcp_native_runs_have_independent_authenticated_client_lifetimes(s
         )
         # Another attempt has its own caller headers, even for the same connection.
         async with opened(
-            service, [selection], {created["id"]: {"x-trace": "next-attempt"}}, dispatches
+            connection_http, [selection], {created["id"]: {"x-trace": "next-attempt"}}, dispatches
         ) as capabilities:
             assert (await run_tool(capabilities, "echo", {"text": "four"}))["results"] == ["four"]
         assert server.requests[-1]["x-trace"] == "next-attempt"

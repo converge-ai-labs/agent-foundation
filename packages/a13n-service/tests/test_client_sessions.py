@@ -293,8 +293,16 @@ async def test_retiring_scope_releases_its_transfers_without_closing_shared_sess
     sibling = Scope(call.model_copy(update={"scope_id": "f" * 32}), scope.connection, native, None)
     channel = SimpleNamespace(handle="transfer", peer_reset_received=False)
     transfer = Transfer(channel, "read", frozenset(), call.caller, attached=attached, finished=finished)
+    entered = asyncio.Event()
+
+    async def pending_transfer():
+        entered.set()
+        await asyncio.Future()
+
     if attached:
-        transfer.task = asyncio.create_task(asyncio.sleep(60))
+        transfer.task = asyncio.create_task(pending_transfer())
+        async with asyncio.timeout(5):
+            await entered.wait()
     scope.transfers[channel.handle] = transfer
     release = AsyncMock()
     scope.lifetime.push_async_callback(release)

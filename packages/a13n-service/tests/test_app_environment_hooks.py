@@ -159,8 +159,11 @@ async def test_lifecycle_interruption_keeps_native_receipt(service):
 async def test_live_hooks_do_not_prevent_destruction_and_skip_stopped(service, delete_ready):
     seen = []
 
+    entered = asyncio.Event()
+
     async def timeout(context):
-        await asyncio.sleep(10)
+        entered.set()
+        await asyncio.Future()
 
     async def stop(context):
         assert BACKEND.instances[context.environment_id] == "running"
@@ -189,6 +192,7 @@ async def test_live_hooks_do_not_prevent_destruction_and_skip_stopped(service, d
     )
     await lifecycle.advance(env.runtime, environment_id, owner="test")
     assert (await stored(env, environment_id)).status == "ready"
+    assert entered.is_set()
     assert (await act(env, "POST", f"{environment_id}/stop"))[0] == 202
     await lifecycle.advance(env.runtime, environment_id, owner="test")
     blocked = await stored(env, environment_id)

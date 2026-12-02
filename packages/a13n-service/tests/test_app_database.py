@@ -178,7 +178,7 @@ def test_deployment_override_reuses_published_history(database, app_database):
 
 
 @pytest.mark.anyio
-async def test_native_orm_join_uses_host_storage(database, app_database, runtime, tenant):
+async def test_native_orm_join_uses_host_storage(database, app_database, storage, stored_tenant):
     database_definition = app_database()
     database_definition.reference(WorkspaceRow.__table__)
 
@@ -194,16 +194,16 @@ async def test_native_orm_join_uses_host_storage(database, app_database, runtime
     apps.initialize(database_definition)
     apps.generate(database, OSS, database_definition, "create scoped notes")
     apps.upgrade(database, OSS, database_definition)
-    async with transaction(runtime.storage) as session:
-        session.add(Note(id=1, workspace_id=tenant.workspace_id, body="native join"))
-    async with transaction(runtime.storage) as session:
+    async with transaction(storage) as session:
+        session.add(Note(id=1, workspace_id=stored_tenant.workspace_id, body="native join"))
+    async with transaction(storage) as session:
         result = (
             await session.execute(
                 select(Note.body, WorkspaceRow.id).join(WorkspaceRow, Note.workspace_id == WorkspaceRow.id)
             )
         ).one()
-    assert result == ("native join", tenant.workspace_id)
-    await apps.require_current(runtime.storage, (database_definition,))
+    assert result == ("native join", stored_tenant.workspace_id)
+    await apps.require_current(storage, (database_definition,))
     with apps.migration_connection(database, OSS, database_definition) as config:
         command.check(config)
 

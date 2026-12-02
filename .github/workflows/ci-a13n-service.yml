@@ -241,11 +241,7 @@ jobs:
           UV_NO_SYNC: "true"
         run: make --assume-old=sync service-boundaries
 
-      # Generated contracts use the canonical development/release interpreter.
-      - name: Check Service contract export
-        if: matrix.task.name == 'checks'
-        run: uv run --locked --no-sync python scripts/export-a13n-service-openapi.py --check
-
+      # Check generated files and the exporter with one production app build.
       - name: Test Service contract export
         if: matrix.task.name == 'checks'
         run: uv run --locked --no-sync python -m pytest scripts/tests/test_service_contract.py --junitxml=test-results/contract.xml
@@ -303,11 +299,49 @@ jobs:
             -o faulthandler_exit_on_timeout=true \
             "${targets[@]}"
 
-      - name: Install native Browser desktop dependencies
+      - name: Resolve native Browser desktop packages
         if: matrix.task.name == 'native'
+        id: desktop-packages
+        shell: bash
+        env:
+          DESKTOP_PACKAGES: xvfb openbox xauth x11vnc websockify
         run: |
           sudo apt-get update
-          sudo apt-get install -y xvfb openbox xauth x11vnc websockify x11-apps x11-utils
+          archives=$(apt-get -o Acquire::ForceHash=sha256 --print-uris --yes --no-install-recommends install $DESKTOP_PACKAGES)
+          manifest="$RUNNER_TEMP/service-desktop-debs.sha256"
+          printf '%s\n' "$archives" | awk '/^\047/ {
+            if ($2 !~ /^[[:alnum:]._%+~:-]+\.deb$/ || $4 !~ /^SHA256:[[:xdigit:]]+$/ || length($4) != 71) exit 1
+            print substr($4, 8) "  " $2
+          }' | sort > "$manifest"
+          digest=$( { printf '%s\n' "$DESKTOP_PACKAGES"; cat "$manifest"; } | sha256sum | cut -d ' ' -f 1)
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "packages=$DESKTOP_PACKAGES" >> "$GITHUB_OUTPUT"
+
+      - name: Cache native Browser desktop packages
+        if: matrix.task.name == 'native'
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/service-desktop-debs/*.deb
+          key: service-desktop-debs-${{ matrix.task.runner }}-${{ runner.arch }}-${{ steps.desktop-packages.outputs.digest }}
+
+      - name: Install native Browser desktop dependencies
+        if: matrix.task.name == 'native'
+        env:
+          DESKTOP_PACKAGES: ${{ steps.desktop-packages.outputs.packages }}
+        run: |
+          archives="$RUNNER_TEMP/service-desktop-debs"
+          mkdir -p "$archives"
+          # APT can reuse a same-size cached archive without hashing it. Verify restored bytes first.
+          manifest="$RUNNER_TEMP/service-desktop-debs.sha256"
+          while read -r digest filename; do
+            archive="$archives/$filename"
+            if [[ -L "$archive" ]] || ! printf '%s  %s\n' "$digest" "$archive" | sha256sum --check --status; then
+              rm -f -- "$archive"
+            fi
+          done < "$manifest"
+          sudo apt-get -o "Dir::Cache::archives=$archives" install --download-only --no-install-recommends -y $DESKTOP_PACKAGES
+          sudo apt-get -o "Dir::Cache::archives=$archives" install --no-download --no-install-recommends -y $DESKTOP_PACKAGES
+          sudo chown -R "$(id -u):$(id -g)" "$archives"
 
       - name: Test native Browser lifecycle and Service assets
         if: matrix.task.name == 'native'

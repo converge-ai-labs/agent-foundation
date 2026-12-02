@@ -641,9 +641,9 @@ async def test_control_sweep_revokes_without_a_live_run(service, desktop):
         row.expires_at = await now(session) - timedelta(seconds=1)
     sweep = Maintenance(service.runtime)
     await sweep()
-    async with asyncio.timeout(5):
-        while sweep.inflight:
-            await asyncio.sleep(0.01)
+    (work,) = [task for task in service.runtime.tasks.pending if task.get_name() == f"desktop-control-{human.id}"]
+    await asyncio.wait_for(work, 5)
+    assert not sweep.inflight
     result = await control.get(service.runtime, actor, service.tenant.workspace_id, environment_id)
     assert result.control == "automation"
     assert all(item.state == "revoked" for item in grants.values())

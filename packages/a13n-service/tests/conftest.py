@@ -22,9 +22,11 @@ import httpx2
 import pytest
 from a13n_service import api_tools as api_tools_module
 from a13n_service import app as app_module
-from a13n_service.app import build_app, open_runtime
+from a13n_service.api_access import CredentialAccess
+from a13n_service.app import build_app, open_runtime, open_storage
 from a13n_service.distribution import OSS, Distribution
-from a13n_service.infra.db import transaction
+from a13n_service.infra.db import Storage, transaction
+from a13n_service.infra.http import install_error_envelope
 from a13n_service.mcp import build_mcp
 from a13n_service.migrations.runner import heads
 from a13n_service.runs import checkpoints
@@ -39,6 +41,7 @@ from a13n_service.runs.tables import RunRow
 from a13n_service.settings import Database, LocalProvisioning, ProcessRole, Provisioning, Settings
 from a13n_service.tenancy import credentials
 from a13n_service.tenancy.bootstrap import BootstrapInput, Bootstrapped, bootstrap
+from a13n_service.tenancy.routes import router as auth_router
 from argon2 import PasswordHasher
 from fastapi import APIRouter, FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -137,6 +140,7 @@ def postgres_url() -> Iterator[str]:
         .with_env("POSTGRES_HOST_AUTH_METHOD", "trust")
         # A disposable cluster needs no crash safety; skipping fsync starts it seconds sooner.
         .with_env("POSTGRES_INITDB_ARGS", "--no-sync")
+        .with_kwargs(tmpfs={"/var/lib/postgresql/data": "rw,size=1g"})
         .with_command("postgres -c fsync=off")
     )
     with container as postgres:
@@ -144,11 +148,18 @@ def postgres_url() -> Iterator[str]:
 
 
 @pytest.fixture(scope="session")
-def template_database(postgres_url: str) -> str:
-    admin = _admin(postgres_url)
-    with admin.connect() as connection:
+def postgres_admin(postgres_url: str) -> Iterator[Engine]:
+    engine = _admin(postgres_url)
+    try:
+        yield engine
+    finally:
+        engine.dispose()
+
+
+@pytest.fixture(scope="session")
+def template_database(postgres_url: str, postgres_admin: Engine) -> str:
+    with postgres_admin.connect() as connection:
         connection.execute(text(f'CREATE DATABASE "{TEMPLATE}"'))
-    admin.dispose()
     engine = create_engine(database_url(postgres_url, TEMPLATE))
     with engine.begin() as connection:
         OSS.metadata().create_all(connection)
@@ -162,9 +173,8 @@ def template_database(postgres_url: str) -> str:
     return TEMPLATE
 
 
-def _scratch_database(postgres_url: str, template: str | None) -> Iterator[Database]:
+def _scratch_database(postgres_url: str, admin: Engine, template: str | None) -> Iterator[Database]:
     name = f"t_{uuid4().hex}"
-    admin = _admin(postgres_url)
     with admin.connect() as connection:
         connection.execute(text(f'CREATE DATABASE "{name}"' + (f' TEMPLATE "{template}"' if template else "")))
     try:
@@ -172,18 +182,17 @@ def _scratch_database(postgres_url: str, template: str | None) -> Iterator[Datab
     finally:
         with admin.connect() as connection:
             connection.execute(text(f'DROP DATABASE "{name}" WITH (FORCE)'))
-        admin.dispose()
 
 
 @pytest.fixture
-def empty_database(postgres_url: str) -> Iterator[Database]:
+def empty_database(postgres_url: str, postgres_admin: Engine) -> Iterator[Database]:
     """A database without schema, for migration tests."""
-    yield from _scratch_database(postgres_url, None)
+    yield from _scratch_database(postgres_url, postgres_admin, None)
 
 
 @pytest.fixture
-def database(postgres_url: str, template_database: str) -> Iterator[Database]:
-    yield from _scratch_database(postgres_url, template_database)
+def database(postgres_url: str, postgres_admin: Engine, template_database: str) -> Iterator[Database]:
+    yield from _scratch_database(postgres_url, postgres_admin, template_database)
 
 
 @pytest.fixture(scope="session")
@@ -364,35 +373,64 @@ def service_app() -> Callable[..., FastAPI]:
 
 
 @asynccontextmanager
+async def _signed_in(app: FastAPI, runtime: Runtime) -> AsyncGenerator[SimpleNamespace]:
+    tenant = await bootstrap(
+        runtime.storage,
+        BootstrapInput(email=EMAIL, password=SecretStr(PASSWORD)),
+        on_created=runtime.workspace_created,
+    )
+    async with httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app), base_url="https://service.test") as client:
+        response = await client.post("/api/v1/auth/login", json={"email": EMAIL, "password": PASSWORD})
+        assert response.status_code == 200, response.text
+        client.headers["x-csrf-token"] = response.json()["csrf_token"]
+        client.headers["x-workspace-id"] = tenant.workspace_id
+        yield SimpleNamespace(
+            app=app,
+            runtime=runtime,
+            client=client,
+            tenant=tenant,
+            api="/api/v1",
+            workspace=f"/api/v1/workspaces/{tenant.workspace_id}",
+            organization=f"/api/v1/organizations/{tenant.organization_id}",
+        )
+
+
+@asynccontextmanager
+async def domain_http(runtime: Runtime, *routers: APIRouter) -> AsyncGenerator[SimpleNamespace]:
+    """Exercise selected production routers with real session authentication, without Service background loops."""
+    app = FastAPI()
+    app.state.runtime = runtime
+    app.state.background = runtime.tasks.services
+    app.add_middleware(CredentialAccess)
+    install_error_envelope(app)
+    for router in (auth_router, *routers):
+        app.include_router(router)
+    async with _signed_in(app, runtime) as served:
+        yield served
+
+
+@pytest.fixture
+async def storage(database: Database) -> AsyncIterator[Storage]:
+    storage = open_storage(database)
+    try:
+        yield storage
+    finally:
+        await storage.close()
+
+
+@pytest.fixture
+async def stored_tenant(storage: Storage) -> Bootstrapped:
+    return await bootstrap(storage, BootstrapInput(email=EMAIL, password=SecretStr(PASSWORD)))
+
+
+@asynccontextmanager
 async def _serve(
     settings: Settings, role: ProcessRole, service_app: Callable[..., FastAPI], distribution: Distribution = OSS
 ) -> AsyncGenerator[SimpleNamespace]:
     app = service_app(distribution, role=role, settings=settings)
     await _flush_redis(settings)
-    async with app.router.lifespan_context(app):
-        runtime = app.state.runtime
-        tenant = await bootstrap(
-            runtime.storage,
-            BootstrapInput(email=EMAIL, password=SecretStr(PASSWORD)),
-            on_created=runtime.workspace_created,
-        )
-        async with httpx2.AsyncClient(
-            transport=httpx2.ASGITransport(app=app), base_url="https://service.test"
-        ) as client:
-            response = await client.post("/api/v1/auth/login", json={"email": EMAIL, "password": PASSWORD})
-            assert response.status_code == 200, response.text
-            client.headers["x-csrf-token"] = response.json()["csrf_token"]
-            # A login session names the workspace of each business request.
-            client.headers["x-workspace-id"] = tenant.workspace_id
-            yield SimpleNamespace(
-                app=app,
-                runtime=runtime,
-                client=client,
-                tenant=tenant,
-                api="/api/v1",
-                workspace=f"/api/v1/workspaces/{tenant.workspace_id}",
-                organization=f"/api/v1/organizations/{tenant.organization_id}",
-            )
+    async with app.router.lifespan_context(app), _signed_in(app, app.state.runtime) as served:
+        yield served
 
 
 @pytest.fixture
@@ -747,12 +785,11 @@ async def streamed_text(runtime: Runtime, thread_id: str, text: str) -> None:
     key, after = stream_key(thread_id), "0-0"
     async with asyncio.timeout(10):
         while True:
-            for _, entries in await runtime.redis.xread({key: after}, count=128):
+            for _, entries in await runtime.redis.xread({key: after}, count=128, block=500):
                 for entry_id, fields in entries:
                     after = entry_id
                     if "event" in fields and json.loads(fields["event"]).get("delta") == text:
                         return
-            await asyncio.sleep(0.05)
 
 
 async def checkpointed(service: SimpleNamespace, run_id: str) -> None:

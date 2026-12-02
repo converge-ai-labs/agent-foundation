@@ -70,13 +70,17 @@ async def test_desktop_requires_observation_and_input_then_closes_every_probe():
 async def test_readiness_deadline_is_typed_and_closes_the_scope():
     execution = scope()
 
+    entered = asyncio.Event()
+
     async def pending(**kwargs):
-        await asyncio.sleep(10)
+        entered.set()
+        await asyncio.Future()
 
     execution.open.side_effect = pending
     with pytest.raises(EnvironmentProviderError) as raised:
         await wait_until_ready(lambda: execution, provider_key="test", desktop=False, timeout=0.01)
     assert raised.value.category == Category.TIMEOUT
+    assert entered.is_set()
     execution.close.assert_awaited_once()
 
 

@@ -133,13 +133,15 @@ async def test_upstream_failures_are_independent(upstream, monkeypatch, failed_h
     monkeypatch.setattr(update_notices, "_FETCH_SECONDS", 0.1)
 
     fail = True
+    timed_out = asyncio.Event()
 
     async def respond(request: httpx2.Request) -> httpx2.Response:
         if fail and request.url.host == failed_host and "/releases/tags/" not in request.url.path:
             if failure == "offline":
                 raise httpx2.ConnectError("offline")
             if failure == "timeout":
-                await asyncio.sleep(10)
+                timed_out.set()
+                await asyncio.Future()
             if failure == "invalid-json":
                 return httpx2.Response(200, content=b"bad JSON")
             return httpx2.Response(429)
@@ -148,6 +150,7 @@ async def test_upstream_failures_are_independent(upstream, monkeypatch, failed_h
     upstream(respond)
     checker = update_notices.UpdateChecker("1.9.0")
     assert await refresh(checker) == (failed_host != "pypi.org", failed_host != "api.github.com")
+    assert timed_out.is_set() == (failure == "timeout")
     assert (checker.snapshot.latest_stable is None) == (failed_host == "pypi.org")
     assert bool(checker.snapshot.advisories) == (failed_host != "api.github.com")
 
