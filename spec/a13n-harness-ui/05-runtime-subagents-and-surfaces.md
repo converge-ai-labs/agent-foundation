@@ -555,6 +555,8 @@ For an active ACP Thread, a cross-Thread message first attempts [native ACP stee
 
 The process-local buffer holds up to 64 explicit messages per Thread (`thread_followup_buffer_full` on overflow) and one consolidated worker lifecycle notice per receipt. On successful settlement the Host admits one prompt containing the explicit messages in FIFO order, including their original content blocks, followed by the consolidated hidden notice if `auto_followup` is still enabled. Pending inputs join an eligible active successor's buffer. When successful settlements overlap, their inputs can share a follow-up Run in the original acceptance order. Cancellation, failure, and suspension discard pending inputs for the affected receipt; an earlier receipt cannot discard its successor's buffer.
 
+A native Coordinator Run started solely for a worker lifecycle notice may explicitly finish without a reply after inspecting a worker, if there is no new outcome to report. Mixed message batches and ordinary user Runs retain their normal output contract. Accepted user steering must still be answered.
+
 ## Live Presentation
 
 Root transcript pages and entry reads project the selected continuation's [independent display history](03-local-storage-and-recovery.md#run-composition-and-continuation), falling back to native history for older objects. Display positions remain separate from model-history positions after context replacement. Context summaries expose their operation identities consistently in saved metadata and live observations so clients can preserve disclosure state without text-based matching.

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -192,20 +193,42 @@ async def test_terminal_notice_respects_project_and_current_host_state(
             assert calls == [worker.thread_id]
 
 
-async def test_explicit_report_and_terminal_notice_are_distinct_inputs(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("steered", [False, True])
+async def test_explicit_report_then_lifecycle_only_followup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, steered: bool
 ) -> None:
     root = coordinator_configuration(tmp_path)
-    lead_id = ""
+    lead_id = worker_id = ""
     seen = []
-    notified = Event()
+    notified, release = Event(), Event()
 
     async def resolve(self, context, model_id):
         async def model(messages, info):
+            quiet = any(tool.name == "finish_worker_followup" for tool in info.output_tools)
             if context.deps.thread_id == lead_id:
                 seen.append(str(messages))
-                if "Host notification:" in str(messages):
+                if len(seen) == 2:
+                    assert not quiet
+                    yield {
+                        0: DeltaToolCall(
+                            name="get_thread",
+                            json_args=json.dumps({"thread_id": worker_id}),
+                            tool_call_id="inspect-worker",
+                        )
+                    }
+                    return
+                if len(seen) == 3:
                     notified.set()
+                    assert quiet
+                    if steered:
+                        await release.wait()
+                    yield {
+                        0: DeltaToolCall(name="finish_worker_followup", json_args="{}", tool_call_id="quiet-followup")
+                    }
+                    return
+                if len(seen) > 3:
+                    assert steered and "What changed?" in str(messages)
+            assert not quiet
             yield "Saved result checked."
 
         return FunctionModel(stream_function=model)
@@ -217,6 +240,7 @@ async def test_explicit_report_and_terminal_notice_are_distinct_inputs(
         worker = await app.create_thread(
             defaults=NewThreadDefaults(project_id="project-main"), coordinator_thread_id=lead_id
         )
+        worker_id = worker.thread_id
         with fail_after(15):
             report = await controller(app).send_thread_message(
                 source_thread_id=worker.thread_id, thread_id=lead_id, message="Tests passed; here is my report."
@@ -225,7 +249,14 @@ async def test_explicit_report_and_terminal_notice_are_distinct_inputs(
             receipt = await app._root_runs.submit_prompt(thread_id=worker.thread_id, prompt="Finish work")
             await app.wait_root_operation(receipt.receipt_id)
             await notified.wait()
-        assert len(seen) == 2
+            target = await app._root_runs.active(lead_id) or await app._root_runs.latest(lead_id)
+            assert target is not None and target.receipt.receipt_id != report["receipt"]["receipt_id"]
+            if steered:
+                delivery = await app._root_runs.steer(receipt_id=target.receipt.receipt_id, message="What changed?")
+                assert delivery.accepted
+                release.set()
+            assert (await app.wait_root_operation(target.receipt.receipt_id)).status is RootOperationStatus.completed
+        assert len(seen) == (4 if steered else 3)
         assert "Tests passed; here is my report." in seen[0]
         assert "Host notification:" not in seen[0]
         assert "Host notification:" in seen[1]

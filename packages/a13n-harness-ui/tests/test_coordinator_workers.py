@@ -192,7 +192,7 @@ async def test_lead_shared_tools_enforce_scope_even_with_automatic_mode_disabled
             defaults=NewThreadDefaults(project_id="project-main"), coordinator_thread_id=other_lead.thread_id
         )
         capability = ThreadCollaborationCapability(controller=controller(app), source_thread_id=lead.thread_id)
-        ctx = SimpleNamespace(deps=SimpleNamespace(thread_id=lead.thread_id))
+        ctx = SimpleNamespace(deps=SimpleNamespace(thread_id=lead.thread_id), capabilities={})
         listed = await capability.list_threads(ctx, limit=20)
         assert [item["thread_id"] for item in listed["threads"]] == [worker.thread_id]
         assert (await capability.get_thread(ctx, history_limit=20))["thread"]["thread"]["thread_id"] == lead.thread_id

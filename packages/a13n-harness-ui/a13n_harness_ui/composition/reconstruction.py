@@ -81,6 +81,7 @@ from a13n_harness_ui.memory import MemoryOrganizationRun, bind_memory
 from a13n_harness_ui.model_accounts.api_keys import ApiKeyStore
 from a13n_harness_ui.model_context import CurrentAgentContextCapability
 from a13n_harness_ui.model_runtime import HarnessUiModelResolver, SubscriptionSource, model_recipe_id
+from a13n_harness_ui.worker_followup import WorkerFollowup
 
 if TYPE_CHECKING:
     from a13n_harness_ui.subagent_operator import HarnessUiSubagentOperator
@@ -793,6 +794,12 @@ class AgentReconstructor:
             )
             for item in eligible_children
         )
+        followup = next((cap for cap in root_capabilities if isinstance(cap, WorkerFollowup)), None)
+        silent_output = None
+        if node.source_kind == "bot":
+            silent_output = ToolOutput(_finish_bot_silently, name="finish_silently")
+        elif followup is not None:
+            silent_output = ToolOutput(followup.finish_worker_followup, name="finish_worker_followup")
         return AgentDefinition(
             agent=AgentSpec(
                 model=recipe_id,
@@ -802,9 +809,7 @@ class AgentReconstructor:
                 system_prompt=list(node.system_prompt),
                 instructions=list(node.instructions),
             ),
-            output_type=[str, ToolOutput(_finish_bot_silently, name="finish_silently")]
-            if node.source_kind == "bot"
-            else str,
+            output_type=[str, silent_output] if silent_output is not None else str,
             definition_id=f"a13n-harness-ui:{node.source_kind}:{node.source_id}",
             capabilities=tuple(capabilities),
             plugins=plugins,

@@ -58,6 +58,7 @@ from a13n_harness_ui.thread_links import THREAD_LINK_GUIDANCE, ThreadLinks
 from a13n_harness_ui.thread_projection import ThreadProjectionService
 from a13n_harness_ui.thread_service import RootThreadDefaults, resolve_thread_configuration
 from a13n_harness_ui.voice import VoiceController
+from a13n_harness_ui.worker_followup import WORKER_FOLLOWUP_ID, WorkerFollowup
 
 _THREAD_CAPABILITY_ID = "a13n.harness-ui.thread-collaboration"
 _MAX_OUTPUT_CHARS = 64 * 1024
@@ -593,7 +594,12 @@ class ThreadToolController:
                     if await self._root_runs.active(thread_id) is not None:
                         break
                     try:
-                        await self._root_runs.submit_prompt(thread_id=thread_id, prompt=prompt, reject_deferred=True)
+                        await self._root_runs.submit_prompt(
+                            thread_id=thread_id,
+                            prompt=prompt,
+                            reject_deferred=True,
+                            run_capabilities=(WorkerFollowup(),) if not batch.messages else (),
+                        )
                         return
                     except HarnessUiError as exc:
                         if exc.code != "thread_run_active":
@@ -742,7 +748,12 @@ class ThreadToolController:
             )
         # Check again at admission in case an active Run suspended after the projection was read.
         receipt = await self._root_runs.submit_prompt(
-            thread_id=thread_id, prompt=prompt, reject_deferred=True, retain_run=retain_run, task_input=task_input
+            thread_id=thread_id,
+            prompt=prompt,
+            reject_deferred=True,
+            retain_run=retain_run,
+            task_input=task_input,
+            run_capabilities=(WorkerFollowup(),) if lifecycle_notice is not None else (),
         )
         return {"ok": True, "mode": "run", "receipt": receipt.model_dump(mode="json")}
 
@@ -1307,6 +1318,9 @@ class ThreadCollaborationCapability(AbstractModelContextCapability):
                 content_complete=False,
                 noun="Thread history page",
             )
+            followup = ctx.capabilities.get(WORKER_FOLLOWUP_ID)
+            if isinstance(followup, WorkerFollowup) and thread_id != self.source_thread_id:
+                followup.inspected = True
             return bounded
         except (HarnessUiError, ValueError) as exc:
             return thread_tool_failure(exc, "thread_get_failed")
