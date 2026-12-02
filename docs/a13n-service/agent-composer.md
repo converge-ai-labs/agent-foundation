@@ -9,6 +9,8 @@ Composer also configures providers and schedules, analyzes recorded model usage 
 
 ## Start Agent Composer
 
+Open **Ask Composer** below the workspace switcher to chat beside the page you are viewing. The input shows which page or resource your next message will reference. Remove the reference to ask a general question, or choose **Reference current page** after navigating. The first message starts a conversation. Close and reopen the panel to continue it, or choose **Open conversation** to answer approvals and private forms in the full conversation.
+
 To launch Composer, you need workspace `write` permission and at least one configured, enabled model.
 
 1. In Console, navigate to **Agents → Create with AI**.

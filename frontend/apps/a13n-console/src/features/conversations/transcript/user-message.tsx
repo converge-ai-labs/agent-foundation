@@ -1,5 +1,6 @@
 import { DisclosureSection } from "a13n-ui";
 import type { TFunction } from "i18next";
+import { readComposerReference } from "../../agents/composer-reference";
 import { useTranslation } from "react-i18next";
 import { JsonView } from "../../../shared/forms";
 import { MarkdownContent } from "../../../shared/markdown";
@@ -216,10 +217,19 @@ export function InputContent({
         ? [<AttachmentChip key={index} label={part.url} />]
         : [],
   );
+  const message = readComposerReference(inputText(input, fallback));
   const structured = parts.filter((part) => part.type === "json");
   return (
     <>
-      <div className={styles.prose}>{inputText(input, fallback)}</div>
+      <div className={styles.prose}>{message.text}</div>
+      {message.reference && (
+        <DisclosureSection
+          className={styles.inlineDisclosure}
+          title={<>{message.reference.label}</>}
+        >
+          <JsonView value={message.reference.value} />
+        </DisclosureSection>
+      )}
       {!!attachments.length && (
         <div className={styles.attachments}>{attachments}</div>
       )}

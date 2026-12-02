@@ -29,6 +29,7 @@ import { Empty } from "../../shared/collection";
 import { ErrorNotice, Loading } from "../../shared/feedback";
 import { IconTile } from "../../shared/identity";
 import { useIdempotency } from "../../shared/idempotency";
+import { useFullPageComposer } from "../agents/panel-context";
 import { AgentAvatar } from "../agents/avatar";
 import { prepareConversationAgent } from "../agents/prepare";
 import {
@@ -197,6 +198,7 @@ export function NewConversation() {
     (agent) => agent.preset_kind !== "finding",
   );
   const selected = enabled.find((agent) => agent.id === agentId);
+  useFullPageComposer(selected?.preset_kind === "composer");
   const defaultEnvironment = useComposerDefaultEnvironment(
     selected?.preset_kind === "composer" ? selected.id : undefined,
     options.revision || selected?.default_revision_id,
@@ -227,7 +229,10 @@ export function NewConversation() {
     </>
   );
   return (
-    <div className={styles.startPage}>
+    <div
+      className={styles.startPage}
+      data-composer-page={selected?.preset_kind === "composer" || undefined}
+    >
       <div className={styles.startColumn}>
         <header className={styles.startHeader}>
           <IconTile size={44}>

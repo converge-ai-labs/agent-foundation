@@ -1,3 +1,4 @@
+import { ComposerShortcut } from "../agents/workspace-composer";
 import { Button, FormField, Input } from "a13n-ui";
 
 import { ArrowLeftIcon, CaretDownIcon } from "@phosphor-icons/react";
@@ -115,6 +116,9 @@ export function SettingsLayout({
               <ArrowLeftIcon size={14} />
               {t("Back to workspace")}
             </Link>
+            {scope === "workspace" && (
+              <ComposerShortcut onClick={() => setNavigationOpen(false)} />
+            )}
             <FormField
               className={`min-w-0 w-full ${styles.search}`}
               label={t("Search settings")}

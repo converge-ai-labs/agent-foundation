@@ -5018,5 +5018,13 @@
   "Choose which models this agent can use for dynamic subagents.": "चुनें कि एजेंट गतिशील सबएजेंट के लिए कौन-से मॉडल उपयोग कर सकता है।",
   "No models selected.": "कोई मॉडल नहीं चुना गया है।",
   "Choose a non-realtime model as the default for subagents.": "सबएजेंट के डिफ़ॉल्ट के लिए गैर-रीयलटाइम मॉडल चुनें।",
-  "Describe the tasks this model is best for, such as fast exploration or deep coding.": "बताएँ कि यह मॉडल किन कामों के लिए सबसे अच्छा है, जैसे तेज़ खोजबीन या गहन कोडिंग।"
+  "Describe the tasks this model is best for, such as fast exploration or deep coding.": "बताएँ कि यह मॉडल किन कामों के लिए सबसे अच्छा है, जैसे तेज़ खोजबीन या गहन कोडिंग।",
+  "Composer": "Composer",
+  "Expand Composer": "Composer को विस्तृत करें",
+  "Restore side panel": "साइड पैनल बहाल करें",
+  "Agent Composer": "Agent Composer",
+  "Ask about this page or make a change in your workspace.": "इस पेज के बारे में पूछें या अपने वर्कस्पेस में बदलाव करें।",
+  "Continue in the full conversation": "पूरी बातचीत में जारी रखें",
+  "Remove reference": "संदर्भ हटाएँ",
+  "Reference current page": "मौजूदा पेज का संदर्भ दें"
 }

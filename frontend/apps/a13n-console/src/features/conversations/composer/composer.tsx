@@ -41,6 +41,7 @@ export function Composer({
   imageTypes,
   imageLimit = 0,
   options,
+  reference,
   primaryAction,
   stop,
   stopping = false,
@@ -68,6 +69,7 @@ export function Composer({
   imageLimit?: number;
   /** Option chips shown beside the attachment control. */
   options?: ReactNode;
+  reference?: ReactNode;
   /** Replaces the primary button while keyboard submission still sends a draft. */
   primaryAction?: {
     label: string;
@@ -206,6 +208,7 @@ export function Composer({
       }}
     >
       <fieldset disabled={disabled || busy} className={styles.fields}>
+        {reference}
         {textInput && (
           <Textarea
             ref={messageInput}

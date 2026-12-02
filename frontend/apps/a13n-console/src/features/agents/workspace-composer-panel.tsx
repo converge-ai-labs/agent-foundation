@@ -1,0 +1,313 @@
+import { Button } from "a13n-ui";
+import {
+  ArrowsOutSimpleIcon,
+  ArrowsInSimpleIcon,
+  LinkSimpleIcon,
+  PlusIcon,
+  SparkleIcon,
+  XIcon,
+} from "@phosphor-icons/react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
+import { useNavigate } from "react-router";
+import { useClient } from "../../auth/context";
+import { useWorkspace } from "../../layout/workspace";
+import { commandHeaders, data, type Schema } from "../../shared/api";
+import { ErrorNotice } from "../../shared/feedback";
+import { useIdempotency } from "../../shared/idempotency";
+import {
+  CONSOLE_SESSION_LABELS,
+  conversationKeys,
+  conversationQueries,
+  invalidateConversation,
+  isActiveRun,
+  runPath,
+} from "../conversations/api";
+import { Composer } from "../conversations/composer/composer";
+import { withComposerReference } from "./composer-reference";
+import { SessionAuthorsProvider } from "../conversations/message-authors";
+import { useRun } from "../conversations/queries";
+import {
+  SessionStreamProvider,
+  useSessionStream,
+} from "../conversations/session-stream";
+import { AttachmentChip } from "../conversations/transcript/attachment";
+import { HistoryTranscript } from "../conversations/transcript/history";
+import { RunEntry } from "../conversations/transcript/run-entry";
+import { useTranscriptScroll } from "../conversations/transcript/use-transcript-scroll";
+import type { ComposerReference } from "./panel-context";
+import styles from "./workspace-composer.module.css";
+
+export default function WorkspaceComposerPanel({
+  agentId,
+  initial,
+  initialReference,
+  wide,
+  onToggleWidth,
+  current,
+  open,
+  onClose,
+  onNew,
+}: {
+  agentId: string;
+  initial?: string;
+  initialReference?: ComposerReference;
+  wide: boolean;
+  onToggleWidth: () => void;
+  current?: ComposerReference;
+  open: boolean;
+  onClose: () => void;
+  onNew: () => void;
+}) {
+  const { t } = useTranslation();
+  const { workspace, basePath } = useWorkspace();
+  const client = useClient(),
+    cache = useQueryClient(),
+    navigate = useNavigate();
+  const [threadId, setThreadId] = useState("");
+  const [sending, setSending] = useState(false);
+  const [reference, setReference] = useState(initialReference);
+  const sourceRun = reference?.value.run_id;
+  const sourceThread = reference?.value.thread_id;
+  const position = useQuery({
+    ...conversationQueries(client, workspace.id).runs(
+      typeof sourceThread === "string" ? sourceThread : "",
+      { anchor: typeof sourceRun === "string" ? sourceRun : undefined },
+    ),
+    enabled:
+      open && typeof sourceThread === "string" && typeof sourceRun === "string",
+    select: (page) => page.items.find((item) => item.id === sourceRun)?.number,
+  });
+  const selectedReference =
+    reference && position.data != null
+      ? { ...reference, label: `Run #${position.data}` }
+      : reference;
+  const idempotency = useIdempotency();
+  const footer = useRef<HTMLDivElement>(null);
+  const threadQuery = useQuery({
+    ...conversationQueries(client, workspace.id).thread(threadId),
+    enabled: open && !!threadId,
+  });
+  const thread = threadQuery.data;
+  const runId = thread?.current_run_id ?? thread?.last_run_id;
+  const run = useRun(open ? runId : undefined);
+  const waiting = run.data?.status === "waiting";
+  const active = isActiveRun(run.data?.status) || !!thread?.current_run_id;
+  function expand() {
+    if (!thread) return;
+    onClose();
+    navigate(
+      runId
+        ? runPath(
+            basePath,
+            {
+              session_id: thread.session_id,
+              thread_id: thread.id,
+              run_id: runId,
+            },
+            "chat",
+          ) + "&follow=latest"
+        : `${basePath}/sessions/${thread.session_id}/threads/${thread.id}?view=chat`,
+    );
+  }
+  useEffect(() => {
+    if (open) footer.current?.querySelector("textarea")?.focus();
+  }, [open]);
+  async function submit(payload: Schema["MessagePayload"]) {
+    setSending(true);
+    try {
+      const input = withComposerReference(payload, selectedReference);
+      const api = client.workspace(workspace.id);
+      const message = { agent_id: agentId, input };
+      const session = {
+        labels: CONSOLE_SESSION_LABELS,
+        origin: { application: "a13n-console", name: "Console" },
+      };
+      const body = threadId ? message : { ...message, session };
+      const header = commandHeaders(idempotency.forBody({ threadId, body }));
+      const receipt = data(
+        threadId
+          ? await api.POST("/api/v1/threads/{thread_id}/inbox", {
+              params: { path: { thread_id: threadId }, header },
+              body,
+            })
+          : await api.POST("/api/v1/threads", { params: { header }, body }),
+      );
+      const keys = conversationKeys(workspace.id);
+      cache.setQueryData(keys.thread(receipt.thread.id), receipt.thread);
+      if (receipt.run)
+        cache.setQueryData(keys.run(receipt.run.id), receipt.run);
+      setThreadId(receipt.thread.id);
+      idempotency.reset();
+      void invalidateConversation(cache, workspace.id, {
+        sessionId: receipt.thread.session_id,
+        threadId: receipt.thread.id,
+        runId: receipt.run?.id,
+      });
+    } finally {
+      setSending(false);
+    }
+  }
+  return (
+    <>
+      <header className={styles.header}>
+        <SparkleIcon weight="duotone" size={20} className={styles.mark} />
+        <h2>{t("Composer")}</h2>
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          aria-label={t("New session")}
+          disabled={sending}
+          onClick={onNew}
+        >
+          <PlusIcon />
+        </Button>
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          aria-label={t(
+            thread
+              ? "Open conversation"
+              : wide
+                ? "Restore side panel"
+                : "Expand Composer",
+          )}
+          className={!thread ? "max-lg:hidden" : undefined}
+          disabled={sending}
+          onClick={thread ? expand : onToggleWidth}
+        >
+          {wide && !thread ? <ArrowsInSimpleIcon /> : <ArrowsOutSimpleIcon />}
+        </Button>
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          aria-label={t("Close")}
+          onClick={onClose}
+        >
+          <XIcon />
+        </Button>
+      </header>
+      {thread ? (
+        <div className={styles.stage} data-session-stage>
+          {open && (
+            <SessionStreamProvider
+              key={thread.id}
+              sessionId={thread.session_id}
+            >
+              <SessionAuthorsProvider sessionId={thread.session_id}>
+                <PanelTranscript runId={runId} thread={thread} />
+              </SessionAuthorsProvider>
+            </SessionStreamProvider>
+          )}
+        </div>
+      ) : (
+        <div className={styles.empty}>
+          <SparkleIcon size={28} weight="duotone" className={styles.mark} />
+          <p>{t("Ask about this page or make a change in your workspace.")}</p>
+        </div>
+      )}
+      <div className={styles.footer} ref={footer}>
+        <ErrorNotice error={threadQuery.error ?? run.error} />
+        {waiting && (
+          <Button className="mb-2" variant="outline" size="sm" onClick={expand}>
+            {t("Continue in the full conversation")}
+          </Button>
+        )}
+        <Composer
+          initial={
+            initial ? { content: [{ type: "text", text: initial }] } : undefined
+          }
+          agentName="Composer"
+          submit={submit}
+          submitDisabled={
+            active ||
+            waiting ||
+            !!thread?.archived_at ||
+            (!!threadId && !run.data)
+          }
+          reference={
+            <div className={styles.references}>
+              {reference && (
+                <AttachmentChip
+                  label={selectedReference?.label ?? reference.label}
+                  icon={<LinkSimpleIcon size={13} />}
+                  actions={
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      aria-label={t("Remove reference")}
+                      onClick={() => setReference(undefined)}
+                    >
+                      <XIcon />
+                    </Button>
+                  }
+                />
+              )}
+              {current &&
+                JSON.stringify(current.value) !==
+                  JSON.stringify(reference?.value) && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    onClick={() => setReference(current)}
+                  >
+                    <LinkSimpleIcon />
+                    {t("Reference current page")}
+                  </Button>
+                )}
+            </div>
+          }
+        />
+      </div>
+    </>
+  );
+}
+
+function PanelTranscript({
+  runId,
+  thread,
+}: {
+  runId?: string | null;
+  thread: Schema["ThreadView"];
+}) {
+  const content = useRef<HTMLDivElement>(null);
+  const scroll = useTranscriptScroll(content);
+  const stream = useSessionStream();
+  const { t } = useTranslation();
+  // Keep turns seen during this conversation on screen as each successor arrives.
+  const [turns, setTurns] = useState<string[]>([]);
+  const visible = runId && !turns.includes(runId) ? [...turns, runId] : turns;
+  if (turns !== visible) setTurns(visible);
+  return (
+    <div className={styles.turns} ref={content}>
+      <ErrorNotice error={stream?.error} retry={stream?.reconnect} />
+      {visible[0] && (
+        <HistoryTranscript
+          runId={visible[0]}
+          thread={thread}
+          level="chat"
+          preservePosition={scroll.preservePosition}
+          jumpToDock={scroll.jumpToLatest}
+        />
+      )}
+      {visible.map((id) => (
+        <RunEntry
+          key={id}
+          runId={id}
+          thread={thread}
+          level="chat"
+          preservePosition={scroll.preservePosition}
+          jumpToDock={scroll.jumpToLatest}
+        />
+      ))}
+      {scroll.showJump && (
+        <Button size="sm" variant="ghost" onClick={scroll.jumpToLatest}>
+          {t("Jump to latest")}
+        </Button>
+      )}
+    </div>
+  );
+}

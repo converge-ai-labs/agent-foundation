@@ -281,6 +281,22 @@ async def journey(api: Workspace, model: ScriptedModel, image: str, model_key: s
         await retire(api, identifier)
 
 
+async def wait_for_public_readiness(client: httpx2.AsyncClient) -> None:
+    """Wait for the kind NodePort to route to a ready Control Pod after rollout."""
+
+    async def ready() -> bool:
+        try:
+            response = await client.get("/readyz", timeout=3)
+        except httpx2.TransportError:
+            return False
+        if response.status_code == 503:
+            return False
+        expect(response, 200)
+        return True
+
+    await eventually(ready)
+
+
 @asynccontextmanager
 async def deployment_api(workspace_name: str):
     """Sign in once and provide an isolated workspace for the deployment journey."""
@@ -288,7 +304,7 @@ async def deployment_api(workspace_name: str):
     async with httpx2.AsyncClient(
         base_url=k8s.CONSOLE_URL, headers={"Origin": k8s.CONSOLE_URL}, trust_env=False, timeout=30
     ) as client:
-        expect(await client.get("/readyz"), 200)
+        await wait_for_public_readiness(client)
         console = await client.get("/login")
         assert console.status_code == 200 and console.headers["content-type"].startswith("text/html")
         assert expect(await client.get("/api/v1/auth/configuration"), 200)["initialized"]
@@ -325,7 +341,7 @@ async def verify_same_image_upgrade(api: Workspace, model: ScriptedModel, deploy
     )
     assert release["version"] == 2 and release["info"]["status"] == "deployed", release
     k8s.kubectl("wait", "--for=condition=complete", "job/a13n-a13n-migrate-2", "--timeout=60s")
-    expect(await client.get("/readyz"), 200)
+    await wait_for_public_readiness(client)
     after = expect(await client.get("/api/v1/auth/session"), 200)
     assert before["user"]["id"] == after["user"]["id"]
     if deployment.get("browser_image"):

@@ -1,13 +1,17 @@
+import { composerReference, type ComposerTarget } from "./composer-reference";
+export type { ComposerTarget } from "./composer-reference";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useContext, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useLocation, useNavigate } from "react-router";
 import { useClient } from "../../auth/context";
 import { useWorkspace } from "../../layout/workspace";
 import { ApiError } from "../../service-client";
-import { allPages, data, type Schema } from "../../shared/api";
+import { allPages, data } from "../../shared/api";
 import { modelApi } from "../models/api";
 import { AddModel } from "../models/add-model";
+
+import { ComposerPanelContext, type ComposerReference } from "./panel-context";
 
 function modelRequired(error: unknown) {
   return (
@@ -17,35 +21,20 @@ function modelRequired(error: unknown) {
   );
 }
 
-/** The selected resource or usage window a Composer conversation starts from. */
-export type ComposerTarget =
-  | {
-      agent: Pick<Schema["Agent"], "id" | "name">;
-      revision: Pick<Schema["AgentRevision"], "id" | "number">;
-      context?: string;
-    }
-  | {
-      kind: "usage";
-      start: string;
-      end: string;
-      timezone: string;
-      principal_id?: string;
-      agent_id?: string;
-      group_by: string;
-      metric: string;
-    }
-  | {
-      kind: "webhooks" | "credentials";
-      resource_id?: string;
-    };
-
 /**
  * Agent Composer is the workspace's composer preset. Writers
  * prepare it, which creates it or brings it up to date, before conversing;
  * other runners converse with it once it exists. A conversation about an
  * existing agent opens with a first message naming it, which the user sends.
  */
-export function useAgentComposer() {
+export function useAgentComposer(
+  onReady?: (
+    agentId: string,
+    reference?: ComposerReference,
+    message?: string,
+  ) => void,
+) {
+  const panel = useContext(ComposerPanelContext);
   const { t } = useTranslation(),
     client = useClient(),
     cache = useQueryClient(),
@@ -69,6 +58,8 @@ export function useAgentComposer() {
   });
   const converse = (agentId: string, target?: ComposerTarget) => {
     const search = new URLSearchParams({ agent: agentId });
+    let reference: ComposerReference | undefined;
+    let initial: string | undefined;
     if (target) {
       const agentTarget = "agent" in target;
       const message = agentTarget
@@ -88,17 +79,16 @@ export function useAgentComposer() {
                 ? "Help me configure and diagnose Webhooks."
                 : "Help me manage environment credentials and check Session application.",
           );
-      const context = agentTarget
-        ? { agent_id: target.agent.id, base_revision_id: target.revision.id }
-        : target;
+      initial = message;
+      reference = composerReference(target, location.pathname, workspace.id, t);
       search.set(
         "message",
-        message +
-          `\n\nConsole context: ${JSON.stringify({ page: location.pathname, workspace_id: workspace.id, ...context })}` +
-          (agentTarget && target.context ? `\n\n${target.context}` : ""),
+        message + `\n\nConsole context: ${JSON.stringify(reference.value)}`,
       );
     }
-    navigate(`${basePath}/sessions/new?${search}`);
+    const open = onReady ?? panel?.launch;
+    if (open) open(agentId, reference, initial);
+    else navigate(`${basePath}/sessions/new?${search}`);
   };
   const prepare = useMutation({
     mutationFn: async (_target?: ComposerTarget) => {

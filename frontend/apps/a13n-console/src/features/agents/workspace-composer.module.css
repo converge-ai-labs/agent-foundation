@@ -1,0 +1,115 @@
+.shell {
+  display: flex;
+  align-items: flex-start;
+  min-height: 100dvh;
+}
+.workspace {
+  flex: 1;
+  min-width: 0;
+}
+.panel {
+  position: sticky;
+  top: 0;
+  height: 100dvh;
+  width: clamp(360px, 30vw, 520px);
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--a13n-canvas);
+  border-inline-start: 1px solid var(--a13n-border-soft);
+}
+.panel[hidden] {
+  display: none;
+}
+.shortcut {
+  justify-content: flex-start;
+  width: 100%;
+  color: var(--a13n-text);
+}
+.shortcut svg,
+.mark {
+  color: var(--a13n-signal);
+}
+.shortcut[data-open="true"] {
+  background: var(--a13n-selected);
+}
+.shortcut[data-compact="true"] {
+  justify-content: center;
+}
+.header {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-height: 56px;
+  padding: 8px 12px 8px 18px;
+  border-bottom: 1px solid var(--a13n-border-soft);
+}
+.header h2 {
+  flex: 1;
+  margin-inline-start: 6px;
+  font-size: 15px;
+  font-weight: 600;
+}
+.stage {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+.turns {
+  display: grid;
+  gap: 20px;
+  min-width: 0;
+  padding: 20px 16px;
+  overflow-wrap: anywhere;
+}
+.empty {
+  flex: 1;
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: 12px;
+  padding: 24px;
+  text-align: center;
+}
+.empty p {
+  max-width: 29ch;
+  color: var(--a13n-secondary);
+  font-size: 14px;
+}
+.footer {
+  flex: none;
+  padding: 12px;
+  padding-bottom: max(12px, env(safe-area-inset-bottom));
+}
+.references {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  padding: 4px 6px 6px;
+  min-width: 0;
+}
+.references > * {
+  max-width: 100%;
+}
+@media (max-width: 1023.98px) {
+  .shell[data-open="true"] > .workspace {
+    display: none;
+  }
+  .panel {
+    width: 100%;
+    border: 0;
+  }
+}
+
+.shell[data-wide="true"] > .workspace {
+  display: none;
+}
+.shell[data-wide="true"] > .panel {
+  width: 100%;
+  border: 0;
+}
+.shell[data-wide="true"] :is(.turns, .footer) {
+  width: min(100%, 760px);
+  margin-inline: auto;
+}

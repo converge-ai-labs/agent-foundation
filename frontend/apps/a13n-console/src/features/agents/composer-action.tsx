@@ -1,3 +1,6 @@
+import { composerReference } from "./composer-reference";
+import { useLocation } from "react-router";
+import { useComposerPageReference } from "./panel-context";
 import { Button } from "a13n-ui";
 import { useTranslation } from "react-i18next";
 import { useWorkspace } from "../../layout/workspace";
@@ -12,6 +15,11 @@ export function ComposerAction({ target }: { target: ComposerTarget }) {
 function AvailableComposerAction({ target }: { target: ComposerTarget }) {
   const composer = useAgentComposer();
   const { t } = useTranslation();
+  const { workspace } = useWorkspace();
+  const { pathname } = useLocation();
+  useComposerPageReference(
+    composerReference(target, pathname, workspace.id, t),
+  );
   return (
     <>
       <Button
