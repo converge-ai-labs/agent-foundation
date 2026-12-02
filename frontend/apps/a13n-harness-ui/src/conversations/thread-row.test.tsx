@@ -88,6 +88,7 @@ function mount({
   worker = false,
   activeWorkerCount = 0,
   secondRow = false,
+  path,
 }: {
   archived?: boolean;
   running?: boolean;
@@ -99,6 +100,7 @@ function mount({
   worker?: boolean;
   activeWorkerCount?: number;
   secondRow?: boolean;
+  path?: string;
 } = {}) {
   const row = {
     pending_decision: null,
@@ -126,7 +128,9 @@ function mount({
     <QueryClientProvider client={queries}>
       <TransportContext value={createTransport("test", () => {})}>
         <MemoryRouter
-          initialEntries={[selected ? "/threads/thread-one" : "/settings"]}
+          initialEntries={[
+            path ?? (selected ? "/threads/thread-one" : "/settings"),
+          ]}
         >
           <NewConversationDrafts value={newDrafts}>
             <ResultsContext value={results}>
@@ -738,3 +742,118 @@ it.each(["right-click", "three-dot button"])(
     );
   },
 );
+
+it("previews Coordinator workers, blocks active workers, refreshes races, and deletes in one confirmed action", async () => {
+  let workerCount = 2;
+  let activeWorkers = 1;
+  let digest = "a".repeat(64);
+  let rejectRace = true;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (request: Request) => {
+      requests.push(request.clone());
+      const url = new URL(request.url);
+      if (url.pathname === "/api/threads/thread-one/deletion") {
+        return new Response(
+          JSON.stringify({
+            thread_id: "thread-one",
+            expected_version: 3,
+            worker_count: workerCount,
+            active_worker_count: activeWorkers,
+            workers_digest: digest,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (request.method === "DELETE") {
+        if (rejectRace) {
+          rejectRace = false;
+          workerCount = 3;
+          digest = "b".repeat(64);
+          return new Response(
+            JSON.stringify({
+              error: {
+                code: "thread_workers_conflict",
+                message:
+                  "This Coordinator's worker chats changed. Review them before deleting.",
+              },
+            }),
+            { status: 409, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        return new Response(
+          JSON.stringify(["thread-one", "worker-1", "worker-2", "worker-3"]),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response("{}", {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }),
+  );
+
+  const draft = newDrafts.get(new Map());
+  draft.coordinatorThreadId = "thread-one";
+  draft.composer.doc.getText("text").insert(0, "Unsent worker prompt");
+
+  mount({ coordinator: true, path: "/threads/worker-2" });
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "Actions for Example" }));
+  await user.click(
+    await screen.findByRole("menuitem", { name: "Delete chat" }),
+  );
+
+  const dialog = await screen.findByRole("dialog", { name: "Delete chat?" });
+  await within(dialog).findByText(/1 worker chat is still running/);
+  expect(dialog.textContent).toContain("2 worker chats it manages");
+  const blockedButton = within(dialog).getByRole("button", {
+    name: "Delete chat and 2 workers",
+  });
+  expect((blockedButton as HTMLButtonElement).disabled).toBe(true);
+
+  // Cancelling leaves chats and runs untouched.
+  await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+  expect(requests.filter((r) => r.method === "DELETE")).toHaveLength(0);
+
+  // Reopen; refresh after worker settles, hit a worker-set race, then confirm fresh set.
+  await user.click(screen.getByRole("button", { name: "Actions for Example" }));
+  await user.click(
+    await screen.findByRole("menuitem", { name: "Delete chat" }),
+  );
+  const reopened = await screen.findByRole("dialog", { name: "Delete chat?" });
+  await within(reopened).findByText(/1 worker chat is still running/);
+  activeWorkers = 0;
+  await user.click(within(reopened).getByRole("button", { name: "Refresh" }));
+  await waitFor(() =>
+    expect(within(reopened).queryByText(/still running/)).toBeNull(),
+  );
+
+  await user.click(
+    within(reopened).getByRole("button", { name: "Delete chat and 2 workers" }),
+  );
+  await within(reopened).findByText(
+    "This Coordinator's worker chats changed. Review them before deleting.",
+  );
+  await within(reopened).findByRole("button", {
+    name: "Delete chat and 3 workers",
+  });
+  expect(reopened.textContent).toContain("3 worker chats it manages");
+
+  await user.click(
+    within(reopened).getByRole("button", { name: "Delete chat and 3 workers" }),
+  );
+  await waitFor(() =>
+    expect(screen.getByLabelText("Location").textContent).toBe("/new"),
+  );
+  const deletes = requests.filter((r) => r.method === "DELETE");
+  expect(deletes).toHaveLength(2);
+  const finalUrl = new URL(deletes[1].url);
+  expect(finalUrl.searchParams.get("expected_version")).toBe("3");
+  expect(finalUrl.searchParams.get("delete_workers")).toBe("true");
+  expect(finalUrl.searchParams.get("workers_digest")).toBe("b".repeat(64));
+  expect(newDrafts.current?.coordinatorThreadId).toBeUndefined();
+  expect(values(newDrafts.current!.composer.doc).prompt).toBe(
+    "Unsent worker prompt",
+  );
+});
