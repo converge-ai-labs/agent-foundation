@@ -826,7 +826,7 @@ def test_harness_keeps_full_discovery_and_native_browser_coverage() -> None:
     assert unit["if"] == "matrix.name == 'tests' || matrix.name == 'Windows'"
     assert "scripts/run_python_tests.py" in unit["run"]
     assert "--workers 4 packages/a13n-harness/tests" in unit["run"]
-    assert unit["env"]["PYTEST_ADDOPTS"] == "-vv --junitxml=test-results/harness.xml --durations=30 -r a"
+    assert unit["env"]["PYTEST_ADDOPTS"] == "-q --junitxml=test-results/harness.xml --durations=30 -r a"
     browser = next(step for step in steps if step.get("name") == "Test native Chromium browser workflows")
     assert browser["if"] == "matrix.name == 'browser'"
     assert "test_browser_cdp_native.py" in browser["run"] and "test_browser_workflows_native.py" in browser["run"]
@@ -975,3 +975,13 @@ def test_setup_uv_caches_set_explicit_cache_suffix() -> None:
                     if uv_python:
                         assert uv_python in suffix, (path.name, job_name, suffix, uv_python)
     assert cached_steps >= 20
+
+
+def test_core_distribution_build_has_one_ci_owner():
+    harness = yaml.safe_load((WORKFLOWS / "ci-a13n-harness.yml").read_text())
+    stream = yaml.safe_load((WORKFLOWS / "ci-a13n-stream-protocol.yml").read_text())
+    harness_steps = harness["jobs"]["harness"]["steps"]
+    stream_steps = stream["jobs"]["protocol"]["steps"]
+    assert not any("uv build --package a13n-harness" in step.get("run", "") for step in harness_steps)
+    assert any("uv build --package a13n-harness" in step.get("run", "") for step in stream_steps)
+    assert any("--require-local-dependencies" in step.get("run", "") for step in stream_steps)

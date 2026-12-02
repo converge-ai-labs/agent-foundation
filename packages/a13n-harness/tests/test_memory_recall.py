@@ -96,7 +96,7 @@ async def _observed(executable: Any, prompt: str) -> list[dict[str, Any]]:
 
 
 async def _hang(operation: str) -> None:
-    await asyncio.sleep(60)
+    await asyncio.Event().wait()
 
 
 async def _fail(operation: str) -> None:
