@@ -8,11 +8,12 @@ import sys
 from pathlib import Path
 
 import pytest
+import yaml
 from a13n_harness_ui.app import open_harness_ui_app
 from a13n_harness_ui.cli import CliRequest
 from a13n_harness_ui.composition import AgentCompositionResolver
 from a13n_harness_ui.configuration import load_harness_ui_configuration
-from a13n_harness_ui.configuration.setup import SetupSelection, publish_setup
+from a13n_harness_ui.configuration.setup import SetupSelection, preview_setup
 from a13n_harness_ui.extensions import HarnessUiExtensionCatalog
 from a13n_harness_ui.interactive.backend import SessionBackend
 from a13n_harness_ui.interactive.commands import Command, CommandRegistry
@@ -213,6 +214,10 @@ for arguments in {invocations!r}:
     assert not (tmp_path / ".a13n-harness-ui").exists()
 
 
+_STARTER_FILES: dict[bool, tuple[tuple[str, str], ...]] = {}
+_PROJECT_RESOURCE = "projects/project-local.yaml"
+
+
 async def _seed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, shell_review: bool = False) -> Path:
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
@@ -223,19 +228,31 @@ async def _seed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, shell_review
     _codex_login_file(datetime.now(UTC) + timedelta(days=1))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
     path = tmp_path / "config" / "a13n-harness-ui.yaml"
-    selection = SetupSelection(
-        model=prepare_model(
-            ModelRecipeRequest(connection="codex", model_id="gpt-5.6-sol", settings={"thinking": "high"})
-        ),
-        default_agent="agent-codex",
-        project="project-local",
-        project_path=str(tmp_path),
-        environment_profile="environment-native",
-        shell_review=shell_review,
-    )
-    validate = AgentCompositionResolver(HarnessUiExtensionCatalog()).validate_generation
-    result = await publish_setup(path, selection, validate_candidate=validate)
-    assert result.completed
+    # Setup tests cover validating and publishing the starter configuration. The
+    # consumers of this helper need independent, already-configured workspaces.
+    if shell_review not in _STARTER_FILES:
+        selection = SetupSelection(
+            model=prepare_model(
+                ModelRecipeRequest(connection="codex", model_id="gpt-5.6-sol", settings={"thinking": "high"})
+            ),
+            default_agent="agent-codex",
+            project="project-local",
+            project_path=str(tmp_path),
+            environment_profile="environment-native",
+            shell_review=shell_review,
+        )
+        validate = AgentCompositionResolver(HarnessUiExtensionCatalog()).validate_generation
+        preview = await preview_setup(path, selection, validate_candidate=validate)
+        _STARTER_FILES[shell_review] = tuple(preview.files.items())
+    for name, content in _STARTER_FILES[shell_review]:
+        if name == _PROJECT_RESOURCE:
+            project = yaml.safe_load(content)
+            project["name"] = tmp_path.name
+            project["roots"][0]["path"] = str(tmp_path)
+            content = yaml.safe_dump(project, sort_keys=False, allow_unicode=True)
+        destination = path.parent / name
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(content.encode("utf-8"))
     return path
 
 
@@ -386,7 +403,7 @@ async def test_session_overrides_capture_native_context_and_resume(
 
         from a13n_harness_ui.interactive.shell import CliShell
         from prompt_toolkit.application import create_app_session
-        from prompt_toolkit.input import create_pipe_input
+        from prompt_toolkit.input import DummyInput
         from prompt_toolkit.output import DummyOutput
 
         original_get = app.get_thread
@@ -395,7 +412,7 @@ async def test_session_overrides_capture_native_context_and_resume(
         await resumed.initialize()
         spy.assert_awaited_once_with(thread_id)
         assert resumed.resumed_transcript is not None
-        with create_pipe_input(), create_app_session(output=DummyOutput()):
+        with create_app_session(input=DummyInput(), output=DummyOutput()):
             shell = CliShell(CliRequest(thread_id=thread_id), status=resumed.status)
             shell.backend = resumed
             shell._restore_resumed_history()
