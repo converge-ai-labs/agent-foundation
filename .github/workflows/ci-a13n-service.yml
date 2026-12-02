@@ -307,7 +307,8 @@ jobs:
           DESKTOP_PACKAGES: xvfb openbox xauth x11vnc websockify
         run: |
           sudo apt-get update
-          archives=$(apt-get -o Acquire::ForceHash=sha256 --print-uris --yes --no-install-recommends install $DESKTOP_PACKAGES)
+          IFS=' ' read -r -a packages <<< "$DESKTOP_PACKAGES"
+          archives=$(apt-get -o Acquire::ForceHash=sha256 --print-uris --yes --no-install-recommends install "${packages[@]}")
           manifest="$RUNNER_TEMP/service-desktop-debs.sha256"
           printf '%s\n' "$archives" | awk '/^\047/ {
             if ($2 !~ /^[[:alnum:]._%+~:-]+\.deb$/ || $4 !~ /^SHA256:[[:xdigit:]]+$/ || length($4) != 71) exit 1
@@ -339,8 +340,9 @@ jobs:
               rm -f -- "$archive"
             fi
           done < "$manifest"
-          sudo apt-get -o "Dir::Cache::archives=$archives" install --download-only --no-install-recommends -y $DESKTOP_PACKAGES
-          sudo apt-get -o "Dir::Cache::archives=$archives" install --no-download --no-install-recommends -y $DESKTOP_PACKAGES
+          IFS=' ' read -r -a packages <<< "$DESKTOP_PACKAGES"
+          sudo apt-get -o "Dir::Cache::archives=$archives" install --download-only --no-install-recommends -y "${packages[@]}"
+          sudo apt-get -o "Dir::Cache::archives=$archives" install --no-download --no-install-recommends -y "${packages[@]}"
           sudo chown -R "$(id -u):$(id -g)" "$archives"
 
       - name: Test native Browser lifecycle and Service assets
