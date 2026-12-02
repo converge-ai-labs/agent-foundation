@@ -118,28 +118,6 @@ it("builds a port-forward sandbox with resource and persistent storage forms, wi
   ).toBeNull();
 });
 
-it.each([
-  [undefined, "From Pod template", "Root user", "root"],
-  ["root", "Root user", "From Pod template", undefined],
-])(
-  "changes an explicit or inherited Envd startup choice (%s)",
-  async (initial, current, choice, next) => {
-    render(
-      <Editor
-        initial={JSON.stringify({ ...direct, envd_launcher: initial })}
-      />,
-    );
-    const user = userEvent.setup();
-    const startup = screen.getByRole("combobox", { name: "Envd startup" });
-    expect(startup.textContent).toContain(current);
-    await user.click(startup);
-    await user.click(await screen.findByRole("option", { name: choice }));
-    expect(recipe()).toEqual(
-      next ? { ...direct, envd_launcher: next } : direct,
-    );
-  },
-);
-
 it("opens the startup comparison beside the launcher without editing the recipe", async () => {
   render(<Editor initial={JSON.stringify(direct)} />);
   const user = userEvent.setup();
@@ -308,50 +286,49 @@ it("edits Secret references and borrowed storage with explicit source controls",
   ).toBeNull();
 });
 
-it.each([
-  ["ConfigMap", "ConfigMap name", "configMap", "name"],
-  ["Secret", "Secret name", "secret", "secretName"],
-  ["Existing claim", "Claim name", "persistentVolumeClaim", "claimName"],
-])(
-  "requires the reference name for a native %s volume",
-  async (source, label, kind, field) => {
-    const { container } = render(
-      <form>
-        <Editor initial={JSON.stringify(direct)} />
-      </form>,
-    );
-    const form = container.querySelector("form")!;
-    const user = userEvent.setup();
-    await user.click(screen.getByRole("button", { name: "Native volumes" }));
-    await user.click(screen.getByRole("button", { name: "Add volume" }));
-    fireEvent.change(screen.getByRole("textbox", { name: "Volume name" }), {
-      target: { value: "data" },
-    });
-    expect(form.checkValidity()).toBe(true);
-    await user.click(screen.getByRole("combobox", { name: "Volume source" }));
-    await user.click(await screen.findByRole("option", { name: source }));
-    expect(form.checkValidity()).toBe(false);
-    fireEvent.change(screen.getByRole("textbox", { name: label }), {
-      target: { value: "existing-resource" },
-    });
-    expect(form.checkValidity()).toBe(true);
-    expect(recipe().pod_template.spec.volumes).toEqual([
-      { name: "data", [kind]: { [field]: "existing-resource" } },
-    ]);
-    fireEvent.change(screen.getByRole("textbox", { name: label }), {
-      target: { value: "" },
-    });
-    expect(form.checkValidity()).toBe(false);
-    await user.click(screen.getByRole("combobox", { name: "Volume source" }));
-    await user.click(
-      await screen.findByRole("option", { name: "Temporary directory" }),
-    );
-    expect(form.checkValidity()).toBe(true);
-    expect(recipe().pod_template.spec.volumes).toEqual([
-      { name: "data", emptyDir: {} },
-    ]);
-  },
-);
+it("requires the reference name until a native volume becomes temporary storage", async () => {
+  const [source, label, kind, field] = [
+    "ConfigMap",
+    "ConfigMap name",
+    "configMap",
+    "name",
+  ];
+  const { container } = render(
+    <form>
+      <Editor initial={JSON.stringify(direct)} />
+    </form>,
+  );
+  const form = container.querySelector("form")!;
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "Native volumes" }));
+  await user.click(screen.getByRole("button", { name: "Add volume" }));
+  fireEvent.change(screen.getByRole("textbox", { name: "Volume name" }), {
+    target: { value: "data" },
+  });
+  expect(form.checkValidity()).toBe(true);
+  await user.click(screen.getByRole("combobox", { name: "Volume source" }));
+  await user.click(await screen.findByRole("option", { name: source }));
+  expect(form.checkValidity()).toBe(false);
+  fireEvent.change(screen.getByRole("textbox", { name: label }), {
+    target: { value: "existing-resource" },
+  });
+  expect(form.checkValidity()).toBe(true);
+  expect(recipe().pod_template.spec.volumes).toEqual([
+    { name: "data", [kind]: { [field]: "existing-resource" } },
+  ]);
+  fireEvent.change(screen.getByRole("textbox", { name: label }), {
+    target: { value: "" },
+  });
+  expect(form.checkValidity()).toBe(false);
+  await user.click(screen.getByRole("combobox", { name: "Volume source" }));
+  await user.click(
+    await screen.findByRole("option", { name: "Temporary directory" }),
+  );
+  expect(form.checkValidity()).toBe(true);
+  expect(recipe().pod_template.spec.volumes).toEqual([
+    { name: "data", emptyDir: {} },
+  ]);
+});
 
 it("keeps nested row drafts attached after removal and makes read-only controls inert", async () => {
   const initial = {

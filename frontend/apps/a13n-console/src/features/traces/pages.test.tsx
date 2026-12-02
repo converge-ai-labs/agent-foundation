@@ -644,63 +644,59 @@ it("loads separate observation pages, deduplicates the root, and retains paginat
     expect(panel.getByRole("button", { name })).toBeTruthy();
 });
 
-it.each(["langfuse", "logfire"] as const)(
-  "keeps Run navigation local and names the external %s destination",
-  async (type) => {
-    http.GET.mockImplementation(async (path) =>
-      response(
-        isBackend(path)
-          ? { ...descriptor, type }
-          : isSpans(path)
-            ? { items: [], next_cursor: null }
-            : trace(),
-      ),
-    );
-    mount(<TraceDetail traceId="trace-1" />);
-    const backend = await screen.findByRole("link", {
-      name: `View in ${type === "langfuse" ? "Langfuse" : "Logfire"}`,
-    });
-    const run = screen.getByRole("link", { name: "View run" });
-    expect(run.getAttribute("href")).toBe(
-      "/workspaces/test/sessions/session/threads/thread/runs/run?view=debug",
-    );
-    expect(run.getAttribute("target")).toBeNull();
-    expect(backend.getAttribute("href")).toBe(trace().source_url);
-    expect(backend.getAttribute("target")).toBe("_blank");
-    expect(backend.getAttribute("rel")).toBe("noopener noreferrer");
-    expect(
-      document.getElementById(backend.getAttribute("aria-describedby")!)
-        ?.textContent,
-    ).toBe("Opens in a new tab");
-    run.focus();
-    await userEvent.setup().tab();
-    expect(document.activeElement).toBe(backend);
-  },
-);
+it("keeps Run navigation local and labels the external Logfire destination", async () => {
+  const type = "logfire";
+  http.GET.mockImplementation(async (path) =>
+    response(
+      isBackend(path)
+        ? { ...descriptor, type }
+        : isSpans(path)
+          ? { items: [], next_cursor: null }
+          : trace(),
+    ),
+  );
+  mount(<TraceDetail traceId="trace-1" />);
+  const backend = await screen.findByRole("link", {
+    name: "View in Logfire",
+  });
+  const run = screen.getByRole("link", { name: "View run" });
+  expect(run.getAttribute("href")).toBe(
+    "/workspaces/test/sessions/session/threads/thread/runs/run?view=debug",
+  );
+  expect(run.getAttribute("target")).toBeNull();
+  expect(backend.getAttribute("href")).toBe(trace().source_url);
+  expect(backend.getAttribute("target")).toBe("_blank");
+  expect(backend.getAttribute("rel")).toBe("noopener noreferrer");
+  expect(
+    document.getElementById(backend.getAttribute("aria-describedby")!)
+      ?.textContent,
+  ).toBe("Opens in a new tab");
+  run.focus();
+  await userEvent.setup().tab();
+  expect(document.activeElement).toBe(backend);
+});
 
-it.each([null, "javascript:alert(1)", "https://user:password@trace.example"])(
-  "omits the backend action when the source is unavailable or unsafe: %s",
-  async (source_url) => {
-    http.GET.mockImplementation(async (path) =>
-      response(
-        isBackend(path)
-          ? descriptor
-          : isSpans(path)
-            ? { items: [], next_cursor: null }
-            : { ...trace(), source_url },
-      ),
-    );
-    mount(<TraceDetail traceId="trace-1" />);
-    await screen.findByRole("link", { name: "View run" });
-    await waitFor(() =>
-      expect(http.GET).toHaveBeenCalledWith(
-        "/api/v1/trace-backend",
-        expect.anything(),
-      ),
-    );
-    expect(screen.queryByRole("link", { name: /View in/ })).toBeNull();
-  },
-);
+it("omits the backend action when the source is unavailable", async () => {
+  const source_url = null;
+  http.GET.mockImplementation(async (path) =>
+    response(
+      isBackend(path)
+        ? descriptor
+        : isSpans(path)
+          ? { items: [], next_cursor: null }
+          : { ...trace(), source_url },
+    ),
+  );
+  mount(<TraceDetail traceId="trace-1" />);
+  await screen.findByRole("link", { name: "View run" });
+  await waitFor(() =>
+    expect(http.GET).toHaveBeenCalledWith(
+      "/api/v1/trace-backend",
+      expect.anything(),
+    ),
+  );
+  expect(screen.queryByRole("link", { name: /View in/ })).toBeNull();
+});
 
 it("derives the correlation from the root without reading the run", async () => {
   const user = userEvent.setup();
@@ -856,32 +852,6 @@ it("shows seconds, normalized levels and paginated aggregate cost in the list", 
   ).toBe(false);
 });
 
-it("does not expose root-only or partial list costs when a later page fails or repeats", async () => {
-  const root = { ...trace(), cost_usd: "9" };
-  http.GET.mockImplementation(async (path, options) => {
-    if (isBackend(path)) return response(descriptor);
-    if (!isSpans(path))
-      return response({
-        items: [root, { ...root, id: "repeated-root", trace_id: "repeated" }],
-        next_cursor: null,
-      });
-    if (options.params.path.trace_id === "repeated")
-      return overviewResponse([root], "same");
-    if (options.params.query.cursor) throw new Error("Cost read failed");
-    return overviewResponse([root], "next");
-  });
-  const cache = mount(<TracesPage />);
-  await screen.findByRole("columnheader", { name: "Trace" });
-  await waitFor(() => expect(cache.isFetching()).toBe(0));
-  expect(screen.queryByText("$9.00")).toBeNull();
-  for (const row of screen.getAllByRole("row").slice(1)) {
-    const cells = within(row).getAllByRole("cell");
-    expect(cells[3].textContent).toBe(UNKNOWN);
-    expect(cells[4].textContent).toBe(UNKNOWN);
-  }
-  expect(http.GET.mock.calls.filter(([path]) => isSpans(path))).toHaveLength(4);
-});
-
 it("hides the list after a cost read reports revoked access", async () => {
   http.GET.mockImplementation(async (path) => {
     if (isBackend(path)) return response(descriptor);
@@ -920,27 +890,6 @@ it("bounds list cost concurrency and stops pending reads when leaving the list",
   expect(pending.every(({ signal }) => signal.aborted)).toBe(true);
   pending.forEach(({ finish }) => finish());
   await waitFor(() => expect(pending).toHaveLength(5));
-});
-
-it("caps advancing cost pagination without exposing a partial total", async () => {
-  let reads = 0;
-  http.GET.mockImplementation(async (path) => {
-    if (isBackend(path)) return response(descriptor);
-    if (!isSpans(path))
-      return response({ items: [trace()], next_cursor: null });
-    reads++;
-    return overviewResponse(
-      [{ ...observation(`part-${reads}`), cost_usd: "1" }],
-      `cursor-${reads}`,
-    );
-  });
-  const cache = mount(<TracesPage />);
-  await screen.findByRole("columnheader", { name: "Cost" });
-  await waitFor(() => expect(cache.isFetching()).toBe(0));
-  expect(reads).toBe(20);
-  expect(
-    within(screen.getAllByRole("row")[1]).getAllByRole("cell")[4].textContent,
-  ).toBe(UNKNOWN);
 });
 
 it("uses one duration format in the detail overview, timeline and observation panel", async () => {

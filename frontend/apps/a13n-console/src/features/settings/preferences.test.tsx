@@ -1,5 +1,11 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useEffect, type ReactNode } from "react";
 import { I18nextProvider, useTranslation } from "react-i18next";
@@ -44,12 +50,15 @@ async function mountSettings(children?: ReactNode) {
       {children}
     </I18nextProvider>,
   );
-  const user = userEvent.setup();
   return {
     ...view,
     async selectLanguage(name: string) {
-      await user.click(screen.getByRole("combobox"));
-      await user.click(await screen.findByRole("option", { name }));
+      const trigger = view.getByRole("combobox");
+      fireEvent.keyDown(trigger, { key: "ArrowDown" });
+      const option = await screen.findByRole("option", { name });
+      fireEvent.pointerDown(option, { pointerType: "mouse" });
+      fireEvent.click(option);
+      expect(trigger.getAttribute("aria-expanded")).toBe("false");
     },
   };
 }

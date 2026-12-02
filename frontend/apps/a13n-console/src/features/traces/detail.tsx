@@ -1,3 +1,4 @@
+import { backendName, safeTraceSource } from "./source-link";
 import { Button, ChoiceField, DisclosureSection, useMediaQuery } from "a13n-ui";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useId, useState } from "react";
@@ -20,7 +21,7 @@ import {
 import { AnalyzeTrace } from "../findings/analyze-trace";
 import { TraceContent } from "./content";
 import { formatCost } from "../../shared/cost";
-import { backendName, useTraceBackend } from "./backend";
+import { useTraceBackend } from "./backend";
 import { runPath, traceCorrelation } from "./correlation";
 import { observationCost } from "./cost";
 import { ObservationGlyph } from "./identity";
@@ -148,7 +149,7 @@ export function TraceDetail({ traceId }: { traceId: string }) {
     ...observations.map((item) => Date.parse(item.ended_at ?? item.started_at)),
   );
   const duration = Math.max(1, latest - start);
-  const source = safeSource(root.source_url);
+  const source = safeTraceSource(root.source_url);
   const [field, direction] = order.split(":");
   const rows: TimelineRow[] =
     order === "tree"
@@ -406,17 +407,4 @@ export function TraceDetail({ traceId }: { traceId: string }) {
       {!wide && inspector}
     </DetailPage>
   );
-}
-
-function safeSource(url?: string | null) {
-  try {
-    const parsed = new URL(url ?? "");
-    return ["http:", "https:"].includes(parsed.protocol) &&
-      !parsed.username &&
-      !parsed.password
-      ? parsed.href
-      : undefined;
-  } catch {
-    return undefined;
-  }
 }
