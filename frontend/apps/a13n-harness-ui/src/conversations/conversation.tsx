@@ -86,12 +86,14 @@ import {
 import { WorkInspector } from "./work-inspector";
 import { RootFailureNotice } from "./failure-notice";
 import {
+  refreshThreadLists,
   rewindHistory,
   transcriptHistory,
   useHistory,
   useOperation,
   useThread,
 } from "./queries";
+import { NewConversationDrafts } from "./new-conversation";
 import { refreshThread, scheduleRefresh } from "./refresh";
 import { refreshActivity } from "./activity-updates";
 import { applyThreadMutation } from "./thread-updates";
@@ -238,6 +240,7 @@ function ConversationContent({
   const transport = useTransport();
   const debug = useDebug();
   const disconnected = useContext(ConnectionNoticeContext);
+  const newDrafts = useContext(NewConversationDrafts);
   const appContexts = useAppContextSelection();
   const queries = useQueryClient();
   const detail = useThread(
@@ -973,8 +976,16 @@ function ConversationContent({
           },
         }),
       ),
-    onSuccess: (updated) => {
+    onSuccess: (updated, patch) => {
+      tracker?.observe(updated);
       applyThreadMutation(queries, updated);
+      if (patch.archived !== undefined) {
+        if (patch.archived) {
+          newDrafts.detachArchived(threadId);
+          setInspection(false);
+        }
+        void refreshThreadLists(queries);
+      }
       setRename(false);
     },
     onSettled: () => {
@@ -1162,7 +1173,7 @@ function ConversationContent({
     agentSelection.error ||
     selectors.error ||
     mcpInputs.error ||
-    (!rename && metadata.error);
+    (!rename && !inspection && metadata.error);
   const feedback = pageError ? (
     <ErrorNotice
       inline
@@ -2010,6 +2021,9 @@ function ConversationContent({
                   >
                     {t("Delete chat")}
                   </Button>
+                )}
+                {!rename && metadata.error && (
+                  <ErrorNotice error={metadata.error} inline />
                 )}
               </div>
             }

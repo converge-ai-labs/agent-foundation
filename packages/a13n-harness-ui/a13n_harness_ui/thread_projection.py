@@ -106,6 +106,7 @@ _JSON_ADAPTER = TypeAdapter(JsonValue)
 _ROOT_INACTIVE = RootActivityView(state=RootActivityState.inactive)
 type RootActivityLookup = Callable[[str], Awaitable[RootActivityView]]
 type RootActivityBatchLookup = Callable[[tuple[str, ...]], Awaitable[Mapping[str, RootActivityView]]]
+type ActiveThreadIdsLookup = Callable[[], Awaitable[tuple[str, ...]]]
 
 
 class _ThreadFilters(TypedDict, total=False):
@@ -192,6 +193,7 @@ class ThreadProjectionService:
         thread_files: ThreadFiles | None = None,
         root_activity: RootActivityLookup | None = None,
         root_activities: RootActivityBatchLookup | None = None,
+        active_thread_ids: ActiveThreadIdsLookup | None = None,
     ) -> None:
         self._store = store
         self._configurations = configurations
@@ -199,15 +201,18 @@ class ThreadProjectionService:
         self._thread_files = thread_files
         self._root_activity = root_activity
         self._root_activities = root_activities
+        self._active_thread_ids = active_thread_ids
         self._inspection_loads: WeakValueDictionary[str, Lock] = WeakValueDictionary()
 
     def set_root_activity_lookup(
         self,
         lookup: RootActivityLookup,
         batch_lookup: RootActivityBatchLookup | None = None,
+        active_thread_ids: ActiveThreadIdsLookup | None = None,
     ) -> None:
         self._root_activity = lookup
         self._root_activities = batch_lookup
+        self._active_thread_ids = active_thread_ids
 
     async def get_thread(self, thread_id: str) -> ThreadSummary:
         thread, owner, coordinator, worker_count = await self._required_thread_with_roles(thread_id)
@@ -386,7 +391,14 @@ class ThreadProjectionService:
                     actions.append("run")
                     if requests:
                         actions.append("respond")
-                actions.append("archive")
+                has_active_workers = (
+                    coordinator is not None
+                    and worker_count > 0
+                    and self._active_thread_ids is not None
+                    and thread_id in await self._store.threads.active_worker_owners(await self._active_thread_ids())
+                )
+                if not has_active_workers:
+                    actions.append("archive")
                 if thread.parent_thread_id is None and thread.continuation is not None:
                     actions.append("clear_context")
         else:
@@ -1536,4 +1548,4 @@ def _bounded_metadata(value: object | None) -> tuple[dict[str, JsonValue] | None
     return projected, False
 
 
-__all__ = ["RootActivityBatchLookup", "RootActivityLookup", "ThreadProjectionService"]
+__all__ = ["ActiveThreadIdsLookup", "RootActivityBatchLookup", "RootActivityLookup", "ThreadProjectionService"]

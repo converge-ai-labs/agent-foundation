@@ -70,7 +70,10 @@ it("queries only archived chats with independent search and pagination, then res
       if (request.method === "PATCH") {
         mutation = await request.json();
         restored = true;
-        return json({});
+        return json({
+          ...row("Stored", false).thread,
+          metadata_version: 4,
+        });
       }
       urls.push(url);
       const searching = !!url.searchParams.get("query");

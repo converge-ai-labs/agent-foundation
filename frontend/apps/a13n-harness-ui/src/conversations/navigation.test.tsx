@@ -117,7 +117,9 @@ let activity: URL[];
 let activeThreads: ReturnType<typeof thread>[];
 let starredThreads: ReturnType<typeof thread>[];
 let writes: Request[];
+let lookups: string[][];
 let coordinators: ReturnType<typeof thread>[];
+let offPageOwners: Set<string>;
 let workerThreads: ReturnType<typeof thread>[];
 let failMore: boolean;
 let failSave: boolean;
@@ -140,7 +142,9 @@ beforeEach(async () => {
   activeThreads = [];
   starredThreads = [];
   writes = [];
+  lookups = [];
   coordinators = [];
+  offPageOwners = new Set();
   workerThreads = [];
   failMore = false;
   failSave = false;
@@ -217,6 +221,7 @@ beforeEach(async () => {
         if (failResultLookup)
           return json({ error: { message: "Unavailable" } }, 503);
         const body = await request.json();
+        lookups.push(body.thread_ids);
         return json({
           threads: coordinators
             .filter((item) => body.thread_ids.includes(item.thread_id))
@@ -227,11 +232,16 @@ beforeEach(async () => {
         writes.push(request.clone());
         if (url.pathname.endsWith("/metadata")) {
           const id = decodeURIComponent(url.pathname.split("/")[3]);
-          const item = starredThreads.find((item) => item.thread_id === id);
+          const item = [
+            ...starredThreads,
+            ...coordinators,
+            ...workerThreads,
+            ...recentThreads,
+          ].find((entry) => entry.thread_id === id);
           if (item) {
             Object.assign(item, (await request.json()).patch);
             item.metadata_version++;
-            return json(item);
+            return json(withWorkerCount(item));
           }
         }
         if (url.pathname.endsWith("/coordinator")) {
@@ -400,7 +410,9 @@ beforeEach(async () => {
             "one-next",
           );
           result.rows = [
-            ...coordinators.filter((item) => !item.archived),
+            ...coordinators.filter(
+              (item) => !item.archived && !offPageOwners.has(item.thread_id),
+            ),
             ...workerThreads.slice(0, 1),
           ]
             .map((item) => ({
@@ -1981,11 +1993,11 @@ it("counts an unread Coordinator once and retains its anchor after fresh paginat
   vi.restoreAllMocks();
 });
 
-it("keeps an expanded archived owner mounted while pagination discovers another owner", async () => {
+it("keeps an expanded off-page owner mounted while pagination discovers another owner", async () => {
+  offPageOwners = new Set(["earlier", "older"]);
   coordinators = ["earlier", "older"].map((id) => ({
     ...thread(id),
     role: "coordinator",
-    archived: true,
   }));
   workerThreads = coordinators.map((owner) => ({
     ...thread(`${owner.thread_id}-worker`),
@@ -2010,13 +2022,166 @@ it("keeps an expanded archived owner mounted while pagination discovers another 
       name: "Show more chats in One",
     }),
   );
-  await screen.findByRole("link", { name: /older.*Coordinator.*Archived/ });
+  await screen.findByRole("link", { name: /older.*Coordinator/ });
   expect(
     screen
       .getByRole("button", { name: "Collapse workers for earlier" })
       .getAttribute("aria-expanded"),
   ).toBe("true");
   expect(screen.getByRole("link", { name: "earlier-worker" })).toBe(worker);
+});
+
+it("immediately hides an archived Coordinator with idle workers without redundant lookup and restores via menu", async () => {
+  const lead = {
+    ...thread("Coordinator lead"),
+    role: "coordinator" as const,
+    auto_followup: true,
+  };
+  const idleWorker = {
+    ...thread("idle-worker"),
+    role: "worker" as const,
+    coordinator_thread_id: lead.thread_id,
+  };
+  coordinators = [lead];
+  workerThreads = [idleWorker];
+  const results = new ResultTracker(testTransport());
+  vi.spyOn(results, "invalidate").mockImplementation(() => {});
+  mount("/", false, results);
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "One" }));
+  const group = screen.getByRole("region", { name: "One" });
+  await within(group).findByRole("link", {
+    name: /Coordinator lead.*Coordinator/,
+  });
+  lookups = [];
+  await user.click(
+    within(group).getByRole("button", { name: "Actions for Coordinator lead" }),
+  );
+  await user.click(
+    await screen.findByRole("menuitem", { name: "Archive chat" }),
+  );
+  await waitFor(() =>
+    expect(
+      within(group).queryByRole("link", { name: /Coordinator lead/ }),
+    ).toBeNull(),
+  );
+  expect(
+    within(group).queryByRole("button", {
+      name: "Actions for Coordinator lead",
+    }),
+  ).toBeNull();
+  expect(lead.archived).toBe(true);
+  expect(lookups).toEqual([]);
+
+  // While an unarchived worker is actively running, the archived owner anchors in
+  // Running, then disappears again once the worker settles.
+  activeThreads = [{ ...idleWorker, root_activity: { state: "running" } }];
+  await act(() => queryClient.invalidateQueries({ queryKey: ["threads"] }));
+  await within(group).findByRole("link", {
+    name: /Coordinator lead.*Coordinator.*Archived/,
+  });
+  activeThreads = [];
+  await act(() => queryClient.invalidateQueries({ queryKey: ["threads"] }));
+  await waitFor(() =>
+    expect(
+      within(group).queryByRole("link", { name: /Coordinator lead/ }),
+    ).toBeNull(),
+  );
+
+  // Restoring from an anchored archived row brings the Coordinator back cleanly
+  // and keeps it visible after the worker finishes.
+  activeThreads = [{ ...idleWorker, root_activity: { state: "running" } }];
+  await act(() => queryClient.invalidateQueries({ queryKey: ["threads"] }));
+  await within(group).findByRole("link", {
+    name: /Coordinator lead.*Coordinator.*Archived/,
+  });
+  await user.click(
+    within(group).getByRole("button", { name: "Actions for Coordinator lead" }),
+  );
+  await user.click(
+    await screen.findByRole("menuitem", { name: "Restore chat" }),
+  );
+  await waitFor(() => expect(lead.archived).toBe(false));
+  activeThreads = [];
+  await act(() => queryClient.invalidateQueries({ queryKey: ["threads"] }));
+  await within(group).findByRole("link", {
+    name: /Coordinator lead.*Coordinator/,
+  });
+  expect(
+    within(group).getByRole("button", {
+      name: "Expand workers for Coordinator lead",
+    }),
+  ).toBeTruthy();
+  vi.restoreAllMocks();
+});
+
+it("excludes archived unread Coordinators from unread counts and indicators while preserving durable unread state", async () => {
+  const lead = {
+    ...thread("Unread lead"),
+    role: "coordinator" as const,
+    auto_followup: true,
+    unread: true,
+    read_state_version: 2,
+    archived: true,
+  };
+  const runningWorker = {
+    ...thread("running-worker"),
+    role: "worker" as const,
+    coordinator_thread_id: lead.thread_id,
+    root_activity: { state: "running" },
+  };
+  coordinators = [lead];
+  workerThreads = [runningWorker];
+  activeThreads = [runningWorker];
+  const results = new ResultTracker(testTransport());
+  vi.spyOn(results, "invalidate").mockImplementation(() => {});
+  results.observe(lead as Schema<"ThreadSummary">);
+  mount("/", false, results);
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "One" }));
+  const group = screen.getByRole("region", { name: "One" });
+  const link = await within(group).findByRole("link", {
+    name: /Unread lead.*Coordinator.*Archived/,
+  });
+  expect(within(group).queryByLabelText(/chats with new results/)).toBeNull();
+  expect(within(link).queryByRole("img", { name: "New result" })).toBeNull();
+  await user.click(
+    within(group).getByRole("button", { name: "Actions for Unread lead" }),
+  );
+  expect(screen.queryByRole("menuitem", { name: "Mark unread" })).toBeNull();
+  await user.click(
+    await screen.findByRole("menuitem", { name: "Restore chat" }),
+  );
+  await waitFor(() => expect(lead.archived).toBe(false));
+  expect(results.isUnread(lead.thread_id)).toBe(true);
+  await within(group).findByLabelText(/1.*chats with new results|1 chat/i);
+  const restored = within(group).getByRole("link", {
+    name: /Unread lead.*Coordinator/,
+  });
+  expect(
+    within(restored).getByRole("img", { name: "New result" }),
+  ).toBeTruthy();
+  vi.restoreAllMocks();
+});
+
+it("immediately removes an archived starred chat from the project sidebar", async () => {
+  starredThreads = [{ ...thread("Pinned spec"), starred: true }];
+  mount();
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "One" }));
+  const group = screen.getByRole("region", { name: "One" });
+  await within(group).findByRole("link", { name: "Pinned spec" });
+  await user.click(
+    within(group).getByRole("button", { name: "Actions for Pinned spec" }),
+  );
+  await user.click(
+    await screen.findByRole("menuitem", { name: "Archive chat" }),
+  );
+  await waitFor(() =>
+    expect(
+      within(group).queryByRole("link", { name: "Pinned spec" }),
+    ).toBeNull(),
+  );
 });
 
 it("keeps all project stars above ordinary recent rows across More and shared updates", async () => {
@@ -2353,7 +2518,7 @@ it("does not pin a Coordinator or inflate Project unread counts for worker compl
     coordinator_thread_id: "archived-owner",
     completion,
   };
-  workerThreads = [workerUnderActive];
+  workerThreads = [workerUnderActive, workerUnderArchived];
   // Even if stale observations carry unread=true on workers, workers stay excluded.
   results.observe({
     ...workerUnderActive,
@@ -2887,7 +3052,8 @@ it("does not resurrect an archived owner for an idle worker in Recent, while kee
     role: "worker" as const,
     coordinator_thread_id: "selected-archived-owner",
   };
-  workerThreads = [selectedWorker];
+  recentThreads.push(idleWorker);
+  workerThreads = [idleWorker, selectedWorker];
   results.observe({
     ...idleWorker,
     unread: true,

@@ -155,21 +155,25 @@ export function useThreads(
       ? previous.current.data
       : undefined;
   const data = list.data ?? retained;
-  const filtered = useMemo(
-    () =>
+  const filtered = useMemo(() => {
+    const keep = (row: Schema<"ThreadActivityView">) =>
+      archivedOnly ? row.thread.archived : archived || !row.thread.archived;
+    return (
       data && {
         ...data,
         pages: data.pages.map((page) => ({
           ...page,
-          rows: archivedOnly
-            ? page.rows.filter((row) => row.thread.archived)
-            : archived
-              ? page.rows
-              : page.rows.filter((row) => !row.thread.archived),
+          rows: page.rows.filter(keep),
+          ...(page.active_rows && {
+            active_rows: page.active_rows.filter(keep),
+          }),
+          ...(page.starred_rows && {
+            starred_rows: page.starred_rows.filter(keep),
+          }),
         })),
-      },
-    [data, archived, archivedOnly],
-  );
+      }
+    );
+  }, [data, archived, archivedOnly]);
   return {
     data: filtered,
     error: list.error,

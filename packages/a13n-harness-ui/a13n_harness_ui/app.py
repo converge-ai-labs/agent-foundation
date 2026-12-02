@@ -2599,6 +2599,12 @@ class HarnessUiApp:
         async with self._operation():
             if mutation.patch.archived is True:
                 async with self._root_runs.require_inactive(thread_id):
+                    active_ids = await self._root_runs.active_thread_ids()
+                    if thread_id in await self._store.threads.active_worker_owners(active_ids):
+                        raise RunCoordinationError(
+                            "Wait for active workers to finish before archiving this Coordinator.",
+                            code="thread_run_active",
+                        )
                     await self._threads.update_metadata(thread_id=thread_id, mutation=mutation)
                     self._root_runs.cancel_prediction(thread_id)
                     if self._browsers is not None:
@@ -5277,6 +5283,7 @@ async def open_harness_ui_app(
                 thread_files=thread_files,
                 root_activity=root_runs.activity,
                 root_activities=root_runs.activities,
+                active_thread_ids=root_runs.active_thread_ids,
             )
             terminal_projections = TerminalProjectionService(
                 store=store,
