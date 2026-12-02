@@ -83,6 +83,15 @@ async def test_concurrent_opens_wait_for_previous_native_owner_retirement(
         }
     )
     second = first.model_copy(update={"scope_id": "2" * 32})
+    second_attempted = asyncio.Event()
+    acquisition = sessions._acquisition
+
+    def track_acquisition(call, binding):
+        if call.scope_id == second.scope_id:
+            second_attempted.set()
+        return acquisition(call, binding)
+
+    monkeypatch.setattr(sessions, "_acquisition", track_acquisition)
     tasks = []
     try:
         if retirement == "renewal":
@@ -92,7 +101,7 @@ async def test_concurrent_opens_wait_for_previous_native_owner_retirement(
         tasks.append(asyncio.create_task(sessions.open(first)))
         await asyncio.wait_for(retiring.wait(), 2)
         tasks.append(asyncio.create_task(sessions.open(second)))
-        await asyncio.sleep(0)
+        await asyncio.wait_for(second_attempted.wait(), 2)
         assert not calls
         release.set()
         await asyncio.wait_for(asyncio.gather(*tasks), 2)
@@ -265,18 +274,26 @@ async def test_session_authorization_bounds_database_concurrency(monkeypatch):
     call = request()
     connection = SimpleNamespace(attachment=None)
     active = maximum = 0
+    saturated, release = asyncio.Event(), asyncio.Event()
 
     async def resolve(*args, **kwargs):
         nonlocal active, maximum
         active += 1
         maximum = max(active, maximum)
+        if active == 4:
+            saturated.set()
         try:
-            await asyncio.sleep(0.01)
+            await release.wait()
         finally:
             active -= 1
 
     monkeypatch.setattr(authority, "resolve", resolve)
-    await asyncio.gather(*(sessions._resolve(call, connection, frozenset()) for _ in range(12)))
+    async with asyncio.TaskGroup() as tasks:
+        for _ in range(12):
+            tasks.create_task(sessions._resolve(call, connection, frozenset()))
+        await asyncio.wait_for(saturated.wait(), 2)
+        assert active == 4
+        release.set()
     assert maximum == 4 and active == 0
 
 
@@ -293,8 +310,16 @@ async def test_retiring_scope_releases_its_transfers_without_closing_shared_sess
     sibling = Scope(call.model_copy(update={"scope_id": "f" * 32}), scope.connection, native, None)
     channel = SimpleNamespace(handle="transfer", peer_reset_received=False)
     transfer = Transfer(channel, "read", frozenset(), call.caller, attached=attached, finished=finished)
+    entered = asyncio.Event()
+
+    async def pending_transfer():
+        entered.set()
+        await asyncio.Future()
+
     if attached:
-        transfer.task = asyncio.create_task(asyncio.sleep(60))
+        transfer.task = asyncio.create_task(pending_transfer())
+        async with asyncio.timeout(5):
+            await entered.wait()
     scope.transfers[channel.handle] = transfer
     release = AsyncMock()
     scope.lifetime.push_async_callback(release)

@@ -227,6 +227,7 @@ type ModelEditorProps = {
   draft?: ModelEditorDraft;
   onDraftChange?: (draft: ModelEditorDraft) => void;
   setup?: { detectedEnvKeys: readonly string[] };
+  onDefaultsAvailable?: (available: boolean) => void;
 };
 
 export function ModelEditor(props: ModelEditorProps) {
@@ -237,13 +238,18 @@ export function ModelEditor(props: ModelEditorProps) {
     queryFn: ({ signal }) =>
       result(client.GET("/api/models/choices", { signal })),
   });
-  if (!choices.data)
-    return (
-      <>
-        <ErrorNotice error={choices.error} />
-        <p role="status">{t("Loading model connections…")}</p>
-      </>
+  if (!choices.data) {
+    const status = choices.error ? (
+      <ErrorNotice error={choices.error} />
+    ) : (
+      <p role="status">{t("Loading model connections…")}</p>
     );
+    return props.onDefaultsAvailable ? (
+      <TabsPanel value="connection">{status}</TabsPanel>
+    ) : (
+      status
+    );
+  }
   return <LoadedModelEditor {...props} choices={choices.data} />;
 }
 
@@ -258,6 +264,7 @@ function LoadedModelEditor({
   draft,
   onDraftChange,
   setup,
+  onDefaultsAvailable,
 }: ModelEditorProps & { choices: Schema<"ModelChoices"> }) {
   const { t } = useTranslation();
   const { client } = useTransport();
@@ -1090,6 +1097,11 @@ function LoadedModelEditor({
       </div>
     </>
   );
+  const defaultsAvailable = !!(modelDefaults || cacheControl);
+  useEffect(
+    () => onDefaultsAvailable?.(defaultsAvailable),
+    [onDefaultsAvailable, defaultsAvailable],
+  );
   if (setup && selected) {
     const env = selected.credential_env;
     return (
@@ -1173,228 +1185,238 @@ function LoadedModelEditor({
       </div>
     );
   }
+  const panels = (
+    <>
+      <TabsPanel
+        value="connection"
+        data-editor-tab="connection"
+        keepMounted
+        className={management.modelPanel}
+      >
+        {nameField}
+        {descriptionField}
+        <SettingsSection>
+          <ResourceChoice
+            label={t("Model connection")}
+            placeholder={t("Search connections…")}
+            description={
+              !selected ? t("Edit this connection in YAML.") : undefined
+            }
+            value={connection}
+            options={
+              choices.connections?.map((item) => ({
+                value: item.id,
+                label: item.label,
+              })) ?? []
+            }
+            onValueChange={(id) => {
+              if (id === connection) return;
+              const next = choices.connections!.find((item) => item.id === id)!;
+              setConnection(id);
+              setModelId(next.default_model);
+              setBaseUrl(next.base_url ?? "");
+              setAuthentication(undefined);
+              setPluginConfiguration({});
+              setAccountReady(false);
+            }}
+          />
+          {modelPicker}
+
+          <SettingsRow
+            label={t("Base model")}
+            description={t(
+              "Identifies the model behind this connection for usage and cost estimates.",
+            )}
+          >
+            <SearchPicker
+              label={t("Base model")}
+              placeholder={t("Search base models…")}
+              emptyMessage={t("No matching models")}
+              disabled={!value || !matches}
+              value={currentBase ?? "auto"}
+              onSearchChange={setBaseSearch}
+              onValueChange={(id) =>
+                update({ base_model: id === "auto" ? undefined : id })
+              }
+              groups={[
+                {
+                  label: "",
+                  options: [
+                    {
+                      value: "auto",
+                      label: t("Automatic (use request model)"),
+                    },
+                    ...baseOptions.map((item) => ({
+                      ...item,
+                      description: item.value,
+                      icon: <ModelIcon name={item.value} />,
+                    })),
+                  ],
+                },
+              ]}
+            />
+          </SettingsRow>
+          {currentBase &&
+            !baseModels.some((item) => item.value === currentBase) && (
+              <small role="status">
+                {t("This base model is missing from the current catalog.")}
+              </small>
+            )}
+          {api && (catalog.isPending || catalog.error) && (
+            <small role="status">
+              {catalog.isPending
+                ? t("Loading model directory…")
+                : t(
+                    "Couldn't load the model list. Enter a model ID or choose a suggested model.",
+                  )}
+            </small>
+          )}
+          {selected?.supports_base_url && baseUrlField}
+        </SettingsSection>
+        {choices.diagnostics?.map((diagnostic) => (
+          <p key={diagnostic} role="status">
+            {diagnostic}
+          </p>
+        ))}
+        {providerConfiguration}
+        {selected && (api || selected.account) && (
+          <SettingsSection title={t("Authentication")}>
+            {selected &&
+              (api ? (
+                <CredentialField
+                  key={connection}
+                  connection={selected}
+                  value={authentication}
+                  onChange={setAuth}
+                />
+              ) : nativeProvider && selected.account ? (
+                <div className={layout.accountConnection}>
+                  <ErrorNotice error={subscriptions.error} />
+                  <ChoiceField
+                    label={t("Account group")}
+                    value={selectedGroup ?? ""}
+                    onValueChange={(group) => {
+                      const kind = selected.authentication;
+                      if (kind === "plugin_subscription")
+                        setAuth({
+                          kind,
+                          provider: nativeProvider,
+                          group: group || undefined,
+                        });
+                      else if (
+                        kind === "codex_subscription" ||
+                        kind === "grok_subscription"
+                      )
+                        setAuth({ kind, group: group || undefined });
+                    }}
+                    options={[
+                      {
+                        value: "",
+                        label: t("Default group"),
+                        hint:
+                          !nativeGroup && adopted
+                            ? t(
+                                "Default group is missing. Select or create a group.",
+                              )
+                            : undefined,
+                      },
+                      ...(subscriptions.data?.groups
+                        .filter((item) => item.provider === nativeProvider)
+                        .map((item) => ({
+                          value: item.id,
+                          label: item.name,
+                          hint: t("Account group summary", {
+                            count: item.accounts?.length ?? 0,
+                            strategy:
+                              item.strategy === "weighted"
+                                ? t("By weight")
+                                : t("In order"),
+                          }),
+                        })) ?? []),
+                    ]}
+                  />
+                  {(!nativeGroup && !adopted) ||
+                  nativeGroup?.accounts?.some(
+                    (member) =>
+                      member.account === `acct-${nativeProvider}-default`,
+                  ) ? (
+                    <ProviderAccount
+                      key={connection}
+                      connection={selected.account}
+                      inline
+                      onReady={setAccountReady}
+                      onIdentity={setAccountIdentity}
+                    />
+                  ) : (
+                    <p>
+                      {groupReady
+                        ? t("Group has a connected account.")
+                        : t("This group needs a connected member account.")}
+                    </p>
+                  )}
+                  <Link
+                    to={`/settings/accounts?tab=groups${nativeGroup ? `&group=${encodeURIComponent(nativeGroup.id)}` : ""}`}
+                  >
+                    {t("Manage accounts")}
+                  </Link>
+                </div>
+              ) : selected.account ? (
+                <ProviderAccount
+                  key={connection}
+                  connection={selected.account}
+                  inline
+                  onReady={setAccountReady}
+                  onIdentity={setAccountIdentity}
+                />
+              ) : null)}
+            {discoverModels}
+          </SettingsSection>
+        )}
+        {!matches && prepare.isPending && (
+          <small role="status">{t("Preparing model…")}</small>
+        )}
+        {!matches && prepare.isError && (
+          <Button variant="outline" onClick={() => prepare.mutate(false)}>
+            {t("Retry")}
+          </Button>
+        )}
+        {selected && matches && value && (
+          <p className={management.defaultsSummary}>
+            <strong>{t("Defaults")}</strong>
+            {defaultsSummary}
+          </p>
+        )}
+      </TabsPanel>
+      <TabsPanel
+        value="defaults"
+        data-editor-tab="defaults"
+        keepMounted
+        className={management.modelPanel}
+      >
+        {modelDefaults ||
+          (cacheControl && <SettingsSection>{cacheControl}</SettingsSection>)}
+      </TabsPanel>
+    </>
+  );
   return (
     <div className={management.modelEditor}>
       <ErrorNotice error={options.error || prepare.error} />
-      <Tabs defaultValue="connection" className={management.modelTabs}>
-        <TabsList variant="underline" aria-label={t("Model settings")}>
-          <TabsTab value="connection">{t("Connection")}</TabsTab>
-          <TabsTab value="defaults" disabled={!modelDefaults && !cacheControl}>
-            {t("Model defaults")}
-          </TabsTab>
-        </TabsList>
-        <TabsPanel
-          value="connection"
-          keepMounted
-          className={management.modelPanel}
-        >
-          {nameField}
-          {descriptionField}
-          <SettingsSection>
-            <ResourceChoice
-              label={t("Model connection")}
-              placeholder={t("Search connections…")}
-              description={
-                !selected
-                  ? t("This connection is managed in Advanced configuration.")
-                  : undefined
-              }
-              value={connection}
-              options={
-                choices.connections?.map((item) => ({
-                  value: item.id,
-                  label: item.label,
-                })) ?? []
-              }
-              onValueChange={(id) => {
-                if (id === connection) return;
-                const next = choices.connections!.find(
-                  (item) => item.id === id,
-                )!;
-                setConnection(id);
-                setModelId(next.default_model);
-                setBaseUrl(next.base_url ?? "");
-                setAuthentication(undefined);
-                setPluginConfiguration({});
-                setAccountReady(false);
-              }}
-            />
-            {modelPicker}
-
-            <SettingsRow
-              label={t("Base model")}
-              description={t(
-                "Identifies the model behind this connection for usage and cost estimates.",
-              )}
+      {onDefaultsAvailable ? (
+        panels
+      ) : (
+        <Tabs defaultValue="connection" className={management.modelTabs}>
+          <TabsList variant="underline" aria-label={t("Model settings")}>
+            <TabsTab value="connection">{t("Connection")}</TabsTab>
+            <TabsTab
+              value="defaults"
+              disabled={!modelDefaults && !cacheControl}
             >
-              <SearchPicker
-                label={t("Base model")}
-                placeholder={t("Search base models…")}
-                emptyMessage={t("No matching models")}
-                disabled={!value || !matches}
-                value={currentBase ?? "auto"}
-                onSearchChange={setBaseSearch}
-                onValueChange={(id) =>
-                  update({ base_model: id === "auto" ? undefined : id })
-                }
-                groups={[
-                  {
-                    label: "",
-                    options: [
-                      {
-                        value: "auto",
-                        label: t("Automatic (use request model)"),
-                      },
-                      ...baseOptions.map((item) => ({
-                        ...item,
-                        description: item.value,
-                        icon: <ModelIcon name={item.value} />,
-                      })),
-                    ],
-                  },
-                ]}
-              />
-            </SettingsRow>
-            {currentBase &&
-              !baseModels.some((item) => item.value === currentBase) && (
-                <small role="status">
-                  {t("This base model is missing from the current catalog.")}
-                </small>
-              )}
-            {api && (catalog.isPending || catalog.error) && (
-              <small role="status">
-                {catalog.isPending
-                  ? t("Loading model directory…")
-                  : t(
-                      "Couldn't load the model list. Enter a model ID or choose a suggested model.",
-                    )}
-              </small>
-            )}
-            {selected?.supports_base_url && baseUrlField}
-          </SettingsSection>
-          {choices.diagnostics?.map((diagnostic) => (
-            <p key={diagnostic} role="status">
-              {diagnostic}
-            </p>
-          ))}
-          {providerConfiguration}
-          {selected && (api || selected.account) && (
-            <SettingsSection title={t("Authentication")}>
-              {selected &&
-                (api ? (
-                  <CredentialField
-                    key={connection}
-                    connection={selected}
-                    value={authentication}
-                    onChange={setAuth}
-                  />
-                ) : nativeProvider && selected.account ? (
-                  <div className={layout.accountConnection}>
-                    <ErrorNotice error={subscriptions.error} />
-                    <ChoiceField
-                      label={t("Account group")}
-                      value={selectedGroup ?? ""}
-                      onValueChange={(group) => {
-                        const kind = selected.authentication;
-                        if (kind === "plugin_subscription")
-                          setAuth({
-                            kind,
-                            provider: nativeProvider,
-                            group: group || undefined,
-                          });
-                        else if (
-                          kind === "codex_subscription" ||
-                          kind === "grok_subscription"
-                        )
-                          setAuth({ kind, group: group || undefined });
-                      }}
-                      options={[
-                        {
-                          value: "",
-                          label: t("Default group"),
-                          hint:
-                            !nativeGroup && adopted
-                              ? t(
-                                  "Default group is missing. Select or create a group.",
-                                )
-                              : undefined,
-                        },
-                        ...(subscriptions.data?.groups
-                          .filter((item) => item.provider === nativeProvider)
-                          .map((item) => ({
-                            value: item.id,
-                            label: item.name,
-                            hint: t("Account group summary", {
-                              count: item.accounts?.length ?? 0,
-                              strategy:
-                                item.strategy === "weighted"
-                                  ? t("By weight")
-                                  : t("In order"),
-                            }),
-                          })) ?? []),
-                      ]}
-                    />
-                    {(!nativeGroup && !adopted) ||
-                    nativeGroup?.accounts?.some(
-                      (member) =>
-                        member.account === `acct-${nativeProvider}-default`,
-                    ) ? (
-                      <ProviderAccount
-                        key={connection}
-                        connection={selected.account}
-                        inline
-                        onReady={setAccountReady}
-                        onIdentity={setAccountIdentity}
-                      />
-                    ) : (
-                      <p>
-                        {groupReady
-                          ? t("Group has a connected account.")
-                          : t("This group needs a connected member account.")}
-                      </p>
-                    )}
-                    <Link
-                      to={`/settings/accounts?tab=groups${nativeGroup ? `&group=${encodeURIComponent(nativeGroup.id)}` : ""}`}
-                    >
-                      {t("Manage accounts")}
-                    </Link>
-                  </div>
-                ) : selected.account ? (
-                  <ProviderAccount
-                    key={connection}
-                    connection={selected.account}
-                    inline
-                    onReady={setAccountReady}
-                    onIdentity={setAccountIdentity}
-                  />
-                ) : null)}
-              {discoverModels}
-            </SettingsSection>
-          )}
-          {!matches && prepare.isPending && (
-            <small role="status">{t("Preparing model…")}</small>
-          )}
-          {!matches && prepare.isError && (
-            <Button variant="outline" onClick={() => prepare.mutate(false)}>
-              {t("Retry")}
-            </Button>
-          )}
-          {selected && matches && value && (
-            <p className={management.defaultsSummary}>
-              <strong>{t("Defaults")}</strong>
-              {defaultsSummary}
-            </p>
-          )}
-        </TabsPanel>
-        <TabsPanel
-          value="defaults"
-          keepMounted
-          className={management.modelPanel}
-        >
-          {modelDefaults ||
-            (cacheControl && <SettingsSection>{cacheControl}</SettingsSection>)}
-        </TabsPanel>
-      </Tabs>
+              {t("Model defaults")}
+            </TabsTab>
+          </TabsList>
+          {panels}
+        </Tabs>
+      )}
     </div>
   );
 }
@@ -1404,10 +1426,12 @@ export function ModelFields({
   source,
   onChange,
   onReady,
+  onDefaultsAvailable,
 }: {
   source: string;
   onChange: (source: string) => void;
   onReady?: (ready: boolean) => void;
+  onDefaultsAvailable?: (available: boolean) => void;
   nameField?: ReactNode;
 }) {
   const raw = readDocument(source)?.toJS();
@@ -1450,6 +1474,7 @@ export function ModelFields({
       }
       value={value}
       onRecipeReady={onReady}
+      onDefaultsAvailable={onDefaultsAvailable}
       onChange={(recipe, suggestedName) => {
         let next = source;
         if (!value && raw?.name === "Untitled" && suggestedName)

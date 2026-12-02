@@ -205,7 +205,17 @@ async def test_pause_between_plan_and_submit_and_processed_clock_floor(service, 
         assert await session.scalar(select(func.count()).select_from(ThreadRow)) == 0
 
 
-async def test_control_sweep_automatically_submits_without_browser(serve, settings, scripted_model, runs_kit) -> None:  # type: ignore[no-untyped-def]
+async def test_control_sweep_automatically_submits_without_browser(
+    serve, settings, scripted_model, runs_kit, monkeypatch
+) -> None:  # type: ignore[no-untyped-def]
+    dispatched = asyncio.Queue()
+    process = dispatch.process
+
+    async def after_process(runtime, schedule_id):
+        await process(runtime, schedule_id)
+        dispatched.put_nowait(schedule_id)
+
+    monkeypatch.setattr(dispatch, "process", after_process)
     config = settings.model_copy(update={"schedules": settings.schedules.model_copy(update={"scan_seconds": 0.05})})
     async with serve(settings=config) as service:
         agent = await runs_kit.create_agent(service, scripted_model)
@@ -213,16 +223,10 @@ async def test_control_sweep_automatically_submits_without_browser(serve, settin
         async with transaction(service.runtime.storage) as session:
             row = await session.get_one(ScheduleRow, schedule["id"])
             row.next_fire_at = (await now(session)).replace(second=0, microsecond=0) - timedelta(minutes=1)
-        async with asyncio.timeout(5):
-            while True:
-                async with short_session(service.runtime.storage) as session:
-                    item = await session.scalar(
-                        select(OccurrenceRow).where(OccurrenceRow.schedule_id == schedule["id"])
-                    )
-                    if item is not None and item.status == "submitted":
-                        break
-                await asyncio.sleep(0.02)
-        assert item.thread_id and item.entry_id
+        assert await asyncio.wait_for(dispatched.get(), 5) == schedule["id"]
+        async with short_session(service.runtime.storage) as session:
+            item = await session.scalar(select(OccurrenceRow).where(OccurrenceRow.schedule_id == schedule["id"]))
+        assert item is not None and item.status == "submitted" and item.thread_id and item.entry_id
         sweep = schedule_sweep(service.runtime)
         assert sweep.name == "dispatch_schedules" and sweep.timeout == 30 and sweep.every == 0.05
 

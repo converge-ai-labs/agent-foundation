@@ -191,17 +191,22 @@ export function SourceEditor({
           ? fileHighlighting(filename)
           : [sourceHighlighting, language === "yaml" ? yaml() : []],
         wrapMode.current.of(wrap ? EditorView.lineWrapping : []),
-        keymap.of([
-          {
-            key: "Mod-s",
-            run: () => {
-              if (!save.current) return false;
-              save.current();
-              return true;
-            },
+        EditorView.domEventHandlers({
+          keydown(event) {
+            if (
+              !save.current ||
+              event.isComposing ||
+              event.shiftKey ||
+              event.altKey ||
+              !(event.metaKey || event.ctrlKey) ||
+              event.key.toLowerCase() !== "s"
+            )
+              return false;
+            if (!event.repeat) save.current();
+            return true;
           },
-          { key: "Mod-g", run: gotoLine },
-        ]),
+        }),
+        keymap.of([{ key: "Mod-g", run: gotoLine }]),
         filename
           ? search({
               top: true,

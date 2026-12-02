@@ -2,6 +2,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   cleanup,
+  fireEvent,
   render,
   screen,
   waitFor,
@@ -92,15 +93,13 @@ const mutations = (method: string) =>
   fetcher.mock.calls
     .map(([request]) => request)
     .filter((request) => request.method === method);
-async function fillCreation(user: ReturnType<typeof userEvent.setup>) {
-  await user.type(
-    screen.getByRole("textbox", { name: "Name" }),
-    "Run outcomes",
-  );
-  await user.type(
-    screen.getByRole("textbox", { name: "Endpoint URL" }),
-    subscription.url,
-  );
+function fillCreation() {
+  fireEvent.change(screen.getByRole("textbox", { name: "Name" }), {
+    target: { value: "Run outcomes" },
+  });
+  fireEvent.change(screen.getByRole("textbox", { name: "Endpoint URL" }), {
+    target: { value: subscription.url },
+  });
 }
 beforeEach(() => {
   context.workspaceId = "ws_test";
@@ -185,7 +184,7 @@ it("keeps the one-time secret visible across the first list refresh and out of c
   await user.click(
     screen.getAllByRole("button", { name: "Add Webhook" }).at(-1)!,
   );
-  await fillCreation(user);
+  fillCreation();
   await user.click(screen.getByRole("button", { name: "Create Webhook" }));
   expect(await screen.findByText("Webhook created")).toBeTruthy();
   await waitFor(() =>
@@ -242,7 +241,7 @@ it("allows outside dismissal during creation without duplicate submission", asyn
   );
   mount(<WebhookEditor />);
   await user.click(screen.getByRole("button", { name: "Add Webhook" }));
-  await fillCreation(user);
+  fillCreation();
   await user.click(screen.getByRole("button", { name: "Create Webhook" }));
   expect(
     screen
@@ -272,7 +271,7 @@ it("requires reviewing saved subscriptions after an unconfirmed create, even whe
   });
   mount(<WebhookEditor />);
   await user.click(screen.getByRole("button", { name: "Add Webhook" }));
-  await fillCreation(user);
+  fillCreation();
   await user.click(screen.getByRole("button", { name: "Create Webhook" }));
   expect(
     await screen.findByText("Creation could not be confirmed"),
@@ -328,8 +327,7 @@ it("retains edits after 412, then saves only those edits under the refreshed ver
   mount(<WebhookEditor subscription={subscription} />);
   await user.click(screen.getByRole("button", { name: "Edit" }));
   const name = screen.getByRole("textbox", { name: "Name" });
-  await user.clear(name);
-  await user.type(name, "My edits");
+  fireEvent.change(name, { target: { value: "My edits" } });
   await user.click(screen.getByRole("button", { name: "Save changes" }));
   expect(await screen.findByText("This Webhook changed")).toBeTruthy();
   expect((name as HTMLInputElement).value).toBe("My edits");
@@ -361,7 +359,7 @@ it("blocks an empty event selection and retains the form", async () => {
   const user = userEvent.setup();
   mount(<WebhookEditor />);
   await user.click(screen.getByRole("button", { name: "Add Webhook" }));
-  await fillCreation(user);
+  fillCreation();
   await user.click(screen.getByRole("button", { name: "Clear" }));
   await user.click(screen.getByRole("button", { name: "Create Webhook" }));
   expect(await screen.findByRole("alert")).toHaveProperty(
@@ -402,7 +400,7 @@ it("drops the open draft and reads the new scope when switching workspaces", asy
   const view = mount(<Scoped />);
   await screen.findByText("First workspace hook");
   await user.click(screen.getByRole("button", { name: "Add Webhook" }));
-  await fillCreation(user);
+  fillCreation();
   context.workspaceId = "ws_other";
   view.rerender(
     <QueryClientProvider client={cache}>
@@ -556,7 +554,7 @@ it("prefills schedule outcomes and persists the schedule filter when creating a 
       .getByRole("checkbox", { name: /Execution finished/ })
       .getAttribute("aria-checked"),
   ).toBe("true");
-  await fillCreation(user);
+  fillCreation();
   await user.click(screen.getByRole("button", { name: "Create Webhook" }));
   await screen.findByText("whsec_schedule_once");
   expect(sent?.filter).toEqual({ schedule_id: "sch_test" });

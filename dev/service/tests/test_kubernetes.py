@@ -122,3 +122,47 @@ def test_configured_profile_survives_settings_rewrites(checkout_root: Path, monk
         assert profile.ownership_id == f"dev-{checkout.id}"
         assert profile.context == "kind-test" and profile.allow_port_forward
         assert profile.sandbox_service_account == "sandbox"
+
+
+@pytest.mark.parametrize("present", [False, True])
+async def test_finalizer_changes_retry_only_conflicts_with_current_uid_and_version(present, monkeypatch):
+    from kubernetes_asyncio.client.exceptions import ApiException
+
+    native = runtime()
+    finalizer = "e2e.a13n.dev/hold"
+    current = ["other"] if present else ["other", finalizer]
+    wanted = ["other", finalizer] if present else ["other"]
+    native.api.call_api.side_effect = [
+        {"metadata": {"uid": "uid", "resourceVersion": version, "finalizers": current}} for version in ("1", "2")
+    ]
+    patch = AsyncMock(side_effect=[ApiException(status=409), None])
+    monkeypatch.setattr("kubernetes_asyncio.client.CoreV1Api.patch_namespaced_pod", patch)
+    assert await kubernetes.set_pod_finalizer(
+        native, Resource(kind="Pod", name="test", uid="uid"), finalizer, present=present
+    )
+    assert [entry.args[2]["metadata"] for entry in patch.await_args_list] == [
+        {"uid": "uid", "resourceVersion": version, "finalizers": wanted} for version in ("1", "2")
+    ]
+
+
+@pytest.mark.parametrize("status", [404, 409, 403])
+async def test_finalizer_does_not_retry_ambiguous_errors_or_patch_a_replacement(status, monkeypatch):
+    from kubernetes_asyncio.client.exceptions import ApiException
+
+    native = runtime()
+    native.api.call_api.side_effect = [
+        {"metadata": {"uid": "uid", "resourceVersion": "1"}},
+        {"metadata": {"uid": "replacement", "resourceVersion": "2"}},
+    ]
+    patch = AsyncMock(side_effect=ApiException(status=status))
+    monkeypatch.setattr("kubernetes_asyncio.client.CoreV1Api.patch_namespaced_pod", patch)
+    update = kubernetes.set_pod_finalizer(
+        native, Resource(kind="Pod", name="test", uid="uid"), "e2e.a13n.dev/hold", present=True
+    )
+    if status == 403:
+        with pytest.raises(ApiException, match="403"):
+            await update
+    else:
+        assert not await update
+    patch.assert_awaited_once()
+    assert native.api.call_api.await_count == (2 if status == 409 else 1)

@@ -18,9 +18,9 @@ from pycrdt import Doc, Map, Text
 from pydantic_ai.models.function import FunctionModel
 from websockets.asyncio.client import ClientConnection, connect
 
+from .protocol_test_support import frame_until, listener, listener_with_app
 from .test_app import _write_configuration
 from .test_host_git import git, repository
-from .test_interactive_protocol import frame_until, listener, listener_with_app
 from .test_shared_drafts import replica, sync
 
 pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("migrated_databases")]

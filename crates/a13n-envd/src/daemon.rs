@@ -4996,6 +4996,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn max_lifetime_expires_despite_recent_keepalive() {
+        let config = Config::for_test("env-test");
+        let fixture = Fixture::new(&config, 7);
+        initialize(&fixture).await;
+        let lifetime = Duration::from_secs(30);
+        let original_creation = super::Instant::now() - lifetime / 2;
+        {
+            let mut state = fixture.session.state();
+            state.max_lifetime = Some(lifetime);
+            state.created_at = original_creation;
+        }
+        assert_eq!(
+            fixture.call("session.keepalive", json!({})).await["result"]["alive"],
+            true
+        );
+        {
+            let mut state = fixture.session.state();
+            assert_eq!(state.created_at, original_creation);
+            assert!(!state.expired());
+            // Advance the age of this Session, with idle activity still fresh.
+            state.created_at -= lifetime / 2;
+            assert!(state.expired());
+        }
+        let reply = fixture.call("session.keepalive", json!({})).await;
+        assert_eq!(reply["error"]["data"]["error_type"], "not_initialized");
+    }
+
+    #[tokio::test]
     async fn expired_idle_deadline_rejects_attach_but_allows_open() {
         let config = Config::for_test("env-test");
         let fixture = Fixture::new(&config, 7);

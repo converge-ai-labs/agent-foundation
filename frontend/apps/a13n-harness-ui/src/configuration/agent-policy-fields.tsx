@@ -24,6 +24,7 @@ import { useTranslation } from "../i18n";
 import { acpPresetBrand, ModelIcon } from "../shell/model-identity";
 import { SettingsRow, SettingsSection } from "../shell/settings";
 import { useSelectors, useSources } from "../transport/context";
+import { readCreationModels, updateCreationModels } from "./creation-models";
 import { readDocument, updateDocument } from "./documents";
 import {
   ResourceDescriptionDialog,
@@ -33,10 +34,6 @@ import styles from "../shell/workbench.module.css";
 
 const agentsPath = ["agent_creation", "allowed_agents"];
 const defaultAgentPath = ["agent_creation", "default_agent"];
-const modelsPath = ["agent_creation", "allowed_models"];
-const defaultModelPath = ["agent_creation", "default_model"];
-const legacyModelsPath = ["subagents", "dynamic", "allowed_models"];
-const legacyModelPath = ["subagents", "dynamic", "default_model"];
 const rolesPath = ["subagents", "include"];
 const inherit = "";
 
@@ -69,10 +66,7 @@ export function AgentPolicyFields({
     onChange(updateDocument(source, path, value));
   const allowedAgents = ids(agentsPath);
   const defaultAgent = text(defaultAgentPath);
-  const allowedModels = ids(modelsPath) ?? ids(legacyModelsPath) ?? [];
-  const defaultModel = document.hasIn(defaultModelPath)
-    ? text(defaultModelPath)
-    : text(legacyModelPath);
+  const { allowedModels, defaultModel } = readCreationModels(document);
   const enabledRoles = ids(rolesPath) ?? [];
   const mode =
     choosingAgents || allowedAgents?.length
@@ -84,23 +78,6 @@ export function AgentPolicyFields({
     let updated = updateDocument(source, agentsPath, next ?? undefined);
     if (next && !next.includes(fallback)) fallback = "";
     updated = updateDocument(updated, defaultAgentPath, fallback || undefined);
-    onChange(updated);
-  };
-  const updateModels = (next: string[], fallback = defaultModel) => {
-    let updated = updateDocument(
-      source,
-      modelsPath,
-      next.length ? next : undefined,
-    );
-    updated = updateDocument(
-      updated,
-      defaultModelPath,
-      next.includes(fallback) ? fallback : undefined,
-    );
-    if (document.hasIn(legacyModelsPath))
-      updated = updateDocument(updated, legacyModelsPath, undefined);
-    if (document.hasIn(legacyModelPath))
-      updated = updateDocument(updated, legacyModelPath, undefined);
     onChange(updated);
   };
   const labels: ResourcePolicyLabels = {
@@ -189,14 +166,20 @@ export function AgentPolicyFields({
         onToggleDefault: option
           ? () => {
               const next = id === fallback ? "" : id;
-              if (isModel) updateModels(ids, next);
+              if (isModel)
+                onChange(updateCreationModels(source, { defaultModel: next }));
               else updateAgents(ids, next);
             }
           : undefined,
         onEditDescription: option && editDescription(id, option.label, isModel),
         onRemove: () => {
           const rest = ids.filter((item) => item !== id);
-          if (isModel) updateModels(rest);
+          if (isModel)
+            onChange(
+              updateCreationModels(source, {
+                allowedModels: rest.length ? rest : undefined,
+              }),
+            );
           else updateAgents(rest);
         },
       };
@@ -442,7 +425,12 @@ export function AgentPolicyFields({
           picker={addPicker(
             t("Add model"),
             modelOptions.filter((item) => !allowedModels.includes(item.value)),
-            (id) => updateModels([...allowedModels, id]),
+            (id) =>
+              onChange(
+                updateCreationModels(source, {
+                  allowedModels: [...allowedModels, id],
+                }),
+              ),
           )}
           rows={[
             {
@@ -452,7 +440,8 @@ export function AgentPolicyFields({
               description: t("Always available for subagents"),
               isDefault: !defaultModel,
               onToggleDefault: defaultModel
-                ? () => updateModels(allowedModels, "")
+                ? () =>
+                    onChange(updateCreationModels(source, { defaultModel: "" }))
                 : undefined,
             },
             ...makeRows(allowedModels, modelOptions, defaultModel, true),

@@ -202,13 +202,9 @@ async def test_response_http_authority_concurrent_cas_and_archive(tmp_path):
 @pytest.mark.parametrize("status", ["completed", "failed", "cancelled", "mixed"])
 async def test_external_response_wakes_idle_thread_and_delivers_once(tmp_path, monkeypatch, status):
     seen = []
-    got_answer = Event()
 
     async def stream(messages, info):
         seen.append(str(messages[-1].parts))
-        if "<external_tool_completion>" in seen[-1]:
-            assert "Private answer" in seen[-1]
-            got_answer.set()
         yield "Ready."
 
     bind_model(monkeypatch, stream)
@@ -227,17 +223,24 @@ async def test_external_response_wakes_idle_thread_and_delivers_once(tmp_path, m
             ).model_dump_json()
         record = await admit(app, thread_id)
         regular_id = await complete_regular_execution(app, thread_id) if status == "mixed" else None
-        await answer(app, thread_id, record.execution_id)
-        with fail_after(8):
-            await got_answer.wait()
+        wakes = asyncio.Queue()
+        submit = app._root_runs.submit_prompt
 
-        async def consumed():
-            return (
-                not await app._store.tool_executions.pending(thread_id)
-                and await app.active_root_operation(thread_id) is None
-            )
+        async def capture_wake(**kwargs):
+            result = await submit(**kwargs)
+            wakes.put_nowait(result.receipt_id)
+            return result
 
-        await wait_until(consumed)
+        with monkeypatch.context() as observe:
+            observe.setattr(app._root_runs, "submit_prompt", capture_wake)
+            await answer(app, thread_id, record.execution_id)
+            with fail_after(8):
+                wake_receipt = await wakes.get()
+            result = await app.wait_root_operation(wake_receipt, timeout_seconds=8)
+            assert result.status is RootOperationStatus.completed, result.failure
+        assert not await app._store.tool_executions.pending(thread_id)
+        assert await app.active_root_operation(thread_id) is None
+        assert "<external_tool_completion>" in seen[-1] and "Private answer" in seen[-1]
         assert (await app._store.tool_executions.get(thread_id, record.execution_id)).record.delivery_acknowledged
         await answer(app, thread_id, record.execution_id)
         assert len(seen) == 2
@@ -535,21 +538,26 @@ async def test_external_answer_is_delivered_to_the_active_run(tmp_path, monkeypa
         receipt = await app.submit_thread(thread_id=thread_id, prompt="Start")
         with fail_after(8):
             await opened.wait()
-        await answer(app, thread_id, record.execution_id)
+        queued = Event()
+        deliver = app._tool_executions.deliver
+        assert deliver is not None
 
-        async def delivered_to_active():
-            return not await app._store.tool_executions.pending(thread_id)
+        async def observe_delivery(*args):
+            accepted = await deliver(*args)
+            if accepted is True:
+                queued.set()
+            return accepted
 
-        # Queued steering arrives before the blocked provider request finishes.
-        async def offered():
-            return bool(app._tool_executions._offered)
-
+        # Keep the provider blocked until production has accepted queued steering.
+        monkeypatch.setattr(app._tool_executions, "deliver", observe_delivery)
         try:
-            await wait_until(offered)
+            await answer(app, thread_id, record.execution_id)
+            with fail_after(8):
+                await queued.wait()
         finally:
             release.set()
         assert (await app.wait_root_operation(receipt.receipt_id)).status is RootOperationStatus.completed
-        assert await wait_until(delivered_to_active)
+        assert not await app._store.tool_executions.pending(thread_id)
         assert len(seen) == 2
         assert "Private answer" in seen[1]
 

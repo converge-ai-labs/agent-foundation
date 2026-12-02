@@ -17,6 +17,10 @@ import { useTranslation } from "react-i18next";
 import { FormSection, jsonObject, TextAreaField } from "../../shared/forms";
 import { Containers, Fields, Items, Storage } from "./kubernetes-editors";
 import {
+  changeEnvdLauncher,
+  changeNativeVolumeKind,
+  nativeVolumeKind,
+  volumeReference,
   connectionFields,
   listField,
   object,
@@ -244,13 +248,9 @@ export function KubernetesConfiguration({
                         { value: "root", label: t("Root user") },
                         { value: "template", label: t("From Pod template") },
                       ]}
-                      onValueChange={(envd_launcher) => {
-                        const next = { ...recipe };
-                        if (envd_launcher === "template")
-                          delete next.envd_launcher;
-                        else next.envd_launcher = envd_launcher;
-                        change(next);
-                      }}
+                      onValueChange={(launcher) =>
+                        change(changeEnvdLauncher(recipe, launcher))
+                      }
                     />
                     <p className={styles.hint}>
                       {t(
@@ -366,14 +366,11 @@ export function KubernetesConfiguration({
                       create={() => ({ name: "", emptyDir: {} })}
                     >
                       {(volume, update) => {
-                        const kinds = [
-                          "emptyDir",
-                          "configMap",
-                          "secret",
-                          "persistentVolumeClaim",
-                        ];
-                        const kind =
-                          kinds.find((key) => volume[key] != null) ?? "custom";
+                        const kind = nativeVolumeKind(volume);
+                        const reference =
+                          kind === "emptyDir" || kind === "custom"
+                            ? undefined
+                            : volumeReference[kind];
                         return (
                           <>
                             <Fields
@@ -409,18 +406,20 @@ export function KubernetesConfiguration({
                                     ]
                                   : []),
                               ]}
-                              onValueChange={(next) => {
-                                const value = { ...volume };
-                                delete value[kind];
-                                value[next] = {};
-                                update(value);
-                              }}
+                              onValueChange={(next) =>
+                                update(changeNativeVolumeKind(volume, next))
+                              }
                             />
                             {kind !== "custom" && (
                               <Fields
                                 properties={
-                                  kind === "emptyDir"
+                                  reference
                                     ? {
+                                        [reference.field]: textField(
+                                          reference.label,
+                                        ),
+                                      }
+                                    : {
                                         medium: textField(
                                           "Medium (optional)",
                                           "Use Memory for a memory-backed volume.",
@@ -429,21 +428,8 @@ export function KubernetesConfiguration({
                                           "Size limit (optional)",
                                         ),
                                       }
-                                    : kind === "secret"
-                                      ? { secretName: textField("Secret name") }
-                                      : kind === "configMap"
-                                        ? { name: textField("ConfigMap name") }
-                                        : { claimName: textField("Claim name") }
                                 }
-                                required={
-                                  kind === "emptyDir"
-                                    ? []
-                                    : kind === "secret"
-                                      ? ["secretName"]
-                                      : kind === "configMap"
-                                        ? ["name"]
-                                        : ["claimName"]
-                                }
+                                required={reference ? [reference.field] : []}
                                 value={object(volume[kind])}
                                 onChange={(next) =>
                                   update({ ...volume, [kind]: next })

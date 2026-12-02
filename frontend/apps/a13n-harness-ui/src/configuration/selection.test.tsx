@@ -1,82 +1,90 @@
 // @vitest-environment jsdom
-import { useState } from "react";
-import { afterEach, expect, it } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { SelectionField } from "./selection";
+import { useState } from "react";
+import { MemoryRouter } from "react-router";
+import { ResourceMultiSelect, type InheritedSelection } from "./selection";
 
 afterEach(cleanup);
-it("opens an empty custom selection without enabling a resource and keeps the last unchecked item editable", async () => {
-  function Fields() {
-    const [value, setValue] = useState<string[] | undefined>();
+
+function mount(
+  inherited?: InheritedSelection,
+  allowInherit = true,
+  initial?: string[],
+) {
+  const change = vi.fn();
+  function Picker() {
+    const [value, setValue] = useState(initial);
     return (
-      <>
-        <SelectionField
-          label="Plugins"
-          value={value}
-          onChange={setValue}
-          options={[{ value: "plugin-one", label: "One" }]}
-        />
-        <output>{JSON.stringify(value) ?? "inherited"}</output>
-      </>
+      <ResourceMultiSelect
+        label="Plugins"
+        value={value}
+        options={[
+          { value: "git", label: "Git" },
+          { value: "files", label: "Files" },
+        ]}
+        onChange={(value) => {
+          change(value);
+          setValue(value);
+        }}
+        inherited={inherited}
+        allowInherit={allowInherit}
+        configureTo="/settings/connections"
+      />
     );
   }
-  render(<Fields />);
-  const user = userEvent.setup();
-  await user.click(screen.getByRole("combobox"));
-  await user.click(
-    await screen.findByRole("option", { name: "Custom selection" }),
+  render(
+    <MemoryRouter>
+      <Picker />
+    </MemoryRouter>,
   );
-  expect(screen.getByRole("checkbox").getAttribute("checked")).toBeNull();
-  expect(screen.getByRole("status").textContent).toBe("[]");
-  fireEvent.click(screen.getByRole("checkbox", { name: "One" }));
-  expect(screen.getByRole("status").textContent).toBe('["plugin-one"]');
-  fireEvent.click(screen.getByRole("checkbox", { name: "One" }));
-  expect(screen.getByRole("checkbox")).toBeTruthy();
-  expect(screen.getByRole("status").textContent).toBe("[]");
-  fireEvent.keyDown(screen.getByRole("combobox"), { key: "ArrowDown" });
-  await user.click(await screen.findByRole("option", { name: "Use default" }));
-  expect(screen.getByRole("status").textContent).toBe("inherited");
+  return { change, user: userEvent.setup() };
+}
+
+it("toggles one item from the inherited list without changing its remaining order", async () => {
+  const { change, user } = mount({
+    state: "resolved",
+    ids: ["files", "old"],
+    agent: "Helper",
+  });
+  await user.click(
+    screen.getByRole("button", {
+      name: /Plugins: Inherited from Helper: Files, old/,
+    }),
+  );
+  expect(
+    screen
+      .getByRole("checkbox", { name: /Files/ })
+      .getAttribute("data-checked"),
+  ).not.toBeNull();
+  await user.click(screen.getByRole("checkbox", { name: "Git" }));
+  expect(change).toHaveBeenLastCalledWith(["files", "old", "git"]);
+  await user.click(
+    screen.getByRole("checkbox", { name: /old \(unavailable\)/ }),
+  );
+  expect(change).toHaveBeenLastCalledWith(["files", "git"]);
+  await user.click(screen.getByRole("button", { name: "Default" }));
+  expect(change).toHaveBeenLastCalledWith(undefined);
 });
 
-it("keeps unavailable selections removable, filters without changing the list, and distinguishes None from inherited", async () => {
-  function Fields() {
-    const [value, setValue] = useState<string[] | undefined>([
-      "plugin-missing",
-      "plugin-3",
-    ]);
-    return (
-      <>
-        <SelectionField
-          label="Plugins"
-          value={value}
-          onChange={setValue}
-          options={Array.from({ length: 10 }, (_, i) => ({
-            value: `plugin-${i}`,
-            label: `Plugin ${i}`,
-          }))}
-        />
-        <output>{JSON.stringify(value) ?? "inherited"}</output>
-      </>
-    );
-  }
-  render(<Fields />);
-  const user = userEvent.setup();
-  await user.type(screen.getByRole("searchbox"), "plugin-3");
-  expect(screen.getAllByRole("checkbox")).toHaveLength(1);
-  expect(screen.getByRole("status").textContent).toBe(
-    '["plugin-missing","plugin-3"]',
-  );
-  await user.clear(screen.getByRole("searchbox"));
+it("starts Custom without silently enabling resources and represents empty Custom as None on close", async () => {
+  const { change, user } = mount({ state: "resolved", ids: ["files"] });
   await user.click(
-    screen.getByRole("checkbox", { name: "plugin-missing (unavailable)" }),
+    screen.getByRole("button", { name: /Plugins: Global default/ }),
   );
-  expect(screen.getByRole("status").textContent).toBe('["plugin-3"]');
-  await user.click(screen.getByRole("combobox", { name: "Plugins" }));
-  await user.click(await screen.findByRole("option", { name: "None" }));
-  expect(screen.queryByRole("checkbox")).toBeNull();
-  expect(screen.getByRole("status").textContent).toBe("[]");
-  await user.click(screen.getByRole("combobox", { name: "Plugins" }));
-  await user.click(await screen.findByRole("option", { name: "Use default" }));
-  expect(screen.getByRole("status").textContent).toBe("inherited");
+  await user.click(screen.getByRole("button", { name: "Custom" }));
+  expect(change).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("checkbox", { name: "Git" }));
+  expect(change).toHaveBeenLastCalledWith(["git"]);
+  await user.click(screen.getByRole("checkbox", { name: "Git" }));
+  expect(change).toHaveBeenLastCalledWith([]);
+  await user.keyboard("{Escape}");
+  expect(screen.getByRole("button", { name: "Plugins: None" })).toBeTruthy();
+});
+
+it("does not invent a default tier in instance settings", async () => {
+  const { user } = mount(undefined, false);
+  await user.click(screen.getByRole("button", { name: "Plugins: None" }));
+  expect(screen.queryByRole("button", { name: "Default" })).toBeNull();
 });

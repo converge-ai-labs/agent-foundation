@@ -1,5 +1,6 @@
 import {
   cleanup,
+  fireEvent,
   render,
   screen,
   waitFor,
@@ -144,9 +145,11 @@ it("preserves collapsed model settings and saves them with the environment choic
   renderEditor();
   const user = userEvent.setup();
   await user.click(screen.getByRole("button", { name: /^Model settings/ }));
-  await user.type(
+  fireEvent.change(
     screen.getByRole("spinbutton", { name: "Max output tokens" }),
-    "2048",
+    {
+      target: { value: "2048" },
+    },
   );
   await user.click(screen.getByRole("button", { name: /^Model settings/ }));
   expect(submit).not.toHaveBeenCalled();
@@ -159,19 +162,18 @@ it("preserves collapsed model settings and saves them with the environment choic
       }) as HTMLInputElement
     ).value,
   ).toBe("2048");
-  await user.click(screen.getByRole("button", { name: /^Model settings/ }));
-  await user.click(screen.getByRole("button", { name: /^Model settings/ }));
-  await user.clear(
+  fireEvent.change(
     screen.getByRole("textbox", { name: "Request parameters JSON" }),
-  );
-  await user.type(
-    screen.getByRole("textbox", { name: "Request parameters JSON" }),
-    '{{"temperature":0.4}',
+    {
+      target: { value: '{"temperature":0.4}' },
+    },
   );
   await user.click(screen.getByRole("button", { name: /^Model settings/ }));
-  await user.type(
+  fireEvent.change(
     screen.getByRole("textbox", { name: "System instructions" }),
-    " Keep the draft.",
+    {
+      target: { value: "Check the evidence. Keep the draft." },
+    },
   );
   await user.click(
     screen.getByRole("combobox", {
@@ -260,9 +262,11 @@ it("saves credential bindings with the selected environment and preserves other 
   await user.click(
     await screen.findByRole("option", { name: "Controlled HTTPS egress" }),
   );
-  await user.type(
+  fireEvent.change(
     screen.getByRole("textbox", { name: "Allowed destinations" }),
-    "API.GITHUB.COM.",
+    {
+      target: { value: "API.GITHUB.COM." },
+    },
   );
   await user.click(
     screen.getByRole("button", { name: "Add credential binding" }),
@@ -271,10 +275,9 @@ it("saves credential bindings with the selected environment and preserves other 
   await user.click(
     await screen.findByRole("option", { name: "GitHub automation" }),
   );
-  await user.type(
-    screen.getByRole("textbox", { name: "Variable name" }),
-    "GH_TOKEN",
-  );
+  fireEvent.change(screen.getByRole("textbox", { name: "Variable name" }), {
+    target: { value: "GH_TOKEN" },
+  });
   await user.click(screen.getByRole("checkbox", { name: "api.github.com" }));
   await user.click(screen.getByRole("button", { name: /Agent usage preview/ }));
   expect(

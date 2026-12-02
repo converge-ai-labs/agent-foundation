@@ -109,6 +109,7 @@ async def test_warmup_publishes_after_create_hook_after_text_run_seals(service, 
     task = await runs_kit.attempt(env)
     try:
         await asyncio.wait_for(entered.wait(), 5)
+        (warmup,) = [work for work in env.runtime.tasks.pending if work.get_name().startswith("warmup-environment-")]
         blocked = await stored(env, environment_id)
         assert blocked.status == "creating" and blocked.operation_progress["provider_completed"]
         assert calls == BACKEND.preparations == [blocked.operation_id]
@@ -121,10 +122,9 @@ async def test_warmup_publishes_after_create_hook_after_text_run_seals(service, 
         release.set()
         await task
 
-    async with asyncio.timeout(5):
-        while (ready := await stored(env, environment_id)).status != "ready":
-            await asyncio.sleep(0.05)
-    assert ready.operation_id is None
+    await asyncio.wait_for(warmup, 5)
+    ready = await stored(env, environment_id)
+    assert ready.status == "ready" and ready.operation_id is None
     assert calls == BACKEND.preparations == [blocked.operation_id]
 
 
@@ -159,8 +159,11 @@ async def test_lifecycle_interruption_keeps_native_receipt(service):
 async def test_live_hooks_do_not_prevent_destruction_and_skip_stopped(service, delete_ready):
     seen = []
 
+    entered = asyncio.Event()
+
     async def timeout(context):
-        await asyncio.sleep(10)
+        entered.set()
+        await asyncio.Future()
 
     async def stop(context):
         assert BACKEND.instances[context.environment_id] == "running"
@@ -189,6 +192,7 @@ async def test_live_hooks_do_not_prevent_destruction_and_skip_stopped(service, d
     )
     await lifecycle.advance(env.runtime, environment_id, owner="test")
     assert (await stored(env, environment_id)).status == "ready"
+    assert entered.is_set()
     assert (await act(env, "POST", f"{environment_id}/stop"))[0] == 202
     await lifecycle.advance(env.runtime, environment_id, owner="test")
     blocked = await stored(env, environment_id)
@@ -375,9 +379,13 @@ async def test_owned_environment_loss_and_replacement_events_keep_provenance(ser
     assert created and continued.run is not None
     successor = await stored(env, continued.run.environment_mounts[0].environment_id)
     assert (successor.app_id, successor.app_context, successor.replaces_environment_id) == ("seed", context, original)
+    records = []
+    cursor = "0-0"
     async with asyncio.timeout(3):
-        while len(records := await env.runtime.redis.xrange(events.STREAM_KEY)) < 3:
-            await asyncio.sleep(0.01)
+        while len(records) < 3:
+            [(_, entries)] = await env.runtime.redis.xread({events.STREAM_KEY: cursor}, block=0)
+            records.extend(entries)
+            cursor = entries[-1][0]
     payloads = {e.event: e for _, raw in records if (e := events.EnvironmentEvent.model_validate_json(raw["data"]))}
     assert payloads["lost"].reason == "environment_lost" and payloads["lost"].environment_id == original
     assert (

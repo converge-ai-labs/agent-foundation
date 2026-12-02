@@ -1,9 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useClient } from "../../auth/context";
 import { useWorkspace } from "../../layout/workspace";
-import { data, type Schema } from "../../shared/api";
-
-export type TraceBackendType = NonNullable<Schema["TraceBackend"]["type"]>;
+import { data } from "../../shared/api";
 
 /** The backend trace queries read; its `type` is null when trace query is not configured. */
 export function useTraceBackend() {
@@ -19,8 +17,4 @@ export function useTraceBackend() {
         })
         .then(data),
   });
-}
-
-export function backendName(type: TraceBackendType) {
-  return type === "langfuse" ? "Langfuse" : "Logfire";
 }

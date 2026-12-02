@@ -9,21 +9,26 @@ import pytest
 from a13n_harness.acp import AcpSessionRuntime
 from a13n_harness_ui.app import open_harness_ui_app
 from a13n_harness_ui.errors import ThreadError
+from a13n_harness_ui.live import HarnessUiSummaryHub, RootOperationNotice
 from a13n_harness_ui.model_runtime import HarnessUiModelResolver
+from a13n_harness_ui.storage.contracts import ThreadReadReceipt
 from a13n_harness_ui.surfaces import (
     NewThreadDefaults,
     RootControlResult,
     RootOperationStatus,
     RootOperationView,
     RootRunReceipt,
+    ThreadReadAcknowledgement,
 )
 from a13n_harness_ui.thread_capability import ThreadToolController
+from a13n_harness_ui.web_push import WebPush
 from anyio import Event, create_task_group, fail_after
 from pydantic_ai.models.function import FunctionModel
 
 from .test_acp_execution import _ui_peer_config
 from .test_app import _settings
 from .test_coordinators import coordinator_configuration
+from .test_thread_collaboration import controller
 
 pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("migrated_databases")]
 
@@ -50,6 +55,124 @@ async def _queued(tools: ThreadToolController, target, message: str, receipt, *,
         "accepted": True,
         "enqueue_id": None,
     }
+
+
+@pytest.mark.parametrize(
+    "flags, visible",
+    [
+        ((), None),
+        (("quiet-boilerplate",), None),
+        (
+            ("quiet-boilerplate", "quiet-visible"),
+            "Worker results are ready for review.",
+        ),
+    ],
+)
+async def test_acp_coordinator_reconciles_worker_settlement_quietly(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, flags: tuple[str, ...], visible: str | None
+) -> None:
+    _ui_peer_config(tmp_path, "quiet-lifecycle", *flags)
+    settings = _settings(tmp_path / "data").model_copy(update={"pricing_auto_update": False})
+    notices: list[RootOperationNotice] = []
+    pushed: list[RootOperationNotice] = []
+    publish = HarnessUiSummaryHub.publish
+    enqueue = WebPush.enqueue
+
+    async def resolve(*args):
+        async def worker_reply(messages, info):
+            yield "Worker verified the fix."
+
+        return FunctionModel(stream_function=worker_reply)
+
+    async def observe_publish(self, **kwargs):
+        if isinstance(notice := kwargs.get("notice"), RootOperationNotice):
+            notices.append(notice)
+        return await publish(self, **kwargs)
+
+    def observe_enqueue(self, thread_id, notice):
+        if isinstance(notice, RootOperationNotice):
+            pushed.append(notice)
+        enqueue(self, thread_id, notice)
+
+    monkeypatch.setattr(HarnessUiModelResolver, "__call__", resolve)
+    monkeypatch.setattr(HarnessUiSummaryHub, "publish", observe_publish)
+    monkeypatch.setattr(WebPush, "enqueue", observe_enqueue)
+    with fail_after(20):
+        async with open_harness_ui_app(
+            settings, configuration_path=coordinator_configuration(tmp_path), host_mode="webui"
+        ) as app:
+            lead = await app.create_thread(
+                coordinator=True, defaults=NewThreadDefaults(project_id="project-main", agent_id="acp-fixture")
+            )
+            worker = await app.create_thread(coordinator_thread_id=lead.thread_id)
+            report = await controller(app).send_thread_message(
+                source_thread_id=worker.thread_id, thread_id=lead.thread_id, message="The fix is verified."
+            )
+            initial = await app.wait_root_operation(report["receipt"]["receipt_id"])
+            assert initial.status is RootOperationStatus.completed and initial.outcome is not None
+            prior_reply = initial.outcome.execution.output
+            assert isinstance(prior_reply, str) and "The fix is verified." in prior_reply
+            before = (await app.get_thread(lead.thread_id)).thread
+            assert before.unread and before.completion is not None
+            await app.acknowledge_threads_read(
+                ThreadReadAcknowledgement(
+                    threads=(
+                        ThreadReadReceipt(
+                            thread_id=lead.thread_id,
+                            completion_version=before.completion.version,
+                            read_state_version=before.read_state_version,
+                        ),
+                    )
+                )
+            )
+            followed_up = Event()
+            followups: list[RootOperationView] = []
+            on_settled = app._root_runs._on_settled
+            assert on_settled is not None
+
+            async def capture_after_notice(project_id, operation):
+                await on_settled(project_id, operation)
+                if operation.receipt.thread_id == lead.thread_id and operation.receipt != initial.receipt:
+                    followups.append(operation)
+                    followed_up.set()
+
+            app._root_runs._on_settled = capture_after_notice
+            async with app.live_events(root_thread_id=lead.thread_id) as live:
+                receipt = await app._root_runs.submit_prompt(thread_id=worker.thread_id, prompt="Finish work")
+                assert (await app.wait_root_operation(receipt.receipt_id)).status is RootOperationStatus.completed
+                events = []
+                while True:
+                    event = await live.receive()
+                    if event.run_id == initial.run_id:
+                        continue
+                    events.append(event)
+                    if event.event_type in {"RUN_FINISHED", "RUN_ERROR"}:
+                        break
+                await followed_up.wait()
+            (settled,) = followups
+            assert settled.status is RootOperationStatus.completed, settled.failure
+            assert settled.outcome is not None and settled.outcome.execution.output is None
+            assert [e.payload.get("delta") for e in events if e.event_type == "TEXT_MESSAGE_CONTENT" and e.payload] == (
+                [visible] if visible else []
+            )
+            assert any(
+                e.event_type == "TOOL_CALL_START" and e.payload and e.payload.get("toolCallName") == "finish_silently"
+                for e in events
+            )
+            after = (await app.get_thread(lead.thread_id)).thread
+            assert after.unread is bool(visible) and after.completion is not None
+            assert after.completion.version == before.completion.version + int(bool(visible))
+            terminal_notices = [notice for notice in notices if notice.receipt_id == settled.receipt.receipt_id]
+            assert terminal_notices == [notice for notice in pushed if notice.receipt_id == settled.receipt.receipt_id]
+            assert [notice.brief for notice in terminal_notices] == ([visible] if visible else [])
+            history = await app.get_thread_transcript(thread_id=lead.thread_id)
+            parts = [part for entry in history.entries for part in entry.parts]
+            assert [part.text for part in parts if part.kind == "assistant"] == [prior_reply] + (
+                [visible] if visible else []
+            )
+            quiet_parts = [part for part in parts if part.tool_name == "finish_silently"]
+            assert [part.kind for part in quiet_parts] == ["tool_call", "tool_result"]
+            assert all(part.metadata.model_dump()["acp"]["hostTool"] for part in quiet_parts)
 
 
 @pytest.mark.parametrize("auto_followup", [True, False])
@@ -157,6 +280,7 @@ async def test_nonsteering_coordinator_collects_messages_and_worker_lifecycle_in
             if auto_followup:
                 assert "Multiple managed worker operations updated" in blocks[-1]
                 assert second.thread_id in blocks[-1]
+                assert "call finish_silently" in blocks[-1]
             else:
                 assert not any("Host notification:" in block for block in blocks)
             transcript = await app.get_thread_transcript(thread_id=lead.thread_id)

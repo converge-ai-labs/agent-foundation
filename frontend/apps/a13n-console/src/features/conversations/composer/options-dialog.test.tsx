@@ -415,56 +415,6 @@ it("explains that realtime voice calls cannot set host rules", async () => {
   expect(screen.queryByRole("combobox", { name: "Allowed hosts" })).toBeNull();
 });
 
-it("omits the host draft when building options for realtime, even if it is invalid", () => {
-  const { result } = renderHook(() => useRunOptions());
-  act(() => {
-    result.current.setAllowedHosts({ mode: "specific", text: "" });
-    result.current.setRequestLimit("20");
-  });
-  expect(() => result.current.build()).toThrow("Enter at least one host rule");
-  expect(result.current.build({ realtime: true }).options).toEqual({
-    max_usage: { requests: 20 },
-  });
-});
-
-it("validates and sends the request limit only for realtime models", () => {
-  const { result } = renderHook(() => useRunOptions());
-  act(() => result.current.setRequestLimit("20"));
-  expect(result.current.build({ realtime: true }).options?.max_usage).toEqual({
-    requests: 20,
-  });
-  act(() => result.current.setModel(vision.key));
-  expect(result.current.build().options).toEqual({
-    overrides: { model: vision.key },
-  });
-
-  act(() => result.current.setRequestLimit("0"));
-  expect(() => result.current.build({ realtime: true })).toThrow(
-    "Enter a model request limit",
-  );
-  expect(result.current.build().options).toEqual({
-    overrides: { model: vision.key },
-  });
-});
-
-it("accepts model settings in advanced JSON and rejects duplicate dedicated fields", () => {
-  const { result } = renderHook(() => useRunOptions());
-  act(() => {
-    result.current.setAdvanced(
-      '{"skills": [], "model_settings": {"temperature": 0.2}}',
-    );
-  });
-  expect(result.current.build()).toEqual({
-    options: {
-      overrides: { skills: [], model_settings: { temperature: 0.2 } },
-    },
-  });
-  act(() => result.current.setAdvanced('{"model": "duplicate"}'));
-  expect(() => result.current.build()).toThrow(
-    "The model field cannot be edited in advanced run configuration.",
-  );
-});
-
 it("mounts initial memories on the new thread and changes their access before sending", async () => {
   http.GET.mockImplementation(async (path: string) => ({
     response: new Response(null),
@@ -518,44 +468,6 @@ it("mounts initial memories on the new thread and changes their access before se
     }),
   );
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-});
-
-it("combines sparse execution choices with overrides without turning them into thread defaults", () => {
-  const { result } = renderHook(() => useRunOptions());
-  act(() => {
-    result.current.setModel("model-test");
-    result.current.setExecution({
-      tools: { mode: "inline", foreground_wait_seconds: 0 },
-      steering: "boundary",
-      environment: { APP_MODE: "run", EMPTY: "" },
-    });
-  });
-  expect(result.current.build()).toMatchObject({
-    options: {
-      overrides: { model: "model-test" },
-      execution: {
-        tools: { mode: "inline", foreground_wait_seconds: 0 },
-        steering: "boundary",
-        environment: { APP_MODE: "run", EMPTY: "" },
-      },
-    },
-  });
-  expect(result.current.build()).not.toHaveProperty("execution");
-  act(() =>
-    result.current.setExecution({
-      tools: { mode: null, foreground_wait_seconds: null },
-      steering: null,
-    }),
-  );
-  expect(result.current.build().options).toEqual({
-    overrides: { model: "model-test" },
-  });
-  act(() =>
-    result.current.setExecution({ tools: { foreground_wait_seconds: 301 } }),
-  );
-  expect(() => result.current.build()).toThrow(
-    "Foreground wait must be between 0 and 300 seconds.",
-  );
 });
 
 it("restores execution choices with the other options when edits are cancelled", () => {

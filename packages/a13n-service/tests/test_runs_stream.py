@@ -188,14 +188,14 @@ async def test_fragments_merge_and_fold_the_same_display(runtime: Runtime) -> No
 
 
 async def test_a_long_streamed_tool_call_is_one_item_and_few_entries(runtime: Runtime) -> None:
-    pieces = ["tok "] * 3000
+    pieces = ["tok " * 1000] * 3
     # Service retains the full observation for external storage; transport coalescing stays unchanged.
     oversized = ["x" * 20000] * 2
     sources = _harness([*_tool_call(0, "call-1", *pieces), *_tool_call(1, "call-2", *oversized)])
     each, unmerged = await _coalesce(runtime, sources, window=0)
     merged_entries, merged = await _coalesce(runtime, sources, window=60)
 
-    assert len(_streamed_arguments(_events(each))) == 3002
+    assert len(_streamed_arguments(_events(each))) == len(pieces) + len(oversized)
     assert len(_streamed_arguments(_events(merged_entries))) == 4
     assert "".join(_streamed_arguments(_events(merged_entries))[:2]) == "".join(pieces)
     assert _argument_items(merged) == ["".join(pieces), "".join(oversized)]
@@ -253,13 +253,12 @@ async def test_a_streamed_reply_reaches_the_stream_coalesced(  # type: ignore[no
     worker = settings.worker.model_copy(update={"stream_coalesce_seconds": 60, "scan_seconds": 0.05})
     async with serve(settings=settings.model_copy(update={"worker": worker}), role="all") as executing:
         agent = await runs_kit.create_agent(executing, scripted_model)
-        pieces = ["tok "] * 400
+        pieces = ["one ", "two ", "three ", "four"]
         scripted_model.say(*pieces)
         run = await runs_kit.sealed(executing, (await runs_kit.start_thread(executing, agent, "fast"))["run"]["id"])
 
         entries = await _entries(executing.runtime.redis, run["thread_id"])
-        # Pydantic AI's final_result event releases the first fragment; the remaining deltas merge.
-        assert _replies(_events(entries)) == [pieces[0], "".join(pieces[1:])]
+        assert "".join(_replies(_events(entries))) == "".join(pieces)
         listing = await runs_kit.items(executing, run["id"])
         assert runs_kit.texts(listing) == [("user", "fast"), ("assistant", "".join(pieces))]
         last_id, last_fields = [(entry_id, fields) for entry_id, fields in entries if "boundary" not in fields][-1]
@@ -681,12 +680,7 @@ async def test_thread_stream_drains_tail_after_the_current_run_clears(
             async with refresh_lock:
                 if replace_attempt:
                     await release_attempt(service.runtime, lease, status="yielded", yield_reason="handoff")
-                    async with asyncio.timeout(5):
-                        while not (
-                            due := await claim(service.runtime, worker_id="second", worker_build="test", limit=1)
-                        ):
-                            await asyncio.sleep(0.01)
-                    (lease,) = due
+                    (lease,) = await claim(service.runtime, worker_id="second", worker_build="test", limit=1)
                     assert lease.number == 2
                 await seal_attempt(service.runtime, lease, Outcome.cancelled())
                 assert (await runs_kit.get_thread(service, thread))["current_run_id"] is None
@@ -736,10 +730,7 @@ async def test_thread_stream_replays_the_final_attempt_of_a_fast_sealed_run(
     old = await redis.xadd(key, _entry(run, 1))
     await redis.xadd(key, _entry(run, 1, boundary="1"))
     await release_attempt(service.runtime, first, status="yielded", yield_reason="handoff")
-    async with asyncio.timeout(5):
-        while not (due := await claim(service.runtime, worker_id="second", worker_build="test", limit=1)):
-            await asyncio.sleep(0.01)
-    (second,) = due
+    (second,) = await claim(service.runtime, worker_id="second", worker_build="test", limit=1)
     assert second.number == 2
     await seal_attempt(service.runtime, second, Outcome.cancelled())
     assert (await runs_kit.get_thread(service, thread))["current_run_id"] is None

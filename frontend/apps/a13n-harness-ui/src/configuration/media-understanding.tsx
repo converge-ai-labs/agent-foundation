@@ -12,9 +12,13 @@ export const mediaLabels = { image: "Image", video: "Video", audio: "Audio" };
 export function MediaUnderstandingFields({
   source,
   onChange,
+  title,
+  description,
 }: {
   source: string;
   onChange: (value: string) => void;
+  title?: string;
+  description?: string;
 }) {
   const { t } = useTranslation();
   const selectors = useSelectors();
@@ -26,7 +30,7 @@ export function MediaUnderstandingFields({
   };
   const document = readDocument(source);
   return (
-    <SettingsSection variant="grouped">
+    <SettingsSection variant="grouped" title={title} description={description}>
       {mediaKinds.map((kind) => (
         <SettingsRow key={kind} label={labels[kind]}>
           <ChoiceField

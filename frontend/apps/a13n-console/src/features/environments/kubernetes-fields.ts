@@ -203,3 +203,33 @@ export function storageSource(
   }
   return next;
 }
+
+export const volumeReference = {
+  configMap: { field: "name", label: "ConfigMap name" },
+  secret: { field: "secretName", label: "Secret name" },
+  persistentVolumeClaim: { field: "claimName", label: "Claim name" },
+} as const;
+
+export function nativeVolumeKind(volume: NativeObject) {
+  const kinds = ["emptyDir", ...Object.keys(volumeReference)] as (
+    "emptyDir" | keyof typeof volumeReference
+  )[];
+  return kinds.find((key) => volume[key] != null) ?? "custom";
+}
+
+export function changeNativeVolumeKind(volume: NativeObject, next: string) {
+  const result = { ...volume };
+  delete result[nativeVolumeKind(volume)];
+  result[next] = {};
+  return result;
+}
+
+export function changeEnvdLauncher(
+  recipe: NativeObject,
+  envd_launcher: string,
+) {
+  const next = { ...recipe };
+  if (envd_launcher === "template") delete next.envd_launcher;
+  else next.envd_launcher = envd_launcher;
+  return next;
+}

@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+import sqlite3
 import sys
-from contextlib import asynccontextmanager, nullcontext
+from contextlib import asynccontextmanager, closing
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -47,13 +48,8 @@ def test_migrator_configures_busy_timeout(tmp_path: Path, timeout_seconds: float
     migrator._run(check_timeout)
 
 
-@pytest.mark.parametrize("timeout_seconds,hold_seconds", [(None, 6.0), (0.05, None)])
-async def test_database_waits_for_external_writer(
-    tmp_path: Path, timeout_seconds: float | None, hold_seconds: float | None
-) -> None:
+async def test_database_waits_for_external_writer(tmp_path: Path) -> None:
     settings = StorageSettings(data_root=tmp_path)
-    if timeout_seconds is not None:
-        settings = settings.model_copy(update={"busy_timeout_seconds": timeout_seconds})
     path = tmp_path / "metadata.sqlite3"
     async with open_database(path, settings) as database:
         # A separate interpreter exercises OS-level locking on Windows as well
@@ -61,45 +57,67 @@ async def test_database_waits_for_external_writer(
         writer = await asyncio.create_subprocess_exec(
             sys.executable,
             "-c",
-            "import sqlite3, sys, time\n"
+            "import sqlite3, sys\n"
             "with sqlite3.connect(sys.argv[1]) as connection:\n"
             "    connection.execute('BEGIN IMMEDIATE')\n"
             "    print('locked', flush=True)\n"
-            "    if sys.argv[2] == 'wait':\n"
-            "        sys.stdin.readline()\n"
-            "    else:\n"
-            "        time.sleep(float(sys.argv[2]))\n",
+            "    sys.stdin.readline()\n",
             str(path),
-            "wait" if hold_seconds is None else str(hold_seconds),
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
+        attempting = Event()
+        loop = asyncio.get_running_loop()
+
+        def entering(connection, cursor, statement, parameters, context, executemany):
+            if statement == "BEGIN IMMEDIATE":
+                loop.call_soon_threadsafe(attempting.set)
+
+        async def write() -> None:
+            async with transaction(database.sessions) as session:
+                await session.execute(text("INSERT INTO planned_restart (singleton_id, payload) VALUES (1, '{}')"))
+
+        # One process owns the lock until this App actually attempts its write.
+        engine = database.engine.sync_engine
+        event.listen(engine, "before_cursor_execute", entering)
+        attempt = None
         try:
             assert writer.stdout is not None
             assert (await asyncio.wait_for(writer.stdout.readline(), timeout=10)).strip() == b"locked"
-            expectation = (
-                nullcontext()
-                if timeout_seconds is None
-                else pytest.raises(OperationalError, match="database is locked")
-            )
-            with expectation:
-                async with transaction(database.sessions) as session:
-                    await session.execute(text("INSERT INTO planned_restart (singleton_id, payload) VALUES (1, '{}')"))
+            attempt = asyncio.create_task(write())
+            with fail_after(10):
+                await attempting.wait()
         finally:
+            event.remove(engine, "before_cursor_execute", entering)
             try:
                 _, stderr = await asyncio.wait_for(writer.communicate(b"release\n"), timeout=15)
             except TimeoutError:
                 writer.kill()
                 await writer.wait()
                 raise
+            finally:
+                if attempt is not None:
+                    with fail_after(10):
+                        await attempt
         assert writer.returncode == 0, stderr.decode()
         async with short_session(database.sessions) as session:
             count = (await session.execute(text("SELECT count(*) FROM planned_restart"))).scalar_one()
-            assert count == (1 if timeout_seconds is None else 0)
-        # Exhausting an explicit short budget must not leak a connection or lock.
+            assert count == 1
+
+
+async def test_short_busy_timeout_does_not_leak_writer(tmp_path: Path) -> None:
+    path = tmp_path / "metadata.sqlite3"
+    settings = StorageSettings(data_root=tmp_path, busy_timeout_seconds=0.05)
+    async with open_database(path, settings) as database:
+        # A separate SQLite connection bypasses the process-local SQLAlchemy writer queue.
+        with closing(sqlite3.connect(path)) as writer:
+            writer.execute("BEGIN IMMEDIATE")
+            with pytest.raises(OperationalError, match="database is locked"):
+                async with transaction(database.sessions) as session:
+                    await session.execute(text("INSERT INTO planned_restart (singleton_id, payload) VALUES (1, '{}')"))
         async with transaction(database.sessions) as session:
-            await session.execute(text("DELETE FROM planned_restart"))
+            await session.execute(text("INSERT INTO planned_restart (singleton_id, payload) VALUES (1, '{}')"))
 
 
 async def test_writer_can_commit_while_read_connections_are_saturated(tmp_path: Path) -> None:
@@ -590,8 +608,6 @@ def test_mcp_bundle_index_upgrade_preserves_rows(tmp_path: Path) -> None:
 
 
 async def test_project_model_preferences_are_independent_and_last_write_wins(tmp_path: Path) -> None:
-    import asyncio
-
     from a13n_harness_ui.storage.repositories import ProjectModelPreferenceRepository
 
     settings = StorageSettings(data_root=tmp_path)

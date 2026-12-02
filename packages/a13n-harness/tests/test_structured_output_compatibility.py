@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 from a13n_harness import HarnessBuilder, RunBindings
 from a13n_harness.models.structured_output import StructuredOutputAutoToolChoiceCapability
 from pydantic import BaseModel, Field
+from pydantic_ai import ModelSettings, ToolOutput
 from pydantic_ai.agent.spec import AgentSpec
 from pydantic_ai.capabilities import Capability
 from pydantic_ai.messages import ModelMessage
@@ -27,7 +28,8 @@ def _compatibility_capabilities(executable: Any) -> list[StructuredOutputAutoToo
     return [capability for capability in leaves if isinstance(capability, StructuredOutputAutoToolChoiceCapability)]
 
 
-async def test_structured_output_uses_provider_auto_choice_and_keeps_local_validation() -> None:
+@pytest.mark.parametrize("output_type", [_Score, ToolOutput(_Score)], ids=["inferred", "tool-only"])
+async def test_structured_output_uses_provider_auto_choice_and_keeps_local_validation(output_type: Any) -> None:
     calls: list[AgentInfo] = []
 
     async def model_stream(
@@ -49,7 +51,7 @@ async def test_structured_output_uses_provider_auto_choice_and_keeps_local_valid
 
     executable = HarnessBuilder().build(
         AgentSpec(model_settings={"tool_choice": "none"}, retries={"output": 1}),
-        output_type=_Score,
+        output_type=output_type,
         model=FunctionModel(stream_function=model_stream),
         capabilities=(Capability(id="test.lookup", tools=[Tool(lookup)]),),
     )
@@ -61,6 +63,36 @@ async def test_structured_output_uses_provider_auto_choice_and_keeps_local_valid
     assert len(calls) == 2
     assert all([tool.name for tool in info.function_tools] == ["lookup"] for info in calls)
     assert all(info.model_settings is not None and info.model_settings.get("tool_choice") == "auto" for info in calls)
+
+
+@pytest.mark.parametrize("tool_choice", [None, "none"])
+async def test_text_with_output_tool_preserves_model_settings(tool_choice: Literal["none"] | None) -> None:
+    calls: list[AgentInfo] = []
+
+    def finish_silently() -> None:
+        """Finish without text."""
+
+    async def model_stream(_messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
+        calls.append(info)
+        yield "summary"
+
+    settings: ModelSettings | None = {"tool_choice": tool_choice} if tool_choice is not None else None
+    executable = HarnessBuilder().build(
+        AgentSpec(model_settings=settings),
+        output_type=[str, ToolOutput(finish_silently, name="finish_silently")],
+        model=FunctionModel(stream_function=model_stream),
+    )
+
+    result = await executable.run("summarize", bindings=RunBindings.embedded())
+
+    assert result.output_or_raise() == "summary"
+    assert len(_compatibility_capabilities(executable)) == 1
+    (info,) = calls
+    assert [tool.name for tool in info.output_tools] == ["finish_silently"]
+    assert info.model_request_parameters.allow_text_output
+    assert info.model_settings == settings
+    expected_choice = ("auto", {"finish_silently"}) if tool_choice == "none" else "auto"
+    assert resolve_tool_choice(info.model_settings, info.model_request_parameters) == expected_choice
 
 
 async def test_plain_text_preserves_explicit_none_tool_choice() -> None:

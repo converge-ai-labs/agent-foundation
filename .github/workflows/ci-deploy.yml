@@ -7,6 +7,20 @@ on:
         description: Source-matched sandbox digest, or empty to load the same-run build
         type: string
         required: true
+      service_image:
+        description: Source-matched Service digest, or empty to load the same-run build
+        type: string
+        required: true
+      browser_image:
+        description: Source-matched Browser digest, or empty to load the same-run build
+        type: string
+        required: true
+      sandbox_ready:
+        type: boolean
+        required: true
+      deploy_images_ready:
+        type: boolean
+        required: true
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
@@ -46,13 +60,14 @@ jobs:
 
   helm:
     name: Helm installation and rolling upgrade
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    if: inputs.sandbox_ready && inputs.deploy_images_ready
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
       K8S_ENVIRONMENTS: "1"
       K8S_BROWSERS: "1"
-      K8S_BUILD_CACHE: gha
+      K8S_SERVICE_IMAGE: a13n-service:ci
+      K8S_BROWSER_IMAGE: a13n-browser:ci
       K8S_SANDBOX_IMAGE: a13n-sandbox:ci
     steps:
       - name: Checkout
@@ -88,82 +103,57 @@ jobs:
           kubectl_version: v1.34.1
           install_only: true
 
-      - name: Start the pinned cluster alongside image builds
-        run: |
-          # Expand the environment in the child shell.
-          # shellcheck disable=SC2016
-          nohup bash -c '
-            kind create cluster --name a13n-local \
-              --image kindest/node:v1.34.0@sha256:7416a61b42b1662ca6ca89f02028ac133a309a2a30ba309614e8ec94d976dc5a \
-              --config deploy/kubernetes/kind-local.yaml --wait 5m
-            echo "$?" > "$RUNNER_TEMP/kind-create.status"
-          ' > "$RUNNER_TEMP/kind-create.log" 2>&1 < /dev/null &
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-        with:
-          # ubuntu-latest uses the containerd image store: build directly into it,
-          # without a second image tar export/load or a BuildKit container teardown.
-          driver: docker
-
-      - name: Expose the job-scoped BuildKit cache credentials
-        uses: actions/github-script@v8
-        with:
-          script: |
-            core.setSecret(process.env.ACTIONS_RUNTIME_TOKEN);
-            for (const name of ['ACTIONS_RUNTIME_TOKEN', 'ACTIONS_RESULTS_URL']) {
-              core.exportVariable(name, process.env[name]);
-            }
-
       - name: Load the shared sandbox image
         uses: ./.github/actions/load-ci-sandbox
         with:
           image: ${{ inputs.image }}
           tag: a13n-sandbox:ci
 
-      - name: Build the checkout Service image alongside cluster creation
-        run: |
-          python3 - <<'PYCODE'
-          import os
-          from scripts.k8s_local import prepare_image
+      - name: Download the checkout Service image
+        if: inputs.service_image == ''
+        uses: actions/download-artifact@v4
+        with:
+          name: ci-deploy-a13n-service
+          path: ${{ runner.temp }}/service-image
 
-          image = prepare_image("a13n-service", "a13n-service:ci")
-          with open(os.environ["GITHUB_ENV"], "a") as output:
-              output.write(f"K8S_SERVICE_IMAGE={image}\n")
-          PYCODE
+      - name: Download the checkout Browser image
+        if: inputs.browser_image == ''
+        uses: actions/download-artifact@v4
+        with:
+          name: ci-deploy-browser
+          path: ${{ runner.temp }}/browser-image
 
-      - name: Require successful cluster creation
-        timeout-minutes: 5
+      - name: Stage source-matched deployment images
+        env:
+          SERVICE_IMAGE: ${{ inputs.service_image }}
+          BROWSER_IMAGE: ${{ inputs.browser_image }}
         run: |
-          until test -f "$RUNNER_TEMP/kind-create.status"; do sleep 1; done
-          cat "$RUNNER_TEMP/kind-create.log"
-          test "$(cat "$RUNNER_TEMP/kind-create.status")" = 0
+          stage() {
+            local image=$1 tag=$2 archive=$3
+            if [[ -n "$image" ]]; then
+              docker pull "$image"
+              docker tag "$image" "$tag"
+            else
+              zstd -dc "$archive" | docker load
+            fi
+          }
+          stage "$SERVICE_IMAGE" a13n-service:ci "$RUNNER_TEMP/service-image/checkout-image.tar.zst"
+          stage "$BROWSER_IMAGE" a13n-browser:ci "$RUNNER_TEMP/browser-image/checkout-image.tar.zst"
 
       - name: Install locked test dependencies
         run: make sync
 
-      - name: Install the Service, bootstrap and verify a native run
-        # Image imports overlap; k8s-up joins them before publishing deployment.json.
-        run: make k8s-up k8s-smoke
-
-      # A new rollout annotation upgrades the release: a new migration Job, then rolling Deployments.
-      - name: Upgrade the release with the same checkout images
+      - name: Create the pinned cluster and wait for readiness
         run: |
-          K8S_SERVICE_IMAGE=$(jq -r .service_image "$K8S_STATE_DIR/deployment.json")
-          K8S_SANDBOX_IMAGE=$(jq -r .sandbox_image "$K8S_STATE_DIR/deployment.json")
-          K8S_BROWSER_IMAGE=$(jq -r .browser_image "$K8S_STATE_DIR/deployment.json")
-          export K8S_SERVICE_IMAGE K8S_SANDBOX_IMAGE K8S_BROWSER_IMAGE
+          kind create cluster --name a13n-local \
+            --image kindest/node:v1.34.0@sha256:7416a61b42b1662ca6ca89f02028ac133a309a2a30ba309614e8ec94d976dc5a \
+            --config deploy/kubernetes/kind-local.yaml --wait 5m
+          kubectl --context kind-a13n-local wait --for=condition=Ready nodes --all --timeout=60s
+
+      - name: Install the Service and smoke-test both revisions with one model fixture
+        run: |
           make k8s-up
-          # Exercise the full Chromium/VNC journey once; the upgrade still keeps Browser enabled.
-          K8S_BROWSERS=0 make k8s-smoke
-          kube=(kubectl --context kind-a13n-local -n a13n-browsers)
-          "${kube[@]}" get rolebinding/a13n-a13n-browsers networkpolicy/a13n-a13n-browsers
-          "${kube[@]}" auth can-i create statefulsets --as=system:serviceaccount:a13n-service:a13n-a13n
-
-      - name: Require the upgraded revision and its migration
-        run: |
-          test "$(helm --kube-context kind-a13n-local -n a13n-service status a13n -o json | jq .version)" = 2
-          kubectl --context kind-a13n-local -n a13n-service wait --for=condition=complete job/a13n-a13n-migrate-2 --timeout=60s
+          python3 scripts/deploy_smoke.py kind --upgrade
 
       - name: Show the deployment on failure
         if: failure()
@@ -178,10 +168,6 @@ jobs:
       - name: Delete the job-owned kind cluster
         if: always()
         run: |
-          if test -f "$RUNNER_TEMP/kind-create.log"; then
-            # shellcheck disable=SC2016
-            timeout 5m bash -c 'until test -f "$RUNNER_TEMP/kind-create.status"; do sleep 1; done' || true
-          fi
           kind delete cluster --name a13n-local
 
       - name: Retain Kubernetes reports and failure logs
@@ -194,7 +180,7 @@ jobs:
 
   journeys:
     name: Kubernetes journeys (${{ matrix.name }})
-    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
+    if: inputs.sandbox_ready
     runs-on: ubuntu-latest
     # Rust is built once upstream, outside the journey budget.
     timeout-minutes: 15
@@ -203,10 +189,10 @@ jobs:
       matrix:
         include:
           - name: storage-and-failures
-            selection: claim_lifecycle or failed_preparation
+            lane: kubernetes-storage
             count: 3
           - name: recovery-and-lifecycle
-            selection: not (claim_lifecycle or failed_preparation)
+            lane: kubernetes-recovery
             count: 3
     env:
       E2E_KUBERNETES_CONNECTION: port_forward
@@ -245,29 +231,18 @@ jobs:
           kubectl_version: v1.34.1
           install_only: true
 
-      - name: Start the pinned cluster alongside image builds
-        run: |
-          # Expand the environment in the child shell.
-          # shellcheck disable=SC2016
-          nohup bash -c '
-            kind create cluster --name a13n-local \
-              --image kindest/node:v1.34.0@sha256:7416a61b42b1662ca6ca89f02028ac133a309a2a30ba309614e8ec94d976dc5a \
-              --config deploy/kubernetes/kind-local.yaml --wait 5m
-            echo "$?" > "$RUNNER_TEMP/kind-create.status"
-          ' > "$RUNNER_TEMP/kind-create.log" 2>&1 < /dev/null &
-
       - name: Load the shared sandbox image
         uses: ./.github/actions/load-ci-sandbox
         with:
           image: ${{ inputs.image }}
           tag: a13n-sandbox:ci
 
-      - name: Require successful cluster creation
-        timeout-minutes: 5
+      - name: Create the pinned cluster and wait for readiness
         run: |
-          until test -f "$RUNNER_TEMP/kind-create.status"; do sleep 1; done
-          cat "$RUNNER_TEMP/kind-create.log"
-          test "$(cat "$RUNNER_TEMP/kind-create.status")" = 0
+          kind create cluster --name a13n-local \
+            --image kindest/node:v1.34.0@sha256:7416a61b42b1662ca6ca89f02028ac133a309a2a30ba309614e8ec94d976dc5a \
+            --config deploy/kubernetes/kind-local.yaml --wait 5m
+          kubectl --context kind-a13n-local wait --for=condition=Ready nodes --all --timeout=60s
 
       - name: Install locked test dependencies and load the sandbox
         run: |
@@ -299,8 +274,8 @@ jobs:
 
       - name: Run Kubernetes lifecycle, storage and recovery journeys
         env:
-          SELECTION: ${{ matrix.selection }}
-        run: make service-e2e SERVICE_E2E_ARGS="-m kubernetes -k '$SELECTION' --require-all --junitxml=test-results/kubernetes-e2e.xml"
+          LANE: ${{ matrix.lane }}
+        run: make service-e2e SERVICE_E2E_ARGS="--lane $LANE --require-all --junitxml=test-results/kubernetes-e2e.xml"
 
       - name: Require every selected Kubernetes journey without skips
         if: always()
@@ -333,10 +308,6 @@ jobs:
       - name: Delete the job-owned kind cluster
         if: always()
         run: |
-          if test -f "$RUNNER_TEMP/kind-create.log"; then
-            # shellcheck disable=SC2016
-            timeout 5m bash -c 'until test -f "$RUNNER_TEMP/kind-create.status"; do sleep 1; done' || true
-          fi
           kind delete cluster --name a13n-local
 
       - name: Retain Kubernetes reports and failure logs
@@ -353,7 +324,7 @@ jobs:
     if: always() && (github.event_name != 'pull_request' || github.event.pull_request.draft == false)
     runs-on: ubuntu-latest
     steps:
-      - name: Require Helm and all eight Kubernetes journeys
+      - name: Require Helm and all six Kubernetes journeys
         env:
           CHART_RESULT: ${{ needs.chart.result }}
           HELM_RESULT: ${{ needs.helm.result }}

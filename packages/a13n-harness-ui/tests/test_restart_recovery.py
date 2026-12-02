@@ -915,9 +915,11 @@ async def test_slow_unsafe_tool_does_not_discard_an_unrelated_family(tmp_path, m
         )
         assert [item.thread_id for item in batch.items] == [healthy.thread_id]
     async with open_harness_ui_app(settings, configuration_path=root, host_mode="webui") as app:
+        operation = await app._root_runs.active(healthy.thread_id) or await app._root_runs.latest(healthy.thread_id)
+        assert operation is not None
         with fail_after(10):
-            while (await app.get_thread(healthy.thread_id)).thread.completion is None:
-                await sleep(0.01)
+            assert (await app.wait_root_operation(operation.receipt.receipt_id)).status == "completed"
+        assert (await app.get_thread(healthy.thread_id)).thread.completion is not None
         assert requests == {"Unsafe": 1, "Healthy": 2}
     assert sorted(effects) == ["finished-once", "uncertain"]
 

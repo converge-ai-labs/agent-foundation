@@ -80,6 +80,47 @@ def test_subscription_validates_keys_and_origin() -> None:
 
 
 @pytest.mark.anyio
+async def test_webui_push_crud_enforces_auth_origin_and_validation(tmp_path: Path, monkeypatch) -> None:
+    from unittest.mock import AsyncMock
+
+    import httpx
+
+    from .test_webui_access import AUTH, PUBLIC, webui
+
+    provider = AsyncMock(side_effect=AssertionError("Subscription management must not call the push provider"))
+    monkeypatch.setattr(httpx2.AsyncClient, "post", provider)
+    async with (
+        webui(tmp_path, [PUBLIC]) as (server, _),
+        httpx.AsyncClient(transport=httpx.ASGITransport(app=server), base_url=PUBLIC) as client,
+    ):
+        config = "/api/push/configuration"
+        assert (await client.get(config)).status_code == 401
+        response = await client.get(config, headers=AUTH)
+        assert response.status_code == 200
+        assert len(decode_key(response.json()["public_key"])) == 65
+        _, subscription_input = subscription()
+        body = {**subscription_input.model_dump(mode="json"), "origin": PUBLIC}
+        url = "/api/push/subscription"
+        wrong_origin = {**AUTH, "Origin": "https://other.example"}
+        assert (await client.put(url, json=body)).status_code == 401
+        assert (await client.put(url, headers=wrong_origin, json=body)).status_code == 403
+        invalid = await client.put(url, headers=AUTH, json={**body, "endpoint": "https://127.0.0.1/private"})
+        assert invalid.status_code == 400
+        saved = await client.put(url, headers=AUTH, json=body)
+        assert saved.status_code == 200, saved.text
+        repeated = await client.put(url, headers=AUTH, json=body)
+        assert repeated.status_code == 200 and repeated.json() == saved.json()
+        selected = f"/api/push/subscriptions/{saved.json()['subscription_id']}"
+        assert (await client.post(f"{selected}/activity")).status_code == 401
+        assert (await client.post(f"{selected}/activity", headers=wrong_origin)).status_code == 403
+        assert (await client.post(f"{selected}/activity", headers=AUTH)).status_code == 204
+        assert (await client.delete(selected, headers=AUTH)).status_code == 204
+        assert (await client.delete(selected, headers=AUTH)).status_code == 204
+        assert (await client.post(f"{selected}/activity", headers=AUTH)).status_code == 404
+    provider.assert_not_awaited()
+
+
+@pytest.mark.anyio
 async def test_repository_persists_key_and_expires_unmaintained_subscriptions(tmp_path: Path) -> None:
     path = tmp_path / "metadata.sqlite3"
     settings = StorageSettings(data_root=tmp_path)

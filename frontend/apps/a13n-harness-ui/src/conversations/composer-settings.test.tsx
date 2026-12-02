@@ -536,10 +536,17 @@ it("edits working folders in-place, cancels without applying, and locks pending 
     await user.click(screen.getByRole("button", { name: "Chat options" }));
   await user.click(screen.getByRole("button", { name: "Environments" }));
   expect(screen.getAllByRole("dialog")).toHaveLength(1);
-  await user.click(screen.getByTitle("/workspace"));
+  await user.click(
+    await screen.findByRole("button", { name: "Edit directory 1" }),
+  );
   const folder = screen.getByRole("textbox", { name: "Server directory" });
   await user.clear(folder);
-  await user.type(folder, "/changed");
+  await user.type(folder, "/changed{Escape}");
+  expect(screen.getByRole("dialog", { name: "Environments" })).toBeTruthy();
+  expect(
+    screen.queryByRole("textbox", { name: "Server directory" }),
+  ).toBeNull();
+  expect(screen.getByTitle("/workspace")).toBeTruthy();
   await user.click(screen.getByRole("button", { name: "Cancel" }));
   expect(draft.environment).toBeUndefined();
   await waitFor(() =>
@@ -548,12 +555,14 @@ it("edits working folders in-place, cancels without applying, and locks pending 
   if (!screen.queryByRole("button", { name: "Environments" }))
     await user.click(screen.getByRole("button", { name: "Chat options" }));
   await user.click(screen.getByRole("button", { name: "Environments" }));
-  await user.click(screen.getByTitle("/workspace"));
+  await user.click(
+    await screen.findByRole("button", { name: "Edit directory 1" }),
+  );
   const restoredFolder = screen.getByRole("textbox", {
     name: "Server directory",
   });
   await user.clear(restoredFolder);
-  await user.type(restoredFolder, "/accepted");
+  await user.type(restoredFolder, "/accepted{Enter}");
   await user.click(screen.getByRole("button", { name: "Use for next run" }));
   expect(draft.environment?.local_roots).toEqual(["/accepted"]);
   await user.click(
@@ -595,7 +604,9 @@ it.each([false, true])(
     if (!screen.queryByRole("button", { name: "Environments" }))
       await user.click(screen.getByRole("button", { name: "Chat options" }));
     await user.click(screen.getByRole("button", { name: "Environments" }));
-    await user.click(screen.getByTitle("/workspace"));
+    await user.click(
+      await screen.findByRole("button", { name: "Edit directory 1" }),
+    );
     const folder = screen.getByRole("textbox", { name: "Server directory" });
     await user.clear(folder);
     await user.type(folder, "/staged");

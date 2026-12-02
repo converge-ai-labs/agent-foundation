@@ -1,3 +1,4 @@
+import { findingListFilters } from "./list-filters";
 import {
   Button,
   ChoiceField,
@@ -51,21 +52,7 @@ export function FindingsPage() {
     [assessment, setAssessment] = useState("all"),
     [state, setState] = useState("open");
   const { agentName } = useScopeName();
-  const filters = {
-    category:
-      category === "all"
-        ? undefined
-        : (category as Schema["Finding"]["category"]),
-    severity:
-      severity === "all"
-        ? undefined
-        : (severity as Schema["Finding"]["severity"]),
-    assessment:
-      assessment === "all"
-        ? undefined
-        : (assessment as Schema["Finding"]["assessment"]),
-    closed: state === "all" ? undefined : state === "closed",
-  };
+  const filters = findingListFilters(category, severity, assessment, state);
   const page = useCursor(filters);
   const query = useQuery({
     queryKey: ["findings", workspace.id, filters, page.cursor],

@@ -8,8 +8,7 @@ from alembic.script import ScriptDirectory
 from sqlalchemy import create_engine, text
 from sqlalchemy.exc import DBAPIError
 
-from .test_desktop_control import begin
-from .test_desktop_control import desktop as desktop
+from .test_desktop_control import begin, create_desktop
 from .test_migrations import OBJECTS, RULES, rows
 
 pytestmark = pytest.mark.anyio
@@ -31,9 +30,13 @@ async def cancel_fixture_run(service, run_id):
 
 
 @pytest.fixture
-async def legacy(database, service, desktop):
-    run = desktop[0]["run"]
-    await cancel_fixture_run(service, run["id"])
+async def legacy(database, serve, scripted_model, runs_kit, monkeypatch):
+    async with serve() as service:
+        first, environment_id, *_ = await create_desktop(service, scripted_model, runs_kit, monkeypatch)
+        run_id = first["run"]["id"]
+        tenant = service.tenant
+        await cancel_fixture_run(service, run_id)
+    # Stop the Service sweeps before synchronous Alembic DDL can wait on their locks.
     with migration_connection(database, OSS) as config:
         command.downgrade(config, OLD_HEAD)
     engine = create_engine(database.url.get_secret_value())
@@ -48,16 +51,16 @@ async def legacy(database, service, desktop):
                     "(id, workspace_id, run_id, environment_id, target_key, mount, reason, state, deadline) "
                     "VALUES ('legacy', :workspace, :run, :environment, 'target', 'workspace', 'Help', 'consumed', now())"
                 ),
-                {"workspace": service.tenant.workspace_id, "run": run["id"], "environment": desktop[1]},
+                {"workspace": tenant.workspace_id, "run": run_id, "environment": environment_id},
             )
             connection.execute(
                 text(
                     "INSERT INTO desktop_viewers (id, assistance_id, principal_id, session_id, generation, epoch, expires_at, revoked) "
                     "VALUES ('viewer', 'legacy', :principal, 'old-session', 'old-generation', 1, now(), true)"
                 ),
-                {"principal": service.tenant.principal_id},
+                {"principal": tenant.principal_id},
             )
-        yield engine, run
+        yield engine
     finally:
         engine.dispose()
 
@@ -69,11 +72,10 @@ async def legacy(database, service, desktop):
         "UPDATE desktop_viewers SET revoked = false",
     ],
 )
-async def test_cutover_refuses_unsettled_legacy_state(database, service, legacy, mutation):
-    engine, run = legacy
-    with engine.begin() as connection:
+async def test_cutover_refuses_unsettled_legacy_state(database, legacy, mutation):
+    with legacy.begin() as connection:
         connection.execute(text("SET LOCAL session_replication_role = replica"))
-        connection.execute(text(mutation), {"principal": service.tenant.principal_id, "run": run["id"]})
+        connection.execute(text(mutation))
     before = rows(database, "SELECT to_jsonb(r)::text FROM desktop_assistance_requests r")
     with pytest.raises(DBAPIError, match="Desktop cutover requires verified legacy"):
         upgrade_desktop(database)
@@ -89,9 +91,13 @@ async def test_cutover_accepts_revoked_records_without_rewriting_run_selection(d
     assert rows(database, "SELECT version_num FROM alembic_version") == [(NEW_HEAD,)]
 
 
-async def test_downgrade_refuses_live_computer_control_without_changing_data(database, service, desktop):
-    await cancel_fixture_run(service, desktop[0]["run"]["id"])
-    await begin(service, desktop)
+async def test_downgrade_refuses_live_computer_control_without_changing_data(
+    database, serve, scripted_model, runs_kit, monkeypatch
+):
+    async with serve() as service:
+        desktop = await create_desktop(service, scripted_model, runs_kit, monkeypatch)
+        await cancel_fixture_run(service, desktop[0]["run"]["id"])
+        await begin(service, desktop)
     with migration_connection(database, OSS) as config:
         command.downgrade(config, NEW_HEAD)
     before = rows(database, "SELECT to_jsonb(c)::text FROM desktop_controls c")

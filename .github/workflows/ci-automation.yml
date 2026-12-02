@@ -11,6 +11,8 @@ on:
       - "pyproject.toml"
       - "release-dependencies.toml"
       - "packages/*/pyproject.toml"
+      - "examples/agent-app/pyproject.toml"
+      - "examples/plugins/pyproject.toml"
       - "Cargo.toml"
       - "Cargo.lock"
       - "crates/a13n-envd/Cargo.toml"
@@ -22,7 +24,7 @@ on:
       - "scripts/release_version.py"
       - "scripts/envd_release_metadata.py"
       - "scripts/k8s_local.py"
-      - "scripts/tests/test_k8s_local.py"
+      - "dev/fixtures/scripted_model.py"
       - "scripts/deploy_smoke.py"
       - "scripts/tests/test_deploy_smoke.py"
       - "scripts/tests/test_harness_ui_release_workflow.py"
@@ -42,9 +44,13 @@ on:
       - "scripts/tests/test_prepare_release_version.py"
       - "scripts/tests/test_release_notes.py"
       - "scripts/envd_size.py"
-      - "scripts/tests/test_envd*.py"
-      - "scripts/tests/test_install_envd.py"
-      - "scripts/tests/test_image_workflows.py"
+      - "scripts/tests/test_envd_release_workflow.py"
+      - "scripts/tests/test_envd_release_metadata.py"
+      - "scripts/tests/test_envd_size*.py"
+      - "scripts/sandbox_smoke.py"
+      - "scripts/tests/test_sandbox_init.py"
+      - "scripts/tests/test_ci_inputs.py"
+      - "deploy/docker/images/sandbox/*.sh"
       - "scripts/tests/test_pr_labels.py"
       - "scripts/tests/test_pr_change_breakdown.py"
       - "scripts/tests/test_welcome_contributor.py"
@@ -58,6 +64,8 @@ on:
       - "pyproject.toml"
       - "release-dependencies.toml"
       - "packages/*/pyproject.toml"
+      - "examples/agent-app/pyproject.toml"
+      - "examples/plugins/pyproject.toml"
       - "Cargo.toml"
       - "Cargo.lock"
       - "crates/a13n-envd/Cargo.toml"
@@ -69,7 +77,7 @@ on:
       - "scripts/release_version.py"
       - "scripts/envd_release_metadata.py"
       - "scripts/k8s_local.py"
-      - "scripts/tests/test_k8s_local.py"
+      - "dev/fixtures/scripted_model.py"
       - "scripts/deploy_smoke.py"
       - "scripts/tests/test_deploy_smoke.py"
       - "scripts/tests/test_harness_ui_release_workflow.py"
@@ -89,9 +97,13 @@ on:
       - "scripts/tests/test_prepare_release_version.py"
       - "scripts/tests/test_release_notes.py"
       - "scripts/envd_size.py"
-      - "scripts/tests/test_envd*.py"
-      - "scripts/tests/test_install_envd.py"
-      - "scripts/tests/test_image_workflows.py"
+      - "scripts/tests/test_envd_release_workflow.py"
+      - "scripts/tests/test_envd_release_metadata.py"
+      - "scripts/tests/test_envd_size*.py"
+      - "scripts/sandbox_smoke.py"
+      - "scripts/tests/test_sandbox_init.py"
+      - "scripts/tests/test_ci_inputs.py"
+      - "deploy/docker/images/sandbox/*.sh"
       - "scripts/tests/test_pr_labels.py"
       - "scripts/tests/test_pr_change_breakdown.py"
       - "scripts/tests/test_welcome_contributor.py"
@@ -176,8 +188,10 @@ jobs:
           node-version: "24"
 
       - name: Test release tooling
+        env:
+          PYTEST_ADDOPTS: --junitxml=test-results/automation.xml --durations=20
         run: >-
-          uv run --locked python -m pytest
+          uv run --locked python -m scripts.run_python_tests --workers 3
           scripts/tests/test_check_release_version.py
           scripts/tests/test_prepare_release_version.py
           scripts/tests/test_release_notes.py
@@ -195,10 +209,17 @@ jobs:
           scripts/tests/test_envd_release_metadata.py
           scripts/tests/test_envd_size.py
           scripts/tests/test_envd_size_report.py
-          scripts/tests/test_k8s_local.py
           scripts/tests/test_deploy_smoke.py
           scripts/tests/test_harness_ui_release_workflow.py
           scripts/tests/test_service_contract_notification.py
+
+      - name: Retain automation test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: automation-tests-${{ github.run_attempt }}
+          path: test-results/
+          retention-days: 7
 
       - name: Detect changed Harness pins
         id: harness-pins
@@ -219,10 +240,9 @@ jobs:
             uv venv --python 3.13 "$env_path"
             uv pip install --no-sources --python "$env_path/bin/python" --editable "./packages/$component"
             "$env_path/bin/$component" --help
-            case "$component" in
-              a13n-harness-ui) module=a13n_harness_ui.webui ;;
-              a13n-service) module=a13n_service.app ;;
-            esac
-            "$env_path/bin/python" -c 'from importlib import import_module; import sys; import_module(sys.argv[1])' "$module"
+            # Service's CLI already imports its app; UI's WebUI needs a separate import.
+            if [ "$component" = a13n-harness-ui ]; then
+              "$env_path/bin/python" -c 'import a13n_harness_ui.webui'
+            fi
             git checkout -- pyproject.toml uv.lock "packages/$component/pyproject.toml"
           done

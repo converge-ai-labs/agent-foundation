@@ -131,7 +131,7 @@ async def test_real_file_edit_evidence_survives_completed_run_and_app_restart(
                     0: DeltaToolCall(
                         name="edit",
                         json_args=json.dumps(
-                            {"file_path": str(path), "old_string": "original", "new_string": "changed"}
+                            {"file_path": path.as_posix(), "old_string": "original", "new_string": "changed"}
                         ),
                         tool_call_id="edit-one",
                     )

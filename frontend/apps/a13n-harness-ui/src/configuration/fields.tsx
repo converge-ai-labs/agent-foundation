@@ -15,8 +15,7 @@ import {
   SettingsTextField as TextField,
   SettingsToggle,
 } from "../shell/settings";
-import { Link, useLocation } from "react-router";
-import environments from "./environments.module.css";
+import { Link } from "react-router";
 import management from "./management.module.css";
 import layout from "./settings.module.css";
 import { AddModelButton } from "./models";
@@ -34,7 +33,7 @@ import { result } from "../transport/client";
 import { ErrorNotice } from "../shell/ui";
 import { readDocument, updateDocument } from "./documents";
 import styles from "../shell/workbench.module.css";
-import { SelectionField } from "./selection";
+import { ResourceMultiSelect } from "./selection";
 import { useRootConfiguration } from "./root-configuration";
 import { BotFields } from "./bot-fields";
 import { DurationInput } from "./quantity-input";
@@ -42,10 +41,9 @@ import { DictationFields } from "./dictation-fields";
 import { ModelFields } from "./model-editor";
 import { WebProviderFields } from "./web-providers";
 import { AgentFields } from "./agent-fields";
-import { EnvironmentsEditor } from "./environments";
+import { ProjectFields } from "./project-fields";
 import { DeviceFields } from "./device-fields";
 import { McpAuthorityField } from "./mcp-authority";
-import { type EnvironmentBinding } from "./environment-bindings";
 
 export type RootSettingsGroup = "chats" | "agents" | "bot" | "memory";
 
@@ -56,9 +54,11 @@ export function ResourceFields({
   group,
   liveAvailable,
   onReady,
+  onModelDefaultsAvailable,
   acpOptionsSource,
 }: {
   onReady?: (ready: boolean) => void;
+  onModelDefaultsAvailable?: (available: boolean) => void;
   acpOptionsSource?: AcpOptionsSource;
   connectionsOnly?: boolean;
   group?: RootSettingsGroup;
@@ -67,7 +67,6 @@ export function ResourceFields({
   onChange: (value: string) => void;
 }) {
   const { t } = useTranslation();
-  const location = useLocation();
   const selectors = useSelectors();
   const sources = useSources();
   const { client } = useTransport();
@@ -82,7 +81,7 @@ export function ResourceFields({
       result(client.GET("/api/acp-agents/presets", { signal })),
   });
   const root = useRootConfiguration(
-    readDocument(source)?.get("kind") === "agent",
+    ["agent", "acp_agent"].includes(String(readDocument(source)?.get("kind"))),
   );
   const document = readDocument(source);
   if (!document)
@@ -94,32 +93,6 @@ export function ResourceFields({
     onChange(updateDocument(source, path, value));
   const kind = text(["kind"]);
   const raw = document.toJS();
-  const rawBindings = raw.defaults?.environment_bindings;
-  const bindings: EnvironmentBinding[] = Array.isArray(rawBindings)
-    ? rawBindings
-    : [];
-  const setEnvironments = (
-    next: EnvironmentBinding[] | undefined,
-    defaultEnvironment: string | null,
-  ) => {
-    let updated = updateDocument(
-      source,
-      ["defaults", "environment_bindings"],
-      next,
-    );
-    updated = updateDocument(
-      updated,
-      ["defaults", "default_environment"],
-      defaultEnvironment ?? undefined,
-    );
-    onChange(updated);
-  };
-  const rawRoots = raw.roots ?? [];
-  const roots: { path: string }[] | null =
-    Array.isArray(rawRoots) &&
-    rawRoots.every((root) => root && typeof root.path === "string")
-      ? rawRoots
-      : null;
   const field = (label: string, path: string[], description?: string) => (
     <TextField
       key={path.join(".")}
@@ -146,11 +119,6 @@ export function ResourceFields({
     selectors.data?.agents.map((agent) => ({
       value: agent.agent_id,
       label: agent.name,
-    })) ?? [];
-  const environmentOptions =
-    selectors.data?.environments.map((environment) => ({
-      value: environment.profile_id,
-      label: environment.name,
     })) ?? [];
   const scalar = (
     label: string,
@@ -185,28 +153,29 @@ export function ResourceFields({
   ) => {
     const values = strings(path);
     return (
-      <SelectionField
+      <ResourceMultiSelect
         key={path.join(".")}
         label={label}
-        inherited={
-          kind === "agent"
-            ? root.configuration
-              ? t("{{items}} - Instance defaults for new chats", {
-                  items:
-                    (root.configuration.defaults?.[path[0]] ?? [])
-                      .map(
-                        (id: string) =>
-                          options.find((option) => option.value === id)
-                            ?.label ?? id,
-                      )
-                      .join(", ") || t("None"),
-                })
-              : t("Loading instance defaults…")
-            : undefined
-        }
         value={values}
         options={options}
         onChange={(value) => set(path, value)}
+        configureTo={
+          path.at(-1) === "environment_run_extensions"
+            ? "/settings/environments?tab=profiles"
+            : "/settings/connections"
+        }
+        loading={selectors.isPending}
+        allowInherit={!!kind}
+        inherited={
+          root.loading
+            ? { state: "loading" }
+            : root.configuration
+              ? {
+                  state: "resolved",
+                  ids: root.configuration.defaults?.[path[0]] ?? [],
+                }
+              : { state: "unavailable" }
+        }
       />
     );
   };
@@ -242,7 +211,11 @@ export function ResourceFields({
   );
   if (connectionsOnly)
     return (
-      <SettingsSection variant="grouped" description={t("Used for new chats.")}>
+      <SettingsSection
+        variant="grouped"
+        title={t("Chat defaults")}
+        description={t("Connections and extensions for new chats")}
+      >
         <ErrorNotice error={selectors.error || sources.error} />
         {referenceLists(["defaults"])}
       </SettingsSection>
@@ -252,16 +225,21 @@ export function ResourceFields({
       <ErrorNotice
         error={selectors.error || sources.error || catalog.error || root.error}
       />
-      {kind && kind !== "agent" && kind !== "acp_agent" && kind !== "model" && (
-        <SettingsSection title={t("General")}>
-          {field(t("Name"), ["name"])}
-        </SettingsSection>
-      )}
+      {kind &&
+        kind !== "agent" &&
+        kind !== "acp_agent" &&
+        kind !== "model" &&
+        kind !== "project" && (
+          <SettingsSection title={t("General")}>
+            {field(t("Name"), ["name"])}
+          </SettingsSection>
+        )}
       {kind === "model" && (
         <ModelFields
           source={source}
           onChange={onChange}
           onReady={onReady}
+          onDefaultsAvailable={onModelDefaultsAvailable}
           nameField={field(t("Name"), ["name"])}
         />
       )}
@@ -528,125 +506,7 @@ export function ResourceFields({
         <DeviceFields source={source} onChange={onChange} />
       )}
       {kind === "project" && (
-        <>
-          <SettingsSection
-            variant="grouped"
-            title={t("Chat defaults")}
-            description={t(
-              "Used by new chats. Existing chats keep their settings.",
-            )}
-          >
-            {scalar(t("Default agent"), ["defaults", "agent"], agentOptions)}
-            {referenceLists(["defaults"])}
-          </SettingsSection>
-          <SettingsSection
-            variant="plain"
-            title={t("Environments")}
-            description={t(
-              "Used by new chats, or when you apply Project defaults.",
-            )}
-          >
-            <div className={environments.project}>
-              {roots ? (
-                <EnvironmentsEditor
-                  value={{
-                    local_roots: roots.map((root) => root.path),
-                    environment_profile_id:
-                      text(["defaults", "environment_profile"]) || null,
-                    environment_bindings: bindings,
-                    default_environment:
-                      text(["defaults", "default_environment"]) || null,
-                  }}
-                  profiles={selectors.data?.environments}
-                  allowUnsetDefault
-                  requireWorkspace
-                  onChange={(patch) => {
-                    let updated = source;
-                    if (patch.local_roots !== undefined)
-                      updated = updateDocument(
-                        updated,
-                        ["roots"],
-                        patch.local_roots?.map((path) => ({ path })),
-                      );
-                    if ("environment_profile_id" in patch)
-                      updated = updateDocument(
-                        updated,
-                        ["defaults", "environment_profile"],
-                        patch.environment_profile_id || undefined,
-                      );
-                    // Default-only edits keep an unspecified collection unspecified.
-                    if (
-                      patch.environment_bindings !== undefined &&
-                      !(
-                        patch.environment_bindings === bindings &&
-                        rawBindings == null
-                      )
-                    )
-                      updated = updateDocument(
-                        updated,
-                        ["defaults", "environment_bindings"],
-                        patch.environment_bindings,
-                      );
-                    if (patch.default_environment !== undefined)
-                      updated = updateDocument(
-                        updated,
-                        ["defaults", "default_environment"],
-                        patch.default_environment || undefined,
-                      );
-                    onChange(updated);
-                  }}
-                />
-              ) : (
-                <p>
-                  {t("Fix the folder list in Advanced configuration first.")}
-                </p>
-              )}
-              <details className={environments.applyDetails}>
-                <summary>{t("When applying to existing chats")}</summary>
-                <p>
-                  {rawBindings == null
-                    ? t(
-                        "New chats add no remote environments. Existing chats keep theirs.",
-                      )
-                    : bindings.length
-                      ? t(
-                          "Applying these defaults replaces the chat's remote environments.",
-                        )
-                      : t(
-                          "Applying these defaults removes the chat's remote environments.",
-                        )}
-                </p>
-                <div>
-                  {rawBindings == null && (
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      onClick={() =>
-                        setEnvironments(
-                          [],
-                          text(["defaults", "default_environment"]) || null,
-                        )
-                      }
-                    >
-                      {t("Local only")}
-                    </Button>
-                  )}
-                  {(rawBindings != null ||
-                    text(["defaults", "default_environment"])) && (
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      disabled={!roots?.length}
-                      onClick={() => setEnvironments(undefined, null)}
-                    >
-                      {t("Keep current")}
-                    </Button>
-                  )}
-                </div>
-              </details>
-            </div>
-          </SettingsSection>
-        </>
+        <ProjectFields source={source} onChange={onChange} />
       )}
       {!kind &&
         document.has("schema_version") &&
@@ -962,11 +822,7 @@ export function ResourceFields({
                         {group === "chats" && liveAvailable && (
                           <Link to="/live">{t("Open Live")}</Link>
                         )}
-                        <details
-                          className={layout.groupDisclosure}
-                          open={location.hash === "#live" || undefined}
-                        >
-                          <summary>{t("Voice settings")}</summary>
+                        <div className={styles.stack}>
                           <div>
                             <ResourceChoice
                               label={t("Codex model")}
@@ -1082,7 +938,7 @@ export function ResourceFields({
                               </FormField>
                             </div>
                           </div>
-                        </details>
+                        </div>
                       </>
                     )}
                   </SettingsSection>
@@ -1192,41 +1048,47 @@ export function ResourceFields({
                           }
                         />
                       </SettingsRow>
-                      <details className={layout.groupDisclosure}>
-                        <summary>{t("Memory updates")}</summary>
-                        <div>
-                          {scalar(
-                            t("Update model"),
-                            ["memory", "auto_organize", "model"],
-                            models,
-                            t("Use default agent model"),
-                          )}
-                          <div className={styles.fieldGroup}>
-                            <FormField
-                              label={t("Update instructions")}
-                              description={t(
-                                "How to update and organize memory files.",
-                              )}
-                            >
-                              <Textarea
-                                variant="soft"
-                                value={text([
-                                  "memory",
-                                  "auto_organize",
-                                  "instructions",
-                                ])}
-                                rows={4}
-                                onChange={(event) =>
-                                  set(
-                                    ["memory", "auto_organize", "instructions"],
-                                    event.target.value,
-                                  )
-                                }
-                              />
-                            </FormField>
+                      {get(["memory", "auto_organize", "enabled"]) !==
+                        false && (
+                        <div className={styles.stack}>
+                          <div>
+                            {scalar(
+                              t("Update model"),
+                              ["memory", "auto_organize", "model"],
+                              models,
+                              t("Use default agent model"),
+                            )}
+                            <div className={styles.fieldGroup}>
+                              <FormField
+                                label={t("Update instructions")}
+                                description={t(
+                                  "How to update and organize memory files.",
+                                )}
+                              >
+                                <Textarea
+                                  variant="soft"
+                                  value={text([
+                                    "memory",
+                                    "auto_organize",
+                                    "instructions",
+                                  ])}
+                                  rows={4}
+                                  onChange={(event) =>
+                                    set(
+                                      [
+                                        "memory",
+                                        "auto_organize",
+                                        "instructions",
+                                      ],
+                                      event.target.value,
+                                    )
+                                  }
+                                />
+                              </FormField>
+                            </div>
                           </div>
                         </div>
-                      </details>
+                      )}
                     </>
                   )}
                 </SettingsSection>
@@ -1286,7 +1148,7 @@ export function ResourceFields({
           {kind === "environment_profile" &&
             field(t("Adapter key"), ["adapter_key"])}
           <p className={styles.sectionNote}>
-            {t("Set this plugin's options in Advanced configuration below.")}
+            {t("Set this plugin's options in YAML.")}
           </p>
         </SettingsSection>
       )}
@@ -1319,7 +1181,7 @@ export function ResourceFields({
           />
           <p className={styles.sectionNote}>
             {t(
-              "Add arguments, environment variables or headers in Advanced configuration. Keep a copy; saved connection details are hidden.",
+              "Add arguments, environment variables or headers in YAML. Keep a copy; saved connection details are hidden.",
             )}
           </p>
         </SettingsSection>

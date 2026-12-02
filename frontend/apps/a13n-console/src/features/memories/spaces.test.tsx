@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
@@ -230,10 +230,9 @@ it("creates a Space, edits its configuration with an ETag, and requests organiza
   const { writes, cache, user } = show("/w/memory-spaces");
   await screen.findByText("Team knowledge");
   await user.click(screen.getByRole("button", { name: "Create space" }));
-  await user.type(
-    screen.getByRole("textbox", { name: "Name" }),
-    "Team knowledge",
-  );
+  fireEvent.change(screen.getByRole("textbox", { name: "Name" }), {
+    target: { value: "Team knowledge" },
+  });
   await user.click(screen.getByRole("button", { name: "Create space" }));
   await screen.findByRole("tab", { name: "Configuration" });
   expect(writes[0]).toMatchObject({
@@ -243,8 +242,7 @@ it("creates a Space, edits its configuration with an ETag, and requests organiza
   });
   await user.click(screen.getByRole("tab", { name: "Configuration" }));
   const name = await screen.findByRole("textbox", { name: "Name" });
-  await user.clear(name);
-  await user.type(name, "Product knowledge");
+  fireEvent.change(name, { target: { value: "Product knowledge" } });
   await user.click(screen.getByRole("button", { name: "Save changes" }));
   await screen.findByRole("heading", { name: "Product knowledge" });
   expect(writes[1]).toMatchObject({
@@ -267,8 +265,7 @@ it("preserves a configuration draft on conflict and reloads before retry", async
     true,
   );
   const name = await screen.findByRole("textbox", { name: "Name" });
-  await user.clear(name);
-  await user.type(name, "My draft");
+  fireEvent.change(name, { target: { value: "My draft" } });
   await user.click(screen.getByRole("button", { name: "Save changes" }));
   await waitFor(() => expect(writes).toHaveLength(1));
   await screen.findByText("This space changed");
@@ -309,9 +306,9 @@ it("saves count and timing policy, retains it across unrelated edits, and switch
     ["Check interval", "60"],
     ["Cooldown", "15"],
   ]) {
-    const field = screen.getByRole("spinbutton", { name: label });
-    await user.clear(field);
-    await user.type(field, value);
+    fireEvent.input(screen.getByRole("spinbutton", { name: label }), {
+      target: { value },
+    });
   }
   await user.click(screen.getByRole("button", { name: "Save changes" }));
   await waitFor(() => expect(screen.queryByText("Unsaved changes")).toBeNull());
@@ -327,8 +324,7 @@ it("saves count and timing policy, retains it across unrelated edits, and switch
     },
   });
   const name = screen.getByRole("textbox", { name: "Name" });
-  await user.clear(name);
-  await user.type(name, "Updated knowledge");
+  fireEvent.change(name, { target: { value: "Updated knowledge" } });
   await user.click(screen.getByRole("button", { name: "Save changes" }));
   await screen.findByRole("heading", { name: "Updated knowledge" });
   expect(writes[1].body).toEqual({ name: "Updated knowledge" });

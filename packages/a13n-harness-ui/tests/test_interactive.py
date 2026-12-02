@@ -12,7 +12,7 @@ from a13n_harness_ui.app import open_harness_ui_app
 from a13n_harness_ui.cli import CliRequest
 from a13n_harness_ui.composition import AgentCompositionResolver
 from a13n_harness_ui.configuration import load_harness_ui_configuration
-from a13n_harness_ui.configuration.setup import SetupSelection, preview_setup, publish_setup
+from a13n_harness_ui.configuration.setup import SetupSelection, publish_setup
 from a13n_harness_ui.extensions import HarnessUiExtensionCatalog
 from a13n_harness_ui.interactive.backend import SessionBackend
 from a13n_harness_ui.interactive.commands import Command, CommandRegistry
@@ -234,10 +234,42 @@ async def _seed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, shell_review
         shell_review=shell_review,
     )
     validate = AgentCompositionResolver(HarnessUiExtensionCatalog()).validate_generation
-    await preview_setup(path, selection, validate_candidate=validate)
     result = await publish_setup(path, selection, validate_candidate=validate)
     assert result.completed
     return path
+
+
+@pytest.mark.anyio
+async def test_quiet_completion_prints_no_placeholder_in_either_terminal_surface(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from a13n_harness_ui.cli_runtime import _print_text_result
+    from a13n_harness_ui.model_accounts import codex_transport
+    from a13n_harness_ui.surfaces import RootOperationStatus
+    from pydantic_ai.models.function import DeltaToolCall
+
+    async def stream(messages, info):
+        yield {0: DeltaToolCall(name="finish_silently", json_args="{}", tool_call_id="quiet")}
+
+    configuration = await _seed(tmp_path, monkeypatch)
+    monkeypatch.setattr(
+        codex_transport, "SubscriptionCodexModel", lambda *args, **kwargs: FunctionModel(stream_function=stream)
+    )
+    async with open_harness_ui_app(
+        HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data")), configuration_path=configuration
+    ) as app:
+        backend = SessionBackend(app, CliRequest(), tmp_path, Status())
+        assert await backend.initialize()
+        renderer = StreamRenderer(backend.status)
+        assert await backend.execute(renderer, prompt="Perform the check without a reply") == ""
+        assert all(line.strip() not in {"None", "null"} for line in renderer.drain().splitlines())
+        operation = await app._root_runs.latest(backend.thread_id)
+        assert operation is not None and operation.status is RootOperationStatus.completed
+        assert operation.outcome is not None and operation.outcome.execution.output is None
+        capsys.readouterr()
+        _print_text_result(operation)
+        captured = capsys.readouterr()
+        assert captured.out == captured.err == ""
 
 
 @pytest.mark.anyio

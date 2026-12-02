@@ -5,7 +5,7 @@ Langfuse and Logfire backends."""
 import base64
 import json
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -24,10 +24,15 @@ from a13n_service.infra.telemetry import correlation_attributes, open_instrument
 from a13n_service.providers.traces import MAX_RESPONSE_BYTES, TraceProvider
 from a13n_service.providers.traces.langfuse import Langfuse
 from a13n_service.providers.traces.logfire import Logfire
+from a13n_service.resources.agents.routes import router as agents_router
+from a13n_service.resources.models.routes import router as models_router
+from a13n_service.resources.providers.routes import router as providers_router
 from a13n_service.runs import traces
 from a13n_service.runs.claim import claim, start
+from a13n_service.runs.runtime import Runtime
 from a13n_service.runs.schemas import NewThread
 from a13n_service.runs.submit import create_thread
+from a13n_service.runs.trace_routes import router as traces_router
 from a13n_service.settings import Telemetry
 from a13n_service.tenancy.authorize import BUILT_IN_ROLES, Grant, Principal
 from a13n_service.tenancy.tables import WorkspaceRow
@@ -36,6 +41,7 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from pydantic import ValidationError
 
+from .conftest import domain_http
 from .mcp_support import call as mcp_call
 from .mcp_support import client as mcp_client
 from .mcp_support import key as mcp_key
@@ -220,6 +226,13 @@ def query_through(api: SimpleNamespace, provider: TraceProvider | None) -> None:
 def api(service: SimpleNamespace) -> SimpleNamespace:
     query_through(service, None)
     return service
+
+
+@pytest.fixture
+async def trace_http(runtime: Runtime) -> AsyncIterator[SimpleNamespace]:
+    async with domain_http(runtime, traces_router, providers_router, models_router, agents_router) as served:
+        query_through(served, None)
+        yield served
 
 
 async def test_every_span_an_attempt_exports_carries_its_correlation(service, scripted_model, runs_kit) -> None:  # type: ignore[no-untyped-def]
@@ -427,8 +440,9 @@ async def test_attempt_trace_returns_only_the_attempts_spans_redacted(
 
 
 async def test_trace_queries_authorize_the_workspace_before_resolving_ids(
-    api: SimpleNamespace, backend: Backend
+    trace_http: SimpleNamespace, backend: Backend
 ) -> None:
+    api = trace_http
     run_id, attempt_id = await started_attempt(api)
     other = await add_workspace(api)
     provider = backend.logfire()
@@ -472,7 +486,10 @@ async def test_trace_queries_authorize_the_workspace_before_resolving_ids(
     assert backend.requests == []
 
 
-async def test_workspace_traces_page_through_langfuse_within_scope(api: SimpleNamespace, backend: Backend) -> None:
+async def test_workspace_traces_page_through_langfuse_within_scope(
+    trace_http: SimpleNamespace, backend: Backend
+) -> None:
+    api = trace_http
     own, foreign = scope(api), scope(api, "ws_foreign")
     root = langfuse_row("obs-root", {"attributes": {**own, "a13n.observation.session.id": THREAD}})
     # Langfuse may also flatten attribute keys into the metadata object.
@@ -527,7 +544,10 @@ async def test_workspace_traces_page_through_langfuse_within_scope(api: SimpleNa
     assert (await api.client.get(f"{api.api}/traces/not-a-trace")).status_code == 400
 
 
-async def test_workspace_traces_select_a_session_and_root_attributes(api: SimpleNamespace, backend: Backend) -> None:
+async def test_workspace_traces_select_a_session_and_root_attributes(
+    trace_http: SimpleNamespace, backend: Backend
+) -> None:
+    api = trace_http
     selected = {"gen_ai.agent.name": "support", "deployment": "blue:green"}
     own = scope(api, session_id=SESSION)
     rows = [
@@ -559,8 +579,9 @@ async def test_workspace_traces_select_a_session_and_root_attributes(api: Simple
 
 
 async def test_numeric_and_boolean_attributes_match_as_the_backend_selected_them(
-    api: SimpleNamespace, backend: Backend
+    trace_http: SimpleNamespace, backend: Backend
 ) -> None:
+    api = trace_http
     own = scope(api)
     rows = [
         logfire_row("a" * 16, {**own, "http.status_code": 200, "retry.enabled": True}),
@@ -643,7 +664,8 @@ async def test_agent_filter_intersects_scope_and_keeps_legacy_queries(api, backe
     assert [item["id"] for item in legacy["items"]] == [f"{index:016x}" for index in (1, 2, 3)]
 
 
-async def test_agent_filter_is_bound_to_list_cursor_and_validated_before_provider(api, backend):
+async def test_agent_filter_is_bound_to_list_cursor_and_validated_before_provider(trace_http, backend):
+    api = trace_http
     agent_id = new_object_id("ap")
     own = scope(api, agent_id=agent_id)
     backend.answer(
@@ -664,8 +686,9 @@ async def test_agent_filter_is_bound_to_list_cursor_and_validated_before_provide
 
 
 async def test_attribute_selectors_never_name_correlation_or_credentials(
-    api: SimpleNamespace, backend: Backend
+    trace_http: SimpleNamespace, backend: Backend
 ) -> None:
+    api = trace_http
     refused = {
         "count": [f"key{index}:value" for index in range(traces.MAX_ATTRIBUTE_SELECTORS + 1)],
         "separator": ["no-separator"],
@@ -686,8 +709,9 @@ async def test_attribute_selectors_never_name_correlation_or_credentials(
 
 
 async def test_logfire_spans_carry_level_scope_resource_events_and_links_redacted(
-    api: SimpleNamespace, backend: Backend
+    trace_http: SimpleNamespace, backend: Backend
 ) -> None:
+    api = trace_http
     link = {"context": {"trace_id": "f" * 32, "span_id": "e" * 16}, "attributes": {"token": "t-1"}}
     row = {
         **logfire_row("a" * 16, scope(api)),
@@ -725,8 +749,9 @@ async def test_logfire_spans_carry_level_scope_resource_events_and_links_redacte
 
 
 async def test_langfuse_spans_carry_level_resource_scope_and_a_source_url(
-    api: SimpleNamespace, backend: Backend
+    trace_http: SimpleNamespace, backend: Backend
 ) -> None:
+    api = trace_http
     metadata = {
         "attributes": scope(api),
         "resourceAttributes": {"service.name": "a13n-service", "client_secret": "s-1"},
@@ -750,7 +775,8 @@ async def test_langfuse_spans_carry_level_resource_scope_and_a_source_url(
     assert backend.requests[0].url.params["expandMetadata"] == "attributes,resourceAttributes,scope"
 
 
-async def test_trace_backend_names_the_configured_backend(api: SimpleNamespace, backend: Backend) -> None:
+async def test_trace_backend_names_the_configured_backend(trace_http: SimpleNamespace, backend: Backend) -> None:
+    api = trace_http
     unconfigured = await api.client.get(f"{api.api}/trace-backend")
     assert (unconfigured.status_code, unconfigured.json()) == (200, {"type": None, "queryable_since": None})
 
@@ -766,8 +792,9 @@ async def test_trace_backend_names_the_configured_backend(api: SimpleNamespace, 
 
 @pytest.mark.parametrize("provider", ["langfuse", "logfire"])
 async def test_overview_and_single_span_queries_preserve_display_and_select_content(
-    api: SimpleNamespace, backend: Backend, provider: str
+    trace_http: SimpleNamespace, backend: Backend, provider: str
 ) -> None:
+    api = trace_http
     identity = "b" * 16
     own = {**scope(api), "a13n.input": "x" * 1_850_000, "api_key": "private"}
     if provider == "langfuse":
@@ -818,8 +845,9 @@ def selects_only(request: httpx2.Request, provider: str, identity: str) -> bool:
 
 @pytest.mark.parametrize("provider", ["langfuse", "logfire"])
 async def test_span_content_reads_one_span_from_a_trace_whose_pages_exceed_the_bound(
-    api: SimpleNamespace, backend: Backend, provider: str
+    trace_http: SimpleNamespace, backend: Backend, provider: str
 ) -> None:
+    api = trace_http
     identity = "c" * 16
     own = {**scope(api), "a13n.note": "evidence " * 200, "api_key": "private"}
     row = langfuse_row(identity, {"attributes": own}) if provider == "langfuse" else logfire_row(identity, own)
@@ -860,8 +888,9 @@ async def test_span_content_reads_one_span_from_a_trace_whose_pages_exceed_the_b
 
 
 async def test_span_content_too_large_for_one_response_is_an_explicit_size_error(
-    api: SimpleNamespace, backend: Backend
+    trace_http: SimpleNamespace, backend: Backend
 ) -> None:
+    api = trace_http
     identity = "c" * 16
     backend.answer(OVERSIZED)
     query_through(api, backend.logfire())
@@ -881,7 +910,8 @@ async def test_span_content_too_large_for_one_response_is_an_explicit_size_error
     assert len(backend.requests) == 1 and selects_only(backend.requests[0], "logfire", identity)
 
 
-async def test_logfire_pages_continue_after_the_last_row(api: SimpleNamespace, backend: Backend) -> None:
+async def test_logfire_pages_continue_after_the_last_row(trace_http: SimpleNamespace, backend: Backend) -> None:
+    api = trace_http
     own = scope(api)
     rows = [
         logfire_row("a" * 16, own, start="2026-09-23T10:00:02.000001Z"),
@@ -927,7 +957,8 @@ async def test_mcp_trace_unavailable_and_foreign_run_do_not_bypass_http(api: Sim
     assert not backend.requests
 
 
-async def test_backend_failures_are_unavailable(api: SimpleNamespace, backend: Backend) -> None:
+async def test_backend_failures_are_unavailable(trace_http: SimpleNamespace, backend: Backend) -> None:
+    api = trace_http
     failures: dict[str, httpx2.Response | str] = {
         "status": httpx2.Response(500, json={"detail": "down"}),
         "redirect": httpx2.Response(302, headers={"location": "http://127.0.0.1:9/elsewhere"}),
@@ -947,7 +978,10 @@ async def test_backend_failures_are_unavailable(api: SimpleNamespace, backend: B
         assert len(backend.requests) == sent, case
 
 
-async def test_oversized_backend_responses_are_size_errors_not_outages(api: SimpleNamespace, backend: Backend) -> None:
+async def test_oversized_backend_responses_are_size_errors_not_outages(
+    trace_http: SimpleNamespace, backend: Backend
+) -> None:
+    api = trace_http
     provider = backend.answer(OVERSIZED, OVERSIZED).logfire()
     storage, actor, workspace_id = api.runtime.storage, admin(api), api.tenant.workspace_id
     with pytest.raises(ServiceError) as error:
@@ -973,7 +1007,8 @@ async def test_oversized_backend_responses_are_size_errors_not_outages(api: Simp
     assert len(backend.requests) == 2
 
 
-async def test_slow_or_unconfigured_backends_are_unavailable(api: SimpleNamespace, backend: Backend) -> None:
+async def test_slow_or_unconfigured_backends_are_unavailable(trace_http: SimpleNamespace, backend: Backend) -> None:
+    api = trace_http
     slow = backend.answer(SLOW).logfire(timeout=0.05)
     for provider, dependency in ((slow, "trace:logfire"), (None, "trace")):
         with pytest.raises(ServiceError) as error:

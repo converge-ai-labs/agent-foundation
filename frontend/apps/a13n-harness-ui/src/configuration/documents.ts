@@ -108,6 +108,32 @@ export function readDocument(source: string) {
   if (document.errors.length || !isMap(document.contents)) return null;
   return document;
 }
+/** Structured controls are safe only when they can represent every entry. */
+export function editableAgentLists(raw: {
+  capabilities?: unknown;
+  subagents?: unknown;
+  tools?: unknown;
+}) {
+  return (
+    (raw.capabilities === undefined ||
+      (Array.isArray(raw.capabilities) &&
+        raw.capabilities.every(
+          (item) => item && typeof item.capability === "string",
+        ))) &&
+    (raw.subagents === undefined ||
+      (Array.isArray(raw.subagents) &&
+        raw.subagents.every(
+          (item) =>
+            item &&
+            (typeof item.agent === "string" ||
+              typeof item.markdown === "string"),
+        ))) &&
+    (raw.tools == null ||
+      (Array.isArray(raw.tools) &&
+        raw.tools.every((item) => typeof item === "string")))
+  );
+}
+
 export function updateDocument(
   source: string,
   path: string[],

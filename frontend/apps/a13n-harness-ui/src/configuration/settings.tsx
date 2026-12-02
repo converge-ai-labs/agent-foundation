@@ -37,11 +37,20 @@ import { ForgetEnvironment } from "./forget-environment";
 import styles from "../shell/workbench.module.css";
 import environmentStyles from "./environments-page.module.css";
 
+import { SettingsSaveDockContext } from "./settings-save-dock";
+import editorStyles from "./resource-editor.module.css";
+
 export function SettingsLayout() {
+  const [slot, setSlot] = useState<HTMLDivElement | null>(null);
   return (
-    <div className={`${styles.settingsContent} a13n-scrollbar`}>
-      <Outlet />
-    </div>
+    <SettingsSaveDockContext value={slot}>
+      <div className={styles.settingsLayout}>
+        <div className={`${styles.settingsContent} a13n-scrollbar`}>
+          <Outlet />
+        </div>
+        <div ref={setSlot} className={editorStyles.saveDockSlot} />
+      </div>
+    </SettingsSaveDockContext>
   );
 }
 
@@ -261,18 +270,13 @@ export function ConnectionsPage() {
       />
       <div className={layout.disclosures}>
         {root && (
-          <details className={layout.disclosure}>
-            <summary>
-              <span>{t("Chat defaults")}</span>
-              <small>{t("Connections and extensions for new chats")}</small>
-            </summary>
-            <SourceDocument
-              path={root.relative_path}
-              title={null}
-              embedded
-              section="connections"
-            />
-          </details>
+          <SourceDocument
+            key={root.relative_path}
+            path={root.relative_path}
+            title={null}
+            embedded
+            section="connections"
+          />
         )}
         <details className={layout.disclosure}>
           <summary>{t("Installed plugins")}</summary>

@@ -196,6 +196,7 @@ jobs:
     name: EIP protocol
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
     needs: changes
     if: github.event_name == 'workflow_dispatch' || needs.changes.outputs.protocol == 'true'
     runs-on: ubuntu-24.04
@@ -234,11 +235,14 @@ jobs:
           workspaces: . -> target
           shared-key: eip-protocol
 
-      - name: Verify generated protocol and shared integration
+      - name: Verify generated EIP protocol
+        run: make eip-verify
+
+      - name: Test native protocol and consumer integration
         env:
           PYTEST_ADDOPTS: --durations=30 -r a
           EIP_TEST_REPORT_DIR: ${{ github.workspace }}/test-results
-        run: make eip-verify eip-integration-test ENVD_CARGO_ARGS=--no-default-features
+        run: make eip-integration-test ENVD_CARGO_ARGS=--no-default-features
 
       - name: Retain EIP test reports
         if: always()
@@ -249,7 +253,7 @@ jobs:
           retention-days: 7
 
       - name: Type-check EIP generator
-        run: uv run --locked pyright scripts/eip_codegen
+        run: uv run --locked --no-sync pyright scripts/eip_codegen
 
   client:
     name: a13n-envd client (Python ${{ matrix.python-version }})
@@ -450,6 +454,7 @@ jobs:
       # Run behavior tests without release optimization or debug symbols.
       # Production binaries and size budgets are checked in parallel below.
       - name: Run a13n-envd tests
+        id: native
         shell: bash
         env:
           FEATURES: ${{ matrix.features }}
@@ -463,8 +468,12 @@ jobs:
           else
             cargo test "${args[@]}" --bin a13n-envd --test device_startup --test version_cli
             if [[ "$ENVD_VARIANT" == default ]]; then
-              cargo test "${args[@]}" --lib computer
-              cargo test "${args[@]}" --lib accessibility
+              cargo test "${args[@]}" --lib --no-run --message-format=json > test-results/desktop-build.jsonl
+              desktop_tests=$(python3 -c 'import json; import sys; print(next(m["executable"] for line in sys.stdin if (m := json.loads(line)).get("reason") == "compiler-artifact" and m["target"]["kind"] == ["lib"] and m["target"]["name"] == "a13n_envd" and m.get("executable")))' < test-results/desktop-build.jsonl)
+              if [[ "$RUNNER_OS" == Windows ]]; then desktop_tests=$(cygpath -u "$desktop_tests"); fi
+              echo "desktop-tests=$desktop_tests" >> "$GITHUB_OUTPUT"
+              "$desktop_tests" computer
+              "$desktop_tests" accessibility
             else
               cargo test "${args[@]}" --lib vm
             fi
@@ -489,13 +498,16 @@ jobs:
       - name: Test native X11 clipboard under Xvfb
         if: matrix.linux && matrix.envd-variant == 'default'
         shell: bash
+        env:
+          DESKTOP_TESTS: ${{ steps.native.outputs.desktop-tests }}
         run: |
           set -o pipefail
           # Tests close every X client between cases; keep the server from
           # resetting while the next test connects.
-          xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" cargo test --locked --package a13n-envd --features "${{ matrix.features }}" --lib clipboard -- --include-ignored --test-threads=1 2>&1 | tee test-results/clipboard-x11.log
+          xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" "$DESKTOP_TESTS" clipboard --include-ignored --test-threads=1 2>&1 | tee test-results/clipboard-x11.log
 
       - name: Set up uv for native EIP tests
+        if: matrix.envd-variant == 'slim' || (matrix.linux && matrix.envd-variant == 'default')
         uses: astral-sh/setup-uv@v6
         with:
           enable-cache: true
@@ -506,14 +518,13 @@ jobs:
         if: matrix.linux && matrix.envd-variant == 'default'
         shell: bash
         env:
-          ENVD_FEATURES: ${{ matrix.features }}
-          ENVD_CARGO_PROFILE: dev
-          # Reuse cargo test's binary; a standalone cargo build changes the
-          # dev-dependency feature graph and needlessly rebuilds dependencies.
-          ENVD_BINARY: ${{ github.workspace }}/target/debug/a13n-envd
+          DESKTOP_TESTS: ${{ steps.native.outputs.desktop-tests }}
+          A13N_ENVD_TEST_BINARY: ${{ github.workspace }}/target/debug/a13n-envd
         run: |
           set -o pipefail
-          make accessibility-linux-test 2>&1 | tee test-results/accessibility-linux.log
+          uv sync --locked --package a13n-harness --group test --no-default-groups
+          bash dev/fixtures/linux-desktop/test-accessibility.sh "$DESKTOP_TESTS" accessibility::linux --include-ignored --test-threads=1 2>&1 | tee test-results/accessibility-linux.log
+          bash dev/fixtures/linux-desktop/test-accessibility.sh "$PWD/.venv/bin/python" -m pytest packages/a13n-harness/tests/test_accessibility_linux_native.py -q 2>&1 | tee -a test-results/accessibility-linux.log
 
       - name: Exercise native system information and metrics through every EIP carrier
         if: matrix.envd-variant == 'slim'
@@ -657,17 +668,38 @@ jobs:
           workspaces: . -> target
           shared-key: a13n-envd-${{ matrix.cache-key }}
 
+      - name: Restore the exact-source slim guest worker
+        if: matrix.envd-variant == 'vm'
+        uses: actions/cache/restore@v5
+        with:
+          path: target/release/a13n-envd-guest-worker
+          key: envd-slim-guest-v1-ubuntu24-rust1.96-${{ matrix.target }}-${{ github.sha }}
+
       - name: Build production binary without test executables
         shell: bash
         env:
           FEATURES: ${{ matrix.features }}
         run: |
           if [[ "$FEATURES" == vm ]]; then
-            cargo build --release --locked --package a13n-envd --no-default-features --features ""
-            cp target/release/a13n-envd target/release/a13n-envd-guest-worker
+            if [[ ! -x target/release/a13n-envd-guest-worker ]]; then
+              cargo build --release --locked --package a13n-envd --no-default-features --features ""
+              cp target/release/a13n-envd target/release/a13n-envd-guest-worker
+            fi
             export A13N_ENVD_GUEST_WORKER_BINARY="$PWD/target/release/a13n-envd-guest-worker"
           fi
           cargo build --release --locked --package a13n-envd --no-default-features --features "$FEATURES"
+
+      - name: Prepare the Linux slim guest worker for reuse
+        if: matrix.envd-variant == 'slim' && runner.os == 'Linux'
+        shell: bash
+        run: cp target/release/a13n-envd target/release/a13n-envd-guest-worker
+
+      - name: Cache the exact-source slim guest worker
+        if: matrix.envd-variant == 'slim' && runner.os == 'Linux'
+        uses: actions/cache/save@v5
+        with:
+          path: target/release/a13n-envd-guest-worker
+          key: envd-slim-guest-v1-ubuntu24-rust1.96-${{ matrix.target }}-${{ github.sha }}
 
       - name: Measure release binary and archive size
         if: ${{ !cancelled() }}

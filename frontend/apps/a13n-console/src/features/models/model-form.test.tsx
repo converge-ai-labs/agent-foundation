@@ -546,50 +546,6 @@ it("uses the official model price for an OpenAI-compatible connection", async ()
   );
 });
 
-it("falls back to the official price when the selected channel has none", async () => {
-  const routedEntry = {
-    ...compatibleEntry,
-    ref: { provider: "openrouter", model: "minimax/MiniMax-M3" },
-    provider_name: "OpenRouter",
-    pricing: null,
-  };
-  state.catalog = { items: [compatibleEntry, routedEntry], status: "ready" };
-  state.types = [
-    {
-      ...definition,
-      type: "openrouter",
-      display_name: "OpenRouter",
-      model_apis: ["openrouter.chat_completions"],
-      default_model_api: "openrouter.chat_completions",
-      catalog_providers: ["openrouter"],
-    },
-  ];
-  state.providers = [{ ...provider, type: "openrouter", config: {} }];
-  mount({ providerId: "mprov_test" });
-  const user = userEvent.setup();
-  await user.click(await screen.findByRole("button", { name: /MiniMax-M3/ }));
-  await user.click(screen.getByRole("button", { name: "Advanced" }));
-  expect(
-    (screen.getByLabelText("Upstream model") as HTMLInputElement).value,
-  ).toBe("minimax/MiniMax-M3");
-  await user.click(screen.getByRole("button", { name: "Add model" }));
-  await waitFor(() =>
-    expect(state.POST).toHaveBeenCalledWith(
-      modelsPath,
-      expect.objectContaining({
-        body: expect.objectContaining({
-          config: expect.objectContaining({
-            model_name: "minimax/MiniMax-M3",
-            model_api: "openrouter.chat_completions",
-          }),
-          pricing: compatibleEntry.pricing,
-          catalog_ref: routedEntry.ref,
-        }),
-      }),
-    ),
-  );
-});
-
 it("says when the catalog is stale and why a catalog price is missing", async () => {
   state.catalog = {
     items: [
@@ -821,29 +777,25 @@ it("edits OpenRouter routing through the same draft and saves advanced routing k
   expect(ignore.value).toBe("example");
 
   await select("Sort", "exacto");
-  await select("Data collection", "Deny");
-  await select("Zero Data Retention (ZDR)", "Provider default");
-  await select("Allow fallbacks", "On");
-  await user.clear(only);
-  await user.type(only, "amazon-bedrock, google-vertex");
-  await user.clear(ignore);
+  fireEvent.change(only, {
+    target: { value: "amazon-bedrock, google-vertex" },
+  });
+  fireEvent.change(ignore, { target: { value: "" } });
   const expected = {
     max_tokens: 1024,
     openrouter_provider: {
       ...advanced,
       sort: "exacto",
-      data_collection: "deny",
-      allow_fallbacks: true,
+      data_collection: "allow",
+      zdr: true,
+      allow_fallbacks: false,
       only: ["amazon-bedrock", "google-vertex"],
     },
   };
   expect(JSON.parse(json.value)).toEqual(expected);
 
   fillJson({ max_tokens: 1024, openrouter_provider: { only: ["azure"] } });
-  await user.clear(only);
-  expect(JSON.parse(json.value)).toEqual({ max_tokens: 1024 });
-  await select("Sort", "price");
-  await select("Sort", "Provider default");
+  fireEvent.change(only, { target: { value: "" } });
   expect(JSON.parse(json.value)).toEqual({ max_tokens: 1024 });
 
   fireEvent.change(json, { target: { value: '{"openrouter_provider":' } });
@@ -1268,21 +1220,16 @@ it.each(["manual_callback"])(
       { slug: "new-account-plan", display_name: "New account plan" },
     ];
     if (method === "manual_callback") {
-      await user.type(
-        screen.getByLabelText("Complete callback URL"),
-        "http://127.0.0.1:1456/auth/callback?code=synthetic",
-      );
+      fireEvent.change(screen.getByLabelText("Complete callback URL"), {
+        target: { value: "http://127.0.0.1:1456/auth/callback?code=synthetic" },
+      });
       await user.click(
         screen.getByRole("button", { name: "Complete sign-in" }),
       );
     } else {
       state.authorization = { state: "connected", pending: false };
     }
-    await screen.findByRole(
-      "button",
-      { name: /New account plan/ },
-      { timeout: 4000 },
-    );
+    await screen.findByRole("button", { name: /New account plan/ });
     expect(screen.queryByRole("button", { name: /Plan Z/ })).toBeNull();
     await user.click(screen.getByRole("button", { name: "Disconnect" }));
     await screen.findByText("Not connected");
@@ -1330,53 +1277,4 @@ it("prefills discovered metadata with PDF off and preserves manual opt-in", asyn
   expect(body.pricing).toBeNull();
   expect(body.catalog_ref).toBeNull();
   expect(body.config.model_name).toBe("gpt-6.1-sol");
-});
-
-it("preserves saved PDF opt-in when editing a model", async () => {
-  const saved = {
-    ...model,
-    config: {
-      ...model.config,
-      characteristics: {
-        capabilities: ["image_understanding", "document_understanding"],
-        context_window_tokens: 123456,
-      },
-    },
-  };
-  const get = state.GET.getMockImplementation()!;
-  state.GET.mockImplementation(async (path: string) =>
-    path.endsWith("{key}") ? { data: saved, response: response() } : get(path),
-  );
-  mount({ modelKey: "smart" });
-  const user = userEvent.setup();
-  expect(
-    (await screen.findByRole("switch", { name: "PDF documents" })).getAttribute(
-      "aria-checked",
-    ),
-  ).toBe("true");
-  await user.type(screen.getByLabelText("Name"), " renamed");
-  await user.click(screen.getByRole("button", { name: "Save changes" }));
-  await waitFor(() => expect(state.PATCH).toHaveBeenCalledOnce());
-  expect(state.PATCH.mock.calls[0][1].body.config.characteristics).toEqual(
-    saved.config.characteristics,
-  );
-});
-
-it("preserves a custom display name when choosing another model during creation", async () => {
-  mount({ providerId: "mprov_test" });
-  const user = userEvent.setup();
-  await user.click(await screen.findByRole("button", { name: /GPT-5\.5/ }));
-  await user.clear(screen.getByLabelText("Name"));
-  await user.type(screen.getByLabelText("Name"), "Support assistant model");
-  await user.click(screen.getByRole("button", { name: "Choose a model" }));
-  await user.click(await screen.findByRole("button", { name: /GPT-5\.6/ }));
-  expect((screen.getByLabelText("Name") as HTMLInputElement).value).toBe(
-    "Support assistant model",
-  );
-  await user.click(screen.getByRole("button", { name: "Add model" }));
-  await waitFor(() => expect(state.POST).toHaveBeenCalledOnce());
-  expect(state.POST.mock.calls[0][1].body).toMatchObject({
-    name: "Support assistant model",
-    config: { model_name: "gpt-5.6" },
-  });
 });

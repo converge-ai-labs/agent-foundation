@@ -18,6 +18,7 @@ import {
 } from "./transport/client";
 import { ErrorNotice, PageHeader } from "./shell/ui";
 import { BotFields } from "./configuration/bot-fields";
+import { botSetupChoices } from "./configuration/bot-configuration";
 import { reportQuantityValidity } from "./configuration/quantity-input";
 import { DraftContext } from "./configuration/drafts";
 import { useRootConfiguration } from "./configuration/root-configuration";
@@ -41,18 +42,10 @@ function useBotSetup() {
       source,
     );
   const source = applyEdits(root.data?.content ?? "");
-  const document = readDocument(source)?.toJS();
-  const agent = selectors.data?.agents.find(
-    (agent) =>
-      agent.kind !== "acp_agent" &&
-      agent.agent_id ===
-        (document?.webui?.bot?.agent ?? document?.defaults?.agent),
+  const { canEnable, heartbeat } = botSetupChoices(
+    readDocument(source),
+    selectors.data,
   );
-  const modelId = document?.webui?.bot?.model ?? agent?.model_id;
-  const canEnable =
-    (!document?.webui?.bot?.agent || !!agent) &&
-    selectors.data?.models?.some((model) => model.model_id === modelId);
-  const heartbeat = document?.webui?.bot?.heartbeat_enabled !== false;
   const enable = useMutation({
     retry: false,
     mutationFn: async () => {

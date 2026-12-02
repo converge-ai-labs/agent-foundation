@@ -1,3 +1,4 @@
+import pytest
 from a13n_stream_protocol.acp import AcpRunStream
 from a13n_stream_protocol.display import DisplayFold
 from acp import schema
@@ -40,6 +41,27 @@ def test_acp_projection_owns_tool_cards_and_ignores_hidden_echoes():
     }
     assert [item.content["text"] for item in items if item.kind == "text_message"] == ["answer"]
     assert stream.final_text == "answer"
+
+
+@pytest.mark.parametrize("mark_first", [True, False])
+def test_acp_host_tool_marker_survives_either_order(mark_first):
+    events = []
+    stream = AcpRunStream("thread-test", "run-test", events.append)
+    if mark_first:
+        stream.mark_host_tool("host-call")
+    stream.update(schema.ToolCallStart(tool_call_id="host-call", title="Finish", name="finish_silently"))
+    if not mark_first:
+        stream.mark_host_tool("host-call")
+    stream.update(schema.ToolCallProgress(tool_call_id="host-call", status="completed"))
+    stream.update(schema.ToolCallStart(tool_call_id="peer-call", title="Peer tool", name="finish_silently"))
+    stream.update(schema.ToolCallProgress(tool_call_id="peer-call", status="completed"))
+    stream.finish()
+
+    fold = DisplayFold("run-test")
+    fold.fold(events)
+    host, peer = [item for item in fold.export().items if item.kind == "tool_call"]
+    assert host.content["acp"]["hostTool"] is True
+    assert "hostTool" not in peer.content["acp"]
 
 
 def test_acp_thought_is_closed_and_timed_at_tool_start_or_turn_settlement(monkeypatch):

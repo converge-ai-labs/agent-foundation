@@ -15,8 +15,11 @@ from pydantic import BaseModel, ConfigDict, Field
 from pydantic_ai.messages import (
     ModelRequest,
     ModelResponse,
+    PartDeltaEvent,
     PartEndEvent,
+    PartStartEvent,
     TextPart,
+    TextPartDelta,
     UserContent,
     UserPromptPart,
 )
@@ -155,7 +158,9 @@ class ExcerptCollector:
         self.value = previous
         self.run_id = run_id
         self.changed = False
+        self.visible_reply = ""
         self._reply = ""
+        self._segment = ""
         self._input_id: str | None = None
         self._input_parts: list[tuple[str | dict, ContentMetadata]] = []
         self._first_group = False
@@ -177,6 +182,7 @@ class ExcerptCollector:
             latest_input=text,
         )
         self._reply = ""
+        self._segment = ""
         self.changed = True
 
     def observe(self, item: object) -> None:
@@ -188,9 +194,21 @@ class ExcerptCollector:
         elif isinstance(event, HarnessExtensionEvent):
             if isinstance(event.payload, dict) and event.payload.get("type") == "model_request_started":
                 self._reply = ""
+                self._segment = ""
+        elif isinstance(event, PartStartEvent) and isinstance(event.part, TextPart):
+            self._segment = event.part.content
+            if text := excerpt_text(self._reply + " " + self._segment):
+                self.visible_reply = text
+        elif isinstance(event, PartDeltaEvent) and isinstance(event.delta, TextPartDelta):
+            # Keep the live segment separately from the closed-part excerpt. A
+            # recovering provider can leave visible text without a PartEndEvent.
+            self._segment = (self._segment + event.delta.content_delta)[:TRANSCRIPT_TEXT_LIMIT]
+            if text := excerpt_text(self._reply + " " + self._segment):
+                self.visible_reply = text
         elif isinstance(event, PartEndEvent) and isinstance(event.part, TextPart):
             self._reply = excerpt_text(self._reply + " " + event.part.content)
             if self._reply:
+                self.visible_reply = self._reply
                 self.value = self.value.model_copy(update={"latest_reply": self._reply, "reply_kind": "progress"})
                 self.changed = True
 

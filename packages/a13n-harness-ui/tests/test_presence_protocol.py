@@ -17,9 +17,9 @@ from pycrdt import Text
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 
+from .protocol_test_support import frame_until, listener
 from .test_app import _write_configuration
 from .test_configuration_protocol import HEADERS
-from .test_interactive_protocol import frame_until, listener
 
 pytestmark = pytest.mark.anyio
 

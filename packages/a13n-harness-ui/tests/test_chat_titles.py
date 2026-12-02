@@ -104,7 +104,11 @@ async def test_title_samples_both_ends_with_one_shared_budget():
     assert len(last.replace(" ", "")) == 1000
 
 
-@pytest.mark.parametrize("value", ["", " \t\n", "Use Chinese\nKeep SQLite as written", "标" * (16 * 1024)])
+@pytest.mark.parametrize(
+    "value",
+    ["", " \t\n", "Use Chinese\nKeep SQLite as written", "标" * (16 * 1024)],
+    ids=["empty", "whitespace", "multiline", "maximum-unicode"],
+)
 def test_chat_title_instructions_yaml_serialization(value):
     document = HarnessUiDocument.model_validate({"schema_version": "1", "chat_title_instructions": value})
     assert document.chat_title_instructions == value
@@ -145,6 +149,7 @@ async def test_chat_title_default_instructions_and_blank_references():
         ("x" * 3_970 + "\n" + "word " * 10, "x" * 3_970 + "…"),
         ("word " * 810, ("word " * 799).rstrip() + "…"),
     ],
+    ids=["escaped", "maximum-unicode", "trimmed-unicode", "complete-line", "complete-word"],
 )
 async def test_global_guidance_is_escaped_bounded_reference_only(guidance, expected):
     calls = []
@@ -173,7 +178,7 @@ async def test_async_first_title_and_explicit_regeneration(tmp_path, monkeypatch
         primary.with_name("title.yaml").write_text(primary.read_text().replace("model-primary", model_id))
         root.write_text(root.read_text() + "chat_title_model: model-title\n")
     root.write_text(root.read_text() + 'chat_title_instructions: "  Always include [Case]  "\n')
-    (root.parent / "AGENTS.md").write_text("Communication: 中文 <reference>")
+    (root.parent / "AGENTS.md").write_text("Communication: 中文 <reference>", encoding="utf-8")
     calls, model_ids = [], []
     model, recipe = _captured_title_model(calls)
     started, release = Event(), Event()

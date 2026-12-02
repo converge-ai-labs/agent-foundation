@@ -12,7 +12,7 @@ from a13n_harness_ui.surfaces import RootOperationStatus
 from anyio import Event, fail_after
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 
-from .test_app import _settings
+from .app_test_support import _settings, asgi_app
 from .test_thread_collaboration import configuration, controller
 
 pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("migrated_databases")]
@@ -65,15 +65,22 @@ async def test_work_observes_unsaved_notes_and_restores_all_tasks_on_idle_reply(
     monkeypatch.setattr(HarnessUiModelResolver, "__call__", resolve)
     monkeypatch.setattr(RootRunExecutor, "_select_state", gated_checkpoint)
     settings = _settings(tmp_path / "data").model_copy(update={"pricing_auto_update": False})
-    async with open_harness_ui_app(settings, configuration_path=path, host_mode="webui", instrumentation=None) as app:
+    async with asgi_app(tmp_path, configuration_path=path) as (api, app):
         root = await app.create_thread()
         other_chat = await app.create_thread()
+        prefix = f"/api/threads/{root.thread_id}"
         async with app._summary_hub.subscribe() as hints:
-            receipt = await app.submit_thread(thread_id=root.thread_id, prompt="Remember work")
+            submitted = await api.post(prefix + "/submit", json={"parts": ["Remember work"]})
+            assert submitted.status_code == 200, submitted.text
+            receipt = submitted.json()["receipt_id"]
             try:
                 with fail_after(10):
                     await checkpoint_entered.wait()
                 work = await app.thread_work(thread_id=root.thread_id, include=("tasks", "notes"))
+                response = await api.get(prefix + "/work", params=[("include", "tasks"), ("include", "notes")])
+                assert response.status_code == 200, response.text
+                assert response.json() == work.model_dump(mode="json")
+                assert (await api.get(prefix + "/work")).json()["notes"]["page"] is None
                 assert work.source == "live"
                 assert work.tasks.total == 1 and work.notes.total == 1
                 assert work.notes.page is not None and work.notes.page.notes[0].value == "unsaved"
@@ -90,8 +97,17 @@ async def test_work_observes_unsaved_notes_and_restores_all_tasks_on_idle_reply(
                 first_run = work.run_id
             finally:
                 allow_checkpoint.set()
-            assert (await app.wait_root_operation(receipt.receipt_id)).status is RootOperationStatus.completed
+            assert (await app.wait_root_operation(receipt, timeout_seconds=10)).status is RootOperationStatus.completed
+            with fail_after(5):
+                while True:
+                    hint = await hints.receive()
+                    if hint.kind == "root_operation" and hint.notice and hint.notice.receipt_id == receipt:
+                        assert hint.notice.status == "completed"
+                        break
+        assert (await api.get(f"/api/operations/{receipt}")).json()["status"] == "completed"
+        assert (await api.get(prefix)).json()["thread"]["root_activity"]["state"] == "inactive"
         saved = await app.thread_work(thread_id=root.thread_id)
+        assert (await api.get(prefix + "/work")).json() == saved.model_dump(mode="json")
         assert saved.source == "saved" and saved.tasks.total == 1 and saved.notes.total == 1
         assert saved.tasks.page is None and saved.notes.page is None
         report = await controller(app).send_thread_message(
@@ -106,6 +122,10 @@ async def test_work_observes_unsaved_notes_and_restores_all_tasks_on_idle_reply(
             restored = await app.thread_work(thread_id=root.thread_id, include=("tasks",))
             assert restored.source == "live" and restored.run_id != first_run
             assert restored.revision == 1 and restored.tasks.total == 1
+            assert restored.base_continuation_id == saved.continuation_id
+            assert (await api.get(prefix + "/work", params={"include": "tasks"})).json() == restored.model_dump(
+                mode="json"
+            )
             assert restored.tasks.page is not None and restored.tasks.page.tasks[0].subject == "Retained"
         finally:
             allow_reply.set()
@@ -191,7 +211,7 @@ async def test_work_counts_complete_state_without_expanding_bounded_pages(tmp_pa
     from a13n_harness.capabilities.working_state import Task, TaskState, WorkingState, WorkingStateObservation
 
     path = configuration(tmp_path)
-    async with open_harness_ui_app(_settings(tmp_path / "data"), configuration_path=path, instrumentation=None) as app:
+    async with asgi_app(tmp_path, configuration_path=path) as (api, app):
         root = await app.create_thread()
         tasks = TaskState(
             next_task_sequence=301,
@@ -218,6 +238,11 @@ async def test_work_counts_complete_state_without_expanding_bounded_pages(tmp_pa
         assert summary.tasks.active is not None and summary.tasks.active.task_id == "task-300"
         assert summary.tasks.page is summary.notes.page is None
         detail = await app.thread_work(thread_id=root.thread_id, include=("tasks", "notes"))
+        response = await api.get(
+            f"/api/threads/{root.thread_id}/work", params=[("include", "tasks"), ("include", "notes")]
+        )
+        assert response.status_code == 200, response.text
+        assert response.json() == detail.model_dump(mode="json")
         assert detail.tasks.page is not None and len(detail.tasks.page.tasks) == 256
         assert detail.tasks.page.omitted == 44
         assert detail.notes.page is not None and len(detail.notes.page.notes) == 256

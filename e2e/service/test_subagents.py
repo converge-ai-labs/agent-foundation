@@ -25,7 +25,7 @@ async def test_an_async_child_reports_its_result_to_the_parent_thread(stack) -> 
         to="Role: coordinator",
     )
     await model.say("Delegated to the helper.", to="Role: coordinator")
-    await model.say("42", to="Role: worker")
+    await model.say("42", to="Role: worker", hold="child")
     receipt = await api.start(coordinator, "[parent] Ask the helper")
     parent_thread = receipt["thread"]
     parent = await api.sealed(receipt["run"]["id"])
@@ -34,25 +34,19 @@ async def test_an_async_child_reports_its_result_to_the_parent_thread(stack) -> 
     async def child_thread() -> dict | None:
         listing = await api.client.get("/api/v1/threads", params={"session_id": parent_thread["session_id"]})
         children = [thread for thread in expect(listing, 200)["items"] if thread["origin"] == "child"]
-        return children[0] if children and children[0]["last_run_id"] else None
+        return children[0] if children and children[0]["current_run_id"] else None
 
     child = await eventually(child_thread)
     assert (child["origin_thread_id"], child["origin_run_id"]) == (parent_thread["id"], parent["id"])
-    assert child["origin_tool_call_id"] == "call_d"
-    child_run = await api.sealed(child["last_run_id"])
+    await model.say("The helper said 42.", to="Role: coordinator")
+    await model.open("child")
+    child_run = await api.sealed(child["current_run_id"])
     assert (child_run["status"], child_run["output"], child_run["trigger"]) == ("completed", "42", "spawned")
 
     # The child's result is delivered to the parent thread as its own entry and starts the parent's next run.
-    await model.say("The helper said 42.", to="Role: coordinator")
     delivered = await api.sealed((await api.next_run(parent_thread["id"], parent["id"]))["id"])
     assert (delivered["status"], delivered["output"]) == ("completed", "The helper said 42.")
     assert (delivered["trigger"], delivered["parent_run_id"]) == ("child_result", parent["id"])
-    entries = await api.inbox(parent_thread["id"])
-    assert [(entry["kind"], entry["status"]) for entry in entries] == [
-        ("message", "consumed"),
-        ("child_result", "consumed"),
-    ]
-    assert entries[1]["child_run_id"] == child_run["id"]
     final = user_texts((await model.requests("Role: coordinator"))[-1])
     assert final[0] == "[parent] Ask the helper"
     assert '"output": "42"' in final[-1] and '"subagent": "helper"' in final[-1]

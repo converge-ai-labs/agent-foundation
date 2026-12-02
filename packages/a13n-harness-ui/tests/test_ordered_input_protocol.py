@@ -13,8 +13,8 @@ from PIL import Image
 from pydantic_ai.messages import BinaryContent, ModelRequest, TextContent, UserPromptPart
 from pydantic_ai.models.function import FunctionModel
 
+from .protocol_test_support import listener
 from .test_app import _write_configuration
-from .test_interactive_protocol import listener
 
 pytestmark = pytest.mark.anyio
 

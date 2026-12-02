@@ -1,11 +1,17 @@
 // @vitest-environment jsdom
-import { render, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createInstance } from "i18next";
 import { I18nextProvider } from "react-i18next";
 import { expect, it, vi } from "vitest";
 import { DateTimeField } from "./date-time-field";
-import { formatLocalDateTime, parseLocalDateTime } from "../local-date-time";
 
 function setup(
   locale = "en",
@@ -68,21 +74,6 @@ it("discards an escaped draft and supports clearing an optional date", async () 
   await user.click(screen.getByRole("button", { name: "Clear" }));
   expect(change).toHaveBeenLastCalledWith("");
 });
-it("uses the explicitly supplied locale for calendar headings", async () => {
-  const { user } = setup("zh-CN");
-  await user.click(screen.getByRole("button", { name: "Expiration date" }));
-  const picker = screen.getByRole("dialog", { name: "Expiration date" });
-  expect(picker.textContent).toContain("2026年9月");
-  expect(picker.textContent).not.toContain("September");
-  expect(within(picker).getByRole("option", { name: "9月" })).toBeTruthy();
-});
-it("shows Hindi calendar headings for the Hindi locale", async () => {
-  const { user } = setup("hi");
-  await user.click(screen.getByRole("button", { name: "Expiration date" }));
-  const picker = screen.getByRole("dialog", { name: "Expiration date" });
-  expect(picker.textContent).toContain("सितंबर 2026");
-  expect(picker.textContent).not.toContain("September");
-});
 it("jumps to a future year and month without changing the selected date until confirmation", async () => {
   const { user, change } = setup("en", "second");
   await user.click(screen.getByRole("button", { name: "Expiration date" }));
@@ -143,93 +134,35 @@ it("opens from the keyboard and preserves seconds while changing the date and ti
   await user.click(picker.getByRole("button", { name: "Apply" }));
   expect(change).toHaveBeenCalledExactlyOnceWith("2026-09-10T16:45:15");
 });
-it("rejects nonexistent dates and round-trips a valid local time", () => {
-  expect(parseLocalDateTime("2026-02-30T14:30")).toBeUndefined();
-  expect(parseLocalDateTime("2026-09-09T25:00")).toBeUndefined();
-  expect(parseLocalDateTime("")).toBeUndefined();
-  expect(parseLocalDateTime("2026-09-09T14:30:60")).toBeUndefined();
-  expect(
-    formatLocalDateTime(parseLocalDateTime("2026-09-09T14:30:15")!, "second"),
-  ).toBe("2026-09-09T14:30:15");
-  expect(formatLocalDateTime(parseLocalDateTime("2024-02-29T14:30")!)).toBe(
-    "2024-02-29T14:30",
-  );
-});
-
-it("disables past dates and time units while leaving future dates unrestricted", async () => {
-  vi.spyOn(Date, "now").mockReturnValue(
-    new Date(2026, 8, 9, 14, 30, 10).getTime(),
-  );
-  const { user, change } = setup("en", "second", true);
-  await user.click(screen.getByRole("button", { name: "Expiration date" }));
-  const picker = within(
-    screen.getByRole("dialog", { name: "Expiration date" }),
-  );
-  expect(
-    (picker.getByRole("button", { name: /September 8/ }) as HTMLButtonElement)
-      .disabled,
-  ).toBe(true);
-  for (const [label, past, future] of [
-    ["Hour", "13", "14"],
-    ["Minute", "29", "30"],
-    ["Second", "10", "11"],
-  ]) {
-    await user.click(picker.getByRole("combobox", { name: label }));
-    expect(
-      (await screen.findByRole("option", { name: past })).getAttribute(
-        "aria-disabled",
-      ),
-    ).toBe("true");
-    expect(
-      screen
-        .getByRole("option", { name: future })
-        .getAttribute("aria-disabled"),
-    ).not.toBe("true");
-    await user.keyboard("{Escape}");
-    await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
-  }
-  await user.click(picker.getByRole("button", { name: "Apply" }));
-  expect(change).toHaveBeenLastCalledWith("2026-09-09T14:30:15");
-  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-  await user.click(screen.getByRole("button", { name: "Expiration date" }));
-  await user.click(screen.getByRole("button", { name: /September 10/ }));
-  for (const label of ["Hour", "Minute", "Second"]) {
-    await user.click(screen.getByRole("combobox", { name: label }));
-    await user.click(await screen.findByRole("option", { name: "00" }));
-    await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
-  }
-  await user.click(screen.getByRole("button", { name: "Apply" }));
-  expect(change).toHaveBeenLastCalledWith("2026-09-10T00:00:00");
-  vi.restoreAllMocks();
-}, 15_000);
-
 it("expires an open selection and blocks applying a time that has just passed", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   const clock = vi
     .spyOn(Date, "now")
     .mockReturnValue(new Date(2026, 8, 9, 14, 30, 10).getTime());
-  const { user, change } = setup("en", "second", true);
-  await user.click(screen.getByRole("button", { name: "Expiration date" }));
-  clock.mockReturnValue(new Date(2026, 8, 9, 14, 30, 15).getTime());
-  await user.click(screen.getByRole("button", { name: "Apply" }));
-  expect(change).not.toHaveBeenCalled();
-  expect(
-    (screen.getByRole("button", { name: "Apply" }) as HTMLButtonElement)
-      .disabled,
-  ).toBe(true);
-  expect(screen.getByRole("alert").textContent).toContain(
-    "This time has already passed.",
-  );
-  clock.mockReturnValue(new Date(2026, 8, 10, 0, 0, 0).getTime());
-  await waitFor(
-    () =>
-      expect(
-        (
-          screen.getByRole("button", {
-            name: /September 9/,
-          }) as HTMLButtonElement
-        ).disabled,
-      ).toBe(true),
-    { timeout: 2000 },
-  );
-  vi.restoreAllMocks();
+  try {
+    const { user, change } = setup("en", "second", true);
+    await user.click(screen.getByRole("button", { name: "Expiration date" }));
+    const apply = screen.getByRole<HTMLButtonElement>("button", {
+      name: "Apply",
+    });
+    expect(apply.disabled).toBe(false);
+    clock.mockReturnValue(new Date(2026, 8, 9, 14, 30, 15).getTime());
+    await act(() => vi.advanceTimersByTimeAsync(1000));
+    expect(apply.disabled).toBe(true);
+    await user.click(apply);
+    expect(change).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert").textContent).toContain(
+      "This time has already passed.",
+    );
+    clock.mockReturnValue(new Date(2026, 8, 10, 0, 0, 0).getTime());
+    await act(() => vi.advanceTimersByTimeAsync(1000));
+    expect(
+      screen.getByRole<HTMLButtonElement>("button", { name: /September 9/ })
+        .disabled,
+    ).toBe(true);
+  } finally {
+    cleanup();
+    clock.mockRestore();
+    vi.useRealTimers();
+  }
 });

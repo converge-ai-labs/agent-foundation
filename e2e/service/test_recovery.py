@@ -7,9 +7,9 @@ import pytest
 
 from .api import eventually, expect
 from .scripted import GUIDE, LOOKUP, tool_results, user_texts
-from .stack import DRAIN_SECONDS, LEASE_SECONDS, read_rows
+from .stack import DRAIN_SECONDS, read_rows
 
-pytestmark = pytest.mark.anyio
+pytestmark = [pytest.mark.anyio, pytest.mark.ci_lane("memory-recovery")]
 
 
 def attempt_rows(stack, run_id: str) -> list[dict]:  # type: ignore[no-untyped-def]
@@ -42,15 +42,19 @@ async def test_heartbeats_keep_one_attempt_through_a_slow_model(stack) -> None: 
     await model.arrived("[slow]", status="held")
     [claimed] = attempt_rows(stack, run_id)
 
-    # The request stays outstanding for three leases; renewals keep the attempt current, so no worker competes.
-    await asyncio.sleep(LEASE_SECONDS * 3)
-    [renewed] = attempt_rows(stack, run_id)
-    assert (
-        renewed["heartbeat_at"] > claimed["lease_expires_at"] and renewed["lease_expires_at"] > renewed["heartbeat_at"]
-    )
-    assert (await api.run(run_id))["status"] == "running"
+    async def renewed_past_deadline() -> bool:
+        [renewed] = attempt_rows(stack, run_id)
+        assert renewed["worker_id"] == claimed["worker_id"]
+        return renewed["heartbeat_at"] > claimed["lease_expires_at"] and (
+            renewed["lease_expires_at"] > renewed["heartbeat_at"]
+        )
 
-    await model.open("slow")
+    try:
+        # The second worker can compete, but a real heartbeat renews the original attempt past its lease.
+        await eventually(renewed_past_deadline)
+        assert (await api.run(run_id))["status"] == "running"
+    finally:
+        await model.open("slow")
     run = await api.sealed(run_id)
     assert (run["status"], run["output"], run["attempts"]) == ("completed", "Worth the wait.", 1)
     [attempt] = await api.attempts(run_id)
@@ -58,7 +62,7 @@ async def test_heartbeats_keep_one_attempt_through_a_slow_model(stack) -> None: 
     assert [request["status"] for request in await model.requests("[slow]")] == ["answered"]
 
 
-@pytest.mark.isolated_service(start_workers=1)
+@pytest.mark.worker_fault
 async def test_a_draining_worker_hands_its_run_to_another(stack) -> None:  # type: ignore[no-untyped-def]
     api, model = stack.api, stack.model
     agent = await api.create_agent("Helper", await api.create_model(model.base_url), **LOOKUP)

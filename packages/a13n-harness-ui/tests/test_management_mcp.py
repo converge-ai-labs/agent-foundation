@@ -11,8 +11,8 @@ from anyio import Event, fail_after
 from fastmcp import Client
 from fastmcp.client.transports import StreamableHttpTransport
 
+from .protocol_test_support import listener_with_app
 from .test_app import _CompletedReconstructor, _DeferredReconstructor, _SlowReconstructor, _write_configuration
-from .test_interactive_protocol import listener_with_app
 from .test_webui_access import webui
 
 pytestmark = pytest.mark.anyio

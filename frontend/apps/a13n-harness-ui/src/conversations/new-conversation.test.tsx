@@ -1333,7 +1333,14 @@ it("retains accepted input on a saved-page read failure and starts a fresh draft
   focusUnavailable = true;
   mount();
   await fill();
-  fireEvent.click(screen.getByRole("button", { name: "Send" }));
+  const send = screen.getByRole<HTMLButtonElement>("button", { name: "Send" });
+  await waitFor(() => expect(send.disabled).toBe(false));
+  fireEvent.click(send);
+  await waitFor(() =>
+    expect(queries.getQueryState(["thread", id, "detail"])?.status).toBe(
+      "error",
+    ),
+  );
   await screen.findByText("Thread detail unavailable");
   expect(screen.getByLabelText("Location").textContent).toBe(`/threads/${id}`);
   expect(drafts.get(id)!.localInputs[0].state).toBe("accepted");
@@ -2378,299 +2385,294 @@ it("offers Worktree after switching a new Git chat to Full Control and submits t
   await waitFor(() => expect(drafts.get(id)!.mode).toBe("normal"));
 });
 
-it.each(["new", "existing"])(
-  "selects an environment for Send on a %s chat without patching defaults",
-  async (kind) => {
-    mount(kind === "new" ? path : `/threads/${id}`);
-    if (kind === "new") await fill();
-    else {
-      await screen.findByRole("button", { name: "Send" });
-      act(() => drafts.get(id)!.doc.getText("text").insert(0, "Continue"));
-    }
-    const user = userEvent.setup();
-    await user.click(screen.getByRole("button", { name: "Chat options" }));
-    const trigger = await screen.findByRole("button", {
-      name: "Environments",
-    });
-    await waitFor(() => expect(trigger.hasAttribute("disabled")).toBe(false));
-    await user.click(trigger);
-    await user.click(screen.getByRole("combobox", { name: "Local mode" }));
-    await user.click(await screen.findByRole("option", { name: /Sandbox/ }));
-    expect(drafts.get(id)!.environment?.environment_profile_id).toBeUndefined();
-    expect(writes).toHaveLength(0);
-    await user.click(screen.getByRole("button", { name: "Use for next run" }));
-    await waitFor(() =>
-      expect(screen.queryByRole("dialog", { name: "Environments" })).toBeNull(),
-    );
-    expect(drafts.get(id)!.environment?.environment_profile_id).toBe(
-      "environment-sandbox",
-    );
-    expect(writes).toHaveLength(0);
-    fireEvent.click(screen.getByRole("button", { name: "Send" }));
-    await waitFor(() =>
-      expect(writes.some((request) => request.url.endsWith("/submit"))).toBe(
-        true,
-      ),
-    );
-    const submit = writes.find((request) => request.url.endsWith("/submit"))!;
-    expect(await submit.json()).toMatchObject({
-      environment: { environment_profile_id: "environment-sandbox" },
-    });
-    expect(writes.some((request) => request.method === "PATCH")).toBe(false);
-    if (kind === "new") {
-      const created = await writes
-        .find((request) => new URL(request.url).pathname === "/api/threads")!
-        .json();
-      expect(created.defaults).not.toHaveProperty("environment_profile_id");
-    }
-  },
-);
+it("selects an environment for Send without patching the new chat defaults", async () => {
+  mount();
+  await fill();
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "Chat options" }));
+  const trigger = await screen.findByRole("button", {
+    name: "Environments",
+  });
+  await waitFor(() => expect(trigger.hasAttribute("disabled")).toBe(false));
+  await user.click(trigger);
+  await user.click(screen.getByRole("combobox", { name: "Local mode" }));
+  await user.click(await screen.findByRole("option", { name: /Sandbox/ }));
+  expect(drafts.get(id)!.environment?.environment_profile_id).toBeUndefined();
+  expect(writes).toHaveLength(0);
+  await user.click(screen.getByRole("button", { name: "Use for next run" }));
+  await waitFor(() =>
+    expect(screen.queryByRole("dialog", { name: "Environments" })).toBeNull(),
+  );
+  expect(drafts.get(id)!.environment?.environment_profile_id).toBe(
+    "environment-sandbox",
+  );
+  expect(writes).toHaveLength(0);
+  fireEvent.click(screen.getByRole("button", { name: "Send" }));
+  await waitFor(() =>
+    expect(writes.some((request) => request.url.endsWith("/submit"))).toBe(
+      true,
+    ),
+  );
+  const submit = writes.find((request) => request.url.endsWith("/submit"))!;
+  expect(await submit.json()).toMatchObject({
+    environment: { environment_profile_id: "environment-sandbox" },
+  });
+  expect(writes.some((request) => request.method === "PATCH")).toBe(false);
+  expect(await writes[0].json()).not.toHaveProperty(
+    "defaults.environment_profile_id",
+  );
+});
 
-it.each(["desktop", "mobile"])(
-  "loads complete %s turns automatically, reconciling steering and retrying failures",
-  async (layout) => {
-    if (layout === "mobile")
-      vi.stubGlobal("matchMedia", (query: string) => ({
-        matches: query === "(max-width: 700px)",
-        addEventListener: vi.fn(),
-        removeEventListener: vi.fn(),
-      }));
-    const requests: string[] = [];
-    // WebUI submissions carry canonical `input_` + 32 hex source IDs.
-    const steeringId = `input_${"5".repeat(32)}`;
-    const steeringParts = previewInput(steeringId, ["Please use plan B"]);
-    let failSteps = true;
-    const original = vi.mocked(fetch).getMockImplementation()!;
-    vi.mocked(fetch).mockImplementation(async (request) => {
-      const url = new URL((request as Request).url);
-      if (!url.pathname.endsWith("/transcript")) return original(request);
-      const cursor = url.searchParams.get("cursor");
-      const execution = url.searchParams.get("turn_id") === "current";
-      requests.push(
-        execution
-          ? `execution:${cursor ?? "latest"}`
-          : `chat:${cursor ?? "latest"}`,
+it("reconciles steering, retries failed work-log reads and preserves mobile inspection scroll", async () => {
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    matches: query === "(max-width: 700px)",
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  }));
+  const requests: string[] = [];
+  // WebUI submissions carry canonical `input_` + 32 hex source IDs.
+  const steeringId = `input_${"5".repeat(32)}`;
+  const steeringParts = previewInput(steeringId, ["Please use plan B"]);
+  let failSteps = true;
+  const original = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (request) => {
+    const url = new URL((request as Request).url);
+    if (!url.pathname.endsWith("/transcript")) return original(request);
+    const cursor = url.searchParams.get("cursor");
+    const execution = url.searchParams.get("turn_id") === "current";
+    requests.push(
+      execution
+        ? `execution:${cursor ?? "latest"}`
+        : `chat:${cursor ?? "latest"}`,
+    );
+    if (execution && cursor === "steps" && failSteps) {
+      return json(
+        { error: { message: "Execution temporarily unavailable" } },
+        503,
       );
-      if (execution && cursor === "steps" && failSteps) {
-        return json(
-          { error: { message: "Execution temporarily unavailable" } },
-          503,
-        );
-      }
-      const earlier = cursor === "previous-turn";
-      return json({
-        continuation_id: "initial:one",
-        entries: earlier
+    }
+    const earlier = cursor === "previous-turn";
+    return json({
+      continuation_id: "initial:one",
+      entries: earlier
+        ? [
+            {
+              position: 0,
+              message_kind: "request",
+              parts: [{ kind: "user", text: "Previous prompt" }],
+            },
+            {
+              position: 1,
+              message_kind: "response",
+              parts: [{ kind: "assistant", text: "Previous answer" }],
+            },
+          ]
+        : execution && cursor === "steps"
           ? [
-              {
-                position: 0,
-                message_kind: "request",
-                parts: [{ kind: "user", text: "Previous prompt" }],
-              },
-              {
-                position: 1,
-                message_kind: "response",
-                parts: [{ kind: "assistant", text: "Previous answer" }],
-              },
-            ]
-          : execution && cursor === "steps"
-            ? [
-                {
-                  position: 2,
-                  message_kind: "request",
-                  parts: [{ kind: "user", text: "Current prompt" }],
-                },
-                {
-                  position: 3,
-                  message_kind: "response",
-                  parts: [{ kind: "thinking", text: "Earlier execution work" }],
-                },
-                { position: 4, message_kind: "request", parts: steeringParts },
-                ...Array.from({ length: 75 }, (_, index) => ({
-                  position: index + 5,
-                  message_kind: "response",
-                  parts:
-                    index === 0
-                      ? [{ kind: "assistant", text: "Earlier progress text" }]
-                      : [],
-                })),
-              ]
-            : [
-                {
-                  position: 80,
-                  message_kind: "response",
-                  parts: [{ kind: "thinking", text: "Recent execution work" }],
-                },
-                {
-                  position: 102,
-                  message_kind: "response",
-                  parts: [{ kind: "assistant", text: "Current answer" }],
-                },
-                ...Array.from({ length: 21 }, (_, index) => ({
-                  position: index + 81,
-                  message_kind: "request",
-                  parts: [],
-                })),
-              ],
-        boundary_entries: earlier
-          ? []
-          : [
               {
                 position: 2,
                 message_kind: "request",
                 parts: [{ kind: "user", text: "Current prompt" }],
               },
-            ],
-        turns: [
-          {
-            turn_id: earlier ? "previous" : "current",
-            input_position: earlier ? 0 : 2,
-            end_position: earlier ? 2 : 103,
-            final_position: earlier ? 1 : 102,
-            preview: earlier ? "Previous prompt" : "Current prompt",
-          },
-        ],
-        next_cursor: earlier || cursor === "steps" ? null : "steps",
-        earlier_turns_cursor: earlier ? null : "previous-turn",
-        later_turns_cursor: null,
-      });
-    });
-    const view = mount(`/threads/${id}`);
-    const reader = view.container.querySelector(
-      '[class*="reading"]',
-    )! as HTMLElement;
-    let top = 800;
-    let liveGrowth = 0;
-    Object.defineProperties(reader, {
-      clientHeight: { get: () => 600 },
-      scrollHeight: {
-        get: () =>
-          1400 +
-          liveGrowth +
-          (reader.textContent?.includes("Previous answer") ? 900 : 0),
-      },
-      scrollTop: {
-        get: () => top,
-        set: (value: number) => {
-          top = value;
-        },
-      },
-    });
-    const retry = await screen.findByRole("button", {
-      name: "Retry loading turn",
-    });
-    expect(requests).toEqual([
-      "chat:latest",
-      "execution:latest",
-      "execution:steps",
-      "execution:latest",
-      "execution:steps",
-    ]);
-    expect(
-      screen.getByText("Current answer").closest("[data-execution-reader]"),
-    ).toBeNull();
-    // A failed complete-turn read cannot reveal a partial execution segment.
-    expect(screen.queryByRole("button", { name: /Work log/ })).toBeNull();
-    await act(async () => {
-      const draft = drafts.get(id)!;
-      draft.localInputs = [
-        {
-          id: steeringId,
-          action: "steer",
-          state: "accepted",
-          parts: steeringParts,
-        },
-      ];
-      draft.notify();
-    });
-    expect(screen.getAllByText("Please use plan B")).toHaveLength(1);
-    // The outer gesture loads the previous prompt, not the incomplete turn's cursor.
-    fireEvent.wheel(reader, { deltaY: -100 });
-    reader.scrollTop = 40;
-    fireEvent.scroll(reader);
-    await screen.findByText("Previous answer");
-    expect(requests.at(-1)).toBe("chat:previous-turn");
-    expect(screen.queryByText("Earlier execution work")).toBeNull();
-    // A manual retry can complete the turn once the service recovers.
-    failSteps = false;
-    fireEvent.click(retry);
-    await waitFor(() => expect(drafts.get(id)!.localInputs).toHaveLength(0));
-    for (const text of [
-      "Earlier progress text",
-      "Please use plan B",
-      "Current prompt",
-      "Current answer",
-    ]) {
-      expect(screen.getAllByText(text)).toHaveLength(1);
-      expect(
-        screen.getByText(text).closest("[data-execution-reader]"),
-      ).toBeNull();
-      expect(screen.getByText(text).closest("[hidden]")).toBeNull();
-    }
-    expect(
-      screen.queryByRole("button", {
-        name: "Load earlier messages in this turn",
-      }),
-    ).toBeNull();
-    expect(screen.queryByRole("region", { name: "Work log" })).toBeNull();
-    expect(requests).toEqual([
-      "chat:latest",
-      "execution:latest",
-      "execution:steps",
-      "execution:latest",
-      "execution:steps",
-      "chat:previous-turn",
-      "execution:latest",
-      "execution:steps",
-    ]);
-    const readsBeforeOpeningWorkLog = requests.length;
-    const segments = screen.getAllByRole("button", {
-      name: /Work log/,
-    });
-    expect(segments).toHaveLength(2);
-    fireEvent.click(segments[1]);
-    const recentWork = await screen.findByRole("region", { name: "Work log" });
-    fireEvent.click(within(recentWork).getByText("Thought"));
-    expect(within(recentWork).getByText("Recent execution work")).toBeTruthy();
-    expect(within(recentWork).queryByText("Earlier progress text")).toBeNull();
-    if (layout === "mobile") {
-      fireEvent.click(screen.getByRole("button", { name: "Back to chat" }));
-      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    } else fireEvent.click(segments[1]);
-    fireEvent.click(segments[0]);
-    const execution = await screen.findByRole("region", {
-      name: "Work log",
-    });
-    fireEvent.click(within(execution).getByText("Thought"));
-    expect(within(execution).getByText("Earlier execution work")).toBeTruthy();
-    expect(within(execution).queryByText("Recent execution work")).toBeNull();
-    if (layout === "mobile") {
-      const inspectionTop = reader.scrollTop;
-      liveGrowth = 100;
-      await act(async () => {
-        queries.setQueriesData<{ pages: Schema<"TranscriptPage">[] }>(
-          { queryKey: ["thread", id, "history"] },
-          (current) =>
-            current && {
-              ...current,
-              pages: current.pages.map((page) => ({
-                ...page,
-                completion_version: (page.completion_version ?? 0) + 1,
+              {
+                position: 3,
+                message_kind: "response",
+                parts: [{ kind: "thinking", text: "Earlier execution work" }],
+              },
+              { position: 4, message_kind: "request", parts: steeringParts },
+              ...Array.from({ length: 75 }, (_, index) => ({
+                position: index + 5,
+                message_kind: "response",
+                parts:
+                  index === 0
+                    ? [{ kind: "assistant", text: "Earlier progress text" }]
+                    : [],
               })),
+            ]
+          : [
+              {
+                position: 80,
+                message_kind: "response",
+                parts: [{ kind: "thinking", text: "Recent execution work" }],
+              },
+              {
+                position: 102,
+                message_kind: "response",
+                parts: [{ kind: "assistant", text: "Current answer" }],
+              },
+              ...Array.from({ length: 21 }, (_, index) => ({
+                position: index + 81,
+                message_kind: "request",
+                parts: [],
+              })),
+            ],
+      boundary_entries: earlier
+        ? []
+        : [
+            {
+              position: 2,
+              message_kind: "request",
+              parts: [{ kind: "user", text: "Current prompt" }],
             },
-        );
-      });
-      expect(reader.scrollTop).toBe(inspectionTop);
-      fireEvent.click(screen.getByRole("button", { name: "Back to chat" }));
-      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    } else fireEvent.click(segments[0]);
-    fireEvent.click(segments[0]);
-    expect(await screen.findByRole("region", { name: "Work log" })).toBe(
-      execution,
-    );
-    expect(requests).toHaveLength(readsBeforeOpeningWorkLog);
-  },
-);
+          ],
+      turns: [
+        {
+          turn_id: earlier ? "previous" : "current",
+          input_position: earlier ? 0 : 2,
+          end_position: earlier ? 2 : 103,
+          final_position: earlier ? 1 : 102,
+          preview: earlier ? "Previous prompt" : "Current prompt",
+        },
+      ],
+      next_cursor: earlier || cursor === "steps" ? null : "steps",
+      earlier_turns_cursor: earlier ? null : "previous-turn",
+      later_turns_cursor: null,
+    });
+  });
+  const view = mount(`/threads/${id}`);
+  const reader = view.container.querySelector(
+    '[class*="reading"]',
+  )! as HTMLElement;
+  let top = 800;
+  let liveGrowth = 0;
+  Object.defineProperties(reader, {
+    clientHeight: { get: () => 600 },
+    scrollHeight: {
+      get: () =>
+        1400 +
+        liveGrowth +
+        (reader.textContent?.includes("Previous answer") ? 900 : 0),
+    },
+    scrollTop: {
+      get: () => top,
+      set: (value: number) => {
+        top = value;
+      },
+    },
+  });
+  await waitFor(() =>
+    expect(
+      queries.getQueryState([
+        "thread",
+        id,
+        "turn-history",
+        "initial:one",
+        "current",
+      ])?.status,
+    ).toBe("error"),
+  );
+  const retry = await screen.findByRole("button", {
+    name: "Retry loading turn",
+  });
+  expect(requests).toEqual([
+    "chat:latest",
+    "execution:latest",
+    "execution:steps",
+    "execution:latest",
+    "execution:steps",
+  ]);
+  expect(
+    screen.getByText("Current answer").closest("[data-execution-reader]"),
+  ).toBeNull();
+  // A failed complete-turn read cannot reveal a partial execution segment.
+  expect(screen.queryByRole("button", { name: /Work log/ })).toBeNull();
+  await act(async () => {
+    const draft = drafts.get(id)!;
+    draft.localInputs = [
+      {
+        id: steeringId,
+        action: "steer",
+        state: "accepted",
+        parts: steeringParts,
+      },
+    ];
+    draft.notify();
+  });
+  expect(screen.getAllByText("Please use plan B")).toHaveLength(1);
+  // The outer gesture loads the previous prompt, not the incomplete turn's cursor.
+  fireEvent.wheel(reader, { deltaY: -100 });
+  reader.scrollTop = 40;
+  fireEvent.scroll(reader);
+  await screen.findByText("Previous answer");
+  expect(requests.at(-1)).toBe("chat:previous-turn");
+  expect(screen.queryByText("Earlier execution work")).toBeNull();
+  // A manual retry can complete the turn once the service recovers.
+  failSteps = false;
+  fireEvent.click(retry);
+  await waitFor(() => expect(drafts.get(id)!.localInputs).toHaveLength(0));
+  for (const text of [
+    "Earlier progress text",
+    "Please use plan B",
+    "Current prompt",
+    "Current answer",
+  ]) {
+    expect(screen.getAllByText(text)).toHaveLength(1);
+    expect(
+      screen.getByText(text).closest("[data-execution-reader]"),
+    ).toBeNull();
+    expect(screen.getByText(text).closest("[hidden]")).toBeNull();
+  }
+  expect(
+    screen.queryByRole("button", {
+      name: "Load earlier messages in this turn",
+    }),
+  ).toBeNull();
+  expect(screen.queryByRole("region", { name: "Work log" })).toBeNull();
+  expect(requests).toEqual([
+    "chat:latest",
+    "execution:latest",
+    "execution:steps",
+    "execution:latest",
+    "execution:steps",
+    "chat:previous-turn",
+    "execution:latest",
+    "execution:steps",
+  ]);
+  const readsBeforeOpeningWorkLog = requests.length;
+  const segments = screen.getAllByRole("button", {
+    name: /Work log/,
+  });
+  expect(segments).toHaveLength(2);
+  fireEvent.click(segments[1]);
+  const recentWork = await screen.findByRole("region", { name: "Work log" });
+  fireEvent.click(within(recentWork).getByText("Thought"));
+  expect(within(recentWork).getByText("Recent execution work")).toBeTruthy();
+  expect(within(recentWork).queryByText("Earlier progress text")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Back to chat" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  fireEvent.click(segments[0]);
+  const execution = await screen.findByRole("region", {
+    name: "Work log",
+  });
+  fireEvent.click(within(execution).getByText("Thought"));
+  expect(within(execution).getByText("Earlier execution work")).toBeTruthy();
+  expect(within(execution).queryByText("Recent execution work")).toBeNull();
+  {
+    const inspectionTop = reader.scrollTop;
+    liveGrowth = 100;
+    await act(async () => {
+      queries.setQueriesData<{ pages: Schema<"TranscriptPage">[] }>(
+        { queryKey: ["thread", id, "history"] },
+        (current) =>
+          current && {
+            ...current,
+            pages: current.pages.map((page) => ({
+              ...page,
+              completion_version: (page.completion_version ?? 0) + 1,
+            })),
+          },
+      );
+    });
+    expect(reader.scrollTop).toBe(inspectionTop);
+    fireEvent.click(screen.getByRole("button", { name: "Back to chat" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  }
+  fireEvent.click(segments[0]);
+  expect(await screen.findByRole("region", { name: "Work log" })).toBe(
+    execution,
+  );
+  expect(requests).toHaveLength(readsBeforeOpeningWorkLog);
+});
 
 it("keeps readable messages and an open execution reader through a multi-page checkpoint replacement", async () => {
   const input = {
@@ -2891,7 +2893,7 @@ it("generates an editable title suggestion and discards it on cancel", async () 
     await screen.findByRole("button", { name: "Generate title" }),
   );
   const title = await screen.findByDisplayValue("Checkout totals");
-  await user.type(title, " review");
+  fireEvent.change(title, { target: { value: "Checkout totals review" } });
   await user.click(screen.getByRole("button", { name: "Cancel" }));
   expect(writes.filter((request) => request.method === "PATCH")).toHaveLength(
     0,
@@ -2946,7 +2948,7 @@ it("publishes a saved title before a follow-up read and leaves history untouched
       expect(queries.getQueryState(detailKey)?.fetchStatus).toBe("idle");
     });
     const before = historyReads();
-    await user.type(title, "Renamed immediately");
+    fireEvent.change(title, { target: { value: "Renamed immediately" } });
     await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => {
       expect(refreshStarted).toBe(true);

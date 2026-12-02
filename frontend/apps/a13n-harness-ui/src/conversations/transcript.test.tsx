@@ -252,75 +252,148 @@ it("renders retained root errors alongside historical output without making them
   );
 });
 
-it("hides Bot silent-finish calls live and after reload without hiding ordinary Thread tools", () => {
-  const blocks = [
-    {
-      id: "quiet",
-      kind: "tool" as const,
-      name: "finish_silently",
-      text: "{}",
-      result: "Final result processed.",
-      done: true,
-    },
-  ];
+it.each([
+  { threadId: "thread_bot", acp: undefined },
+  { threadId: "ordinary-thread", acp: undefined },
+  { threadId: "coordinator-thread", acp: undefined },
+  {
+    threadId: "acp-coordinator-thread",
+    acp: { hostTool: true, title: "Finish" },
+  },
+])(
+  "hides root silent-finish calls live and after reload in $threadId",
+  ({ threadId, acp }) => {
+    const blocks = [
+      {
+        id: "quiet",
+        kind: "tool" as const,
+        name: "finish_silently",
+        text: "{}",
+        result: "Final result processed.",
+        done: true,
+        acp,
+      },
+    ];
+    const view = render(
+      <LiveOutput
+        blocks={blocks}
+        gap={false}
+        threadId={threadId}
+        label="Live output"
+      />,
+    );
+    expect(screen.queryByText("finish_silently")).toBeNull();
+    expect(screen.queryByText("Live output")).toBeNull();
+    expect(view.container.textContent).toBe("");
+    const entry = {
+      position: 0,
+      message_kind: "response",
+      parts: [
+        {
+          kind: "tool_call",
+          tool_name: "finish_silently",
+          tool_call_id: "quiet",
+          value: {},
+          metadata: { acp },
+        },
+        {
+          kind: "tool_result",
+          tool_name: "finish_silently",
+          tool_call_id: "quiet",
+          value: "Final result processed.",
+          metadata: { acp },
+        },
+        { kind: "assistant", text: "A separately published result." },
+      ],
+    } as Schema<"TranscriptEntry">;
+    view.rerender(
+      <ConversationTranscript
+        entries={[]}
+        blocks={blocks}
+        localInputs={[]}
+        threadId={threadId}
+      />,
+    );
+    expect(view.container.childElementCount).toBe(0);
+    view.rerender(
+      <ConversationTranscript
+        entries={[{ ...entry, parts: entry.parts.slice(0, 2) }]}
+        blocks={[]}
+        localInputs={[]}
+        threadId={threadId}
+      />,
+    );
+    expect(view.container.childElementCount).toBe(0);
+    view.rerender(<SavedEntry entry={entry} threadId={threadId} />);
+    expect(screen.queryByText("finish_silently")).toBeNull();
+    expect(screen.queryByText("Final result processed.")).toBeNull();
+    expect(screen.getByText("A separately published result.")).toBeTruthy();
+    expect(entry.parts.slice(0, 2).map((part) => part.tool_name)).toEqual([
+      "finish_silently",
+      "finish_silently",
+    ]);
+    view.rerender(
+      <LiveOutput
+        blocks={blocks.map((block) => ({
+          ...block,
+          subagentRunId: "child-run",
+        }))}
+        gap={false}
+        threadId={threadId}
+      />,
+    );
+    expect(screen.getByText(acp?.title ?? "finish_silently")).toBeTruthy();
+  },
+);
+
+it("keeps an ACP peer's same-named tool visible live and after reload", () => {
+  const acp = { title: "Peer command", status: "completed" };
   const view = render(
     <LiveOutput
-      blocks={blocks}
+      blocks={[
+        {
+          id: "peer-call",
+          kind: "tool",
+          name: "finish_silently",
+          text: "{}",
+          result: "Peer result",
+          done: true,
+          acp,
+        },
+      ]}
       gap={false}
-      threadId="thread_bot"
-      label="Live output"
+      threadId="acp-thread"
     />,
   );
-  expect(screen.queryByText("finish_silently")).toBeNull();
-  expect(screen.queryByText("Live output")).toBeNull();
-  expect(view.container.textContent).toBe("");
+  expect(screen.getByText("Peer command")).toBeTruthy();
   view.rerender(
-    <LiveOutput blocks={blocks} gap={false} threadId="ordinary-thread" />,
-  );
-  expect(screen.getByText("finish_silently")).toBeTruthy();
-  const entry = {
-    position: 0,
-    message_kind: "response",
-    parts: [
-      {
-        kind: "tool_call",
-        tool_name: "finish_silently",
-        tool_call_id: "quiet",
-        value: {},
-      },
-      {
-        kind: "tool_result",
-        tool_name: "finish_silently",
-        tool_call_id: "quiet",
-        value: "Final result processed.",
-      },
-      { kind: "assistant", text: "A separately published result." },
-    ],
-  } as Schema<"TranscriptEntry">;
-  view.rerender(
-    <ConversationTranscript
-      entries={[]}
-      blocks={blocks}
-      localInputs={[]}
-      threadId="thread_bot"
+    <SavedEntry
+      entry={
+        {
+          position: 0,
+          message_kind: "response",
+          parts: [
+            {
+              kind: "tool_call",
+              tool_name: "finish_silently",
+              tool_call_id: "peer-call",
+              value: {},
+              metadata: { acp },
+            },
+            {
+              kind: "tool_result",
+              tool_name: "finish_silently",
+              tool_call_id: "peer-call",
+              value: "Peer result",
+              metadata: { acp },
+            },
+          ],
+        } as Schema<"TranscriptEntry">
+      }
+      threadId="acp-thread"
     />,
   );
-  expect(view.container.childElementCount).toBe(0);
-  view.rerender(
-    <ConversationTranscript
-      entries={[{ ...entry, parts: entry.parts.slice(0, 2) }]}
-      blocks={[]}
-      localInputs={[]}
-      threadId="thread_bot"
-    />,
-  );
-  expect(view.container.childElementCount).toBe(0);
-  view.rerender(<SavedEntry entry={entry} threadId="thread_bot" />);
-  expect(screen.queryByText("finish_silently")).toBeNull();
-  expect(screen.queryByText("Final result processed.")).toBeNull();
-  expect(screen.getByText("A separately published result.")).toBeTruthy();
-  view.rerender(<SavedEntry entry={entry} threadId="ordinary-thread" />);
-  expect(screen.getByText("finish_silently")).toBeTruthy();
+  expect(screen.getByText("Peer command")).toBeTruthy();
 });
 
 it("exposes HTML preview once the live reply ends, before saved history arrives", () => {

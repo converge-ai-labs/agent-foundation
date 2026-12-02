@@ -1,5 +1,6 @@
 """Test-only contract reuse preserves production assembly and per-application isolation."""
 
+import asyncio
 import gc
 import weakref
 from collections.abc import AsyncIterator, Callable
@@ -14,16 +15,20 @@ from a13n_service import mcp as mcp_module
 from a13n_service.app import build_app
 from a13n_service.distribution import OSS, Distribution
 from a13n_service.mcp import build_mcp
+from a13n_service.runs.claim import claim
+from a13n_service.runs.platform_tokens import issue
 from a13n_service.runs.runtime import Runtime
 from a13n_service.settings import Settings
 from a13n_service.tenancy.authenticate import LocalAuthenticator
 from fastapi import APIRouter, Depends, FastAPI
+from fastmcp.server.http import StarletteWithLifespan
 from fastmcp.tools import Tool
 from fastmcp.utilities.openapi import HTTPRoute
 from redis.asyncio import BlockingConnectionPool, Redis
 from starlette.routing import Match
 
-from .conftest import ScriptedModel, _include_individual_routes, _MatchedRouter, _serve
+from . import mcp_support, platform_support
+from .conftest import ScriptedModel, _include_individual_routes, _LazyMCP, _MatchedRouter, _serve
 
 
 @pytest.mark.anyio
@@ -79,10 +84,10 @@ async def test_realtime_uses_a_separate_bounded_redis_pool(runtime: Runtime) -> 
     assert await bridge.redis.ping()
 
 
-def test_service_apps_copy_the_contract_without_recompiling_it(
-    service_app: Callable[..., FastAPI], monkeypatch: pytest.MonkeyPatch
+@pytest.mark.anyio
+async def test_service_apps_copy_the_contract_without_recompiling_it(
+    settings: Settings, service_app: Callable[..., FastAPI], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    settings = Settings()
     created_tools: list[list[Tool]] = []
     api_tools = mcp_module.api_tools
 
@@ -117,23 +122,34 @@ def test_service_apps_copy_the_contract_without_recompiling_it(
     monkeypatch.setattr(FastAPI, "openapi", counted)
     monkeypatch.setattr(api_tools_module, "parse_openapi_to_http_routes", counted_routes)
     monkeypatch.setattr(app_module, "heads", counted_heads)
-    first = service_app(settings=settings)
-    assert first.openapi() == expected
-    assert [tool.model_dump() for tool in created_tools[-1]] == expected_tools
-    # Mutating one application's public tool schemas must not corrupt the cached definitions.
-    for tool in created_tools[-1]:
-        tool.parameters.clear()
-        assert tool.output_schema is not None
-        for body in tool.output_schema["properties"]["body"]["anyOf"]:
-            body.clear()
-    first.openapi()["paths"].clear()
-    first.openapi()["components"]["schemas"].clear()
+    async with _serve(settings, "control", service_app) as first:
+        assert first.app.openapi() == expected
+        assert len(created_tools) == 1  # Only the direct production build above.
+        response = await first.client.post(mcp_support.MCP)
+        assert response.status_code == 401
+        assert [tool.model_dump() for tool in created_tools[-1]] == expected_tools
+        # Mutating one application's public tool schemas must not corrupt the cached definitions.
+        for tool in created_tools[-1]:
+            tool.parameters.clear()
+            assert tool.output_schema is not None
+            for body in tool.output_schema["properties"]["body"]["anyOf"]:
+                body.clear()
+        first.app.openapi()["paths"].clear()
+        first.app.openapi()["components"]["schemas"].clear()
     warm_counts = generated, parsed, declared
-    second = service_app(role="all", settings=settings)
-    assert second is not first
-    assert second.openapi() == expected
-    assert (generated, parsed, declared) == warm_counts
-    assert [tool.model_dump() for tool in created_tools[-1]] == expected_tools
+    # A fresh database is not needed: start the second app without signing in or bootstrapping again.
+    second = service_app(role="control", settings=settings)
+    assert second is not first.app
+    async with (
+        second.router.lifespan_context(second),
+        httpx2.AsyncClient(transport=httpx2.ASGITransport(app=second), base_url="https://service.test") as http,
+    ):
+        response = await http.post(mcp_support.MCP)
+        assert response.status_code == 401
+        assert second.openapi() == expected
+        assert (generated, parsed, declared) == warm_counts
+        assert len(created_tools) == 3
+        assert [tool.model_dump() for tool in created_tools[-1]] == expected_tools
     assert app_module.build_mcp is build_mcp
     assert api_tools_module.parse_openapi_to_http_routes is counted_routes
     assert app_module.heads is counted_heads
@@ -144,11 +160,88 @@ def test_service_apps_copy_the_contract_without_recompiling_it(
     assert direct.openapi() == expected
 
 
+@pytest.mark.anyio
+@pytest.mark.parametrize("internal", [False, True])
+async def test_service_mcp_mount_starts_once_on_concurrent_first_requests(
+    settings: Settings,
+    service_app: Callable[..., FastAPI],
+    monkeypatch: pytest.MonkeyPatch,
+    internal: bool,
+    scripted_model: ScriptedModel,
+    runs_kit: Any,
+) -> None:
+    first_entered = asyncio.Event()
+    second_entered = asyncio.Event()
+    finish_startup = asyncio.Event()
+    calls = 0
+    dispatch = _LazyMCP.__call__
+
+    async def track_requests(self, scope, receive, send):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            second_entered.set()
+        await dispatch(self, scope, receive, send)
+
+    monkeypatch.setattr(_LazyMCP, "__call__", track_requests)
+    events: list[str] = []
+    builder = "build_platform_mcp" if internal else "build_mcp"
+    real_build = app_module.build_platform_mcp if internal else app_module.build_mcp
+
+    def instrument(*args: Any) -> StarletteWithLifespan:
+        events.append("build")
+        server = real_build(*args)
+        real_lifespan = server.lifespan
+
+        @asynccontextmanager
+        async def lifespan(app):
+            async with real_lifespan(app):
+                events.append("start")
+                first_entered.set()
+                await finish_startup.wait()
+                yield
+            events.append("stop")
+
+        server.router.lifespan_context = lifespan
+        return server
+
+    def unexpected(*args: Any) -> StarletteWithLifespan:
+        pytest.fail("An unused mount must not be built")
+
+    other = "build_mcp" if internal else "build_platform_mcp"
+    monkeypatch.setattr(app_module, builder, instrument)
+    monkeypatch.setattr(app_module, other, unexpected)
+    async with _serve(settings, "control", service_app) as service:
+        assert events == []
+        if internal:
+            agent = await runs_kit.create_agent(service, scripted_model)
+            await runs_kit.start_thread(service, agent, "List platform tools")
+            (lease,) = await claim(service.runtime, worker_id="fixture-test", worker_build="test", limit=1)
+            credential = {"secret": await issue(service.runtime, lease, frozenset({"agents"}))}
+        else:
+            credential = await mcp_support.key(service)
+        rpc = platform_support.rpc if internal else mcp_support.rpc
+        async with mcp_support.client(service, credential) as http:
+            async with asyncio.timeout(30), asyncio.TaskGroup() as tasks:
+                first = tasks.create_task(rpc(http, "tools/list"))
+                await first_entered.wait()
+                second = tasks.create_task(rpc(http, "tools/list"))
+                await second_entered.wait()
+                assert not first.done() and not second.done()
+                finish_startup.set()
+            for task in (first, second):
+                response = task.result()
+                assert response.status_code == 200, response.text
+                assert response.json()["result"]["tools"]
+            assert events == ["build", "start"]
+    assert events == ["build", "start", "stop"]
+
+
 def test_service_apps_compile_extensions_and_preserve_worker_roles(
     service_app: Callable[..., FastAPI], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     settings = Settings()
-    service_app(settings=settings)  # Warm the OSS cache before introducing another API composition.
+    service_app(settings=settings)  # Assemble OSS before introducing another API composition.
     router = APIRouter(prefix="/api/v1/fixture")
 
     @router.get("/extension", operation_id="fixture_extension", openapi_extra={"x-a13n-mcp": True})

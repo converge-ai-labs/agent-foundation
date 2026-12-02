@@ -4,7 +4,19 @@ from pathlib import Path
 
 import pytest
 
-from scripts import verify
+from scripts import impact, verify
+
+
+@pytest.fixture(autouse=True)
+def ignore_recorded_impact_maps(monkeypatch: pytest.MonkeyPatch) -> None:
+    # These tests cover fallback planning, independent of a developer's recorded state.
+    monkeypatch.setattr(impact, "find_map", lambda _package: None)
+
+
+@pytest.fixture(scope="module")
+def repository_graph() -> verify.PythonGraph:
+    """Reuse the checkout's read-only import graph across real-repository cases."""
+    return verify.PythonGraph(verify.REPOSITORY_ROOT)
 
 
 @pytest.fixture
@@ -223,11 +235,11 @@ def test_tooling_conftest_selects_its_subtree(workspace: Path) -> None:
     assert _tests(workspace, "scripts/tests/conftest.py") == {"scripts/tests"}
 
 
-def test_real_report_inputs_and_workflow_have_focused_coverage() -> None:
+def test_real_report_inputs_and_workflow_have_focused_coverage(repository_graph: verify.PythonGraph) -> None:
     test = "scripts/tests/test_pr_change_breakdown.py"
-    assert verify.plan([".github/scripts/pr-change-rules.cjs"]).python_tests == {test}
-    assert verify.plan([test]).python_tests == {test}
-    result = verify.plan([".github/workflows/pr-change-breakdown.yml"])
+    assert verify.plan([".github/scripts/pr-change-rules.cjs"], graph=repository_graph).python_tests == {test}
+    assert verify.plan([test], graph=repository_graph).python_tests == {test}
+    result = verify.plan([".github/workflows/pr-change-breakdown.yml"], graph=repository_graph)
     assert result.python_tests == {test, "scripts/tests/test_pr_labels.py"}
     assert result.workflows == {".github/workflows/pr-change-breakdown.yml"}
     step = verify.steps_for(result)[0]
@@ -238,8 +250,8 @@ def test_real_report_inputs_and_workflow_have_focused_coverage() -> None:
     assert any("declared file/command dependencies" in note for note in result.notes)
 
 
-def test_real_release_library_keeps_subprocess_consumers() -> None:
-    result = verify.plan(["scripts/release_version.py"])
+def test_real_release_library_keeps_subprocess_consumers(repository_graph: verify.PythonGraph) -> None:
+    result = verify.plan(["scripts/release_version.py"], graph=repository_graph)
     assert {
         "scripts/tests/test_check_release_version.py",
         "scripts/tests/test_prepare_release_version.py",
@@ -370,7 +382,7 @@ def test_declared_resource_dependency_prevents_whole_package_fallback(workspace:
     assert _tests(workspace, "packages/a13n-core/a13n_core/assets/system_prompt.md") == {"packages/a13n-core/tests"}
 
 
-def test_real_migrations_select_their_database_and_graph_checks() -> None:
+def test_real_migrations_select_their_database_and_graph_checks(repository_graph: verify.PythonGraph) -> None:
     for revision, test in [
         (
             "packages/a13n-service/a13n_service/migrations/versions/new.py",
@@ -381,7 +393,10 @@ def test_real_migrations_select_their_database_and_graph_checks() -> None:
             "packages/a13n-harness-ui/tests/test_coordinator_migration.py",
         ),
     ]:
-        assert verify.plan([revision]).python_tests == {test, "scripts/tests/test_migration_heads.py"}
+        assert verify.plan([revision], graph=repository_graph).python_tests == {
+            test,
+            "scripts/tests/test_migration_heads.py",
+        }
 
 
 def test_real_license_and_vite_changes_select_build_fixture_without_application_suites() -> None:

@@ -19,14 +19,28 @@ import { SourceDocument, SourcesPage } from "./sources";
 import { i18n } from "../i18n";
 import { DraftContext, type SourceDraft } from "./drafts";
 
-vi.mock("./editor", () => ({ SourceEditor: () => null }));
+vi.mock(import("./editor"), () => ({
+  SourceEditor: ({ value, onChange, readOnly }) => (
+    <textarea
+      aria-label="YAML source"
+      value={value}
+      readOnly={readOnly}
+      onChange={(event) => onChange?.(event.target.value)}
+    />
+  ),
+}));
 vi.mock(import("./fields"), async (importOriginal) => {
   const { useEffect } = await import("react");
   const { ResourceFields } = await importOriginal();
   return {
     ResourceFields: ({ onReady, ...props }) => {
       useEffect(() => onReady?.(true), [onReady]);
-      return props.group === "agents" ? <ResourceFields {...props} /> : <></>;
+      return props.group === "agents" ||
+        props.source.includes("kind: project") ? (
+        <ResourceFields {...props} />
+      ) : (
+        <></>
+      );
     },
   };
 });
@@ -55,7 +69,7 @@ it("retains unsaved configuration on cancel and navigates only after confirmed d
                 path="/settings/source"
                 element={<SourceDocument path={path} isNew />}
               />
-              <Route path="/settings/resources" element={<h1>Resources</h1>} />
+              <Route path="/settings/models" element={<h1>Models</h1>} />
             </Routes>
           </MemoryRouter>
         </DraftContext>
@@ -69,7 +83,7 @@ it("retains unsaved configuration on cancel and navigates only after confirmed d
   expect(dialog.textContent).toContain(path);
   await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
   expect(drafts.get(path)).toBe(draft);
-  expect(screen.queryByRole("heading", { name: "Resources" })).toBeNull();
+  expect(screen.queryByRole("heading", { name: "Models" })).toBeNull();
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   await user.click(screen.getByRole("button", { name: "Cancel" }));
   dialog = await screen.findByRole("dialog", {
@@ -78,7 +92,7 @@ it("retains unsaved configuration on cancel and navigates only after confirmed d
   await user.click(
     within(dialog).getByRole("button", { name: "Discard draft" }),
   );
-  await screen.findByRole("heading", { name: "Resources" });
+  await screen.findByRole("heading", { name: "Models" });
   expect(drafts.has(path)).toBe(false);
 });
 
@@ -98,7 +112,7 @@ function mountEditor(
     upgrade?.content ??
     (kind === "root"
       ? 'schema_version: "1"\n'
-      : `kind: ${kind}\nid: ${kind}-one\nname: Example\ncustom: keep\n`);
+      : `kind: ${kind}\nid: ${kind}-one\nname: Example\ncustom: keep\n${kind === "project" ? "roots: [{ path: /work/original }]\n" : ""}`);
   const drafts = new Map<string, SourceDraft>([
     [
       path,
@@ -111,8 +125,17 @@ function mountEditor(
     ],
   ]);
   if (upgrade) drafts.clear();
+  let confirmed = {
+    content,
+    writable: true,
+    content_available: true,
+    source_digest: "original",
+    resource_kind: kind,
+    upgraded_capabilities: upgrade?.capabilities,
+  };
+  const getSource = vi.fn(async () => confirmed);
   const client = {
-    GET: vi.fn(async (requestPath) => ({
+    GET: vi.fn(async (requestPath: string) => ({
       data:
         requestPath === "/api/configuration/sources"
           ? { sources: [] }
@@ -120,20 +143,21 @@ function mountEditor(
             ? { agents: [], models: [], environments: [] }
             : requestPath === "/api/catalog"
               ? []
-              : {
-                  content,
-                  writable: true,
-                  content_available: true,
-                  source_digest: "original",
-                  resource_kind: kind,
-                  upgraded_capabilities: upgrade?.capabilities,
-                },
+              : requestPath === "/api/configuration/sources/{relative_path}"
+                ? await getSource()
+                : {},
     })),
     POST: vi.fn(async () => ({ data: {} })),
     PUT: vi.fn(
-      async (_path: string, _request: { body: { content: string } }) => ({
-        data: { source_digest: "saved" },
-      }),
+      async (_path: string, request: { body: { content: string } }) => {
+        confirmed = {
+          ...confirmed,
+          content: request.body.content,
+          source_digest: "saved",
+          upgraded_capabilities: undefined,
+        };
+        return { data: { source_digest: "saved" } };
+      },
     ),
   };
   render(
@@ -155,15 +179,17 @@ function mountEditor(
       </TransportContext>
     </QueryClientProvider>,
   );
-  return { client, drafts, path, content, user: userEvent.setup() };
+  return { client, getSource, drafts, path, content, user: userEvent.setup() };
 }
 
 it("creates a model directly without requiring a separate validation step", async () => {
   const { client, drafts, path, content, user } = mountEditor("model");
   expect(screen.getByRole("heading", { name: "Add model" })).toBeTruthy();
   expect(
-    screen.getByText("Advanced configuration").closest("details")?.open,
-  ).toBe(false);
+    screen
+      .getByRole("tab", { name: "Connection" })
+      .getAttribute("aria-selected"),
+  ).toBe("true");
   await user.click(screen.getByRole("button", { name: "Create" }));
   await waitFor(() => expect(drafts.get(path)?.base).toBe(content));
   expect(client.PUT).toHaveBeenCalledWith(
@@ -175,7 +201,7 @@ it("creates a model directly without requiring a separate validation step", asyn
   );
   expect(client.POST).not.toHaveBeenCalled();
   expect(drafts.get(path)?.digest).toBe("saved");
-  expect(screen.getByRole("status").textContent).toBe("Saved");
+  expect(screen.getByText("Saved")).toBeTruthy();
 });
 
 it("blocks saving the last valid YAML while a duration draft is invalid", async () => {
@@ -200,9 +226,131 @@ it("blocks saving the last valid YAML while a duration draft is invalid", async 
   );
 });
 
+it.each(["Mod+S", "Save"])(
+  "commits a focused folder edit before %s reads the draft",
+  async (action) => {
+    const { client, user } = mountEditor("project", false);
+    await user.click(
+      await screen.findByRole("button", { name: "Edit directory 1" }),
+    );
+    const folder = screen.getByRole("textbox", { name: "Server directory" });
+    await user.clear(folder);
+    await user.type(folder, "/work/new");
+    expect(document.activeElement).toBe(folder);
+    const save = screen.getByRole("button", { name: "Save" });
+    expect(save).toHaveProperty("disabled", false);
+    if (action === "Mod+S")
+      fireEvent.keyDown(folder, { key: "s", ctrlKey: true });
+    else await user.click(save);
+    await waitFor(() => expect(client.PUT).toHaveBeenCalledTimes(1));
+    expect(parse(client.PUT.mock.calls[0][1].body.content).roots).toEqual([
+      { path: "/work/new" },
+    ]);
+  },
+);
+
+it("reports an invalid quantity on a clean saved draft from the YAML tab", async () => {
+  const { client, drafts, path, content, user } = mountEditor("root", false);
+  const wait = await screen.findByRole<HTMLInputElement>("spinbutton", {
+    name: "Foreground wait",
+  });
+  fireEvent.input(wait, { target: { value: "-1" } });
+  expect(drafts.get(path)?.content).toBe(content);
+  expect(screen.getByRole("button", { name: "Save" })).toHaveProperty(
+    "disabled",
+    false,
+  );
+  await user.click(screen.getByRole("tab", { name: "YAML" }));
+  const report = vi.spyOn(wait, "reportValidity");
+  fireEvent.keyDown(screen.getByRole("tab", { name: "YAML", selected: true }), {
+    key: "s",
+    ctrlKey: true,
+  });
+  expect(
+    screen.getByRole("tab", { name: "Settings", selected: true }),
+  ).toBeTruthy();
+  expect(report).toHaveBeenCalledTimes(1);
+  report.mockRestore();
+  expect(client.PUT).not.toHaveBeenCalled();
+});
+
+it("uses the confirmed save during a slow and failed source refetch", async () => {
+  const { drafts, path, user, getSource } = mountEditor("agent", false);
+  await user.click(await screen.findByRole("tab", { name: "YAML" }));
+  const id = screen.getByRole("textbox", { name: "ID" });
+  await user.type(id, "-saved");
+  let rejectRefresh!: (error: Error) => void;
+  getSource.mockImplementationOnce(
+    () =>
+      new Promise((_resolve, reject) => {
+        rejectRefresh = reject;
+      }),
+  );
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(rejectRefresh).toBeTypeOf("function"));
+  expect(drafts.get(path)?.digest).toBe("saved");
+  expect(screen.queryByText(/This file changed elsewhere/)).toBeNull();
+  rejectRefresh(new Error("Source refresh failed"));
+  await screen.findByText("Source refresh failed");
+  expect(screen.queryByText(/This file changed elsewhere/)).toBeNull();
+  await user.type(id, "-discarded");
+  await user.click(screen.getByRole("button", { name: "Discard" }));
+  await user.click(
+    within(await screen.findByRole("dialog")).getByRole("button", {
+      name: "Discard",
+    }),
+  );
+  expect(drafts.get(path)?.content).toContain("id: agent-one-saved");
+  expect(drafts.get(path)?.content).not.toContain("-discarded");
+});
+
+it("returns to the invalid quantity tab and uses the same save command for Mod+S", async () => {
+  const { client, user } = mountEditor("root", false);
+  const wait = await screen.findByRole<HTMLInputElement>("spinbutton", {
+    name: "Foreground wait",
+  });
+  fireEvent.input(wait, { target: { value: "6" } });
+  fireEvent.input(wait, { target: { value: "-1" } });
+  const invalid = vi.fn();
+  wait.addEventListener("invalid", invalid);
+  await user.click(screen.getByRole("tab", { name: "YAML" }));
+  const yaml = screen.getByRole("tab", { name: "YAML", selected: true });
+  fireEvent.keyDown(yaml, { key: "s", ctrlKey: true });
+  expect(
+    screen.getByRole("tab", { name: "Settings", selected: true }),
+  ).toBeTruthy();
+  expect(invalid).toHaveBeenCalled();
+  expect(client.PUT).not.toHaveBeenCalled();
+
+  fireEvent.input(wait, { target: { value: "9" } });
+  fireEvent.keyDown(wait, { key: "s", ctrlKey: true, repeat: true });
+  expect(client.PUT).not.toHaveBeenCalled();
+  fireEvent.keyDown(wait, { key: "s", ctrlKey: true });
+  await waitFor(() => expect(client.PUT).toHaveBeenCalledTimes(1));
+  expect(client.PUT.mock.calls[0][1].body.content).toContain(
+    "foreground_wait_seconds: 9",
+  );
+});
+
+it("keeps the YAML editor active when repairing syntax", async () => {
+  mountEditor("agent", false, {
+    content: "kind: agent\ncapabilities: [",
+    capabilities: [],
+  });
+  await screen.findByRole("tab", { name: "YAML", selected: true });
+  const yaml = screen.getByRole("textbox", { name: "YAML source" });
+  fireEvent.change(yaml, {
+    target: { value: "kind: agent\ncapabilities: []\n" },
+  });
+  expect(
+    screen.getByRole("tab", { name: "YAML", selected: true }),
+  ).toBeTruthy();
+  expect(screen.getByRole("textbox", { name: "YAML source" })).toBe(yaml);
+});
+
 it("checks without saving and keeps a rejected draft available for repair", async () => {
   const { client, drafts, path, content, user } = mountEditor("model");
-  await user.click(screen.getByText("Advanced configuration"));
+  await user.click(screen.getByRole("tab", { name: "YAML" }));
   await user.click(screen.getByRole("button", { name: "Check settings" }));
   await screen.findByText("Configuration valid - not saved");
   expect(client.POST).toHaveBeenCalledWith("/api/configuration/validate", {
@@ -223,13 +371,16 @@ it("checks without saving and keeps a rejected draft available for repair", asyn
 it("confirms cancelling an existing edit and restores the saved content without publishing", async () => {
   const { client, drafts, path, content, user } = mountEditor("agent", false);
   await screen.findByRole("heading", { name: "Example" });
-  expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
-  await user.click(await screen.findByText("Advanced configuration"));
+  expect(await screen.findByRole("button", { name: "Save" })).toHaveProperty(
+    "disabled",
+    true,
+  );
+  await user.click(screen.getByRole("tab", { name: "YAML" }));
   const id = screen.getByRole("textbox", { name: "ID" });
   await user.clear(id);
   await user.type(id, "agent-edited");
   expect(drafts.get(path)?.content).toContain("custom: keep");
-  await user.click(screen.getByRole("button", { name: "Cancel" }));
+  await user.click(screen.getByRole("button", { name: "Discard" }));
   let dialog = await screen.findByRole("dialog", {
     name: "Discard this local draft?",
   });
@@ -238,13 +389,11 @@ it("confirms cancelling an existing edit and restores the saved content without 
   );
   expect(drafts.get(path)?.content).toContain("agent-edited");
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-  await user.click(screen.getByRole("button", { name: "Cancel" }));
+  await user.click(screen.getByRole("button", { name: "Discard" }));
   dialog = await screen.findByRole("dialog", {
     name: "Discard this local draft?",
   });
-  await user.click(
-    within(dialog).getByRole("button", { name: "Reload saved" }),
-  );
+  await user.click(within(dialog).getByRole("button", { name: "Discard" }));
   expect(drafts.get(path)?.content).toBe(content);
   expect(client.PUT).not.toHaveBeenCalled();
   expect(client.POST).not.toHaveBeenCalled();
@@ -324,13 +473,13 @@ it("opens upgraded legacy Web YAML clean, discards edits, and writes the canonic
   await screen.findByRole("heading", { name: "Example" });
   expect(screen.queryByText("Unsaved changes")).toBeNull();
   expect(drafts.get(path)?.digest).toBe("original");
-  await user.click(screen.getByText("Advanced configuration"));
+  await user.click(screen.getByRole("tab", { name: "YAML" }));
   await user.type(screen.getByRole("textbox", { name: "ID" }), "-discarded");
   expect(screen.getByText("Unsaved changes")).toBeTruthy();
-  await user.click(screen.getByRole("button", { name: "Cancel" }));
+  await user.click(screen.getByRole("button", { name: "Discard" }));
   await user.click(
     within(await screen.findByRole("dialog")).getByRole("button", {
-      name: "Reload saved",
+      name: "Discard",
     }),
   );
   expect(screen.queryByText("Unsaved changes")).toBeNull();

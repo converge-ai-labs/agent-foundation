@@ -201,3 +201,9 @@
 :global([data-a13n-modal]) .modelPanel:not([hidden]) {
   gap: 16px;
 }
+
+.toolSubsection {
+  border-top: 1px solid var(--a13n-border-soft);
+  padding-top: 12px;
+  margin-top: 4px;
+}

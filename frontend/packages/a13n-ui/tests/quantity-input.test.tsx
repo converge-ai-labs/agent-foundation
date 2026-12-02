@@ -5,13 +5,15 @@ import { expect, test, vi } from "vitest";
 import {
   QuantityInput,
   UnitInput,
+  type QuantityInputProps,
+} from "../src/patterns/quantity-input";
+import {
   composeDuration,
   decomposeDuration,
   durationPlaceholder,
   parseDurationInput,
   type DurationUnit,
-  type QuantityInputProps,
-} from "../src";
+} from "../src/lib/quantity";
 
 function Duration({
   initial,
