@@ -460,7 +460,8 @@ function ThreadRowView({
               <MenuItem
                 disabled={
                   archive.isPending ||
-                  row.thread.root_activity.state !== "inactive"
+                  row.thread.root_activity.state !== "inactive" ||
+                  (!row.thread.archived && activeWorkerCount > 0)
                 }
                 onClick={() => archive.mutate(!row.thread.archived)}
               >

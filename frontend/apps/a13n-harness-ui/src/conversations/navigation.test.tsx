@@ -118,6 +118,7 @@ let activeThreads: ReturnType<typeof thread>[];
 let starredThreads: ReturnType<typeof thread>[];
 let writes: Request[];
 let coordinators: ReturnType<typeof thread>[];
+let offPageOwners: Set<string>;
 let workerThreads: ReturnType<typeof thread>[];
 let failMore: boolean;
 let failSave: boolean;
@@ -141,6 +142,7 @@ beforeEach(async () => {
   starredThreads = [];
   writes = [];
   coordinators = [];
+  offPageOwners = new Set();
   workerThreads = [];
   failMore = false;
   failSave = false;
@@ -227,11 +229,16 @@ beforeEach(async () => {
         writes.push(request.clone());
         if (url.pathname.endsWith("/metadata")) {
           const id = decodeURIComponent(url.pathname.split("/")[3]);
-          const item = starredThreads.find((item) => item.thread_id === id);
+          const item = [
+            ...starredThreads,
+            ...coordinators,
+            ...workerThreads,
+            ...recentThreads,
+          ].find((entry) => entry.thread_id === id);
           if (item) {
             Object.assign(item, (await request.json()).patch);
             item.metadata_version++;
-            return json(item);
+            return json(withWorkerCount(item));
           }
         }
         if (url.pathname.endsWith("/coordinator")) {
@@ -400,7 +407,9 @@ beforeEach(async () => {
             "one-next",
           );
           result.rows = [
-            ...coordinators.filter((item) => !item.archived),
+            ...coordinators.filter(
+              (item) => !item.archived && !offPageOwners.has(item.thread_id),
+            ),
             ...workerThreads.slice(0, 1),
           ]
             .map((item) => ({
@@ -1978,11 +1987,11 @@ it("counts an unread Coordinator once and retains its anchor after fresh paginat
   vi.restoreAllMocks();
 });
 
-it("keeps an expanded archived owner mounted while pagination discovers another owner", async () => {
+it("keeps an expanded off-page owner mounted while pagination discovers another owner", async () => {
+  offPageOwners = new Set(["earlier", "older"]);
   coordinators = ["earlier", "older"].map((id) => ({
     ...thread(id),
     role: "coordinator",
-    archived: true,
   }));
   workerThreads = coordinators.map((owner) => ({
     ...thread(`${owner.thread_id}-worker`),
@@ -2007,13 +2016,65 @@ it("keeps an expanded archived owner mounted while pagination discovers another 
       name: "Show more chats in One",
     }),
   );
-  await screen.findByRole("link", { name: /older.*Coordinator.*Archived/ });
+  await screen.findByRole("link", { name: /older.*Coordinator/ });
   expect(
     screen
       .getByRole("button", { name: "Collapse workers for earlier" })
       .getAttribute("aria-expanded"),
   ).toBe("true");
   expect(screen.getByRole("link", { name: "earlier-worker" })).toBe(worker);
+});
+
+it("immediately hides an archived Coordinator with idle workers in the project sidebar and restores it cleanly", async () => {
+  const lead = {
+    ...thread("Coordinator lead"),
+    role: "coordinator" as const,
+    auto_followup: true,
+  };
+  const idleWorker = {
+    ...thread("idle-worker"),
+    role: "worker" as const,
+    coordinator_thread_id: lead.thread_id,
+  };
+  coordinators = [lead];
+  workerThreads = [idleWorker];
+  mount();
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "One" }));
+  const group = screen.getByRole("region", { name: "One" });
+  await within(group).findByRole("link", {
+    name: /Coordinator lead.*Coordinator/,
+  });
+  await user.click(
+    within(group).getByRole("button", { name: "Actions for Coordinator lead" }),
+  );
+  await user.click(
+    await screen.findByRole("menuitem", { name: "Archive chat" }),
+  );
+  await waitFor(() =>
+    expect(
+      within(group).queryByRole("link", { name: /Coordinator lead/ }),
+    ).toBeNull(),
+  );
+  expect(
+    within(group).queryByRole("button", {
+      name: "Actions for Coordinator lead",
+    }),
+  ).toBeNull();
+  expect(lead.archived).toBe(true);
+
+  // Restoring brings the Coordinator and its worker disclosure back into the project list.
+  lead.archived = false;
+  lead.metadata_version++;
+  await act(() => queryClient.invalidateQueries({ queryKey: ["threads"] }));
+  await within(group).findByRole("link", {
+    name: /Coordinator lead.*Coordinator/,
+  });
+  expect(
+    within(group).getByRole("button", {
+      name: "Expand workers for Coordinator lead",
+    }),
+  ).toBeTruthy();
 });
 
 it("keeps all project stars above ordinary recent rows across More and shared updates", async () => {
@@ -2350,7 +2411,7 @@ it("does not pin a Coordinator or inflate Project unread counts for worker compl
     coordinator_thread_id: "archived-owner",
     completion,
   };
-  workerThreads = [workerUnderActive];
+  workerThreads = [workerUnderActive, workerUnderArchived];
   // Even if stale observations carry unread=true on workers, workers stay excluded.
   results.observe({
     ...workerUnderActive,
@@ -2884,7 +2945,8 @@ it("does not resurrect an archived owner for an idle worker in Recent, while kee
     role: "worker" as const,
     coordinator_thread_id: "selected-archived-owner",
   };
-  workerThreads = [selectedWorker];
+  recentThreads.push(idleWorker);
+  workerThreads = [idleWorker, selectedWorker];
   results.observe({
     ...idleWorker,
     unread: true,

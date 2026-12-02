@@ -46,6 +46,7 @@ export function useNavigationObservations({
         (item) =>
           item &&
           item.thread.thread_id !== "thread_bot" &&
+          !item.thread.archived &&
           item.thread.unread &&
           item.thread.role !== "worker" &&
           belongs(item.thread),
@@ -124,6 +125,19 @@ export function useNavigationObservations({
       .filter((row) => !row.thread.archived && row.thread.coordinator_thread_id)
       .map((row) => row.thread.coordinator_thread_id!),
   );
+  // Idle unselected workers still surface unarchived off-page owners, but must
+  // never keep an archived Coordinator visible in default navigation lists.
+  const anchoredOwnerIds = new Set(
+    [...observed.values()]
+      .filter(
+        (row) =>
+          !row.thread.archived &&
+          row.thread.coordinator_thread_id &&
+          (row.thread.root_activity.state !== "inactive" ||
+            row.thread.thread_id === selected?.thread_id),
+      )
+      .map((row) => row.thread.coordinator_thread_id!),
+  );
   const owners = useThreadOwners(
     [...ownerIds].filter((id) => !observed.has(id)),
     enabled,
@@ -160,6 +174,7 @@ export function useNavigationObservations({
   return {
     observed,
     ownerIds,
+    anchoredOwnerIds,
     activeWorkerCounts,
     ownersWithObservedWorkers,
     tracker,

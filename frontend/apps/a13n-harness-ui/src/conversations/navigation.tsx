@@ -460,7 +460,7 @@ function ProjectGroup({
   });
   const {
     observed,
-    ownerIds,
+    anchoredOwnerIds,
     activeWorkerCounts,
     ownersWithObservedWorkers,
     tracker,
@@ -477,9 +477,11 @@ function ProjectGroup({
   const recentRows: NavigationRow[] = [];
   let unreadCount = 0;
   for (const row of observed.values()) {
-    if (row.thread.archived && !ownerIds.has(row.thread.thread_id)) continue;
+    if (row.thread.archived && !anchoredOwnerIds.has(row.thread.thread_id))
+      continue;
     if (row.thread.role === "worker") continue;
-    const unread = tracker?.isUnread(row.thread.thread_id);
+    const unread =
+      !row.thread.archived && tracker?.isUnread(row.thread.thread_id);
     if (unread) unreadCount++;
     (row.thread.root_activity.state !== "inactive" ||
     (row.thread.role === "coordinator" &&

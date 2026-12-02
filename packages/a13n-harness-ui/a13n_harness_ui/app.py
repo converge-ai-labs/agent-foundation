@@ -416,6 +416,7 @@ from a13n_harness_ui.surfaces import (
     ThreadConfigurationMutationInput,
     ThreadConfigurationResolution,
     ThreadDeferredResponse,
+    ThreadDeletionPreview,
     ThreadDetail,
     ThreadFocusSnapshot,
     ThreadMetadataMutation,
@@ -2556,13 +2557,44 @@ class HarnessUiApp:
         if draft is not None:
             await draft.set_prediction(None)
 
-    async def delete_thread(self, *, thread_id: str, expected_version: int) -> tuple[str, ...]:
-        """Permanently remove an idle conversation and its subagent history."""
+    async def preview_thread_deletion(self, thread_id: str) -> ThreadDeletionPreview:
+        async with self._operation():
+            active_executions = await self._subagent_operator.active_execution_ids()
+            return await self._threads.preview_deletion(
+                thread_id,
+                active_root_ids=self._root_runs.busy_thread_ids,
+                active_execution_ids=active_executions,
+                busy_thread_ids=self._tool_executions.busy_thread_ids(),
+            )
+
+    async def delete_thread(
+        self,
+        *,
+        thread_id: str,
+        expected_version: int,
+        delete_workers: bool = False,
+        workers_digest: str | None = None,
+    ) -> tuple[str, ...]:
+        """Permanently remove an idle conversation (and confirmed Coordinator workers) with subagent history."""
         from a13n_harness_ui.object_store import ThreadObjectStore
 
+        if delete_workers and workers_digest is None:
+            raise ThreadError(
+                "Confirm this Coordinator's worker chats before deleting it.",
+                code="thread_workers_conflict",
+            )
+        if not delete_workers and workers_digest is not None:
+            raise ThreadError(
+                "Worker digest applies only when deleting a Coordinator's worker chats.",
+                code="thread_workers_conflict",
+            )
         deleted: tuple[str, ...] | None = None
         async with self._operation():
-            async with self._root_runs.require_inactive(thread_id):
+            worker_ids = await self._store.threads.coordinator_worker_ids(thread_id) if delete_workers else ()
+            fenced_roots = tuple(sorted({thread_id, *worker_ids}))
+            async with AsyncExitStack() as fences:
+                for root_id in fenced_roots:
+                    await fences.enter_async_context(self._root_runs.require_inactive(root_id))
                 with CancelScope(shield=True):
                     owner = (await self._store.threads.worker_owners((thread_id,))).get(thread_id)
                     async with self._subagent_operator.guard_execution_admission() as active:
@@ -2571,6 +2603,9 @@ class HarnessUiApp:
                             expected_version=expected_version,
                             active_execution_ids=active,
                             busy_thread_ids=self._tool_executions.busy_thread_ids(),
+                            delete_workers=delete_workers,
+                            workers_digest=workers_digest,
+                            fenced_worker_ids=frozenset(worker_ids),
                         )
                     for removed in deleted:
                         await self._acp_sessions.retire(removed)
@@ -2584,7 +2619,8 @@ class HarnessUiApp:
                         await self._thread_files.remove(removed)
                         await ThreadObjectStore(self._store.layout.root, removed).clear()
                     await self._retire_mcp_owners()
-                    await self._summary_hub.publish(kind="thread", thread_id=thread_id)
+                    for root_id in (thread_id, *worker_ids):
+                        await self._summary_hub.publish(kind="thread", thread_id=root_id)
                     if owner is not None:
                         await self._summary_hub.publish(kind="thread", thread_id=owner)
                 assert deleted is not None

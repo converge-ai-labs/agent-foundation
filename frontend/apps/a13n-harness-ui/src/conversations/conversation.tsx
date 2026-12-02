@@ -86,6 +86,7 @@ import {
 import { WorkInspector } from "./work-inspector";
 import { RootFailureNotice } from "./failure-notice";
 import {
+  refreshThreadLists,
   rewindHistory,
   transcriptHistory,
   useHistory,
@@ -973,8 +974,12 @@ function ConversationContent({
           },
         }),
       ),
-    onSuccess: (updated) => {
-      applyThreadMutation(queries, updated);
+    onSuccess: (updated, patch) => {
+      if (updated?.thread_id && updated.configuration) {
+        tracker?.observe(updated);
+        applyThreadMutation(queries, updated);
+      }
+      if (patch.archived !== undefined) void refreshThreadLists(queries);
       setRename(false);
     },
     onSettled: () => {

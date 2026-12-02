@@ -3,6 +3,8 @@ import { result, type Schema } from "../transport/client";
 import { useTransport } from "../transport/context";
 import { refreshThread } from "./refresh";
 import { refreshThreadLists } from "./queries";
+import { useResultTracker } from "./results";
+import { applyThreadMutation } from "./thread-updates";
 
 export function useThreadArchive(
   thread: Schema<"ThreadSummary">,
@@ -10,6 +12,7 @@ export function useThreadArchive(
 ) {
   const { client } = useTransport();
   const queries = useQueryClient();
+  const results = useResultTracker();
   return useMutation({
     mutationFn: (archived: boolean) =>
       result(
@@ -21,7 +24,13 @@ export function useThreadArchive(
           },
         }),
       ),
-    onSuccess: (_, archived) => onSuccess?.(archived),
+    onSuccess: (updated, archived) => {
+      if (updated?.thread_id && updated.configuration) {
+        results?.observe(updated);
+        applyThreadMutation(queries, updated);
+      }
+      onSuccess?.(archived);
+    },
     onSettled: () => {
       refreshThread(queries, thread.thread_id, "metadata");
       void refreshThreadLists(queries);
