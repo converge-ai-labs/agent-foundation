@@ -649,27 +649,38 @@ async def test_archiving_coordinator_is_rejected_while_unarchived_worker_is_acti
         lead_row = next(row for row in page.rows if row.thread.thread_id == lead.thread_id)
         assert "archive" in lead_row.available_actions
 
-        receipt = await app.submit_thread(thread_id=worker.thread_id, prompt="Run long task")
-        with fail_after(3):
-            await started.wait()
+        async with app._summary_hub.subscribe() as hints:
 
-        # Active unarchived worker removes "archive" from detail/activity actions and rejects archive mutations.
-        assert "archive" not in (await app.get_thread(lead.thread_id)).available_actions
-        active_page = await app.thread_activity(project_id="project-main", include_active=True)
-        busy_lead_row = next(row for row in active_page.rows if row.thread.thread_id == lead.thread_id)
-        assert "archive" not in busy_lead_row.available_actions
-        with pytest.raises(RunCoordinationError, match="active workers") as exc_info:
-            await app.update_thread_metadata(
-                thread_id=lead.thread_id,
-                mutation=ThreadMetadataMutation(
-                    expected_version=lead.metadata_version,
-                    patch=ThreadMetadataPatch(archived=True),
-                ),
-            )
-        assert exc_info.value.code == "thread_run_active"
+            async def wait_for_coordinator_hint() -> None:
+                with fail_after(3):
+                    while True:
+                        hint = await hints.receive()
+                        if hint.kind == "thread" and hint.thread_id == lead.thread_id:
+                            return
 
-        release.set()
-        assert (await app.wait_root_operation(receipt.receipt_id)).status is RootOperationStatus.completed
+            receipt = await app.submit_thread(thread_id=worker.thread_id, prompt="Run long task")
+            with fail_after(3):
+                await started.wait()
+            await wait_for_coordinator_hint()
+
+            # Active unarchived worker removes "archive" from detail/activity actions and rejects archive mutations.
+            assert "archive" not in (await app.get_thread(lead.thread_id)).available_actions
+            active_page = await app.thread_activity(project_id="project-main", include_active=True)
+            busy_lead_row = next(row for row in active_page.rows if row.thread.thread_id == lead.thread_id)
+            assert "archive" not in busy_lead_row.available_actions
+            with pytest.raises(RunCoordinationError, match="active workers") as exc_info:
+                await app.update_thread_metadata(
+                    thread_id=lead.thread_id,
+                    mutation=ThreadMetadataMutation(
+                        expected_version=lead.metadata_version,
+                        patch=ThreadMetadataPatch(archived=True),
+                    ),
+                )
+            assert exc_info.value.code == "thread_run_active"
+
+            release.set()
+            assert (await app.wait_root_operation(receipt.receipt_id)).status is RootOperationStatus.completed
+            await wait_for_coordinator_hint()
 
         # Once the worker settles, archive becomes available and succeeds cleanly.
         assert "archive" in (await app.get_thread(lead.thread_id)).available_actions
@@ -681,3 +692,20 @@ async def test_archiving_coordinator_is_rejected_while_unarchived_worker_is_acti
             ),
         )
         assert archived.archived is True
+
+        # An already-archived Coordinator retains no-op/title metadata updates even if an unarchived worker runs later.
+        started = Event()
+        release = Event()
+        second = await app.submit_thread(thread_id=worker.thread_id, prompt="Run while owner archived")
+        with fail_after(3):
+            await started.wait()
+        renamed = await app.update_thread_metadata(
+            thread_id=lead.thread_id,
+            mutation=ThreadMetadataMutation(
+                expected_version=archived.metadata_version,
+                patch=ThreadMetadataPatch(title="Archived lead", archived=True),
+            ),
+        )
+        assert renamed.archived is True and renamed.title == "Archived lead"
+        release.set()
+        assert (await app.wait_root_operation(second.receipt_id)).status is RootOperationStatus.completed

@@ -1965,7 +1965,7 @@ it("excludes archived unread Coordinators from unread counts and indicators whil
   const link = await within(group).findByRole("link", {
     name: /Unread lead.*Coordinator.*Archived/,
   });
-  expect(within(group).queryByLabelText(/chats with new results/)).toBeNull();
+  expect(within(group).queryByLabelText(/chats? with new results/i)).toBeNull();
   expect(within(link).queryByRole("img", { name: "New result" })).toBeNull();
   await user.click(
     within(group).getByRole("button", { name: "Actions for Unread lead" }),
@@ -1993,17 +1993,23 @@ it("immediately removes an archived starred chat from the project sidebar", asyn
   await user.click(await screen.findByRole("button", { name: "One" }));
   const group = screen.getByRole("region", { name: "One" });
   await within(group).findByRole("link", { name: "Pinned spec" });
+  let release!: () => void;
+  pauseActivity = new Promise<void>((resolve) => {
+    release = resolve;
+  });
   await user.click(
     within(group).getByRole("button", { name: "Actions for Pinned spec" }),
   );
   await user.click(
     await screen.findByRole("menuitem", { name: "Archive chat" }),
   );
+  // Must disappear immediately from cached starred_rows before the list refetch resolves.
   await waitFor(() =>
     expect(
       within(group).queryByRole("link", { name: "Pinned spec" }),
     ).toBeNull(),
   );
+  release();
 });
 
 it("keeps all project stars above ordinary recent rows across More and shared updates", async () => {

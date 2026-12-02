@@ -993,6 +993,10 @@ function ConversationContent({
       refreshActivity(queries, transport, threadId);
     },
   });
+  const resetMetadata = metadata.reset;
+  useEffect(() => {
+    resetMetadata();
+  }, [dialog, threadId, resetMetadata]);
   const thread = detail.data?.thread;
   const acpAgent =
     thread?.configuration.agent_source.kind === "acp_agent"
@@ -1182,7 +1186,7 @@ function ConversationContent({
         if (history.error) void history.retryRead();
         else reconcile();
         if (selectors.error) void selectors.refetch();
-        if (agentSelection.error || (!rename && metadata.error))
+        if (agentSelection.error || (!rename && !inspection && metadata.error))
           void detail.refetch().then((updated) => {
             if (updated.isSuccess) {
               agentSelection.reset();

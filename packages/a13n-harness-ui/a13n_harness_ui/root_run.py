@@ -102,6 +102,7 @@ class _RootOperation:
     stream: HarnessRunStream[Any] | None = None
     acp_turn: AcpTurn | None = None
     is_acp: bool = False
+    coordinator_thread_id: str | None = None
     input_files: RootInputFiles | None = None
     branch_source: Thread | None = None
     selected_checkpoint: ObjectRef | None = None
@@ -740,6 +741,7 @@ class RootRunCoordinator:
                     operation.editable_input = editable_input(content_items(admission.prompt))
                 operation.composition = admission.published.reference
                 operation.is_acp = admission.published.value.root.source_kind == "acp_agent"
+                operation.coordinator_thread_id = admission.published.value.coordinator_thread_id
                 if (
                     pending is not None
                     and admission.response is not None
@@ -766,7 +768,7 @@ class RootRunCoordinator:
                         get_logger(__name__).warning("Could not offer memory maintenance opportunity")
                 if human_input and self._on_human_admitted is not None:
                     self._task_group.start_soon(self._notify_human_admitted, admission, _view(operation))
-        await self._publish_change(operation)
+        await self._publish_change(operation, coordinator_activity_changed=True)
         return receipt.model_copy(deep=True)
 
     async def _notify_human_admitted(self, admission: RootRunAdmission, operation: RootOperationView) -> None:
@@ -1306,7 +1308,11 @@ class RootRunCoordinator:
                 except Exception:
                     pass
             try:
-                await self._publish_change(operation, notice=None if operation.observation_only else notice)
+                await self._publish_change(
+                    operation,
+                    notice=None if operation.observation_only else notice,
+                    coordinator_activity_changed=True,
+                )
                 if self._on_settled is not None and self._accepting and not operation.observation_only:
                     try:
                         await self._on_settled(admission.published.value.project_id, _view(operation))
@@ -1474,7 +1480,12 @@ class RootRunCoordinator:
             operation.run_recorded.set()
 
     async def _publish_change(
-        self, operation: _RootOperation, *, notice: RootOperationNotice | None = None, ready: bool = False
+        self,
+        operation: _RootOperation,
+        *,
+        notice: RootOperationNotice | None = None,
+        ready: bool = False,
+        coordinator_activity_changed: bool = False,
     ) -> None:
         if notice is not None and self._notify is not None:
             try:
@@ -1520,6 +1531,12 @@ class RootRunCoordinator:
                     kind="thread",
                     root_thread_id=operation.receipt.thread_id,
                     thread_id=operation.receipt.thread_id,
+                )
+            if coordinator_activity_changed and operation.coordinator_thread_id is not None:
+                await self._summary_hub.publish(
+                    kind="thread",
+                    root_thread_id=operation.coordinator_thread_id,
+                    thread_id=operation.coordinator_thread_id,
                 )
         except Exception:
             return
