@@ -1,4 +1,10 @@
-import { useEffect, useState, type ComponentProps } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ComponentProps,
+} from "react";
 import { Button } from "a13n-ui";
 import { Check, Copy } from "@phosphor-icons/react";
 import { useTranslation } from "../i18n";
@@ -7,7 +13,8 @@ import { useTransport } from "../transport/context";
 import { ImagePreview } from "../shell/image-preview";
 import styles from "../shell/image-preview.module.css";
 import { loadRetainedAttachment } from "./attachment-cache";
-import { clipboardImageType, imageClipboardPng } from "./clipboard-image";
+import { isRasterImageAttachment } from "./attachment-preview-policy";
+import { imageClipboardPng } from "./clipboard-image";
 
 export function RetainedImagePreview({
   threadId,
@@ -71,17 +78,25 @@ export function AttachmentImagePreview({
   const [copy, setCopy] = useState<"idle" | "copying" | "copied" | "error">(
     "idle",
   );
-  useEffect(() => {
+  const copyAttempt = useRef(0);
+  useLayoutEffect(() => {
+    // Invalidate the previous write at commit, before a pending promise can settle.
+    copyAttempt.current++;
     setCopy("idle");
     setImage(undefined);
-    if (!blob) return;
-    const url = URL.createObjectURL(blob);
-    setObjectUrl({ blob, url });
-    return () => URL.revokeObjectURL(url);
+    const next = blob ? { blob, url: URL.createObjectURL(blob) } : undefined;
+    setObjectUrl(next);
+    return () => {
+      copyAttempt.current++;
+      if (next) URL.revokeObjectURL(next.url);
+    };
   }, [blob]);
   useEffect(() => {
     if (copy !== "copied") return;
-    const timer = setTimeout(() => setCopy("idle"), 2000);
+    const attempt = copyAttempt.current;
+    const timer = setTimeout(() => {
+      if (copyAttempt.current === attempt) setCopy("idle");
+    }, 2000);
     return () => clearTimeout(timer);
   }, [copy]);
   const src = blob && objectUrl?.blob === blob ? objectUrl.url : undefined;
@@ -97,7 +112,7 @@ export function AttachmentImagePreview({
           <span className="sr-only" role="status">
             {copy === "copied" ? t("Copied to clipboard") : ""}
           </span>
-          {blob && clipboardImageType(mediaType) && (
+          {blob && isRasterImageAttachment(mediaType) && (
             <Button
               variant="ghost"
               size="sm"
@@ -105,6 +120,10 @@ export function AttachmentImagePreview({
               disabled={!image || image.src !== src || copy === "copying"}
               onClick={() => {
                 if (!image) return;
+                const attempt = ++copyAttempt.current;
+                const finish = (state: "copied" | "error") => {
+                  if (copyAttempt.current === attempt) setCopy(state);
+                };
                 setCopy("copying");
                 try {
                   if (
@@ -117,11 +136,11 @@ export function AttachmentImagePreview({
                   void navigator.clipboard
                     .write([new ClipboardItem({ "image/png": png })])
                     .then(
-                      () => setCopy("copied"),
-                      () => setCopy("error"),
+                      () => finish("copied"),
+                      () => finish("error"),
                     );
                 } catch {
-                  setCopy("error");
+                  finish("error");
                 }
               }}
             >
