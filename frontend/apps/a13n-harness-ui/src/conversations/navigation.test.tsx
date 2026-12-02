@@ -433,6 +433,12 @@ beforeEach(async () => {
     },
   });
 });
+const transports: ReturnType<typeof createTransport>[] = [];
+function testTransport() {
+  const transport = createTransport("test", () => {});
+  transports.push(transport);
+  return transport;
+}
 const elementFromPoint = document.elementFromPoint;
 afterEach(async () => {
   Object.defineProperty(document, "elementFromPoint", {
@@ -440,6 +446,7 @@ afterEach(async () => {
     value: elementFromPoint,
   });
   cleanup();
+  for (const transport of transports.splice(0)) transport.close();
   await i18n.changeLanguage("en");
   queryClient.clear();
   vi.unstubAllGlobals();
@@ -470,7 +477,7 @@ function mount(
 ) {
   return render(
     <QueryClientProvider client={queryClient}>
-      <TransportContext value={createTransport("test", () => {})}>
+      <TransportContext value={testTransport()}>
         <MemoryRouter initialEntries={[path]}>
           <ResultsContext value={results}>
             <UnsentProvider>
@@ -496,7 +503,7 @@ const groupNames = () =>
 it.each([false, true])(
   "keeps background refresh feedback in chat navigation (offline: %s)",
   async (disconnected) => {
-    const results = new ResultTracker(createTransport("test", () => {}));
+    const results = new ResultTracker(testTransport());
     failResultLookup = true;
     results.invalidate("unseen");
     await results.refresh(false);
@@ -517,7 +524,7 @@ it.each([false, true])(
 );
 
 it("offers a localized retry beside the failed Mark all read action", async () => {
-  const results = new ResultTracker(createTransport("test", () => {}));
+  const results = new ResultTracker(testTransport());
   const unread = {
     ...thread("Unread chat"),
     unread: true,
@@ -789,8 +796,10 @@ it("keeps failed pagination local, retries it, and queries projectless and unava
 it("reorders whole project groups with keyboard, cancels preview, and persists only in this browser", async () => {
   const first = mount();
   const handle = await screen.findByRole("button", { name: "One" });
+  handle.focus();
   fireEvent.keyDown(handle, { key: " ", altKey: true });
   fireEvent.keyDown(handle, { key: "ArrowDown" });
+  expect(document.activeElement).toBe(handle);
   expect(groupNames()).toEqual(["Two", "One"]);
   fireEvent.keyDown(handle, { key: "Escape" });
   expect(groupNames()).toEqual(["One", "Two"]);
@@ -882,17 +891,6 @@ it("ignores corrupt or stale browser ordering without hiding newly added project
   localStorage.setItem("a13n-harness-ui.project-expansion", "invalid json");
   mount();
   await screen.findByRole("button", { name: "One" });
-  expect(groupNames()).toEqual(["Two", "One"]);
-});
-
-it("retains keyboard focus when a project DOM group moves", async () => {
-  mount();
-  const handle = await screen.findByRole("button", { name: "One" });
-  handle.focus();
-  fireEvent.keyDown(handle, { key: " ", altKey: true });
-  fireEvent.keyDown(handle, { key: "ArrowDown" });
-  expect(document.activeElement).toBe(handle);
-  fireEvent.keyDown(handle, { key: "Enter" });
   expect(groupNames()).toEqual(["Two", "One"]);
 });
 
@@ -1316,7 +1314,7 @@ it("keeps the selected lifecycle observation across pagination but accepts a ref
 });
 
 it("pins off-page unread results, counts collapsed groups, and keeps running dots independent of archive and pagination", async () => {
-  const results = new ResultTracker(createTransport("test", () => {}));
+  const results = new ResultTracker(testTransport());
   vi.spyOn(results, "invalidate").mockImplementation(() => {});
   const completion = {
     version: 1,
@@ -1943,7 +1941,7 @@ it("reports failed follow-up changes without hiding or changing the Coordinator"
 
 it("counts an unread Coordinator once and retains its anchor after fresh pagination", async () => {
   coordinators = [{ ...thread("owner"), role: "coordinator" }];
-  const results = new ResultTracker(createTransport("test", () => {}));
+  const results = new ResultTracker(testTransport());
   vi.spyOn(results, "invalidate").mockImplementation(() => {});
   const unread = {
     ...coordinators[0],
@@ -2205,7 +2203,7 @@ it("retains Coordinator summaries during delayed refresh and failed worker disco
 });
 
 it("limits read history while retaining every active, unread and selected chat", async () => {
-  const results = new ResultTracker(createTransport("test", () => {}));
+  const results = new ResultTracker(testTransport());
   vi.spyOn(results, "invalidate").mockImplementation(() => {});
   activeThreads = Array.from({ length: 7 }, (_, i) => ({
     ...thread(`Active ${i}`),
@@ -2291,7 +2289,7 @@ it("previews project paths on keyboard focus without loading collapsed history",
 });
 
 it("keeps older history reachable when every loaded recent row becomes unread", async () => {
-  const results = new ResultTracker(createTransport("test", () => {}));
+  const results = new ResultTracker(testTransport());
   vi.spyOn(results, "invalidate").mockImplementation(() => {});
   mount("/", false, results);
   fireEvent.click(await screen.findByRole("button", { name: "One" }));
@@ -2332,7 +2330,7 @@ it("does not pin a Coordinator or inflate Project unread counts for worker compl
     archived: true,
   };
   coordinators = [activeOwner, archivedOwner];
-  const results = new ResultTracker(createTransport("test", () => {}));
+  const results = new ResultTracker(testTransport());
   vi.spyOn(results, "invalidate").mockImplementation(() => {});
   const completion = {
     version: 1,
@@ -2868,7 +2866,7 @@ it("does not resurrect an archived owner for an idle worker in Recent, while kee
     archived: true,
   };
   coordinators = [idleOwner, selectedOwner];
-  const results = new ResultTracker(createTransport("test", () => {}));
+  const results = new ResultTracker(testTransport());
   vi.spyOn(results, "invalidate").mockImplementation(() => {});
   const idleWorker = {
     ...thread("idle-worker"),

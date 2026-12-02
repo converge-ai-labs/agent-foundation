@@ -28,6 +28,7 @@ from starlette.websockets import WebSocket, WebSocketDisconnect, WebSocketState
 from websockets.exceptions import ConnectionClosed
 from websockets.sync.client import connect
 
+from ._webui_subprocess import INHERITED_LISTENER
 from .test_app import _settings, _write_configuration
 
 pytestmark = pytest.mark.usefixtures("migrated_databases")
@@ -251,7 +252,7 @@ settings = HarnessUiSettings(storage=StorageSettings(data_root=root / 'data'), p
 try:
     asyncio.run(run(
         lambda: open_harness_ui_app(settings, configuration_path=root / 'a13n-harness-ui.yaml', host_mode='webui', share_computer=True, instrumentation=None),
-        port=int(sys.argv[2]), api_key='lifecycle-test-key',
+        port=int(sys.argv[4]), api_key='lifecycle-test-key',
     ))
 except KeyboardInterrupt:
     pass
@@ -267,13 +268,23 @@ def test_signals_close_live_browser_streams_and_owned_run_and_pty(tmp_path: Path
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
-    process = subprocess.Popen(
-        [sys.executable, "-u", "-c", _SERVER, str(tmp_path), str(port), "60"],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        env=env,
-    )
+        process = subprocess.Popen(
+            [
+                sys.executable,
+                "-u",
+                "-c",
+                INHERITED_LISTENER + _SERVER,
+                str(tmp_path),
+                str(sock.fileno()),
+                "60",
+                str(port),
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            env=env,
+            pass_fds=(sock.fileno(),),
+        )
     terminal_pid = None
     output = ""
     try:

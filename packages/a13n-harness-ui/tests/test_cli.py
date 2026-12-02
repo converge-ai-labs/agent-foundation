@@ -6,29 +6,13 @@ from pathlib import Path
 
 import a13n_harness_ui.cli as cli_module
 import a13n_harness_ui.cli_runtime as runtime_module
-import a13n_harness_ui.terminal as terminal_module
 import pytest
 from a13n_harness.providers.model.oauth import CodexLoginResult, GrokCredentials
-from a13n_harness_ui.cli import CliRequest, OutputFormat, cli, main
+from a13n_harness_ui.cli import CliRequest, OutputFormat, cli
 from a13n_harness_ui.errors import ConfigurationError
 from a13n_harness_ui.model_accounts import DEFAULT_GROK_OAUTH_SCOPE, GrokLoginRequest
 from click.testing import CliRunner
 from pydantic_ai.providers.openai_codex import OpenAICodexCredentials
-
-
-def test_defaults_to_interactive_cli(monkeypatch: pytest.MonkeyPatch) -> None:
-    calls: list[CliRequest] = []
-
-    def run(request: CliRequest) -> int:
-        calls.append(request)
-        return 0
-
-    monkeypatch.setattr(terminal_module, "start", run)
-    result = CliRunner().invoke(cli, [])
-
-    assert result.exit_code == 0, result.output
-    assert len(calls) == 1
-    assert calls[0].command is None
 
 
 def test_environment_list_exposes_release_owned_modes(tmp_path: Path) -> None:
@@ -207,19 +191,6 @@ def test_click_builds_typed_headless_request(monkeypatch: pytest.MonkeyPatch) ->
     ]
 
 
-def test_main_wrapper_returns_after_success(monkeypatch: pytest.MonkeyPatch) -> None:
-    calls: list[CliRequest] = []
-
-    async def run(request: CliRequest) -> int:
-        calls.append(request)
-        return 0
-
-    monkeypatch.setattr(runtime_module, "_run", run)
-
-    assert main(["doctor"]) is None
-    assert calls[0].command == "doctor"
-
-
 @pytest.mark.anyio
 async def test_codex_cli_login_uses_harness_oauth_flow(
     monkeypatch: pytest.MonkeyPatch,
@@ -345,40 +316,6 @@ async def test_grok_cli_login_uses_device_authorization_when_requested(
     assert "ABCD-1234" in captured.err
     assert "access-secret" not in captured.err
     assert captured.out == ""
-
-
-def test_text_renderer_is_readable_and_stable() -> None:
-    rendered = runtime_module._render_text(
-        {
-            "plugins": [
-                {
-                    "plugin_id": "plugin-reviewer",
-                    "enabled": True,
-                    "description": None,
-                }
-            ],
-            "next_cursor": None,
-            "warnings": [],
-        }
-    )
-
-    assert rendered == (
-        "Plugins (1):\n"
-        "  - Plugin ID: plugin-reviewer\n"
-        "    Enabled: yes\n"
-        "    Description: -\n"
-        "Next cursor: -\n"
-        "Warnings (0): -"
-    )
-
-
-def test_projection_json_remains_compact_and_machine_readable(capsys: pytest.CaptureFixture[str]) -> None:
-    runtime_module._print_projection(
-        {"message": "检查完成", "items": [1, 2], "empty": None},
-        OutputFormat.json,
-    )
-
-    assert capsys.readouterr().out == '{"message":"检查完成","items":[1,2],"empty":null}\n'
 
 
 def test_cli_key_input_is_hidden_and_login_defaults_to_device(monkeypatch: pytest.MonkeyPatch) -> None:

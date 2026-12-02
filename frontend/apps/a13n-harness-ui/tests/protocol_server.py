@@ -145,6 +145,7 @@ async def main() -> None:
 
         attempts = 0
         work_release = asyncio.Event()
+        goal_release = asyncio.Event()
 
         async def model(messages, info):
             nonlocal attempts
@@ -153,7 +154,7 @@ async def main() -> None:
                 if attempts == 1:
                     yield "Implementation complete; checking the evidence next."
                 else:
-                    await asyncio.sleep(1)
+                    await goal_release.wait()
                     yield "Every requirement checked.\n[GOAL_COMPLETE]"
                 return
             if "--execution-layout" in sys.argv:
@@ -338,7 +339,8 @@ async def main() -> None:
             ):
                 # The protocol test cancels this Run after inspecting active steering.
                 await asyncio.Event().wait()
-            await asyncio.sleep(6 if "--slow" in sys.argv else 0.4)
+            if "--slow" in sys.argv:
+                await asyncio.sleep(6)
             yield "response"
 
         async def resolve(self, context, model_id):
@@ -377,7 +379,7 @@ async def main() -> None:
                 else Path(__file__).resolve().parents[1] / "dist"
             ),
         )
-        sock = socket.socket()
+        sock = stack.enter_context(socket.socket())
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         port = int(sys.argv[sys.argv.index("--port") + 1]) if "--port" in sys.argv else 0
         sock.bind(("127.0.0.1", port))
@@ -388,12 +390,20 @@ async def main() -> None:
         )
         task = asyncio.create_task(native.serve(sockets=[sock]))
         try:
-            async with asyncio.timeout(10):
-                while not native.started:
-                    if task.done():
-                        await task
-                        raise RuntimeError("Protocol listener stopped before startup")
-                    await asyncio.sleep(0.01)
+            try:
+                async with asyncio.timeout(10):
+                    while not native.started:
+                        if task.done():
+                            await task
+                            raise RuntimeError("Protocol listener stopped before startup")
+                        await asyncio.sleep(0.01)
+            except TimeoutError:
+                print(
+                    "Protocol listener timed out waiting for App lifespan and HTTP readiness",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                raise
             print(
                 json.dumps(
                     {
@@ -404,14 +414,15 @@ async def main() -> None:
                 ),
                 flush=True,
             )
-            while await asyncio.to_thread(sys.stdin.readline) == "release-work\n":
-                work_release.set()
+            releases = {"release-work": work_release, "release-goal": goal_release}
+            while (command := (await asyncio.to_thread(sys.stdin.readline)).strip()) in releases:
+                releases[command].set()
         finally:
             work_release.set()
+            goal_release.set()
             native.should_exit = True
             async with asyncio.timeout(10):
                 await task
-            sock.close()
 
 
 if __name__ == "__main__":

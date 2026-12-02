@@ -14,6 +14,7 @@ from contextlib import contextmanager
 import httpx
 import pytest
 
+from ._webui_subprocess import INHERITED_LISTENER
 from .test_app import _write_configuration
 
 _SERVER = r"""
@@ -77,7 +78,7 @@ async def app():
         owner = opened
         yield opened
 try:
-    asyncio.run(run(app, port=int(sys.argv[2]), api_key='restart-test-key'))
+    asyncio.run(run(app, port=int(sys.argv[4]), api_key='restart-test-key'))
 except KeyboardInterrupt:
     pass
 """
@@ -88,15 +89,25 @@ def listener(root, *, mode="graceful", shutdown_signal=signal.SIGTERM):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
-    log_path = root / f"server-{port}.log"
-    output_file = log_path.open("w")
-    process = subprocess.Popen(
-        [sys.executable, "-u", "-c", _SERVER, str(root), str(port), mode],
-        stdout=output_file,
-        stderr=subprocess.STDOUT,
-        text=True,
-        env={**os.environ, "HOME": str(root), "USERPROFILE": str(root)},
-    )
+        log_path = root / f"server-{port}.log"
+        with log_path.open("w") as output_file:
+            process = subprocess.Popen(
+                [
+                    sys.executable,
+                    "-u",
+                    "-c",
+                    INHERITED_LISTENER + _SERVER,
+                    str(root),
+                    str(sock.fileno()),
+                    mode,
+                    str(port),
+                ],
+                stdout=output_file,
+                stderr=subprocess.STDOUT,
+                text=True,
+                env={**os.environ, "HOME": str(root), "USERPROFILE": str(root)},
+                pass_fds=(sock.fileno(),),
+            )
     try:
         with httpx.Client(
             base_url=f"http://127.0.0.1:{port}",
@@ -124,7 +135,6 @@ def listener(root, *, mode="graceful", shutdown_signal=signal.SIGTERM):
         if process.poll() is None:
             process.kill()
             process.communicate(timeout=5)
-        output_file.close()
 
 
 def wait_for_file(path):

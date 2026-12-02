@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from functools import partial
 from pathlib import Path
 
 import pytest
@@ -8,10 +7,8 @@ from a13n_harness_ui.settings import StorageSettings
 from a13n_harness_ui.storage import database as database_module
 from a13n_harness_ui.storage.database import open_database, short_session, transaction
 from a13n_harness_ui.storage.repositories import ProjectModelPreferenceRepository
-from anyio import CancelScope, Event, create_task_group, fail_after, move_on_after, sleep, wait_all_tasks_blocked
-from sqlalchemy import text
-from sqlalchemy.ext.asyncio import create_async_engine
-from sqlalchemy.pool import AsyncAdaptedQueuePool
+from anyio import CancelScope, Event, create_task_group, fail_after, move_on_after, wait_all_tasks_blocked
+from sqlalchemy import event, text
 
 pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("migrated_databases")]
 
@@ -79,18 +76,20 @@ async def test_child_resume_has_one_successor_across_database_connections(tmp_pa
 async def test_pending_writers_leave_connections_available_for_reads(tmp_path: Path) -> None:
     async with open_database(tmp_path / "metadata.sqlite3", StorageSettings(data_root=tmp_path)) as database:
         repository = ProjectModelPreferenceRepository(database.sessions)
-        pool = database.engine.pool
-        assert isinstance(pool, AsyncAdaptedQueuePool)
-        async with create_task_group() as tasks:
-            # Hold the writer only to model a slow transaction deterministically.
-            async with transaction(database.sessions):
-                for index in range(32):
-                    tasks.start_soon(repository.set, f"project-{index}", "model")
-                await wait_all_tasks_blocked()
-                assert pool.checkedout() == 1
-                with fail_after(1):
-                    assert await repository.get("not-written") is None
-        assert pool.checkedout() == 0
+        read_done = Event()
+
+        async def read_pending_write() -> None:
+            assert await repository.get("project-0") is None
+            read_done.set()
+
+        with fail_after(10):
+            async with create_task_group() as tasks:
+                async with transaction(database.sessions):
+                    for index in range(32):
+                        tasks.start_soon(repository.set, f"project-{index}", "model")
+                    await wait_all_tasks_blocked()
+                    tasks.start_soon(read_pending_write)
+                    await read_done.wait()  # The read must finish before the writers are released.
         for index in range(32):
             assert await repository.get(f"project-{index}") == "model"
 
@@ -121,10 +120,10 @@ async def test_cancelled_writer_exits_before_write_lock_is_released(tmp_path: Pa
                 exited_while_blocked = not deadline.cancel_called
         assert exited_while_blocked
         assert not body_ran
-        assert await ProjectModelPreferenceRepository(database.sessions).get("cancelled") is None
-        pool = database.engine.pool
-        assert isinstance(pool, AsyncAdaptedQueuePool)
-        assert pool.checkedout() == 0
+        repository = ProjectModelPreferenceRepository(database.sessions)
+        assert await repository.get("cancelled") is None
+        await repository.set("after-cancellation", "model")
+        assert await repository.get("after-cancellation") == "model"
 
 
 @pytest.mark.parametrize("scope_kind", ["read", "write"])
@@ -159,15 +158,17 @@ async def test_pool_checkout_can_be_cancelled(tmp_path: Path, monkeypatch: pytes
         assert exited_while_blocked
         assert not query_ran
         # A cancelled checkout must release writer admission as well as the session.
-        await ProjectModelPreferenceRepository(database.sessions).set("after-cancellation", "model")
-        pool = database.engine.pool
-        assert isinstance(pool, AsyncAdaptedQueuePool)
-        assert pool.checkedout() == 0
+        repository = ProjectModelPreferenceRepository(database.sessions)
+        with fail_after(5):
+            await repository.set("after-cancellation", "model")
+            assert await repository.get("after-cancellation") == "model"
 
 
 @pytest.mark.parametrize("scope_kind", ["read", "write"])
 async def test_admitted_database_work_returns_connection_before_cancellation(tmp_path: Path, scope_kind: str) -> None:
     async with open_database(tmp_path / "metadata.sqlite3", StorageSettings(data_root=tmp_path)) as database:
+        returned = Event()
+        event.listen(database.engine.sync_engine, "checkin", lambda *_: returned.set())
         completed = False
         with CancelScope() as cancelled:
             scope = transaction if scope_kind == "write" else short_session
@@ -179,29 +180,43 @@ async def test_admitted_database_work_returns_connection_before_cancellation(tmp
                 for _ in range(3):
                     assert (await session.execute(text("SELECT 1"))).scalar_one() == 1
                 completed = True
-        assert completed
-        pool = database.engine.pool
-        assert isinstance(pool, AsyncAdaptedQueuePool)
-        assert pool.checkedout() == 0
-        await ProjectModelPreferenceRepository(database.sessions).set("after-cancellation", "model")
+        assert completed and returned.is_set()
+        repository = ProjectModelPreferenceRepository(database.sessions)
+        await repository.set("after-cancellation", "model")
+        assert await repository.get("after-cancellation") == "model"
 
 
 async def test_read_burst_waits_outside_pool_timeout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # Reserve 1 slot for the serialized writer so 2 read slots stay saturated below.
     monkeypatch.setattr(database_module, "_POOL_SIZE", 3)
     monkeypatch.setattr(database_module, "_MAX_OVERFLOW", 0)
-    monkeypatch.setattr(database_module, "create_async_engine", partial(create_async_engine, pool_timeout=0.01))
     async with open_database(tmp_path / "metadata.sqlite3", StorageSettings(data_root=tmp_path)) as database:
         repository = ProjectModelPreferenceRepository(database.sessions)
-        async with create_task_group() as tasks:
-            async with short_session(database.sessions) as first, short_session(database.sessions) as second:
-                await first.execute(text("SELECT 1"))
-                await second.execute(text("SELECT 1"))
-                for index in range(32):
-                    tasks.start_soon(repository.get, f"project-{index}")
-                # Wait longer than the deliberately tiny SQLAlchemy pool timeout.
-                await wait_all_tasks_blocked()
-                await sleep(0.05)
-        pool = database.engine.pool
-        assert isinstance(pool, AsyncAdaptedQueuePool)
-        assert pool.checkedout() == 0
+        completed = set()
+
+        async def read(index: int) -> None:
+            assert await repository.get(f"project-{index}") is None
+            completed.add(index)
+
+        with fail_after(10):
+            async with create_task_group() as tasks:
+                async with short_session(database.sessions) as first, short_session(database.sessions) as second:
+                    await first.execute(text("SELECT 1"))
+                    await second.execute(text("SELECT 1"))
+                    pool = database.engine.pool
+                    connect = pool.connect
+                    attempted_checkout = Event()
+
+                    def observe_checkout():
+                        attempted_checkout.set()
+                        return connect()
+
+                    monkeypatch.setattr(pool, "connect", observe_checkout)
+                    for index in range(32):
+                        tasks.start_soon(read, index)
+                    await wait_all_tasks_blocked()
+                    # Queued readers must not enter the driver's timed checkout while no slots are free.
+                    assert not attempted_checkout.is_set()
+        assert completed == set(range(32))
+        await repository.set("after-burst", "model")
+        assert await repository.get("after-burst") == "model"

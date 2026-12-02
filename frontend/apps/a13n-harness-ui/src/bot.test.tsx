@@ -122,6 +122,14 @@ function typeMessage(text: string) {
     input.insert(0, text);
   });
 }
+const geometry = [
+  [Range.prototype, "getClientRects"],
+  [Range.prototype, "getBoundingClientRect"],
+] as const;
+const geometryDescriptors = geometry.map(([target, key]) =>
+  Object.getOwnPropertyDescriptor(target, key),
+);
+
 beforeEach(() => {
   vi.clearAllMocks();
   localStorage.removeItem("a13n-harness-ui.debug");
@@ -401,6 +409,11 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  geometry.forEach(([target, key], index) => {
+    const descriptor = geometryDescriptors[index];
+    if (descriptor) Object.defineProperty(target, key, descriptor);
+    else Reflect.deleteProperty(target, key);
+  });
   transport.close();
   draft.doc.destroy();
   queries.clear();

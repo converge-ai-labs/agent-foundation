@@ -44,7 +44,15 @@ Each Thread owns an in-tab Yjs document and local UndoManager. `y-codemirror.nex
 
 Controls consume canonical request discriminators and exact receipt/parent identities. The composer has one primary action: Send while idle, Steer with text or attachments during an active operation, and Stop with an empty draft during an active operation. Unavailable or pending input disables submission rather than exposing a separate Stop button. Stop preserves the draft and keeps private receipt-owned feedback across navigation until the operation ends. A cancellation acknowledgement does not mean cleanup finished: unresolved Stop requests inspect their exact operation, disclose observation failures, and permit deliberate retries after rejected or uncertain responses only when active status has been observed. No cancellation POST is automatically replayed, and an old receipt cannot stop its replacement. Inspection separates captured and next-Run configuration; configuration conflicts retain dirty patches against their original version. Markdown does not execute supplied HTML or automatically fetch remote images. GFM tables, static code highlighting, and complete Mermaid diagrams share light/dark styling and exact-source copy controls. Adjacent reasoning shares one disclosure; context summaries remain distinct collapsed activities. Retry input is hidden behind a quiet status, while terminal failures show a concise reason. Child inspection keeps tools collapsed and pages through the latest complete saved result independently of comments. Mobile composition uses one-line height and follows the visible keyboard viewport without rebuilding the shared editor.
 
-`tests/protocol_server.py` supplies an isolated real Python App with FunctionModel for Node protocol tests. Actual JavaScript Yjs replicas exercise HTTP admission, metadata, WS coediting and focused realtime together, without browsers, external models or user configuration. The normal Vitest command includes these tests alongside jsdom components and pure folds.
+`tests/protocol_server.py` supplies an isolated real Python App with FunctionModel for Node protocol tests. Actual JavaScript Yjs replicas exercise HTTP admission, metadata, WS coediting and focused realtime together, without browsers, external models or user configuration. The normal Vitest command includes these tests alongside jsdom components and pure folds. Prepare the checkout's Python environment once before running protocol tests:
+
+```sh
+uv sync --locked --package a13n-harness-ui --group test --no-default-groups
+uv run --locked --no-sync python packages/a13n-harness-ui/build_skills.py
+pnpm --dir frontend --filter a13n-harness-ui-webui run test --project=protocol
+```
+
+Each protocol fixture launches Python directly from the checkout's `.venv`. Set `A13N_WEBUI_TEST_PYTHON` to the absolute Python executable path when using a different prepared environment.
 
 ## Native Files and Changes
 

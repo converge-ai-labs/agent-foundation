@@ -107,6 +107,7 @@ def _report(*records: ModelUsageRecord | ProviderUsageRecord) -> HarnessEvent:
     )
 
 
+@pytest.mark.usefixtures("migrated_databases")
 async def test_projection_sums_each_token_counter_without_adding_subsets_to_totals(tmp_path: Path) -> None:
     counters = {
         "input_tokens": 100,
@@ -187,6 +188,7 @@ def test_legacy_acp_cache_coverage_is_independent_for_reads_and_writes() -> None
     assert (view.combined.unknown_cache_reads, view.combined.unknown_cache_writes) == (1, 1)
 
 
+@pytest.mark.usefixtures("migrated_databases")
 async def test_reports_terminal_and_receipts_deduplicate_across_root_inline_and_async_runs(tmp_path: Path) -> None:
     settings = StorageSettings(data_root=tmp_path)
     path = tmp_path / "metadata.sqlite3"
@@ -260,6 +262,7 @@ async def test_reports_terminal_and_receipts_deduplicate_across_root_inline_and_
         assert restored == snapshot
 
 
+@pytest.mark.usefixtures("migrated_databases")
 async def test_conflicting_usage_is_not_overwritten_and_chunk_is_atomic(tmp_path: Path) -> None:
     async with open_database(tmp_path / "metadata.sqlite3", StorageSettings(data_root=tmp_path)) as database:
         async with transaction(database.sessions) as session:
@@ -275,6 +278,7 @@ async def test_conflicting_usage_is_not_overwritten_and_chunk_is_atomic(tmp_path
         assert snapshot.combined.provider_costs == (("EUR", Decimal("0.2")),)
 
 
+@pytest.mark.usefixtures("migrated_databases")
 async def test_bounded_batches_keep_all_totals_and_recent_run_details(tmp_path: Path) -> None:
     async with open_database(tmp_path / "metadata.sqlite3", StorageSettings(data_root=tmp_path)) as database:
         async with transaction(database.sessions) as session:
@@ -347,6 +351,7 @@ async def test_startup_automatically_upgrades_populated_previous_revision_and_is
     migrator.verify_current()
 
 
+@pytest.mark.usefixtures("migrated_databases")
 async def test_usage_projection_survives_other_writers(tmp_path):
     settings = StorageSettings(data_root=tmp_path)
     async with open_database(tmp_path / "metadata.sqlite3", settings) as database:
@@ -365,6 +370,7 @@ async def test_usage_projection_survives_other_writers(tmp_path):
         assert current == await ThreadUsageRepository(database.sessions).snapshot(thread_id="thread-root")
 
 
+@pytest.mark.usefixtures("migrated_databases")
 async def test_legacy_and_auxiliary_records_reaggregate_without_repricing_or_context_pollution(tmp_path: Path) -> None:
     import json
 
@@ -438,6 +444,7 @@ async def test_legacy_and_auxiliary_records_reaggregate_without_repricing_or_con
         assert "Media understanding · view" in thread_usage_text(view, details=True)
 
 
+@pytest.mark.usefixtures("migrated_databases")
 async def test_auxiliary_group_overflow_preserves_all_scope_totals(tmp_path: Path) -> None:
     settings = StorageSettings(data_root=tmp_path)
     async with open_database(tmp_path / "metadata.sqlite3", settings) as database:
@@ -467,6 +474,7 @@ async def test_auxiliary_group_overflow_preserves_all_scope_totals(tmp_path: Pat
         assert await repository.latest_root_request(thread_id="thread-root") is None
 
 
+@pytest.mark.usefixtures("migrated_databases")
 @pytest.mark.parametrize("call_id", [None, "call_dispatch"])
 async def test_current_usage_identity_survives_transport_live_and_storage(tmp_path, call_id):
     from a13n_harness_ui.live import LiveEvent, model_usage
@@ -505,6 +513,7 @@ async def test_current_usage_identity_survives_transport_live_and_storage(tmp_pa
         assert await repository.latest_root_request(thread_id="thread-root") == record
 
 
+@pytest.mark.usefixtures("migrated_databases")
 async def test_usage_without_call_id_survives_transport_live_and_storage(tmp_path):
     from a13n_harness_ui.live import LiveEvent, model_usage
     from a13n_stream_protocol import HarnessAguiObserver
@@ -731,6 +740,7 @@ def test_packed_view_retains_currency_reported_name_and_explicit_zero_limits() -
     assert view.groups[0].reported_models == tuple(sorted(f"reported-{100 - i}" for i in range(32)))
 
 
+@pytest.mark.usefixtures("migrated_databases")
 async def test_earlier_scope_can_claim_an_id_and_root_context_ignores_child_winners(tmp_path) -> None:
     async with open_database(tmp_path / "metadata.sqlite3", StorageSettings(data_root=tmp_path)) as database:
         async with transaction(database.sessions) as session:
@@ -785,6 +795,7 @@ def test_latest_candidate_shadowing_falls_back_before_run_and_source_filtering(m
     assert usage_module._latest_root_from_rows(rows, run_id="other", row_cache=cache) is None
 
 
+@pytest.mark.usefixtures("migrated_databases")
 @pytest.mark.parametrize("new_already_cached", [False, True])
 async def test_old_same_revision_decode_cannot_displace_new_content(tmp_path, monkeypatch, new_already_cached):
     import threading
@@ -845,6 +856,7 @@ async def test_old_same_revision_decode_cannot_displace_new_content(tmp_path, mo
         assert dict((await reader.snapshot(thread_id="thr_root")).root.tokens)["input_tokens"] == 765
 
 
+@pytest.mark.usefixtures("migrated_databases")
 @pytest.mark.parametrize("publish_new_first", [False, True])
 async def test_old_pinned_read_reaching_cache_late_does_not_cancel_new_fill(tmp_path, monkeypatch, publish_new_first):
     import threading
@@ -914,6 +926,7 @@ async def test_old_pinned_read_reaching_cache_late_does_not_cancel_new_fill(tmp_
         assert not reader._row_cache._pending
 
 
+@pytest.mark.usefixtures("migrated_databases")
 async def test_context_uses_the_latest_metered_root_request(tmp_path):
     first, retry = _model(1), _model(3)
 
@@ -940,6 +953,7 @@ async def test_context_uses_the_latest_metered_root_request(tmp_path):
         assert (await repository.snapshot(thread_id="thr_root")).combined.model_requests == len(records)
 
 
+@pytest.mark.usefixtures("migrated_databases")
 async def test_latest_snapshots_replace_in_place_and_are_visible_to_another_engine(tmp_path):
     from a13n_harness import StateError
     from a13n_harness_ui.storage.models import ThreadUsageRecord
@@ -983,6 +997,7 @@ async def test_latest_snapshots_replace_in_place_and_are_visible_to_another_engi
             assert await session.scalar(select(func.count()).select_from(ThreadUsageRecord)) == 1
 
 
+@pytest.mark.usefixtures("migrated_databases")
 @pytest.mark.parametrize("cancel", [False, True])
 async def test_snapshot_preparation_leaves_writers_free_and_cancels_before_admission(tmp_path, monkeypatch, cancel):
     import threading
@@ -1043,6 +1058,7 @@ async def test_snapshot_preparation_leaves_writers_free_and_cancels_before_admis
             assert (await session.get(ThreadRecord, "thr_other")).starred
 
 
+@pytest.mark.usefixtures("migrated_databases")
 @pytest.mark.parametrize("populated", [False, True])
 async def test_prepared_snapshot_rechecks_an_independent_writer_without_losing_usage(tmp_path, monkeypatch, populated):
     import threading
@@ -1090,6 +1106,7 @@ async def test_prepared_snapshot_rechecks_an_independent_writer_without_losing_u
         assert (await writer.snapshot(thread_id="thr_root")).combined.model_requests == 3
 
 
+@pytest.mark.usefixtures("migrated_databases")
 async def test_snapshots_and_legacy_receipts_share_one_attribution_without_losing_child_usage(tmp_path):
     settings = StorageSettings(data_root=tmp_path)
     async with open_database(tmp_path / "metadata.sqlite3", settings) as database:
@@ -1120,6 +1137,7 @@ async def test_snapshots_and_legacy_receipts_share_one_attribution_without_losin
             await repository.save(thread_id="thr_child", snapshot=changed)
 
 
+@pytest.mark.usefixtures("migrated_databases")
 async def test_restore_uses_latest_accounting_without_changing_execution_history(tmp_path):
     from a13n_harness import HarnessState
     from a13n_harness.state import AgentContextStateSnapshot, CapabilityState
@@ -1211,6 +1229,7 @@ async def test_shipped_usage_payload_survives_upgrade_and_current_snapshot_updat
                 assert await session.scalar(select(ThreadRecord.title)) == "Retain me"
 
 
+@pytest.mark.usefixtures("migrated_databases")
 async def test_projection_pins_one_read_snapshot_during_concurrent_replacement(tmp_path, monkeypatch):
     import asyncio
 
@@ -1244,6 +1263,7 @@ async def test_projection_pins_one_read_snapshot_during_concurrent_replacement(t
         assert (await reader.snapshot(thread_id="thr_root")).combined.model_requests == 2
 
 
+@pytest.mark.usefixtures("migrated_databases")
 async def test_usage_queries_read_saved_envelope_metadata_without_sqlite_json_extraction(tmp_path):
     import json
 
@@ -1286,6 +1306,7 @@ async def test_usage_queries_read_saved_envelope_metadata_without_sqlite_json_ex
         assert envelope_reads == 0  # The validated worker decode reads timestamp and records together.
 
 
+@pytest.mark.usefixtures("migrated_databases")
 async def test_repeated_receipts_do_not_rescan_family_in_write_transaction(tmp_path):
     from sqlalchemy import event
 
@@ -1314,6 +1335,7 @@ async def test_repeated_receipts_do_not_rescan_family_in_write_transaction(tmp_p
         assert (await repository.snapshot(thread_id="thr_root")).combined.provider_receipts == 2
 
 
+@pytest.mark.usefixtures("migrated_databases")
 @pytest.mark.parametrize("older_write", [True, False])
 async def test_receipt_lookup_checks_covered_and_invalidated_scopes(tmp_path, older_write):
     from a13n_harness_ui.storage.models import ThreadUsageRecord
@@ -1356,6 +1378,7 @@ async def test_receipt_lookup_checks_covered_and_invalidated_scopes(tmp_path, ol
         assert view.descendants.provider_receipts == 0
 
 
+@pytest.mark.usefixtures("migrated_databases")
 @pytest.mark.parametrize("failure_kind, failures", [("timeout", 1), ("busy", 2), ("locked", 3)])
 async def test_reporter_retries_only_transient_failures_with_warning(
     tmp_path, monkeypatch, caplog, failures, failure_kind
@@ -1406,6 +1429,7 @@ async def test_reporter_retries_only_transient_failures_with_warning(
         assert (await repository.snapshot(thread_id="thr_root")).combined.model_requests == int(failures < 3)
 
 
+@pytest.mark.usefixtures("migrated_databases")
 @pytest.mark.parametrize("failure_kind", ["conflict", "disk", "cancelled"])
 async def test_reporter_does_not_retry_permanent_errors_or_cancellation(tmp_path, monkeypatch, failure_kind):
     import asyncio
@@ -1435,6 +1459,7 @@ async def test_reporter_does_not_retry_permanent_errors_or_cancellation(tmp_path
         assert len(attempts) == 1
 
 
+@pytest.mark.usefixtures("migrated_databases")
 async def test_harness_reporter_waits_for_writer_and_persists_once(tmp_path, caplog, monkeypatch):
     import asyncio
 
@@ -1476,6 +1501,7 @@ async def test_harness_reporter_waits_for_writer_and_persists_once(tmp_path, cap
         assert "Usage persistence completed slowly" in caplog.text
 
 
+@pytest.mark.usefixtures("migrated_databases")
 async def test_reporter_retries_commit_with_lost_acknowledgement_without_double_counting(tmp_path, monkeypatch):
     settings = StorageSettings(data_root=tmp_path)
     async with open_database(tmp_path / "metadata.sqlite3", settings) as database:

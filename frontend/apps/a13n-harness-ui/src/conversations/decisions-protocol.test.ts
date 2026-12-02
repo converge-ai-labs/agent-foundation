@@ -15,11 +15,14 @@ beforeAll(async () => {
   app = await startApp("--hitl");
   vi.stubGlobal("window", { location: { origin: app.origin } });
   transport = createTransport("test-only-key", () => {});
-}, 30000);
+});
 afterAll(async () => {
-  transport?.close();
-  await app?.close();
-  vi.unstubAllGlobals();
+  try {
+    transport?.close();
+    await app?.close();
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
 async function wait(receipt_id: string, status: string) {
   await vi.waitFor(
@@ -104,7 +107,7 @@ it("denies a reviewed shell without executing, then approves another exact reque
       ),
     ).toBeNull();
   }
-}, 30000);
+});
 
 it("rejects unknown requests and resumes a generic edited approval with real external and question responses", async () => {
   const { path, batch } = await pending("mixed decisions");
