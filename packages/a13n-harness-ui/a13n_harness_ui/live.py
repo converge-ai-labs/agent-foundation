@@ -13,7 +13,7 @@ from typing import Literal
 from uuid import uuid4
 
 from a13n_harness.usage import ModelUsageRecord
-from a13n_stream_protocol.display import Item, ItemPatch, StreamPosition
+from a13n_stream_protocol.display import Item, ItemPatch, ItemUpdate, StreamPosition
 from a13n_stream_protocol.fragments import fragment_custom_event
 from a13n_stream_protocol.observer import TOOL_PROGRESS_EVENT
 from ag_ui.core import (
@@ -39,7 +39,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, PrivateAttr, TypeA
 
 from a13n_harness_ui.display_history import DisplayPublication
 from a13n_harness_ui.errors import LivePresentationError
-from a13n_harness_ui.guest_tool_privacy import guest_changes, guest_item
+from a13n_harness_ui.guest_tool_privacy import guest_append_patch, guest_changes, guest_item
 from a13n_harness_ui.mcp_apps.models import AppReference
 from a13n_harness_ui.notification_origin import BrowserId
 from a13n_harness_ui.retained_size import retained_size
@@ -50,7 +50,14 @@ _DEFAULT_RING_SIZE = 1024
 _DEFAULT_SUBSCRIBER_BUFFER_SIZE = 512
 _MAX_EVENT_BYTES = 64 * 1024
 _IDLE_ROOT_BYTES = 2 * 1024 * 1024
+_ACTIVE_ROOT_RING_BYTES = 8 * 1024 * 1024
 _TERMINAL_STREAM_BYTES = 24 * 1024 * 1024
+_SIMPLE_DELTA_TYPES = frozenset({"TEXT_MESSAGE_CONTENT", "REASONING_MESSAGE_CONTENT", "TOOL_CALL_ARGS"})
+_SIMPLE_DELTA_KEYS = {
+    "TEXT_MESSAGE_CONTENT": frozenset({"type", "messageId", "delta", "timestamp"}),
+    "REASONING_MESSAGE_CONTENT": frozenset({"type", "messageId", "delta", "timestamp"}),
+    "TOOL_CALL_ARGS": frozenset({"type", "toolCallId", "delta", "timestamp"}),
+}
 
 
 class _StreamModel(BaseModel):
@@ -160,8 +167,69 @@ class _RootStream:
     items: dict[str, Item] = field(default_factory=dict)
     apps: dict[str, AppReference] = field(default_factory=dict)
     position: StreamPosition | None = None
+    _pending_appends: dict[tuple[str, str], list[str]] = field(default_factory=dict)
+    _pending_stream_id: dict[str, str] = field(default_factory=dict)
+
+    def clear(self) -> None:
+        self.items.clear()
+        self.apps.clear()
+        self._pending_appends.clear()
+        self._pending_stream_id.clear()
+
+    def set_item(self, item: Item) -> None:
+        self._pending_stream_id.pop(item.id, None)
+        self._pending_appends.pop((item.id, "text"), None)
+        self._pending_appends.pop((item.id, "arguments"), None)
+        self.items[item.id] = item
+
+    def append_fast(self, update: ItemUpdate) -> None:
+        key = update.id
+        if "last_stream_id" in update.fields:
+            self._pending_stream_id[key] = update.fields["last_stream_id"]
+        for suffix in update.append:
+            field_name = suffix.path[0]
+            buf_key = (key, field_name)
+            chunks = self._pending_appends.get(buf_key)
+            if chunks is None:
+                base = self.items[key].content.get(field_name)
+                chunks = [base, suffix.text] if isinstance(base, str) and base else [suffix.text]
+                self._pending_appends[buf_key] = chunks
+            else:
+                chunks.append(suffix.text)
+
+    def materialize_item(self, key: str) -> None:
+        pending_stream_id = self._pending_stream_id.pop(key, None)
+        updates: dict[str, JsonValue] = {}
+        for field_name in ("text", "arguments"):
+            chunks = self._pending_appends.pop((key, field_name), None)
+            if chunks is not None:
+                updates[field_name] = "".join(chunks)
+        if not updates and pending_stream_id is None:
+            return
+        item = self.items.get(key)
+        if item is None:
+            return
+        patch: dict[str, object] = {}
+        if pending_stream_id is not None:
+            patch["last_stream_id"] = pending_stream_id
+        if updates:
+            patch["content"] = {**item.content, **updates}
+        self.items[key] = item.model_copy(update=patch)
+
+    def materialize_all(self) -> None:
+        if not self._pending_stream_id and not self._pending_appends:
+            return
+        keys = set(self._pending_stream_id)
+        keys.update(key for key, _ in self._pending_appends)
+        for key in keys:
+            self.materialize_item(key)
+
+    def snapshot_items(self) -> dict[str, Item]:
+        self.materialize_all()
+        return self.items.copy()
 
     def capture(self, guest: bool = False) -> RootStreamReplay:
+        self.materialize_all()
         events = []
         checkpoints = set()
         for original in self.items.values():
@@ -413,12 +481,14 @@ class HarnessUiLiveHub:
         ring_size: int = _DEFAULT_RING_SIZE,
         subscriber_buffer_size: int = _DEFAULT_SUBSCRIBER_BUFFER_SIZE,
         idle_root_bytes: int = _IDLE_ROOT_BYTES,
+        active_root_ring_bytes: int = _ACTIVE_ROOT_RING_BYTES,
         terminal_stream_bytes: int = _TERMINAL_STREAM_BYTES,
     ) -> None:
-        if min(ring_size, subscriber_buffer_size, idle_root_bytes, terminal_stream_bytes) < 1:
+        if min(ring_size, subscriber_buffer_size, idle_root_bytes, active_root_ring_bytes, terminal_stream_bytes) < 1:
             raise ValueError("live hub bounds must be positive")
         self._epoch = epoch or f"live-{uuid4().hex}"
         self._ring: deque[LiveEvent] = deque(maxlen=ring_size)
+        self._ring_bytes = 0
         # Independent lineage retention: noisy roots cannot evict quiet roots.
         # The global ring remains for unscoped native observers. Both reference
         # the same detached events. Running/observed roots are pinned, with at
@@ -428,6 +498,7 @@ class HarnessUiLiveHub:
         self._root_ring_bytes: dict[str, int] = {}
         self._evicted_root_floor = 0
         self._idle_root_bytes = idle_root_bytes
+        self._active_root_ring_bytes = active_root_ring_bytes
         self._terminal_stream_bytes = terminal_stream_bytes
         self._ring_size = ring_size
         self._subscriber_buffer_size = subscriber_buffer_size
@@ -464,25 +535,39 @@ class HarnessUiLiveHub:
         if display is not None:
             if run_kind != "root":
                 raise ValueError("Compact baseline publication requires a root Run")
-            frames: list[tuple[AguiEvent, StreamPosition | None, ItemPatch | None]] = [
-                (
-                    _AGUI_ADAPTER.validate_python(observation.event),
-                    StreamPosition(attempt=display.position.attempt, sequence=observation.sequence),
-                    observation.item,
+            frames: list[
+                tuple[str, bool, StreamPosition | None, ItemPatch | None, tuple[dict[str, JsonValue] | None, bool]]
+            ] = []
+            for observation in display.observations:
+                event_type, is_progress, bounded = _prepare_display_event(observation.event)
+                frames.append(
+                    (
+                        event_type,
+                        is_progress,
+                        StreamPosition(attempt=display.position.attempt, sequence=observation.sequence),
+                        observation.item,
+                        bounded,
+                    )
                 )
-                for observation in display.observations
-            ]
-            frames.extend(
-                (_AGUI_ADAPTER.validate_python(observation.event), None, observation.item)
-                for observation in display.progress
-            )
+            for observation in display.progress:
+                event_type, is_progress, bounded = _prepare_display_event(observation.event)
+                frames.append((event_type, is_progress, None, observation.item, bounded))
             batches = [frames]
         else:
-            batches = [[(source, None, None)] for source in (*events, *supplements)]
-        for batch in batches:
-            prepared = [
-                (source, position, reference, _bounded_payload(source)) for source, position, reference in batch
+            batches = [
+                [
+                    (
+                        source.type.value,
+                        isinstance(source, CustomEvent) and source.name == TOOL_PROGRESS_EVENT,
+                        None,
+                        None,
+                        _bounded_payload(source),
+                    )
+                ]
+                for source in (*events, *supplements)
             ]
+        for batch in batches:
+            prepared = batch
             async with self._lock:
                 if self._closed:
                     return
@@ -501,12 +586,11 @@ class HarnessUiLiveHub:
                         else 1
                     )
                     if display.reset:
-                        current.items.clear()
-                        current.apps.clear()
+                        current.clear()
                     if display.reset or (display.observations and display.observations[0].sequence != expected):
                         # Without the preceding cut, discard the raw suffix and resume from the snapshot.
                         reset = CustomEvent(name="a13n.display.reset", value={})
-                        prepared = [(reset, None, None, _bounded_payload(reset))]
+                        prepared = [(reset.type.value, False, None, None, _bounded_payload(reset))]
                     publishing = current
                     prior = ChainMap({}, current.items)
                     current.position = display.position
@@ -520,7 +604,7 @@ class HarnessUiLiveHub:
                             for value in apps:
                                 reference = AppReference.model_validate(value, strict=False)
                                 current.apps[reference.app_id] = reference
-                for source, position, reference, (payload, omitted) in prepared:
+                for event_type, is_progress, position, reference, (payload, omitted) in prepared:
                     stale: list[_LiveSubscriber] = []
                     self._sequence += 1
                     event = LiveEvent(
@@ -532,24 +616,42 @@ class HarnessUiLiveHub:
                         thread_id=thread_id,
                         run_id=run_id,
                         execution_id=execution_id,
-                        event_type=source.type.value,
+                        event_type=event_type,
                         payload=payload,
                         payload_omitted=omitted,
                         display_position=position,
                         item=reference,
                     )
-                    is_progress = isinstance(source, CustomEvent) and source.name == TOOL_PROGRESS_EVENT
                     if prior is not None and reference is not None:
-                        changed, event._guest_item = guest_changes(prior, reference)
-                        if not is_progress:
-                            prior.update((item.id, item) for item in changed)
-                        if event._guest_item == reference:
-                            event._guest_item = reference
+                        assert publishing is not None
+                        fast_handled = False
+                        if not is_progress and len(reference.changes) == 1:
+                            only_change = reference.changes[0]
+                            if isinstance(only_change, ItemUpdate) and only_change.id not in prior.maps[0]:
+                                base_item = publishing.items.get(only_change.id)
+                                fast_handled, fast_guest = guest_append_patch(base_item, reference)
+                                if fast_handled:
+                                    publishing.append_fast(only_change)
+                                    event._guest_item = fast_guest
+                        if not fast_handled:
+                            for change in reference.changes:
+                                if isinstance(change, ItemUpdate):
+                                    publishing.materialize_item(change.id)
+                            changed, event._guest_item = guest_changes(prior, reference)
+                            if not is_progress:
+                                prior.update((item.id, item) for item in changed)
+                            if event._guest_item == reference:
+                                event._guest_item = reference
                     if not is_progress:
                         event._retained_bytes = retained_size(event)
-                        if event._guest_item is not reference:
+                        if event._guest_item is not None and event._guest_item is not reference:
                             event._retained_bytes += retained_size(event._guest_item)
+                        if len(self._ring) == self._ring_size:
+                            self._ring_bytes -= self._ring[0]._retained_bytes
                         self._ring.append(event)
+                        self._ring_bytes += event._retained_bytes
+                        while self._ring_bytes > self._active_root_ring_bytes and len(self._ring) > 1:
+                            self._ring_bytes -= self._ring.popleft()._retained_bytes
                         ring = self._root_rings.get(root_thread_id)
                         if ring is None:
                             ring = deque(maxlen=self._ring_size)
@@ -561,6 +663,10 @@ class HarnessUiLiveHub:
                             self._root_ring_bytes[root_thread_id] -= ring[0]._retained_bytes
                         ring.append(event)
                         self._root_ring_bytes[root_thread_id] += event._retained_bytes
+                        while self._root_ring_bytes[root_thread_id] > self._active_root_ring_bytes and len(ring) > 1:
+                            dropped = ring.popleft()
+                            self._root_floors[root_thread_id] = dropped.sequence
+                            self._root_ring_bytes[root_thread_id] -= dropped._retained_bytes
                         self._root_rings.move_to_end(root_thread_id)
                     for subscriber in chain(self._subscribers.get(None, ()), self._subscribers.get(root_thread_id, ())):
                         if is_progress:
@@ -585,7 +691,8 @@ class HarnessUiLiveHub:
                         self._discard_subscriber(subscriber)
                 if display is not None:
                     assert publishing is not None
-                    publishing.items.update((item.id, item) for item in display.items)
+                    for item in display.items:
+                        publishing.set_item(item)
                     if thread_id in self._terminal_streams:
                         self._retain_terminal(thread_id, publishing)
                 self._trim_root_rings()
@@ -611,6 +718,7 @@ class HarnessUiLiveHub:
             self._trim_root_rings()
 
     def _retain_terminal(self, thread_id: str, stream: _RootStream) -> None:
+        stream.materialize_all()
         self._terminal_streams[thread_id] = retained_size((stream.items, stream.apps, stream.position))
         self._terminal_streams.move_to_end(thread_id)
         size = sum(self._terminal_streams.values())
@@ -695,7 +803,15 @@ class HarnessUiLiveHub:
             # Items and parser continuations are replaced on publication. Freeze
             # their membership at the same cut as the queue, then encode off-loop.
             baseline = (
-                replace(root_stream, items=root_stream.items.copy(), apps={}) if root_stream and after is None else None
+                replace(
+                    root_stream,
+                    items=root_stream.snapshot_items(),
+                    apps={},
+                    _pending_appends={},
+                    _pending_stream_id={},
+                )
+                if root_stream and after is None
+                else None
             )
             del root_stream
         try:
@@ -1003,13 +1119,44 @@ class HarnessUiSummaryHub:
                 subscriber.receive.close()
 
 
+def _prepare_display_event(
+    event: dict[str, object],
+) -> tuple[str, bool, tuple[dict[str, JsonValue] | None, bool]]:
+    event_type = event.get("type")
+    if (
+        isinstance(event_type, str)
+        and event_type in _SIMPLE_DELTA_TYPES
+        and event.keys() <= _SIMPLE_DELTA_KEYS[event_type]
+        and isinstance(delta := event.get("delta"), str)
+    ):
+        id_key = "toolCallId" if event_type == "TOOL_CALL_ARGS" else "messageId"
+        identity = event.get(id_key)
+        if isinstance(identity, str) and _small_delta_payload(delta, identity):
+            ts = event.get("timestamp")
+            if ts is None or isinstance(ts, int):
+                return event_type, False, (dict(event), False)  # type: ignore[arg-type]
+    source = _AGUI_ADAPTER.validate_python(event)
+    return (
+        source.type.value,
+        isinstance(source, CustomEvent) and source.name == TOOL_PROGRESS_EVENT,
+        _bounded_payload(source),
+    )
+
+
+def _small_delta_payload(delta: str, identity: str) -> bool:
+    # A JSON code point takes at most six bytes (a control character escape).
+    return 6 * (len(delta) + len(identity)) + 256 <= _MAX_EVENT_BYTES
+
+
 def _bounded_payload(event: AguiEvent) -> tuple[dict[str, JsonValue] | None, bool]:
     if (
         isinstance(event, (TextMessageContentEvent, ReasoningMessageContentEvent, ToolCallArgsEvent))
         and event.raw_event is None
         and getattr(event, "metadata", None) is None
         and not event.model_extra
-        and len(event.delta) < 12000
+        and _small_delta_payload(
+            event.delta, event.tool_call_id if isinstance(event, ToolCallArgsEvent) else event.message_id
+        )
     ):
         return event.model_dump(mode="json", by_alias=True), False
     try:

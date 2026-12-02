@@ -475,16 +475,34 @@ class ThreadInspectionRecord(Base):
     message_count: Mapped[int] = mapped_column(Integer, nullable=False)
     turn_count: Mapped[int] = mapped_column(Integer, nullable=False)
     metadata_json: Mapped[str] = mapped_column(Text, nullable=False)
+    payload_bytes: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    accessed_at: Mapped[datetime | None] = mapped_column(UtcDateTime(), nullable=True, index=True)
 
 
 class TranscriptEntryRecord(Base):
     __tablename__ = "transcript_entry"
+    __table_args__ = (Index("ix_transcript_entry_title", "thread_id", "has_title_context", "position"),)
 
     thread_id: Mapped[str] = mapped_column(
         String(80), ForeignKey("thread_inspection.thread_id", ondelete="CASCADE"), primary_key=True
     )
     position: Mapped[int] = mapped_column(Integer, primary_key=True)
-    value_json: Mapped[str] = mapped_column(Text, nullable=False)
+    value_zstd: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    value_digest: Mapped[str] = mapped_column(String(32), nullable=False)
+    has_title_context: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=text("0"))
+
+
+class TranscriptToolCallRecord(Base):
+    """Narrow index from tool_call_id to transcript entry position within a Thread."""
+
+    __tablename__ = "transcript_tool_call"
+    __table_args__ = (Index("ix_transcript_tool_call_position", "thread_id", "position"),)
+
+    thread_id: Mapped[str] = mapped_column(
+        String(80), ForeignKey("thread_inspection.thread_id", ondelete="CASCADE"), primary_key=True
+    )
+    tool_call_id: Mapped[str] = mapped_column(String(256), primary_key=True)
+    position: Mapped[int] = mapped_column(Integer, primary_key=True)
 
 
 class TranscriptTurnRecord(Base):
@@ -609,7 +627,7 @@ class UsageModelRecord(Base):
 
 
 class ThreadUsageRecord(Base):
-    """First observed canonical usage contribution within one root Thread family."""
+    """First observed canonical usage scope or legacy fact header within one root Thread family."""
 
     __tablename__ = "thread_usage"
     __table_args__ = (
@@ -625,13 +643,45 @@ class ThreadUsageRecord(Base):
         String(80), ForeignKey("thread.thread_id", ondelete="CASCADE"), nullable=False, index=True
     )
     origin_thread_id: Mapped[str] = mapped_column(
-        String(80), ForeignKey("thread.thread_id", ondelete="CASCADE"), nullable=False
+        String(80), ForeignKey("thread.thread_id", ondelete="CASCADE"), nullable=False, index=True
     )
     record_id: Mapped[str] = mapped_column(String(128), nullable=False)
     run_id: Mapped[str] = mapped_column(String(256), nullable=False)
     descendant: Mapped[bool] = mapped_column(Boolean, nullable=False)
-    payload_json: Mapped[str] = mapped_column(Text, nullable=False)
+    # Compact UsageScope + observed_through JSON for scopes; NULL for legacy single-record facts.
+    scope_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     observed_at: Mapped[datetime] = mapped_column(UtcDateTime(), nullable=False)
+
+
+class ThreadUsageEntryRecord(Base):
+    """Normalized, Zstd-compressed usage contribution owned by one thread_usage header."""
+
+    __tablename__ = "thread_usage_entry"
+    __table_args__ = (
+        Index("ix_thread_usage_entry_root_record", "root_thread_id", "record_id", "usage_sequence"),
+        Index(
+            "ix_thread_usage_entry_root_run_primary",
+            "root_thread_id",
+            "run_id",
+            "is_root_primary",
+            "usage_sequence",
+            "ordinal",
+        ),
+        Index("ix_thread_usage_entry_root_primary", "root_thread_id", "is_root_primary", "usage_sequence", "ordinal"),
+    )
+
+    usage_sequence: Mapped[int] = mapped_column(
+        Integer, ForeignKey("thread_usage.sequence", ondelete="CASCADE"), primary_key=True
+    )
+    record_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    ordinal: Mapped[int] = mapped_column(Integer, nullable=False)
+    root_thread_id: Mapped[str] = mapped_column(String(80), nullable=False)
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    run_id: Mapped[str] = mapped_column(String(256), nullable=False)
+    agent_instance_id: Mapped[str] = mapped_column(String(256), nullable=False)
+    is_root_primary: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=text("0"))
+    summary_json: Mapped[str] = mapped_column(Text, nullable=False)
+    payload_zstd: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
 
 
 class UsageFactRecord(Base):

@@ -3,43 +3,44 @@
 from __future__ import annotations
 
 import sqlite3
-from collections import OrderedDict, defaultdict
-from collections.abc import Mapping, Sequence
+from collections import defaultdict
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal
 from functools import cache
-from hashlib import sha256
-from threading import Lock
 from time import monotonic
-from typing import TYPE_CHECKING, Annotated, Literal, NamedTuple
+from typing import TYPE_CHECKING, Annotated, NamedTuple
 
+import zstandard
 from a13n_harness import HarnessRunResultEvent, HarnessState
+from a13n_harness.errors import StateError
 from a13n_harness.events import HarnessEvent, HarnessExtensionEvent, UsageReportPayload
 from a13n_harness.pricing import get_current_pricing_catalog
 from a13n_harness.usage import (
     ModelUsageRecord,
     ProviderUsageRecord,
+    UsageDelta,
     UsageRecord,
+    UsageScope,
     UsageSnapshot,
     select_usage_snapshot,
+    validate_contribution,
 )
 from a13n_logging import get_logger
 from anyio import sleep, to_thread
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
-from sqlalchemy import DateTime, func, literal, or_, select, text, true, type_coerce, union_all
+from pydantic import Field, TypeAdapter
+from sqlalchemy import select, text
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.sql import Select
 
 from a13n_harness_ui.errors import StoreIntegrityError
 from a13n_harness_ui.model_presets import configured_price_entry
-from a13n_harness_ui.retained_size import retained_size
 
 from .database import DatabaseSessions, short_session, transaction
-from .models import ThreadRecord, ThreadUsageRecord, UsageFactRecord, UsageModelRecord
-from .usage_index import fact, index_facts, unpack_usage_row, usage_model
+from .models import ThreadRecord, ThreadUsageEntryRecord, ThreadUsageRecord, UsageModelRecord
+from .usage_index import StoredScopeHeader, fact, index_facts, usage_model
 
 if TYPE_CHECKING:
     from a13n_harness_ui.composition.models import ResolvedModelRecipe
@@ -58,44 +59,6 @@ _COUNTERS = (
     "output_audio_tokens",
     "cache_audio_read_tokens",
 )
-
-
-class _StoredSnapshot(BaseModel):
-    """Host observation time is not part of the portable accounting state."""
-
-    model_config = ConfigDict(extra="forbid")
-    kind: Literal["snapshot"] = "snapshot"
-    snapshot: UsageSnapshot
-    observed_through: datetime
-
-
-def _prepare_snapshot_write(
-    snapshot: UsageSnapshot, previous_payload: str | None
-) -> tuple[str, datetime, dict[str, ProviderUsageRecord], tuple[UsageRecord, ...]] | None:
-    """Validate and serialize detached values; never move the session to a worker."""
-    previous = None if previous_payload is None else _StoredSnapshot.model_validate_json(previous_payload).snapshot
-    if previous is not None and select_usage_snapshot(previous, snapshot).sequence == previous.sequence:
-        return None
-    # Retained receipts were checked on admission; selection forbids losing or changing them.
-    known = {record.record_id: record for record in previous.records} if previous is not None else {}
-    receipts = {
-        record.record_id: record
-        for record in snapshot.records
-        if isinstance(record, ProviderUsageRecord) and record.record_id not in known
-    }
-    now = datetime.now(UTC)
-    payload = _StoredSnapshot(snapshot=snapshot, observed_through=now).model_dump_json()
-    return payload, now, receipts, tuple(r for r in snapshot.records if known.get(r.record_id) != r)
-
-
-def _prepare_snapshot_facts(
-    snapshot: UsageSnapshot, previous_payload: str | None, index_all: bool
-) -> tuple[str, datetime, dict[str, ProviderUsageRecord], list[dict[str, object]]] | None:
-    prepared = _prepare_snapshot_write(snapshot, previous_payload)
-    if prepared is None:
-        return None
-    payload, now, receipts, changed = prepared
-    return payload, now, receipts, [fact(record) for record in (snapshot.records if index_all else changed)]
 
 
 @dataclass(frozen=True, slots=True)
@@ -356,199 +319,192 @@ class _Aggregation:
         )
 
 
-class _LatestCandidate(NamedTuple):
-    record_id: str
-    payload: str
+_SUMMARY = TypeAdapter(_Contribution)
+Ledger = ThreadUsageRecord
+Entry = ThreadUsageEntryRecord
 
 
-@dataclass(frozen=True, slots=True)
-class _DecodedUsageRow:
-    digest: bytes
-    revision: int
-    observed_through: datetime | None
-    records: tuple[_Contribution, ...]
-    latest: Mapping[str | None, _LatestCandidate]
-    retained_bytes: int
-
-
-def _qualifies_for_context(record: ModelUsageRecord, run_id: str | None = None) -> bool:
-    return (
-        record.source == "agent"
-        and record.usage_status != "unavailable"
-        and (run_id is None or record.run_id == run_id)
+def _summarize_record(record: UsageRecord) -> _Contribution:
+    if isinstance(record, ProviderUsageRecord):
+        return _ReceiptContribution(
+            record.record_id, record.run_id, record.agent_instance_id, record.usage.cost, record.usage.currency
+        )
+    usage = record.request_usage
+    unknown_read, unknown_write = unknown_acp_cache_counts(record)
+    return _ModelContribution(
+        record.record_id,
+        record.run_id,
+        record.agent_instance_id,
+        record.source,
+        record.model_id,
+        record.model_name,
+        record.model_id or usage_model(record, None)[1],
+        tuple(getattr(usage, counter) for counter in _COUNTERS),
+        usage.cost,
+        unknown_read,
+        unknown_write,
     )
 
 
-def _pack_usage_row(digest: bytes, payload_json: str) -> _DecodedUsageRow:
-    revision, observed_through, records = unpack_usage_row(payload_json)
-    contributions: list[_Contribution] = []
-    latest: dict[str | None, ModelUsageRecord] = {}
-    seen: set[str] = set()
-    for record in records:
-        if record.record_id in seen:
-            continue
-        seen.add(record.record_id)
-        if isinstance(record, ModelUsageRecord):
-            if _qualifies_for_context(record):
-                latest[record.run_id] = latest[None] = record
-            usage = record.request_usage
-            unknown_read, unknown_write = unknown_acp_cache_counts(record)
-            contributions.append(
-                _ModelContribution(
-                    record.record_id,
-                    record.run_id,
-                    record.agent_instance_id,
-                    record.source,
-                    record.model_id,
-                    record.model_name,
-                    record.model_id or usage_model(record, None)[1],
-                    (
-                        usage.input_tokens,
-                        usage.output_tokens,
-                        usage.cache_read_tokens,
-                        usage.cache_write_tokens,
-                        usage.input_audio_tokens,
-                        usage.output_audio_tokens,
-                        usage.cache_audio_read_tokens,
-                    ),
-                    usage.cost,
-                    unknown_read,
-                    unknown_write,
-                )
-            )
-        else:
-            contributions.append(
-                _ReceiptContribution(
-                    record.record_id, record.run_id, record.agent_instance_id, record.usage.cost, record.usage.currency
-                )
-            )
-
-    # Preserve complete latest responses without retaining mutable Pydantic graphs.
-    candidates: dict[str | None, _LatestCandidate] = {
-        run_id: _LatestCandidate(record.record_id, record.model_dump_json())
-        for run_id, record in latest.items()
-        if run_id is not None
+def encode_usage_entry(record: UsageRecord, ordinal: int, *, descendant: bool) -> dict[str, object]:
+    """Encode one canonical fact and its narrow, payload-independent summary contribution."""
+    return {
+        "record_id": record.record_id,
+        "ordinal": ordinal,
+        "kind": record.kind,
+        "run_id": record.run_id,
+        "agent_instance_id": record.agent_instance_id,
+        "is_root_primary": not descendant
+        and isinstance(record, ModelUsageRecord)
+        and record.source == "agent"
+        and record.usage_status != "unavailable",
+        "summary_json": _SUMMARY.dump_json(_summarize_record(record)).decode(),
+        "payload_zstd": zstandard.ZstdCompressor(level=1).compress(_RECORD.dump_json(record)),
     }
-    unscoped = latest.get(None)
-    if unscoped is not None:
-        candidates[None] = candidates[unscoped.run_id]
-    packed = tuple(contributions)
-    # Charge shared objects once within a row, independently of all other rows.
-    # The fixed overhead covers the row object, ledger key and LRU bookkeeping.
-    size = retained_size((digest, revision, observed_through, packed, candidates), count_once=True) + 256
-    return _DecodedUsageRow(digest, revision, observed_through, packed, candidates, size)
 
 
-@dataclass(slots=True)
-class _CachedUsageRow:
-    read_generation: int
-    value: _DecodedUsageRow
+def _decode_record(value: bytes) -> UsageRecord:
+    return _RECORD.validate_json(zstandard.ZstdDecompressor().decompress(value))
 
 
-class _UsageRowCache:
-    """Retain packed read contributions for the exact content of each ledger row."""
+def _scope_json(row: ThreadUsageRecord | None, thread_id: str) -> str | None:
+    if row is None:
+        return None
+    if row.origin_thread_id != thread_id or row.scope_json is None:
+        raise StoreIntegrityError("Usage scope changed its Host owner or kind.", code="usage_record_conflict")
+    return row.scope_json
 
-    def __init__(self, max_bytes: int = 16 * 1024 * 1024) -> None:
-        self._rows: OrderedDict[int, _CachedUsageRow] = OrderedDict()
-        self._pending: dict[int, int] = {}
-        self._generation = 0
-        self._bytes = 0
-        self._max_bytes = max_bytes
-        self._lock = Lock()
 
-    def start_read(self) -> int:
-        # Take the generation at SQL read admission, not when a worker happens
-        # to reach an individual row. Legacy in-place updates have no revision.
-        with self._lock:
-            self._generation += 1
-            return self._generation
+def _restore_snapshot(scope_json: str, values: Sequence[bytes]) -> UsageSnapshot:
+    header = StoredScopeHeader.model_validate_json(scope_json)
+    return UsageSnapshot(**dict(header.scope), records=tuple(_decode_record(value) for value in values))
 
-    def decode(self, sequence: int, payload_json: str, read_generation: int | None = None) -> _DecodedUsageRow:
-        generation = self.start_read() if read_generation is None else read_generation
-        with self._lock:
-            if generation > self._pending.get(sequence, 0):
-                self._pending[sequence] = generation
-        try:
-            digest = sha256(payload_json.encode()).digest()
-            with self._lock:
-                cached = self._hit(sequence, digest, generation)
-                if cached is not None:
-                    return cached
 
-            row = _pack_usage_row(digest, payload_json)
-            with self._lock:
-                cached = self._hit(sequence, digest, generation)
-                if cached is not None:
-                    return cached
-                entry = self._rows.get(sequence)
-                if self._pending.get(sequence) != generation or (
-                    entry is not None and (generation < entry.read_generation or row.revision < entry.value.revision)
+def _prepare_scope_write(
+    scope: UsageScope,
+    records: tuple[UsageRecord, ...],
+    previous_json: str | None,
+    prior_entries: Sequence[tuple[int, bytes]],
+    descendant: bool,
+    after_sequence: int | None,
+    index_all: bool = False,
+) -> tuple[StoredScopeHeader, list[dict[str, object]], dict[str, ProviderUsageRecord], list[dict[str, object]]] | None:
+    previous = StoredScopeHeader.model_validate_json(previous_json) if previous_json is not None else None
+    known: dict[str, tuple[int, UsageRecord]] = {}
+    for ordinal, value in prior_entries:
+        record = _decode_record(value)
+        known[record.record_id] = (ordinal, record)
+    stored_sequence = previous.scope.sequence if previous else 0
+    if after_sequence is None:
+        if previous is not None:
+            if scope.sequence == stored_sequence:
+                if (
+                    scope != previous.scope
+                    or len(records) != len(known)
+                    or any((prior := known.get(record.record_id)) is None or prior[1] != record for record in records)
                 ):
-                    return row
-                if entry is not None:
-                    del self._rows[sequence]
-                    self._bytes -= entry.value.retained_bytes
-                if row.retained_bytes <= self._max_bytes:
-                    self._rows[sequence] = _CachedUsageRow(generation, row)
-                    self._bytes += row.retained_bytes
-                    while self._bytes > self._max_bytes or len(self._rows) > 4096:
-                        _, evicted = self._rows.popitem(last=False)
-                        self._bytes -= evicted.value.retained_bytes
-            return row
-        finally:
-            with self._lock:
-                if self._pending.get(sequence) == generation:
-                    del self._pending[sequence]
-
-    def _hit(self, sequence: int, digest: bytes, generation: int) -> _DecodedUsageRow | None:
-        entry = self._rows.get(sequence)
-        if entry is None or entry.value.digest != digest:
+                    raise StateError("Usage snapshot sequence has conflicting facts.", code="usage_state_conflict")
+                return None
+            current = UsageSnapshot(**dict(scope), records=records)
+            old = UsageSnapshot(**dict(previous.scope), records=tuple(record for _, record in known.values()))
+            if select_usage_snapshot(old, current).sequence == stored_sequence:
+                return None
+    elif after_sequence > stored_sequence:
+        raise StateError("Usage delta starts after the stored sequence.", code="usage_state_conflict")
+    elif previous is not None:
+        identity = {"usage_id", "thread_id", "run_id", "agent_instance_id", "parent_agent_instance_id", "delegation_id"}
+        if scope.model_dump(include=identity) != previous.scope.model_dump(include=identity):
+            raise StateError("Usage snapshot owner does not match.", code="usage_state_mismatch")
+        if scope.sequence == stored_sequence:
+            if scope != previous.scope or any(
+                record.record_id not in known or record != known[record.record_id][1] for record in records
+            ):
+                raise StateError("Usage delta sequence has conflicting facts.", code="usage_state_conflict")
             return None
-        if generation >= entry.read_generation:
-            entry.read_generation = generation
-            self._rows.move_to_end(sequence)
-        return entry.value
+        older = scope.sequence < stored_sequence
+        earlier_calls, later_calls = (
+            (scope.tool_calls, previous.scope.tool_calls) if older else (previous.scope.tool_calls, scope.tool_calls)
+        )
+        if later_calls < earlier_calls:
+            raise StateError("Usage snapshot lost observed tool calls.", code="usage_state_conflict")
+        for record in records:
+            prior = known.get(record.record_id)
+            if prior is None:
+                if older:
+                    raise StateError("Usage snapshot lost an observed contribution.", code="usage_state_conflict")
+            elif older:
+                validate_contribution(record, prior[1])
+            else:
+                validate_contribution(prior[1], record)
+        if older:
+            return None
+
+    next_ordinal = 0 if previous is None else previous.record_count
+    values: list[dict[str, object]] = []
+    receipts: dict[str, ProviderUsageRecord] = {}
+    facts: list[dict[str, object]] = []
+    for record in records:
+        prior = known.get(record.record_id)
+        if prior is None:
+            ordinal = next_ordinal
+            next_ordinal += 1
+        else:
+            ordinal = prior[0]
+        if prior is not None and (ordinal, record) == prior:
+            if index_all:
+                facts.append(fact(record))
+            continue
+        values.append(encode_usage_entry(record, ordinal, descendant=descendant))
+        facts.append(fact(record))
+        if prior is None and isinstance(record, ProviderUsageRecord):
+            receipts[record.record_id] = record
+    return (
+        StoredScopeHeader(scope=scope, observed_through=datetime.now(UTC), record_count=next_ordinal),
+        values,
+        receipts,
+        facts,
+    )
 
 
-def _latest_root_from_rows(
-    raw_rows: Sequence[tuple[int, str]],
-    *,
-    run_id: str | None,
-    row_cache: _UsageRowCache,
-    read_generation: int | None = None,
-) -> ModelUsageRecord | None:
-    generation = row_cache.start_read() if read_generation is None else read_generation
-    seen: set[str] = set()
-    latest: str | ModelUsageRecord | None = None
-    for sequence, payload_json in raw_rows:
-        row = row_cache.decode(sequence, payload_json, generation)
-        candidate = row.latest.get(run_id)
-        if candidate is not None:
-            if candidate.record_id in seen:
-                # An earlier row owns this ID. Replay just this row so another
-                # qualifying contribution can win without changing ledger order.
-                _, _, records = unpack_usage_row(payload_json)
-                for record in records:
-                    if record.record_id in seen:
-                        continue
-                    seen.add(record.record_id)
-                    if isinstance(record, ModelUsageRecord) and _qualifies_for_context(record, run_id):
-                        latest = record
-                continue
-            latest = candidate.payload
-        seen.update(record.record_id for record in row.records)
-    return ModelUsageRecord.model_validate_json(latest) if isinstance(latest, str) else latest
+async def _write_entries(
+    session: AsyncSession, root_id: str, sequence: int, values: Sequence[dict[str, object]]
+) -> None:
+    if not values:
+        return
+    table = Entry.metadata.tables[Entry.__tablename__]
+    statement = insert(table)
+    statement = statement.on_conflict_do_update(
+        index_elements=["usage_sequence", "record_id"],
+        set_={column.name: statement.excluded[column.name] for column in table.c if not column.primary_key},
+    )
+    await session.execute(statement, [dict(value, root_thread_id=root_id, usage_sequence=sequence) for value in values])
+
+
+def _winning_entry(*, root_only: bool = False):
+    # Deduplicate before applying model/source filters. Context reads choose only
+    # among root scopes; the family summary includes descendant winners as well.
+    earlier = Entry.__table__.alias("earlier_usage_entry")
+    prior = (
+        select(1)
+        .select_from(earlier)
+        .where(
+            earlier.c.root_thread_id == Entry.root_thread_id,
+            earlier.c.record_id == Entry.record_id,
+            earlier.c.usage_sequence < Entry.usage_sequence,
+        )
+    )
+    if root_only:
+        owner = Ledger.__table__.alias("earlier_usage_scope")
+        prior = prior.join(owner, owner.c.sequence == earlier.c.usage_sequence).where(owner.c.descendant.is_(False))
+    return ~prior.exists()
 
 
 def _build_usage_snapshot(
     thread_id: str,
-    raw_rows: Sequence[tuple[int, bool, str, datetime]],
+    raw_rows: Sequence[tuple[int, bool, str, datetime, str | None]],
     recipe_rows: Sequence[tuple[str, str | None, str | None]],
     model_identities: Mapping[str, tuple[str, str]] | None,
-    row_cache: _UsageRowCache,
-    read_generation: int | None = None,
 ) -> ThreadUsageView:
-    generation = row_cache.start_read() if read_generation is None else read_generation
     catalog = get_current_pricing_catalog()
 
     @cache
@@ -558,19 +514,18 @@ def _build_usage_snapshot(
 
     recipes = {recipe_id: (model_id, route) for recipe_id, model_id, route in recipe_rows}
     deduped: list[tuple[int, bool, _Contribution, datetime, datetime]] = []
-    seen: set[str] = set()
     run_last_seq: dict[str, int] = {}
-    for sequence, descendant, payload_json, observed_at in raw_rows:
-        row = row_cache.decode(sequence, payload_json, generation)
-        effective_through = row.observed_through or observed_at
-        for record in row.records:
-            if record.record_id in seen:
-                continue
-            seen.add(record.record_id)
-            deduped.append((sequence, descendant, record, observed_at, effective_through))
-            previous_seq = run_last_seq.get(record.run_id)
-            if previous_seq is None or sequence > previous_seq:
-                run_last_seq[record.run_id] = sequence
+    through_by_scope: dict[int, datetime] = {}
+    for sequence, descendant, summary_json, observed_at, scope_json in raw_rows:
+        effective_through = through_by_scope.get(sequence)
+        if effective_through is None:
+            effective_through = (
+                StoredScopeHeader.model_validate_json(scope_json).observed_through if scope_json else observed_at
+            )
+            through_by_scope[sequence] = effective_through
+        record = _SUMMARY.validate_json(summary_json)
+        deduped.append((sequence, descendant, record, observed_at, effective_through))
+        run_last_seq[record.run_id] = sequence
 
     recent_runs = dict(sorted(run_last_seq.items(), key=lambda item: (-item[1], item[0]))[:_GROUPS])
     models = dict(model_identities or {})
@@ -594,85 +549,6 @@ def _build_usage_snapshot(
     return aggregate.view(thread_id, models)
 
 
-def _contributions(root_id: str | Select[tuple[str]], *, root_only: bool = False, record_ids: tuple[str, ...] = ()):
-    """Flatten current scopes and legacy facts, retaining the first receipt attribution."""
-    # Extract envelope metadata once per scope, not once per contribution.
-    # Without materialization SQLite flattens the CTE and reparses a complete
-    # growing snapshot for each record, making these reads quadratic.
-    scope_predicates = [
-        ThreadUsageRecord.root_thread_id == root_id
-        if isinstance(root_id, str)
-        else ThreadUsageRecord.root_thread_id.in_(root_id),
-    ]
-    if root_only:
-        scope_predicates.append(ThreadUsageRecord.descendant.is_(False))
-    if record_ids:
-        known_winner = select(UsageFactRecord.sequence).where(
-            UsageFactRecord.root_thread_id == root_id
-            if isinstance(root_id, str)
-            else UsageFactRecord.root_thread_id.in_(root_id),
-            UsageFactRecord.record_id.in_(record_ids),
-        )
-        # The migration trigger invalidates coverage when an older App replaces
-        # payload_json. Such scopes can introduce an earlier winner than the index.
-        scope_predicates.append(
-            or_(ThreadUsageRecord.indexed_through.is_(None), ThreadUsageRecord.sequence.in_(known_winner))
-        )
-    scopes = (
-        select(
-            ThreadUsageRecord.sequence,
-            ThreadUsageRecord.root_thread_id,
-            ThreadUsageRecord.descendant,
-            ThreadUsageRecord.payload_json,
-            ThreadUsageRecord.observed_at,
-            func.json_extract(ThreadUsageRecord.payload_json, "$.kind").label("kind"),
-            type_coerce(
-                func.json_extract(ThreadUsageRecord.payload_json, "$.observed_through"), DateTime(timezone=True)
-            ).label("observed_through"),
-        )
-        .where(*scope_predicates)
-        .cte("usage_scopes")
-        .prefix_with("MATERIALIZED")
-    )
-    table = scopes.c
-    entries = func.json_each(table.payload_json, "$.snapshot.records").table_valued("key", "value")
-    legacy = select(
-        table.sequence,
-        table.root_thread_id,
-        literal(0).label("ordinal"),
-        table.descendant,
-        table.payload_json.label("payload"),
-        table.observed_at,
-        table.observed_at.label("observed_through"),
-    ).where(table.kind != "snapshot")
-    current = (
-        select(
-            table.sequence,
-            table.root_thread_id,
-            entries.c.key.label("ordinal"),
-            table.descendant,
-            entries.c.value.label("payload"),
-            table.observed_at,
-            table.observed_through,
-        )
-        .select_from(scopes)
-        .join(entries, true())
-        .where(table.kind == "snapshot")
-    )
-    facts = union_all(legacy, current).cte("usage_contributions")
-    identity = func.json_extract(facts.c.payload, "$.record_id")
-    rank = select(
-        facts,
-        func.row_number()
-        .over(partition_by=(facts.c.root_thread_id, identity), order_by=(facts.c.sequence, facts.c.ordinal))
-        .label("position"),
-    )
-    if record_ids:
-        rank = rank.where(identity.in_(record_ids))
-    ranked = rank.cte("distinct_usage")
-    return select(ranked).where(ranked.c.position == 1).subquery()
-
-
 @dataclass(frozen=True)
 class ThreadUsageReporter:
     repository: ThreadUsageRepository
@@ -680,12 +556,23 @@ class ThreadUsageReporter:
     configured: Mapping[str, ResolvedModelRecipe] = field(default_factory=dict)
 
     async def report(self, snapshot: UsageSnapshot) -> None:
-        """Own transient storage retries; queueing is cancellable, admitted commits settle."""
-        # Inline child scopes have their own Harness Thread, but belong to this Host root.
+        await self._retry(
+            snapshot,
+            lambda: self.repository.save(thread_id=self.thread_id, snapshot=snapshot, configured=self.configured),
+        )
+
+    async def report_delta(self, delta: UsageDelta) -> None:
+        await self._retry(
+            delta.scope,
+            lambda: self.repository.save_delta(thread_id=self.thread_id, delta=delta, configured=self.configured),
+        )
+
+    async def _retry(self, scope: UsageScope, save: Callable[[], Awaitable[None]]) -> None:
+        """Queueing is cancellable; admitted SQLite commits settle before returning."""
         started = monotonic()
         for attempt in range(1, 4):
             try:
-                await self.repository.save(thread_id=self.thread_id, snapshot=snapshot, configured=self.configured)
+                await save()
             except (TimeoutError, OperationalError) as exc:
                 if isinstance(exc, OperationalError) and not (
                     isinstance(exc.orig, sqlite3.OperationalError)
@@ -696,8 +583,8 @@ class ThreadUsageReporter:
                     "Usage persistence attempt timed out or was busy",
                     extra={
                         "thread_id": self.thread_id,
-                        "usage_id": snapshot.usage_id,
-                        "usage_sequence": snapshot.sequence,
+                        "usage_id": scope.usage_id,
+                        "usage_sequence": scope.sequence,
                         "attempt": attempt,
                         "elapsed_seconds": monotonic() - started,
                         "retrying": attempt < 3,
@@ -714,8 +601,8 @@ class ThreadUsageReporter:
                         "Usage persistence completed slowly",
                         extra={
                             "thread_id": self.thread_id,
-                            "usage_id": snapshot.usage_id,
-                            "usage_sequence": snapshot.sequence,
+                            "usage_id": scope.usage_id,
+                            "usage_sequence": scope.sequence,
                             "elapsed_seconds": elapsed,
                         },
                     )
@@ -725,7 +612,6 @@ class ThreadUsageReporter:
 class ThreadUsageRepository:
     def __init__(self, sessions: DatabaseSessions) -> None:
         self._sessions = sessions
-        self._row_cache = _UsageRowCache()
 
     async def observe(self, *, thread_id: str, item: object) -> None:
         """Consume canonical events, not lossy UI summaries or inclusive RunUsage."""
@@ -760,71 +646,100 @@ class ThreadUsageRepository:
     async def save(
         self, *, thread_id: str, snapshot: UsageSnapshot, configured: Mapping[str, ResolvedModelRecipe] | None = None
     ) -> None:
-        """Prepare outside the writer queue, then compare and publish atomically."""
+        await self._save_scope(thread_id, snapshot.scope, snapshot.records, configured, after_sequence=None)
+
+    async def save_delta(
+        self, *, thread_id: str, delta: UsageDelta, configured: Mapping[str, ResolvedModelRecipe] | None = None
+    ) -> None:
+        await self._save_scope(thread_id, delta.scope, delta.records, configured, after_sequence=delta.after_sequence)
+
+    async def _save_scope(
+        self,
+        thread_id: str,
+        scope: UsageScope,
+        records: tuple[UsageRecord, ...],
+        configured: Mapping[str, ResolvedModelRecipe] | None,
+        *,
+        after_sequence: int | None,
+    ) -> None:
         async with short_session(self._sessions) as session:
             root_id = await self._root_id(session, thread_id)
-        query = select(ThreadUsageRecord).where(
-            ThreadUsageRecord.root_thread_id == root_id,
-            ThreadUsageRecord.record_id == snapshot.usage_id,
-        )
+        query = select(Ledger).where(Ledger.root_thread_id == root_id, Ledger.record_id == scope.usage_id)
+        descendant = thread_id != root_id or scope.parent_agent_instance_id is not None
+        ids = tuple(record.record_id for record in records)
         while True:
             async with short_session(self._sessions) as session:
-                previous = await session.scalar(query)
-                if previous is not None and previous.origin_thread_id != thread_id:
-                    raise StoreIntegrityError("Usage scope changed its Host owner.", code="usage_record_conflict")
-                previous_payload = None if previous is None else previous.payload_json
-            # Validation and serialization grow with the ledger. Neither a connection
-            # nor SQLite's single writer may be held while that worker runs.
+                await session.execute(text("BEGIN"))
+                row = await session.scalar(query)
+                previous_json = _scope_json(row, thread_id)
+                index_all = after_sequence is None and (row is None or row.indexed_through is None)
+                prior_entries: list[tuple[int, bytes]] = []
+                if row is not None:
+                    entries = select(Entry.ordinal, Entry.payload_zstd).where(Entry.usage_sequence == row.sequence)
+                    if after_sequence is None:
+                        prior_entries.extend((await session.execute(entries.order_by(Entry.ordinal))).tuples().all())
+                    else:
+                        for start in range(0, len(ids), _BATCH):
+                            prior_entries.extend(
+                                (await session.execute(entries.where(Entry.record_id.in_(ids[start : start + _BATCH]))))
+                                .tuples()
+                                .all()
+                            )
             prepared = await to_thread.run_sync(
-                _prepare_snapshot_facts,
-                snapshot,
-                previous_payload,
-                previous is None or previous.indexed_through is None,
+                _prepare_scope_write,
+                scope,
+                records,
+                previous_json,
+                prior_entries,
+                descendant,
+                after_sequence,
+                index_all,
             )
             if prepared is None:
                 return
-            payload, now, receipts, facts_to_publish = prepared
+            header, values, receipts, facts_to_publish = prepared
+            now = header.observed_through
             async with transaction(self._sessions) as session:
                 row = await session.scalar(query)
-                if row is not None and row.origin_thread_id != thread_id:
-                    raise StoreIntegrityError("Usage scope changed its Host owner.", code="usage_record_conflict")
-                if (None if row is None else row.payload_json) != previous_payload:
-                    # Another App may have advanced the scope during preparation.
-                    # Release the writer before comparing its newer accounting state.
+                if _scope_json(row, thread_id) != previous_json:
                     continue
-                # A provider receipt may be returned by several independent scopes.
-                # Check new IDs under the writer lock and charge their first owner only.
-                if receipts:
-                    ids = tuple(receipts)
-                    for start in range(0, len(ids), _BATCH):
-                        facts = _contributions(root_id, record_ids=ids[start : start + _BATCH])
-                        payloads = await session.scalars(select(facts.c.payload))
-                        for prior_payload in payloads:
-                            prior = _RECORD.validate_json(prior_payload)
-                            if (
-                                not isinstance(prior, ProviderUsageRecord)
-                                or prior.usage != receipts[prior.record_id].usage
-                            ):
-                                raise StoreIntegrityError("A receipt changed its facts.", code="usage_record_conflict")
+                if after_sequence is None and row is not None and row.indexed_through is None and not index_all:
+                    continue
+                await self._check_receipts(session, root_id, receipts)
+                if configured:
+                    await self.index_models(session, configured)
+                full_coverage = row is None or row.indexed_through is not None or index_all
                 if row is None:
-                    if configured:
-                        await self.index_models(session, configured)
-                    row = ThreadUsageRecord(
+                    row = Ledger(
                         root_thread_id=root_id,
                         origin_thread_id=thread_id,
-                        record_id=snapshot.usage_id,
-                        run_id=snapshot.run_id,
-                        descendant=thread_id != root_id or snapshot.parent_agent_instance_id is not None,
-                        payload_json=payload,
+                        record_id=scope.usage_id,
+                        run_id=scope.run_id,
+                        descendant=descendant,
                         observed_at=now,
                     )
                     session.add(row)
-                else:
-                    row.payload_json = payload
-                row.indexed_through = now
+                row.scope_json = header.model_dump_json()
+                if full_coverage:
+                    row.indexed_through = now
                 await session.flush()
+                await _write_entries(session, root_id, row.sequence, values)
                 await index_facts(session, row.sequence, root_id, facts_to_publish)
             return
+
+    @staticmethod
+    async def _check_receipts(session: AsyncSession, root_id: str, receipts: Mapping[str, ProviderUsageRecord]) -> None:
+        ids = tuple(receipts)
+        for start in range(0, len(ids), _BATCH):
+            values = await session.scalars(
+                select(Entry.payload_zstd).where(
+                    Entry.root_thread_id == root_id, Entry.record_id.in_(ids[start : start + _BATCH]), _winning_entry()
+                )
+            )
+            for value in values:
+                record = _decode_record(value)
+                if not isinstance(record, ProviderUsageRecord) or record.usage != receipts[record.record_id].usage:
+                    raise StoreIntegrityError("A receipt changed its facts.", code="usage_record_conflict")
 
     @staticmethod
     async def index_models(session: AsyncSession, models: Mapping[str, ResolvedModelRecipe]) -> None:
@@ -845,42 +760,65 @@ class ThreadUsageRepository:
         """Overlay accounting ahead of the selected execution checkpoint before a true resume."""
         previous = UsageSnapshot.from_state(state)
         if previous is None:
-            # Shipped checkpoints predate accounting state. Preserve execution recovery,
-            # starting fresh accounting while leaving their legacy facts untouched.
             return state
         async with short_session(self._sessions) as session:
+            await session.execute(text("BEGIN"))
             root_id = await self._root_id(session, thread_id)
-            payload = await session.scalar(
-                select(ThreadUsageRecord.payload_json).where(
-                    ThreadUsageRecord.root_thread_id == root_id,
-                    ThreadUsageRecord.origin_thread_id == thread_id,
-                    ThreadUsageRecord.record_id == previous.usage_id,
+            row = await session.scalar(
+                select(Ledger).where(Ledger.root_thread_id == root_id, Ledger.record_id == previous.usage_id)
+            )
+            scope_json = _scope_json(row, thread_id)
+            values = (
+                ()
+                if row is None
+                else tuple(
+                    await session.scalars(
+                        select(Entry.payload_zstd).where(Entry.usage_sequence == row.sequence).order_by(Entry.ordinal)
+                    )
                 )
             )
-        return state if payload is None else _StoredSnapshot.model_validate_json(payload).snapshot.restore(state)
+        if scope_json is None:
+            # A resumed ledger acknowledges the checkpoint's sequence; seed that
+            # baseline before its first delta when no report reached the store.
+            await self.save(thread_id=thread_id, snapshot=previous)
+            return state
+        restored = await to_thread.run_sync(_restore_snapshot, scope_json, values)
+        if restored.sequence < previous.sequence:
+            await self.save(thread_id=thread_id, snapshot=previous)
+        return await to_thread.run_sync(restored.restore, state)
 
     async def append(self, *, thread_id: str, records: tuple[UsageRecord, ...]) -> None:
         if not records:
             return
         if len(records) > _BATCH:
             raise ValueError("Usage writes are limited to 128 records per transaction.")
-        async with transaction(self._sessions) as session:
+        async with short_session(self._sessions) as session:
             root_id = await self._root_id(session, thread_id)
-            for record in records:
-                existing = await session.scalar(
-                    select(ThreadUsageRecord).where(
-                        ThreadUsageRecord.root_thread_id == root_id,
-                        ThreadUsageRecord.record_id == record.record_id,
-                    )
+        prepared = await to_thread.run_sync(
+            lambda: [
+                encode_usage_entry(
+                    record, 0, descendant=(thread_id != root_id or record.parent_agent_instance_id is not None)
                 )
-                payload = existing.payload_json if existing is not None else None
-                if payload is None:
-                    # A no-state terminal may repeat a fact already delivered in a scope.
-                    facts = _contributions(root_id, record_ids=(record.record_id,))
-                    payload = await session.scalar(select(facts.c.payload))
-                if payload is not None:
-                    prior = _RECORD.validate_json(payload)
-                    # Provider receipt identity is global to a family; attribution is first-observed.
+                for record in records
+            ]
+        )
+        async with transaction(self._sessions) as session:
+            for record, value in zip(records, prepared, strict=True):
+                header = await session.scalar(
+                    select(Ledger).where(Ledger.root_thread_id == root_id, Ledger.record_id == record.record_id)
+                )
+                if header is not None and header.scope_json is not None:
+                    raise StoreIntegrityError("A usage identity is already a scope.", code="usage_record_conflict")
+                query = select(Entry.payload_zstd).where(
+                    Entry.root_thread_id == root_id, Entry.record_id == record.record_id
+                )
+                if header is not None:
+                    query = query.where(Entry.usage_sequence == header.sequence)
+                else:
+                    query = query.order_by(Entry.usage_sequence).limit(1)
+                existing = await session.scalar(query)
+                if existing is not None:
+                    prior = _decode_record(existing)
                     same = prior == record
                     if isinstance(prior, ProviderUsageRecord) and isinstance(record, ProviderUsageRecord):
                         same = prior.usage == record.usage
@@ -890,18 +828,18 @@ class ThreadUsageRepository:
                         )
                     continue
                 now = datetime.now(UTC)
-                row = ThreadUsageRecord(
+                row = Ledger(
                     root_thread_id=root_id,
                     origin_thread_id=thread_id,
                     record_id=record.record_id,
                     run_id=record.run_id,
                     descendant=thread_id != root_id or record.parent_agent_instance_id is not None,
-                    payload_json=record.model_dump_json(),
                     observed_at=now,
                     indexed_through=now,
                 )
                 session.add(row)
                 await session.flush()
+                await _write_entries(session, root_id, row.sequence, [value])
                 await index_facts(session, row.sequence, root_id, [fact(record)])
 
     async def model_records(
@@ -910,64 +848,63 @@ class ThreadUsageRepository:
         """Restore a resumed Agent's model budget across foreground and detached scopes."""
         async with short_session(self._sessions) as session:
             root_id = await self._root_id(session, thread_id)
-            facts = _contributions(root_id)
-            payloads = await session.scalars(
-                select(facts.c.payload).where(
-                    func.json_extract(facts.c.payload, "$.kind") == "model",
-                    func.json_extract(facts.c.payload, "$.run_id") == run_id,
-                    func.json_extract(facts.c.payload, "$.agent_instance_id") == agent_instance_id,
+            values = tuple(
+                await session.scalars(
+                    select(Entry.payload_zstd)
+                    .where(
+                        Entry.root_thread_id == root_id,
+                        Entry.kind == "model",
+                        Entry.run_id == run_id,
+                        Entry.agent_instance_id == agent_instance_id,
+                        _winning_entry(),
+                    )
+                    .order_by(Entry.usage_sequence, Entry.ordinal)
                 )
             )
-            return tuple(ModelUsageRecord.model_validate_json(payload) for payload in payloads)
+        return await to_thread.run_sync(
+            lambda: tuple(
+                ModelUsageRecord.model_validate_json(zstandard.ZstdDecompressor().decompress(value)) for value in values
+            )
+        )
 
     async def latest_root_request(self, *, thread_id: str, run_id: str | None = None) -> ModelUsageRecord | None:
-        """Return the latest primary root request with reported usage for context occupancy."""
+        """Read only the winning primary root payload, preserving first root-scope ownership."""
+        query = select(Entry.payload_zstd).where(
+            Entry.root_thread_id == thread_id, Entry.is_root_primary.is_(True), _winning_entry(root_only=True)
+        )
+        if run_id is not None:
+            query = query.where(Entry.run_id == run_id)
         async with short_session(self._sessions) as session:
-            generation = self._row_cache.start_read()
-            raw_rows = (
-                (
-                    await session.execute(
-                        select(ThreadUsageRecord.sequence, ThreadUsageRecord.payload_json)
-                        .where(
-                            ThreadUsageRecord.root_thread_id == thread_id,
-                            ThreadUsageRecord.descendant.is_(False),
-                        )
-                        .order_by(ThreadUsageRecord.sequence)
-                    )
-                )
-                .tuples()
-                .all()
-            )
-        if not raw_rows:
-            return None
-        return await to_thread.run_sync(
-            lambda: _latest_root_from_rows(
-                raw_rows, run_id=run_id, row_cache=self._row_cache, read_generation=generation
+            value = await session.scalar(query.order_by(Entry.usage_sequence.desc(), Entry.ordinal.desc()).limit(1))
+        return (
+            None
+            if value is None
+            else await to_thread.run_sync(
+                lambda: ModelUsageRecord.model_validate_json(zstandard.ZstdDecompressor().decompress(value))
             )
         )
 
     async def snapshot(
         self, *, thread_id: str, model_identities: Mapping[str, tuple[str, str]] | None = None
     ) -> ThreadUsageView:
-        """Rebuild bounded groups in a pinned read transaction; no stale cross-process cache."""
+        """Rebuild groups from narrow winning facts in one pinned read snapshot."""
         async with short_session(self._sessions) as session:
-            # aiosqlite's legacy transaction mode does not BEGIN for SELECT statements.
             await session.execute(text("BEGIN"))
-            generation = self._row_cache.start_read()
-            root_id = await self._root_id(session, thread_id)
-            if root_id != thread_id:
+            if await self._root_id(session, thread_id) != thread_id:
                 raise ValueError("Thread usage is available for root Threads.")
             raw_rows = (
                 (
                     await session.execute(
                         select(
-                            ThreadUsageRecord.sequence,
-                            ThreadUsageRecord.descendant,
-                            ThreadUsageRecord.payload_json,
-                            ThreadUsageRecord.observed_at,
+                            Entry.usage_sequence,
+                            Ledger.descendant,
+                            Entry.summary_json,
+                            Ledger.observed_at,
+                            Ledger.scope_json,
                         )
-                        .where(ThreadUsageRecord.root_thread_id == root_id)
-                        .order_by(ThreadUsageRecord.sequence)
+                        .join(Ledger, Ledger.sequence == Entry.usage_sequence)
+                        .where(Entry.root_thread_id == thread_id, _winning_entry())
+                        .order_by(Entry.usage_sequence, Entry.ordinal)
                     )
                 )
                 .tuples()
@@ -984,15 +921,7 @@ class ThreadUsageRepository:
                 if raw_rows
                 else ()
             )
-        return await to_thread.run_sync(
-            _build_usage_snapshot,
-            thread_id,
-            raw_rows,
-            recipe_rows,
-            model_identities,
-            self._row_cache,
-            generation,
-        )
+        return await to_thread.run_sync(_build_usage_snapshot, thread_id, raw_rows, recipe_rows, model_identities)
 
     @staticmethod
     async def _root_id(session: AsyncSession, thread_id: str) -> str:

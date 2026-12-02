@@ -85,7 +85,7 @@ def older_package(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path
             connection.execute(text("ALTER TABLE thread ADD COLUMN read_state_version INTEGER NOT NULL DEFAULT 0"))
             connection.execute(text("ALTER TABLE thread ADD COLUMN acp_state_json TEXT"))
             connection.execute(text("CREATE INDEX ix_thread_touched_at ON thread (touched_at)"))
-            connection.execute(text("ALTER TABLE thread_usage ADD COLUMN indexed_through DATETIME"))
+            connection.execute(text("DROP TABLE thread_usage"))
             # Keep unrelated query/push tables on both sides of this comment-only fixture.
             for name in (
                 "bot_state",
@@ -100,6 +100,8 @@ def older_package(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path
                 "deleted_thread",
                 "webui_draft",
                 "usage_model",
+                "thread_usage",
+                "thread_usage_entry",
                 "usage_fact",
                 "envd_session_binding",
                 "inbox_item",
@@ -118,6 +120,7 @@ def older_package(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path
                 "thread_work",
                 "transcript_entry",
                 "transcript_turn",
+                "transcript_tool_call",
             ):
                 harness_ui_metadata().tables[name].create(connection)
     finally:

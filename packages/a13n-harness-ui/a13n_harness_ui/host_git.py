@@ -13,7 +13,7 @@ from pathlib import Path, PurePosixPath
 from time import monotonic
 from typing import Annotated, Literal
 
-from anyio import CancelScope, create_task_group, fail_after, open_process, to_thread
+from anyio import CancelScope, Event, create_task_group, fail_after, open_process, to_thread
 from anyio.abc import ByteReceiveStream
 from pydantic import Field, model_validator
 
@@ -287,6 +287,13 @@ def _branch_entries(raw: bytes) -> tuple[GitBranchChange, ...]:
     return tuple(sorted(result, key=lambda entry: entry.path))
 
 
+class _InflightStatus:
+    def __init__(self) -> None:
+        self.ready = Event()
+        self.result: tuple[bytes, tuple[GitChange, ...]] | None = None
+        self.error: Exception | None = None
+
+
 class HostGit:
     """App-owned read-only queries; the checkout/index are the only Git state."""
 
@@ -294,6 +301,7 @@ class HostGit:
         self.enabled = enabled
         self._discoveries: OrderedDict[str, tuple[float, GitDiscovery | None]] = OrderedDict()
         self._discovery_revision = 0
+        self._inflight_status: dict[tuple[str, bool], _InflightStatus] = {}
 
     def invalidate_discovery(self) -> None:
         self._discoveries.clear()
@@ -471,6 +479,33 @@ class HostGit:
         )
         return _branch_entries(raw)
 
+    async def _coalesced_status(
+        self, repository: GitRepository, include_ignored: bool
+    ) -> tuple[bytes, tuple[GitChange, ...]]:
+        """Deduplicate simultaneous status scans for the same repo without caching across turns."""
+        key = (repository.root, include_ignored)
+        while True:
+            inflight = self._inflight_status.get(key)
+            if inflight is not None:
+                await inflight.ready.wait()
+                if inflight.result is not None:
+                    return inflight.result
+                if inflight.error is not None:
+                    raise inflight.error
+                continue
+            inflight = _InflightStatus()
+            self._inflight_status[key] = inflight
+            try:
+                inflight.result = await self._status(repository, include_ignored)
+                return inflight.result
+            except Exception as exc:
+                inflight.error = exc
+                raise
+            finally:
+                if self._inflight_status.get(key) is inflight:
+                    self._inflight_status.pop(key, None)
+                inflight.ready.set()
+
     async def status(
         self,
         path: str,
@@ -484,7 +519,7 @@ class HostGit:
         if not 0 <= offset <= MAX_GIT_ENTRIES or not 1 <= limit <= 500:
             raise _error("range_invalid", "Git status offset or page size is outside its limit.")
         repository = await self._repository(path)
-        raw, entries = await self._status(repository, include_ignored)
+        raw, entries = await self._coalesced_status(repository, include_ignored)
         revision = _digest(repository.model_dump_json().encode() + raw)
         if (offset and expected_revision is None) or (expected_revision is not None and expected_revision != revision):
             raise _error("conflict", "Git status changed; refresh from the first page.")

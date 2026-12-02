@@ -223,6 +223,48 @@ def webui_command(
     )
 
 
+@cli.group("storage")
+def storage_group() -> None:
+    """Maintain the local Harness UI store without starting the App."""
+
+
+@storage_group.command("compact")
+@click.option(
+    "--busy-timeout",
+    type=click.IntRange(0, 60),
+    metavar="SECONDS",
+    help="How long SQLite may wait for a lock (default: 30 seconds). Does not limit rebuild time.",
+)
+@click.pass_context
+def storage_compact_command(ctx: click.Context, busy_timeout: int | None) -> None:
+    """Reclaim unused metadata database space offline.
+
+    Stop all TUI, WebUI, ACP, and other Harness UI Apps using this data root,
+    including older versions, and close external SQLite clients. Current Apps
+    block compaction while open and cannot start on this store during compaction.
+
+    SQLite rebuilds the database in place using its own journal. Allow free
+    space for up to twice the database size, including room for SQLite's
+    temporary files. The rebuild can take time on large databases. It leaves
+    object files and the existing auto-vacuum mode alone.
+    """
+    from a13n_harness_ui.errors import HarnessUiError
+    from a13n_harness_ui.settings import DEFAULT_SQLITE_BUSY_TIMEOUT_SECONDS
+    from a13n_harness_ui.settings_loader import resolve_harness_ui_data_root
+    from a13n_harness_ui.storage.database import compact_database
+    from a13n_harness_ui.storage.layout import StorageLayout
+
+    context = _root_context(ctx)
+    try:
+        root = resolve_harness_ui_data_root(context.config_path, data_root=context.data_root)
+        path = StorageLayout.from_root(root).database
+        timeout = DEFAULT_SQLITE_BUSY_TIMEOUT_SECONDS if busy_timeout is None else busy_timeout
+        result = compact_database(path, busy_timeout_seconds=timeout)
+    except (HarnessUiError, OSError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(f"Compacted {path}: {result.bytes_before:,} bytes before, {result.bytes_after:,} bytes after.")
+
+
 @cli.group("envd")
 def envd_group() -> None:
     """Manage the native Envd installation without starting Harness UI."""

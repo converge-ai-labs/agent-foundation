@@ -183,11 +183,13 @@ async def test_admission_fences_isolate_conversations_and_release_cancelled_wait
             assert operator._admission_locks["root-a"] is fence
             release.set()
             await first_done.wait()
-    assert set(operator._admission_locks) == {"root-a", "root-b"}
+    assert set(operator._admission_locks) == {"root-a"}  # The test still holds `fence`.
+    del fence
+    assert not operator._admission_locks
     with pytest.raises(_SubagentRequestError, match="max_concurrent"):
         async with operator._admission(scope("root-a")):
             pytest.fail("The conversation's registered child must count against its limit")
-    assert set(operator._admission_locks) == {"root-a", "root-b"}
+    assert not operator._admission_locks
 
 
 async def test_model_steer_into_child_is_marked_parent_agent():
