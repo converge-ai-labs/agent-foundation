@@ -6,6 +6,10 @@ from dataclasses import replace
 
 import pytest
 from a13n_harness.providers.environment.kubernetes.configuration import LABEL_PREFIX
+from kubernetes_asyncio.client import CoreV1Api
+from kubernetes_asyncio.watch import Watch
+
+from dev.service.kubernetes import set_pod_finalizer
 
 from . import kubernetes
 from .api import eventually, expect, message
@@ -54,6 +58,7 @@ async def run_command(stack, account, agent, cleanup, marker, command):
     return identifier
 
 
+@pytest.mark.ci_lane("kubernetes-storage")
 async def test_kubernetes_claim_lifecycle_and_retained_shared_reuse(stack, request):
     async with backend("kubernetes", stack.directory, request.config) as base:
         recipe = deepcopy(base.recipe)
@@ -157,6 +162,7 @@ async def test_kubernetes_claim_lifecycle_and_retained_shared_reuse(stack, reque
                 await account.remove(identifier)
 
 
+@pytest.mark.ci_lane("kubernetes-storage")
 @pytest.mark.parametrize("fault", ["image", "startup"])
 async def test_kubernetes_failed_preparation_has_native_evidence_and_cleans_up(stack, request, fault):
     async with backend("kubernetes", stack.directory, request.config) as base:
@@ -192,8 +198,12 @@ async def test_kubernetes_failed_preparation_has_native_evidence_and_cleans_up(s
                         for container in status.get("containerStatuses", [])
                     )
                     return native if exited else None
-                evidence = str(status) + str(native["events"])
-                return native if "ErrImageNeverPull" in evidence else None
+                waiting = any(
+                    container["name"] == recipe["execution_container"]
+                    and container["state"].get("waiting", {}).get("reason") == "ErrImageNeverPull"
+                    for container in status.get("containerStatuses", [])
+                )
+                return native if waiting and pods[0]["reference"]["uid"] == native["pod_uid"] else None
 
             native = await eventually(observed, timeout=90)
             assert native["envd"] == "not_verified"
@@ -207,6 +217,67 @@ async def test_kubernetes_failed_preparation_has_native_evidence_and_cleans_up(s
             await account.remove(identifier)
 
 
+@pytest.mark.ci_lane("kubernetes-recovery")
+async def test_kubernetes_deletion_waits_for_finalizer_without_removing_it(stack, request):
+    from a13n_harness.providers.environment.kubernetes.configuration import Resource
+
+    async with backend("kubernetes", stack.directory, request.config) as account:
+        api = stack.api
+        identifier = expect(
+            await api.client.post("/api/v1/environments", json={"template_id": await create_template(api, account)}),
+            201,
+        )["id"]
+        finalizer = "e2e.a13n.dev/hold"
+        reference = None
+        async with kubernetes.runtime() as native:
+            try:
+
+                async def ready():
+                    return expect(await api.client.get(f"/api/v1/environments/{identifier}"), 200)["status"] == "ready"
+
+                await eventually(ready, timeout=180)
+                details = await diagnostics(api, identifier)
+                reference = Resource(kind="Pod", name=details["pod_name"], uid=details["pod_uid"])
+                assert await set_pod_finalizer(native, reference, finalizer, present=True)
+                pod = await native.get("Pod", reference.name)
+                assert pod is not None and pod["metadata"]["uid"] == reference.uid
+                version = pod["metadata"]["resourceVersion"]
+                path = f"/api/v1/environments/{identifier}"
+                saved = await api.client.get(path)
+                expect(await api.client.delete(path, headers={"if-match": saved.headers["etag"]}), 202)
+
+                # Start at the version seen before DELETE so a fast controller cannot beat the watch.
+                core = CoreV1Api(native.api)
+                async with asyncio.timeout(65), Watch() as watch:
+                    async for event in watch.stream(
+                        core.list_namespaced_pod,
+                        native.connection.namespace,
+                        field_selector=f"metadata.name={reference.name}",
+                        resource_version=version,
+                        timeout_seconds=60,
+                    ):
+                        metadata = event["raw_object"].get("metadata", {})
+                        if metadata.get("uid") == reference.uid and metadata.get("deletionTimestamp"):
+                            assert event["type"] == "MODIFIED"
+                            assert finalizer in metadata["finalizers"]
+                            break
+                    else:
+                        pytest.fail(f"No deletion event for Pod {reference.name}/{reference.uid}")
+                assert expect(await api.client.get(path), 200)["status"] == "deleting"
+                await set_pod_finalizer(native, reference, finalizer, present=False)
+
+                async def deleted():
+                    return expect(await api.client.get(path), 200)["status"] == "deleted"
+
+                await eventually(deleted, timeout=120)
+            finally:
+                # Only the finalizer installed by this test is removed, with current resourceVersion and UID.
+                if reference is not None:
+                    await set_pod_finalizer(native, reference, finalizer, present=False)
+                await account.remove(identifier)
+
+
+@pytest.mark.ci_lane("kubernetes-recovery")
 @pytest.mark.isolated_service(start_workers=1)
 async def test_kubernetes_fresh_run_survives_worker_and_control_restart(stack, request):
     import signal
@@ -277,96 +348,4 @@ async def test_kubernetes_fresh_run_survives_worker_and_control_restart(stack, r
             await delete(api, f"/api/v1/environments/{identifier}", 120)
         finally:
             for identifier in cleanup:
-                await account.remove(identifier)
-
-
-async def test_kubernetes_deletion_waits_for_finalizer_without_removing_it(stack, request):
-    from a13n_harness.providers.environment.kubernetes.configuration import Resource
-    from kubernetes_asyncio.client import CoreV1Api
-    from kubernetes_asyncio.client.exceptions import ApiException
-
-    async with backend("kubernetes", stack.directory, request.config) as account:
-        api = stack.api
-        identifier = expect(
-            await api.client.post("/api/v1/environments", json={"template_id": await create_template(api, account)}),
-            201,
-        )["id"]
-        finalizer = "e2e.a13n.dev/hold"
-        reference = None
-        async with kubernetes.runtime() as native:
-            core = CoreV1Api(native.api)
-
-            async def release():
-                async def remove_finalizer():
-                    if reference is None:
-                        return True
-                    pod = await native.get("Pod", reference.name)
-                    if pod is None or pod["metadata"]["uid"] != reference.uid:
-                        return True
-                    finalizers = pod["metadata"].get("finalizers", [])
-                    if finalizer not in finalizers:
-                        return True
-                    try:
-                        await core.patch_namespaced_pod(
-                            reference.name,
-                            native.connection.namespace,
-                            {
-                                "metadata": {
-                                    "uid": reference.uid,
-                                    "resourceVersion": pod["metadata"]["resourceVersion"],
-                                    "finalizers": [f for f in finalizers if f != finalizer],
-                                }
-                            },
-                            _content_type="application/merge-patch+json",
-                        )
-                    except ApiException as exc:
-                        if exc.status == 409:
-                            # Pod status and garbage collection can advance resourceVersion between GET and PATCH.
-                            return False
-                        if exc.status != 404:
-                            raise
-                    return True
-
-                await eventually(remove_finalizer)
-
-            try:
-
-                async def ready():
-                    return expect(await api.client.get(f"/api/v1/environments/{identifier}"), 200)["status"] == "ready"
-
-                await eventually(ready, timeout=180)
-                details = await diagnostics(api, identifier)
-                reference = Resource(kind="Pod", name=details["pod_name"], uid=details["pod_uid"])
-                pod = await native.get("Pod", reference.name)
-                assert pod is not None
-                await core.patch_namespaced_pod(
-                    reference.name,
-                    native.connection.namespace,
-                    {
-                        "metadata": {
-                            "resourceVersion": pod["metadata"]["resourceVersion"],
-                            "finalizers": [*pod["metadata"].get("finalizers", []), finalizer],
-                        }
-                    },
-                )
-                path = f"/api/v1/environments/{identifier}"
-                saved = await api.client.get(path)
-                expect(await api.client.delete(path, headers={"if-match": saved.headers["etag"]}), 202)
-
-                async def blocked():
-                    observations = (await diagnostics(api, identifier))["resources"]
-                    return next((r for r in observations if r["reference"]["kind"] == "Pod" and r["deleting_at"]), None)
-
-                held = await eventually(blocked, timeout=60)
-                assert finalizer in held["finalizers"]
-                assert expect(await api.client.get(path), 200)["status"] == "deleting"
-                await release()
-
-                async def deleted():
-                    return expect(await api.client.get(path), 200)["status"] == "deleted"
-
-                await eventually(deleted, timeout=120)
-            finally:
-                # Only the finalizer installed by this test is removed, with current resourceVersion and UID.
-                await release()
                 await account.remove(identifier)

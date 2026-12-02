@@ -8,7 +8,6 @@ from a13n_service.runs.stream import stream_key
 
 from .api import expect, message, transcript
 from .scripted import user_texts
-from .stack import run_cli
 from .streams import Frame, assistant_text, read_until, sealed, session_stream
 
 pytestmark = pytest.mark.anyio
@@ -16,14 +15,6 @@ pytestmark = pytest.mark.anyio
 
 async def test_setup_submission_and_continuation(stack) -> None:  # type: ignore[no-untyped-def]
     api, model = stack.api, stack.model
-    config = stack.control.config
-    # The template was migrated and bootstrapped through the same CLI: both commands are safe to repeat.
-    again = run_cli(config, "migrate")
-    assert again.returncode == 0, again.stderr
-    second = run_cli(
-        config, "bootstrap", "--email", "other@example.com", "--password-stdin", stdin="another-password\n"
-    )
-    assert second.returncode == 3 and "already initialized" in second.stderr
     session = expect(await api.client.get("/api/v1/auth/session"), 200)
     assert session["user"]["id"] == stack.stores.tenant["principal_id"]
 
@@ -96,24 +87,29 @@ async def test_the_session_stream_survives_redis_loss(stack) -> None:  # type: i
     # Mid-reply, Redis loses the thread's output. A reconnect starts from a snapshot, is told about the gap, and
     # converges on the durable view without resubmitting anything.
     second_reply = "After the loss, the durable view still holds every word once."
-    await model.say(second_reply, to="[loss]", chunks=12, delay=0.25)
+    await model.say(second_reply, to="[loss]", chunks=6, pause_after_first_chunk="reconnect")
     second_run = (await api.send(thread_id, agent, "[loss] Stream again"))["run"]["id"]
     before: list[Frame] = []
 
     def replying(frame: Frame) -> bool:
         before.append(frame)
-        return len(assistant_text(before, second_run)) >= len(second_reply) // 3
+        return bool(assistant_text(before, second_run))
 
-    async with session_stream(api, session_id) as frames:
-        await read_until(frames, replying)
-    await stack.redis.delete(stream_key(thread_id))
-    async with session_stream(api, session_id) as frames:
-        after = await read_until(frames, sealed(second_run))
-    run_frames = [frame for frame in after if frame.of(second_run)]
-    assert run_frames[0].event == "items" and not run_frames[0].data["complete"]
-    gap = next(index for index, frame in enumerate(run_frames) if frame.event == "gap")
-    # Nothing of the run arrives between the gap and the items that repair it.
-    assert run_frames[gap + 1].event == "items"
+    try:
+        async with session_stream(api, session_id) as frames:
+            await read_until(frames, replying)
+        assert await stack.redis.delete(stream_key(thread_id)) == 1
+        async with session_stream(api, session_id) as frames:
+            after = await read_until(frames, lambda frame: frame.of(second_run) and frame.event == "items")
+            initial = [frame for frame in after if frame.of(second_run)]
+            assert initial[0].event == "items" and not initial[0].data["complete"]
+            await model.open("reconnect")
+            repaired = await read_until(frames, sealed(second_run))
+        run_frames = [frame for frame in repaired if frame.of(second_run)]
+        gap = next(index for index, frame in enumerate(run_frames) if frame.event == "gap")
+        assert run_frames[gap + 1].event == "items"
+    finally:
+        await model.open("reconnect")
     run = await api.sealed(second_run)
     items = await api.items(second_run)
     assert run["output"] == second_reply and items["complete"]

@@ -8,6 +8,7 @@ import binascii
 import fcntl
 import json
 import os
+import re
 import secrets
 import shutil
 import subprocess
@@ -179,6 +180,78 @@ def bootstrap(admin: dict[str, str]) -> bool:
     if result.returncode == ALREADY_BOOTSTRAPPED:
         return False
     raise RuntimeError(f"Administrator bootstrap failed (exit {result.returncode}); inspect {CONTROL} logs")
+
+
+# Keep this provenance input set aligned with the Dockerfiles' checkout COPY instructions.
+IMAGE_INPUTS = {
+    "a13n-service": (
+        "deploy/docker/images/a13n-service",
+        "frontend/package.json",
+        "frontend/pnpm-lock.yaml",
+        "frontend/pnpm-workspace.yaml",
+        "frontend/tsconfig.base.json",
+        "frontend/patches",
+        "frontend/apps/a13n-console",
+        "frontend/packages/a13n-ui",
+        "proto/a13n-service/openapi.json",
+        "pyproject.toml",
+        "uv.lock",
+        "packages/a13n-envd-client",
+        "packages/a13n-harness",
+        "packages/a13n-stream-protocol",
+        "packages/a13n-harness-ui/pyproject.toml",
+        "packages/a13n-logging",
+        "packages/a13n-service",
+        "docs/a13n-service",
+        "scripts/export-a13n-service-openapi.py",
+    ),
+    "browser": (
+        "deploy/docker/images/browser",
+        "packages/a13n-service/a13n_service/providers/browser/runtime.py",
+        "packages/a13n-service/a13n_service/providers/environment/desktop_guest.py",
+        "LICENSE",
+    ),
+}
+
+
+def development_image(component: str) -> str:
+    """Reuse the trusted registry's immutable linux/amd64 image only for matching source trees."""
+    repository = f"ghcr.io/converge-ai-labs/{'a13n-browser' if component == 'browser' else component}"
+    try:
+        manifest = json.loads(
+            run("docker", "buildx", "imagetools", "inspect", f"{repository}:dev", "--raw", capture=True)
+        )
+        [digest] = [
+            entry["digest"]
+            for entry in manifest["manifests"]
+            if (entry.get("platform", {}).get("os"), entry.get("platform", {}).get("architecture"))
+            == ("linux", "amd64")
+        ]
+        if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+            return ""
+        immutable = f"{repository}@{digest}"
+        detail = json.loads(
+            run("docker", "buildx", "imagetools", "inspect", immutable, "--format", "{{json .Image}}", capture=True)
+        )
+        revision = detail["config"]["Labels"]["org.opencontainers.image.revision"]
+        if not re.fullmatch(r"[0-9a-f]{40}", revision):
+            return ""
+        # git diff rejects a missing commit and returns an error for differing inputs.
+        run(
+            "git",
+            "diff",
+            "--quiet",
+            f"{revision}^{{commit}}",
+            "HEAD",
+            "--",
+            ".github/workflows/images.yml",
+            ".dockerignore",
+            *IMAGE_INPUTS[component],
+            capture=True,
+        )
+    except (OSError, RuntimeError, KeyError, ValueError, TypeError):
+        return ""
+    return immutable
 
 
 def prepare_image(component: str, destination: str) -> str:

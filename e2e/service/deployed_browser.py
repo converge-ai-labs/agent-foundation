@@ -16,7 +16,7 @@ from .deployed_kubernetes import MODEL_URL, scripted_model
 from .scripted import ScriptedModel, tool_results
 
 
-async def journey(api: Workspace, model: ScriptedModel, namespace: str) -> None:
+async def journey(api: Workspace, model: ScriptedModel, namespace: str, model_key: str) -> None:
     client = api.client
     types = expect(await client.get("/api/v1/provider-types/browser"), 200)
     assert any(item["type"] == "kubernetes" for item in types["items"])
@@ -76,9 +76,7 @@ async def journey(api: Workspace, model: ScriptedModel, namespace: str) -> None:
         claim = native("persistentvolumeclaim", claim_name)
         assert pod and claim and not pod["spec"]["automountServiceAccountToken"]
         uid, pvc_uid = pod["metadata"]["uid"], claim["metadata"]["uid"]
-        agent = await api.create_agent(
-            "Browser deployment smoke", await api.create_model(MODEL_URL), toolsets={"browser": {"enabled": True}}
-        )
+        agent = await api.create_agent("Browser deployment smoke", model_key, toolsets={"browser": {"enabled": True}})
         await model.say("Ready to use Chromium.")
         initial = await api.start(agent, "Start a thread")
         thread_id = initial["thread"]["id"]
@@ -186,7 +184,7 @@ async def main() -> None:
         client.headers["X-Workspace-ID"] = workspace["id"]
         api = Workspace(client, {"organization_id": organization, "workspace_id": workspace["id"]})
         async with scripted_model(deployment["service_image"]) as model:
-            await journey(api, model, deployment["browser_namespace"])
+            await journey(api, model, deployment["browser_namespace"], await api.create_model(MODEL_URL))
 
 
 if __name__ == "__main__":
