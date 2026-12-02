@@ -1,8 +1,13 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ComponentProps } from "react";
+import { Button } from "a13n-ui";
+import { Check, Copy } from "@phosphor-icons/react";
+import { useTranslation } from "../i18n";
 import type { Schema } from "../transport/client";
 import { useTransport } from "../transport/context";
 import { ImagePreview } from "../shell/image-preview";
-import { attachmentPath } from "./attachment-thumbnail";
+import styles from "../shell/image-preview.module.css";
+import { loadRetainedAttachment } from "./attachment-cache";
+import { clipboardImageType, imageClipboardPng } from "./clipboard-image";
 
 export function RetainedImagePreview({
   threadId,
@@ -13,44 +18,126 @@ export function RetainedImagePreview({
   threadId: string;
   attachment: Schema<"ThreadAttachment">;
   close: () => void;
-  actions?: import("react").ReactNode;
+  actions?: ComponentProps<typeof ImagePreview>["actions"];
 }) {
   const transport = useTransport();
-  const [src, setSrc] = useState<string>();
+  const [blob, setBlob] = useState<Blob>();
   const [error, setError] = useState<unknown>();
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     const controller = new AbortController();
-    let url: string | undefined;
-    setSrc(undefined);
+    setBlob(undefined);
     setError(undefined);
-    void transport
-      .fetch(attachmentPath(threadId, attachment.attachment_id), {
-        signal: controller.signal,
-      })
-      .then((response) => response.blob())
-      .then((blob) => {
-        if (controller.signal.aborted) return;
-        url = URL.createObjectURL(blob);
-        setSrc(url);
+    void loadRetainedAttachment(transport, threadId, attachment.attachment_id, {
+      signal: controller.signal,
+    })
+      .then(({ blob }) => {
+        if (!controller.signal.aborted) setBlob(blob);
       })
       .catch((failure: unknown) => {
         if (!controller.signal.aborted) setError(failure);
       });
-    return () => {
-      controller.abort();
-      if (url) URL.revokeObjectURL(url);
-    };
+    return () => controller.abort();
   }, [transport, threadId, attachment.attachment_id, attempt]);
   return (
-    <ImagePreview
-      src={src}
+    <AttachmentImagePreview
+      blob={blob}
+      mediaType={attachment.media_type}
       name={attachment.name}
       actions={actions}
       close={close}
-      loading={!src && !error}
+      loading={!blob && !error}
       error={error}
       retry={() => setAttempt((value) => value + 1)}
+    />
+  );
+}
+
+export function AttachmentImagePreview({
+  blob,
+  mediaType,
+  actions,
+  ...props
+}: Omit<
+  ComponentProps<typeof ImagePreview>,
+  "src" | "onImageLoad" | "feedback"
+> & {
+  blob?: Blob;
+  mediaType?: string;
+}) {
+  const { t } = useTranslation();
+  const [objectUrl, setObjectUrl] = useState<{ blob: Blob; url: string }>();
+  const [image, setImage] = useState<HTMLImageElement>();
+  const [copy, setCopy] = useState<"idle" | "copying" | "copied" | "error">(
+    "idle",
+  );
+  useEffect(() => {
+    setCopy("idle");
+    setImage(undefined);
+    if (!blob) return;
+    const url = URL.createObjectURL(blob);
+    setObjectUrl({ blob, url });
+    return () => URL.revokeObjectURL(url);
+  }, [blob]);
+  useEffect(() => {
+    if (copy !== "copied") return;
+    const timer = setTimeout(() => setCopy("idle"), 2000);
+    return () => clearTimeout(timer);
+  }, [copy]);
+  const src = blob && objectUrl?.blob === blob ? objectUrl.url : undefined;
+  const label = copy === "copied" ? t("Copied") : t("Copy image");
+  return (
+    <ImagePreview
+      {...props}
+      src={src}
+      onImageLoad={setImage}
+      actions={
+        <>
+          {actions}
+          <span className="sr-only" role="status">
+            {copy === "copied" ? t("Copied to clipboard") : ""}
+          </span>
+          {blob && clipboardImageType(mediaType) && (
+            <Button
+              variant="ghost"
+              size="sm"
+              aria-label={label}
+              disabled={!image || image.src !== src || copy === "copying"}
+              onClick={() => {
+                if (!image) return;
+                setCopy("copying");
+                try {
+                  if (
+                    !navigator.clipboard?.write ||
+                    typeof ClipboardItem === "undefined"
+                  )
+                    throw new Error("Clipboard unavailable");
+                  const png = imageClipboardPng(blob, image);
+                  void png.catch(() => {}); // Construction may throw before write starts.
+                  void navigator.clipboard
+                    .write([new ClipboardItem({ "image/png": png })])
+                    .then(
+                      () => setCopy("copied"),
+                      () => setCopy("error"),
+                    );
+                } catch {
+                  setCopy("error");
+                }
+              }}
+            >
+              {copy === "copied" ? <Check /> : <Copy />}
+              <span className={styles.actionLabel}>{label}</span>
+            </Button>
+          )}
+        </>
+      }
+      feedback={
+        copy === "error" ? (
+          <small role="alert">
+            {t("Couldn't copy the image. Download it instead.")}
+          </small>
+        ) : undefined
+      }
     />
   );
 }
