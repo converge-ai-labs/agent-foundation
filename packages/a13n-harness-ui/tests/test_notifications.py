@@ -196,10 +196,20 @@ async def test_root_notices_follow_host_settlement_and_replay_without_new_histor
             with fail_after(3):
                 for _ in range(boundary - cursor.sequence):
                     events.append(await replay.receive())
-        terminal, refresh = events[-2:]
+        if coordinator_thread_id is None:
+            terminal, refresh = events[-2:]
+            preceding = events[:-2]
+        else:
+            terminal, refresh, owner_refresh = events[-3:]
+            assert (
+                owner_refresh.kind == "thread"
+                and owner_refresh.thread_id == coordinator_thread_id
+                and owner_refresh.notice is None
+            )
+            preceding = events[:-3]
         assert terminal.kind == "root_operation" and terminal.thread_id == "thread_test"
         assert refresh.kind == "thread" and refresh.thread_id == "thread_test" and refresh.notice is None
-        assert all(event.notice is None for event in events[:-2])
+        assert all(event.notice is None for event in preceding)
         notice = terminal.notice
         if expected_notice is None:
             assert notice is None
