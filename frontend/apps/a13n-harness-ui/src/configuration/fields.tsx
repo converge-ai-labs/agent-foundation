@@ -34,6 +34,7 @@ import { useSelectors, useSources, useTransport } from "../transport/context";
 import { result } from "../transport/client";
 import { ErrorNotice } from "../shell/ui";
 import { readDocument, updateDocument } from "./documents";
+import { readCreationModels, updateCreationModels } from "./creation-models";
 import styles from "../shell/workbench.module.css";
 import { SelectionField } from "./selection";
 import { useRootConfiguration } from "./root-configuration";
@@ -181,29 +182,9 @@ export function ResourceFields({
   };
   const allowedAgentsPath = ["agent_creation", "allowed_agents"];
   const defaultAgentPath = ["agent_creation", "default_agent"];
-  const allowedModelsPath = ["agent_creation", "allowed_models"];
-  const defaultModelPath = ["agent_creation", "default_model"];
-  const legacyAllowedModelsPath = ["subagents", "dynamic", "allowed_models"];
-  const legacyDefaultModelPath = ["subagents", "dynamic", "default_model"];
   const allowedAgentsRaw = strings(allowedAgentsPath);
   const allowedAgents = allowedAgentsRaw ?? [];
-  const allowedModels =
-    strings(allowedModelsPath) ?? strings(legacyAllowedModelsPath) ?? [];
-  const defaultModel = document.hasIn(defaultModelPath)
-    ? text(defaultModelPath)
-    : text(legacyDefaultModelPath);
-  const updateCreationModels = (
-    nextAllowed: string[] | undefined,
-    nextDefault: string | undefined,
-  ) => {
-    let updated = updateDocument(source, allowedModelsPath, nextAllowed);
-    updated = updateDocument(updated, defaultModelPath, nextDefault);
-    if (document.hasIn(legacyAllowedModelsPath))
-      updated = updateDocument(updated, legacyAllowedModelsPath, undefined);
-    if (document.hasIn(legacyDefaultModelPath))
-      updated = updateDocument(updated, legacyDefaultModelPath, undefined);
-    onChange(updated);
-  };
+  const { allowedModels, defaultModel } = readCreationModels(document);
   const dynamicSubagentsEnabled =
     get(["subagents", "dynamic", "enabled"]) === true;
   const creationAgentOptions = (selectors.data?.agents ?? [])
@@ -1204,14 +1185,11 @@ export function ResourceFields({
                     }
                     models={selectors.data?.models ?? []}
                     value={allowedModels}
-                    onChange={(value) => {
-                      // The default must stay one of the allowed models; editing also migrates legacy subagents.dynamic keys.
-                      const nextDefault =
-                        defaultModel && value?.includes(defaultModel)
-                          ? defaultModel
-                          : undefined;
-                      updateCreationModels(value, nextDefault);
-                    }}
+                    onChange={(value) =>
+                      onChange(
+                        updateCreationModels(source, { allowedModels: value }),
+                      )
+                    }
                   />
                   {allowedModels.length > 0 && (
                     <ResourceChoice
@@ -1222,7 +1200,9 @@ export function ResourceFields({
                       value={defaultModel}
                       loading={selectors.isPending || sources.isPending}
                       onValueChange={(value) =>
-                        updateCreationModels(allowedModels, value || undefined)
+                        onChange(
+                          updateCreationModels(source, { defaultModel: value }),
+                        )
                       }
                       options={[
                         { value: "", label: t("None") },

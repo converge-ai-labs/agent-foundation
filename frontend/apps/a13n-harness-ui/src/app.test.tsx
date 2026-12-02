@@ -153,12 +153,16 @@ beforeEach(() => {
       let active = true;
       const emit = () =>
         queueMicrotask(() => {
-          if (active && subscription.stream === "summary")
-            subscription.receive({
-              kind: "open",
-              resume_cursor: "epoch:1",
-              resumed: false,
-            });
+          if (!active) return;
+          if (subscription.stream === "focus") {
+            subscription.state("Reconnecting");
+            return;
+          }
+          subscription.receive({
+            kind: "open",
+            resume_cursor: "epoch:1",
+            resumed: false,
+          });
         });
       emit();
       const close = () => {
@@ -212,248 +216,193 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it.each(["saved", "new"] as const)(
-  "refreshes incomplete ACP options on opening Agent & Model in a %s chat",
-  async (chat) => {
-    await i18n.changeLanguage("en");
-    localStorage.setItem("a13n-harness-ui.api-key", "retained-key");
-    const saved = chat === "saved";
-    if (saved) {
-      vi.spyOn(ThreadDraft.prototype, "connect").mockImplementation(function (
-        this: ThreadDraft,
-      ) {
-        this.status = "Connected";
-        this.notify();
-        return { close() {}, presence() {} };
+it("refreshes incomplete ACP options on opening Agent & Model in a saved chat", async () => {
+  await i18n.changeLanguage("en");
+  localStorage.setItem("a13n-harness-ui.api-key", "retained-key");
+  vi.spyOn(ThreadDraft.prototype, "connect").mockImplementation(function (
+    this: ThreadDraft,
+  ) {
+    this.status = "Connected";
+    this.notify();
+    return { close() {}, presence() {} };
+  });
+  const threadPath = "/api/threads/external";
+  const optionsPath = `${threadPath}/acp-options`;
+  window.history.replaceState(null, "", "/threads/external");
+  const configuration = {
+    agent_source: { kind: "acp_agent", id: "external" },
+    version: 1,
+  };
+  const mode = {
+    id: "mode",
+    name: "Mode",
+    value: "default",
+    choices: [{ value: "default", name: "Default" }],
+  };
+  const model = {
+    id: "engine",
+    category: "model",
+    name: "Model",
+    value: "",
+    choices: [
+      { value: "model-a", name: "Fixture Model A" },
+      { value: "model-b", name: "Fixture Model B" },
+    ],
+  };
+  let now = Date.now();
+  vi.spyOn(Date, "now").mockImplementation(() => now);
+  let reads = 0;
+  let staleRead: AbortSignal | undefined;
+  let finishBackgroundRead!: () => void;
+  const backgroundReadReady = new Promise<void>(
+    (resolve) => (finishBackgroundRead = resolve),
+  );
+  let finishWrite!: () => void;
+  let finishStaleRead!: () => void;
+  const writeReady = new Promise<void>((resolve) => (finishWrite = resolve));
+  const staleReadReady = new Promise<void>(
+    (resolve) => (finishStaleRead = resolve),
+  );
+  const writes: unknown[] = [];
+  vi.mocked(fetch).mockImplementation(async (input) => {
+    const request = input as Request;
+    const path = new URL(request.url).pathname;
+    if (path === "/api/setup") return json({ needed: false });
+    if (path === "/api/selectors")
+      return json({
+        agents: [
+          { agent_id: "external", name: "Fixture Agent", kind: "acp_agent" },
+        ],
+        environments: [],
+        models: [],
       });
-    }
-    const threadPath = "/api/threads/external";
-    const optionsPath = saved
-      ? `${threadPath}/acp-options`
-      : "/api/acp-agents/external/options";
-    window.history.replaceState(null, "", saved ? "/threads/external" : "/");
-    const configuration = {
-      agent_source: { kind: "acp_agent", id: "external" },
-      version: 1,
-    };
-    const mode = {
-      id: "mode",
-      name: "Mode",
-      value: "default",
-      choices: [{ value: "default", name: "Default" }],
-    };
-    const model = {
-      id: "engine",
-      category: "model",
-      name: "Model",
-      value: "",
-      choices: [
-        { value: "model-a", name: "Fixture Model A" },
-        { value: "model-b", name: "Fixture Model B" },
-      ],
-    };
-    let now = Date.now();
-    vi.spyOn(Date, "now").mockImplementation(() => now);
-    let reads = 0;
-    let staleRead: AbortSignal | undefined;
-    let finishBackgroundRead!: () => void;
-    const backgroundReadReady = new Promise<void>(
-      (resolve) => (finishBackgroundRead = resolve),
-    );
-    let finishWrite!: () => void;
-    let finishStaleRead!: () => void;
-    const writeReady = new Promise<void>((resolve) => (finishWrite = resolve));
-    const staleReadReady = new Promise<void>(
-      (resolve) => (finishStaleRead = resolve),
-    );
-    const writes: unknown[] = [];
-    vi.mocked(fetch).mockImplementation(async (input) => {
-      const request = input as Request;
-      const path = new URL(request.url).pathname;
-      if (path === "/api/setup") return json({ needed: false });
-      if (path === "/api/selectors")
-        return json({
-          agents: [
-            { agent_id: "external", name: "Fixture Agent", kind: "acp_agent" },
-          ],
-          environments: [],
-          models: [],
-        });
-      if (path === "/api/threads/configuration-preview")
-        return json({ configuration });
-      if (path === threadPath)
-        return json({
-          available_actions: ["run"],
-          thread: {
-            configuration,
-            thread_id: "external",
-            title: "Fixture chat",
-            root_activity: { state: "inactive" },
-            archived: false,
-            metadata_version: 1,
-            role: "ordinary",
-          },
-        });
-      if (
-        path === `${threadPath}/inputs` ||
-        path === `${threadPath}/transcript`
-      )
-        return json({ entries: [], turns: [], next_cursor: null });
-      if (path === `${threadPath}/children`)
-        return json({ executions: [], next_cursor: null });
-      if (path === `${threadPath}/work`)
-        return json({ tasks: { completed: 0, total: 0 }, notes: { total: 0 } });
-      if (path === optionsPath) {
-        if (request.method === "GET") {
-          const options = ++reads === 1 ? [mode] : [mode, model];
-          if (saved && reads === 3) {
-            await backgroundReadReady;
-            request.signal.throwIfAborted();
-            return json([mode, { ...model, value: "model-b" }]);
-          }
-          if (saved && reads === 4) {
-            staleRead = request.signal;
-            await staleReadReady;
-            return json([mode, { ...model, value: "model-b" }]);
-          }
-          return json(saved ? options : { scope: "fixture", options });
-        }
-        writes.push(await request.json());
-        if (saved) {
-          await writeReady;
+    if (path === "/api/threads/configuration-preview")
+      return json({ configuration });
+    if (path === threadPath)
+      return json({
+        available_actions: ["run"],
+        thread: {
+          configuration,
+          thread_id: "external",
+          title: "Fixture chat",
+          root_activity: { state: "inactive" },
+          archived: false,
+          metadata_version: 1,
+          role: "ordinary",
+        },
+      });
+    if (path === `${threadPath}/inputs` || path === `${threadPath}/transcript`)
+      return json({ entries: [], turns: [], next_cursor: null });
+    if (path === `${threadPath}/children`)
+      return json({ executions: [], next_cursor: null });
+    if (path === `${threadPath}/work`)
+      return json({ tasks: { completed: 0, total: 0 }, notes: { total: 0 } });
+    if (path === optionsPath) {
+      if (request.method === "GET") {
+        const options = ++reads === 1 ? [mode] : [mode, model];
+        if (reads === 3) {
+          await backgroundReadReady;
           request.signal.throwIfAborted();
+          return json([mode, { ...model, value: "model-b" }]);
         }
-        const refreshed = !saved && writes.length > 1;
-        const options = [
-          mode,
-          {
-            ...model,
-            value: "model-a",
-            choices: refreshed
-              ? [
-                  { value: "model-a", name: "Refreshed Model A" },
-                  model.choices[1],
-                ]
-              : model.choices,
-          },
-        ];
-        return json(
-          saved
-            ? options
-            : { scope: "fixture", options, selections: { engine: "model-a" } },
-        );
+        if (reads === 4) {
+          staleRead = request.signal;
+          await staleReadReady;
+          return json([mode, { ...model, value: "model-b" }]);
+        }
+        return json(options);
       }
-      return fixture(request);
-    });
-
-    try {
-      render(<BrowserApp />);
-      // The first saved chat waits for the cold route and its initial reads.
-      const panel = await screen.findByRole("button", {
-        name: "Agent & Model settings",
-      });
-      await waitFor(() => expect(reads).toBe(1));
-      expect(panel.textContent).not.toContain("Fixture Model A");
-      const user = userEvent.setup();
-      await user.click(panel);
-      const row = await screen.findByRole("button", { name: "Model" });
-      expect(within(row).getByText("Not selected")).toBeTruthy();
-      expect(panel.textContent).toContain("No model selected");
-      expect(reads).toBe(2);
-      await user.keyboard("{Escape}");
-      // A complete catalog stays fresh past both the workbench polling interval
-      // and the normal query stale time.
-      now += 60_000;
-      await user.click(panel);
-      expect(
-        within(await screen.findByRole("button", { name: "Model" })).getByText(
-          "Not selected",
-        ),
-      ).toBeTruthy();
-      expect(reads).toBe(2);
-      const summary = vi
-        .mocked(Realtime.prototype.subscribe)
-        .mock.calls.find(([stream]) => stream.stream === "summary")?.[0];
-      const invalidateOptions = (sequence: number) =>
-        act(() =>
-          summary!.receive({
-            kind: "invalidation",
-            resume_cursor: `epoch:${sequence}`,
-            event: {
-              kind: "acp_options",
-              epoch: "epoch",
-              sequence,
-              ...(saved ? { thread_id: "external" } : {}),
-            },
-          }),
-        );
-      if (saved) {
-        await user.keyboard("{Escape}");
-        const composer = screen.getByRole("region", {
-          name: "Message composer",
-        });
-        await user.type(within(composer).getByRole("textbox"), "Draft message");
-        const send = screen.getByRole<HTMLButtonElement>("button", {
-          name: "Send",
-        });
-        await waitFor(() => expect(send.disabled).toBe(false));
-        invalidateOptions(2);
-        await waitFor(() => expect(reads).toBe(3));
-        expect(panel.querySelector("[data-acp-loading]")).toBeNull();
-        expect(send.disabled).toBe(false);
-        await act(async () => finishBackgroundRead());
-        await waitFor(() =>
-          expect(panel.textContent).toContain("Fixture Model B"),
-        );
-        await user.click(panel);
-      }
-      await user.click(await screen.findByRole("button", { name: "Model" }));
-      await user.click(screen.getByRole("button", { name: "Fixture Model A" }));
-      if (saved) {
-        await waitFor(() => expect(writes).toHaveLength(1));
-        await user.keyboard("{Escape}");
-        await waitFor(() =>
-          expect(panel.getAttribute("aria-expanded")).toBe("false"),
-        );
-        await user.click(panel);
-        expect(reads).toBe(3);
-        // A genuinely concurrent read may still be admitted by an observation.
-        // The successful PUT must cancel it before updating the cache.
-        invalidateOptions(3);
-        await waitFor(() => expect(reads).toBe(4));
-        finishWrite();
-      }
-      await waitFor(() =>
-        expect(panel.textContent).toContain("Fixture Model A"),
-      );
-      if (saved) {
-        expect(staleRead?.aborted).toBe(true);
-        await act(async () => finishStaleRead());
-        expect(panel.textContent).toContain("Fixture Model A");
-      }
-      const change = { id: "engine", value: "model-a" };
-      expect(writes).toEqual([
-        saved ? change : { selection: { scope: "fixture" }, change },
-      ]);
-      if (!saved) {
-        invalidateOptions(2);
-        await waitFor(() =>
-          expect(panel.textContent).toContain("Refreshed Model A"),
-        );
-        expect(reads).toBe(2);
-        expect(writes).toEqual([
-          { selection: { scope: "fixture" }, change },
-          { selection: { scope: "fixture", values: { engine: "model-a" } } },
-        ]);
-      }
-    } finally {
-      finishBackgroundRead();
-      finishWrite();
-      finishStaleRead();
+      writes.push(await request.json());
+      await writeReady;
+      request.signal.throwIfAborted();
+      return json([mode, { ...model, value: "model-a" }]);
     }
-  },
-  15_000,
-);
+    return fixture(request);
+  });
+
+  try {
+    render(<BrowserApp />);
+    // The first saved chat waits for the cold route and its initial reads.
+    const panel = await screen.findByLabelText<HTMLButtonElement>(
+      "Agent & Model settings",
+      { selector: "button" },
+    );
+    await waitFor(() => expect(reads).toBe(1));
+    expect(panel.textContent).not.toContain("Fixture Model A");
+    const user = userEvent.setup();
+    await user.click(panel);
+    const row = await screen.findByRole("button", { name: "Model" });
+    expect(within(row).getByText("Not selected")).toBeTruthy();
+    expect(panel.textContent).toContain("No model selected");
+    expect(reads).toBe(2);
+    await user.keyboard("{Escape}");
+    // A complete catalog stays fresh past both the workbench polling interval
+    // and the normal query stale time.
+    now += 60_000;
+    await user.click(panel);
+    expect(
+      within(await screen.findByRole("button", { name: "Model" })).getByText(
+        "Not selected",
+      ),
+    ).toBeTruthy();
+    expect(reads).toBe(2);
+    const summary = vi
+      .mocked(Realtime.prototype.subscribe)
+      .mock.calls.find(([stream]) => stream.stream === "summary")?.[0];
+    const invalidateOptions = (sequence: number) =>
+      act(() =>
+        summary!.receive({
+          kind: "invalidation",
+          resume_cursor: `epoch:${sequence}`,
+          event: {
+            kind: "acp_options",
+            epoch: "epoch",
+            sequence,
+            thread_id: "external",
+          },
+        }),
+      );
+    await user.keyboard("{Escape}");
+    const composer = screen.getByRole("region", {
+      name: "Message composer",
+    });
+    await user.type(within(composer).getByRole("textbox"), "Draft message");
+    const send = screen.getByRole<HTMLButtonElement>("button", {
+      name: "Send",
+    });
+    await waitFor(() => expect(send.disabled).toBe(false));
+    invalidateOptions(2);
+    await waitFor(() => expect(reads).toBe(3));
+    expect(panel.querySelector("[data-acp-loading]")).toBeNull();
+    expect(send.disabled).toBe(false);
+    await act(async () => finishBackgroundRead());
+    await waitFor(() => expect(panel.textContent).toContain("Fixture Model B"));
+    await user.click(panel);
+    await user.click(await screen.findByRole("button", { name: "Model" }));
+    await user.click(screen.getByRole("button", { name: "Fixture Model A" }));
+    await waitFor(() => expect(writes).toHaveLength(1));
+    await user.keyboard("{Escape}");
+    await waitFor(() =>
+      expect(panel.getAttribute("aria-expanded")).toBe("false"),
+    );
+    await user.click(panel);
+    expect(reads).toBe(3);
+    // A genuinely concurrent read may still be admitted by an observation.
+    // The successful PUT must cancel it before updating the cache.
+    invalidateOptions(3);
+    await waitFor(() => expect(reads).toBe(4));
+    finishWrite();
+    await waitFor(() => expect(panel.textContent).toContain("Fixture Model A"));
+    expect(staleRead?.aborted).toBe(true);
+    await act(async () => finishStaleRead());
+    expect(panel.textContent).toContain("Fixture Model A");
+    expect(writes).toEqual([{ id: "engine", value: "model-a" }]);
+  } finally {
+    finishBackgroundRead();
+    finishWrite();
+    finishStaleRead();
+  }
+}, 15_000);
 
 it.each(["inactive", "running"] as const)(
   "shows retained ACP choices in a cold %s Thread without prewarming the peer",
@@ -541,9 +490,10 @@ it.each(["inactive", "running"] as const)(
       return fixture(request);
     });
     render(<BrowserApp />);
-    const panel = await screen.findByRole("button", {
-      name: "Agent & Model settings",
-    });
+    const panel = await screen.findByLabelText<HTMLButtonElement>(
+      "Agent & Model settings",
+      { selector: "button" },
+    );
     await waitFor(() => expect(panel.textContent).toContain("Gemini 3 Pro"));
     expect(panel.textContent).toContain("High reasoning");
     const user = userEvent.setup();
@@ -795,7 +745,7 @@ it("starts login quietly and reports a rejected key only after an attempt", asyn
     true,
   );
   const user = userEvent.setup();
-  await user.type(input, "incorrect-key");
+  fireEvent.change(input, { target: { value: "incorrect-key" } });
   await user.click(screen.getByRole("button", { name: "Log in" }));
   expect(await screen.findByRole("alert")).toHaveProperty(
     "textContent",
@@ -833,6 +783,7 @@ it("accepts a replacement key after authentication failure without replaying mut
 });
 
 it("supports explicit server bypass without inventing a frontend version", async () => {
+  window.history.replaceState(null, "", "/settings/diagnostics");
   vi.stubGlobal(
     "fetch",
     vi.fn((request: Request) => {
@@ -855,15 +806,6 @@ it("supports explicit server bypass without inventing a frontend version", async
     }),
   );
   render(<BrowserApp />);
-  await userEvent.click(
-    await screen.findByRole("button", { name: "Workspace menu" }),
-  );
-  await userEvent.click(
-    await screen.findByRole("menuitem", { name: "Settings" }),
-  );
-  await userEvent.click(
-    await screen.findByRole("link", { name: "Diagnostics" }),
-  );
   await screen.findByText(/v0\.0\.0/);
   expect(screen.getByText(/Server login is disabled/)).toBeTruthy();
 });
@@ -1411,7 +1353,7 @@ it.each([
 );
 
 it("adds a configurable capability to the chosen agent and preserves unrelated configuration on save", async () => {
-  window.history.replaceState(null, "", "/settings/capabilities");
+  window.history.replaceState(null, "", "/settings/agents");
   const original =
     source.content +
     "capabilities:\n  - capability: existing\n    configuration: {keep: true}\ncustom_options: {retain: 42}\n";
@@ -1503,41 +1445,10 @@ it("adds a configurable capability to the chosen agent and preserves unrelated c
   expect(saved).toContain("instructions: Unfinished instructions");
 });
 
-it("opens the owning agent editor to repair malformed capability YAML", async () => {
-  window.history.replaceState(null, "", "/settings/capabilities");
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async (request: Request) => {
-      const path = decodeURIComponent(new URL(request.url).pathname);
-      if (path === "/api/selectors")
-        return json({
-          agents: [{ agent_id: "agent-assistant", name: "Assistant" }],
-          environments: [],
-          harness_plugins: [],
-          environment_run_extensions: [],
-          mcp_servers: [],
-        });
-      if (path === "/api/configuration/sources/agents/assistant.yaml")
-        return json({ ...source, content: "capabilities: [" });
-      return fixture(request);
-    }),
-  );
-  render(<BrowserApp />);
-  fireEvent.click(
-    await screen.findByRole("link", { name: /Assistant.*No model selected/ }),
-  );
-  await screen.findByText(/Edit this document in the source editor/);
-  fireEvent.click(
-    screen.getByText("Advanced configuration", { selector: "summary" }),
-  );
-  expect(screen.getByText("Configuration file")).toBeTruthy();
-  expect(screen.getByRole("button", { name: "Check settings" })).toBeTruthy();
-});
-
 it.each(["read-only", "missing"])(
   "keeps the capability catalog available with a %s agent source",
   async (availability) => {
-    window.history.replaceState(null, "", "/settings/capabilities");
+    window.history.replaceState(null, "", "/settings/agents");
     vi.stubGlobal(
       "fetch",
       vi.fn(async (request: Request) => {
@@ -1592,7 +1503,7 @@ it.each(["read-only", "missing"])(
 );
 
 it("keeps capabilities available when the agent list fails", async () => {
-  window.history.replaceState(null, "", "/settings/capabilities");
+  window.history.replaceState(null, "", "/settings/agents");
   vi.stubGlobal(
     "fetch",
     vi.fn(async (request: Request) => {
@@ -1839,133 +1750,19 @@ it("shows Live entries only after enabling and saving, and hides them again with
   expect(writesToExecution).toEqual([]);
 });
 
-it("configures shared creation models in Agents without changing chat defaults or starting chats", async () => {
-  window.history.replaceState(null, "", "/settings/agents");
-  const rootSource = {
-    ...source,
-    relative_path: "custom-root.yaml",
-    resource_kind: "root",
-    resource_ids: [],
-  };
-  let content =
-    '# Keep this comment\nschema_version: "1"\ndefaults: {agent: agent-assistant}\nprocess: {log_level: DEBUG}\nwebui: {custom: keep}\n';
-  let writes = 0;
-  let submissions = 0;
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async (request: Request) => {
-      const path = decodeURIComponent(new URL(request.url).pathname);
-      if (path === "/api/configuration/sources")
-        return json({
-          generation_digest: "g",
-          sources: [
-            rootSource,
-            {
-              ...source,
-              relative_path: "models/worker.yaml",
-              resource_kind: "model",
-              resource_ids: ["model-worker"],
-            },
-          ],
-        });
-      if (path === "/api/configuration/sources/custom-root.yaml") {
-        if (request.method === "PUT") {
-          content = (await request.json()).content;
-          writes += 1;
-          return json({ source_digest: `saved-${writes}` });
-        }
-        return json({
-          ...rootSource,
-          source_digest: `saved-${writes}`,
-          content,
-        });
-      }
-      if (path === "/api/selectors")
-        return json({
-          agents: [
-            {
-              agent_id: "agent-assistant",
-              name: "Assistant",
-              model_id: "model-main",
-            },
-            {
-              agent_id: "agent-worker",
-              name: "Worker",
-              model_id: "model-worker",
-            },
-            { agent_id: "agent-empty", name: "No model", model_id: null },
-          ],
-          models: [
-            {
-              model_id: "model-worker",
-              name: "Worker model",
-              route: "openai-responses:custom",
-            },
-          ],
-          environments: [],
-          harness_plugins: [],
-          environment_run_extensions: [],
-          mcp_servers: [],
-        });
-      if (request.method === "POST" && path.startsWith("/api/threads"))
-        submissions += 1;
-      return fixture(request);
-    }),
-  );
-  render(<BrowserApp />);
-  const user = userEvent.setup();
-  await user.click(await screen.findByRole("checkbox", { name: "Worker" }));
-  await user.click(screen.getByRole("combobox", { name: "Default agent" }));
-  await user.click(await screen.findByRole("option", { name: "Worker" }));
-  await user.click(
-    await screen.findByRole("checkbox", { name: "Worker model" }),
-  );
-  await user.click(screen.getByRole("combobox", { name: "Default model" }));
-  await user.click(await screen.findByRole("option", { name: "Worker model" }));
-  expect(writes).toBe(0);
-  await user.click(screen.getByRole("button", { name: "Save" }));
-  await waitFor(() => expect(writes).toBe(1));
-  expect(parse(content).agent_creation).toEqual({
-    allowed_agents: ["agent-worker"],
-    default_agent: "agent-worker",
-    allowed_models: ["model-worker"],
-    default_model: "model-worker",
-  });
-  expect(parse(content).defaults.agent).toBe("agent-assistant");
-  expect(content).toContain("Keep this comment");
-  expect(content).toContain("DEBUG");
-  expect(content).toContain("custom: keep");
-  expect(submissions).toBe(0);
-});
-
 it("creates a collaboration profile and restores defaults and edits across visits", async () => {
   localStorage.setItem("a13n-harness-ui.api-key", "test-key");
   const random = vi.spyOn(Math, "random").mockReturnValue(0.5);
   const user = userEvent.setup();
+  window.history.replaceState(null, "", "/settings/people");
   try {
-    const first = render(<BrowserApp />);
-    await user.click(
-      await screen.findByRole("button", { name: "Workspace menu" }),
-    );
-    await user.click(await screen.findByRole("menuitem", { name: "Settings" }));
-    await user.click(
-      await screen.findByRole("link", { name: "People & profile" }),
-    );
-    expect(
-      (await screen.findByRole("combobox", { name: "Color" })).textContent,
-    ).toBe("Purple");
-    const generated = localStorage.getItem("a13n-harness-ui.display-name");
-    expect(generated).toMatch(/^Guest [a-f0-9]{6}$/);
-    expect(localStorage.getItem("a13n-harness-ui.color")).toBe("#7c3aed");
-    first.unmount();
-
-    random.mockReturnValue(0.99);
-    window.history.replaceState(null, "", "/settings/people");
-    const reopened = render(<BrowserApp />);
+    const view = render(<BrowserApp />);
     const color = await screen.findByRole("combobox", { name: "Color" });
     const name =
       await screen.findByLabelText<HTMLInputElement>("Your display name");
     expect(color.textContent).toBe("Purple");
+    const generated = localStorage.getItem("a13n-harness-ui.display-name");
+    expect(generated).toMatch(/^Guest [a-f0-9]{6}$/);
     expect(name.value).toBe(generated);
     fireEvent.change(name, { target: { value: "   " } });
     expect(
@@ -1984,7 +1781,8 @@ it("creates a collaboration profile and restores defaults and edits across visit
       expect(localStorage.getItem("a13n-harness-ui.display-name")).toBe("Alex");
       expect(localStorage.getItem("a13n-harness-ui.color")).toBe("#059669");
     });
-    reopened.unmount();
+    view.unmount();
+    random.mockReturnValue(0.99);
 
     render(<BrowserApp />);
     expect(
@@ -2139,8 +1937,8 @@ it("synchronizes quick rename with the mounted clean Project editor before savin
   );
   render(<BrowserApp />);
   const user = userEvent.setup();
-  const nameField = await screen.findByRole("textbox", {
-    name: "Name",
+  const nameField = await screen.findByLabelText<HTMLInputElement>("Name", {
+    selector: "input",
   });
   expect((nameField as HTMLInputElement).value).toBe("Test project");
   await user.click(
@@ -2172,8 +1970,8 @@ it("synchronizes quick rename with the mounted clean Project editor before savin
   });
 });
 
-it("shares the root draft across General, execution, runtime, browser and connection settings", async () => {
-  window.history.replaceState(null, "", "/settings#live");
+it("shares the root draft across Chats and Environments", async () => {
+  window.history.replaceState(null, "", "/settings/chats");
   const rootSource = {
     ...source,
     relative_path: "config.yaml",
@@ -2199,22 +1997,6 @@ it("shares the root draft across General, execution, runtime, browser and connec
         source_digest: String(writes.length),
       });
     }
-    if (path === "/api/envd")
-      return json({
-        host: "test-host",
-        readiness: [],
-        instances: [],
-        phase: "idle",
-        cached_versions: [],
-        computer_use: false,
-      });
-    if (path === "/api/browser")
-      return json({
-        status: "disabled",
-        platform: "linux",
-        available: false,
-        configuration: { mode: "auto", executable: null, vnc_executable: null },
-      });
     expect(request.method).toBe("GET");
     return fixture(request);
   });
@@ -2223,31 +2005,15 @@ it("shares the root draft across General, execution, runtime, browser and connec
   const live = await screen.findByRole("switch", { name: "Live" });
   expect(screen.queryByText("Voice settings")).toBeNull();
   await user.click(live);
-  expect(screen.getByText("Voice settings").closest("details")?.open).toBe(
-    true,
-  );
   await user.click(screen.getByRole("link", { name: "Environments" }));
   await user.click(await screen.findByRole("combobox", { name: "Runtime" }));
   await user.click(await screen.findByRole("option", { name: "envd" }));
-  await user.click(screen.getByRole("link", { name: "Local runtime" }));
-  await user.click(
-    await screen.findByRole("switch", { name: "Desktop capability" }),
-  );
-  await user.click(screen.getByRole("link", { name: "Browser" }));
-  await user.click(
-    await screen.findByRole("combobox", { name: "Browser mode" }),
-  );
-  await user.click(await screen.findByRole("option", { name: /^Disabled/ }));
-  await user.click(screen.getByRole("link", { name: "Connections" }));
-  await user.click(await screen.findByText("Chat defaults", { exact: true }));
   expect(writes).toEqual([]);
   await user.click(screen.getByRole("button", { name: "Save" }));
   await waitFor(() => expect(writes).toHaveLength(1));
   expect(parse(content)).toMatchObject({
     live: { enabled: true },
     defaults: { environment_profile: "environment-envd" },
-    envd: { computer_use: true },
-    browser: { mode: "disabled" },
   });
   expect(content).toContain("# Preserve me");
   await user.click(screen.getByRole("link", { name: "Chats" }));

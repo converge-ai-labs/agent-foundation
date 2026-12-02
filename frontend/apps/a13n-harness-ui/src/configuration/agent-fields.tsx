@@ -22,7 +22,7 @@ import { AgentNativeTools, nativeToolKind } from "./native-tools";
 import { useSelectors, useSources, useTransport } from "../transport/context";
 import { result } from "../transport/client";
 import { ErrorNotice } from "../shell/ui";
-import { readDocument, updateDocument } from "./documents";
+import { editableAgentLists, readDocument, updateDocument } from "./documents";
 import styles from "../shell/workbench.module.css";
 
 export function AgentFields({
@@ -85,24 +85,7 @@ export function AgentFields({
     return (
       <p>{t("Fix the YAML in Advanced configuration before editing tools.")}</p>
     );
-  if (
-    (raw.capabilities !== undefined &&
-      (!Array.isArray(raw.capabilities) ||
-        !capabilities.every(
-          (item) => item && typeof item.capability === "string",
-        ))) ||
-    (raw.subagents !== undefined &&
-      (!Array.isArray(raw.subagents) ||
-        !children.every(
-          (item) =>
-            item &&
-            (typeof item.agent === "string" ||
-              typeof item.markdown === "string"),
-        ))) ||
-    (raw.tools != null &&
-      (!Array.isArray(raw.tools) ||
-        !raw.tools.every((item: unknown) => typeof item === "string")))
-  )
+  if (!editableAgentLists(raw))
     return (
       <p>
         {t(

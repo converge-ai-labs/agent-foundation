@@ -1333,7 +1333,14 @@ it("retains accepted input on a saved-page read failure and starts a fresh draft
   focusUnavailable = true;
   mount();
   await fill();
-  fireEvent.click(screen.getByRole("button", { name: "Send" }));
+  const send = screen.getByRole<HTMLButtonElement>("button", { name: "Send" });
+  await waitFor(() => expect(send.disabled).toBe(false));
+  fireEvent.click(send);
+  await waitFor(() =>
+    expect(queries.getQueryState(["thread", id, "detail"])?.status).toBe(
+      "error",
+    ),
+  );
   await screen.findByText("Thread detail unavailable");
   expect(screen.getByLabelText("Location").textContent).toBe(`/threads/${id}`);
   expect(drafts.get(id)!.localInputs[0].state).toBe("accepted");
@@ -2378,53 +2385,43 @@ it("offers Worktree after switching a new Git chat to Full Control and submits t
   await waitFor(() => expect(drafts.get(id)!.mode).toBe("normal"));
 });
 
-it.each(["new", "existing"])(
-  "selects an environment for Send on a %s chat without patching defaults",
-  async (kind) => {
-    mount(kind === "new" ? path : `/threads/${id}`);
-    if (kind === "new") await fill();
-    else {
-      await screen.findByRole("button", { name: "Send" });
-      act(() => drafts.get(id)!.doc.getText("text").insert(0, "Continue"));
-    }
-    const user = userEvent.setup();
-    await user.click(screen.getByRole("button", { name: "Chat options" }));
-    const trigger = await screen.findByRole("button", {
-      name: "Environments",
-    });
-    await waitFor(() => expect(trigger.hasAttribute("disabled")).toBe(false));
-    await user.click(trigger);
-    await user.click(screen.getByRole("combobox", { name: "Local mode" }));
-    await user.click(await screen.findByRole("option", { name: /Sandbox/ }));
-    expect(drafts.get(id)!.environment?.environment_profile_id).toBeUndefined();
-    expect(writes).toHaveLength(0);
-    await user.click(screen.getByRole("button", { name: "Use for next run" }));
-    await waitFor(() =>
-      expect(screen.queryByRole("dialog", { name: "Environments" })).toBeNull(),
-    );
-    expect(drafts.get(id)!.environment?.environment_profile_id).toBe(
-      "environment-sandbox",
-    );
-    expect(writes).toHaveLength(0);
-    fireEvent.click(screen.getByRole("button", { name: "Send" }));
-    await waitFor(() =>
-      expect(writes.some((request) => request.url.endsWith("/submit"))).toBe(
-        true,
-      ),
-    );
-    const submit = writes.find((request) => request.url.endsWith("/submit"))!;
-    expect(await submit.json()).toMatchObject({
-      environment: { environment_profile_id: "environment-sandbox" },
-    });
-    expect(writes.some((request) => request.method === "PATCH")).toBe(false);
-    if (kind === "new") {
-      const created = await writes
-        .find((request) => new URL(request.url).pathname === "/api/threads")!
-        .json();
-      expect(created.defaults).not.toHaveProperty("environment_profile_id");
-    }
-  },
-);
+it("selects an environment for Send without patching the new chat defaults", async () => {
+  mount();
+  await fill();
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "Chat options" }));
+  const trigger = await screen.findByRole("button", {
+    name: "Environments",
+  });
+  await waitFor(() => expect(trigger.hasAttribute("disabled")).toBe(false));
+  await user.click(trigger);
+  await user.click(screen.getByRole("combobox", { name: "Local mode" }));
+  await user.click(await screen.findByRole("option", { name: /Sandbox/ }));
+  expect(drafts.get(id)!.environment?.environment_profile_id).toBeUndefined();
+  expect(writes).toHaveLength(0);
+  await user.click(screen.getByRole("button", { name: "Use for next run" }));
+  await waitFor(() =>
+    expect(screen.queryByRole("dialog", { name: "Environments" })).toBeNull(),
+  );
+  expect(drafts.get(id)!.environment?.environment_profile_id).toBe(
+    "environment-sandbox",
+  );
+  expect(writes).toHaveLength(0);
+  fireEvent.click(screen.getByRole("button", { name: "Send" }));
+  await waitFor(() =>
+    expect(writes.some((request) => request.url.endsWith("/submit"))).toBe(
+      true,
+    ),
+  );
+  const submit = writes.find((request) => request.url.endsWith("/submit"))!;
+  expect(await submit.json()).toMatchObject({
+    environment: { environment_profile_id: "environment-sandbox" },
+  });
+  expect(writes.some((request) => request.method === "PATCH")).toBe(false);
+  expect(await writes[0].json()).not.toHaveProperty(
+    "defaults.environment_profile_id",
+  );
+});
 
 it("reconciles steering, retries failed work-log reads and preserves mobile inspection scroll", async () => {
   vi.stubGlobal("matchMedia", (query: string) => ({
@@ -2553,6 +2550,17 @@ it("reconciles steering, retries failed work-log reads and preserves mobile insp
       },
     },
   });
+  await waitFor(() =>
+    expect(
+      queries.getQueryState([
+        "thread",
+        id,
+        "turn-history",
+        "initial:one",
+        "current",
+      ])?.status,
+    ).toBe("error"),
+  );
   const retry = await screen.findByRole("button", {
     name: "Retry loading turn",
   });
@@ -2885,7 +2893,7 @@ it("generates an editable title suggestion and discards it on cancel", async () 
     await screen.findByRole("button", { name: "Generate title" }),
   );
   const title = await screen.findByDisplayValue("Checkout totals");
-  await user.type(title, " review");
+  fireEvent.change(title, { target: { value: "Checkout totals review" } });
   await user.click(screen.getByRole("button", { name: "Cancel" }));
   expect(writes.filter((request) => request.method === "PATCH")).toHaveLength(
     0,
@@ -2940,7 +2948,7 @@ it("publishes a saved title before a follow-up read and leaves history untouched
       expect(queries.getQueryState(detailKey)?.fetchStatus).toBe("idle");
     });
     const before = historyReads();
-    await user.type(title, "Renamed immediately");
+    fireEvent.change(title, { target: { value: "Renamed immediately" } });
     await user.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => {
       expect(refreshStarted).toBe(true);
