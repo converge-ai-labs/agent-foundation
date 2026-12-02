@@ -71,7 +71,10 @@ export function WorkspaceComposer({ children }: { children: ReactNode }) {
   const panel = useRef<HTMLElement>(null);
   // App-owned subpaths can contain arbitrary application data. Only Console routes supply references.
   const name = sectionName(pathname) ?? pageName(pathname);
-  const parts = pathname.slice(basePath.length + 1).split("/");
+  const parts = pathname
+    .slice(basePath.length + 1)
+    .split("/")
+    .filter(Boolean);
   const run = parts[4] === "runs" ? parts[5] : undefined;
   const item =
     parts.length > 1 && parts.at(-1) !== "new" ? parts.at(-1) : undefined;
@@ -87,6 +90,9 @@ export function WorkspaceComposer({ children }: { children: ReactNode }) {
             value: {
               page: pathname,
               workspace_id: workspace.id,
+              ...(parts[0] === "schedules" && parts.length === 2
+                ? { schedule_id: parts[1] }
+                : {}),
               ...(run
                 ? { session_id: parts[1], thread_id: parts[3], run_id: run }
                 : {}),

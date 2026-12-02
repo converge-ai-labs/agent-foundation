@@ -9,10 +9,11 @@ import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import "./workspace-composer-panel";
 import "../../i18n";
-import { MemoryRouter, useLocation } from "react-router";
+import { Link, MemoryRouter, useLocation } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
 import { ToastProvider } from "a13n-ui";
 import { WorkspaceComposer, ComposerShortcut } from "./workspace-composer";
+import { readComposerReference } from "./composer-reference";
 
 const api = vi.hoisted(() => ({ POST: vi.fn(), GET: vi.fn() }));
 vi.mock("../../auth/context", () => ({
@@ -74,9 +75,12 @@ it("keeps drafts and retries the first submission in place, then continues and e
       }
     >
       <ToastProvider closeLabel="Dismiss">
-        <MemoryRouter initialEntries={["/workspace/ws_test/agents"]}>
+        <MemoryRouter initialEntries={["/workspace/ws_test/schedules"]}>
           <WorkspaceComposer>
             <ComposerShortcut />
+            <Link to="/workspace/ws_test/schedules/sch_test/">
+              View schedule
+            </Link>
             <Location />
           </WorkspaceComposer>
         </MemoryRouter>
@@ -92,11 +96,17 @@ it("keeps drafts and retries the first submission in place, then continues and e
   expect(
     api.POST.mock.calls.filter(([path]) => path.endsWith("/threads")),
   ).toHaveLength(0);
-  await user.type(input, "Which agents are available?");
+  expect(panel.getByText("Schedules")).toBeDefined();
+  await user.click(screen.getByRole("link", { name: "View schedule" }));
+  await user.click(
+    panel.getByRole("button", { name: "Reference current page" }),
+  );
+  expect(panel.getByText("Schedules · sch_test")).toBeDefined();
+  await user.type(input, "When did this schedule run?");
   await user.click(panel.getByRole("button", { name: "Close" }));
   await user.click(open);
   expect((input as HTMLTextAreaElement).value).toBe(
-    "Which agents are available?",
+    "When did this schedule run?",
   );
   const send = panel.getByRole("button", { name: "Send" });
   await user.click(send);
@@ -108,9 +118,19 @@ it("keeps drafts and retries the first submission in place, then continues and e
   );
   expect(starts).toHaveLength(2);
   expect(starts[0]).toEqual(starts[1]);
-  expect(starts[0]![1].body.input.content[0].text).toContain(
-    "/workspace/ws_test/agents",
-  );
+  expect(
+    readComposerReference(starts[0]![1].body.input.content[0].text),
+  ).toEqual({
+    text: "When did this schedule run?",
+    reference: {
+      label: "Schedules · sch_test",
+      value: {
+        workspace_id: "ws_test",
+        page: "/workspace/ws_test/schedules/sch_test/",
+        schedule_id: "sch_test",
+      },
+    },
+  });
   await user.click(panel.getByRole("button", { name: "Remove reference" }));
   await user.type(input, "Continue");
   await user.click(send);
