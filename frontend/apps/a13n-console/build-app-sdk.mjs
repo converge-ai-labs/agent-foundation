@@ -73,7 +73,10 @@ try {
     ],
   });
   try {
-    await bundle.write({ file: "dist/console-sdk/index.d.ts", format: "es" });
+    await bundle.write({
+      file: process.argv[2] ?? "dist/console-sdk/index.d.ts",
+      format: "es",
+    });
   } finally {
     await bundle.close();
   }
