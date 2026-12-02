@@ -12,24 +12,49 @@ from a13n_harness.environment.models import EnvironmentState
 from a13n_service.infra.db import now, transaction
 from a13n_service.infra.http import etag
 from a13n_service.providers.environment import desktop_access as wire
+from a13n_service.resources.agents.routes import router as agents_router
+from a13n_service.resources.environment_templates.routes import router as templates_router
+from a13n_service.resources.models.routes import router as models_router
+from a13n_service.resources.providers.routes import router as providers_router
 from a13n_service.resources.providers.service import read_provider
 from a13n_service.resources.providers.tables import EnvironmentProviderRow
+from a13n_service.runs.browsers.routes import router as browsers_router
 from a13n_service.runs.environments.adapters import provider_identity
 from a13n_service.runs.environments.desktop import access, control, viewer
+from a13n_service.runs.environments.desktop.routes import router as desktop_router
 from a13n_service.runs.environments.desktop.schemas import OpenViewer, Renew, Takeover
 from a13n_service.runs.environments.desktop.tables import DesktopControlRow
+from a13n_service.runs.environments.routes import router as environments_router
 from a13n_service.runs.environments.schemas import Handle
 from a13n_service.runs.environments.tables import EnvironmentRow
+from a13n_service.runs.routes import router as runs_router
 from a13n_service.tenancy.access import principal_for
 from pydantic import SecretStr
+
+from .conftest import domain_http
 
 pytestmark = pytest.mark.anyio
 GENERATION = "a" * 32
 
 
 @pytest.fixture
+async def service(runtime):
+    async with domain_http(
+        runtime,
+        agents_router,
+        models_router,
+        providers_router,
+        runs_router,
+        templates_router,
+        environments_router,
+        desktop_router,
+        browsers_router,
+    ) as served:
+        yield served
+
+
+@pytest.fixture
 async def desktop(service, scripted_model, runs_kit, monkeypatch, request):
-    await runs_kit.pause_sweeps(service)
     response = await service.client.post(
         f"{service.api}/environment-providers",
         json={"type": "e2b", "name": "Desktop", "credential": {"api_key": "test-unused-key"}, "config": {}},

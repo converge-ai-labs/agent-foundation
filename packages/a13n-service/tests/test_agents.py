@@ -38,6 +38,7 @@ from a13n_service.infra.ids import new_object_id
 from a13n_service.infra.platform import PLATFORM_GROUPS
 from a13n_service.resources.agents import composer as builtin_composer
 from a13n_service.resources.agents import definition, stored, toolsets
+from a13n_service.resources.agents.routes import router as agents_router
 from a13n_service.resources.agents.schemas import (
     AgentConfig,
     AgentConfigurationChanges,
@@ -59,9 +60,13 @@ from a13n_service.resources.agents.service import (
 )
 from a13n_service.resources.agents.tables import AgentRow
 from a13n_service.resources.connections.schemas import ConnectionSelection
+from a13n_service.resources.models.routes import router as models_router
 from a13n_service.resources.models.schemas import ModelConfig
 from a13n_service.resources.models.service import ResolvedModel
+from a13n_service.resources.providers.routes import router as providers_router
 from a13n_service.resources.revisions import resolve_head
+from a13n_service.resources.skills.routes import router as skills_router
+from a13n_service.resources.uploads.routes import router as uploads_router
 from a13n_service.runs.agent import ResolvedAgent, ResolvedSubagent, build, resolve
 from a13n_service.settings import Settings
 from a13n_service.tenancy.authorize import (
@@ -76,8 +81,19 @@ from pydantic import BaseModel, ConfigDict, JsonValue, TypeAdapter, ValidationEr
 from pydantic_ai.output import ToolOutput
 from sqlalchemy import select, update
 
+from .conftest import domain_http
+
 pytestmark = pytest.mark.anyio
 PNG = b"\x89PNG\r\n\x1a\n" + bytes(24)
+
+
+@pytest.fixture
+async def service(runtime):
+    async with domain_http(
+        runtime, agents_router, models_router, providers_router, skills_router, uploads_router
+    ) as served:
+        yield served
+
 
 MODEL, MCP, GITHUB = "gpt", new_object_id("con"), new_object_id("con")
 HELPER, HELPER_REVISION, FRESH = new_object_id("ap"), new_object_id("apr"), new_object_id("ap")

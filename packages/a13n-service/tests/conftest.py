@@ -15,7 +15,7 @@ from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Self
 from uuid import uuid4
 
 import httpx2
@@ -27,7 +27,7 @@ from a13n_service.app import build_app, open_runtime, open_storage
 from a13n_service.distribution import OSS, Distribution
 from a13n_service.infra.db import Storage, transaction
 from a13n_service.infra.http import install_error_envelope
-from a13n_service.mcp import build_mcp
+from a13n_service.mcp import WorkspaceKey
 from a13n_service.migrations.runner import heads
 from a13n_service.runs import checkpoints
 from a13n_service.runs.attempts import AttemptControl
@@ -42,6 +42,8 @@ from a13n_service.settings import Database, LocalProvisioning, ProcessRole, Prov
 from a13n_service.tenancy import credentials
 from a13n_service.tenancy.bootstrap import BootstrapInput, Bootstrapped, bootstrap
 from a13n_service.tenancy.routes import router as auth_router
+from anyio import create_task_group
+from anyio.abc import TaskGroup, TaskStatus
 from argon2 import PasswordHasher
 from fastapi import APIRouter, FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -309,14 +311,53 @@ def _include_individual_routes(
     return included
 
 
+class _LazyMCP:
+    """Start the real mounted server in a task owned by the parent lifespan."""
+
+    def __init__(self, build: Callable[[], StarletteWithLifespan], *, internal: bool = False) -> None:
+        self._build = build
+        self._internal = internal
+        self._tasks: TaskGroup | None = None
+        self._app: WorkspaceKey | None = None
+
+    @asynccontextmanager
+    async def lifespan(self, _app: Self) -> AsyncIterator[None]:
+        self._lock = asyncio.Lock()
+        self._stop = asyncio.Event()
+        async with create_task_group() as tasks:
+            self._tasks = tasks
+            try:
+                yield
+            finally:
+                self._tasks = None
+                self._app = None
+                self._stop.set()
+
+    async def _serve(self, *, task_status: TaskStatus[WorkspaceKey]) -> None:
+        mcp = self._build()
+        # FastMCP opens an AnyIO task group: startup and shutdown must happen in the same task.
+        async with mcp.lifespan(mcp):
+            task_status.started(WorkspaceKey(mcp, internal=self._internal))
+            await self._stop.wait()
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        tasks = self._tasks
+        assert tasks is not None, "Enter the Service fixture lifespan before making MCP requests"
+        async with self._lock:
+            if self._app is None:
+                self._app = await tasks.start(self._serve)
+            app = self._app
+        await app(scope, receive, send)
+
+
 @pytest.fixture(scope="session")
 def service_app() -> Callable[..., FastAPI]:
     """Compile fixed OSS definitions once per worker.
 
     JSON snapshots restore independent OpenAPI and parsed MCP schemas without repeatedly compiling them.
-    Only definitions and migration head IDs are reused; apps, tools, runtimes and lifespans are always fresh.
-    Individual include contexts and public-path prefilters compile only the HTTP routes a test uses.
-    Extensions and direct build_app calls still use the unpatched production builders.
+    Each MCP mount starts its real server on its first request. Individual include contexts and
+    public-path prefilters compile only the HTTP routes a test uses. Extensions and direct build_app
+    calls still use the unpatched production builders.
     """
     schema: str | None = None
     operations: list[str] | None = None
@@ -331,11 +372,14 @@ def service_app() -> Callable[..., FastAPI]:
     ) -> FastAPI:
         if distribution is not OSS or role == "worker":
             return build_app(distribution, role=role, settings=settings, console=console)
+        apps = app_module.discover_apps()
+        if apps:
+            return build_app(distribution, role=role, settings=settings, console=console, apps=apps)
+
+        build_mcp = app_module.build_mcp
+        build_platform_mcp = app_module.build_platform_mcp
 
         def assemble(app: FastAPI, config: Settings, routes: Sequence[APIRoute]) -> StarletteWithLifespan:
-            nonlocal schema
-            if schema is not None:
-                app.openapi_schema = json.loads(schema)
             parse = api_tools_module.parse_openapi_to_http_routes
 
             def parsed(document: dict[str, Any]) -> list[HTTPRoute]:
@@ -346,10 +390,7 @@ def service_app() -> Callable[..., FastAPI]:
 
             with pytest.MonkeyPatch.context() as patch:
                 patch.setattr(api_tools_module, "parse_openapi_to_http_routes", parsed)
-                mcp = build_mcp(app, config, routes)
-            if schema is None:
-                schema = json.dumps(app.openapi())
-            return mcp
+                return build_mcp(app, config, routes)
 
         included: dict[int, Sequence[APIRoute]] = {}
         include = FastAPI.include_router
@@ -359,13 +400,38 @@ def service_app() -> Callable[..., FastAPI]:
 
         # Assembly is synchronous: restore the production builders before entering any asynchronous lifespan.
         with pytest.MonkeyPatch.context() as patch:
-            patch.setattr(app_module, "build_mcp", assemble)
+            patch.setattr(app_module, "build_mcp", lambda *args: _LazyMCP(partial(assemble, *args)))
+            patch.setattr(
+                app_module,
+                "build_platform_mcp",
+                lambda *args: _LazyMCP(partial(build_platform_mcp, *args), internal=True),
+            )
+            patch.setattr(app_module, "WorkspaceKey", lambda mount, **_: mount)
             patch.setattr(app_module, "heads", lambda _: expected)
             patch.setattr(FastAPI, "include_router", include_router)
-            app = build_app(distribution, role=role, settings=settings, console=console)
-        # Build the actual OpenAPI/MCP contract first. These wrappers affect dispatch only, after schema caching.
-        app.router.routes[:] = [
-            _MatchedRouter(route, included[id(route)]) if id(route) in included else route for route in app.routes
+            app = build_app(distribution, role=role, settings=settings, console=console, apps=apps)
+        original_routes = app.router.routes
+        original_openapi = app.openapi
+
+        def openapi() -> dict[str, Any]:
+            nonlocal schema
+            if app.openapi_schema is None:
+                if schema is not None:
+                    app.openapi_schema = json.loads(schema)
+                else:
+                    # Contract generation needs the real FastAPI routes; the wrappers are dispatch-only.
+                    dispatch = app.router.routes
+                    app.router.routes = original_routes
+                    try:
+                        schema = json.dumps(original_openapi())
+                    finally:
+                        app.router.routes = dispatch
+            assert app.openapi_schema is not None
+            return app.openapi_schema
+
+        app.openapi = openapi
+        app.router.routes = [
+            _MatchedRouter(route, included[id(route)]) if id(route) in included else route for route in original_routes
         ]
         return app
 

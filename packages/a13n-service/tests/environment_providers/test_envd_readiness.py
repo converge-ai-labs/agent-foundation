@@ -12,6 +12,7 @@ from a13n_harness.providers.environment.modal import http as modal_http
 from a13n_harness.providers.environment.remote_envd import managed
 from a13n_harness.providers.environment.sprites import http as sprites_http
 from a13n_harness.providers.environment.vercel import http as vercel_http
+from a13n_service.providers.environment import envd_readiness
 from a13n_service.providers.environment.envd_readiness import wait_until_ready
 
 pytestmark = pytest.mark.anyio
@@ -34,7 +35,14 @@ def scope(*, failure=None, desktop_ready=True):
     )
 
 
-async def test_transient_connection_failure_retries_a_fresh_authenticated_scope():
+@pytest.fixture
+def retry_delay(monkeypatch):
+    sleep = AsyncMock()
+    monkeypatch.setattr(envd_readiness, "asyncio", SimpleNamespace(timeout=asyncio.timeout, sleep=sleep))
+    return sleep
+
+
+async def test_transient_connection_failure_retries_a_fresh_authenticated_scope(retry_delay):
     first = scope(failure=provider_error("test", "connection_failed", Category.UNAVAILABLE))
     second = scope()
     factory = Mock(side_effect=[first, second])
@@ -44,6 +52,7 @@ async def test_transient_connection_failure_retries_a_fresh_authenticated_scope(
     second.close.assert_awaited_once()
     second.check_ready.assert_awaited_once_with(frozenset())
     second.operations.computer.describe.assert_not_awaited()
+    retry_delay.assert_awaited_once()
 
 
 @pytest.mark.parametrize("category", [Category.INVALID, Category.DENIED, Category.UNKNOWN_OUTCOME, Category.CONFLICT])
@@ -58,13 +67,14 @@ async def test_incompatible_unauthorized_and_uncertain_outcomes_are_not_retried(
     execution.close.assert_awaited_once()
 
 
-async def test_desktop_requires_observation_and_input_then_closes_every_probe():
+async def test_desktop_requires_observation_and_input_then_closes_every_probe(retry_delay):
     first, second = scope(desktop_ready=False), scope()
     factory = Mock(side_effect=[first, second])
     await wait_until_ready(factory, provider_key="test", desktop=True, timeout=1)
     for execution in (first, second):
         execution.check_ready.assert_awaited_once_with(frozenset({"computer"}))
         execution.close.assert_awaited_once()
+    retry_delay.assert_awaited_once()
 
 
 async def test_readiness_deadline_is_typed_and_closes_the_scope():
@@ -93,7 +103,9 @@ async def test_cancellation_propagates_after_closing_scope():
 
 @pytest.mark.parametrize("provider", ["modal", "vercel", "sprites"])
 @pytest.mark.parametrize("command_failure", [False, True])
-async def test_first_boot_token_retries_only_an_unpublished_file(monkeypatch, tmp_path, provider, command_failure):
+async def test_first_boot_token_retries_only_an_unpublished_file(
+    monkeypatch, tmp_path, provider, command_failure, retry_delay
+):
     """Exercise each real credential loader and its shell read through the readiness loop."""
     module = {"modal": modal_http, "vercel": vercel_http, "sprites": sprites_http}[provider]
     token_file = tmp_path / "http-token"
@@ -171,11 +183,13 @@ async def test_first_boot_token_retries_only_an_unpublished_file(monkeypatch, tm
 
     if command_failure:
         with pytest.raises(EnvironmentProviderError) as raised:
-            await wait_until_ready(execution, provider_key=provider, desktop=False, timeout=1)
+            await wait_until_ready(execution, provider_key=provider, desktop=False, timeout=10)
         assert raised.value is failure and len(calls) == 1
+        retry_delay.assert_not_awaited()
     else:
-        await wait_until_ready(execution, provider_key=provider, desktop=False, timeout=1)
+        await wait_until_ready(execution, provider_key=provider, desktop=False, timeout=10)
         assert len(calls) == 2
+        retry_delay.assert_awaited_once()
     assert reference.close_transport.await_count == len(calls)
 
 

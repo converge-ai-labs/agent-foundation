@@ -84,7 +84,8 @@ def admin(service) -> Principal:  # type: ignore[no-untyped-def]
     )
 
 
-async def test_models_are_created_with_their_configuration_and_the_catalog_model_they_started_from(service) -> None:  # type: ignore[no-untyped-def]
+async def test_models_are_created_with_their_configuration_and_the_catalog_model_they_started_from(model_http) -> None:  # type: ignore[no-untyped-def]
+    service = model_http
     account = await provider(service)
     body = {
         **manual(account["id"], "gpt-5-5", model_name="gpt-5.5", characteristics={"context_window_tokens": 1050000}),
@@ -538,7 +539,8 @@ async def test_open_model_builds_the_native_model_with_the_revealed_secrets(mode
         assert str(native.client.base_url) == "http://127.0.0.1:9/v1/"
 
 
-async def test_agents_reference_models_through_model_resolution(service) -> None:  # type: ignore[no-untyped-def]
+async def test_agents_reference_models_through_model_resolution(model_http) -> None:  # type: ignore[no-untyped-def]
+    service = model_http
     account = await provider(service)
     model = await post(service, "/models", manual(account["id"], "gpt"))
     agents = f"{service.api}/agents"
