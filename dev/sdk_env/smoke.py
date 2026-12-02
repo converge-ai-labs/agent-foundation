@@ -23,7 +23,7 @@ def main() -> None:
     print("health and workspace-scoped Bearer read: ok")
 
     def start(agent_id: str, text: str) -> dict:
-        body = {"agent_id": agent_id, "payload": {"content": [{"type": "text", "text": text}]}}
+        body = {"agent_id": agent_id, "input": {"content": [{"type": "text", "text": text}]}}
         return client.request("POST", f"{API}/threads", 201, body=body, headers={"Idempotency-Key": uuid4().hex})
 
     def until(run_id: str, statuses: set[str]) -> dict:
@@ -71,10 +71,10 @@ def main() -> None:
 
     held = start(agent, "[hold]")["run"]["id"]
     until(held, {"running"})
-    client.request("POST", f"{API}/runs/{held}/interrupt")
+    client.request("POST", f"{API}/runs/{held}/cancel")
     until(held, {"cancelled"})
     until(start(agent, "[fail]")["run"]["id"], {"failed"})
-    print("interrupt and provider failure: ok")
+    print("Run cancellation and provider failure: ok")
 
     if credentials := os.environ.get("A13N_LOGIN_CREDENTIALS_FILE"):
         path = Path(credentials)

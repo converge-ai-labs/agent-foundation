@@ -38,7 +38,7 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/unit"
           "$RUNNER_TEMP/unit/bin/python" -m pip install 'pytest>=9,<10' fastapi
           "$RUNNER_TEMP/unit/bin/python" -m pytest -q -c /dev/null --rootdir . --confcutdir dev --import-mode=importlib dev/sdk_env/tests
-      - name: Smoke published 0.8.0 from a sparse checkout and check teardown
+      - name: Smoke the pinned Service image from a sparse checkout and check teardown
         shell: bash
         run: |
           set -o pipefail

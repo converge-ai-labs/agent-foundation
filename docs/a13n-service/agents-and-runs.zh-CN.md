@@ -3,7 +3,7 @@ title: 智能体、线程与运行
 description: 掌握 Service 执行 API：固定智能体版本、幂等提交收件箱消息、批量恢复等待审批的运行以及实时引导活动运行。
 ---
 
-所有执行 API 均位于 `/api/v1` 下，使用[工作区 API 密钥](http.md#authentication)鉴权（查看需 `read`，运行/引导/中断需 `run`，修改智能体需 `write`）。如需可直接运行的 Shell 示例，请参阅[接入应用](connect-application.md#direct-http-integration)。
+所有执行 API 均位于 `/api/v1` 下，使用[工作区 API 密钥](http.md#authentication)鉴权（查看需 `read`，运行/引导/取消需 `run`，修改智能体需 `write`）。如需可直接运行的 Shell 示例，请参阅[接入应用](connect-application.md#direct-http-integration)。
 
 - **智能体版本（Agent revision）：** 不可变的版本化配置（`ap_...` + 版本号）。
 - **会话与线程（Session & Thread）：** 线程承载单条对话历史；会话归组相关线程（分叉线程与异步子线程）。
@@ -103,7 +103,9 @@ sequenceDiagram
 
 审批取值为 `{"action": "approve"}` 或 `{"action": "deny", "reason": "..."}`；调用结果为 `{"status": "returned", "value": ...}` 或 `{"status": "failed", "message": "..."}`。
 
-## 中断、分叉与归档
+<span id="interrupt-fork-and-archive"></span>
+
+## 取消、分叉与归档
 
 | 目标                       | 端点                                                            |
 | -------------------------- | --------------------------------------------------------------- |

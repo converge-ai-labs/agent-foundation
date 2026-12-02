@@ -13,7 +13,7 @@ For live voice, use the [Realtime API (Alpha)](realtime.md). Your backend exchan
 
 ## Start with an SDK
 
-Save the example as `call_agent.py` and run `uv run --python 3.13 --with 'a13n==0.8.0' call_agent.py`. For TypeScript, Go, and Rust, see [the SDK quick starts](sdks.md#choose-a-client).
+Save the example as `call_agent.py` and run `uv run --python 3.13 --with 'a13n==0.9.0' call_agent.py`. For TypeScript, Go, and Rust, see [the SDK quick starts](sdks.md#choose-a-client).
 
 ```python title="call_agent.py"
 import asyncio
@@ -46,7 +46,7 @@ MESSAGE_KEY=$(uuidgen)
 curl --fail-with-body -sS -X POST "${A13N_SERVICE_URL%/}/api/v1/threads" \
   -H "Authorization: Bearer $A13N_API_KEY" -H "Content-Type: application/json" \
   -H "Idempotency-Key: $MESSAGE_KEY" \
-  -d "{\"agent_id\":\"$A13N_AGENT\",\"payload\":{\"content\":[{\"type\":\"text\",\"text\":\"Name two colors.\"}]}}" \
+  -d "{\"agent_id\":\"$A13N_AGENT\",\"input\":{\"content\":[{\"type\":\"text\",\"text\":\"Name two colors.\"}]}}" \
   > submitted.json
 
 THREAD_ID=$(jq -r '.thread.id' submitted.json)

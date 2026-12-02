@@ -1,29 +1,29 @@
 ---
 title: Service SDKs and CLI
-description: Install the Service 0.8 SDKs for Python, TypeScript, Go, and Rust. Run agents, stream results, execute client tools, and upload files.
+description: Install the Service 0.9 SDKs for Python, TypeScript, Go, and Rust. Run agents, stream results, execute client tools, and upload files.
 ---
 
-Use an official SDK to call a managed agent from your application. Service executes the agent and saves the conversation. The examples on this page target Service and SDK version `0.8.0`.
+Use an official SDK to call a managed agent from your application. Service executes the agent and saves the conversation. The examples on this page target Service and SDK version `0.9.0`.
 
 ## Choose a client
 
 Install the SDK in your application project. Python requires 3.13 or newer; Go requires 1.25 or newer. In a new Go project, run `go mod init example.com/my-app` before `go get`. Add the Rust dependencies to `Cargo.toml`.
 
 ```sh tab="Python"
-python -m pip install 'a13n==0.8.0'
+python -m pip install 'a13n==0.9.0'
 ```
 
 ```sh tab="TypeScript"
-npm install @converge.ai/a13n@0.8.0
+npm install @converge.ai/a13n@0.9.0
 ```
 
 ```sh tab="Go"
-go get github.com/converge-ai-labs/a13n-sdk-go@v0.8.0
+go get github.com/converge-ai-labs/a13n-sdk-go@v0.9.0
 ```
 
 ```toml tab="Rust"
 [dependencies]
-a13n = "0.8"
+a13n = "0.9"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
@@ -117,7 +117,7 @@ print("\n", thread.id, run.status)
 | Go         | `agent.Stream(ctx, a13n.Text(prompt))` → `stream.Result(ctx)` | `client.Threads.Handle(threadID).Get(ctx)`        |
 | Rust       | `agent.stream(prompt).await?` → `stream.result().await?`      | `client.threads().handle(thread_id).get().await?` |
 
-Closing a preview ends local observation. To stop the remote execution, [interrupt the run](agents-and-runs.md#interrupt-fork-and-archive).
+Closing a preview ends local observation. To stop the remote execution, [cancel the run](agents-and-runs.md#cancel-fork-and-archive).
 
 ## Run client tools
 
@@ -147,6 +147,6 @@ In TypeScript, pass bytes and a filename to `client.assets.upload(bytes, { filen
 
 SDKs and the remote CLI release independently of Service. When upgrading, compare the SDK's target Service contract with your deployment version and use the guide for the SDK release you install.
 
-- SDK application guides for 0.8.0: [Python](https://github.com/converge-ai-labs/a13n-sdk-python/blob/release/a13n/python/0.8.0/docs/README.md), [TypeScript](https://github.com/converge-ai-labs/a13n-sdk-typescript/blob/release/a13n/typescript/0.8.0/docs/README.md), [Go](https://github.com/converge-ai-labs/a13n-sdk-go/blob/v0.8.0/docs/README.md), and [Rust](https://github.com/converge-ai-labs/a13n-sdk-rust/blob/release/a13n/rust/0.8.0/docs/README.md).
+- SDK application guides for 0.9.0: [Python](https://github.com/converge-ai-labs/a13n-sdk-python/blob/release/a13n/python/0.9.0/docs/README.md), [TypeScript](https://github.com/converge-ai-labs/a13n-sdk-typescript/blob/release/a13n/typescript/0.9.0/docs/README.md), [Go](https://github.com/converge-ai-labs/a13n-sdk-go/blob/v0.9.0/docs/README.md), and [Rust](https://github.com/converge-ai-labs/a13n-sdk-rust/blob/release/a13n/rust/0.9.0/docs/README.md).
 - For shell scripts and API exploration, see the separate [`a13n-service-cli` project](https://github.com/converge-ai-labs/a13n-sdk-rust/blob/main/a13n-service-cli/README.md). The `a13n-service` command operates the server.
 - For direct integration, see [HTTP conventions](http.md) and the [API reference](api-reference/index.md).
