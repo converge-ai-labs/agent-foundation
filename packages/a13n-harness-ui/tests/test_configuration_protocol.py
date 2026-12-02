@@ -11,12 +11,29 @@ from a13n_harness_ui.app import HarnessUiApp
 from a13n_harness_ui.composition.service import RunCompositionService
 from a13n_harness_ui.errors import ThreadError
 from a13n_harness_ui.model_runtime import HarnessUiModelResolver
-from anyio import Event, fail_after
+from anyio import Event, fail_after, sleep
 from pydantic_ai.models.function import FunctionModel
 
 from .app_test_support import _write_configuration, asgi_app
 
 pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("migrated_databases")]
+
+HEADERS = {"Authorization": "Bearer test-only-key"}
+
+
+async def settled(api: httpx.AsyncClient, receipt: str) -> dict:
+    with fail_after(10):
+        while True:
+            response = await api.get(f"/api/operations/{receipt}")
+            assert response.status_code == 200, response.text
+            value = response.json()
+            if value["status"] not in {"preparing", "running"}:
+                # Terminal status precedes persistence and release of the Thread's admission slot.
+                thread = await api.get(f"/api/threads/{value['receipt']['thread_id']}")
+                assert thread.status_code == 200, thread.text
+                if thread.json()["thread"]["root_activity"]["state"] == "inactive":
+                    return value
+            await sleep(0.01)
 
 
 async def checked_settlement(api: httpx.AsyncClient, app: HarnessUiApp, receipt: str) -> dict:

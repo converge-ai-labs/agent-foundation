@@ -105,7 +105,8 @@ async def test_digest_precondition_rejects_a_moved_source(tmp_path: Path, edit_d
         "authentication: {kind: api_key, env: OPENAI_API_KEY}\n"
     )
     target.write_text(original)
-    expected = hashlib.sha256(original.encode()).hexdigest()
+    original_bytes = target.read_bytes()
+    expected = hashlib.sha256(original_bytes).hexdigest()
 
     def move_source(candidate):
         assert candidate.models["model-test"].description == "Test guidance"
@@ -122,7 +123,7 @@ async def test_digest_precondition_rejects_a_moved_source(tmp_path: Path, edit_d
         )
     assert conflict.value.code == "configuration_source_conflict"
     assert not target.exists()
-    assert moved.read_text() == original
+    assert moved.read_bytes() == original_bytes
     assert not tuple(target.parent.glob(".original.yaml.*.tmp"))
 
 
