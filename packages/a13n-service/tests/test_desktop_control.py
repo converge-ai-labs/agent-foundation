@@ -55,6 +55,10 @@ async def service(runtime):
 
 @pytest.fixture
 async def desktop(service, scripted_model, runs_kit, monkeypatch, request):
+    return await create_desktop(service, scripted_model, runs_kit, monkeypatch, getattr(request, "param", None))
+
+
+async def create_desktop(service, scripted_model, runs_kit, monkeypatch, selection=None):
     response = await service.client.post(
         f"{service.api}/environment-providers",
         json={"type": "e2b", "name": "Desktop", "credential": {"api_key": "test-unused-key"}, "config": {}},
@@ -85,7 +89,7 @@ async def desktop(service, scripted_model, runs_kit, monkeypatch, request):
             ),
         ).model_dump(mode="json")
     agent = await runs_kit.create_agent(service, scripted_model, toolsets={"computer": {"enabled": True}})
-    run_only = getattr(request, "param", None) == "run_only"
+    run_only = selection == "run_only"
     permissions = ["environment.computer.observe", "environment.computer.click"]
     first = await runs_kit.start_thread(
         service,
@@ -106,11 +110,7 @@ async def desktop(service, scripted_model, runs_kit, monkeypatch, request):
             {
                 "name": "workspace",
                 "environment_id": environment_id,
-                "permission_ceiling": {
-                    "operations": request.param
-                    if hasattr(request, "param") and request.param is not None
-                    else permissions
-                },
+                "permission_ceiling": {"operations": permissions if selection is None else selection},
             }
         ],
     )
