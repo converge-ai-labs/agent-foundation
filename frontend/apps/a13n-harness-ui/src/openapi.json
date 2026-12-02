@@ -12045,6 +12045,11 @@
             "minLength": 1,
             "title": "Name"
           },
+          "description": {
+            "type": "string",
+            "title": "Description",
+            "default": ""
+          },
           "model_id": {
             "anyOf": [
               {
@@ -22569,6 +22574,11 @@
             "minLength": 1,
             "title": "Name"
           },
+          "description": {
+            "type": "string",
+            "title": "Description",
+            "default": ""
+          },
           "route": {
             "type": "string",
             "minLength": 1,
@@ -25970,6 +25980,12 @@
             "type": "string",
             "maxLength": 128,
             "title": "New Model Name",
+            "default": ""
+          },
+          "new_model_description": {
+            "type": "string",
+            "maxLength": 2048,
+            "title": "New Model Description",
             "default": ""
           },
           "existing_model_id": {
@@ -34986,6 +35002,18 @@
           "content": {
             "title": "Content",
             "type": "string"
+          },
+          "expected_source_digest": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Source Digest"
           }
         },
         "required": [

@@ -9,7 +9,9 @@ from pathlib import Path
 import pytest
 from a13n_harness.acp import AcpSessionRuntime
 from a13n_harness_ui.acp_execution import AcpTurn
+from a13n_harness_ui.acp_sessions import acp_options_scope, acp_session_digest
 from a13n_harness_ui.app import open_harness_ui_app
+from a13n_harness_ui.composition.models import ResolvedAcpNode
 from a13n_harness_ui.configuration.models import AcpAgentResource
 from a13n_harness_ui.goal import GoalCapability, saved_goal
 from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
@@ -26,6 +28,18 @@ pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("migrated_databases")]
 _PEER = Path(__file__).parent / "fixtures" / "acp_restart_peer.py"
 _PROMPT = "Finish the original work."
 _GUIDANCE = "Initial Agent instructions from the captured setup."
+
+
+def test_acp_task_guidance_preserves_peer_session_and_option_scopes(tmp_path: Path) -> None:
+    resource = AcpAgentResource(schema_version="1", kind="acp_agent", id="acp-test", name="Test", command="peer")
+    node = ResolvedAcpNode(source_id=resource.id, roster_name=resource.name, resource=resource)
+    changed = resource.model_copy(update={"description": "Review a specific change."})
+    changed_node = node.model_copy(update={"resource": changed})
+    cwd = str(tmp_path)
+    assert acp_options_scope(resource, cwd) == acp_options_scope(changed, cwd)
+    assert acp_session_digest(node, cwd, (), None, "ordinary") == acp_session_digest(
+        changed_node, cwd, (), None, "ordinary"
+    )
 
 
 def configure(tmp_path, transport="resume", behavior="interrupt", shutdown_timeout_seconds=5):

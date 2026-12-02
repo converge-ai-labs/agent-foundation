@@ -66,6 +66,8 @@ subagents:
 - `input.steering_mode`: `immediate` (default) interrupts model generation or releases supported tool waits; `queued` delivers at the next safe boundary.
 - `agent_creation`: Governs allowed/default Agents and Models for agent-initiated creation; legacy `subagents.dynamic.{allowed_models, default_model}` keys continue to lift into `agent_creation` at load time (with conflict checking) and migrate automatically when saved in WebUI.
 
+Model, native Agent, and ACP Agent YAML each accept an optional `description` (up to 2048 characters). Describe the tasks the resource is suited for; keep execution instructions in the Agent’s `instructions` field.
+
 ## Shell review shortcut
 
 Enable automatic LLM review of `environment.shell_exec` calls across root and child Runs:

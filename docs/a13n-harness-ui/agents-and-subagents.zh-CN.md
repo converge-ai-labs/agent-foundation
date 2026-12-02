@@ -92,6 +92,7 @@ subagents:
 ```
 
 - 即使 `agent_creation.allowed_models` 为空，预先配置的子智能体和动态子智能体也可以使用父智能体当前运行所用的模型。要允许其他模型，将其 ID 添加到 `allowed_models`。如果希望 `spawn_subagent` 未指定 `model` 时使用其他模型，将 `agent_creation.default_model` 设为列表中的一个 ID。
+- 在模型或智能体的**适用任务**中填写它擅长的工作。父智能体为动态子智能体选模型，或委派给预先配置的智能体时，可以参考这份说明。
 - 动态子智能体继承父级工具与环境，以全新历史启动，完成后自动回传结果。
 - 主智能体可通过 `subagent_info`、`wait_subagent`、`steer_subagent` 与 `resume_subagent` 管理运行中的子任务。
 

@@ -39,6 +39,7 @@ schema_version: "1"
 kind: model
 id: model-primary
 name: Primary
+description: Deep coding and long-context synthesis.
 route: openai:gpt-5
 authentication:
   kind: api_key
@@ -277,6 +278,7 @@ schema_version: "1"
 kind: agent
 id: agent-assistant
 name: Assistant
+description: Implement and test feature changes.
 model: model-primary
 instructions: |
   Work directly and explain material decisions.
@@ -456,6 +458,8 @@ For each Run, Harness UI:
 6. validates the finite graph and installed catalogs;
 7. records available dependency provenance for selected Capability and extension implementations;
 8. publishes one immutable resolved Run composition before external work.
+
+The composition captures creation-choice IDs, names, and descriptions from this generation, plus Agent kind and any configured Model binding. The effective Model recipe also retains its description for the inherited subagent Model choice. Historical compositions without these projections retain their captured policies and identify choices by ID when metadata is missing.
 
 ```mermaid
 flowchart LR

@@ -92,6 +92,7 @@ subagents:
 ```
 
 - Declared and dynamic subagents can use the parent’s effective Model even when `agent_creation.allowed_models` is empty. Add Model IDs to `allowed_models` to make other Models available. To use a different Model when `spawn_subagent` omits `model`, set `agent_creation.default_model` to one of those IDs.
+- Use **When to use** on a Model or Agent to describe the work it suits. The parent sees this guidance when choosing a Model for a dynamic helper or delegating to a declared Agent.
 - Dynamic helpers inherit the parent's tools and Environment, start with a clean history, and report final results back automatically.
 - Agents manage running children with `subagent_info`, `wait_subagent`, `steer_subagent`, and `resume_subagent`.
 

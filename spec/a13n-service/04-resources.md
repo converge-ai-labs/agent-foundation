@@ -385,7 +385,7 @@ A model is one upstream model served by one model provider of its workspace, add
 - `pricing`, when present, prices the model's own calls, whatever `pricing.provider` and `pricing.model` name: they only record where the prices came from, such as the catalog channel and model ID they were copied from.
 - Creation takes `config` and optional `pricing`; clients seed both from the [model catalog](08-providers.md#model-catalog) and submit them whole.
 - `catalog_ref` `{provider, model}` optionally records the catalog model a model started from: a channel ID (`^[a-z0-9][a-z0-9_-]{0,127}$`) and a model ID of 1 to 256 characters. It is provenance for clients, checked for shape only and never resolved, so it may name a model the catalog no longer lists. `PATCH` replaces it when present and removes it with `null`.
-- `description` is optional (default empty), and a model may be created disabled.
+- `description` is optional (default empty, maximum 2048 characters) and describes the tasks the Model suits. The [dynamic spawn tool](05-runs.md#child-runs) presents this guidance to the parent Agent. A model may be created disabled.
 - A model spends its provider's credential: creating one or changing its `config` needs `write` on the provider, and a disabled provider refuses new models (`disabled`).
 - `POST /models/{key}/duplicate` `{key, name?, description?}` uses the ordinary creation checks and requires a new workspace-unique key. The copy retains the provider, configuration, pricing, catalog provenance and enabled state.
 - A model the caller cannot read is `not_found`. Using a model at execution needs it and its provider enabled and usable under the run's authority.

@@ -67,7 +67,9 @@ async def test_resource_discovery_is_filtered_paginated_and_credential_free(tmp_
     assert second["agents"][0]["model_id"] == "model-secondary" and second["next_cursor"] is None
     found = resource_page(source, kind="models", query="SECONDARY", cursor=None, limit=20)
     assert found["total"] == 1
-    assert found["models"] == [{"id": "model-secondary", "name": "Secondary", "route": "openai:gpt-5"}]
+    assert found["models"] == [
+        {"id": "model-secondary", "name": "Secondary", "route": "openai:gpt-5", "description": ""}
+    ]
     assert "private" not in json.dumps([first, second, found]).lower()
     for kind, query in (("models", None), ("agents", "worker")):
         with pytest.raises(ConfigurationError, match="cursor"):

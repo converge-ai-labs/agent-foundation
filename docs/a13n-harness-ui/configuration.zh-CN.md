@@ -66,6 +66,8 @@ subagents:
 - `input.steering_mode`：`immediate`（默认）立即中断模型生成或释放受支持的工具等待；`queued` 在下一个安全边界送达。
 - `agent_creation`：统一控制智能体创建新对话、Worker 与子智能体时允许及默认使用的智能体和模型；旧版 `subagents.dynamic.{allowed_models, default_model}` 加载时会自动提升到 `agent_creation`（若与新字段冲突则报错），在 WebUI 保存时自动迁移。
 
+模型、原生智能体和 ACP 智能体的 YAML 均支持可选的 `description`，最多 2048 个字符。用它说明资源适合哪些任务，具体执行指令写在智能体的 `instructions` 字段中。
+
 ## Shell 审查快捷开关
 
 为根运行和子运行的 `environment.shell_exec` 启用自动 LLM 安全审查：

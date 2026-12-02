@@ -39,7 +39,7 @@ async def test_setup_previews_without_publication_and_seeds_selected_connection(
     root = yaml.safe_load(preview.files[path.name])
     assert root["schema_version"] == "1"
     assert root["background_compaction"] == {"enabled": True, "blocking_threshold": 0.95}
-    assert root["agent_creation"] == {"allowed_models": ["model-codex"], "default_model": "model-codex"}
+    assert root["agent_creation"] == {"allowed_models": ["model-codex"]}
     assert "dynamic" not in root.get("subagents", {})
     assert root["tools"] == {
         "enable_ask_user_question": True,
@@ -1122,9 +1122,19 @@ async def test_setup_seeds_memory_and_preserves_explicit_choices(tmp_path: Path,
     assert (await publish_setup(path, _selection(tmp_path), validate_candidate=_validate())).completed
     before = yaml.safe_load(path.read_text())["memory"]
     await publish_setup(
-        path, _selection(tmp_path, new_model_id="model-added", new_model_name="Added"), validate_candidate=_validate()
+        path,
+        _selection(
+            tmp_path, new_model_id="model-added", new_model_name="Added", new_model_description="Trace call paths."
+        ),
+        validate_candidate=_validate(),
     )
     assert yaml.safe_load(path.read_text())["memory"] == before
+    saved_model = next(
+        document
+        for source in (path.parent / "models").glob("*.yaml")
+        if (document := yaml.safe_load(source.read_text()))["id"] == "model-added"
+    )
+    assert saved_model["description"] == "Trace call paths."
 
 
 @pytest.mark.anyio

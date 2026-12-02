@@ -510,6 +510,14 @@ async def test_acp_coordinator_with_native_default_agent_and_allowlist_enforceme
     acp = _resource().model_copy(update={"args": (str(_PEER), "ui")})
     (resources / "fixture.yaml").write_text(json.dumps(acp.model_dump(mode="json", exclude_none=True)))
     document = yaml.safe_load(root.read_text())
+    for name, description in (
+        ("agents/worker.yaml", "Review changes\n for correctness."),
+        ("models/primary.yaml", "Deep reasoning."),
+    ):
+        resource_path = tmp_path / name
+        resource = yaml.safe_load(resource_path.read_text())
+        resource["description"] = description
+        resource_path.write_text(yaml.safe_dump(resource))
     document["agent_creation"] = {
         "allowed_agents": ["agent-worker"],
         "default_agent": "agent-worker",
@@ -531,15 +539,31 @@ async def test_acp_coordinator_with_native_default_agent_and_allowlist_enforceme
         ctx = SimpleNamespace(deps=SimpleNamespace(thread_id=lead.thread_id))
 
         instructions = tools.get_instructions()
-        assert "Agent creation agents: agent-worker. Default agent: agent-worker." in instructions
-        assert "Agent creation models: model-primary. Default: model-primary." in instructions
+        assert (
+            "agent-worker (Worker; native; model: model-secondary) (default): Review changes for correctness."
+            in instructions
+        )
+        assert "Agent creation models:\n- model-primary" in instructions
+        assert "fallback for an unbound native Agent): Deep reasoning." in instructions
+        assert "If no Model resolves for a native Agent, use model-primary." in instructions
+        assert "Omit model to use model-primary." not in instructions
 
         # list_agents is filtered to allowed_agents; human selectors remain unfiltered.
         listed = await tools.list_agents(ctx, limit=20)
         assert listed["ok"] and listed["total"] == 1
         assert [item["id"] for item in listed["agents"]] == ["agent-worker"]
+        assert listed["agents"][0]["description"] == "Review changes\n for correctness."
+        listed_models = {item["id"]: item for item in (await tools.list_models(ctx, limit=20))["models"]}
+        assert listed_models["model-primary"]["description"] == "Deep reasoning."
+        assert listed_models["model-primary"]["allowed_for_creation"] is True
+        assert listed_models["model-secondary"]["allowed_for_creation"] is False
         human_selectors = await app.thread_selectors()
         assert {item.agent_id for item in human_selectors.agents} == {"agent-assistant", "agent-worker", acp.id}
+        assert (
+            next(model for model in human_selectors.models if model.model_id == "model-primary").description
+            == "Deep reasoning."
+        )
+        assert type(compose).model_validate_json(compose.model_dump_json()).creation_agents == compose.creation_agents
 
         # Omitting agent_id uses agent-worker with its own defaults (not ACP self-inheritance).
         created = await tools.create_worker(ctx, prompt="native worker task")

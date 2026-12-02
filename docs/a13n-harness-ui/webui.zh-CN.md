@@ -178,7 +178,13 @@ Git 项目使用**完全控制**且已开启计算机共享时，打开输入框
 | `spawn_subagent`      | 在当前对话树中启动子智能体           | 启用动态子智能体的根对话 |
 | `send_thread_message` | 向范围内的已有对话发送后续指令或引导 | 协作范围内的根对话       |
 
-在 **Settings → Agents → Agent creation**（`agent_creation.allowed_agents`、`agent_creation.default_agent`、`agent_creation.allowed_models` 与 `agent_creation.default_model`）中统一配置智能体创建新对话、Coordinator Worker 与子智能体时可用的智能体和模型。子智能体始终可以使用当前对话的模型。将 **Default model** 设为 **None** 后，动态子智能体未指定模型时会使用当前对话的模型。
+打开**设置 → 智能体**调整创建策略：
+
+- **新对话与 Worker**：允许所有已配置的智能体、仅允许指定智能体，或关闭智能体发起创建。你仍可手动创建对话。
+- **子智能体**：开启动态创建、勾选内置角色并设置并发上限。
+- **可用模型**：添加子智能体可用的模型，也可在新对话或 Worker 中显式指定这些模型。子智能体始终可以使用**当前聊天模型**。点击这一项的星标可取消固定默认模型。
+
+在模型或智能体编辑器的**适用任务**中填写说明，也可从策略列表直接编辑已选资源的说明。
 
 ## 观察记忆与配置工作台
 

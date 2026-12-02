@@ -30,7 +30,12 @@ export * from "./components/toast";
 export { FormField } from "./patterns/form-field";
 export { ModalFrame } from "./patterns/modal-frame";
 export { ChoiceField } from "./patterns/choice-field";
-export { SearchPicker } from "./patterns/search-picker";
+export { SearchPicker, type SearchOption } from "./patterns/search-picker";
+export {
+  ResourcePolicyList,
+  type ResourcePolicyLabels,
+  type ResourcePolicyRow,
+} from "./patterns/resource-policy-list";
 export { SettingsRow, SettingsSection } from "./patterns/settings";
 export {
   StatusPill,

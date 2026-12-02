@@ -35,6 +35,7 @@ from pydantic_ai.toolsets import FunctionToolset
 from a13n_harness_ui.bot import BotController
 from a13n_harness_ui.bot_models import BOT_THREAD_ID
 from a13n_harness_ui.composition import CompositionAcceptanceService, ResolvedAgentNode, ResolvedRunComposition
+from a13n_harness_ui.composition.models import creation_choice_line
 from a13n_harness_ui.configuration.discovery import ResourceKind, resource_page
 from a13n_harness_ui.configuration.models import ProjectDefaults, ProjectResource, ProjectRoot, ResourceId
 from a13n_harness_ui.configuration_inspection import ThreadConfigurationInspection
@@ -239,12 +240,19 @@ class ThreadToolController:
         cursor: str | None,
         limit: int,
         allowed_agent_ids: tuple[str, ...] | None = None,
+        allowed_model_ids: tuple[str, ...] | None = None,
     ) -> dict[str, Any]:
         source = await self._configurations.current()
         if source is None:
             raise ConfigurationError("No configuration has been accepted.", code="configuration_missing")
         return resource_page(
-            source, kind=kind, query=query, cursor=cursor, limit=limit, allowed_agent_ids=allowed_agent_ids
+            source,
+            kind=kind,
+            query=query,
+            cursor=cursor,
+            limit=limit,
+            allowed_agent_ids=allowed_agent_ids,
+            allowed_model_ids=allowed_model_ids,
         )
 
     async def get_project(self, project_id: str) -> dict[str, Any]:
@@ -853,25 +861,53 @@ class ThreadCollaborationCapability(AbstractModelContextCapability):
                 else:
                     instructions += "\nNo models are allowed for new agents. Use existing chats for collaboration."
             else:
-                if policy.allowed_agents is not None:
-                    instructions += f"\nAgent creation agents: {', '.join(policy.allowed_agents)}. "
-                    instructions += (
-                        f"Default agent: {policy.default_agent}."
-                        if policy.default_agent is not None
-                        else "Omit agent_id to use the default or inherited Agent, or pass an allowed agent_id."
-                    )
-                elif policy.default_agent is not None:
-                    instructions += (
-                        f"\nDefault creation agent: {policy.default_agent}. "
-                        "Omit agent_id to use it, or pass any configured agent_id."
-                    )
+                agents = {item.id: item for item in self.composition.creation_agents}
+                agent_ids = policy.allowed_agents
+                if agent_ids is None:
+                    agent_ids = tuple(agents) if len(agents) <= 8 else ()
+                    if not agent_ids:
+                        instructions += "\nAny configured Agent is allowed; use list_agents to find a suitable Agent."
+                        if policy.default_agent is not None:
+                            agent_ids = (policy.default_agent,)
+                if agent_ids:
+                    instructions += "\nAgent creation agents:"
+                    for agent_id in agent_ids:
+                        choice = agents.get(agent_id)
+                        detail = None
+                        if choice is not None:
+                            detail = (
+                                "ACP"
+                                if choice.kind == "acp_agent"
+                                else f"native; model: {choice.model_id or 'unbound'}"
+                            )
+                        instructions += "\n" + creation_choice_line(
+                            agent_id,
+                            choice.name if choice else agent_id,
+                            choice.description if choice else "",
+                            policy.default_agent,
+                            detail=detail,
+                        )
+                instructions += (
+                    f"\nOmit agent_id to use {policy.default_agent}."
+                    if policy.default_agent is not None
+                    else "\nOmit agent_id to use the default or inherited Agent, or pass an allowed agent_id."
+                )
                 if policy.allowed_models:
-                    instructions += f"\nAgent creation models: {', '.join(policy.allowed_models)}. "
-                    instructions += (
-                        f"Default: {policy.default_model}."
-                        if policy.default_model
-                        else "Omit model to use the selected or inherited Agent's model, or pass an allowed model."
-                    )
+                    models = {item.id: item for item in self.composition.creation_models}
+                    instructions += "\nAgent creation models:"
+                    for model_id in policy.allowed_models:
+                        model = models.get(model_id)
+                        instructions += "\n" + creation_choice_line(
+                            model_id,
+                            model.name if model else model_id,
+                            model.description if model else "",
+                            None,
+                            detail="fallback for an unbound native Agent" if model_id == policy.default_model else None,
+                        )
+                    instructions += "\nOmit model to use the Model resolved for the selected or inherited Agent."
+                    if policy.default_model:
+                        instructions += f" If no Model resolves for a native Agent, use {policy.default_model}."
+                    instructions += " Pass an allowed model only to override a native Agent's Model."
                 else:
                     instructions += (
                         "\nNo model overrides are allowed for new chats or workers; omit model to use a configured Agent "
@@ -1404,7 +1440,7 @@ class ThreadCollaborationCapability(AbstractModelContextCapability):
         cursor: str | None = None,
         limit: int = Field(default=20, ge=1, le=100),
     ) -> dict[str, Any]:
-        """Discover configured root Agents, their Model IDs and selected Capability IDs, not child roster names."""
+        """Discover configured root Agents and their task guidance, Model IDs and selected Capability IDs."""
         self._require_context(ctx)
         allowed_agent_ids = self.composition.agent_creation.allowed_agents if self.composition is not None else None
         return await self._resources(
@@ -1418,9 +1454,12 @@ class ThreadCollaborationCapability(AbstractModelContextCapability):
         cursor: str | None = None,
         limit: int = Field(default=20, ge=1, le=100),
     ) -> dict[str, Any]:
-        """Discover configured Model IDs, names and routes, without credentials or a connectivity check."""
+        """Discover configured Models and task guidance. During a Run, see which can override a new chat or worker's Model."""
         self._require_context(ctx)
-        return await self._resources(kind="models", query=query, cursor=cursor, limit=limit)
+        allowed_model_ids = self.composition.agent_creation.allowed_models if self.composition is not None else None
+        return await self._resources(
+            kind="models", query=query, cursor=cursor, limit=limit, allowed_model_ids=allowed_model_ids
+        )
 
     async def _resources(
         self,
@@ -1430,6 +1469,7 @@ class ThreadCollaborationCapability(AbstractModelContextCapability):
         cursor: str | None,
         limit: int,
         allowed_agent_ids: tuple[str, ...] | None = None,
+        allowed_model_ids: tuple[str, ...] | None = None,
     ) -> dict[str, Any]:
         try:
             return {
@@ -1440,6 +1480,7 @@ class ThreadCollaborationCapability(AbstractModelContextCapability):
                     cursor=cursor,
                     limit=limit,
                     allowed_agent_ids=allowed_agent_ids,
+                    allowed_model_ids=allowed_model_ids,
                 ),
             }
         except HarnessUiError as exc:

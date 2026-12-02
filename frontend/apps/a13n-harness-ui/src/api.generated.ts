@@ -4000,6 +4000,11 @@ export interface components {
             agent_id: string;
             /** Name */
             name: string;
+            /**
+             * Description
+             * @default
+             */
+            description?: string;
             /** Model Id */
             model_id?: string | null;
             /** Preset */
@@ -7758,6 +7763,11 @@ export interface components {
             model_id: string;
             /** Name */
             name: string;
+            /**
+             * Description
+             * @default
+             */
+            description?: string;
             /** Route */
             route: string;
             thinking?: components["schemas"]["ThinkingControl"] | null;
@@ -8901,6 +8911,11 @@ export interface components {
              * @default
              */
             new_model_name?: string;
+            /**
+             * New Model Description
+             * @default
+             */
+            new_model_description?: string;
             existing_model_id?: components["schemas"]["ResourceId"] | null;
             /**
              * Connect Default
@@ -12384,6 +12399,8 @@ export interface components {
         ResourceMutationRequest: {
             /** Content */
             content: string;
+            /** Expected Source Digest */
+            expected_source_digest?: string | null;
         };
         /** NewThreadDefaults */
         NewThreadDefaults: {

@@ -54,7 +54,7 @@ Bot manages recurring checks in `bot/HEARTBEAT.md`. Each heartbeat prompts Bot t
 
 When a background tool or an async subagent finishes during an active Bot Run, the Host delivers a status notice to that Run. If Bot is idle, nothing wakes it; it can inspect the retained result on its next permitted Run.
 
-Bot can call `create_project` to register a Project configuration and `create_thread` to launch an independent working conversation using the shared agent-creation model policy (**Settings → Agents → Agent creation**). Bot tracks project creation, thread creation, run admission, and task completion as distinct milestones, inspecting saved thread results before reporting completion.
+Bot can call `create_project` to register a Project configuration and `create_thread` to launch an independent working conversation using the shared agent-creation model policy (**Settings → Agents**). Bot tracks project creation, thread creation, run admission, and task completion as distinct milestones, inspecting saved thread results before reporting completion.
 
 When memory is enabled, Bot uses the existing memory tools for global memory and its own `bot` scope in `memory/bot/` beside the root YAML. It keeps `MEMORY.md` as a concise workspace map and stores durable Project understanding with source references and uncertainty in topic files. Heartbeats check relevant, changed or unknown Projects in bounded passes. No separate project-profile database or memory extraction pipeline is introduced.
 

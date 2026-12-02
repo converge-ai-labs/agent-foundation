@@ -35,6 +35,7 @@ import { ProviderAccount } from "../setup/accounts";
 import { useSubscriptions } from "../setup/subscriptions";
 import { readDocument, updateDocument } from "./documents";
 import { ResourceChoice } from "./resource-choice";
+import { ResourceDescriptionField } from "./resource-description";
 import {
   modelCacheOptions,
   modelPromptCacheMode,
@@ -218,6 +219,7 @@ function CredentialField({
 /** Shared draft editor. Preparing a connection never publishes configuration. */
 type ModelEditorProps = {
   nameField?: ReactNode;
+  descriptionField?: ReactNode;
   value: Recipe | null;
   onChange: (recipe: Recipe, suggestedName?: string) => void;
   onReady?: (ready: boolean) => void;
@@ -247,6 +249,7 @@ export function ModelEditor(props: ModelEditorProps) {
 
 function LoadedModelEditor({
   nameField,
+  descriptionField,
   choices,
   value,
   onChange,
@@ -1186,6 +1189,7 @@ function LoadedModelEditor({
           className={management.modelPanel}
         >
           {nameField}
+          {descriptionField}
           <SettingsSection>
             <ResourceChoice
               label={t("Model connection")}
@@ -1433,6 +1437,17 @@ export function ModelFields({
   return (
     <ModelEditor
       nameField={nameField}
+      descriptionField={
+        <ResourceDescriptionField
+          model
+          value={typeof raw?.description === "string" ? raw.description : ""}
+          onChange={(description) =>
+            onChange(
+              updateDocument(source, ["description"], description || undefined),
+            )
+          }
+        />
+      }
       value={value}
       onRecipeReady={onReady}
       onChange={(recipe, suggestedName) => {

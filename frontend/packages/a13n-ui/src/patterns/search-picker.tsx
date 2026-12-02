@@ -32,6 +32,7 @@ export interface SearchOption {
   label: string;
   description?: string;
   badge?: string;
+  metadata?: string;
   icon?: ReactNode;
   keywords?: readonly string[];
   disabled?: boolean;
@@ -167,6 +168,7 @@ export function SearchPicker({
         [
           item.label,
           item.badge,
+          item.metadata,
           item.description,
           item.group,
           ...(item.keywords ?? []),
@@ -243,6 +245,11 @@ function OptionContent({ item }: { item: SearchOption }) {
       <span className="min-w-0 flex-1">
         <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
           <span className="max-w-full break-words">{item.label}</span>
+          {item.metadata && (
+            <span className="text-xs text-muted-foreground [overflow-wrap:anywhere]">
+              {item.metadata}
+            </span>
+          )}
           {item.badge && (
             <Badge
               variant="secondary"

@@ -1,4 +1,4 @@
-"""Validated last-write-wins mutation of Harness UI configuration source files."""
+"""Validated mutation of Harness UI configuration source files."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from pathlib import Path, PurePosixPath
 from typing import Literal
 
 from anyio import to_thread
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from a13n_harness_ui.errors import ConfigurationError
 
@@ -44,6 +44,7 @@ class ResourceMutationRequest(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
 
     content: str
+    expected_source_digest: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,7 +65,7 @@ async def mutate_configuration_source(
     validate_candidate: CandidateValidator | None = None,
     content_plugin_root: Path | None = None,
 ) -> ConfigurationMutationResult:
-    """Validate and atomically replace one source; the last write wins."""
+    """Validate and atomically replace one source, optionally guarding its previous contents."""
 
     selected, normalized, target = await to_thread.run_sync(
         _select_target,
@@ -73,6 +74,8 @@ async def mutate_configuration_source(
         False,
     )
     content = _encode_content(request.content, target)
+    if request.expected_source_digest is not None:
+        await to_thread.run_sync(_check_source_digest, target, request.expected_source_digest)
     candidate = await _validate_candidate(
         selected,
         normalized,
@@ -83,7 +86,7 @@ async def mutate_configuration_source(
         validate_candidate(candidate)
 
     action: Literal["created", "updated"] = "updated" if await to_thread.run_sync(target.exists) else "created"
-    await to_thread.run_sync(_publish_content, target, content)
+    await to_thread.run_sync(_publish_content, target, content, request.expected_source_digest)
     loaded = await load_harness_ui_configuration(selected, content_plugin_root=content_plugin_root)
     return ConfigurationMutationResult(action, normalized, hashlib.sha256(content).hexdigest(), loaded)
 
@@ -256,7 +259,21 @@ def _stage_candidate(
         raise
 
 
-def _publish_content(path: Path, content: bytes) -> None:
+def _check_source_digest(path: Path, expected: str) -> None:
+    conflict = _error(
+        "configuration_source_conflict", "This configuration source changed. Reload it before saving.", path
+    )
+    try:
+        current, _ = _read_bounded_stable(path, _MAX_SOURCE_BYTES)
+    except ConfigurationError as exc:
+        if exc.code == "settings_source_unstable" or isinstance(exc.__cause__, FileNotFoundError):
+            raise conflict from exc
+        raise
+    if hashlib.sha256(current).hexdigest() != expected:
+        raise conflict
+
+
+def _publish_content(path: Path, content: bytes, expected_source_digest: str | None = None) -> None:
     _ensure_destination_parent(path.parent)
     descriptor, temporary_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
     temporary = Path(temporary_name)
@@ -265,6 +282,8 @@ def _publish_content(path: Path, content: bytes) -> None:
             stream.write(content)
             stream.flush()
             os.fsync(stream.fileno())
+        if expected_source_digest is not None:
+            _check_source_digest(path, expected_source_digest)
         os.replace(temporary, path)
         _fsync_directory(path.parent)
     except ConfigurationError:

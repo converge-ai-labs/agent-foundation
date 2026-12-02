@@ -105,6 +105,8 @@ defaults:
 
 `webui.allowed_origins` is a list of exact HTTP(S) origins or the literal `"*"`, defaulting to `[]`. Exact values normalize hostname spelling, default ports and an optional trailing `/`; credentials, non-root paths, queries, fragments and partial wildcards are invalid. Non-default ports remain significant. It is a restart-bound listener setting, not a Run input or a CORS allowlist. The [HTTP access boundary](05-runtime-subagents-and-surfaces.md#http-startup-and-access) owns additive admission, wildcard behavior and lifetime capture.
 
+Initial setup adds the selected chat Model to `agent_creation.allowed_models` and leaves `default_model` unset.
+
 Root `agent_creation` governs both Agents and Models for agent-initiated creation (`create_thread`, `create_worker`, and subagents); manual chat and worker creation remains unaffected. `agent_creation.allowed_agents` is `null` (omitted) by default to allow all configured native (`agent-*`) and ACP (`acp-*`) Agents, an explicit empty list `[]` to disable agent-initiated chat/worker creation (`can_create_threads = false`), or an ordered unique list of configured Agent IDs. `agent_creation.default_agent` is `null` by default (preserving self-inheritance on `project_id="current"` and Project/global defaults on cross-Project creation) or a configured Agent ID used whenever `create_thread` or `create_worker` omits `agent_id` (resolving via normal Project/Agent defaults instead of self-inheritance); when `allowed_agents` is non-null, `default_agent` must occur in `allowed_agents`. `agent_creation.allowed_models` is an ordered unique list of configured Model IDs, default `[]`; unknown references reject the generation. `agent_creation.default_model` defaults to `null`; a configured default must occur in `allowed_models`. Model-created chats and workers enforce `allowed_agents` and `default_agent` and use `agent_creation.allowed_models` / `default_model` only when explicitly overriding a native Model or when a native Agent omits its Model. Manual chat creation uses the composer selection.
 
 `run_configuration` is the root [Harness Run configuration](../a13n-harness/06-execution-context-and-lifecycle.md#run-configuration), defaulting to `{allowed_hosts: null, extensions: {}}`. Root admission captures it in the immutable composition; inline and async children inherit the parent's snapshot, and reconstruction reads that snapshot rather than current YAML. Configuration edits affect later root Runs only. Host Web requests and redirects, API-key Model clients, auxiliary Models and contextual MCP consume it. Restrictive configurations reject subscription Model transports whose SDK-owned requests cannot be checked. Host operations outside a Run use their own policy, not an active Run's snapshot.
@@ -167,6 +169,8 @@ class ResourceDocument(BaseModel):
 
 `ResourceId` is a stable concise kind-prefixed identity such as `agent-reviewer`, `mcp-github`, or `project-foundation`. A filename is presentation only and need not equal the ID. IDs are unique within one resource kind. Renaming a file or an explicit resource's display name does not change identity. MCP wrapper keys derive their resource IDs, so changing a key can change identity under the MCP normalization rules. Changing `id` creates a different logical resource and can leave existing Thread selections unresolved.
 
+Model, native Agent, and ACP Agent resources accept an optional `description` for task suitability, up to 2048 characters. It defaults to an empty string and is independent of instructions and ACP peer configuration.
+
 Unknown additive fields in supported configuration schemas are preserved with warnings and are not applied. Obsolete fields follow the same rule. Invalid known fields, duplicate IDs, duplicate YAML keys, aliases, anchors, merge keys, custom tags, non-finite values, excessive nesting, oversized sources, invalid UTF-8, and unsupported schema versions fail the candidate generation.
 
 The owning contracts define the bodies:
@@ -216,25 +220,26 @@ The accepted generation contains normalized definitions and exact source digests
 
 Manual editing is always supported. A valid external save enters the next accepted generation; an invalid or incomplete save produces diagnostics while the previous generation remains active.
 
-App configuration-file mutations use last-write-wins publication without source-content or generation preconditions. The CLI can locate, validate, and show configuration and can invoke separately defined explicit imports, but it exposes no generic create, update, or delete operation for desired resources.
+App configuration-file mutations default to last-write-wins publication. A replacement can guard the selected source with its last read digest. The CLI can locate, validate, and show configuration and can invoke separately defined explicit imports, but it exposes no generic create, update, or delete operation for desired resources.
 
 The App mutation request is:
 
 ```python
 class ResourceMutationRequest(BaseModel):
     content: str
+    expected_source_digest: str | None = None
 ```
 
 Rules:
 
-1. Creation and update submit replacement content for an approved source path. An existing destination is replaced; callers supply no expected digest. Resource-ID uniqueness and reference validation still apply to the candidate.
+1. Creation and update submit replacement content for an approved source path. An existing destination is replaced. When `expected_source_digest` is supplied, it is the lowercase SHA-256 of the existing source bytes. A changed or missing source returns `configuration_source_conflict` (HTTP 409). The App checks the digest before candidate validation and again immediately before replacement.
 2. Deletion removes the current non-root source without a digest precondition. An already absent source is a successful no-op.
 3. New content or removal is validated as part of a complete candidate generation before publication. The replaced or removed source need not itself parse successfully; other current sources must form a valid candidate with the requested change. Source paths, regular-file bounds, encoding, schema, and composition validation remain in force. Validation alone returns a candidate digest without publishing or accepting it; publication repeats validation rather than treating that digest as a write precondition.
-4. Publication uses a same-directory temporary file, file sync, and atomic replacement, followed by directory sync. It does not compare the current source or generation to an earlier read, detach an existing file into a recovery directory, or compare written bytes to the subsequently loaded generation.
-5. A concurrent editor or App save is not a conflict: the last filesystem write to each selected path wins. Writes to unselected paths are not undone. Validation is not a transaction over concurrent edits; automatic reload accepts the latest valid generation and retains the prior accepted generation when current files are invalid.
+4. Publication uses a same-directory temporary file, file sync, and atomic replacement, followed by directory sync. The App serializes its mutations; direct editors can still write between the final digest check and replacement.
+5. An unguarded save uses the last filesystem write to the selected path. Writes to unselected paths are not undone. Validation is not a transaction over concurrent edits; automatic reload accepts the latest valid generation and retains the prior accepted generation when current files are invalid.
 6. Direct editor writes do not need a Harness UI token or command. They participate through the same stable-read and generation-validation path.
 
-A completed source write is not a promise that its bytes remain current after another writer saves. Source digests remain read/provenance facts for accepted generations and frozen Runs, not file-write preconditions. Internal SQLite head selection and immutable-object integrity follow [Local Storage](03-local-storage-and-recovery.md); last-write-wins file publication does not change Thread, continuation, or execution concurrency contracts.
+A completed source write is not a promise that its bytes remain current after another writer saves. Source digests identify accepted source content; the generation digest remains a provenance field, not a write precondition. Internal SQLite head selection and immutable-object integrity follow [Local Storage](03-local-storage-and-recovery.md); last-write-wins file publication does not change Thread, continuation, or execution concurrency contracts.
 
 ### Agent Tool-Proxy Configuration and Preview
 

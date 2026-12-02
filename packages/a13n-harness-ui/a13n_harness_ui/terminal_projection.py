@@ -473,6 +473,7 @@ class TerminalProjectionService:
                                 else (),
                                 agent_id=item.id,
                                 name=item.name,
+                                description=item.description,
                                 model_id=item.model,
                                 source_path=paths.get(item.id, "a13n-harness-ui.yaml"),
                             )
@@ -483,6 +484,7 @@ class TerminalProjectionService:
                                 kind="acp_agent",
                                 agent_id=item.id,
                                 name=item.name,
+                                description=item.description,
                                 preset=item.preset,
                                 source_path=paths[item.id],
                             )
@@ -496,6 +498,7 @@ class TerminalProjectionService:
                 ModelSummary(
                     model_id=item.id,
                     name=item.name,
+                    description=item.description,
                     route=item.route,
                     **describe_model_controls(item.route, item.settings).model_dump(),
                     media_capabilities=item.media_capabilities(),

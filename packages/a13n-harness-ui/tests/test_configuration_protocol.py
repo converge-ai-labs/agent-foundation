@@ -293,6 +293,29 @@ async def test_inspection_accounts_and_notes_use_existing_owners(
             assert (await api.get("/api/configuration/sources/mcp/unknown.yaml")).status_code == 404
 
 
+async def test_guarded_resource_save_reports_http_conflict_and_preserves_other_edits(tmp_path: Path) -> None:
+    root = _write_configuration(tmp_path)
+    async with listener_with_app(tmp_path, configuration_path=root) as (http, _, _app):
+        async with httpx.AsyncClient(base_url=http, headers=HEADERS, trust_env=False) as api:
+            catalog = (await api.get("/api/configuration/sources")).json()
+            model = next(source for source in catalog["sources"] if source["resource_kind"] == "model")
+            path = "/api/configuration/sources/" + model["relative_path"]
+            original = (await api.get(path)).json()
+            source = yaml.safe_load(original["content"])
+            source["description"] = "Deep coding and review."
+            saved = await api.put(
+                path, json={"content": yaml.safe_dump(source), "expected_source_digest": original["source_digest"]}
+            )
+            assert saved.status_code == 200, saved.text
+            source["description"] = "Stale guidance."
+            stale = await api.put(
+                path, json={"content": yaml.safe_dump(source), "expected_source_digest": original["source_digest"]}
+            )
+            assert stale.status_code == 409, stale.text
+            accepted = (await api.get(path)).json()
+            assert yaml.safe_load(accepted["content"])["description"] == "Deep coding and review."
+
+
 async def test_creation_model_settings_save_applies_to_future_webui_runs_and_survives_restart(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -349,7 +372,7 @@ async def test_creation_model_settings_save_applies_to_future_webui_runs_and_sur
             )  # Later requests in the same Run retain captured instructions.
             second = (await api.post(prefix + "/submit", json={"parts": ["Inspect again"]})).json()["receipt_id"]
             assert (await settled(api, second))["status"] == "completed"
-            assert "Agent creation models: model-primary" in seen[2]
+            assert "Agent creation models:\n- model-primary" in seen[2]
             assert "create_thread" in toolsets[1] and "create_thread" in toolsets[2]
             assert (await api.get("/api/threads")).json()["total"] == 1  # Settings never create work.
     async with listener_with_app(tmp_path, configuration_path=root) as (http, _, _app):
@@ -359,4 +382,4 @@ async def test_creation_model_settings_save_applies_to_future_webui_runs_and_sur
             assert (await api.get("/api/threads")).json()["total"] == 1
             third = (await api.post(prefix + "/submit", json={"parts": ["Still available"]})).json()["receipt_id"]
             assert (await settled(api, third))["status"] == "completed"
-            assert "Agent creation models: model-primary" in seen[-1]
+            assert "Agent creation models:\n- model-primary" in seen[-1]
