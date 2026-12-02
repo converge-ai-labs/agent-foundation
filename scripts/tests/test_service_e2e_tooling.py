@@ -11,7 +11,6 @@ import threading
 import time
 from collections.abc import Callable
 from contextlib import asynccontextmanager
-from functools import cache
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -22,42 +21,87 @@ from a13n_service.settings import load_settings
 
 from dev.fixtures.process import fixture_process
 from e2e.service.scripted import user_texts
-from e2e.service.stack import LEASE_SECONDS, Stores, write_config
+from e2e.service.selection import LANES, Journey
+from e2e.service.stack import LEASE_SECONDS, Stores, unavailable, write_config
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
 @pytest.mark.parametrize("job", ["helm", "journeys"])
-@pytest.mark.parametrize("status", [0, 23])
-def test_parallel_cluster_setup_preserves_failures(tmp_path, job, status):
+@pytest.mark.parametrize("kind_status, readiness_status", [(0, 0), (23, 0), (0, 24)])
+def test_cluster_setup_waits_for_ready_nodes_and_propagates_failure(tmp_path, job, kind_status, readiness_status):
     workflow = yaml.safe_load((ROOT / ".github/workflows/ci-deploy.yml").read_text())
     steps = workflow["jobs"][job]["steps"]
     names = [step["name"] for step in steps]
-    start = names.index("Start the pinned cluster alongside image builds")
-    ready = names.index("Require successful cluster creation")
+    ready = names.index("Create the pinned cluster and wait for readiness")
+    assert names.index("Load the shared sandbox image") < ready
     if job == "helm":
-        assert start < names.index("Build the checkout Service image alongside cluster creation") < ready
-        assert ready < names.index("Install the Service, bootstrap and verify a native run")
+        assert names.index("Stage source-matched deployment images") < ready
+        assert ready < names.index("Install the Service and smoke-test both revisions with one model fixture")
     else:
-        assert start < names.index("Load the shared sandbox image") < ready
+        assert ready < names.index("Install locked test dependencies and load the sandbox")
     assert next(step for step in steps if step.get("uses") == "helm/kind-action@v1")["with"]["install_only"]
-    (tmp_path / "kind-create.status").write_text(str(status))
-    (tmp_path / "kind-create.log").write_text("cluster diagnostic\n")
+    for command, status in (("kind", kind_status), ("kubectl", readiness_status)):
+        binary = tmp_path / command
+        binary.write_text(f'#!/bin/sh\nprintf "%s %s\\n" {command} "$*"\nexit {status}\n')
+        binary.chmod(0o755)
     result = subprocess.run(
         ["bash", "-e", "-c", steps[ready]["run"]],
-        env={**os.environ, "RUNNER_TEMP": str(tmp_path)},
+        env={**os.environ, "PATH": os.pathsep.join((str(tmp_path), os.environ["PATH"]))},
         capture_output=True,
         text=True,
         timeout=5,
     )
-    assert (result.returncode == 0) is (status == 0)
-    assert "cluster diagnostic" in result.stdout
+    assert result.returncode == (kind_status or readiness_status)
+    assert "kind create cluster" in result.stdout
+    assert ("kubectl --context kind-a13n-local wait --for=condition=Ready nodes --all" in result.stdout) is (
+        kind_status == 0
+    )
     cleanup = next(step for step in steps if step["name"] == "Delete the job-owned kind cluster")
     assert cleanup["if"] == "always()" and "kind delete cluster --name a13n-local" in cleanup["run"]
 
 
+@pytest.mark.parametrize("component, repository", [("a13n-service", "a13n-service"), ("browser", "a13n-browser")])
+@pytest.mark.parametrize("source", ["matching", "changed", "unverified"])
+def test_deploy_image_reuse_requires_an_immutable_source_match(monkeypatch, component, repository, source):
+    from scripts import k8s_local
+
+    base = f"ghcr.io/converge-ai-labs/{repository}"
+    digest = "sha256:" + "1" * 64
+    revision = "2" * 40
+    commands = []
+
+    def run(*args, capture):
+        assert capture
+        commands.append(args)
+        if args[-1] == "--raw":
+            assert args[-2] == f"{base}:dev"
+            return json.dumps(
+                {
+                    "manifests": [
+                        {"digest": "not-amd64", "platform": {"os": "linux", "architecture": "arm64"}},
+                        {"digest": digest, "platform": {"os": "linux", "architecture": "amd64"}},
+                    ]
+                }
+            )
+        if args[0] == "docker":
+            assert args[4] == f"{base}@{digest}"
+            label = "unknown" if source == "unverified" else revision
+            return json.dumps({"config": {"Labels": {"org.opencontainers.image.revision": label}}})
+        assert args[:6] == ("git", "diff", "--quiet", f"{revision}^{{commit}}", "HEAD", "--")
+        assert f"deploy/docker/images/{component}" in args
+        if source == "changed":
+            raise RuntimeError("source changed")
+        return ""
+
+    monkeypatch.setattr(k8s_local, "run", run)
+    assert k8s_local.development_image(component) == (f"{base}@{digest}" if source == "matching" else "")
+    assert len(commands) == (2 if source == "unverified" else 3)
+
+
 @pytest.fixture
 def environment_journeys(pytestconfig):
+    pytestconfig.addinivalue_line("markers", "ci_lane(name): assigns a CI lane")
     pytestconfig.addinivalue_line("markers", "kubernetes: requires an explicit development cluster")
     pytestconfig.addinivalue_line("markers", "hosted(type): requires a hosted sandbox vendor account")
     from e2e.service import test_environments
@@ -177,98 +221,103 @@ def test_user_texts_excludes_runtime_context_without_losing_conversation_order(s
     assert user_texts({"body": {"messages": messages}}) == [contents[0], contents[4]]
 
 
-def _collect_scenarios(*arguments: str) -> set[str]:
+@pytest.fixture(scope="module")
+def journey_inventory(tmp_path_factory):
+    inventory = tmp_path_factory.mktemp("service-e2e") / "journeys.json"
     result = subprocess.run(
-        [sys.executable, "-m", "e2e.service", "--collect-only", "-qq", *arguments],
+        [
+            sys.executable,
+            "-m",
+            "e2e.service",
+            "--collect-only",
+            "-qq",
+            "--require-all",
+            "--lane",
+            "docker",
+            "--inventory",
+            str(inventory),
+        ],
         cwd=ROOT,
-        # Parent runners can change verbosity; this subprocess needs one node ID per line.
         env={**os.environ, "PYTEST_ADDOPTS": ""},
         capture_output=True,
         text=True,
+        timeout=120,
     )
     assert result.returncode == 0, result.stdout + result.stderr
-    return {line for line in result.stdout.splitlines() if "::" in line}
+    entries = [Journey(**entry) for entry in json.loads(inventory.read_text())]
+    # Compare the real CLI selection against the inventory from the same collection.
+    assert {line for line in result.stdout.splitlines() if "::" in line} == {
+        entry.nodeid for entry in entries if entry.ci_lane() == "docker"
+    }
+    return entries
 
 
-@pytest.fixture(scope="module")
-def collect_scenarios():
-    return cache(_collect_scenarios)
-
-
-def test_the_e2e_suite_collects_every_module_and_requires_opt_in_for_external_journeys(collect_scenarios):
-    environments = "e2e/service/test_environments.py"
-    lifecycle = f"{environments}::test_a_run_uses_its_environment_across_its_lifecycle"
-    default = collect_scenarios()
-    kubernetes = collect_scenarios("-m", "kubernetes")
-    assert kubernetes and not default.intersection(kubernetes)
-    assert kubernetes == collect_scenarios("-k", "kubernetes")
-    assert {node.split("::")[0] for node in default | kubernetes} == {
+def test_journey_inventory_covers_each_module_and_excludes_hosted_and_kubernetes_by_default(journey_inventory):
+    default = [
+        entry for entry in journey_inventory if entry.enabled(lane=None, hosted=False, named=set(), markers=set())
+    ]
+    assert all(not entry.kubernetes and entry.hosted is None for entry in default)
+    assert len({entry.nodeid for entry in journey_inventory}) == len(journey_inventory)
+    assert {entry.nodeid.split("::")[0] for entry in journey_inventory} == {
         path.relative_to(ROOT).as_posix() for path in (ROOT / "e2e/service").glob("test_*.py")
     }
-    assert f"{lifecycle}[docker]" in default
-    assert f"{lifecycle}[kubernetes]" not in default
-    assert f"{lifecycle}[kubernetes]" in kubernetes
+    assert {entry.hosted for entry in journey_inventory if entry.hosted} >= {"e2b", "modal", "boxd"}
+    assert [
+        entry
+        for entry in journey_inventory
+        if entry.enabled(lane=None, hosted=False, named={"boxd"}, markers=set()) and entry.hosted
+    ] == [entry for entry in journey_inventory if entry.hosted == "boxd"]
+    kubernetes = [entry for entry in journey_inventory if entry.kubernetes]
     assert len(kubernetes) == 6
-    assert not {node for node in default if "e2b" in node or "modal" in node}
-    hosted = collect_scenarios("--hosted")
-    hosted_marker = collect_scenarios("-m", "hosted")
-    assert f"{lifecycle}[modal]" in hosted
-    assert f"{lifecycle}[modal]" in hosted_marker
-    assert f"{lifecycle}[boxd]" not in default
-    assert f"{lifecycle}[boxd]" in hosted
-    assert f"{lifecycle}[boxd]" in hosted_marker
-    assert collect_scenarios("-k", "boxd") == {f"{lifecycle}[boxd]"}
-    assert collect_scenarios("-k", "e2b") == {
-        f"{lifecycle}[e2b]",
-        f"{environments}::test_a_ready_e2b_sandbox_is_renewed_past_its_timeout",
-    }
-    # A selection that names no vendor type never pulls billable journeys in.
-    assert collect_scenarios("-k", "environment") == {f"{lifecycle}[local]", f"{lifecycle}[docker]"}
+    assert all(entry.enabled(lane=None, hosted=False, named=set(), markers={"kubernetes"}) for entry in kubernetes)
+    assert all(entry.enabled(lane=None, hosted=False, named={"kubernetes"}, markers=set()) for entry in kubernetes)
 
 
-def test_kubernetes_deployment_shard_coverage(collect_scenarios):
-    kubernetes = collect_scenarios("-m", "kubernetes")
-    deployment = yaml.safe_load((ROOT / ".github/workflows/ci-deploy.yml").read_text())
-    journeys = deployment["jobs"]["journeys"]
-    [journey_step] = [step for step in journeys["steps"] if step.get("run", "").startswith("make service-e2e ")]
-    [arguments] = [
-        part.removeprefix("SERVICE_E2E_ARGS=")
-        for part in shlex.split(journey_step["run"])
-        if part.startswith("SERVICE_E2E_ARGS=")
-    ]
-    assert "--require-all" in shlex.split(arguments)
-    selected_kubernetes: set[str] = set()
-    for shard in journeys["strategy"]["matrix"]["include"]:
-        nodes = collect_scenarios(*shlex.split(arguments.replace("$SELECTION", shard["selection"])))
-        assert len(nodes) == shard["count"]
-        assert not selected_kubernetes.intersection(nodes)
-        selected_kubernetes.update(nodes)
-    assert selected_kubernetes == kubernetes
-    assert deployment["jobs"]["kind"]["needs"] == ["chart", "helm", "journeys"]
-
-
-def test_service_e2e_workflow_shard_coverage(collect_scenarios):
-    lifecycle = "e2e/service/test_environments.py::test_a_run_uses_its_environment_across_its_lifecycle"
-    default = collect_scenarios()
-    workflow = yaml.safe_load((ROOT / ".github/workflows/ci-a13n-service-e2e.yml").read_text())
-    scenarios = workflow["jobs"]["scenarios"]
-    shards = scenarios["strategy"]["matrix"]["include"]
-    [native_build] = [step for step in scenarios["steps"] if "cargo build" in step.get("run", "")]
+def test_workflow_lanes_partition_all_non_hosted_journeys(journey_inventory):
+    service = yaml.safe_load((ROOT / ".github/workflows/ci-a13n-service-e2e.yml").read_text())["jobs"]
+    deployment = yaml.safe_load((ROOT / ".github/workflows/ci-deploy.yml").read_text())["jobs"]
+    service_lanes = service["scenarios"]["strategy"]["matrix"]["include"]
+    cluster_lanes = deployment["journeys"]["strategy"]["matrix"]["include"]
+    lanes = [lane["name"] for lane in service_lanes] + ["docker"] + [lane["lane"] for lane in cluster_lanes]
+    assert len(set(lanes)) == len(lanes) and set(lanes) == LANES
+    selected = {lane: {entry.nodeid for entry in journey_inventory if entry.ci_lane() == lane} for lane in lanes}
+    assert all(selected.values())
+    assert sum(map(len, selected.values())) == len([entry for entry in journey_inventory if not entry.hosted])
+    assert any(node.endswith("[docker]") for node in selected["docker"])
+    assert any(node.endswith("[kubernetes]") for node in selected["kubernetes-recovery"])
+    for lane in service_lanes:
+        assert len(selected[lane["name"]]) == lane["count"]
+    assert len(selected["docker"]) == 3
+    for lane in cluster_lanes:
+        assert len(selected[lane["lane"]]) == lane["count"]
+    slow_link = next(entry for entry in journey_inventory if "test_client_transfer_backpressure.py::" in entry.nodeid)
+    assert slow_link.nodeid in selected["other"]
+    [native_build] = [step for step in service["scenarios"]["steps"] if "cargo build" in step.get("run", "")]
     assert native_build["if"] == "matrix.name == 'other'"
     assert "--locked --package a13n-envd" in native_build["run"]
-    [journey] = [step for step in scenarios["steps"] if step.get("run", "").startswith("make service-e2e ")]
-    assert journey["env"]["A13N_ENVD_TEST_BINARY"] == "${{ github.workspace }}/target/debug/a13n-envd"
-    selected: set[str] = set()
-    for shard in shards:
-        nodes = collect_scenarios("--require-all", "-k", shard["selection"])
-        assert nodes and not selected.intersection(nodes)
-        assert f"{lifecycle}[docker]" not in nodes
-        slow_link = {node for node in nodes if "test_client_transfer_backpressure.py::" in node}
-        assert len(slow_link) == (1 if shard["name"] == "other" else 0)
-        selected.update(nodes)
-    docker = collect_scenarios("--require-all", "-k", "docker")
-    assert docker and not selected.intersection(docker)
-    assert selected | docker == default
+    for job, argument, expression in (
+        (service["scenarios"], "$LANE", "${{ matrix.name }}"),
+        (service["docker"], "docker", None),
+        (deployment["journeys"], "$LANE", "${{ matrix.lane }}"),
+    ):
+        [step] = [step for step in job["steps"] if step.get("run", "").startswith("make service-e2e ")]
+        [args] = [
+            part.removeprefix("SERVICE_E2E_ARGS=")
+            for part in shlex.split(step["run"])
+            if part.startswith("SERVICE_E2E_ARGS=")
+        ]
+        parsed = shlex.split(args)
+        assert "--require-all" in parsed and parsed[parsed.index("--lane") + 1] == argument
+        if expression:
+            assert step["env"]["LANE"] == expression
+    assert deployment["kind"]["needs"] == ["chart", "helm", "journeys"]
+
+
+@pytest.mark.parametrize(("require_all", "outcome"), [(False, pytest.skip), (True, pytest.fail)])
+def test_unavailable_e2e_dependency_fails_closed_when_required(require_all, outcome):
+    config = SimpleNamespace(getoption=lambda name: require_all if name == "--require-all" else None)
+    with pytest.raises(outcome.Exception, match="dependency unavailable"):
+        unavailable(config, "dependency unavailable")
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Deployment CI uses Bash")
@@ -283,7 +332,7 @@ def test_kubernetes_report_gate_rejects_incomplete_or_unsuccessful_journeys(tmp_
     if report != "missing":
         results = tmp_path / "test-results"
         results.mkdir()
-        count = 8 if report == "short" else 9
+        count = 2 if report == "short" else 3
         marker = {"skipped": "<skipped/>", "failed": "<failure/>", "error": "<error/>"}.get(report, "")
         cases = "<testcase/>" * (count - 1) + f"<testcase>{marker}</testcase>"
         (results / "kubernetes-e2e.xml").write_text(f"<testsuite>{cases}</testsuite>")
@@ -294,7 +343,7 @@ def test_kubernetes_report_gate_rejects_incomplete_or_unsuccessful_journeys(tmp_
     result = subprocess.run(
         [*command, "-c", step["run"]],
         cwd=tmp_path,
-        env={**os.environ, "GITHUB_STEP_SUMMARY": str(tmp_path / "summary.md"), "EXPECTED": "9"},
+        env={**os.environ, "GITHUB_STEP_SUMMARY": str(tmp_path / "summary.md"), "EXPECTED": "3"},
         capture_output=True,
         text=True,
         timeout=10,

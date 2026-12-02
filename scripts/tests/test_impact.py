@@ -3,6 +3,7 @@ from __future__ import annotations
 import gzip
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -260,13 +261,37 @@ def test_recording_under_xdist_writes_a_map_without_group_suffixes(tmp_path: Pat
         "PYTHONPATH": str(root),
         "PYTEST_ADDOPTS": "",
     }
-    command = [sys.executable, "-m", "pytest", "scripts/tests/test_verify.py", "-q", "-n", "2", "-p", "scripts.impact"]
-    subprocess.run(command, cwd=root, env=env, check=True, capture_output=True)
+    planning = "scripts/tests/test_verify.py::test_parent_directory_absorbs_child_selections"
+    reporting = "scripts/tests/test_ci_inputs.py::test_failure_report_contains_fixture_phase_and_captured_output"
+    # The root pytest hook puts these files in different xdist groups. Each
+    # worker contributes coverage, including a nested failing reporting run.
+    command = [
+        sys.executable,
+        "-m",
+        "pytest",
+        "-v",
+        "-n",
+        "2",
+        "--dist",
+        "loadgroup",
+        "-p",
+        "scripts.impact",
+        planning,
+        reporting,
+    ]
+    result = subprocess.run(command, cwd=root, env=env, check=False, capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stdout + result.stderr
+    workers: set[str] = set()
+    for nodeid in (planning, reporting):
+        match = re.search(r"\[(gw\d+)\].*PASSED\s+" + re.escape(nodeid), result.stdout)
+        assert match is not None, result.stdout
+        workers.add(match[1])
+    assert len(workers) == 2, result.stdout
     with gzip.open(target, "rt") as handle:
         document = json.load(handle)
-    nodeids = set(document["tests"])
-    assert any(nodeid.endswith("::test_parent_directory_absorbs_child_selections") for nodeid in nodeids)
-    assert not any("@" in nodeid for nodeid in nodeids)
-    assert set(document["durations"]) >= nodeids
-    assert "plan" in set(document["funcmaps"]["scripts/verify.py"].values())
+    assert set(document["tests"]) == {planning, reporting}
+    assert set(document["durations"]) == {planning, reporting}
+    assert "plan" in document["tests"][planning]["scripts/verify.py"]
+    assert "plan" in document["funcmaps"]["scripts/verify.py"].values()
+    assert reporting.split("::")[1] in document["tests"][reporting]["scripts/tests/test_ci_inputs.py"]
     assert document["ref"] == _git(root, "rev-parse", "HEAD")

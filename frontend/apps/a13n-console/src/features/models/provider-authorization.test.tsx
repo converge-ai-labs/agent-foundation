@@ -1,5 +1,11 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import { type Schema } from "../../shared/api";
@@ -100,7 +106,7 @@ it("starts workspace authorization, posts the full callback, clears secret input
   ).toBe("_blank");
   const url =
     "http://127.0.0.1:1456/auth/callback?state=synthetic&code=synthetic-code&client_id=issued";
-  await user.type(input, url);
+  fireEvent.change(input, { target: { value: url } });
   state.GET.mockResolvedValue({
     data: {
       state: "connected",
@@ -137,7 +143,9 @@ it("submits callback Enter without saving provider edits and can cancel pending 
   await user.keyboard("{Enter}");
   expect(state.POST).toHaveBeenCalledTimes(1);
   expect(onSave).not.toHaveBeenCalled();
-  await user.type(input, "http://127.0.0.1:1456/auth/callback?code=synthetic");
+  fireEvent.change(input, {
+    target: { value: "http://127.0.0.1:1456/auth/callback?code=synthetic" },
+  });
   await user.keyboard("{Enter}");
   await waitFor(() => expect(state.POST).toHaveBeenCalledTimes(2));
   expect(onSave).not.toHaveBeenCalled();

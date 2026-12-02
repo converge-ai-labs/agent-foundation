@@ -36,9 +36,9 @@ from a13n_harness_ui.storage import database as database_module
 from a13n_harness_ui.storage.database import open_database
 from a13n_harness_ui.storage.migration import DatabaseMigrator, DatabaseSchemaError
 from a13n_harness_ui.thread_files import AttachmentUpload, ThreadFiles
-from anyio import fail_after, sleep, sleep_forever
+from aiosqlite import Connection
+from anyio import CancelScope, fail_after, move_on_after, sleep
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncEngine
 
 pytestmark = pytest.mark.anyio
 
@@ -366,10 +366,54 @@ async def test_cancelled_startup_keeps_protection_until_sqlite_worker_closes(
             await sleep(0)
 
 
-@pytest.mark.parametrize("cleanup", ["timeout", "checked_out"])
-async def test_file_protection_survives_incomplete_connection_cleanup(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cleanup: str
-) -> None:
+async def test_database_shields_sqlite_worker_close_past_the_cleanup_budget(tmp_path, monkeypatch):
+    path = tmp_path / "metadata.sqlite3"
+    settings = StorageSettings(data_root=tmp_path, cleanup_timeout_seconds=0.05)
+    loop = asyncio.get_running_loop()
+    closing_started = asyncio.Event()
+    closing_finished = asyncio.Event()
+    release = Event()
+    outer = CancelScope()
+    execute = Connection._execute
+
+    async def gate_close(self, function, *args, **kwargs):
+        if function.__name__ != "close" or not isinstance(function.__self__, sqlite3.Connection):
+            return await execute(self, function, *args, **kwargs)
+
+        def close_on_worker():
+            loop.call_soon_threadsafe(closing_started.set)
+            assert release.wait(10), "Test did not release SQLite close"
+            function()
+
+        return await execute(self, close_on_worker)
+
+    monkeypatch.setattr(Connection, "_execute", gate_close)
+
+    async def open_and_close():
+        with outer:
+            async with open_database(path, settings):
+                pass
+        closing_finished.set()
+
+    task = asyncio.create_task(open_and_close())
+    try:
+        with fail_after(10):
+            await closing_started.wait()
+        outer.cancel()
+        # Give the database deadline enough time to expire while a real driver
+        # worker still owns an operation whose result needs this event loop.
+        with move_on_after(settings.cleanup_timeout_seconds * 2) as waiting:
+            await closing_finished.wait()
+        assert waiting.cancelled_caught, "Database exited while the SQLite close was still queued"
+        assert is_protected_local_file(path)
+    finally:
+        release.set()
+        with fail_after(10):
+            await task
+    assert not is_protected_local_file(path)
+
+
+async def test_file_protection_survives_escaped_connection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     path = tmp_path / "metadata.sqlite3"
     paths = _storage_paths(path)
     leases: list[LocalFileProtection] = []
@@ -379,24 +423,17 @@ async def test_file_protection_survives_incomplete_connection_cleanup(
         leases.append(lease)
         return lease
 
-    async def blocked_dispose(engine: AsyncEngine) -> None:
-        await sleep_forever()
-
     monkeypatch.setattr(database_module, "protect_local_files", capture_protection)
     engine = None
     escaped = None
     driver_connection = None
-    settings = StorageSettings(data_root=tmp_path, cleanup_timeout_seconds=0.01)
+    settings = StorageSettings(data_root=tmp_path)
     try:
-        with monkeypatch.context() as patch:
-            if cleanup == "timeout":
-                patch.setattr(AsyncEngine, "dispose", blocked_dispose)
-            async with open_database(path, settings) as database:
-                engine = database.engine
-                if cleanup == "checked_out":
-                    escaped = await engine.connect()
-                    await escaped.execute(text("SELECT 1"))
-                    driver_connection = (await escaped.get_raw_connection()).driver_connection
+        async with open_database(path, settings) as database:
+            engine = database.engine
+            escaped = await engine.connect()
+            await escaped.execute(text("SELECT 1"))
+            driver_connection = (await escaped.get_raw_connection()).driver_connection
         assert leases
         assert all(is_protected_local_file(item) for item in paths)
     finally:

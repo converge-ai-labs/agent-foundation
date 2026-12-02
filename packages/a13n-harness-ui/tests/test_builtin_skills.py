@@ -145,10 +145,10 @@ async def test_user_and_project_skills_override_builtin_in_preview_and_runtime(
     async with open_harness_ui_app(_settings(tmp_path / "state"), configuration_path=path) as app:
         preview = await app.skill_catalog()
         item = next(item for item in preview.items if item.name == skill_name)
-        assert all(entry.logical_path != str(invalid.parent) for entry in preview.items)
+        assert all(entry.logical_path != invalid.parent.as_posix() for entry in preview.items)
         warning = next(record for record in caplog.records if record.message == "skill_catalog_entry_skipped")
         assert warning.levelname == "WARNING"
-        assert warning.path == str(invalid.parent)
+        assert warning.path == invalid.parent.as_posix()
         assert warning.code == "skill_catalog_invalid"
         expected_source = f"a13n-harness-ui:{'user-skills' if override_source == 'user' else 'project:workspace'}"
         assert item.source_id == warning.source_id == expected_source
@@ -222,7 +222,7 @@ async def test_linked_project_skills_preserve_paths_in_preview_and_root_run(tmp_
     else:
         (workspace / ".agents").mkdir()
         (workspace / ".agents/skills").symlink_to(target, target_is_directory=True)
-    expected = str(workspace / ".agents/skills/review")
+    expected = (workspace / ".agents/skills/review").as_posix()
     observed = []
 
     async def model(messages, info):

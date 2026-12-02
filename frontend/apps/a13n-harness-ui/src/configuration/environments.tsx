@@ -1,3 +1,10 @@
+import { useMutation } from "@tanstack/react-query";
+import { Button } from "a13n-ui";
+import { useEffect, type ReactNode } from "react";
+import { XIcon } from "@phosphor-icons/react";
+import { useTransport } from "../transport/context";
+import { result } from "../transport/client";
+import { ErrorNotice } from "../shell/ui";
 import { useTranslation } from "../i18n";
 import { SettingsChoice as ChoiceField } from "../shell/settings";
 import styles from "./environments.module.css";
@@ -30,6 +37,8 @@ export function EnvironmentsEditor({
   inheritLabel,
   allowUnsetDefault = false,
   requireWorkspace = false,
+  checkLocalReadiness = false,
+  defaultDirectoryActions,
   onChange,
 }: {
   value: EnvironmentSelection;
@@ -38,31 +47,38 @@ export function EnvironmentsEditor({
   inheritLabel?: string;
   allowUnsetDefault?: boolean;
   requireWorkspace?: boolean;
+  checkLocalReadiness?: boolean;
+  defaultDirectoryActions?: ReactNode;
   onChange: (patch: EnvironmentSelection) => void;
 }) {
   const { t } = useTranslation();
   const roots = value.local_roots ?? [];
-  const profile = profiles.find(
-    (item) =>
-      item.profile_id === (value.environment_profile_id ?? inheritedProfile),
-  );
+  const profileId = value.environment_profile_id ?? inheritedProfile;
+  const profile = profiles.find((item) => item.profile_id === profileId);
+  const inheritedName = profiles.find(
+    (item) => item.profile_id === inheritedProfile,
+  )?.name;
+  const selected = selectedWorkingDirectory(value);
+  const readiness: LocalReadinessTarget | null =
+    checkLocalReadiness &&
+    roots[0]?.trim() &&
+    (profileId === "environment-native" || profileId === "environment-sandbox")
+      ? { profileId, path: roots[0] }
+      : null;
   return (
     <div className={styles.editor}>
       <section
         className={styles.localEnvironment}
         aria-label={t("Local environment")}
       >
-        <ProjectFolders
-          roots={roots.map((path) => ({ path }))}
+        <LocalFolders
+          roots={roots}
           allowEmpty={!requireWorkspace || !!value.environment_bindings?.length}
-          onChange={(next) =>
-            onChange(
-              changeLocalRoots(
-                value,
-                next.map((item) => item.path),
-              ),
-            )
-          }
+          defaultIndex={roots.findIndex(
+            (_, index) => localAlias(index) === selected,
+          )}
+          readiness={readiness}
+          onChange={(next) => onChange(changeLocalRoots(value, next))}
         />
         <ChoiceField
           label={t("Local mode")}
@@ -78,7 +94,14 @@ export function EnvironmentsEditor({
             })
           }
           options={[
-            { value: "", label: inheritLabel ?? t("Use default") },
+            {
+              value: "",
+              label:
+                inheritLabel ??
+                (inheritedName
+                  ? t("Use default ({{name}})", { name: inheritedName })
+                  : t("Use default")),
+            },
             ...profiles.map((item) => ({
               value: item.profile_id,
               label: item.name,
@@ -113,8 +136,114 @@ export function EnvironmentsEditor({
         value={value}
         allowUnsetDefault={allowUnsetDefault}
         onChange={(default_environment) => onChange({ default_environment })}
-      />
+      >
+        {defaultDirectoryActions}
+      </DefaultWorkingDirectory>
     </div>
+  );
+}
+
+type LocalReadinessTarget = {
+  profileId: "environment-native" | "environment-sandbox";
+  path: string;
+};
+
+function LocalFolders({
+  roots,
+  defaultIndex,
+  allowEmpty,
+  readiness,
+  onChange,
+}: {
+  roots: readonly string[];
+  defaultIndex: number;
+  allowEmpty: boolean;
+  readiness: LocalReadinessTarget | null;
+  onChange: (paths: string[]) => void;
+}) {
+  const { t } = useTranslation();
+  const { client } = useTransport();
+  const check = useMutation({
+    mutationFn: (target: NonNullable<typeof readiness>) =>
+      result(
+        client.POST("/api/environments/preflight", {
+          body: { profile_id: target.profileId, project_path: target.path },
+        }),
+      ),
+  });
+  const reset = check.reset;
+  const profile = readiness?.profileId;
+  const path = readiness?.path;
+  useEffect(() => reset(), [profile, path, reset]);
+  const current =
+    readiness &&
+    check.variables?.profileId === profile &&
+    check.variables?.path === path;
+  return (
+    <ProjectFolders
+      roots={roots.map((path) => ({ path }))}
+      defaultIndex={defaultIndex}
+      allowEmpty={allowEmpty}
+      onChange={(next) => onChange(next.map(({ path }) => path))}
+      headerAction={
+        readiness && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            loading={!!current && check.isPending}
+            onClick={() => check.mutate(readiness)}
+          >
+            {t("Check readiness")}
+          </Button>
+        )
+      }
+      resultNotice={
+        readiness &&
+        current && (
+          <>
+            <ErrorNotice error={check.error} />
+            {check.data && (
+              <div className={styles.readiness}>
+                <div role="status">
+                  <strong>
+                    {check.data.ready
+                      ? readiness.profileId === "environment-native"
+                        ? t("Full Control mode")
+                        : t("Sandbox check passed")
+                      : t("Action required")}
+                  </strong>
+                  {readiness.profileId === "environment-native" ? (
+                    <p>
+                      {t("Folder access was not checked: {{path}}", {
+                        path: readiness.path,
+                      })}
+                    </p>
+                  ) : (
+                    <p>
+                      {t("Checked folder: {{path}}", { path: readiness.path })}
+                    </p>
+                  )}
+                  <p>{check.data.message}</p>
+                  {check.data.instructions?.map((instruction) => (
+                    <p key={instruction}>{instruction}</p>
+                  ))}
+                </div>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label={t("Dismiss")}
+                  onClick={reset}
+                >
+                  <XIcon aria-hidden />
+                </Button>
+              </div>
+            )}
+          </>
+        )
+      }
+    />
   );
 }
 

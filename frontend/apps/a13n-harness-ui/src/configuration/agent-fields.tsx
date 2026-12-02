@@ -22,7 +22,7 @@ import { AgentNativeTools, nativeToolKind } from "./native-tools";
 import { useSelectors, useSources, useTransport } from "../transport/context";
 import { result } from "../transport/client";
 import { ErrorNotice } from "../shell/ui";
-import { readDocument, updateDocument } from "./documents";
+import { editableAgentLists, readDocument, updateDocument } from "./documents";
 import styles from "../shell/workbench.module.css";
 
 export function AgentFields({
@@ -81,34 +81,10 @@ export function AgentFields({
         }),
       ),
   });
-  if (!document)
+  if (!document) return <p>{t("Fix the YAML before editing tools.")}</p>;
+  if (!editableAgentLists(raw))
     return (
-      <p>{t("Fix the YAML in Advanced configuration before editing tools.")}</p>
-    );
-  if (
-    (raw.capabilities !== undefined &&
-      (!Array.isArray(raw.capabilities) ||
-        !capabilities.every(
-          (item) => item && typeof item.capability === "string",
-        ))) ||
-    (raw.subagents !== undefined &&
-      (!Array.isArray(raw.subagents) ||
-        !children.every(
-          (item) =>
-            item &&
-            (typeof item.agent === "string" ||
-              typeof item.markdown === "string"),
-        ))) ||
-    (raw.tools != null &&
-      (!Array.isArray(raw.tools) ||
-        !raw.tools.every((item: unknown) => typeof item === "string")))
-  )
-    return (
-      <p>
-        {t(
-          "Fix the tool and subagent lists in Advanced configuration to use these fields.",
-        )}
-      </p>
+      <p>{t("Fix the tool and subagent lists in YAML to use these fields.")}</p>
     );
   const workingIndex = capabilities.findIndex(
     (item) => item.capability === "working_state",
@@ -144,22 +120,20 @@ export function AgentFields({
           checked={working.notes_enabled ?? true}
           onCheckedChange={(checked) => setWorking("notes_enabled", checked)}
         />
-        <details className={layout.groupDisclosure}>
-          <summary>
-            <span>{t("Model tools")}</span>
-            <small>{t("Tools provided by the selected model")}</small>
-          </summary>
+        <SettingsSection
+          variant="plain"
+          className={management.toolSubsection}
+          title={t("Model tools")}
+        >
           <div>
             <AgentNativeTools source={source} onChange={onChange} />
           </div>
-        </details>
-        <details className={layout.groupDisclosure}>
-          <summary>
-            <span>{t("Capabilities")}</span>
-            <small>
-              {t("Add skills, web access and other installed capabilities")}
-            </small>
-          </summary>
+        </SettingsSection>
+        <SettingsSection
+          variant="plain"
+          className={management.toolSubsection}
+          title={t("Capabilities")}
+        >
           <div className={management.capabilities}>
             {capabilities.map(
               (item, index) =>
@@ -251,7 +225,7 @@ export function AgentFields({
               ]}
             />
           </div>
-        </details>
+        </SettingsSection>
       </SettingsSection>
       {connections && (
         <SettingsSection title={t("Connections")}>
@@ -414,9 +388,7 @@ export function AgentFields({
         <details className={layout.groupDisclosure}>
           <summary>{t("Saved tool groups")}</summary>
           <div className={styles.stack}>
-            <p>
-              {t("Shows saved groups. Edit them in Advanced configuration.")}
-            </p>
+            <p>{t("Shows saved groups. Edit them in YAML.")}</p>
             {!accepted ? (
               <p>{t("Save this agent to inspect its tool groups.")}</p>
             ) : proxy.isPending ? (

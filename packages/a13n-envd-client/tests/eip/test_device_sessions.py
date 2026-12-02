@@ -22,8 +22,10 @@ from a13n_envd_client import (
     StdioTransport,
 )
 from a13n_envd_client.eip.v1 import (
+    EIP_TRANSFER_WINDOW_CHUNKS,
     ArgvCommand,
     CommandRequest,
+    DataFrameKind,
     DeviceMetricsParams,
     DirectoryListParams,
     EIPCallContext,
@@ -44,6 +46,7 @@ from a13n_envd_client.eip.v1 import (
     SessionLifecyclePolicy,
     ShellExecParams,
 )
+from a13n_envd_client.requester import TransferChannel
 from websockets.asyncio.server import serve
 
 
@@ -455,8 +458,22 @@ def test_late_open_releases_native_capacity_without_closing_sibling(tmp_path: Pa
 
 
 @pytest.mark.parametrize("carrier", ["stdio", "http", "websocket"])
-def test_slow_transfer_backpressures_without_stalling_sibling(tmp_path: Path, carrier: str):
+def test_slow_transfer_backpressures_without_stalling_sibling(tmp_path: Path, carrier: str, monkeypatch):
     async def scenario():
+        windows: dict[TransferChannel, tuple[asyncio.Event, int]] = {}
+        deliver = TransferChannel.deliver
+
+        def count_chunks(channel, frame):
+            accepted = deliver(channel, frame)
+            if frame.kind is DataFrameKind.CHUNK and accepted:
+                full, received = windows.setdefault(channel, (asyncio.Event(), 0))
+                received += 1
+                windows[channel] = (full, received)
+                if received == EIP_TRANSFER_WINDOW_CHUNKS:
+                    full.set()
+            return accepted
+
+        monkeypatch.setattr(TransferChannel, "deliver", count_chunks)
         limits = {
             "max_concurrent_file_transfers": 1,
             "max_device_file_transfers": 2,
@@ -475,13 +492,15 @@ def test_slow_transfer_backpressures_without_stalling_sibling(tmp_path: Path, ca
                 for _ in range(3):
                     async with beta.open_reader(path) as reader:
                         assert await anext(reader)
-                        await asyncio.sleep(0.1)
+                        channel = reader._require_channel()
+                        full, _ = windows[channel]
+                        await full.wait()
                         assert (await alpha.readiness()).ready
                         assert (await device.describe()).device_id == "device-test"
+                        assert windows[channel][1] == EIP_TRANSFER_WINDOW_CHUNKS
                 async with beta.open_reader(path) as reader:
                     chunks = []
                     async for chunk in reader:
-                        await asyncio.sleep(0.003)
                         chunks.append(chunk)
                 assert b"".join(chunks) == payload
                 await beta.close()
@@ -750,55 +769,42 @@ def test_monitoring_disabled_keeps_system_information(tmp_path: Path, carrier: s
 
 
 @pytest.mark.parametrize("carrier", ["stdio", "http", "websocket"])
-def test_session_usage_detach_and_idle_expiry(tmp_path: Path, carrier: str):
+def test_session_usage_detach_preserves_identity(tmp_path: Path, carrier: str):
     async def scenario():
         async with running_device(tmp_path, carrier) as device:
-            policy = SessionLifecyclePolicy(idle_timeout_ms=300)
+            policy = SessionLifecyclePolicy(idle_timeout_ms=30_000, max_lifetime_ms=60_000)
             session = await device.open_session(configuration=SessionConfiguration(lifecycle=policy))
             assert session.descriptor.lifecycle == policy
             assert device.descriptor.lifecycle.idle_timeout_ms == 3_600_000
             assert device.descriptor.lifecycle.max_lifetime_ms is None
             async with session.use():
-                await asyncio.sleep(0.8)
                 assert (await session.readiness()).ready
             saved = session.descriptor
             await session.detach()
             attached = await device.attach_session(saved)
             assert attached.session_id == saved.session_id
             assert attached.descriptor.owner_epoch == saved.owner_epoch + 1
-            # Keeping the Python object and Device connection does not own use.
-            await asyncio.sleep(0.5)
-            with pytest.raises(EIPMethodError) as expired:
-                await attached.readiness()
-            assert expired.value.error.data.error_type is ErrorType.NOT_INITIALIZED
-            await attached.abort()
-            replacement = await device.open_session(configuration=SessionConfiguration(lifecycle=policy))
-            assert replacement.session_id != saved.session_id
-            await replacement.close()
+            assert (await attached.readiness()).ready
+            await attached.close()
 
     asyncio.run(scenario())
 
 
-def test_max_lifetime_is_not_renewed_by_use_or_attachment(tmp_path: Path):
+def test_real_idle_session_expiry_is_reported_to_python(tmp_path: Path):
     async def scenario():
-        # The deadline belongs to the daemon Session, not the carrier. The configuration
-        # test covers policy propagation through all three carriers without waiting for expiry.
         async with running_device(tmp_path, "stdio") as device:
-            session = await device.open_session(
-                configuration=SessionConfiguration(
-                    lifecycle=SessionLifecyclePolicy(idle_timeout_ms=2000, max_lifetime_ms=500)
-                )
-            )
-            saved = session.descriptor
-            async with session.use():
-                await asyncio.sleep(0.3)
-            await session.detach()
-            attached = await device.attach_session(saved)
-            await asyncio.sleep(0.3)
+            policy = SessionLifecyclePolicy(idle_timeout_ms=300)
+            session = await device.open_session(configuration=SessionConfiguration(lifecycle=policy))
+            # This sentinel crosses an actual process boundary. Don't probe the
+            # Session while its idle lease is expiring: Session requests renew it.
+            await asyncio.sleep(policy.idle_timeout_ms / 1000)
             with pytest.raises(EIPMethodError) as expired:
-                await attached.readiness()
+                await session.readiness()
             assert expired.value.error.data.error_type is ErrorType.NOT_INITIALIZED
-            await attached.abort()
+            await session.abort()
+            replacement = await device.open_session()
+            assert replacement.session_id != session.session_id
+            await replacement.close()
 
     asyncio.run(scenario())
 

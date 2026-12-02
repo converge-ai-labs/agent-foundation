@@ -57,12 +57,8 @@ import { EnvironmentStatus } from "./instance-status";
 import { MetricsSourcePicker } from "../monitoring/environment";
 import { ConnectComputer } from "./connect-computer";
 import { EnvironmentRowMenu } from "./instance-row-menu";
-import {
-  idleDraft,
-  idleLimit,
-  idlePolicy,
-  IdleTimerFields,
-} from "./idle-policy";
+import { idleLimit, IdleTimerFields } from "./idle-policy";
+import { idleDraft, idlePolicy } from "./idle-policy-data";
 import { TemplateConfig } from "./template-config";
 
 const STATUSES = [

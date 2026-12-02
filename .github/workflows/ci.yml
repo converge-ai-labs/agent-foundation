@@ -5,6 +5,8 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
+  schedule:
+    - cron: "11 19 * * *"
   workflow_dispatch:
 
 env:
@@ -28,6 +30,32 @@ jobs:
         uses: actions/checkout@v6
         with:
           persist-credentials: false
+          fetch-depth: 2
+
+      - name: Select repository validation tier
+        id: validation
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          full=true
+          # Only narrow a PR checkout whose merge parents match the event.
+          # Missing history, an advancing base, or a failed diff retain the full gate.
+          if [[ "$EVENT_NAME" == pull_request && -n "$BASE_SHA" && -n "$HEAD_SHA" ]] &&
+             [[ "$(git rev-parse --verify HEAD^1)" == "$BASE_SHA" &&
+                "$(git rev-parse --verify HEAD^2)" == "$HEAD_SHA" ]] &&
+             git diff --quiet --no-renames "$BASE_SHA" HEAD -- \
+               .github deploy dev scripts Makefile conftest.py release-dependencies.toml \
+               .pre-commit-config.yaml .mdformat.toml .dockerignore .gitignore \
+               ':(glob)**/pyproject.toml' ':(glob)**/uv.lock' \
+               ':(glob)**/Cargo.toml' Cargo.lock \
+               ':(glob)**/package.json' ':(glob)**/*lock*.yaml' ':(glob)**/package-lock.json' \
+               ':(glob)**/pnpm-workspace.yaml' \
+               ':(glob)packages/*/*.py' ':(glob)packages/*/a13n_*/**/*.py' ':(glob)packages/*/tests/**/*.py'; then
+            full=false
+          fi
+          echo "full=$full" >> "$GITHUB_OUTPUT"
 
       - name: Cache pre-commit environments
         uses: actions/cache@v5
@@ -47,15 +75,30 @@ jobs:
           cache-suffix: py3.13-hygiene
 
       - name: Run repository lint checks
+        if: steps.validation.outputs.full != 'false'
         run: make lint
 
+      - name: Run repository hygiene checks
+        if: steps.validation.outputs.full == 'false'
+        env:
+          LINT_BASE: ${{ github.event.pull_request.base.sha }}
+        run: make lint-hygiene
+
       - name: Test CI routing and failure propagation
+        if: steps.validation.outputs.full != 'false'
         run: >-
           uv run --locked python -m pytest
           scripts/tests/test_ci_inputs.py
           scripts/tests/test_envd_ci_workflow.py
           scripts/tests/test_harness_ui_ci_workflow.py
           scripts/tests/test_image_workflows.py
+          --junitxml=test-results/workflows.xml
+
+      - name: Test failure propagation
+        if: steps.validation.outputs.full == 'false'
+        run: >-
+          uv run --no-sync python -m pytest
+          scripts/tests/test_ci_inputs.py::test_failure_report_contains_fixture_phase_and_captured_output
           --junitxml=test-results/workflows.xml
 
       - name: Retain workflow test reports

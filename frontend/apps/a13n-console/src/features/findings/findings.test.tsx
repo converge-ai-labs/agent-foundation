@@ -1,6 +1,7 @@
 import {
   act,
   cleanup,
+  fireEvent,
   render,
   screen,
   waitFor,
@@ -176,9 +177,9 @@ it("submits selected rules and a bounded scope through the managed preset and or
     screen.queryByRole("combobox", { name: "Agent to analyze" }),
   ).toBeNull();
   await user.click(screen.getByRole("checkbox", { name: /Answer quality/ }));
-  await user.type(
+  fireEvent.change(
     screen.getByRole("textbox", { name: "Requirements for this analysis" }),
-    "Check unsupported success claims.",
+    { target: { value: "Check unsupported success claims." } },
   );
   expect(
     screen.queryByRole("combobox", { name: "Finding Agent model" }),
@@ -463,8 +464,9 @@ it("reads saved feedback, edits outcome and rationale atomically, cancels edits,
   expect(http.PATCH).not.toHaveBeenCalled();
   await user.click(screen.getByRole("button", { name: "Edit assessment" }));
   note = screen.getByRole("textbox", { name: "Review note" });
-  await user.clear(note);
-  await user.type(note, "The retry succeeded, so this diagnosis is incorrect.");
+  fireEvent.change(note, {
+    target: { value: "The retry succeeded, so this diagnosis is incorrect." },
+  });
   await user.click(screen.getByRole("button", { name: "Save assessment" }));
   await waitFor(() =>
     expect(http.PATCH).toHaveBeenCalledWith(
@@ -518,7 +520,9 @@ it("keeps the draft version across background refresh and conflict retries until
     await screen.findByRole("button", { name: "Add assessment" }),
   );
   const note = screen.getByRole("textbox", { name: "Review note" });
-  await user.type(note, "My draft based on version one.");
+  fireEvent.change(note, {
+    target: { value: "My draft based on version one." },
+  });
   current = {
     ...finding,
     version: 2,
@@ -556,7 +560,9 @@ it("keeps the draft version across background refresh and conflict retries until
   const reopened = screen.getByRole("textbox", { name: "Review note" });
   expect((reopened as HTMLTextAreaElement).value).toBe(current.assessment_note);
   expect(screen.queryByRole("alert")).toBeNull();
-  await user.type(reopened, " Reviewed again.");
+  fireEvent.change(reopened, {
+    target: { value: `${current.assessment_note} Reviewed again.` },
+  });
   await user.click(screen.getByRole("button", { name: "Save assessment" }));
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   expect(http.PATCH.mock.calls[2][1].params.header).toEqual({
@@ -599,7 +605,9 @@ it("keeps a failed assessment draft in the dialog and restores trigger focus on 
   await user.click(trigger);
   await screen.findByRole("dialog", { name: "Add assessment" });
   const note = screen.getByRole("textbox", { name: "Review note" });
-  await user.type(note, "The trace needs a second look.");
+  fireEvent.change(note, {
+    target: { value: "The trace needs a second look." },
+  });
   await user.click(screen.getByRole("button", { name: "Save assessment" }));
   await waitFor(() => expect(http.PATCH).toHaveBeenCalledTimes(1));
   await screen.findByRole("alert");
@@ -629,9 +637,9 @@ it("recovers an uncertain original request after edits and gives an edited comma
   await user.click(screen.getByRole("button", { name: "Start analysis" }));
   await screen.findByRole("button", { name: "Retry previous request" });
   const original = http.POST.mock.calls[0][1];
-  await user.type(
+  fireEvent.change(
     screen.getByRole("textbox", { name: "Requirements for this analysis" }),
-    "New requirements",
+    { target: { value: "New requirements" } },
   );
   await user.click(
     screen.getByRole("button", { name: "Retry previous request" }),

@@ -6,7 +6,7 @@ import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router";
 import { TransportContext } from "../transport/context";
-import type { Transport } from "../transport/client";
+import { ApiError, type Transport } from "../transport/client";
 import { ConversationConfiguration } from "./configuration";
 
 vi.mock("../configuration/project-folders", () => ({
@@ -19,7 +19,7 @@ vi.mock("../configuration/environment-bindings", () => ({
 }));
 afterEach(cleanup);
 
-it("previews Project environments without applying until the reviewed action is chosen", async () => {
+it("keeps previews mode-specific and requires a refreshed review after a conflict", async () => {
   const configuration = {
     version: 3,
     project_id: "project-one",
@@ -27,27 +27,42 @@ it("previews Project environments without applying until the reviewed action is 
     environment_profile_id: "environment-native",
     local_roots: ["/old"],
   };
-  const get = vi.fn(async (path: string) => ({
-    data:
-      path === "/api/threads/{thread_id}/configuration"
-        ? {
-            capture_source: "none",
-            captured: null,
-            next_run: { configuration },
-          }
-        : path === "/api/threads/{thread_id}/project-environments"
-          ? {
-              expected_version: 3,
-              defaults_digest: "reviewed-digest",
-              current: configuration,
-              replacement: { ...configuration, local_roots: ["/new"] },
-              patch: { local_roots: ["/new"] },
-            }
-          : path === "/api/projects"
-            ? []
-            : {},
-  }));
-  const post = vi.fn(async () => ({ data: {} }));
+  const preview = (version: number, digest: string, directory: string) => ({
+    data: {
+      expected_version: version,
+      defaults_digest: digest,
+      current: configuration,
+      replacement: { ...configuration, local_roots: [directory] },
+      patch: { local_roots: [directory] },
+    },
+  });
+  let finishDefaults!: (value: ReturnType<typeof preview>) => void;
+  let environmentRequests = 0;
+  const get = vi.fn(async (path: string) => {
+    if (path === "/api/threads/{thread_id}/configuration") {
+      return {
+        data: {
+          capture_source: "none",
+          captured: null,
+          next_run: { configuration },
+        },
+      };
+    }
+    if (path === "/api/threads/{thread_id}/project-defaults") {
+      return new Promise<ReturnType<typeof preview>>((resolve) => {
+        finishDefaults = resolve;
+      });
+    }
+    if (path === "/api/threads/{thread_id}/project-environments") {
+      return ++environmentRequests === 1
+        ? preview(3, "reviewed-digest", "/new")
+        : preview(4, "refreshed-digest", "/refreshed");
+    }
+    return { data: path === "/api/projects" ? [] : {} };
+  });
+  const post = vi
+    .fn(async () => ({ data: {} }))
+    .mockRejectedValueOnce(new ApiError("Conflict", 409));
   const reconcile = vi.fn();
   const user = userEvent.setup();
   render(
@@ -69,7 +84,7 @@ it("previews Project environments without applying until the reviewed action is 
     </QueryClientProvider>,
   );
   await user.click(
-    await screen.findByText("Apply Project defaults", { selector: "summary" }),
+    await screen.findByRole("button", { name: "Apply Project defaults" }),
   );
   await user.click(
     await screen.findByRole("button", { name: "Environments only" }),
@@ -78,10 +93,18 @@ it("previews Project environments without applying until the reviewed action is 
     name: "Apply environments",
   });
   expect(apply).toBeTruthy();
+  await act(async () => {
+    finishDefaults(preview(6, "wrong-mode", "/wrong-mode"));
+  });
+  expect(screen.queryByText("/wrong-mode")).toBeNull();
+  expect(screen.getByText("/new", { exact: false })).toBeTruthy();
   expect(post).not.toHaveBeenCalled();
   expect(get).toHaveBeenCalledWith(
     "/api/threads/{thread_id}/project-environments",
-    { params: { path: { thread_id: "thread-one" } } },
+    {
+      params: { path: { thread_id: "thread-one" } },
+      signal: expect.any(AbortSignal),
+    },
   );
   await act(async () => {
     await i18n.changeLanguage("zh-CN");
@@ -91,12 +114,30 @@ it("previews Project environments without applying until the reviewed action is 
   await act(async () => {
     await i18n.changeLanguage("en");
   });
-  await waitFor(() => expect(reconcile).toHaveBeenCalledTimes(1));
-  expect(post).toHaveBeenCalledWith(
+  await screen.findByText(/Refresh and review the preview before applying/);
+  expect(reconcile).toHaveBeenCalledTimes(1);
+  expect(
+    screen.getByRole("button", { name: "Apply environments" }),
+  ).toHaveProperty("disabled", true);
+  expect(post).toHaveBeenNthCalledWith(
+    1,
     "/api/threads/{thread_id}/project-environments",
     {
       params: { path: { thread_id: "thread-one" } },
       body: { expected_version: 3, defaults_digest: "reviewed-digest" },
+    },
+  );
+  await user.click(screen.getByRole("button", { name: "Refresh preview" }));
+  await screen.findByText("Before - version 4");
+  expect(post).toHaveBeenCalledTimes(1);
+  await user.click(screen.getByRole("button", { name: "Apply environments" }));
+  await waitFor(() => expect(reconcile).toHaveBeenCalledTimes(2));
+  expect(post).toHaveBeenNthCalledWith(
+    2,
+    "/api/threads/{thread_id}/project-environments",
+    {
+      params: { path: { thread_id: "thread-one" } },
+      body: { expected_version: 4, defaults_digest: "refreshed-digest" },
     },
   );
 });

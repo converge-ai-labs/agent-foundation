@@ -58,7 +58,6 @@ from a13n_harness_ui.model_accounts import (
     Provider,
 )
 from a13n_harness_ui.model_runtime import HarnessUiModelResolver
-from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
 from a13n_harness_ui.storage import ObjectKind
 from a13n_harness_ui.storage.continuations import (
     ContinuationDisplay,
@@ -83,57 +82,10 @@ from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls
 from pydantic_ai.tools import ToolDefinition
 from pydantic_ai.toolsets import ExternalToolset
 
+from .app_test_support import _settings as _settings
+from .app_test_support import _write_configuration as _write_configuration
+
 pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("migrated_databases")]
-
-
-def _settings(root: Path, *, shutdown_timeout_seconds: float = 1.0) -> HarnessUiSettings:
-    return HarnessUiSettings(
-        storage=StorageSettings(data_root=root),
-        shutdown_timeout_seconds=shutdown_timeout_seconds,
-    )
-
-
-def _write_configuration(
-    tmp_path: Path, *, instructions: str = "Help the user.", allow_agent_creation: bool = False
-) -> Path:
-    workspace = tmp_path / "workspace"
-    workspace.mkdir(exist_ok=True)
-    root = tmp_path / "a13n-harness-ui.yaml"
-    root.write_text('schema_version: "1"\ndefaults:\n  project: project-main\n  agent: agent-assistant\n')
-    if allow_agent_creation:
-        with root.open("a") as config:
-            config.write("agent_creation: {allowed_models: [model-primary], default_model: model-primary}\n")
-    resources = {
-        "models/primary.yaml": """
-schema_version: "1"
-kind: model
-id: model-primary
-name: Primary
-route: openai:gpt-5
-authentication: {kind: api_key, env: OPENAI_API_KEY}
-""",
-        "agents/assistant.yaml": f"""
-schema_version: "1"
-kind: agent
-id: agent-assistant
-name: Assistant
-model: model-primary
-instructions: {instructions}
-""",
-        "projects/main.yaml": f"""
-schema_version: "1"
-kind: project
-id: project-main
-name: Main
-roots:
-  - path: {workspace.as_posix()}
-""",
-    }
-    for relative, content in resources.items():
-        target = tmp_path / relative
-        target.parent.mkdir(exist_ok=True)
-        target.write_text(content.lstrip())
-    return root
 
 
 async def test_application_discovers_grok_account_without_startup_model(
@@ -372,14 +324,13 @@ async def test_invalid_first_candidate_starts_with_diagnostics_and_observer_acce
         assert status.accepted_generation_digest is None
         assert status.candidate_error_code is not None
 
-        _write_configuration(tmp_path)
-        with fail_after(3):
-            while True:
-                status = await app.status()
-                # Acceptance publishes the generation before post-accept work clears diagnostics.
-                if status.accepted_generation_digest is not None and status.candidate_error_code is None:
-                    break
-                await sleep(0.05)
+        async with app.summary_events() as events:
+            _write_configuration(tmp_path)
+            with fail_after(5):
+                while (await events.receive()).kind != "configuration":
+                    pass
+        status = await app.status()
+        assert status.accepted_generation_digest is not None
         assert status.candidate_error_code is None
         assert (await app.current_configuration()).document.defaults.agent == "agent-assistant"
 
@@ -408,19 +359,14 @@ async def test_startup_retains_last_accepted_generation_until_repaired_tree_is_s
         assert status.accepted_generation_digest == first.source_digest
         assert status.candidate_error_code is not None
 
-        _write_configuration(tmp_path, instructions="Second")
-        with fail_after(3):
-            while True:
-                current = await app.current_configuration()
-                status = await app.status()
-                # Acceptance publishes the generation before post-accept work clears diagnostics.
-                if (
-                    current is not None
-                    and current.source_digest != first.source_digest
-                    and status.candidate_error_code is None
-                ):
-                    break
-                await sleep(0.05)
+        async with app.summary_events() as events:
+            _write_configuration(tmp_path, instructions="Second")
+            with fail_after(5):
+                while (await events.receive()).kind != "configuration":
+                    pass
+        current = await app.current_configuration()
+        assert current is not None and current.source_digest != first.source_digest
+        assert (await app.status()).candidate_error_code is None
         assert current.agents["agent-assistant"].instructions == "Second"
 
 
@@ -2425,6 +2371,7 @@ async def test_consumed_steering_checkpoint_and_terminal_save_use_successive_sel
     second_started = Event()
     release_first = Event()
     release_second = Event()
+    checkpoint_arrived, release_checkpoint = Event(), Event()
     calls = 0
 
     async def model(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
@@ -2451,6 +2398,9 @@ async def test_consumed_steering_checkpoint_and_terminal_save_use_successive_sel
         select_continuation = app._store.threads.select_continuation
 
         async def record_selection(**kwargs):
+            if len(selections) == 1:
+                checkpoint_arrived.set()
+                await release_checkpoint.wait()
             result = await select_continuation(**kwargs)
             selections.append((kwargs["expected"], kwargs["replacement"]))
             return result
@@ -2466,10 +2416,15 @@ async def test_consumed_steering_checkpoint_and_terminal_save_use_successive_sel
             steering = await app.steer_root_operation(receipt_id=receipt.receipt_id, message="Focus on correctness")
             assert steering.accepted
             assert steering.enqueue_id is not None
-            # Admission is not a durable input journal: only consumed input
-            # belongs to a selected complete continuation.
+            # Immediate steering may already be processing the request when the
+            # admission response arrives. Hold the next durable selection explicitly.
+            if steering_mode == "immediate":
+                with fail_after(10):
+                    await checkpoint_arrived.wait()
             assert len(selections) == 1
-            pending = await app.get_thread_transcript(thread_id=thread.thread_id)
+            pending = await app.get_thread_transcript(
+                thread_id=thread.thread_id, expected_continuation_id=initial.continuation_id
+            )
             assert [
                 part.text
                 for entry in pending.entries
@@ -2477,6 +2432,7 @@ async def test_consumed_steering_checkpoint_and_terminal_save_use_successive_sel
                 if part.kind == "user" and part.metadata.display
             ] == ["Initial task"]
 
+            release_checkpoint.set()
             if steering_mode == "queued":
                 release_first.set()
             with fail_after(10):
@@ -2506,6 +2462,7 @@ async def test_consumed_steering_checkpoint_and_terminal_save_use_successive_sel
             with fail_after(10):
                 outcome = await app.wait_root_operation(receipt.receipt_id)
         finally:
+            release_checkpoint.set()
             release_first.set()
             release_second.set()
 

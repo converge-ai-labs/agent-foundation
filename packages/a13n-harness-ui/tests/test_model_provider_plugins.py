@@ -1,5 +1,6 @@
 """Exercise trusted plugin admission and the Host-owned OAuth runtime."""
 
+import os
 import sys
 from collections.abc import AsyncIterator, Mapping
 from importlib.metadata import EntryPoint
@@ -162,7 +163,10 @@ async def test_plugin_login_and_discovery(tmp_path, method):
                 await sleep(0.02)
                 status = await app.login_status(status.session_id)
             assert status.state == "succeeded", status
-        assert (tmp_path / "data/oauth/accounts/acct-example-oauth-default.json").stat().st_mode & 0o777 == 0o600
+        account_file = tmp_path / "data/oauth/accounts/acct-example-oauth-default.json"
+        assert account_file.is_file()
+        if os.name == "posix":
+            assert account_file.stat().st_mode & 0o777 == 0o600
         models = await app.discover_account_models(connection.id)
         assert models[0].base_model == "openai:gpt-5.4"
         options = await app.model_options(ModelOptionsRequest(connection=connection.id, model_id="discovered"))

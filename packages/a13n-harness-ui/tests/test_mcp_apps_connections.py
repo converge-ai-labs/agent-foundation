@@ -11,12 +11,14 @@ from a13n_harness_ui.configuration.models import McpCommandTransport
 from a13n_harness_ui.mcp_adapters import HarnessUiMCP
 from a13n_harness_ui.mcp_apps.connections import MIME_TYPE, AppToolset, Connections
 from a13n_harness_ui.mcp_runtime.projection import HostToolset
-from fastmcp.client.transports import StdioTransport
+from fastmcp.client.transports import FastMCPTransport, StdioTransport
 from fastmcp.tools import ToolResult
 from pydantic_ai.messages import ModelRequest, ToolReturnPart
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 
 from . import mcp_apps_server
+from .mcp_test_support import ObservedInputs
+from .mcp_test_support import mcp_app_wire as mcp_app_wire
 
 pytestmark = pytest.mark.anyio
 
@@ -65,9 +67,7 @@ async def test_stdio_connection_outlives_toolsets_and_explicit_close_stops_it(tm
 
 
 @pytest.mark.parametrize("protocol", ["legacy"])
-async def test_http_session_preserves_original_capture_and_stays_usable_between_runs(
-    tmp_path: Path, protocol: str
-) -> None:
+async def test_http_session_preserves_original_capture_and_stays_usable_between_runs(protocol: str) -> None:
     from fastmcp import FastMCP
     from fastmcp.client.transports import StreamableHttpTransport
     from mcp.types import TextContent
@@ -111,10 +111,12 @@ async def test_http_session_preserves_original_capture_and_stays_usable_between_
             await connections.close()
 
 
-async def test_cancelled_borrower_does_not_close_other_borrow_or_owner(tmp_path: Path) -> None:
+async def test_cancelled_borrower_does_not_close_other_borrow_or_owner() -> None:
     connections = Connections()
     try:
-        connection = await connections.acquire("thread-one", "mcp-counter", "recipe", _server(tmp_path))
+        connection = await connections.acquire(
+            "thread-one", "mcp-counter", "recipe", FastMCPTransport(mcp_apps_server.create_server())
+        )
         entered = asyncio.Event()
 
         async def cancelled_run() -> None:
@@ -135,12 +137,11 @@ async def test_cancelled_borrower_does_not_close_other_borrow_or_owner(tmp_path:
         await connections.close()
 
 
-async def test_real_agent_captures_complete_result_without_changing_model_output(tmp_path: Path) -> None:
-    transport = _server(tmp_path)
+async def test_real_agent_captures_complete_result_without_changing_model_output(mcp_app_wire) -> None:
     connections = Connections()
     recipe = ResolvedMcpRecipe(
         server_id="mcp-counter",
-        transport=McpCommandTransport(command=sys.executable, arguments=tuple(transport.args)),
+        transport=McpCommandTransport(command=sys.executable, arguments=("in-process-mcp-apps",)),
     )
 
     async def model(messages, info):
@@ -196,7 +197,9 @@ async def test_original_snapshot_is_retained_without_replaying_tools(tmp_path: P
 
     connections = Connections()
     try:
-        connection = await connections.acquire("thread-one", "mcp-counter", "recipe", _server(tmp_path))
+        connection = await connections.acquire(
+            "thread-one", "mcp-counter", "recipe", FastMCPTransport(mcp_apps_server.create_server())
+        )
         tool = next(item for item in await connection.client.list_tools() if item.name == "counter")
         if missing_resource:
             tool = tool.model_copy(update={"meta": {"ui": {"resourceUri": "ui://missing/app.html"}}})
@@ -239,7 +242,7 @@ async def test_original_snapshot_is_retained_without_replaying_tools(tmp_path: P
 
 
 @pytest.mark.parametrize("codeact", [True])
-async def test_nested_mcp_calls_attach_to_the_retained_outer_return(tmp_path: Path, codeact: bool) -> None:
+async def test_nested_mcp_calls_attach_to_the_retained_outer_return(mcp_app_wire, codeact: bool) -> None:
     import json
     from dataclasses import dataclass
 
@@ -253,11 +256,10 @@ async def test_nested_mcp_calls_attach_to_the_retained_outer_return(tmp_path: Pa
             source = self.wrapped.get_toolset()
             return None if source is None else CodeActPolicyToolset(source, CodeActToolPolicy(tools={"counter": True}))
 
-    transport = _server(tmp_path)
     connections = Connections()
     recipe = ResolvedMcpRecipe(
         server_id="counter",
-        transport=McpCommandTransport(command=sys.executable, arguments=tuple(transport.args)),
+        transport=McpCommandTransport(command=sys.executable, arguments=("in-process-mcp-apps",)),
     )
     returned = []
 
@@ -343,10 +345,12 @@ async def test_stdio_eof_retires_generation_without_reconnecting(tmp_path: Path,
         await connections.close()
 
 
-async def test_business_error_does_not_disconnect_generation(tmp_path: Path) -> None:
+async def test_business_error_does_not_disconnect_generation() -> None:
     connections = Connections()
     try:
-        connection = await connections.acquire("thread-one", "counter", "recipe", _server(tmp_path))
+        connection = await connections.acquire(
+            "thread-one", "counter", "recipe", FastMCPTransport(mcp_apps_server.create_server())
+        )
         failed = await connection.client.call_tool_mcp("counter", {"delay": "invalid"})
         assert failed.is_error
         assert connection.connected
@@ -387,12 +391,12 @@ def test_capture_budget_bounds_nested_calls_and_total_bytes(monkeypatch: pytest.
 
 
 @pytest.mark.parametrize("change", ["binding"])
-async def test_configuration_retirement_rejects_new_borrowers_but_finishes_admitted_calls(
-    tmp_path: Path, change: str
-) -> None:
+async def test_configuration_retirement_rejects_new_borrowers_but_finishes_admitted_calls(change: str) -> None:
     connections = Connections()
     try:
-        connection = await connections.acquire("thread-one", "counter", "recipe", _server(tmp_path), binding="old")
+        connection = await connections.acquire(
+            "thread-one", "counter", "recipe", FastMCPTransport(mcp_apps_server.create_server()), binding="old"
+        )
         async with AppToolset(connection, connections.captures) as admitted:
             if change == "binding":
                 connections.retain_bindings({"counter": "new"})
@@ -409,7 +413,7 @@ async def test_configuration_retirement_rejects_new_borrowers_but_finishes_admit
         await connections.close()
 
 
-async def test_startup_eof_finishes_owner_and_reports_failure(tmp_path: Path) -> None:
+async def test_startup_eof_finishes_owner_and_reports_failure() -> None:
     connections = Connections()
     transport = StdioTransport(command=sys.executable, args=["-c", "pass"], keep_alive=False)
     try:
@@ -421,19 +425,23 @@ async def test_startup_eof_finishes_owner_and_reports_failure(tmp_path: Path) ->
         await connections.close()
 
 
-async def test_recipe_retirement_preserves_admitted_borrower(tmp_path: Path) -> None:
+async def test_recipe_retirement_preserves_admitted_borrower() -> None:
     connections = Connections()
     try:
-        old = await connections.acquire("thread-one", "mcp-counter", "old", _server(tmp_path))
+        old = await connections.acquire(
+            "thread-one", "mcp-counter", "old", FastMCPTransport(mcp_apps_server.create_server())
+        )
         async with AppToolset(old, connections.captures) as admitted:
-            first = await admitted.direct_call_tool("counter", {})
-            new = await connections.acquire("thread-one", "mcp-counter", "new", _server(tmp_path))
+            assert (await admitted.direct_call_tool("counter", {}))["count"] == 1
+            new = await connections.acquire(
+                "thread-one", "mcp-counter", "new", FastMCPTransport(mcp_apps_server.create_server())
+            )
             assert old.retired and not old.connected
             assert new.connected
             assert (await admitted.direct_call_tool("counter", {}))["count"] == 2
             current = await new.client.call_tool_mcp("counter", {})
             assert current.structured_content["count"] == 1
-            assert current.structured_content["pid"] != first["pid"]
+            assert new.generation != old.generation
         await old.close()
     finally:
         await connections.close()
@@ -495,29 +503,39 @@ async def test_http_404_only_retires_an_established_session(session: bool) -> No
         await connections.close()
 
 
-async def test_explicit_activation_replaces_failed_generation_without_replaying_tools(tmp_path: Path) -> None:
+async def test_explicit_activation_replaces_failed_generation_without_replaying_tools() -> None:
     connections = Connections()
     try:
-        original = await connections.acquire("thread-one", "counter", "recipe", _server(tmp_path))
+        original = await connections.acquire(
+            "thread-one", "counter", "recipe", FastMCPTransport(mcp_apps_server.create_server())
+        )
         await original.client.call_tool_mcp("counter", {})
         await original.close()
         with pytest.raises(RuntimeError, match="explicit activation"):
-            await connections.acquire("thread-one", "counter", "recipe", _server(tmp_path))
-        activated = await connections.acquire("thread-one", "counter", "recipe", _server(tmp_path), activate=True)
+            await connections.acquire(
+                "thread-one", "counter", "recipe", FastMCPTransport(mcp_apps_server.create_server())
+            )
+        activated = await connections.acquire(
+            "thread-one", "counter", "recipe", FastMCPTransport(mcp_apps_server.create_server()), activate=True
+        )
         assert activated.generation != original.generation
         assert (await activated.client.call_tool_mcp("counter", {})).structured_content["count"] == 1
         # Activating another View on a healthy binding keeps the actual session.
-        same = await connections.acquire("thread-one", "counter", "recipe", _server(tmp_path), activate=True)
+        same = await connections.acquire(
+            "thread-one", "counter", "recipe", FastMCPTransport(mcp_apps_server.create_server()), activate=True
+        )
         assert same is activated
     finally:
         await connections.close()
 
 
-async def test_app_authorization_runs_in_dispatch_lane_and_cannot_capture_as_agent_call(tmp_path: Path) -> None:
+async def test_app_authorization_runs_in_dispatch_lane_and_cannot_capture_as_agent_call() -> None:
     connections = Connections()
     checks = 0
     try:
-        connection = await connections.acquire("thread-one", "counter", "recipe", _server(tmp_path))
+        connection = await connections.acquire(
+            "thread-one", "counter", "recipe", FastMCPTransport(mcp_apps_server.create_server())
+        )
 
         async def authorize() -> None:
             nonlocal checks
@@ -545,14 +563,14 @@ def test_required_task_declaration_is_rejected_even_without_native_metadata() ->
     require_classic_tool(Tool(name="ordinary", input_schema={}))
 
 
-async def test_slow_server_startup_does_not_block_other_servers_and_shares_one_generation(tmp_path: Path) -> None:
+async def test_slow_server_startup_does_not_block_other_servers_and_shares_one_generation() -> None:
     from contextlib import asynccontextmanager
 
     from fastmcp.client.transports import ClientTransport
 
     entered = asyncio.Event()
     release = asyncio.Event()
-    underlying = _server(tmp_path)
+    underlying = FastMCPTransport(mcp_apps_server.create_server())
 
     class PausedTransport(ClientTransport):
         @asynccontextmanager
@@ -569,7 +587,9 @@ async def test_slow_server_startup_does_not_block_other_servers_and_shares_one_g
         await entered.wait()
         same = asyncio.create_task(connections.acquire("thread-one", "slow", "recipe", PausedTransport()))
         async with asyncio.timeout(10):
-            other = await connections.acquire("thread-two", "fast", "recipe", _server(tmp_path))
+            other = await connections.acquire(
+                "thread-two", "fast", "recipe", FastMCPTransport(mcp_apps_server.create_server())
+            )
         assert other.connected
         release.set()
         first, second = await asyncio.gather(slow, same)
@@ -622,32 +642,23 @@ async def test_retirement_drains_an_admitted_app_call_without_reauthorizing_late
         await connections.close()
 
 
-async def test_modern_input_is_not_captured_until_native_terminal_tool_return(tmp_path: Path) -> None:
+async def test_modern_input_is_not_captured_until_native_terminal_tool_return() -> None:
     from a13n_harness_ui.mcp_apps.connections import AppMCP
-    from a13n_harness_ui.mcp_runtime.inputs import Inputs, McpInputResponse
+    from a13n_harness_ui.mcp_runtime.inputs import McpInputResponse
 
-    from .test_mcp_runtime import _SERVER as input_server
-    from .test_mcp_runtime import _pending
-
-    script = tmp_path / "input_app.py"
-    script.write_text(
-        input_server.replace(
-            "@server.tool\nasync def confirm",
-            '@server.tool(meta={"ui": {"resourceUri": "ui://confirm/app.html"}})\nasync def confirm',
-        )
-    )
+    from .mcp_input_server import create_server as create_input_server
 
     async def changed(thread_id: str) -> None:
         pass
 
-    inputs = Inputs(changed)
+    inputs = ObservedInputs(changed)
     connections = Connections(input_handler=inputs)
     try:
         connection = await connections.acquire(
             "thread-one",
             "mcp-input",
             "recipe",
-            StdioTransport(command=sys.executable, args=[str(script)], keep_alive=False),
+            FastMCPTransport(create_input_server(confirm_meta={"ui": {"resourceUri": "ui://confirm/app.html"}})),
             protocol="2026-07-28",
         )
 
@@ -672,7 +683,7 @@ async def test_modern_input_is_not_captured_until_native_terminal_tool_return(tm
             capabilities=(AppMCP(id="mcp-input", local=AppToolset(connection, connections.captures)),),
         )
         task = asyncio.create_task(executable.run("Confirm once", bindings=RunBindings.embedded()))
-        request = await _pending(inputs)
+        request = await inputs.pending("thread-one")
         assert connections.captures._pending == {}
         await inputs.respond(
             {"thread-one"}, request.request_id, McpInputResponse(action="accept", content={"name": "Ada"})
@@ -693,7 +704,7 @@ async def test_modern_input_is_not_captured_until_native_terminal_tool_return(tm
 @pytest.mark.parametrize(("codeact", "captured_before_return"), [(False, False), (True, True)])
 @pytest.mark.usefixtures("migrated_databases")
 async def test_detached_result_keeps_original_app_across_runs(
-    tmp_path: Path, monkeypatch, codeact: bool, captured_before_return: bool
+    tmp_path: Path, mcp_app_wire, monkeypatch, codeact: bool, captured_before_return: bool
 ) -> None:
     import json
     from dataclasses import dataclass
@@ -726,11 +737,10 @@ async def test_detached_result_keeps_original_app_across_runs(
         return result if captured_before_return else await call_tool(self, *args, **kwargs)
 
     monkeypatch.setattr(AppToolset, "call_tool", paused_call)
-    transport = _server(tmp_path)
     connections = Connections()
     runtime = ToolExecutionRuntime()
     recipe = ResolvedMcpRecipe(
-        server_id="counter", transport=McpCommandTransport(command=sys.executable, arguments=tuple(transport.args))
+        server_id="counter", transport=McpCommandTransport(command=sys.executable, arguments=("in-process-mcp-apps",))
     )
     stage = 0
     execution_id = None

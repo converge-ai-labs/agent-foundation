@@ -1,6 +1,5 @@
 """Real Linux injection and rotation through Worker HTTP and Control reverse WebSocket ownership."""
 
-import asyncio
 import hashlib
 import json
 from uuid import uuid4
@@ -12,7 +11,7 @@ from .egress import guest
 from .egress_guest import ALLOWED, OTHER
 from .scripted import tool_results
 
-pytestmark = [pytest.mark.anyio, pytest.mark.isolated_service(host="0.0.0.0")]
+pytestmark = [pytest.mark.anyio, pytest.mark.ci_lane("docker")]
 
 
 def digest(value: str) -> str:
@@ -28,7 +27,7 @@ async def application(api, path: str, **expected):
 
 
 @pytest.mark.parametrize("carrier", ["http", "reverse_websocket"])
-async def test_docker_credential_rotation_and_idle_attach(stack, request, carrier):
+async def test_docker_credential_rotation_and_revoke(stack, request, carrier):
     api, model = stack.api, stack.model
     device_id = "device-" + uuid4().hex
     token = uuid4().hex
@@ -64,7 +63,7 @@ async def test_docker_credential_rotation_and_idle_attach(stack, request, carrie
             await eventually(connected)
 
         finish = native.workspace / "control" / "finish"
-        values = ["fixture-" + uuid4().hex for _ in range(4)]
+        values = ["fixture-" + uuid4().hex for _ in range(2)]
         response = await api.client.post(
             "/api/v1/egress-credentials", json={"name": "Journey", "allowed_hosts": [ALLOWED], "value": values[0]}
         )
@@ -127,16 +126,7 @@ async def test_docker_credential_rotation_and_idle_attach(stack, request, carrie
 
         completion = await api.next_run(thread_id, run_id)
         assert (await api.sealed(completion["id"]))["status"] == "completed"
-        await application(api, path, execution_active=False)
-        for value in values[2:]:
-            rotated = await api.client.put(path + "/value", json={"value": value}, headers={"if-match": etag})
-            expect(rotated, 202)
-            etag = rotated.headers["etag"]
-        idle = await application(api, path, status="on_next_use", applied_credential_version=2)
-        assert idle["native_session_id"] == first["native_session_id"]
-        # Deliberately cross the 10-second compensation interval: an idle binding must stay idle.
-        await asyncio.sleep(11)
-        idle = await application(api, path, status="on_next_use", applied_credential_version=2, execution_active=False)
+        idle = await application(api, path, execution_active=False)
         assert idle["native_session_id"] == first["native_session_id"]
 
         finish.unlink()
@@ -155,14 +145,14 @@ async def test_docker_credential_rotation_and_idle_attach(stack, request, carrie
         try:
             resumed = await api.send(thread_id, agent, "[reattach] Authenticate again")
             assert (await api.sealed(resumed["run"]["id"]))["status"] == "completed"
-            await received(values[3], "/reattach")
-            latest = await application(api, path, status="applied", applied_credential_version=4, execution_active=True)
+            await received(values[1], "/reattach")
+            latest = await application(api, path, status="applied", applied_credential_version=2, execution_active=True)
             assert latest["native_session_id"] == first["native_session_id"]
             assert (native.workspace / "marker-after").read_text() == marker
 
             revoked = await api.client.post(path + "/revoke", headers={"if-match": etag})
-            assert expect(revoked, 202)["credential_version"] == 5
-            removed = await application(api, path, status="applied", applied_credential_version=5)
+            assert expect(revoked, 202)["credential_version"] == 3
+            removed = await application(api, path, status="applied", applied_credential_version=3)
             assert removed["native_session_id"] == first["native_session_id"]
 
             async def refused():

@@ -35,7 +35,8 @@ import {
   TimeRangePicker,
   type RangeSelection,
 } from "../../shared/time-range";
-import { backendName, useTraceBackend, type TraceBackendType } from "./backend";
+import { useTraceBackend } from "./backend";
+import { backendName, type TraceBackendType } from "./source-link";
 import { TraceTable } from "./list-table";
 import type { ObservationSort } from "./sorting";
 import { useListCosts } from "./list-cost";

@@ -11,14 +11,50 @@ from a13n_service.app_sdk import agents, egress, projects, schedules, threads
 from a13n_service.infra.audit import AuditEventRow
 from a13n_service.infra.db import short_session, transaction
 from a13n_service.infra.errors import ServiceError
+from a13n_service.resources.agents.routes import router as agents_router
+from a13n_service.resources.assets.routes import router as assets_router
 from a13n_service.resources.egress_credentials.notifications import CHANNEL
+from a13n_service.resources.egress_credentials.routes import router as egress_router
+from a13n_service.resources.environment_templates.routes import router as templates_router
+from a13n_service.resources.memories.space_routes import router as memories_router
+from a13n_service.resources.models.routes import router as models_router
+from a13n_service.resources.providers.routes import router as providers_router
+from a13n_service.runs.browsers.routes import router as browsers_router
+from a13n_service.runs.environments.routes import router as environments_router
+from a13n_service.runs.routes import router as runs_router
+from a13n_service.runs.schedules.routes import router as schedules_router
 from a13n_service.runs.schedules.schemas import ScheduleCreate
 from a13n_service.runs.schemas import SessionCreate
 from a13n_service.runs.tables import ThreadRow
+from a13n_service.tenancy.member_routes import router as members_router
+from a13n_service.tenancy.organization_routes import router as organizations_router
 from a13n_service.tenancy.tables import OrganizationRow
 from sqlalchemy import select
 
+from .conftest import domain_http
+
 pytestmark = pytest.mark.anyio
+
+
+@pytest.fixture
+async def service(runtime):
+    async with domain_http(
+        runtime,
+        agents_router,
+        models_router,
+        providers_router,
+        runs_router,
+        assets_router,
+        egress_router,
+        templates_router,
+        memories_router,
+        browsers_router,
+        environments_router,
+        schedules_router,
+        organizations_router,
+        members_router,
+    ) as served:
+        yield served
 
 
 @pytest.fixture
@@ -143,7 +179,6 @@ async def test_egress_isolation(service, app_runtime, runner):
 async def test_native_thread_create_replay_submit_rollback_and_quiescence(
     service, app_runtime, runner, scripted_model, runs_kit
 ):
-    await runs_kit.pause_sweeps(service)
     runtime, ws = app_runtime, service.tenant.workspace_id
     agent = await runs_kit.create_agent(service, scripted_model)
     body = threads.NewThread.model_validate(runs_kit.message(agent, "first", delivery="next_run"))
@@ -202,7 +237,6 @@ async def test_app_egress_patch_checks_current_wait_for_run_without_primary(
     from a13n_service.runs.execute import execute
     from a13n_service.runs.tables import RunRow
 
-    await runs_kit.pause_sweeps(service)
     runtime, ws = app_runtime, service.tenant.workspace_id
     agent = await runs_kit.create_agent(service, scripted_model, user_questions=True)
     scripted_model.call("ask_user_question", {"questions": [runs_kit.QUESTION]}, call_id="call_ask")
@@ -596,7 +630,6 @@ async def test_fresh_schedules_filter_instance_labels_and_count_archived_pending
     from a13n_service.runs.schedules.lifecycle import occurrence
     from a13n_service.runs.schedules.tables import ScheduleRow
 
-    await runs_kit.pause_sweeps(service)
     runtime, tenant = app_runtime, service.tenant
     ws = tenant.workspace_id
     agent = await runs_kit.create_agent(service, scripted_model)
@@ -992,7 +1025,6 @@ async def test_get_run_output_reads_sealed_outputs_failures_assets_and_respects_
     from a13n_service.runs.tables import RunRow
     from a13n_service.tenancy.authorize import WorkspaceScope
 
-    await runs_kit.pause_sweeps(service)
     runtime, tenant = app_runtime, service.tenant
     ws = tenant.workspace_id
     other_ws = (await service.client.post(f"{service.organization}/workspaces", json={"name": "Other WS"})).json()["id"]
@@ -1265,7 +1297,6 @@ async def test_public_threads_cannot_stamp_or_create_app_roots(service, app_runt
     from sqlalchemy import update
     from sqlalchemy.exc import DBAPIError
 
-    await runs_kit.pause_sweeps(service)
     tenant = service.tenant
     agent = await runs_kit.create_agent(service, scripted_model)
     message = runs_kit.message(agent, "first")
@@ -1367,7 +1398,6 @@ async def test_app_schedule_stamps_occurrence_and_rejects_public_retarget(
     from a13n_service.runs.schedules.tables import OccurrenceRow, ScheduleRow
     from a13n_service.runs.tables import InboxEntryRow, RunRow, SessionRow
 
-    await runs_kit.pause_sweeps(service)
     tenant = service.tenant
     agent = await runs_kit.create_agent(service, scripted_model)
     context = {"instance": "weekly"}
@@ -1458,7 +1488,6 @@ async def test_reusing_app_owned_targets_preserves_existing_context(
     from a13n_service.runs.schedules import service as schedule_service
     from a13n_service.runs.schedules.schemas import ScheduleInvocation, ScheduleTarget
 
-    await runs_kit.pause_sweeps(service)
     workspace = service.tenant.workspace_id
     agent = await runs_kit.create_agent(service, scripted_model)
     message = runs_kit.message(agent, "Reuse a target")

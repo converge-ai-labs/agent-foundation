@@ -348,6 +348,7 @@ def test_open_rejects_sandbox_mismatch_without_closing_sibling(mismatch: str):
         request = await transport.request()
         transport.reply(request, readiness("ses-sibling"))
         assert (await probe).ready
+        await closed(sibling, transport)
         await device.close()
 
     asyncio.run(scenario())
@@ -374,6 +375,7 @@ def test_open_accepts_daemon_canonicalized_explicit_grants():
         transport.reply(probe, readiness())
         session = await task
         assert session.descriptor.boundary.sandbox == canonical
+        await closed(session, transport)
         await device.close()
 
     asyncio.run(scenario())
@@ -607,24 +609,38 @@ def test_session_close_survives_caller_cancellation_without_closing_device():
     asyncio.run(scenario())
 
 
-def test_keepalive_runs_without_any_operations():
+def test_keepalive_runs_without_any_operations(monkeypatch):
     async def scenario():
         transport = FakeTransport()
         device = await initialized(transport)
-        session = await opened(device, transport, idle_timeout_ms=300)
-        await asyncio.sleep(0.15)
-        assert transport.sent.empty()
+        session = await opened(device, transport)
+        assert session._keepalive_task is None
+        waiting, tick = asyncio.Queue(), asyncio.Event()
+
+        async def wait_finished():
+            waiting.put_nowait(None)
+            await tick.wait()
+            tick.clear()
+            raise TimeoutError
+
+        monkeypatch.setattr(session._requester, "wait_finished", wait_finished)
         use = session.use()
         await use.__aenter__()
+        keepalive = session._keepalive_task
+        assert keepalive is not None
+        await asyncio.wait_for(waiting.get(), 1)
+        assert transport.sent.empty()
+        tick.set()
         request = await transport.request()
         assert request.method == "session.keepalive" and request.eip_session == session.session_id
         transport.reply(request, {"alive": True})
+        await asyncio.wait_for(waiting.get(), 1)
         release = asyncio.create_task(use.__aexit__(None, None, None))
         touch = await transport.request()
         assert touch.method == "session.keepalive"
         transport.reply(touch, {"alive": True})
         await release
-        await asyncio.sleep(0.15)
+        await asyncio.wait_for(keepalive, 1)
         assert transport.sent.empty()
         await closed(session, transport)
         await device.close()
@@ -708,10 +724,7 @@ def test_closed_sessions_keep_bounded_correlation_ownership_until_late_reply():
         with pytest.raises(EIPSessionStateError, match="capacity"):
             device.session("ses-b", limits=limits())
         transport.reply(request, readiness())
-        for _ in range(10):
-            if not device._pending:
-                break
-            await asyncio.sleep(0)
+        await device.wait_session_released("ses-a", owner_epoch=2, timeout=1)
         assert not device._pending
         device.session("ses-b", limits=limits())
         await device.close()
@@ -955,7 +968,7 @@ def test_session_open_binding_failure_closes_unclaimed_session_at_local_capacity
 
 
 @pytest.mark.parametrize("cancel", [False, True])
-def test_device_shutdown_drains_open_response_and_cleanup_before_carrier_close(cancel: bool):
+def test_device_shutdown_drains_open_response_and_cleanup_before_carrier_close(cancel: bool, monkeypatch):
     async def scenario():
         transport = FakeTransport()
         device = await initialized(transport)
@@ -965,8 +978,16 @@ def test_device_shutdown_drains_open_response_and_cleanup_before_carrier_close(c
             task.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await task
+        closing = asyncio.Event()
+        original_close = device._close
+
+        async def close_device():
+            closing.set()
+            await original_close()
+
+        monkeypatch.setattr(device, "_close", close_device)
         shutdown = asyncio.create_task(device.close())
-        await asyncio.sleep(0)
+        await asyncio.wait_for(closing.wait(), 1)
         transport.reply(request, {"descriptor": descriptor("ses-late").model_dump(mode="json")})
         if not cancel:
             with pytest.raises(EIPSessionStateError, match="closed"):

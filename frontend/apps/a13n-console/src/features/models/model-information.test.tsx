@@ -1,30 +1,12 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import {
-  characteristicsInput,
-  characteristicsDefaults,
-  ModelInformation,
-} from "./model-information";
+import { ModelInformation } from "./model-information";
+import { characteristicsDefaults } from "./model-characteristics";
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }));
 afterEach(cleanup);
-
-it("preserves binary, native URL and byte-budget declarations when editing", () => {
-  const value = {
-    capabilities: ["video_understanding"] as const,
-    url_input: { video: ["youtube"] as const },
-    video_input: { max_video_bytes: 10485760 },
-  };
-  expect(
-    characteristicsInput({
-      ...value,
-      capabilities: [...value.capabilities],
-      url_input: { video: [...value.url_input.video] },
-    }),
-  ).toEqual(value);
-});
 
 it("edits native YouTube URL support without enabling video files", () => {
   const onChange = vi.fn();
@@ -41,17 +23,11 @@ it("edits native YouTube URL support without enabling video files", () => {
   ).toBe("false");
 });
 
-it("keeps PDF opt-in in defaults without changing saved declarations or other facts", () => {
+it("lets readers opt in to PDF support without rewriting other facts", () => {
   const facts = {
     capabilities: ["image_understanding", "document_understanding"],
     context_window_tokens: 1050000,
   };
-  expect(characteristicsDefaults(facts)).toEqual({
-    ...facts,
-    capabilities: ["image_understanding"],
-  });
-  expect(characteristicsInput(facts)).toEqual(facts);
-  expect(characteristicsDefaults(null).capabilities).toBeUndefined();
   const onChange = vi.fn();
   render(
     <ModelInformation

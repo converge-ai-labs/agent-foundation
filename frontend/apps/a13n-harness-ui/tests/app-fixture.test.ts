@@ -28,7 +28,7 @@ function serverFixture() {
   const close = () => server.emit("close", server.exitCode, server.signalCode);
   const ready = () =>
     server.stdout.write(
-      '{"origin":"http://fixture","native_root":"native","fixture_root":"root"}\n',
+      'A13N_WEBUI_TEST_READY {"origin":"http://fixture","native_root":"native","fixture_root":"root"}\n',
     );
   return { server, exit, close, ready };
 }
@@ -53,6 +53,10 @@ it("reports an App that already exited abnormally with stderr after exit", async
   ready();
   const app = await started;
   exit(1);
+  expect(app.signal.aborted).toBe(true);
+  expect(app.signal.reason).toEqual(
+    expect.objectContaining({ message: expect.stringContaining("code=1") }),
+  );
   const stopped = expect(app.close()).rejects.toThrow(
     /code=1, signal=null\)[\s\S]*cleanup failed/,
   );
@@ -71,7 +75,7 @@ it("kills a stalled startup, then reports the startup and cleanup failure with d
   const started = expect(startApp()).rejects.toThrow(
     /startup timed out[\s\S]*Cleanup failed:[\s\S]*SIGKILL[\s\S]*migration still running/,
   );
-  await vi.advanceTimersByTimeAsync(37000);
+  await vi.advanceTimersByTimeAsync(57000);
   expect(kill).toHaveBeenCalledWith("SIGKILL");
   server.stderr.write("migration still running");
   close();
@@ -102,6 +106,9 @@ it("reports invalid readiness JSON without letting the line handler crash", asyn
   const started = expect(startApp()).rejects.toThrow(
     "Invalid Test App readiness JSON",
   );
-  server.stdout.write("{broken}\n");
+  server.stdout.write(
+    '{"origin":"http://unrelated","native_root":"other","fixture_root":"wrong"}\n',
+  );
+  server.stdout.write("A13N_WEBUI_TEST_READY {broken}\n");
   await started;
 });

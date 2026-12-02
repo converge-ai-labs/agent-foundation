@@ -7,7 +7,6 @@ from contextvars import ContextVar
 from dataclasses import replace
 from types import SimpleNamespace
 
-import anyio
 import pytest
 from a13n_service.resources.connections.schemas import ConnectionSelection
 from a13n_service.runs.contents import Contents
@@ -144,7 +143,7 @@ async def app_run(service, scripted_model, runs_kit, request, monkeypatch):
 
         monkeypatch.setattr(Contents, "item", failed_original)
     server = FastMCP("App counter")
-    calls = SimpleNamespace(show=0, increment=0, resource=0, html="<p>First version</p>", slow=False, failed=False)
+    calls = SimpleNamespace(show=0, increment=0, resource=0, html="<p>First version</p>", blocked=None, failed=False)
 
     @server.tool(meta={"ui": {"resourceUri": URI}})
     def show_counter(label: str) -> ToolResult:
@@ -159,8 +158,9 @@ async def app_run(service, scripted_model, runs_kit, request, monkeypatch):
     @server.tool(meta={"ui": {"visibility": ["app"]}})
     async def increment() -> ToolResult:
         calls.increment += 1
-        if calls.slow:
-            await anyio.sleep(5)
+        if calls.blocked is not None:
+            calls.blocked.set()
+            await asyncio.Future()
         return ToolResult(
             content="incremented",
             structured_content={"count": calls.increment},
@@ -529,10 +529,11 @@ async def test_unknown_outcome_is_not_retried_and_admission_must_opt_in(service,
             update={"providers": runtime.settings.providers.model_copy(update={"tool_call_seconds": 0.5})}
         ),
     )
-    app_run.calls.slow = True
+    app_run.calls.blocked = asyncio.Event()
     response = await service.client.post(path + "/tools/call", json={"name": "increment"})
     assert response.status_code == 503, response.text
     assert response.json()["error"]["details"]["reason"] == "outcome_unknown"
+    assert app_run.calls.blocked.is_set()
     assert app_run.calls.increment == 2
 
 

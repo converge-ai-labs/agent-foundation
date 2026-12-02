@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -17,37 +16,23 @@ from a13n_harness_ui.mcp_apps.messages import AppMessageRequest
 from a13n_harness_ui.mcp_apps.operations import AppOperations, AppToolRequest
 from a13n_harness_ui.mcp_apps.owners import CurrentOwners
 from a13n_harness_ui.mcp_apps.snapshots import AppSnapshots
-from a13n_harness_ui.mcp_runtime.inputs import Inputs, McpInputResponse
+from a13n_harness_ui.mcp_runtime.inputs import McpInputResponse
 from a13n_harness_ui.mcp_runtime.projection import HostToolset
 from a13n_harness_ui.settings import StorageSettings
 from a13n_harness_ui.storage import AgentResourceSource, ObjectKind, ThreadConfiguration, open_local_store
 from a13n_harness_ui.surfaces import RootRunReceipt
 from mcp.types import TextContent
 
-from .mcp_apps_server import create_server
+from .mcp_test_support import ObservedInputs
+from .mcp_test_support import mcp_app_wire as mcp_app_wire
 from .test_composition import _catalog, _selection, _write_source
-from .test_mcp_apps_connections import _SERVER
 from .test_thread_repository import _initial
-from .test_tool_search_integration import _http_mcp
 
 pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("migrated_databases")]
 
 
 @pytest.fixture
-async def app_transport(tmp_path: Path, request: pytest.FixtureRequest):
-    # Business-rule tests use real MCP over loopback HTTP without a Python startup per case.
-    # Process binding and reconnect tests keep their own stdio subprocess.
-    if getattr(request, "param", "http") == "stdio":
-        script = tmp_path / "apps_server.py"
-        script.write_text(_SERVER)
-        yield {"command": sys.executable, "arguments": [str(script)]}
-    else:
-        async with _http_mcp(create_server()) as url:
-            yield {"url": url}
-
-
-@pytest.fixture
-async def apps(tmp_path: Path, request: pytest.FixtureRequest, app_transport):
+async def apps(tmp_path: Path, request: pytest.FixtureRequest, mcp_app_wire):
     config = _write_source(tmp_path)
     root = yaml.safe_load(config.read_text())
     root["webui"] = {"mcp_apps": {"enabled": True, "servers": ["mcp-docs"]}}
@@ -57,7 +42,7 @@ async def apps(tmp_path: Path, request: pytest.FixtureRequest, app_transport):
     config.write_text(yaml.safe_dump(root))
     mcp = tmp_path / "mcp/docs.yaml"
     server = yaml.safe_load(mcp.read_text())
-    server["transport"] = app_transport
+    server["transport"] = mcp_app_wire
     mcp.write_text(yaml.safe_dump(server))
     source = await load_harness_ui_configuration(config)
     resolver = AgentCompositionResolver(_catalog(), host_mode="webui")
@@ -82,7 +67,7 @@ async def apps(tmp_path: Path, request: pytest.FixtureRequest, app_transport):
         async def changed(thread_id: str) -> None:
             assert thread_id == "thread-1"
 
-        inputs = Inputs(changed)
+        inputs = ObservedInputs(changed)
         connections = Connections(input_handler=inputs if with_inputs else None)
         snapshots = AppSnapshots(store.objects, connections)
         operations = AppOperations(snapshots, owners, tmp_path)
@@ -169,6 +154,7 @@ async def test_views_share_session_not_followup_results_and_requests_are_single_
     assert (await _settle(operations, second.view_id, "one")).result["structuredContent"]["count"] == 3
 
 
+@pytest.mark.parametrize("mcp_app_wire", ["remote"], indirect=True)
 async def test_app_activation_uses_the_current_remote_handshake_timeout(apps) -> None:
     from unittest.mock import patch
 
@@ -242,11 +228,8 @@ async def test_close_integration_finishes_cancelled_app_input_without_replay(app
     connection = connections.get("thread-1", "mcp-docs")
     assert connection is not None
     inputs = connections.input_handler
-    assert isinstance(inputs, Inputs)
-    async with asyncio.timeout(10):
-        while not any(item.state == "pending" for item in inputs.requests({"thread-1"})):
-            await asyncio.sleep(0.01)
-    pending = next(item for item in inputs.requests({"thread-1"}) if item.state == "pending")
+    assert isinstance(inputs, ObservedInputs)
+    pending = await inputs.pending("thread-1")
     task = connection._active_task
     assert task is not None
     assert operations.get_operation("thread-1", view.view_id, request.request_key).status == "running"
@@ -400,7 +383,6 @@ async def test_app_review_policy_never_resolves_or_calls_a_model(apps, monkeypat
     review.assert_not_called()
 
 
-@pytest.mark.parametrize("app_transport", ["stdio"], indirect=True)
 async def test_explicit_reactivation_does_not_recover_private_state_or_reauthorize_old_views(apps) -> None:
     operations, reference = apps
     first = await operations.activate(reference)
@@ -459,7 +441,6 @@ async def test_retained_operation_data_is_bounded_and_closed_views_release_capac
     assert operations._retained_bytes < retained
 
 
-@pytest.mark.parametrize("app_transport", ["stdio"], indirect=True)
 async def test_effective_credential_change_rejects_existing_view_without_auto_reconnect(
     apps, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -647,13 +628,10 @@ async def test_app_input_wait_retains_view_and_publishes_only_terminal_result(ap
     view = await operations.activate(reference)
     connection = operations.snapshots.connections.get("thread-1", "mcp-docs")
     inputs = operations.snapshots.connections.input_handler
-    assert isinstance(inputs, Inputs)
+    assert isinstance(inputs, ObservedInputs)
     request = AppToolRequest(request_key="confirm", name="counter", arguments={"confirm": True})
     initial = await operations.call_tool("thread-1", view.view_id, request)
-    async with asyncio.timeout(10):
-        while not any(item.state == "pending" for item in inputs.requests({"thread-1"})):
-            await asyncio.sleep(0.01)
-    pending = next(item for item in inputs.requests({"thread-1"}) if item.state == "pending")
+    pending = await inputs.pending("thread-1")
     assert pending.view_id == view.view_id
     assert pending.run_id is None and pending.tool_call_id is None
     waiting = operations.get_operation("thread-1", view.view_id, "confirm")

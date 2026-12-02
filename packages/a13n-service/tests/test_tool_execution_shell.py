@@ -298,45 +298,43 @@ async def test_separate_runtime_routes_controls_to_original_shell(
             await successor_runtime.executions.routing.client.aclose()
 
 
-async def test_routing_lost_reply_does_not_repeat_mutation(serve, runs_kit, monkeypatch):
-    async with serve() as service:
-        await runs_kit.pause_sweeps(service)
-        owner = service.runtime.executions
-        caller = replace(service.runtime).executions
-        calls = []
-        dispatched = asyncio.Event()
+async def test_routing_lost_reply_does_not_repeat_mutation(runtime, monkeypatch):
+    owner = runtime.executions
+    caller = replace(runtime).executions
+    calls = []
+    dispatched = asyncio.Event()
 
-        async def control(request):
-            calls.append(request.id)
-            dispatched.set()
-            # A mutation has happened, but the owner cannot confirm it before expiry.
-            await asyncio.Event().wait()
+    async def control(request):
+        calls.append(request.id)
+        dispatched.set()
+        # A mutation has happened, but the owner cannot confirm it before expiry.
+        await asyncio.Event().wait()
 
-        monkeypatch.setattr(owner, "local_control", control)
-        route = asyncio.create_task(owner.routing.run("worker-a"))
-        try:
-            await asyncio.wait_for(owner.routing.ready.wait(), 5)
-            request = Request(
-                thread_id="thread-test",
-                execution_id="exec-test",
-                caller=Caller(run_id="run-test", attempt_id="attempt-test", worker_id="worker-b"),
-                control=ShellControl(operation="input", data="once"),
-                expires_at=datetime.now(UTC) + timedelta(seconds=0.3),
-            )
-            with pytest.raises(EnvironmentError) as unknown:
-                await caller.routing.call("worker-a", request)
-            assert dispatched.is_set()
-            assert calls == [request.id]
-            assert unknown.value.details.get("dispatch_stage") != "pre_dispatch"
-            absent = request.model_copy(update={"expires_at": datetime.now(UTC) + timedelta(seconds=2)})
-            with pytest.raises(EnvironmentError) as unavailable:
-                await caller.routing.call("absent-worker", absent)
-            assert unavailable.value.details == {"dispatch_stage": "pre_dispatch"}
-            assert calls == [request.id]
-        finally:
-            route.cancel()
-            await asyncio.gather(route, return_exceptions=True)
-            await caller.routing.client.aclose()
+    monkeypatch.setattr(owner, "local_control", control)
+    route = asyncio.create_task(owner.routing.run("worker-a"))
+    try:
+        await asyncio.wait_for(owner.routing.ready.wait(), 5)
+        request = Request(
+            thread_id="thread-test",
+            execution_id="exec-test",
+            caller=Caller(run_id="run-test", attempt_id="attempt-test", worker_id="worker-b"),
+            control=ShellControl(operation="input", data="once"),
+            expires_at=datetime.now(UTC) + timedelta(seconds=0.3),
+        )
+        with pytest.raises(EnvironmentError) as unknown:
+            await caller.routing.call("worker-a", request)
+        assert dispatched.is_set()
+        assert calls == [request.id]
+        assert unknown.value.details.get("dispatch_stage") != "pre_dispatch"
+        absent = request.model_copy(update={"expires_at": datetime.now(UTC) + timedelta(seconds=2)})
+        with pytest.raises(EnvironmentError) as unavailable:
+            await caller.routing.call("absent-worker", absent)
+        assert unavailable.value.details == {"dispatch_stage": "pre_dispatch"}
+        assert calls == [request.id]
+    finally:
+        route.cancel()
+        await asyncio.gather(route, return_exceptions=True)
+        await caller.routing.client.aclose()
 
 
 @pytest.mark.parametrize("cause", ["explicit", "principal_revoked"])
@@ -414,8 +412,7 @@ async def test_cancelled_shell_terminates_before_sibling_releases_environment(
             await owner.close()
 
 
-async def test_missing_owner_transport_is_unavailable_before_dispatch(service, runs_kit):
-    await runs_kit.pause_sweeps(service)
+async def test_missing_owner_transport_is_unavailable_before_dispatch(runtime):
     request = Request(
         thread_id="thread",
         execution_id="exec-missing",
@@ -423,7 +420,7 @@ async def test_missing_owner_transport_is_unavailable_before_dispatch(service, r
         control=ShellControl(operation="input", data="do not replay"),
         expires_at=datetime.now(UTC) + timedelta(seconds=5),
     )
-    routing = service.runtime.executions.routing
+    routing = runtime.executions.routing
     try:
         with pytest.raises(EnvironmentError) as unavailable:
             await routing.call("absent-worker", request)

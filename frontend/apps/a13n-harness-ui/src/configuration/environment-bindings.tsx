@@ -4,10 +4,10 @@ import {
   SettingsChoice as ChoiceField,
   SettingsSection,
 } from "../shell/settings";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Button, ModalFrame } from "a13n-ui";
-import { PlusIcon } from "@phosphor-icons/react";
+import { DesktopIcon, FolderIcon, PlusIcon } from "@phosphor-icons/react";
 import styles from "./environments.module.css";
 import { useTransport } from "../transport/context";
 import { result, type Schema } from "../transport/client";
@@ -46,10 +46,12 @@ export function DefaultWorkingDirectory({
   value,
   allowUnsetDefault = false,
   onChange,
+  children,
 }: {
   value: EnvironmentSelection;
   allowUnsetDefault?: boolean;
   onChange: (alias: string | null) => void;
+  children?: ReactNode;
 }) {
   const { t } = useTranslation();
   const devices = useDevices(!!value.environment_bindings?.length);
@@ -59,39 +61,43 @@ export function DefaultWorkingDirectory({
     (allowUnsetDefault ? "" : selectedWorkingDirectory(value));
   const missing =
     !!selected && !choices.some((item) => item.value === selected);
-  if (choices.length === 1 && !missing && !allowUnsetDefault) return null;
+  const showChoice = choices.length > 1 || missing || allowUnsetDefault;
+  if (!showChoice && !children) return null;
   return (
-    <SettingsSection className={styles.defaultDirectory}>
-      <ChoiceField
-        label={t("Default folder")}
-        popupClassName={styles.directoryOptions}
-        value={selected}
-        onValueChange={(alias) => onChange(alias || null)}
-        options={[
-          ...(allowUnsetDefault && !value.environment_bindings?.length
-            ? [
-                {
-                  value: "",
-                  label: t("Use chat default"),
-                },
-              ]
-            : []),
-          ...(missing
-            ? [
-                {
-                  value: selected,
-                  label: t("Removed directory - Choose a replacement"),
-                  disabled: true,
-                },
-              ]
-            : []),
-          ...choices,
-        ]}
-      />
+    <div className={styles.defaultDirectory}>
+      {showChoice && (
+        <ChoiceField
+          label={t("Default folder")}
+          popupClassName={styles.directoryOptions}
+          value={selected}
+          onValueChange={(alias) => onChange(alias || null)}
+          options={[
+            ...(allowUnsetDefault && !value.environment_bindings?.length
+              ? [
+                  {
+                    value: "",
+                    label: t("Use chat default"),
+                  },
+                ]
+              : []),
+            ...(missing
+              ? [
+                  {
+                    value: selected,
+                    label: t("Removed directory - Choose a replacement"),
+                    disabled: true,
+                  },
+                ]
+              : []),
+            ...choices,
+          ]}
+        />
+      )}
       {missing && (
         <p role="alert">{t("Choose a default folder before saving.")}</p>
       )}
-    </SettingsSection>
+      {children}
+    </div>
   );
 }
 
@@ -172,23 +178,35 @@ export function EnvironmentBindings({
           devices.data?.find((item) => item.id === group.deviceId)?.name ??
           group.deviceId;
         const policy = group.directories[0];
+        const customPermissions =
+          !!policy.permission_ceiling &&
+          !permissionPreset(policy.permission_ceiling);
+        const customRules =
+          Object.keys(policy.session ?? {}).length > 0 ||
+          !!policy.expected_boundary;
         return (
           <section
             key={group.key}
             className={styles.environment}
             aria-label={t("{{name}} environment", { name })}
           >
-            <div className="flex flex-wrap items-start justify-between gap-2">
-              <div>
-                <h3 className="font-medium">{name}</h3>
-                <p className="text-sm text-muted-foreground">
-                  {permissionLabel(policy.permission_ceiling)} -{" "}
-                  {directoryCount(group.directories.length)}
-                </p>
-                {devices.data &&
-                  !devices.data.some((item) => item.id === group.deviceId) && (
-                    <p className="text-sm">{t("Device not configured")}</p>
-                  )}
+            <div className={styles.remoteCardHeader}>
+              <div className={styles.heading}>
+                <DesktopIcon aria-hidden />
+                <div>
+                  <h3 className="font-medium">{name}</h3>
+                  <p className="text-sm text-muted-foreground">
+                    {!customPermissions &&
+                      `${permissionLabel(policy.permission_ceiling)} · `}
+                    {directoryCount(group.directories.length)}
+                  </p>
+                  {devices.data &&
+                    !devices.data.some(
+                      (item) => item.id === group.deviceId,
+                    ) && (
+                      <p className="text-sm">{t("Device not configured")}</p>
+                    )}
+                </div>
               </div>
               <div className="flex flex-wrap gap-1">
                 <BindingStatus deviceId={group.deviceId} />
@@ -203,16 +221,29 @@ export function EnvironmentBindings({
                 </Button>
               </div>
             </div>
+            {(customPermissions || customRules) && (
+              <p className={styles.policySummary}>
+                {customPermissions &&
+                  t("Custom permissions: {{summary}}", {
+                    summary: permissionLabel(policy.permission_ceiling),
+                  })}
+                {customPermissions && customRules && " · "}
+                {customRules && t("Custom network and access rules are kept.")}
+              </p>
+            )}
             <ul className={styles.directoryList}>
               {group.directories.map((binding) => (
                 <li key={binding.alias} className={styles.directory}>
-                  <div className="min-w-0 text-sm">
-                    <p className="break-all">{binding.working_directory}</p>
-                    {binding.alias === selectedDefault && (
-                      <span className="text-xs text-muted-foreground">
-                        {t("Default folder")}
-                      </span>
-                    )}
+                  <div className={styles.heading}>
+                    <FolderIcon aria-hidden />
+                    <div className="min-w-0 text-sm">
+                      <p className="break-all">{binding.working_directory}</p>
+                      {binding.alias === selectedDefault && (
+                        <span className="text-xs text-muted-foreground">
+                          {t("Default folder")}
+                        </span>
+                      )}
+                    </div>
                   </div>
                   <Button
                     type="button"
@@ -245,22 +276,6 @@ export function EnvironmentBindings({
                 {t("Add directory")}
               </Button>
             </div>
-            <details className={styles.advanced}>
-              <summary className="cursor-pointer">{t("Run details")}</summary>
-              <p className="mt-2">
-                {policy.permission_ceiling?.operations?.join(", ") ??
-                  t("Files and execution")}
-              </p>
-              {(Object.keys(policy.session ?? {}).length > 0 ||
-                policy.expected_boundary) && (
-                <p>{t("Custom network and access rules are kept.")}</p>
-              )}
-              {group.directories.map((binding) => (
-                <p key={binding.alias} className="mt-1 break-all">
-                  {binding.alias} - {binding.working_directory}
-                </p>
-              ))}
-            </details>
           </section>
         );
       })}

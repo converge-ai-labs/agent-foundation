@@ -186,9 +186,14 @@ def test_examples_build_assets_once_before_server_tests_and_packaging() -> None:
     output = result.stdout
     build = "npm --prefix examples/mcp-apps run build"
     assert output.count(build) == 1
-    assert output.index(build) < output.index("uv sync --quiet --project")
-    assert output.index(build) < output.index("uv run --locked pytest")
-    assert output.index(build) < output.index("uv build")
+    for command in (
+        'uv sync --quiet --project "examples/mcp-apps" --locked',
+        '(cd "examples/mcp-apps" && uv run --no-sync pytest)',
+        '(cd "examples/mcp-apps" && rm -rf dist && uv build)',
+    ):
+        assert output.count(command) == 1
+        assert output.index(build) < output.index(command)
+    assert output.count('uv sync --quiet --project "examples/') == 5
 
 
 def test_full_frontend_check_and_python_packaging_share_one_build() -> None:

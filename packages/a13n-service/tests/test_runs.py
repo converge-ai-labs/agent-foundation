@@ -11,15 +11,30 @@ from a13n_harness import state as state_module
 from a13n_service.infra.db import transaction
 from a13n_service.infra.errors import ServiceError
 from a13n_service.infra.outbox import OutboxRow
+from a13n_service.resources.agents.routes import router as agents_router
+from a13n_service.resources.models.routes import router as models_router
+from a13n_service.resources.providers.routes import router as providers_router
 from a13n_service.runs import checkpoints
 from a13n_service.runs.admission import CallContext
 from a13n_service.runs.execute import _Attempt
+from a13n_service.runs.routes import router as runs_router
 from a13n_service.runs.seal import LeaseExpirer
 from a13n_service.runs.tables import AttemptRow, RunRow, ThreadRow, UsageRecordRow
+from a13n_service.tenancy.organization_routes import router as organizations_router
 from a13n_service.tenancy.tables import GrantRow
 from sqlalchemy import delete, select, update
 
+from .conftest import domain_http
+
 pytestmark = pytest.mark.anyio
+
+
+@pytest.fixture
+async def runs_http(runtime):
+    async with domain_http(
+        runtime, agents_router, models_router, providers_router, runs_router, organizations_router
+    ) as served:
+        yield served
 
 
 @pytest.fixture
@@ -166,8 +181,8 @@ async def test_successive_waits_have_distinct_runs_and_reject_stale_resume(execu
     assert len(payloads) == len({payload["id"] for payload in payloads}) == 2
 
 
-async def test_failed_checkpoint_keeps_input_for_recovery(service, scripted_model, runs_kit, monkeypatch):
-    await runs_kit.pause_sweeps(service)
+async def test_failed_checkpoint_keeps_input_for_recovery(runs_http, scripted_model, runs_kit, monkeypatch):
+    service = runs_http
     agent = await runs_kit.create_agent(service, scripted_model)
     submitted = await runs_kit.start_thread(service, agent, "Keep this input")
     run_id, thread_id = submitted["run"]["id"], submitted["thread"]["id"]
@@ -294,7 +309,8 @@ async def test_an_interrupt_cancels_the_model_call_in_flight(executing, scripted
     assert [item["status"] for item in entry.json()["items"]] == ["consumed"]
 
 
-async def test_a_crashed_attempt_recovers_from_its_checkpoint(service, scripted_model, runs_kit) -> None:  # type: ignore[no-untyped-def]
+async def test_a_crashed_attempt_recovers_from_its_checkpoint(runs_http, scripted_model, runs_kit) -> None:  # type: ignore[no-untyped-def]
+    service = runs_http
     agent = await runs_kit.create_agent(service, scripted_model)
     wires = []
 
@@ -464,8 +480,8 @@ async def test_archiving_the_workspace_stops_its_running_runs(executing, scripte
     assert (run["status"], run["failure"]["code"]) == ("failed", "authority_revoked"), run
 
 
-async def test_an_archived_workspace_starts_no_queued_or_accepted_run(service, scripted_model, runs_kit) -> None:  # type: ignore[no-untyped-def]
-    await runs_kit.pause_sweeps(service)
+async def test_an_archived_workspace_starts_no_queued_or_accepted_run(runs_http, scripted_model, runs_kit) -> None:  # type: ignore[no-untyped-def]
+    service = runs_http
     agent = await runs_kit.create_agent(service, scripted_model)
     gate = asyncio.Event()
     scripted_model.say("one", gate=gate)
@@ -505,7 +521,8 @@ class _Refusing:
         raise ServiceError("rate_limited", "The budget is spent")
 
 
-async def test_an_admission_refusal_prevents_the_call_and_fails_the_run(service, scripted_model, runs_kit) -> None:  # type: ignore[no-untyped-def]
+async def test_an_admission_refusal_prevents_the_call_and_fails_the_run(runs_http, scripted_model, runs_kit) -> None:  # type: ignore[no-untyped-def]
+    service = runs_http
     agent = await runs_kit.create_agent(service, scripted_model)
     run_id = (await runs_kit.start_thread(service, agent, "spend"))["run"]["id"]
     policy = _Refusing()

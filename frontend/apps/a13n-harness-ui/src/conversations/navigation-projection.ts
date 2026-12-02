@@ -1,0 +1,184 @@
+import type { Schema } from "../transport/client";
+import type { ResultObservation } from "./results";
+
+type Thread = Schema<"ThreadSummary">;
+export type NavigationRow = Pick<Schema<"ThreadActivityView">, "thread"> &
+  Partial<Schema<"ThreadActivityView">> & { observedAt?: number };
+
+type NavigationPage = {
+  rows: NavigationRow[];
+  active_rows?: NavigationRow[];
+  starred_rows?: NavigationRow[];
+  observedAt: number;
+};
+
+export function reconcileNavigationRows(
+  pages: NavigationPage[],
+  results: ReadonlyMap<string, ResultObservation>,
+  included: (thread: Thread) => boolean,
+  selected: Thread | undefined,
+  selectedUpdatedAt: number,
+  isUnread: (id: string) => boolean,
+) {
+  // The selected detail can arrive before a slower sidebar refresh. Use that
+  // observation for this row, without replacing other Projects or page cursors.
+  const observed = new Map<string, NavigationRow>();
+  const observeRows = (rows: NavigationRow[], pageObservedAt: number) => {
+    for (const row of rows)
+      if (included(row.thread))
+        observed.set(row.thread.thread_id, {
+          ...row,
+          observedAt: row.observedAt ?? pageObservedAt,
+        });
+  };
+  for (const page of pages) observeRows(page.rows, page.observedAt);
+  const firstPage = pages[0];
+  if (firstPage) {
+    observeRows(firstPage.active_rows ?? [], firstPage.observedAt);
+    observeRows(firstPage.starred_rows ?? [], firstPage.observedAt);
+  }
+  for (const { thread, observedAt } of results.values()) {
+    const row = observed.get(thread.thread_id);
+    if (row && observedAt <= (row.observedAt ?? 0)) continue;
+    if (!included(thread)) {
+      observed.delete(thread.thread_id);
+      continue;
+    }
+    if (
+      observed.has(thread.thread_id) ||
+      (thread.role !== "worker" && isUnread(thread.thread_id))
+    )
+      observed.set(thread.thread_id, { ...row, thread, observedAt });
+  }
+  if (
+    selected &&
+    included(selected) &&
+    selectedUpdatedAt >
+      Math.max(
+        observed.get(selected.thread_id)?.observedAt ?? -1,
+        results.get(selected.thread_id)?.observedAt ?? -1,
+      )
+  ) {
+    observed.set(selected.thread_id, {
+      ...observed.get(selected.thread_id),
+      thread: selected,
+      observedAt: selectedUpdatedAt,
+    });
+  }
+  // Metadata/activity responses can arrive after a read-state mutation. Their
+  // request timestamp does not supersede that independent durable revision.
+  for (const [id, row] of observed) {
+    const reading = results.get(id)?.thread;
+    if (
+      reading &&
+      (reading.read_state_version ?? 0) > (row.thread.read_state_version ?? 0)
+    )
+      observed.set(id, {
+        ...row,
+        thread: {
+          ...row.thread,
+          unread: reading.unread,
+          read_state_version: reading.read_state_version,
+          completion: reading.completion,
+        },
+      });
+  }
+  const ownerIds = new Set(
+    [...observed.values()]
+      .filter((row) => !row.thread.archived && row.thread.coordinator_thread_id)
+      .map((row) => row.thread.coordinator_thread_id!),
+  );
+  return { observed, ownerIds };
+}
+
+export function projectNavigationOwners(
+  observed: Map<string, NavigationRow>,
+  ownerIds: ReadonlySet<string>,
+  owners: Thread[],
+  ownersUpdatedAt: number,
+  included: (thread: Thread) => boolean,
+) {
+  for (const thread of owners) {
+    if (
+      included(thread) &&
+      ownerIds.has(thread.thread_id) &&
+      !observed.has(thread.thread_id)
+    )
+      observed.set(thread.thread_id, {
+        thread,
+        observedAt: ownersUpdatedAt,
+      });
+  }
+  // Use the same reconciled observations for grouping and activity summaries.
+  // Worker disclosure queries are lazy and must not reset these counts.
+  const activeWorkerCounts = new Map<string, number>();
+  const ownersWithObservedWorkers = new Set<string>();
+  for (const { thread, observedAt } of observed.values()) {
+    const owner = thread.coordinator_thread_id;
+    if (thread.archived || thread.role !== "worker" || !owner) continue;
+    if (thread.root_activity.state !== "inactive")
+      activeWorkerCounts.set(owner, (activeWorkerCounts.get(owner) ?? 0) + 1);
+    // A newer active or selected worker can precede its owner's refreshed
+    // count. A fresh zero remains authoritative over earlier worker evidence.
+    const ownerRow = observed.get(owner);
+    if (
+      ownerRow?.thread.unarchived_worker_count == null ||
+      (observedAt ?? 0) > (ownerRow.observedAt ?? 0)
+    )
+      ownersWithObservedWorkers.add(owner);
+  }
+  return { activeWorkerCounts, ownersWithObservedWorkers };
+}
+
+export function groupProjectNavigationRows(
+  observed: Iterable<NavigationRow>,
+  ownerIds: ReadonlySet<string>,
+  activeWorkerCounts: ReadonlyMap<string, number>,
+  isUnread: (id: string) => boolean,
+) {
+  const activeRows: NavigationRow[] = [];
+  const unreadRows: NavigationRow[] = [];
+  const recentRows: NavigationRow[] = [];
+  let unreadCount = 0;
+  for (const row of observed) {
+    if (row.thread.archived && !ownerIds.has(row.thread.thread_id)) continue;
+    if (row.thread.role === "worker") continue;
+    const unread = isUnread(row.thread.thread_id);
+    if (unread) unreadCount++;
+    (row.thread.root_activity.state !== "inactive" ||
+    (row.thread.role === "coordinator" &&
+      activeWorkerCounts.has(row.thread.thread_id))
+      ? activeRows
+      : unread
+        ? unreadRows
+        : recentRows
+    ).push(row);
+  }
+  const byTouch = (a: NavigationRow, b: NavigationRow) => {
+    const left = a.thread.touched_at ?? a.thread.created_at;
+    const right = b.thread.touched_at ?? b.thread.created_at;
+    return left && right
+      ? right.localeCompare(left) ||
+          b.thread.thread_id.localeCompare(a.thread.thread_id)
+      : 0;
+  };
+  activeRows.sort(byTouch);
+  unreadRows.sort(byTouch);
+  recentRows.sort(
+    (a, b) =>
+      Number(!!b.thread.starred) - Number(!!a.thread.starred) || byTouch(a, b),
+  );
+  return { activeRows, unreadRows, recentRows, unreadCount };
+}
+
+export function projectRowVisibility(
+  recentStart: number,
+  selected: Thread | undefined,
+  showAll: boolean,
+) {
+  const selectedRootId = selected?.coordinator_thread_id ?? selected?.thread_id;
+  return (row: NavigationRow, index: number) =>
+    row.thread.thread_id === selectedRootId ||
+    showAll ||
+    index < recentStart + 5;
+}

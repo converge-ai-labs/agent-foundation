@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
   cleanup,
+  fireEvent,
   render,
   screen,
   waitFor,
@@ -131,19 +132,16 @@ const requests = (method: string) =>
   fetcher.mock.calls
     .map(([request]) => request)
     .filter((request) => request.method === method);
-async function fill(user: ReturnType<typeof userEvent.setup>) {
-  await user.type(
-    screen.getByRole("textbox", { name: "Name" }),
-    credential.name,
-  );
-  await user.type(
-    screen.getByRole("textbox", { name: "Domains" }),
-    "api.github.com",
-  );
-  await user.type(
-    screen.getByLabelText("Token", { exact: true }),
-    "fixture-private-token",
-  );
+function fill() {
+  fireEvent.change(screen.getByRole("textbox", { name: "Name" }), {
+    target: { value: credential.name },
+  });
+  fireEvent.change(screen.getByRole("textbox", { name: "Domains" }), {
+    target: { value: "api.github.com" },
+  });
+  fireEvent.change(screen.getByLabelText("Token", { exact: true }), {
+    target: { value: "fixture-private-token" },
+  });
 }
 beforeEach(() => {
   context.write = true;
@@ -169,7 +167,7 @@ it("creates a credential without caching its token and clears input on close and
   fetcher.mockResolvedValue(json(credential, 201));
   mount(<CredentialEditor operation={{ kind: "create" }} />);
   await user.click(screen.getByRole("button", { name: "Add credential" }));
-  await fill(user);
+  fill();
   await user.click(screen.getByRole("button", { name: "Cancel" }));
   await waitFor(() =>
     expect(
@@ -183,7 +181,7 @@ it("creates a credential without caching its token and clears input on close and
     "value",
     "",
   );
-  await fill(user);
+  fill();
   await user.click(screen.getByRole("button", { name: "Create credential" }));
   await waitFor(() =>
     expect(
@@ -233,7 +231,7 @@ it("allows dismissal during save without reopening or navigating after completio
   );
   mount(<CredentialEditor operation={{ kind: "create" }} onSaved={onSaved} />);
   await user.click(screen.getByRole("button", { name: "Add credential" }));
-  await fill(user);
+  fill();
   await user.click(screen.getByRole("button", { name: "Create credential" }));
   await user.click(screen.getByRole("button", { name: "Close" }));
   await waitFor(() =>
@@ -266,7 +264,7 @@ it("blocks duplicate creation after an uncertain response and retains input", as
   fetcher.mockRejectedValue(new TypeError("Connection lost"));
   mount(<CredentialEditor operation={{ kind: "create" }} />);
   await user.click(screen.getByRole("button", { name: "Add credential" }));
-  await fill(user);
+  fill();
   await user.click(screen.getByRole("button", { name: "Create credential" }));
   await screen.findByText("Save could not be confirmed");
   expect(
@@ -515,7 +513,7 @@ it("preserves a creation draft when a background refresh replaces the empty stat
   mount(<CredentialsPage />);
   await screen.findByText("No credentials yet");
   await user.click(screen.getByRole("button", { name: "Add credential" }));
-  await fill(user);
+  fill();
   act(() =>
     cache.setQueryData(
       [...credentialKeys("ws_test").lists, undefined, "", "all"],

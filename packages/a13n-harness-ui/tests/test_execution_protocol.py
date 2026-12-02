@@ -8,16 +8,20 @@ from pathlib import Path
 import httpx
 import pytest
 import yaml
+from a13n_harness_ui.composition.reconstruction import AgentReconstructor
 from a13n_harness_ui.errors import HarnessUiError
 from a13n_harness_ui.model_runtime import HarnessUiModelResolver
 from anyio import Event, fail_after
+from pydantic_ai.capabilities import Capability
 from pydantic_ai.messages import ModelRequest, ToolReturnPart
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
+from pydantic_ai.tools import ToolDefinition
+from pydantic_ai.toolsets import ExternalToolset, FunctionToolset
 from websockets.asyncio.client import connect
 
-from .test_app import _write_configuration
+from .app_test_support import _write_configuration, asgi_app
+from .protocol_test_support import frame_until, listener, listener_with_app
 from .test_configuration_protocol import HEADERS, settled
-from .test_interactive_protocol import frame_until, listener, listener_with_app
 
 pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("migrated_databases")]
 
@@ -419,14 +423,20 @@ async def test_focus_socket_releases_bootstrap_while_remaining_subscribed(tmp_pa
     from a13n_harness_ui.display_history import DisplayPublication
     from a13n_stream_protocol.display import DisplayFold
     from ag_ui.core import CustomEvent
-    from anyio import sleep
 
     captured = []
+    released = Event()
     original = HarnessUiApp._capture_thread_watch
+
+    def on_release(_reference):
+        if all(reference() is None for reference in captured):
+            released.set()
 
     async def capture(self, *args):
         watch = await original(self, *args)
-        captured.extend([weakref.ref(watch.snapshot), weakref.ref(watch.root_stream.events[-1])])
+        captured.extend(
+            [weakref.ref(watch.snapshot, on_release), weakref.ref(watch.root_stream.events[-1], on_release)]
+        )
         return watch
 
     monkeypatch.setattr(HarnessUiApp, "_capture_thread_watch", capture)
@@ -469,10 +479,6 @@ async def test_focus_socket_releases_bootstrap_while_remaining_subscribed(tmp_pa
                     if frame.get("kind") == "ready":
                         break
             assert replayed and len(captured) == 2
-            with fail_after(5):
-                while any(reference() is not None for reference in captured):
-                    gc.collect()
-                    await sleep(0.01)
             assert app._live_hub._subscribers
             await app._live_hub.publish(
                 run_kind="child",
@@ -484,6 +490,9 @@ async def test_focus_socket_releases_bootstrap_while_remaining_subscribed(tmp_pa
             )
             received = await frame_until(client, lambda value: value.get("frame", {}).get("kind") == "event")
             assert received["frame"]["event"]["payload"]["name"] == "still-live"
+            gc.collect()
+            with fail_after(5):
+                await released.wait()
 
 
 async def test_idle_focus_resume_acknowledges_attached_cursor_without_skipping_events(tmp_path: Path) -> None:
@@ -525,3 +534,174 @@ async def test_idle_focus_resume_acknowledges_attached_cursor_without_skipping_e
                 observed = await frame_until(client, lambda frame: frame.get("channel") == "resume")
                 assert observed["frame"]["kind"] == "event"
                 assert observed["frame"]["event"]["payload"]["name"] == name
+
+
+@pytest.mark.parametrize("choice", ["deny", "approve", "mixed", "partial", "empty", "prompt"])
+async def test_http_decisions_only_execute_approved_tools_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, choice: str
+) -> None:
+    root = _write_configuration(tmp_path)
+    config = yaml.safe_load(root.read_text())
+    config["tools"] = {"ask_user_question_mode": "sync", "interaction_timeout_seconds": 120}
+    config["security"] = {"shell_review": {"enable": True, "model": "model-primary", "risk_threshold": "high"}}
+    root.write_text(yaml.safe_dump(config))
+    agent = tmp_path / "agents/assistant.yaml"
+    with agent.open("a", encoding="utf-8") as file:
+        file.write(
+            "capabilities:\n  - capability: dynamic_environment\n    configuration: {files_enabled: true, shell_enabled: true}\n"
+        )
+    marker = tmp_path / "workspace/reviewed.txt"
+    published = []
+    tools = FunctionToolset(id="hitl-fixture")
+
+    @tools.tool_plain(requires_approval=True)
+    def publish_fixture(value: str) -> str:
+        published.append(value)
+        return f"Published: {value}"
+
+    external = ExternalToolset(
+        [ToolDefinition(name="lookup_fixture", parameters_json_schema={"type": "object", "properties": {}})],
+        id="hitl-external",
+    )
+    reconstruct = AgentReconstructor.reconstruct
+
+    def with_tools(self, composition, *, root_capabilities=(), **kwargs):
+        return reconstruct(
+            self,
+            composition,
+            root_capabilities=(*root_capabilities, Capability(id="hitl-fixture", toolsets=(tools, external))),
+            **kwargs,
+        )
+
+    async def model(messages, info):
+        if not info.function_tools:
+            yield {
+                0: DeltaToolCall(name=info.output_tools[0].name, json_args='{"risk":"high","reason":"Writes a marker"}')
+            }
+            return
+        returns = [
+            part.content
+            for message in messages
+            if isinstance(message, ModelRequest)
+            for part in message.parts
+            if isinstance(part, ToolReturnPart)
+        ]
+        if returns:
+            yield "Handled: " + " | ".join(str(value) for value in returns)
+        elif choice in {"approve", "deny"}:
+            yield {
+                0: DeltaToolCall(
+                    name="shell_exec",
+                    tool_call_id="shell-review",
+                    json_args=json.dumps({"command": "echo reviewed >> reviewed.txt"}),
+                )
+            }
+        else:
+            yield {
+                0: DeltaToolCall(name="publish_fixture", tool_call_id="publish", json_args='{"value":"draft"}'),
+                1: DeltaToolCall(name="lookup_fixture", tool_call_id="lookup", json_args="{}"),
+                2: DeltaToolCall(
+                    name="ask_user_question",
+                    tool_call_id="question",
+                    json_args=json.dumps(
+                        {
+                            "questions": [
+                                {
+                                    "header": "Direction",
+                                    "question": "Where?",
+                                    "options": [
+                                        {"label": "Left", "description": "Go left"},
+                                        {"label": "Right", "description": "Go right"},
+                                    ],
+                                }
+                            ]
+                        }
+                    ),
+                ),
+            }
+
+    async def resolve(self, context, model_id):
+        return FunctionModel(stream_function=model)
+
+    monkeypatch.setattr(AgentReconstructor, "reconstruct", with_tools)
+    monkeypatch.setattr(HarnessUiModelResolver, "__call__", resolve)
+    async with asgi_app(tmp_path, configuration_path=root) as (api, app):
+        created = await api.post("/api/threads", json={})
+        assert created.status_code == 200, created.text
+        prefix = f"/api/threads/{created.json()['thread_id']}"
+        response = await api.post(prefix + "/submit", json={"parts": ["Prepare a decision"]})
+        assert response.status_code == 200, response.text
+        first = await app.wait_root_operation(response.json()["receipt_id"], timeout_seconds=15)
+        assert first.status.value == "suspended", first
+        decision_url = prefix + "/decisions"
+        batch = (await api.get(decision_url)).json()
+        requests = {item["kind"]: item for item in batch["requests"]}
+        approval = requests["approval"]
+        assert approval["override_allowed"] is True
+        body = {"expected_continuation_id": batch["continuation_id"], "responses": []}
+        assert not marker.exists() and not published
+        if choice in {"deny", "approve"}:
+            assert set(requests) == {"approval"}
+            assert approval["metadata"]["a13n.harness.tool-review"] == {"risk": "high", "reason": "Writes a marker"}
+            body["responses"] = [
+                {"kind": "approval", "request_id": approval["request_id"], "approved": choice == "approve"}
+            ]
+        else:
+            assert set(requests) == {"approval", "external", "question"}
+            if choice == "mixed":
+                rejected = await api.post(
+                    decision_url,
+                    json={**body, "responses": [{"kind": "external", "request_id": "unknown-request", "result": None}]},
+                )
+                assert rejected.status_code == 400
+                unchanged = (await api.get(decision_url)).json()
+                assert unchanged["continuation_id"] == batch["continuation_id"]
+                assert unchanged["requests"] == batch["requests"] and not published
+                body["responses"] = [
+                    {
+                        "kind": "approval",
+                        "request_id": approval["request_id"],
+                        "approved": True,
+                        "override_arguments": {"value": "reviewed"},
+                    },
+                    {"kind": "external", "request_id": requests["external"]["request_id"], "result": {"found": True}},
+                    {
+                        "kind": "question",
+                        "request_id": requests["question"]["request_id"],
+                        "answers": {"Where?": "Left"},
+                    },
+                ]
+            elif choice == "partial":
+                body["responses"] = [
+                    {
+                        "kind": "external",
+                        "request_id": requests["external"]["request_id"],
+                        "result": {"found": "provided-result"},
+                    }
+                ]
+
+        if choice == "prompt":
+            accepted = await api.post(prefix + "/submit", json={"parts": ["Continue with my additional instruction"]})
+        else:
+            accepted = await api.post(decision_url, json=body)
+        assert accepted.status_code == 200, accepted.text
+        second = await app.wait_root_operation(accepted.json()["receipt_id"], timeout_seconds=15)
+        assert second.status.value == "completed", second
+        assert (await api.get(decision_url)).json() is None
+        stale = await api.post(decision_url, json=body)
+        assert stale.status_code == 409, stale.text
+        assert published == (["reviewed"] if choice == "mixed" else [])
+        if choice == "approve":
+            assert marker.read_text().strip().splitlines() == ["reviewed"]
+        else:
+            assert not marker.exists()
+        history = (await api.get(prefix + "/transcript")).json()
+        display = json.dumps(history)
+        if choice == "mixed":
+            assert all(text in display for text in ("Published: reviewed", "found", "Left"))
+        elif choice in {"partial", "empty", "prompt"}:
+            assert "The user continued without responding" in display and "Published:" not in display
+            if choice == "partial":
+                assert "provided-result" in display
+            if choice == "prompt":
+                assert "Continue with my additional instruction" in display

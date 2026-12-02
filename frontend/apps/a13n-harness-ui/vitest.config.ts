@@ -1,4 +1,6 @@
 import { configDefaults, defineConfig } from "vitest/config";
+import { durationSequencer } from "../../packages/a13n-ui/tests/duration-sequencer.ts";
+import durations from "./test-durations.json" with { type: "json" };
 
 // Keep the Python App protocol suites and their fixture tests off the jsdom runners in CI.
 const protocolTests = [
@@ -11,6 +13,7 @@ export default defineConfig({
   test: {
     // Threads share one process; forks re-load every dependency per worker.
     pool: "threads",
+    sequence: { sequencer: durationSequencer(durations, "protocol") },
     // Bound concurrent jsdom initialization so focus/readiness checks retain
     // their normal deadlines.
     maxWorkers: 4,
@@ -18,7 +21,10 @@ export default defineConfig({
       {
         extends: true,
         test: {
+          // Unit defaults to Node. DOM suites opt in via @vitest-environment
+          // so CI can continue selecting both environments with --project=unit.
           name: "unit",
+          environment: "node",
           setupFiles: ["./tests/setup.ts"],
           exclude: [...configDefaults.exclude, ...protocolTests],
         },

@@ -20,9 +20,13 @@ from a13n_harness.tool_execution import (
 from a13n_harness.tool_execution_payload import ToolExecutionPayload as Payload
 from a13n_service.infra import outbox
 from a13n_service.infra.db import transaction
+from a13n_service.resources.agents.routes import router as agents_router
+from a13n_service.resources.models.routes import router as models_router
+from a13n_service.resources.providers.routes import router as providers_router
 from a13n_service.runs.attempts import AttemptControl, LeaseLost
 from a13n_service.runs.claim import claim
 from a13n_service.runs.execute import execute
+from a13n_service.runs.routes import router as runs_router
 from a13n_service.runs.tables import InboxEntryRow, ToolExecutionRow
 from a13n_service.runs.tool_executions.claims import claim_shells, relinquish_shell
 from a13n_service.runs.tool_executions.cleanup import prune, reconcile
@@ -32,11 +36,20 @@ from a13n_service.runs.tool_executions.store import ORIGIN, Store
 from pydantic_ai import BinaryContent, ToolReturn
 from sqlalchemy import func, select, update
 
+from .conftest import domain_http
+
 pytestmark = pytest.mark.anyio
 
 
+@pytest.fixture
+async def execution_http(runtime):
+    async with domain_http(runtime, providers_router, models_router, agents_router, runs_router) as served:
+        yield served
+
+
 async def _origin(service, scripted_model, runs_kit):
-    await runs_kit.pause_sweeps(service)
+    if service.app.state.background:
+        await runs_kit.pause_sweeps(service)
     agent = await runs_kit.create_agent(service, scripted_model)
     started = await runs_kit.start_thread(service, agent, "work")
     (lease,) = await claim(service.runtime, worker_id="worker-a", worker_build="test", limit=1)
@@ -70,9 +83,9 @@ async def _deliver(runtime):
     return claims
 
 
-async def test_native_start_evidence_is_durable_without_a_result_object(service, scripted_model, runs_kit):
-    _, lease = await _origin(service, scripted_model, runs_kit)
-    store, record = Store(service.runtime), _record(lease)
+async def test_native_start_evidence_is_durable_without_a_result_object(execution_http, scripted_model, runs_kit):
+    _, lease = await _origin(execution_http, scripted_model, runs_kit)
+    store, record = Store(execution_http.runtime), _record(lease)
     await _save(store, lease, StoredToolExecution(record))
     shell = ShellExecutionState(
         mount_name="primary",
@@ -88,10 +101,10 @@ async def test_native_start_evidence_is_durable_without_a_result_object(service,
     await _save(store, lease, StoredToolExecution(running, shell=shell))
     # Foreground release/progress must not erase pre-effect evidence.
     await _save(store, lease, StoredToolExecution(running.model_copy(update={"foreground_released": True})))
-    restored = await Store(service.runtime).get(lease.thread_id, record.execution_id)
+    restored = await Store(execution_http.runtime).get(lease.thread_id, record.execution_id)
     assert restored is not None and restored.shell == shell
     assert restored.record.foreground_released
-    async with transaction(service.runtime.storage) as session:
+    async with transaction(execution_http.runtime.storage) as session:
         row = await session.get_one(ToolExecutionRow, record.execution_id)
         assert row.result_ref is None
         assert row.shell == shell.model_dump(mode="json")
@@ -102,10 +115,10 @@ async def test_native_start_evidence_is_durable_without_a_result_object(service,
 
 @pytest.mark.parametrize("cancel_requested", [False, True])
 async def test_native_supervision_claim_is_exclusive_and_fences_old_owner(
-    service, scripted_model, runs_kit, cancel_requested
+    execution_http, scripted_model, runs_kit, cancel_requested
 ):
-    _, lease = await _origin(service, scripted_model, runs_kit)
-    store, record = Store(service.runtime), _record(lease)
+    _, lease = await _origin(execution_http, scripted_model, runs_kit)
+    store, record = Store(execution_http.runtime), _record(lease)
     await _save(store, lease, StoredToolExecution(record))
     shell = ShellExecutionState(
         mount_name="primary",
@@ -120,16 +133,16 @@ async def test_native_supervision_claim_is_exclusive_and_fences_old_owner(
     running = record.model_copy(update={"status": "running"})
     await _save(store, lease, StoredToolExecution(running, shell=shell))
     scripted_model.say("The origin is finished")
-    await execute(service.runtime, lease, AttemptControl())
-    assert await claim_shells(service.runtime, worker_id="worker-b", limit=10) == []
+    await execute(execution_http.runtime, lease, AttemptControl())
+    assert await claim_shells(execution_http.runtime, worker_id="worker-b", limit=10) == []
     if cancel_requested:
         await store.request_cancellation(lease.thread_id, record.execution_id)
-    await relinquish_shell(service.runtime, lease, record.execution_id)
+    await relinquish_shell(execution_http.runtime, lease, record.execution_id)
     # Control reconciliation leaves native evidence to the worker recovery scanner.
-    assert await reconcile(service.runtime) == 0
+    assert await reconcile(execution_http.runtime) == 0
     batches = await asyncio.gather(
-        claim_shells(service.runtime, worker_id="worker-b", limit=10),
-        claim_shells(service.runtime, worker_id="worker-c", limit=10),
+        claim_shells(execution_http.runtime, worker_id="worker-b", limit=10),
+        claim_shells(execution_http.runtime, worker_id="worker-c", limit=10),
     )
     (claimed,) = [item for batch in batches for item in batch]
     assert claimed.execution.shell == shell
@@ -137,8 +150,8 @@ async def test_native_supervision_claim_is_exclusive_and_fences_old_owner(
     assert claimed.execution.record.cancel_requested is cancel_requested
     assert claimed.lease.attempt_id == lease.attempt_id
     assert claimed.lease.token != lease.token
-    await relinquish_shell(service.runtime, lease, record.execution_id)
-    assert await claim_shells(service.runtime, worker_id="worker-d", limit=10) == []
+    await relinquish_shell(execution_http.runtime, lease, record.execution_id)
+    assert await claim_shells(execution_http.runtime, worker_id="worker-d", limit=10) == []
     with pytest.raises(LeaseLost):
         await _save(store, lease, StoredToolExecution(running, shell=shell))
     complete = running.model_copy(
@@ -148,13 +161,15 @@ async def test_native_supervision_claim_is_exclusive_and_fences_old_owner(
     result = await store.get(lease.thread_id, record.execution_id)
     assert result is not None and result.result == "original output"
     assert result.record.foreground_released
-    assert len(await _deliver(service.runtime)) == 1
+    assert len(await _deliver(execution_http.runtime)) == 1
 
 
-async def test_original_invocation_survives_run_and_another_runtime_reads_result(service, scripted_model, runs_kit):
-    _, lease = await _origin(service, scripted_model, runs_kit)
-    first = ToolExecutionRuntime(store=Store(service.runtime))
-    second = ToolExecutionRuntime(store=Store(service.runtime))
+async def test_original_invocation_survives_run_and_another_runtime_reads_result(
+    execution_http, scripted_model, runs_kit
+):
+    _, lease = await _origin(execution_http, scripted_model, runs_kit)
+    first = ToolExecutionRuntime(store=Store(execution_http.runtime))
+    second = ToolExecutionRuntime(store=Store(execution_http.runtime))
     entered, finish = asyncio.Event(), asyncio.Event()
     calls = 0
 
@@ -180,8 +195,8 @@ async def test_original_invocation_survives_run_and_another_runtime_reads_result
         await asyncio.wait_for(entered.wait(), 5)
         await first.release_foreground(lease.thread_id, record.execution_id)
         scripted_model.say("The original Run can finish")
-        await execute(service.runtime, lease, AttemptControl())
-        assert (await runs_kit.get_run(service, lease.run_id))["status"] == "completed"
+        await execute(execution_http.runtime, lease, AttemptControl())
+        assert (await runs_kit.get_run(execution_http, lease.run_id))["status"] == "completed"
         assert (await second.info(lease.thread_id, record.execution_id)).status == "running"
         finish.set()
         await first.join()
@@ -190,21 +205,21 @@ async def test_original_invocation_survives_run_and_another_runtime_reads_result
         assert result.record.foreground_released
         assert calls == 1
         assert await second.result("another-thread", record.execution_id) is None
-        assert len(await _deliver(service.runtime)) == 1
-        entries = await runs_kit.inbox(service, lease.thread_id)
+        assert len(await _deliver(execution_http.runtime)) == 1
+        entries = await runs_kit.inbox(execution_http, lease.thread_id)
         assert entries[-1]["kind"] == "tool_result"
         assert entries[-1]["input"]["execution_id"] == record.execution_id
         assert not (await second.result(lease.thread_id, record.execution_id)).record.delivery_acknowledged
-        async with transaction(service.runtime.storage) as session:
+        async with transaction(execution_http.runtime.storage) as session:
             row = await session.get_one(ToolExecutionRow, record.execution_id)
             maximum_deadline = row.expires_at
             assert row.first_delivered_at is None
         # Delivery admits an ordinary successor. No worker affinity is introduced.
-        (successor,) = await claim(service.runtime, worker_id="worker-b", worker_build="test", limit=1)
+        (successor,) = await claim(execution_http.runtime, worker_id="worker-b", worker_build="test", limit=1)
         assert successor.thread_id == lease.thread_id
-        assert service.runtime.executions.reports_background_completions
+        assert execution_http.runtime.executions.reports_background_completions
         scripted_model.say("The result is available")
-        await execute(service.runtime, successor, AttemptControl())
+        await execute(execution_http.runtime, successor, AttemptControl())
         requests = [scripted_model.requests.get_nowait() for _ in range(scripted_model.requests.qsize())]
         messages = requests[-1]["messages"]
         last_reply = max(i for i, m in enumerate(messages) if m["role"] == "assistant")
@@ -212,11 +227,11 @@ async def test_original_invocation_survives_run_and_another_runtime_reads_result
         assert "A retained tool execution ended" in delivered_text
         assert delivered_text.count(record.execution_id) == 1
         assert (await second.result(lease.thread_id, record.execution_id)).record.delivery_acknowledged
-        async with transaction(service.runtime.storage) as session:
+        async with transaction(execution_http.runtime.storage) as session:
             row = await session.get_one(ToolExecutionRow, record.execution_id)
             assert row.first_delivered_at is not None
             assert row.expires_at < maximum_deadline
-        assert await _deliver(service.runtime) == []
+        assert await _deliver(execution_http.runtime) == []
         assert (await second.result(lease.thread_id, record.execution_id)).result == {"answer": 42}
     finally:
         finish.set()
@@ -225,9 +240,11 @@ async def test_original_invocation_survives_run_and_another_runtime_reads_result
 
 
 @pytest.mark.parametrize("acknowledge", [False, True])
-async def test_retention_expires_reads_objects_and_pending_delivery(service, scripted_model, runs_kit, acknowledge):
-    _, lease = await _origin(service, scripted_model, runs_kit)
-    store, record = Store(service.runtime), _record(lease)
+async def test_retention_expires_reads_objects_and_pending_delivery(
+    execution_http, scripted_model, runs_kit, acknowledge
+):
+    _, lease = await _origin(execution_http, scripted_model, runs_kit)
+    store, record = Store(execution_http.runtime), _record(lease)
     await _save(store, lease, StoredToolExecution(record))
     complete = record.model_copy(
         update={
@@ -243,38 +260,40 @@ async def test_retention_expires_reads_objects_and_pending_delivery(service, scr
     await _save(store, lease, value)
     if acknowledge:
         await store.acknowledge_delivery(lease.thread_id, record.execution_id)
-    async with transaction(service.runtime.storage) as session:
+    async with transaction(execution_http.runtime.storage) as session:
         row = await session.get_one(ToolExecutionRow, record.execution_id)
         deadline, delivered_at = row.expires_at, row.first_delivered_at
     assert (await store.get(lease.thread_id, record.execution_id)).artifacts == value.artifacts
     await _save(store, lease, value)
     if acknowledge:
         await store.acknowledge_delivery(lease.thread_id, record.execution_id)
-    async with transaction(service.runtime.storage) as session:
+    async with transaction(execution_http.runtime.storage) as session:
         row = await session.get_one(ToolExecutionRow, record.execution_id)
         assert (row.expires_at, row.first_delivered_at) == (deadline, delivered_at)
         assert deadline <= complete.completed_at + timedelta(
-            seconds=service.runtime.settings.tool_executions.max_retention_seconds
+            seconds=execution_http.runtime.settings.tool_executions.max_retention_seconds
         )
         row.expires_at = datetime.now(UTC) - timedelta(seconds=1)
     assert await store.get(lease.thread_id, record.execution_id) is None
     assert await store.list(lease.thread_id, offset=0, limit=10) == ()
-    assert await prune(service.runtime) == 1
+    assert await prune(execution_http.runtime) == 1
     assert (
-        await service.runtime.objects.keys(f"tool-executions/{lease.workspace_id}/{record.execution_id}", limit=10)
+        await execution_http.runtime.objects.keys(
+            f"tool-executions/{lease.workspace_id}/{record.execution_id}", limit=10
+        )
         == []
     )
-    assert await _deliver(service.runtime) == []
+    assert await _deliver(execution_http.runtime) == []
 
 
-async def test_lost_owner_is_terminal_and_late_publication_cannot_replace_it(service, scripted_model, runs_kit):
-    _, lease = await _origin(service, scripted_model, runs_kit)
-    store, record = Store(service.runtime), _record(lease)
+async def test_lost_owner_is_terminal_and_late_publication_cannot_replace_it(execution_http, scripted_model, runs_kit):
+    _, lease = await _origin(execution_http, scripted_model, runs_kit)
+    store, record = Store(execution_http.runtime), _record(lease)
     await _save(store, lease, StoredToolExecution(record))
-    async with transaction(service.runtime.storage) as session:
+    async with transaction(execution_http.runtime.storage) as session:
         await session.execute(update(ToolExecutionRow).values(lease_expires_at=func.now() - timedelta(seconds=1)))
-    assert await reconcile(service.runtime) == 1
-    assert await reconcile(service.runtime) == 0
+    assert await reconcile(execution_http.runtime) == 1
+    assert await reconcile(execution_http.runtime) == 0
     late = record.model_copy(
         update={"status": "succeeded", "completed_at": datetime.now(UTC), "result_available": True}
     )
@@ -282,12 +301,14 @@ async def test_lost_owner_is_terminal_and_late_publication_cannot_replace_it(ser
     result = await store.get(lease.thread_id, record.execution_id)
     assert result.record.status == "lost"
     assert result.result is None
-    assert len(await _deliver(service.runtime)) == 1
+    assert len(await _deliver(execution_http.runtime)) == 1
 
 
-async def test_publication_retry_commits_result_and_notification_once(service, scripted_model, runs_kit, monkeypatch):
-    _, lease = await _origin(service, scripted_model, runs_kit)
-    store, record = Store(service.runtime), _record(lease)
+async def test_publication_retry_commits_result_and_notification_once(
+    execution_http, scripted_model, runs_kit, monkeypatch
+):
+    _, lease = await _origin(execution_http, scripted_model, runs_kit)
+    store, record = Store(execution_http.runtime), _record(lease)
     await _save(store, lease, StoredToolExecution(record))
     complete = record.model_copy(
         update={
@@ -310,8 +331,8 @@ async def test_publication_retry_commits_result_and_notification_once(service, s
     await _save(store, lease, StoredToolExecution(complete, 42))
     assert attempts == 2
     assert (await store.get(lease.thread_id, record.execution_id)).result == 42
-    assert len(await _deliver(service.runtime)) == 1
-    async with transaction(service.runtime.storage) as session:
+    assert len(await _deliver(execution_http.runtime)) == 1
+    async with transaction(execution_http.runtime.storage) as session:
         assert (
             await session.scalar(
                 select(func.count()).select_from(InboxEntryRow).where(InboxEntryRow.kind == "tool_result")
@@ -320,9 +341,9 @@ async def test_publication_retry_commits_result_and_notification_once(service, s
         )
 
 
-async def test_admission_requires_current_attempt_and_matching_thread(service, scripted_model, runs_kit):
-    _, lease = await _origin(service, scripted_model, runs_kit)
-    store, record = Store(service.runtime), _record(lease)
+async def test_admission_requires_current_attempt_and_matching_thread(execution_http, scripted_model, runs_kit):
+    _, lease = await _origin(execution_http, scripted_model, runs_kit)
+    store, record = Store(execution_http.runtime), _record(lease)
     with pytest.raises(ToolExecutionAdmissionRejected):
         await _save(store, replace(lease, token="stale"), StoredToolExecution(record))
     with pytest.raises(LeaseLost):
@@ -330,14 +351,14 @@ async def test_admission_requires_current_attempt_and_matching_thread(service, s
     assert await store.get(lease.thread_id, record.execution_id) is None
 
 
-async def test_admission_waits_for_thread_before_locking_run(service, scripted_model, runs_kit, monkeypatch):
+async def test_admission_waits_for_thread_before_locking_run(execution_http, scripted_model, runs_kit, monkeypatch):
     from a13n_service.infra.db import lock, short_session
     from a13n_service.runs import attempts
     from a13n_service.runs.tables import RunRow, ThreadRow
     from sqlalchemy import text
 
-    _, lease = await _origin(service, scripted_model, runs_kit)
-    store, record = Store(service.runtime), _record(lease)
+    _, lease = await _origin(execution_http, scripted_model, runs_kit)
+    store, record = Store(execution_http.runtime), _record(lease)
     entered = asyncio.Event()
     admission_pid = None
     native_lock = attempts.lock
@@ -351,14 +372,14 @@ async def test_admission_waits_for_thread_before_locking_run(service, scripted_m
 
     monkeypatch.setattr(attempts, "lock", observe_lock)
     async with asyncio.timeout(5), asyncio.TaskGroup() as tasks:
-        async with transaction(service.runtime.storage) as session:
+        async with transaction(execution_http.runtime.storage) as session:
             await lock(session, ThreadRow, lease.thread_id)
             holder_pid = await session.scalar(text("SELECT pg_backend_pid()"))
             admission = tasks.create_task(_save(store, lease, StoredToolExecution(record)))
             await entered.wait()
             # Wait for real database contention, then exercise the poller's Thread → Run suffix.
             while True:
-                async with short_session(service.runtime.storage) as observation:
+                async with short_session(execution_http.runtime.storage) as observation:
                     blocked = await observation.scalar(
                         text("SELECT :holder = ANY(pg_blocking_pids(:admission))"),
                         {"holder": holder_pid, "admission": admission_pid},
@@ -957,13 +978,13 @@ async def test_published_result_keeps_only_fenced_cleanup_authority(service, scr
 
 @pytest.mark.parametrize(("sequential", "legacy_json"), [(False, False), (True, True)])
 async def test_original_ordering_intent_uses_durable_column_including_legacy_json(
-    service, scripted_model, runs_kit, sequential, legacy_json
+    execution_http, scripted_model, runs_kit, sequential, legacy_json
 ):
-    _, lease = await _origin(service, scripted_model, runs_kit)
-    store = Store(service.runtime)
+    _, lease = await _origin(execution_http, scripted_model, runs_kit)
+    store = Store(execution_http.runtime)
     record = _record(lease).model_copy(update={"sequential": sequential})
     await _save(store, lease, StoredToolExecution(record))
-    async with transaction(service.runtime.storage) as session:
+    async with transaction(execution_http.runtime.storage) as session:
         row = await session.get_one(ToolExecutionRow, record.execution_id)
         assert row.sequential is sequential
         assert row.record["sequential"] is sequential
