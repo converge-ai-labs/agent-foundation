@@ -30,7 +30,9 @@ export function ModelDescriptionField({
         rows={3}
         maxLength={2048}
         value={value}
-        placeholder={t("Optional")}
+        placeholder={t(
+          "Describe the tasks this model is best for, such as fast exploration or deep coding.",
+        )}
         onChange={(event) => onChange(event.target.value)}
       />
     </FormField>

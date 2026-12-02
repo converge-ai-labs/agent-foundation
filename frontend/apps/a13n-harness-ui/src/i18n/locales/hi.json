@@ -4088,5 +4088,6 @@
   "Always available for subagents": "सबएजेंट के लिए हमेशा उपलब्ध",
   "This model is outside the allowed list. This subagent can run only when the chat uses that model.": "यह मॉडल अनुमत सूची में नहीं है। यह सबएजेंट तभी चल सकता है जब चैट इसी मॉडल का उपयोग करे।",
   "Manage allowed models": "अनुमत मॉडल प्रबंधित करें",
-  "Add agent": "एजेंट जोड़ें"
+  "Add agent": "एजेंट जोड़ें",
+  "Used when no default agent is selected": "कोई डिफ़ॉल्ट एजेंट न चुने जाने पर इस्तेमाल होता है"
 }

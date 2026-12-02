@@ -1,3 +1,4 @@
+import { PlusIcon } from "@phosphor-icons/react";
 import { useState } from "react";
 import {
   ChoiceField,
@@ -186,6 +187,13 @@ export function DynamicSubagentsSettings({
                   <SearchPicker
                     label={t("Add allowed model")}
                     placeholder={t("Add model")}
+                    placeholderIcon={
+                      <PlusIcon
+                        size={14}
+                        className="shrink-0 text-muted-foreground"
+                        aria-hidden="true"
+                      />
+                    }
                     emptyMessage={t("No additional models available.")}
                     popupClassName={modelPopupWidth}
                     disabled={!!modelPending || !options.length}

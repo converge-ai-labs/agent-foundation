@@ -1,6 +1,13 @@
 import { useState } from "react";
 import { isSeq } from "yaml";
-import { ArrowBendDownRightIcon, RobotIcon } from "@phosphor-icons/react";
+import {
+  ArrowBendDownRightIcon,
+  CompassIcon,
+  GitDiffIcon,
+  PlayCircleIcon,
+  PlusIcon,
+  RobotIcon,
+} from "@phosphor-icons/react";
 import {
   Badge,
   FormField,
@@ -207,6 +214,13 @@ export function AgentPolicyFields({
     <SearchPicker
       label={label}
       placeholder={label}
+      placeholderIcon={
+        <PlusIcon
+          size={14}
+          className="shrink-0 text-muted-foreground"
+          aria-hidden="true"
+        />
+      }
       emptyMessage={t("No more options available")}
       groups={[{ label, options }]}
       onValueChange={onValueChange}
@@ -217,16 +231,19 @@ export function AgentPolicyFields({
   const roles = [
     {
       id: "code-reviewer",
+      Icon: GitDiffIcon,
       name: t("Code reviewer"),
       description: t("Review changes for correctness and material risks."),
     },
     {
       id: "executor",
+      Icon: PlayCircleIcon,
       name: t("Executor"),
       description: t("Carry out an independent task and report the result."),
     },
     {
       id: "explorer",
+      Icon: CompassIcon,
       name: t("Explorer"),
       description: t(
         "Trace unfamiliar code and find relevant implementation details.",
@@ -315,6 +332,7 @@ export function AgentPolicyFields({
                     id: inherit,
                     name: currentAgent.label,
                     icon: currentAgent.icon,
+                    description: t("Used when no default agent is selected"),
                     isDefault: !defaultAgent,
                     onToggleDefault: defaultAgent
                       ? () => updateAgents(allowedAgents, "")
@@ -354,14 +372,25 @@ export function AgentPolicyFields({
           />
         </SettingsRow>
         <div className="grid gap-1">
-          <div className="text-sm font-medium">{t("Instance roles")}</div>
+          <div className="pt-3 pb-1 text-sm font-medium">
+            {t("Instance roles")}
+          </div>
           <p className="text-xs text-muted-foreground">
             {t("These built-in roles are available to each root agent.")}
           </p>
           {roles.map((role) => (
             <SettingsRow
               key={role.id}
-              label={role.name}
+              label={
+                <span className="inline-flex items-center gap-2">
+                  <role.Icon
+                    size={16}
+                    className="shrink-0 text-muted-foreground"
+                    aria-hidden="true"
+                  />
+                  {role.name}
+                </span>
+              }
               description={role.description}
               controlId={`role-${role.id}`}
             >

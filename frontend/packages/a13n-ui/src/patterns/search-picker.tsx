@@ -46,6 +46,7 @@ type GroupedOption = SearchOption & { group: string };
 export function SearchPicker({
   label,
   placeholder,
+  placeholderIcon,
   emptyMessage,
   groups,
   value,
@@ -62,6 +63,7 @@ export function SearchPicker({
 }: {
   label: string;
   placeholder: string;
+  placeholderIcon?: ReactNode;
   emptyMessage: string;
   groups: readonly SearchGroup[];
   value?: string;
@@ -105,7 +107,7 @@ export function SearchPicker({
           aria-describedby={describedBy}
         >
           <span className="flex min-w-0 items-center gap-2">
-            {selected?.icon}
+            {selected ? selected.icon : placeholderIcon}
             <SelectValue placeholder={placeholder} />
           </span>
         </SelectTrigger>
@@ -187,7 +189,7 @@ export function SearchPicker({
         render={<SelectButton />}
       >
         <span className="flex w-full min-w-0 items-center gap-2">
-          {selected?.icon}
+          {selected ? selected.icon : placeholderIcon}
           <span className="min-w-0 flex-1 truncate">
             <ComboboxValue placeholder={placeholder} />
           </span>

@@ -5017,5 +5017,6 @@
   "Reload the model to save your description against its latest version.": "Reload the model to save your description against its latest version.",
   "Choose which models this agent can use for dynamic subagents.": "Choose which models this agent can use for dynamic subagents.",
   "No models selected.": "No models selected.",
-  "Choose a non-realtime model as the default for subagents.": "Choose a non-realtime model as the default for subagents."
+  "Choose a non-realtime model as the default for subagents.": "Choose a non-realtime model as the default for subagents.",
+  "Describe the tasks this model is best for, such as fast exploration or deep coding.": "Describe the tasks this model is best for, such as fast exploration or deep coding."
 }

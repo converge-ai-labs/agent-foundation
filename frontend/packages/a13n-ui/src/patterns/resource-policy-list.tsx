@@ -62,6 +62,7 @@ export function ResourcePolicyList({
           {rows.map((row) => {
             const canEdit =
               !readOnly && row.onEditDescription && !row.unavailable;
+            const hasDescription = Boolean(row.description?.trim());
             const canSetDefault =
               !readOnly &&
               row.onToggleDefault &&
@@ -101,12 +102,16 @@ export function ResourcePolicyList({
                         size="sm"
                         className="gap-1 rounded-full"
                       >
-                        <StarIcon weight="fill" aria-hidden="true" />
+                        <StarIcon
+                          weight="fill"
+                          className="text-[var(--a13n-signal)]"
+                          aria-hidden="true"
+                        />
                         {labels.defaultBadge}
                       </Badge>
                     )}
                   </div>
-                  {row.description?.trim() ? (
+                  {hasDescription ? (
                     <p
                       className="mt-0.5 line-clamp-3 whitespace-pre-line text-xs leading-relaxed text-muted-foreground [overflow-wrap:anywhere]"
                       title={row.description}
@@ -114,12 +119,24 @@ export function ResourcePolicyList({
                       {row.description}
                     </p>
                   ) : canEdit ? (
-                    <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+                    <button
+                      type="button"
+                      className="mt-0.5 inline-flex min-w-0 items-center gap-1.5 rounded-sm text-left text-xs leading-relaxed text-muted-foreground hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+                      aria-label={`${labels.editDescription(row.name)}: ${labels.missingDescription}`}
+                      onClick={row.onEditDescription}
+                    >
+                      <PencilSimpleIcon
+                        size={12}
+                        className="shrink-0"
+                        aria-hidden="true"
+                      />
                       {labels.missingDescription}
-                    </p>
+                    </button>
                   ) : null}
                 </div>
-                {(canSetDefault || canEdit || canRemove) && (
+                {(canSetDefault ||
+                  (canEdit && hasDescription) ||
+                  canRemove) && (
                   <div className="-mt-0.5 flex gap-0.5 pointer-coarse:gap-1">
                     {canSetDefault && (
                       <Button
@@ -142,7 +159,7 @@ export function ResourcePolicyList({
                         <StarIcon weight={row.isDefault ? "fill" : "regular"} />
                       </Button>
                     )}
-                    {canEdit && (
+                    {canEdit && hasDescription && (
                       <Button
                         variant="ghost"
                         size="icon-xs"

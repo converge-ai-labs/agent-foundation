@@ -379,7 +379,12 @@ export function AgentFields({
             )}
             <small>
               {t("Appended when this Agent runs as a root.")}{" "}
-              <Link to="/settings/agents">{t("Manage instance roles")}</Link>
+              <Link
+                to="/settings/agents"
+                className="underline underline-offset-2"
+              >
+                {t("Manage instance roles")}
+              </Link>
             </small>
           </div>
         )}
