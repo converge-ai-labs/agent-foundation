@@ -77,7 +77,7 @@ function ArchivedThreadItem({ row }: { row: Schema<"ThreadActivityView"> }) {
                 variant="destructive-outline"
                 size="xs"
                 aria-label={t("Delete {{title}}", { title })}
-                disabled={disabled}
+                disabled={restore.isPending}
                 onClick={() => setDeleting(true)}
               >
                 {t("Delete")}
