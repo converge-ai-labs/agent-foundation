@@ -23,12 +23,7 @@ import {
 } from "a13n-ui";
 import {
   CaretDownIcon,
-  RobotIcon,
-  ChartBarIcon,
-  CalendarIcon,
-  LightningIcon,
   KeyIcon,
-  PuzzlePieceIcon,
   type Icon as PhosphorIcon,
   ListIcon,
   SidebarSimpleIcon,
@@ -44,13 +39,9 @@ import {
 import { useTranslation } from "react-i18next";
 import { NavLink, Outlet, useLocation } from "react-router";
 import { Loading } from "../shared/feedback";
+import { appIcons } from "../app-plugins/navigation-icons";
 import { useAppPlugins } from "../app-plugins/registry";
-import {
-  appText,
-  type AppNavigationIcon,
-  type LoadedApp,
-  type AppPage,
-} from "../app-plugins/types";
+import { appText, type LoadedApp, type AppPage } from "../app-plugins/types";
 import { SessionRouteLoading } from "../features/conversations/session-feedback";
 import { routeSkeleton } from "./navigation";
 import { AccountMenu } from "./account-menu";
@@ -64,9 +55,11 @@ function PageOutlet() {
   const { pathname } = useLocation();
   // Route transitions to a known destination keep its layout while it loads.
   const skeleton = routeSkeleton(pathname);
-  const session = /\/sessions\/(?!new(?:\/|$))[^/]+/.test(pathname);
+  const session = /^\/workspace\/[^/]+\/sessions\/(?!new(?:\/|$))[^/]+/.test(
+    pathname,
+  );
   return (
-    <main id="main-content" className="min-h-0 min-w-0 flex-1">
+    <main id="main-content" tabIndex={-1} className="min-h-0 min-w-0 flex-1">
       <Suspense
         fallback={
           session ? (
@@ -290,7 +283,7 @@ function WorkspaceNavigation({
                       base={base}
                       pathname={pathname}
                       rail={rail}
-                      language={i18n.language}
+                      language={i18n.resolvedLanguage ?? i18n.language}
                       onNavigate={close}
                       expandSidebar={() => onCollapsedChange(false)}
                     />
@@ -316,7 +309,7 @@ function WorkspaceNavigation({
           <AccountMenu onNavigate={close} compact={rail} />
         </SidebarFooter>
       </Sidebar>
-      <SidebarInset className="h-dvh min-w-0">
+      <SidebarInset render={<div />} className="h-dvh min-w-0">
         <div className="flex shrink-0 px-(--console-page-gutter) pt-4 lg:hidden">
           <Button
             variant="ghost"
@@ -333,14 +326,6 @@ function WorkspaceNavigation({
     </>
   );
 }
-
-const appIcons: Record<AppNavigationIcon, PhosphorIcon> = {
-  puzzle: PuzzlePieceIcon,
-  robot: RobotIcon,
-  chart: ChartBarIcon,
-  calendar: CalendarIcon,
-  lightning: LightningIcon,
-};
 
 function AppNavigation({
   app,

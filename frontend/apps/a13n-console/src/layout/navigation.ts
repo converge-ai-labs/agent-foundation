@@ -73,6 +73,7 @@ export function routeSkeleton(
   pathname: string,
 ): { variant: "page" | "detail"; columns: number } | undefined {
   const tail = pathname.replace(/^\/[^/]+\/[^/]+/, "");
+  if (tail.startsWith("/apps/")) return { variant: "page", columns: 4 };
   const lists: Record<string, number> = {
     "/api-keys": 4,
     "/agents": 4,

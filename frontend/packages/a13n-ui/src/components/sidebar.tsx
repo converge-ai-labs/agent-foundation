@@ -177,19 +177,23 @@ export function Sidebar({
 
 export function SidebarInset({
   className,
+  render,
   ...props
-}: React.ComponentProps<"main">): React.ReactElement {
-  return (
-    <main
-      className={cn(
-        "relative flex w-full flex-1 flex-col bg-background",
-        "md:peer-data-[variant=inset]:m-2 md:peer-data-[variant=inset]:ms-0 md:peer-data-[variant=inset]:rounded-xl md:peer-data-[variant=inset]:shadow-sm/5",
-        className,
-      )}
-      data-slot="sidebar-inset"
-      {...props}
-    />
-  );
+}: useRender.ComponentProps<"main">): React.ReactElement {
+  const defaultProps = {
+    className: cn(
+      "relative flex w-full flex-1 flex-col bg-background",
+      "md:peer-data-[variant=inset]:m-2 md:peer-data-[variant=inset]:ms-0 md:peer-data-[variant=inset]:rounded-xl md:peer-data-[variant=inset]:shadow-sm/5",
+      className,
+    ),
+    "data-slot": "sidebar-inset",
+  };
+
+  return useRender({
+    defaultTagName: "main",
+    props: mergeProps(defaultProps, props),
+    render,
+  });
 }
 
 export function SidebarInput({
