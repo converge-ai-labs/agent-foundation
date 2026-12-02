@@ -77,7 +77,7 @@ it("anchors off-page owners, counts only live workers and ignores old evidence a
     coordinator_thread_id: "owner",
     root_activity: { state: "running" },
   });
-  const { observed, ownerIds } = reconcileNavigationRows(
+  const { observed, ownerIds, anchoredOwnerIds } = reconcileNavigationRows(
     [{ rows: [{ thread: worker }], observedAt: 6 }],
     new Map(),
     included,
@@ -86,6 +86,7 @@ it("anchors off-page owners, counts only live workers and ignores old evidence a
     () => false,
   );
   expect([...ownerIds]).toEqual(["owner"]);
+  expect([...anchoredOwnerIds]).toEqual(["owner"]);
   const projection = projectNavigationOwners(
     observed,
     ownerIds,
@@ -98,7 +99,7 @@ it("anchors off-page owners, counts only live workers and ignores old evidence a
   expect(
     groupProjectNavigationRows(
       observed.values(),
-      ownerIds,
+      anchoredOwnerIds,
       projection.activeWorkerCounts,
       () => false,
     ).activeRows.map((row) => row.thread.thread_id),
@@ -122,11 +123,70 @@ it("anchors off-page owners, counts only live workers and ignores old evidence a
   expect(
     groupProjectNavigationRows(
       observed.values(),
-      ownerIds,
+      anchoredOwnerIds,
       idle.activeWorkerCounts,
       () => false,
     ).recentRows.map((row) => row.thread.thread_id),
   ).toEqual(["owner"]);
+});
+
+it("drops archived owners of idle unselected workers and excludes archived rows from unread counts", () => {
+  const archivedOwner = thread("archived-owner", {
+    role: "coordinator",
+    archived: true,
+    unread: true,
+    read_state_version: 2,
+  });
+  const idleWorker = thread("idle-worker", {
+    role: "worker",
+    coordinator_thread_id: "archived-owner",
+  });
+  const { observed, ownerIds, anchoredOwnerIds } = reconcileNavigationRows(
+    [{ rows: [{ thread: idleWorker }], observedAt: 5 }],
+    new Map([["archived-owner", { thread: archivedOwner, observedAt: 6 }]]),
+    included,
+    undefined,
+    0,
+    (id) => id === "archived-owner",
+  );
+  expect([...ownerIds]).toEqual(["archived-owner"]);
+  expect([...anchoredOwnerIds]).toEqual([]);
+  expect(observed.has("archived-owner")).toBe(false);
+  projectNavigationOwners(observed, ownerIds, [archivedOwner], 7, included);
+  const grouped = groupProjectNavigationRows(
+    observed.values(),
+    anchoredOwnerIds,
+    new Map(),
+    (id) => id === "archived-owner",
+  );
+  expect(grouped.activeRows).toEqual([]);
+  expect(grouped.unreadRows).toEqual([]);
+  expect(grouped.recentRows).toEqual([]);
+  expect(grouped.unreadCount).toBe(0);
+  // Even when anchored for an active worker, an archived owner does not count as unread.
+  const anchored = groupProjectNavigationRows(
+    observed.values(),
+    new Set(["archived-owner"]),
+    new Map([["archived-owner", 1]]),
+    (id) => id === "archived-owner",
+  );
+  expect(anchored.activeRows.map((row) => row.thread.thread_id)).toEqual([
+    "archived-owner",
+  ]);
+  expect(anchored.unreadCount).toBe(0);
+});
+
+it("surfaces a restored read selected chat immediately when detail and tracker observe it in the same millisecond", () => {
+  const restored = thread("restored", { archived: false, unread: false });
+  const { observed } = reconcileNavigationRows(
+    [],
+    new Map([["restored", { thread: restored, observedAt: 100 }]]),
+    included,
+    restored,
+    100,
+    () => false,
+  );
+  expect(observed.get("restored")?.thread).toBe(restored);
 });
 
 it("caps only read history while retaining busy, unread and selected-owner rows", () => {

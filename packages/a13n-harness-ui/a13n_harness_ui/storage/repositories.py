@@ -641,6 +641,23 @@ class ThreadRepository:
             )
             return {row.worker_thread_id: row.coordinator_thread_id for row in rows}
 
+    async def active_worker_owners(self, active_thread_ids: Iterable[str]) -> set[str]:
+        """Return Coordinator Thread IDs that own at least one unarchived active worker."""
+        ids = tuple(set(active_thread_ids))
+        if not ids:
+            return set()
+        async with short_session(self._sessions) as session:
+            rows = await session.scalars(
+                select(CoordinatorWorkerRecord.coordinator_thread_id)
+                .join(ThreadRecord, ThreadRecord.thread_id == CoordinatorWorkerRecord.worker_thread_id)
+                .where(
+                    CoordinatorWorkerRecord.worker_thread_id.in_(ids),
+                    ThreadRecord.archived.is_(False),
+                )
+                .distinct()
+            )
+            return set(rows)
+
     async def coordinator_worker_ids(self, coordinator_thread_id: str) -> tuple[str, ...]:
         async with short_session(self._sessions) as session:
             return tuple(

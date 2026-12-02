@@ -46,24 +46,27 @@ export function reconcileNavigationRows(
     }
     if (
       observed.has(thread.thread_id) ||
-      (thread.role !== "worker" && isUnread(thread.thread_id))
+      (!thread.archived &&
+        thread.role !== "worker" &&
+        isUnread(thread.thread_id))
     )
       observed.set(thread.thread_id, { ...row, thread, observedAt });
   }
-  if (
-    selected &&
-    included(selected) &&
-    selectedUpdatedAt >
-      Math.max(
-        observed.get(selected.thread_id)?.observedAt ?? -1,
-        results.get(selected.thread_id)?.observedAt ?? -1,
-      )
-  ) {
-    observed.set(selected.thread_id, {
-      ...observed.get(selected.thread_id),
-      thread: selected,
-      observedAt: selectedUpdatedAt,
-    });
+  if (selected && included(selected)) {
+    const existing = observed.get(selected.thread_id);
+    const resultObservedAt = results.get(selected.thread_id)?.observedAt ?? -1;
+    if (
+      existing
+        ? selectedUpdatedAt >
+          Math.max(existing.observedAt ?? -1, resultObservedAt)
+        : selectedUpdatedAt >= resultObservedAt
+    ) {
+      observed.set(selected.thread_id, {
+        ...existing,
+        thread: selected,
+        observedAt: selectedUpdatedAt,
+      });
+    }
   }
   // Metadata/activity responses can arrive after a read-state mutation. Their
   // request timestamp does not supersede that independent durable revision.
@@ -88,7 +91,20 @@ export function reconcileNavigationRows(
       .filter((row) => !row.thread.archived && row.thread.coordinator_thread_id)
       .map((row) => row.thread.coordinator_thread_id!),
   );
-  return { observed, ownerIds };
+  // Idle unselected workers still surface unarchived off-page owners, but must
+  // never keep an archived Coordinator visible in default navigation lists.
+  const anchoredOwnerIds = new Set(
+    [...observed.values()]
+      .filter(
+        (row) =>
+          !row.thread.archived &&
+          row.thread.coordinator_thread_id &&
+          (row.thread.root_activity.state !== "inactive" ||
+            row.thread.thread_id === selected?.thread_id),
+      )
+      .map((row) => row.thread.coordinator_thread_id!),
+  );
+  return { observed, ownerIds, anchoredOwnerIds };
 }
 
 export function projectNavigationOwners(
@@ -132,7 +148,7 @@ export function projectNavigationOwners(
 
 export function groupProjectNavigationRows(
   observed: Iterable<NavigationRow>,
-  ownerIds: ReadonlySet<string>,
+  anchoredOwnerIds: ReadonlySet<string>,
   activeWorkerCounts: ReadonlyMap<string, number>,
   isUnread: (id: string) => boolean,
 ) {
@@ -141,9 +157,10 @@ export function groupProjectNavigationRows(
   const recentRows: NavigationRow[] = [];
   let unreadCount = 0;
   for (const row of observed) {
-    if (row.thread.archived && !ownerIds.has(row.thread.thread_id)) continue;
+    if (row.thread.archived && !anchoredOwnerIds.has(row.thread.thread_id))
+      continue;
     if (row.thread.role === "worker") continue;
-    const unread = isUnread(row.thread.thread_id);
+    const unread = !row.thread.archived && isUnread(row.thread.thread_id);
     if (unread) unreadCount++;
     (row.thread.root_activity.state !== "inactive" ||
     (row.thread.role === "coordinator" &&

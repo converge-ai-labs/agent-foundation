@@ -464,7 +464,7 @@ function ProjectGroup({
   });
   const {
     observed,
-    ownerIds,
+    anchoredOwnerIds,
     activeWorkerCounts,
     ownersWithObservedWorkers,
     tracker,
@@ -479,7 +479,7 @@ function ProjectGroup({
   const { activeRows, unreadRows, recentRows, unreadCount } =
     groupProjectNavigationRows(
       observed.values(),
-      ownerIds,
+      anchoredOwnerIds,
       activeWorkerCounts,
       (id) => tracker?.isUnread(id) ?? false,
     );

@@ -241,6 +241,14 @@ class TerminalProjectionService:
         latest = await self._root_runs.latest_summaries(thread_ids)
         counts, running = await self._store.child_executions.status_counts_for_roots(thread_ids)
         active_child_ids = await self._children.active_execution_ids()
+        active_worker_owners = (
+            await self._store.threads.active_worker_owners(await self._root_runs.active_thread_ids())
+            if any(
+                thread.role == "coordinator" and not thread.archived and (thread.unarchived_worker_count or 0) > 0
+                for thread in threads
+            )
+            else set()
+        )
 
         rows: list[ThreadActivityView] = []
         for thread, record in zip(threads, records, strict=True):
@@ -284,7 +292,7 @@ class TerminalProjectionService:
             if thread.root_activity.state is RootActivityState.inactive:
                 if decision is not None:
                     actions.append("respond")
-                if not thread.archived:
+                if not thread.archived and thread.thread_id not in active_worker_owners:
                     actions.append("archive")
             else:
                 actions.extend(thread.root_activity.available_actions)

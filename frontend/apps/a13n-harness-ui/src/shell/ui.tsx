@@ -82,11 +82,13 @@ export function SearchField({
   value,
   onChange,
   placeholder,
+  className,
 }: {
   label: string;
   value: string;
   onChange: (value: string) => void;
   placeholder?: string;
+  className?: string;
 }) {
   return (
     <Input
@@ -96,7 +98,7 @@ export function SearchField({
       value={value}
       onChange={(event) => onChange(event.target.value)}
       autoComplete="off"
-      className={styles.search}
+      className={className ? `${styles.search} ${className}` : styles.search}
     />
   );
 }

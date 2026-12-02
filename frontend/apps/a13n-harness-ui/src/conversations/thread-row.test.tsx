@@ -21,11 +21,13 @@ import { TransportContext } from "../transport/context";
 import { createTransport, type Schema } from "../transport/client";
 let requests: Request[];
 let fail: boolean;
+let mountedThread: Schema<"ThreadSummary"> | undefined;
 let queries: QueryClient;
 let newDrafts: NewDraftStore;
 let results: ResultTracker;
 beforeEach(() => {
   requests = [];
+  mountedThread = undefined;
   localStorage.clear();
   newDrafts = new NewDraftStore();
   results = new ResultTracker(createTransport("test", () => {}));
@@ -42,23 +44,30 @@ beforeEach(() => {
     "fetch",
     vi.fn(async (request: Request) => {
       requests.push(request.clone());
-      return new Response(
-        JSON.stringify(
-          fail
-            ? {
-                error: {
-                  message: "Chat changed. Try again after refreshing.",
-                },
-              }
-            : request.method === "DELETE"
-              ? ["thread-one"]
-              : {},
-        ),
-        {
-          status: fail ? 409 : 200,
-          headers: { "Content-Type": "application/json" },
-        },
-      );
+      let payload: unknown = {};
+      if (fail) {
+        payload = {
+          error: {
+            message: "Chat changed. Try again after refreshing.",
+          },
+        };
+      } else if (request.method === "DELETE") {
+        payload = ["thread-one"];
+      } else if (request.method === "PATCH" && mountedThread) {
+        const body = (await request.json()) as {
+          patch?: Record<string, unknown>;
+        };
+        mountedThread = {
+          ...mountedThread,
+          ...body.patch,
+          metadata_version: mountedThread.metadata_version + 1,
+        };
+        payload = mountedThread;
+      }
+      return new Response(JSON.stringify(payload), {
+        status: fail ? 409 : 200,
+        headers: { "Content-Type": "application/json" },
+      });
     }),
   );
 });
@@ -124,6 +133,7 @@ function mount({
       root_activity: { state: running ? "running" : "inactive" },
     },
   } as Schema<"ThreadActivityView">;
+  mountedThread = row.thread;
   const view = (current: typeof row, workers: number) => (
     <QueryClientProvider client={queries}>
       <TransportContext value={createTransport("test", () => {})}>
@@ -797,6 +807,37 @@ it.each(["right-click", "three-dot button"])(
     );
   },
 );
+
+it("disables archiving an unarchived Coordinator with active workers while keeping Restore available", async () => {
+  mount({ coordinator: true, activeWorkerCount: 1 });
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "Actions for Example" }));
+  expect(
+    (
+      await screen.findByRole("menuitem", { name: "Archive chat" })
+    ).getAttribute("aria-disabled"),
+  ).toBe("true");
+  cleanup();
+
+  mount({ coordinator: true, archived: true, activeWorkerCount: 1 });
+  await user.click(screen.getByRole("button", { name: "Actions for Example" }));
+  expect(
+    (
+      await screen.findByRole("menuitem", { name: "Restore chat" })
+    ).getAttribute("aria-disabled"),
+  ).toBeNull();
+});
+
+it("hides unread dots and Mark unread on anchored archived rows without clearing durable unread state", async () => {
+  const { row } = mount({ coordinator: true, archived: true, unread: true });
+  results.observe(row.thread);
+  expect(screen.queryByRole("img", { name: "New result" })).toBeNull();
+  expect(results.isUnread(row.thread.thread_id)).toBe(true);
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "Actions for Example" }));
+  await screen.findByRole("menuitem", { name: "Restore chat" });
+  expect(screen.queryByRole("menuitem", { name: "Mark unread" })).toBeNull();
+});
 
 it("previews Coordinator workers and active items, resets errors on refresh, handles races, and stops and deletes in one confirmed action", async () => {
   let workerCount = 3;

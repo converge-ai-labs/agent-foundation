@@ -49,6 +49,7 @@ export function useNavigationObservations({
         (item) =>
           item &&
           item.thread.thread_id !== "thread_bot" &&
+          !item.thread.archived &&
           item.thread.unread &&
           item.thread.role !== "worker" &&
           belongs(item.thread),
@@ -58,7 +59,7 @@ export function useNavigationObservations({
   const results = useResultObservations(matches);
   const included = (thread: Schema<"ThreadSummary">) =>
     thread.thread_id !== "thread_bot" && belongs(thread);
-  const { observed, ownerIds } = reconcileNavigationRows(
+  const { observed, ownerIds, anchoredOwnerIds } = reconcileNavigationRows(
     list.data?.pages ?? [],
     results,
     included,
@@ -67,7 +68,11 @@ export function useNavigationObservations({
     (id) => tracker?.isUnread(id) ?? false,
   );
   const owners = useThreadOwners(
-    [...ownerIds].filter((id) => !observed.has(id)),
+    [...ownerIds].filter((id) => {
+      if (observed.has(id)) return false;
+      if (anchoredOwnerIds.has(id)) return true;
+      return !results.get(id)?.thread.archived;
+    }),
     enabled,
   );
   const { activeWorkerCounts, ownersWithObservedWorkers } =
@@ -81,6 +86,7 @@ export function useNavigationObservations({
   return {
     observed,
     ownerIds,
+    anchoredOwnerIds,
     activeWorkerCounts,
     ownersWithObservedWorkers,
     tracker,
