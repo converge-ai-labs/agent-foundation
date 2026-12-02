@@ -1,5 +1,5 @@
 import type { Transport } from "../transport/client";
-import { attachmentPath } from "./attachment-thumbnail";
+import { attachmentPath } from "./attachment-path";
 import {
   classifyAttachmentPreview,
   decodeUtf8Text,

@@ -15,6 +15,14 @@ import {
 import type { Schema, Transport } from "../transport/client";
 import type { ThreadDraft } from "./draft";
 import { inlinePattern, isReadyAttachment } from "./inline-attachments";
+import {
+  composerClipboardType,
+  readComposerClipboard,
+  retainClipboardFiles,
+  type ComposerClipboard,
+} from "./composer-clipboard";
+import { ComposerClipboardImages } from "./composer-clipboard-images";
+import { clipboardHtml } from "./clipboard-image";
 import { retainedImage } from "./attachment-thumbnail";
 import { prefetchRetainedAttachment } from "./attachment-cache";
 import { isRasterImageAttachment } from "./attachment-preview-policy";
@@ -29,10 +37,11 @@ export type ComposerAttachmentView = {
   preview: (id: string, attachment?: Schema<"ThreadAttachment">) => void;
   previewLocal: (file: File) => void;
   upload: (files: File[], from: number, to: number) => void;
+  paste: (payload: ComposerClipboard, from: number, to: number) => void;
+  clipboardError: (message: string) => void;
   retry: (key: string) => void;
 };
 export const refreshAttachments = StateEffect.define<null>();
-const clipboardType = "application/x-a13n-composer";
 // CodeMirror can give an equal new widget the old DOM without calling toDOM.
 const imageDisposers = new WeakMap<HTMLElement, () => void>();
 
@@ -208,7 +217,9 @@ export function composerAttachments(
   };
   const displayText = (text: string) =>
     text.replace(inlinePattern, (_match, key: string) => `[${label(key)}]`);
+  const clipboardImages = new ComposerClipboardImages();
   const decorations = (view: EditorView) => {
+    clipboardImages.refresh(draft, context());
     const t = translate();
     const text = view.state.doc.toString();
     const tokens = [...text.matchAll(inlinePattern)];
@@ -255,6 +266,9 @@ export function composerAttachments(
         )
           this.decorations = decorations(update.view);
       }
+      destroy() {
+        clipboardImages.clear();
+      }
     },
     {
       decorations: (value) => value.decorations,
@@ -266,7 +280,7 @@ export function composerAttachments(
   );
   function copy(event: ClipboardEvent, view: EditorView, cut: boolean) {
     const range = view.state.selection.main;
-    if (range.empty || !event.clipboardData) return false;
+    if (range.empty) return false;
     let { from, to } = range;
     for (const token of view.state.doc.toString().matchAll(inlinePattern)) {
       if (from < token.index + token[0].length && to > token.index) {
@@ -275,13 +289,78 @@ export function composerAttachments(
       }
     }
     const text = view.state.sliceDoc(from, to);
-    event.clipboardData.setData("text/plain", displayText(text));
-    event.clipboardData.setData(
-      clipboardType,
-      JSON.stringify({ draft: draft.draftId ?? draft.doc.guid, text }),
-    );
+    const tokens = [...text.matchAll(inlinePattern)];
+    if (!tokens.length) return false;
     event.preventDefault();
-    if (cut) view.dispatch({ changes: { from, to }, userEvent: "delete.cut" });
+    const { transport, threadId } = context();
+    const failCut = () =>
+      context().clipboardError(
+        translate()(
+          "Couldn't cut all attachments. Your selection is unchanged.",
+        ),
+      );
+    if (!event.clipboardData) {
+      if (cut) failCut();
+      return true;
+    }
+    const files = new Map<string, File>();
+    const parts: ComposerClipboard["parts"] = [];
+    const html: Parameters<typeof clipboardHtml>[0][number][] = [];
+    const registry = draft.doc.getMap<string>("attachments");
+    let offset = 0;
+    const appendText = (value: string) => {
+      if (!value) return;
+      parts.push({ kind: "text", text: value });
+      html.push({ text: value });
+    };
+    for (const token of tokens) {
+      appendText(text.slice(offset, token.index));
+      offset = token.index + token[0].length;
+      const key = token[1];
+      const id = registry.get(key);
+      const file = draft.uploads.get(key)?.file;
+      if (!isReadyAttachment(id) && file) files.set(key, file);
+      parts.push({
+        kind: "attachment",
+        key,
+        source: isReadyAttachment(id)
+          ? { kind: "ready", id }
+          : { kind: file ? "local" : "unavailable" },
+      });
+      html.push({ label: label(key), dataUrl: clipboardImages.get(key) });
+    }
+    appendText(text.slice(offset));
+    try {
+      const ticket = retainClipboardFiles(transport, files);
+      const manifest = JSON.stringify({
+        version: 2,
+        thread: threadId,
+        draft: draft.draftId ?? draft.doc.guid,
+        ticket,
+        parts,
+      } satisfies ComposerClipboard);
+      const complete =
+        !!readComposerClipboard(manifest) &&
+        parts.every(
+          (part) =>
+            part.kind === "text" ||
+            part.source.kind === "ready" ||
+            (part.source.kind === "local" && ticket),
+        );
+      event.clipboardData.setData("text/plain", displayText(text));
+      event.clipboardData.setData(composerClipboardType, manifest);
+      const rich = clipboardHtml(html);
+      if (rich) event.clipboardData.setData("text/html", rich);
+      if (cut) {
+        if (complete) {
+          draft.undo.stopCapturing();
+          view.dispatch({ changes: { from, to }, userEvent: "delete.cut" });
+          draft.undo.stopCapturing();
+        } else failCut();
+      }
+    } catch {
+      if (cut) failCut();
+    }
     return true;
   }
   return [
@@ -322,38 +401,20 @@ export function composerAttachments(
       copy: (event, view) => copy(event, view, false),
       cut: (event, view) => copy(event, view, true),
       paste: (event, view) => {
+        const payload = readComposerClipboard(
+          event.clipboardData?.getData?.(composerClipboardType) ?? "",
+        );
+        const { from, to } = view.state.selection.main;
+        if (payload) {
+          event.preventDefault();
+          context().paste(payload, from, to);
+          return true;
+        }
         const files = Array.from(event.clipboardData?.files ?? []);
         if (files.length) {
           event.preventDefault();
-          const { from, to } = view.state.selection.main;
           context().upload(files, from, to);
           return true;
-        }
-        const internal = event.clipboardData?.getData(clipboardType);
-        if (internal) {
-          try {
-            const value: unknown = JSON.parse(internal);
-            if (
-              typeof value === "object" &&
-              value !== null &&
-              "draft" in value &&
-              value.draft === (draft.draftId ?? draft.doc.guid) &&
-              "text" in value &&
-              typeof value.text === "string" &&
-              [...value.text.matchAll(inlinePattern)].every((match) =>
-                draft.doc.getMap("attachments").has(match[1]),
-              )
-            ) {
-              event.preventDefault();
-              view.dispatch(view.state.replaceSelection(value.text), {
-                userEvent: "input.paste",
-                scrollIntoView: true,
-              });
-              return true;
-            }
-          } catch {
-            /* Fall back to ordinary clipboard text. */
-          }
         }
         return false;
       },
