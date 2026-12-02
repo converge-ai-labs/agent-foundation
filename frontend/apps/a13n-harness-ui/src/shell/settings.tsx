@@ -6,6 +6,7 @@ import {
   SettingsRow as SharedSettingsRow,
   SettingsSection as SharedSettingsSection,
 } from "a13n-ui";
+import { useTranslation } from "../i18n";
 import styles from "./settings.module.css";
 
 /** The same label/value rhythm in pages, dialogs, and compact option panels. */
@@ -16,6 +17,21 @@ export function SettingsRow(props: ComponentProps<typeof SharedSettingsRow>) {
       {...props}
       className={[styles.row, props.className].filter(Boolean).join(" ")}
     />
+  );
+}
+
+export function UnavailableSettingsRow({
+  label,
+  description,
+}: {
+  label: string;
+  description: string;
+}) {
+  const { t } = useTranslation();
+  return (
+    <SettingsRow label={label} description={description}>
+      <span className="text-muted-foreground">{t("Unavailable")}</span>
+    </SettingsRow>
   );
 }
 

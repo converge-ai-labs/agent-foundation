@@ -44,6 +44,7 @@ import { AgentFields } from "./agent-fields";
 import { ProjectFields } from "./project-fields";
 import { DeviceFields } from "./device-fields";
 import { McpAuthorityField } from "./mcp-authority";
+import { UnavailableSettingsRow } from "../shell/settings";
 
 export type RootSettingsGroup = "chats" | "agents" | "bot" | "memory";
 
@@ -444,6 +445,14 @@ export function ResourceFields({
                 preset={presetValue}
                 onChange={onChange}
               />
+              <SettingsSection variant="grouped">
+                <UnavailableSettingsRow
+                  label={t("Subagents")}
+                  description={t(
+                    "External ACP agents manage any subagents in their own runtime.",
+                  )}
+                />
+              </SettingsSection>
               <SettingsSection variant="plain" title={t("Instructions")}>
                 <Textarea
                   aria-label={t("Additional instructions")}

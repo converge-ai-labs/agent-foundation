@@ -15,6 +15,8 @@ import { MemoryRouter } from "react-router";
 import { parse } from "yaml";
 import { ResourceFields } from "./fields";
 
+const agentCatalog = vi.hoisted(() => ({ acpOnly: false }));
+
 const get = vi.hoisted(() =>
   vi.fn(async (path: string) => ({
     data:
@@ -79,11 +81,13 @@ vi.mock("../transport/context", () => ({
       agents: [
         {
           agent_id: "agent-default",
+          kind: "agent",
           name: "Default assistant",
           model_id: "model-primary",
         },
         {
           agent_id: "agent-coordinator",
+          kind: "agent",
           name: "Coordinator",
           model_id: "model-alternate",
         },
@@ -93,7 +97,7 @@ vi.mock("../transport/context", () => ({
           kind: "acp_agent",
           preset: "claude_code",
         },
-      ],
+      ].filter((agent) => !agentCatalog.acpOnly || agent.kind === "acp_agent"),
       models: [
         { model_id: "model-primary", name: "Primary", route: "openai:primary" },
         {
@@ -113,6 +117,7 @@ vi.mock("../transport/context", () => ({
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  agentCatalog.acpOnly = false;
 });
 function renderFields(
   initial: string,
@@ -747,6 +752,9 @@ it("adds models, changes or inherits the default, and configures built-in subage
   renderFields('schema_version: "1"\n', "agents");
   const user = userEvent.setup();
   expect(
+    screen.getByText("These settings apply only to native Harness agents."),
+  ).toBeTruthy();
+  expect(
     within(screen.getByRole("list", { name: "Allowed models" })).getByText(
       "Default",
     ),
@@ -785,6 +793,33 @@ it("adds models, changes or inherits the default, and configures built-in subage
   );
   await user.click(screen.getByRole("button", { name: "Remove Alternate" }));
   expect(savedSource().agent_creation).toEqual({});
+});
+
+it("keeps saved subagent policy visible but unavailable when only ACP agents are configured", async () => {
+  agentCatalog.acpOnly = true;
+  const source =
+    'schema_version: "1"\nsubagents: {dynamic: {enabled: true}, include: [explorer], max_concurrent: 4}\n';
+  renderFields(source, "agents");
+  expect(
+    screen.getByText(/Unavailable until a native Harness agent/),
+  ).toBeTruthy();
+  const dynamic = screen.getByRole("switch", {
+    name: "Let the agent create subagents",
+  });
+  const explorer = screen.getByRole("switch", {
+    name: "Explorer",
+  });
+  const limit = screen.getByRole<HTMLInputElement>("spinbutton", {
+    name: "Maximum running subagents",
+  });
+  expect(dynamic.getAttribute("aria-disabled")).toBe("true");
+  expect(explorer.getAttribute("aria-disabled")).toBe("true");
+  expect(limit.disabled).toBe(true);
+  expect(dynamic.getAttribute("aria-checked")).toBe("true");
+  expect(explorer.getAttribute("aria-checked")).toBe("true");
+  expect(limit.value).toBe("4");
+  await userEvent.setup().click(dynamic);
+  expect(screen.getByTestId("source").textContent).toBe(source);
 });
 
 it("separates all agents, selected agents and disabled creation", async () => {
@@ -980,6 +1015,22 @@ it("toggles automatic Inbox reads independently of agent posting", () => {
     inbox: { enabled: false, auto_mark_read: false },
   });
   expect(automatic.getAttribute("aria-checked")).toBe("false");
+});
+
+it("shows why Harness subagents are unavailable in the ACP agent editor", () => {
+  renderFields(
+    'schema_version: "1"\nkind: acp_agent\nid: acp-one\nname: External ACP\ncommand: mock-acp\n',
+  );
+  const row = screen
+    .getByText("Subagents")
+    .closest('[data-slot="settings-row"]') as HTMLElement;
+  expect(within(row).getByText("Unavailable")).toBeTruthy();
+  expect(
+    within(row).getByText(
+      "External ACP agents manage any subagents in their own runtime.",
+    ),
+  ).toBeTruthy();
+  expect(within(row).queryByRole("button")).toBeNull();
 });
 
 it("auto-fills ACP preset defaults and toggles Antigravity unattended permissions without manual command edits", async () => {
