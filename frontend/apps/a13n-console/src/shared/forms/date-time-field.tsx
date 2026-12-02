@@ -14,7 +14,11 @@ import { CalendarDotsIcon } from "@phosphor-icons/react";
 import { useEffect, useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import filterStyles from "./filter-popover.module.css";
-import { formatLocalDateTime, parseLocalDateTime } from "../local-date-time";
+import {
+  formatLocalDateTime,
+  localTimeHasPassed,
+  parseLocalDateTime,
+} from "../local-date-time";
 
 const hours = Array.from({ length: 24 }, (_, index) => {
   const value = String(index).padStart(2, "0");
@@ -67,9 +71,7 @@ export function DateTimeField({
   // Keep a unit selectable if it still contains a future instant.
   const isPast = (hour: number, minute: number, second: number) => {
     if (!futureOnly || !day) return false;
-    const date = new Date(day);
-    date.setHours(hour, minute, second, 0);
-    return date.getTime() <= now;
+    return localTimeHasPassed(day, [hour, minute, second], now);
   };
   const display = selected
     ? new Intl.DateTimeFormat(locale, {

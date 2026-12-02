@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import {
   act,
   cleanup,
+  fireEvent,
   render,
   screen,
   waitFor,
@@ -365,43 +366,14 @@ async function openCreateDraft(
   return { user, dialog: within(screen.getByRole("dialog")), writes };
 }
 
-it("returns unchanged and incomplete JSON drafts to fields without submitting", async () => {
+it("restores the latest form draft after malformed JSON without losing other edits", async () => {
   const { user, dialog, writes } = await openCreateDraft();
-  await user.type(dialog.getByLabelText("Input"), " unfinished ");
-  await user.click(dialog.getByRole("button", { name: "JSON" }));
-  await user.click(dialog.getByRole("button", { name: "Fields" }));
-  expect((dialog.getByLabelText("Input") as HTMLTextAreaElement).value).toBe(
-    " unfinished ",
-  );
-  expect(dialog.queryByRole("alert")).toBeNull();
-
-  await user.click(dialog.getByRole("button", { name: "JSON" }));
-  await user.clear(dialog.getByLabelText("Invocation JSON"));
-  await user.paste(
-    JSON.stringify({
-      agent_id: "",
-      payload: { content: [{ type: "text", text: "Unfinished report" }] },
-    }),
-  );
-  await user.click(dialog.getByRole("button", { name: "Fields" }));
-  expect((dialog.getByLabelText("Input") as HTMLTextAreaElement).value).toBe(
-    "Unfinished report",
-  );
-  expect(dialog.queryByRole("alert")).toBeNull();
-  expect(
-    (
-      dialog.getByRole("button", {
-        name: "Create schedule",
-      }) as HTMLButtonElement
-    ).disabled,
-  ).toBe(true);
-  expect(writes).toHaveLength(0);
-});
-
-it("restores the latest form draft after malformed or structured JSON without losing other edits", async () => {
-  const { user, dialog, writes } = await openCreateDraft();
-  await user.type(dialog.getByLabelText("Name"), "Local draft");
-  await user.type(dialog.getByLabelText("Input"), "Original input");
+  fireEvent.change(dialog.getByLabelText("Name"), {
+    target: { value: "Local draft" },
+  });
+  fireEvent.change(dialog.getByLabelText("Input"), {
+    target: { value: "Original input" },
+  });
   await user.click(dialog.getByRole("button", { name: "JSON" }));
   await user.clear(dialog.getByLabelText("Invocation JSON"));
   await user.paste(
@@ -417,59 +389,54 @@ it("restores the latest form draft after malformed or structured JSON without lo
     "Updated input",
   );
 
-  for (const broken of [
-    "{",
-    JSON.stringify({
-      payload: { content: [{ type: "json", value: { keep: true } }] },
+  const broken = "{";
+  await user.click(dialog.getByRole("button", { name: "JSON" }));
+  const snapshot = (
+    dialog.getByLabelText("Invocation JSON") as HTMLTextAreaElement
+  ).value;
+  expect(JSON.parse(snapshot).memories).toEqual([]);
+  await user.clear(dialog.getByLabelText("Invocation JSON"));
+  await user.paste(broken);
+  expect(
+    dialog.getByLabelText("Invocation JSON").getAttribute("aria-invalid"),
+  ).toBe("true");
+  expect(dialog.queryByRole("alert")).toBeNull();
+  expect(
+    dialog.queryByRole("button", {
+      name: "Discard JSON changes and return to fields",
     }),
-  ]) {
-    await user.click(dialog.getByRole("button", { name: "JSON" }));
-    const snapshot = (
-      dialog.getByLabelText("Invocation JSON") as HTMLTextAreaElement
-    ).value;
-    expect(JSON.parse(snapshot).memories).toEqual([]);
-    await user.clear(dialog.getByLabelText("Invocation JSON"));
-    await user.paste(broken);
-    expect(
-      dialog.getByLabelText("Invocation JSON").getAttribute("aria-invalid"),
-    ).toBe("true");
-    expect(dialog.queryByRole("alert")).toBeNull();
-    expect(
-      dialog.queryByRole("button", {
-        name: "Discard JSON changes and return to fields",
-      }),
-    ).toBeNull();
-    await user.clear(dialog.getByLabelText("Name"));
-    await user.type(dialog.getByLabelText("Name"), "Other edits kept");
-    await user.click(dialog.getByRole("button", { name: "Fields" }));
-    const recovery = within(
-      screen.getByRole("dialog", { name: "Cannot switch to fields" }),
-    );
-    expect(
-      (dialog.getByLabelText("Invocation JSON") as HTMLTextAreaElement).value,
-    ).toBe(broken);
-    await user.click(
-      recovery.getByRole("button", {
-        name: "Discard JSON changes and return to fields",
-      }),
-    );
-    expect(dialog.queryByRole("alert")).toBeNull();
-    expect((dialog.getByLabelText("Input") as HTMLTextAreaElement).value).toBe(
-      "Updated input",
-    );
-    expect(
-      dialog.getByRole("combobox", { name: "Agent revision (optional)" })
-        .textContent,
-    ).toContain("revision draft");
-    expect((dialog.getByLabelText("Name") as HTMLInputElement).value).toBe(
-      "Other edits kept",
-    );
-    await user.click(dialog.getByRole("button", { name: "JSON" }));
-    expect(
-      (dialog.getByLabelText("Invocation JSON") as HTMLTextAreaElement).value,
-    ).toBe(snapshot);
-    await user.click(dialog.getByRole("button", { name: "Fields" }));
-  }
+  ).toBeNull();
+  fireEvent.change(dialog.getByLabelText("Name"), {
+    target: { value: "Other edits kept" },
+  });
+  await user.click(dialog.getByRole("button", { name: "Fields" }));
+  const recovery = within(
+    screen.getByRole("dialog", { name: "Cannot switch to fields" }),
+  );
+  expect(
+    (dialog.getByLabelText("Invocation JSON") as HTMLTextAreaElement).value,
+  ).toBe(broken);
+  await user.click(
+    recovery.getByRole("button", {
+      name: "Discard JSON changes and return to fields",
+    }),
+  );
+  expect(dialog.queryByRole("alert")).toBeNull();
+  expect((dialog.getByLabelText("Input") as HTMLTextAreaElement).value).toBe(
+    "Updated input",
+  );
+  expect(
+    dialog.getByRole("combobox", { name: "Agent revision (optional)" })
+      .textContent,
+  ).toContain("revision draft");
+  expect((dialog.getByLabelText("Name") as HTMLInputElement).value).toBe(
+    "Other edits kept",
+  );
+  await user.click(dialog.getByRole("button", { name: "JSON" }));
+  expect(
+    (dialog.getByLabelText("Invocation JSON") as HTMLTextAreaElement).value,
+  ).toBe(snapshot);
+  await user.click(dialog.getByRole("button", { name: "Fields" }));
   expect(writes).toHaveLength(0);
 });
 

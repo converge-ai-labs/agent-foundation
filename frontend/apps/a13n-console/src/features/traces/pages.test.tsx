@@ -1,4 +1,5 @@
 import {
+  fireEvent,
   act,
   cleanup,
   render,
@@ -1097,29 +1098,25 @@ it("applies duration and exact USD bounds together and validates the draft", asy
   await user.click(
     screen.getByRole("button", { name: "Filter by duration or cost" }),
   );
-  await user.type(
+  fireEvent.change(
     screen.getByRole("spinbutton", { name: "Duration Minimum" }),
-    "60",
+    { target: { value: "60" } },
   );
-  await user.type(
+  fireEvent.change(
     screen.getByRole("spinbutton", { name: "Duration Maximum" }),
-    "30",
+    { target: { value: "30" } },
   );
   await user.click(screen.getByRole("button", { name: "Apply" }));
   expect(screen.getByRole("alert").textContent).toBe(
     "Minimum must not exceed maximum.",
   );
-  await user.clear(
+  fireEvent.change(
     screen.getByRole("spinbutton", { name: "Duration Maximum" }),
+    { target: { value: "120" } },
   );
-  await user.type(
-    screen.getByRole("spinbutton", { name: "Duration Maximum" }),
-    "120",
-  );
-  await user.type(
-    screen.getByRole("spinbutton", { name: "Cost Minimum" }),
-    "0.0012",
-  );
+  fireEvent.change(screen.getByRole("spinbutton", { name: "Cost Minimum" }), {
+    target: { value: "0.0012" },
+  });
   expect(
     http.GET.mock.calls.some(([path]) => path === "/api/v1/traces/search"),
   ).toBe(false);
@@ -1160,9 +1157,9 @@ it("applies duration and exact USD bounds together and validates the draft", asy
   await user.click(
     screen.getByRole("button", { name: "Filter by duration or cost" }),
   );
-  await user.type(
+  fireEvent.change(
     screen.getByRole("spinbutton", { name: "Duration Minimum" }),
-    "90",
+    { target: { value: "90" } },
   );
   await user.click(screen.getByRole("button", { name: "Cancel" }));
   expect(

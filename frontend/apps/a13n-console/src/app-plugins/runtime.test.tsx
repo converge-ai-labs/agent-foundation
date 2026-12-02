@@ -165,8 +165,8 @@ function Runtime({ path }: { path: string }) {
     </QueryClientProvider>
   );
 }
-function mount(path: string) {
-  return render(<Runtime path={path} />);
+function mount(path: string, onCaughtError?: (error: unknown) => void) {
+  return render(<Runtime path={path} />, { onCaughtError });
 }
 it("loads an enabled module into host providers, scopes requests and separates workspace caches", async () => {
   const mounted = mount("/apps/acme.reports/overview");
@@ -314,9 +314,12 @@ it("lets a contributed page edit and render measured values through the Console 
 });
 
 it("keeps core navigation usable after an App render failure", async () => {
-  vi.spyOn(console, "error").mockImplementation(() => {});
-  mount("/apps/acme.reports/failure");
+  const onCaughtError = vi.fn();
+  mount("/apps/acme.reports/failure", onCaughtError);
   await screen.findByText("App render failed");
+  expect(onCaughtError).toHaveBeenCalled();
+  for (const [error] of onCaughtError.mock.calls)
+    expect(error).toMatchObject({ message: "App render failed" });
   fireEvent.click(screen.getByRole("link", { name: "Core agents" }));
   await screen.findByRole("heading", { name: "Core agents page" });
 });
@@ -462,10 +465,13 @@ it("preserves App local state and focused input across its subroutes", async () 
   expect(document.activeElement).toBe(input);
 });
 it("recovers a failed App boundary when navigating to another subroute", async () => {
-  vi.spyOn(console, "error").mockImplementation(() => {});
-  mount("/apps/acme.reports/stateful/one");
+  const onCaughtError = vi.fn();
+  mount("/apps/acme.reports/stateful/one", onCaughtError);
   fireEvent.click(await screen.findByRole("link", { name: "Broken report" }));
   await screen.findByText("Subpage failed");
+  expect(onCaughtError).toHaveBeenCalled();
+  for (const [error] of onCaughtError.mock.calls)
+    expect(error).toMatchObject({ message: "Subpage failed" });
   fireEvent.click(screen.getByRole("link", { name: "Open report" }));
   await screen.findByRole("textbox", { name: "Report draft" });
 });

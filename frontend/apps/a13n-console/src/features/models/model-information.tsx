@@ -9,59 +9,25 @@ import {
 import { Input, SettingsSection, Switch } from "a13n-ui";
 import styles from "./models.module.css";
 import { useTranslation } from "react-i18next";
-import type { Schema } from "../../shared/api";
-
-type Characteristics = Schema["HarnessModelCharacteristics-Input"];
+import {
+  declaredCapabilities,
+  type Characteristics,
+} from "./model-characteristics";
 /** The inputs a Model can declare it reads, each with its mark. */
 export const inputCapabilities = [
-  { capability: "image_understanding", label: "Images", Icon: ImageIcon },
-  { capability: "audio_understanding", label: "Audio", Icon: WaveformIcon },
+  { capability: declaredCapabilities[0], label: "Images", Icon: ImageIcon },
+  { capability: declaredCapabilities[1], label: "Audio", Icon: WaveformIcon },
   {
-    capability: "video_understanding",
+    capability: declaredCapabilities[2],
     label: "Video files",
     Icon: FilmStripIcon,
   },
   {
-    capability: "document_understanding",
+    capability: declaredCapabilities[3],
     label: "PDF documents",
     Icon: FilePdfIcon,
   },
 ] as const;
-
-/** Characteristics as read back, in the shape a model accepts: capabilities it knows only. */
-export function characteristicsInput(
-  value?: Schema["HarnessModelCharacteristics-Output"],
-): Characteristics {
-  return {
-    ...value,
-    url_input: value?.url_input
-      ? {
-          ...value.url_input,
-          video: value.url_input.video?.flatMap((item) =>
-            item === "youtube" ? ["youtube" as const] : [],
-          ),
-        }
-      : undefined,
-    capabilities: value?.capabilities?.flatMap((item) =>
-      inputCapabilities.flatMap(({ capability }) =>
-        capability === item ? [capability] : [],
-      ),
-    ),
-  };
-}
-
-/** Seed new choices only. Saved declarations and manual PDF opt-in are untouched. */
-export function characteristicsDefaults(
-  value?: Schema["HarnessModelCharacteristics-Output"] | null,
-): Characteristics {
-  const defaults = characteristicsInput(value ?? undefined);
-  return {
-    ...defaults,
-    capabilities: defaults.capabilities?.filter(
-      (capability) => capability !== "document_understanding",
-    ),
-  };
-}
 
 /** Show declared facts, without making the reader re-enter catalog metadata. */
 export function ModelCapabilitySummary({ value }: { value: Characteristics }) {
