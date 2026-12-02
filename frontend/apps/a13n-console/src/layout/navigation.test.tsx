@@ -21,6 +21,7 @@ function render(ui: ReactNode) {
 }
 
 vi.mock("../auth/context", () => ({
+  useClient: () => ({ workspace: () => ({ GET: vi.fn() }) }),
   useAuth: () => ({
     data: { user: { value: { name: "Alex", email: "alex@example.com" } } },
     logout: vi.fn(),

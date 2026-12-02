@@ -48,6 +48,10 @@ import { AccountMenu } from "./account-menu";
 import { navigationGroups } from "./navigation";
 import { usePageTitle } from "./page-title";
 import { useAccess, useWorkspace } from "./workspace";
+import {
+  WorkspaceComposer,
+  ComposerShortcut,
+} from "../features/agents/workspace-composer";
 import { WorkspaceMenu } from "./workspace-menu";
 import styles from "./layout.module.css";
 const SIDEBAR_STATE_KEY = "a13n-console-sidebar";
@@ -86,7 +90,7 @@ function PageOutlet() {
 }
 export function Shell() {
   const location = useLocation();
-  const { workspace } = useAccess();
+  const { workspace, can } = useAccess();
   usePageTitle(workspace?.name);
   const [collapsed, setCollapsed] = useState(() => {
     try {
@@ -107,13 +111,11 @@ export function Shell() {
     /^\/[^/]+\/[^/]+\/settings(\/|$)/.test(location.pathname) ||
     /^\/settings(\/|$)/.test(location.pathname) ||
     /^\/organization\/settings(\/|$)/.test(location.pathname);
-  if (contextual)
-    return (
-      <div className="min-h-svh bg-background">
-        <PageOutlet />
-      </div>
-    );
-  return (
+  const content = contextual ? (
+    <div className="min-h-svh bg-background">
+      <PageOutlet />
+    </div>
+  ) : (
     <SidebarProvider
       mobileBreakpoint="lg"
       style={
@@ -127,6 +129,13 @@ export function Shell() {
         onCollapsedChange={updateCollapsed}
       />
     </SidebarProvider>
+  );
+  return workspace &&
+    location.pathname.startsWith(`/workspace/${workspace.id}`) &&
+    can("run") ? (
+    <WorkspaceComposer key={workspace.id}>{content}</WorkspaceComposer>
+  ) : (
+    content
   );
 }
 function WorkspaceNavigation({
@@ -210,6 +219,7 @@ function WorkspaceNavigation({
             </div>
           )}
           <WorkspaceMenu onNavigate={close} compact={rail} />
+          <ComposerShortcut compact={rail} onClick={close} />
         </SidebarHeader>
         <SidebarContent>
           <nav aria-label={t("Workspace navigation")}>

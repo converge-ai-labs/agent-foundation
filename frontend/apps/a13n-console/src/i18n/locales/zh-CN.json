@@ -4711,7 +4711,7 @@
   "Complete authorization on the provider's page. Starting again replaces the previous request.": "请在供应商页面完成授权。重新发起授权会替换之前的请求。",
   "Authorize": "授权",
   "Sessions for this agent in the selected period, sorted by spend (highest first).": "当前时间范围内该 Agent 的会话用量，按费用从高到低排列。",
-  "Ask Composer": "询问 Composer",
+  "Ask Composer": "问 Composer",
   "Help me understand usage and costs for this selection.": "帮我分析当前范围的用量与成本。",
   "Help me configure and diagnose Webhooks.": "帮我配置 Webhook 并排查投递问题。",
   "Help me manage environment credentials and check Session application.": "帮我管理环境出站凭据，并检查 Session 的应用状态。",
@@ -5005,5 +5005,13 @@
   "Replace the Cloudflare API token (optional)": "更换 Cloudflare API 令牌（可选）",
   "Service will remove this deployment’s Cloudflare resources, provider, and saved credentials.": "Service 会移除此部署的 Cloudflare 资源、供应商和已保存的凭据。",
   "Update available": "有可用更新",
-  "Local directories run on the worker. Docker uses the administrator’s engine and network settings. Cloud providers run in their own accounts, including Cloudflare Containers.": "本地目录在 Worker 上运行。Docker 使用管理员配置的引擎和网络。Cloudflare Containers 等云供应商使用各自的云账号。"
+  "Local directories run on the worker. Docker uses the administrator’s engine and network settings. Cloud providers run in their own accounts, including Cloudflare Containers.": "本地目录在 Worker 上运行。Docker 使用管理员配置的引擎和网络。Cloudflare Containers 等云供应商使用各自的云账号。",
+  "Composer": "Composer",
+  "Expand Composer": "展开 Composer",
+  "Restore side panel": "恢复侧栏",
+  "Agent Composer": "Agent Composer",
+  "Ask about this page or make a change in your workspace.": "询问当前页面，或让 Composer 帮你修改工作区配置。",
+  "Continue in the full conversation": "在完整会话中继续",
+  "Remove reference": "移除引用",
+  "Reference current page": "引用当前页面"
 }

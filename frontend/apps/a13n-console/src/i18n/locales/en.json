@@ -5005,5 +5005,13 @@
   "Replace the Cloudflare API token (optional)": "Replace the Cloudflare API token (optional)",
   "Service will remove this deployment’s Cloudflare resources, provider, and saved credentials.": "Service will remove this deployment’s Cloudflare resources, provider, and saved credentials.",
   "Update available": "Update available",
-  "Local directories run on the worker. Docker uses the administrator’s engine and network settings. Cloud providers run in their own accounts, including Cloudflare Containers.": "Local directories run on the worker. Docker uses the administrator’s engine and network settings. Cloud providers run in their own accounts, including Cloudflare Containers."
+  "Local directories run on the worker. Docker uses the administrator’s engine and network settings. Cloud providers run in their own accounts, including Cloudflare Containers.": "Local directories run on the worker. Docker uses the administrator’s engine and network settings. Cloud providers run in their own accounts, including Cloudflare Containers.",
+  "Composer": "Composer",
+  "Expand Composer": "Expand Composer",
+  "Restore side panel": "Restore side panel",
+  "Agent Composer": "Agent Composer",
+  "Ask about this page or make a change in your workspace.": "Ask about this page or make a change in your workspace.",
+  "Continue in the full conversation": "Continue in the full conversation",
+  "Remove reference": "Remove reference",
+  "Reference current page": "Reference current page"
 }

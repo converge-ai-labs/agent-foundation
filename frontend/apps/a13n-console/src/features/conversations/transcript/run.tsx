@@ -7,6 +7,7 @@ import { useTranslation } from "react-i18next";
 import { useClient } from "../../../auth/context";
 import { useWorkspace } from "../../../layout/workspace";
 import type { Schema } from "../../../shared/api";
+import { useFullPageComposer } from "../../agents/panel-context";
 import { useAgent } from "../../agents/queries";
 import { conversationQueries, runPath, type ViewLevel } from "../api";
 import { SessionBodyLoading, SessionError } from "../session-feedback";
@@ -103,6 +104,7 @@ export function RunContent({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ready, run, runIds.join(":")]);
   const { level } = useViewLevel(thread, session.data);
+  useFullPageComposer(agent.data?.preset_kind === "composer");
   // Acceptance names the live Run before the Thread stream refreshes its current pointer.
   const activeVoice = useActiveRealtimeAvailability(runId);
   const latest = activeVoice
@@ -205,7 +207,10 @@ export function RunContent({
   }
   const debugLevel = level === "debug";
   return (
-    <div className={debugLevel ? debug.page : styles.page}>
+    <div
+      className={debugLevel ? debug.page : styles.page}
+      data-composer-page={agent.data?.preset_kind === "composer" || undefined}
+    >
       <div className={debugLevel ? debug.frame : styles.page}>
         {debugLevel && <RunNavigator thread={thread} runId={runId} />}
         <RunBody

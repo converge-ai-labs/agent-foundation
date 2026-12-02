@@ -5005,5 +5005,13 @@
   "Replace the Cloudflare API token (optional)": "Cloudflare API टोकन बदलें (वैकल्पिक)",
   "Service will remove this deployment’s Cloudflare resources, provider, and saved credentials.": "Service इस डिप्लॉयमेंट के Cloudflare संसाधन, प्रदाता और सहेजे गए क्रेडेंशियल हटा देगी।",
   "Update available": "अपडेट उपलब्ध है",
-  "Local directories run on the worker. Docker uses the administrator’s engine and network settings. Cloud providers run in their own accounts, including Cloudflare Containers.": "स्थानीय डायरेक्टरी Worker पर चलती हैं। Docker, व्यवस्थापक के इंजन और नेटवर्क सेटिंग का उपयोग करता है। Cloudflare Containers सहित क्लाउड प्रदाता अपने खातों में चलते हैं।"
+  "Local directories run on the worker. Docker uses the administrator’s engine and network settings. Cloud providers run in their own accounts, including Cloudflare Containers.": "स्थानीय डायरेक्टरी Worker पर चलती हैं। Docker, व्यवस्थापक के इंजन और नेटवर्क सेटिंग का उपयोग करता है। Cloudflare Containers सहित क्लाउड प्रदाता अपने खातों में चलते हैं।",
+  "Composer": "Composer",
+  "Expand Composer": "Composer को विस्तृत करें",
+  "Restore side panel": "साइड पैनल बहाल करें",
+  "Agent Composer": "Agent Composer",
+  "Ask about this page or make a change in your workspace.": "इस पेज के बारे में पूछें या अपने वर्कस्पेस में बदलाव करें।",
+  "Continue in the full conversation": "पूरी बातचीत में जारी रखें",
+  "Remove reference": "संदर्भ हटाएँ",
+  "Reference current page": "मौजूदा पेज का संदर्भ दें"
 }
