@@ -1,14 +1,14 @@
 import { useTranslation } from "../i18n";
 import { ModelIcon, ModelIdentity } from "../shell/model-identity";
 import { reasoningModeLabel } from "./reasoning-mode-picker";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Link } from "react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { applyThreadMutation } from "./thread-updates";
 import { refreshThread } from "./refresh";
 import { refreshActivity } from "./activity-updates";
-import { Button, Checkbox } from "a13n-ui";
+import { Button, Checkbox, ModalFrame, SegmentedControl } from "a13n-ui";
 import {
   SettingsChoice as ChoiceField,
   SettingsRow,
@@ -17,7 +17,7 @@ import {
 import layout from "../shell/workbench.module.css";
 import { DebugData } from "../shell/debug";
 import { useProjects, useSelectors, useTransport } from "../transport/context";
-import { result, type Schema } from "../transport/client";
+import { ApiError, result, type Schema } from "../transport/client";
 import { ErrorNotice } from "../shell/ui";
 import {
   EnvironmentsEditor,
@@ -28,11 +28,15 @@ import styles from "./conversation.module.css";
 
 function ConfigurationSummary({
   configuration,
+  changed,
 }: {
   configuration: Schema<"ThreadConfiguration">;
+  changed?: readonly string[];
 }) {
   const { t } = useTranslation();
   const { data: catalog } = useSelectors();
+  const show = (...fields: string[]) =>
+    !changed || fields.some((field) => changed.includes(field));
   const resourceNames = (
     ids: string[] | undefined,
     resources: { resource_id: string; name: string }[] | undefined,
@@ -46,66 +50,84 @@ function ConfigurationSummary({
       .join(", ") || t("None");
   return (
     <dl className={styles.detailGrid}>
-      <div>
-        <dt>{t("Agent")}</dt>
-        <dd>
-          {catalog?.agents?.find(
-            (agent) => agent.agent_id === configuration.agent_source.id,
-          )?.name ?? configuration.agent_source.id}
-        </dd>
-      </div>
-      <div>
-        <dt>{t("Default model")}</dt>
-        <dd>
-          {configuration.default_model_id ? (
-            <ModelIdentity
-              model={catalog?.models?.find(
-                (model) => model.model_id === configuration.default_model_id,
-              )}
-              name={
-                catalog?.models?.find(
+      {show("agent_id", "agent_source") && (
+        <div>
+          <dt>{t("Agent")}</dt>
+          <dd>
+            {catalog?.agents?.find(
+              (agent) => agent.agent_id === configuration.agent_source.id,
+            )?.name ?? configuration.agent_source.id}
+          </dd>
+        </div>
+      )}
+      {show("default_model_id") && (
+        <div>
+          <dt>{t("Default model")}</dt>
+          <dd>
+            {configuration.default_model_id ? (
+              <ModelIdentity
+                model={catalog?.models?.find(
                   (model) => model.model_id === configuration.default_model_id,
-                )?.name ?? configuration.default_model_id
-              }
+                )}
+                name={
+                  catalog?.models?.find(
+                    (model) =>
+                      model.model_id === configuration.default_model_id,
+                  )?.name ?? configuration.default_model_id
+                }
+              />
+            ) : (
+              t("Follow agent model")
+            )}
+          </dd>
+        </div>
+      )}
+      {show(
+        "local_roots",
+        "environment_profile_id",
+        "environment_bindings",
+        "default_environment",
+      ) && (
+        <div className={styles.detailLongRow}>
+          <dt>{t("Environments")}</dt>
+          <dd>
+            <EnvironmentsSummary
+              value={configuration}
+              profiles={catalog?.environments}
             />
-          ) : (
-            t("Follow agent model")
-          )}
-        </dd>
-      </div>
-      <div className={styles.detailLongRow}>
-        <dt>{t("Environments")}</dt>
-        <dd>
-          <EnvironmentsSummary
-            value={configuration}
-            profiles={catalog?.environments}
-          />
-        </dd>
-      </div>
-      <div>
-        <dt>{t("Plugins")}</dt>
-        <dd>
-          {resourceNames(
-            configuration.harness_plugin_ids,
-            catalog?.harness_plugins,
-          )}
-        </dd>
-      </div>
-      <div>
-        <dt>{t("Run extensions")}</dt>
-        <dd>
-          {resourceNames(
-            configuration.environment_run_extension_ids,
-            catalog?.environment_run_extensions,
-          )}
-        </dd>
-      </div>
-      <div>
-        <dt>{t("MCP servers")}</dt>
-        <dd>
-          {resourceNames(configuration.mcp_server_ids, catalog?.mcp_servers)}
-        </dd>
-      </div>
+          </dd>
+        </div>
+      )}
+      {show("harness_plugin_ids") && (
+        <div>
+          <dt>{t("Plugins")}</dt>
+          <dd>
+            {resourceNames(
+              configuration.harness_plugin_ids,
+              catalog?.harness_plugins,
+            )}
+          </dd>
+        </div>
+      )}
+      {show("environment_run_extension_ids") && (
+        <div>
+          <dt>{t("Run extensions")}</dt>
+          <dd>
+            {resourceNames(
+              configuration.environment_run_extension_ids,
+              catalog?.environment_run_extensions,
+            )}
+          </dd>
+        </div>
+      )}
+      {show("mcp_server_ids") && (
+        <div>
+          <dt>{t("MCP servers")}</dt>
+          <dd>
+            {resourceNames(configuration.mcp_server_ids, catalog?.mcp_servers)}
+          </dd>
+        </div>
+      )}
     </dl>
   );
 }
@@ -132,50 +154,14 @@ export function ConversationConfiguration({
         }),
       ),
   });
-  const [reviewed, setReviewed] =
-    useState<Schema<"ProjectDefaultsPreview"> | null>(null);
-  const [applyEnvironments, setApplyEnvironments] = useState(false);
-  const preview = useMutation({
-    mutationFn: (environmentsOnly: boolean) =>
-      result(
-        client.GET(
-          environmentsOnly
-            ? "/api/threads/{thread_id}/project-environments"
-            : "/api/threads/{thread_id}/project-defaults",
-          {
-            params: { path: { thread_id: threadId } },
-          },
-        ),
-      ),
-    onSuccess: setReviewed,
-  });
-  const apply = useMutation({
-    mutationFn: () =>
-      result(
-        client.POST(
-          applyEnvironments
-            ? "/api/threads/{thread_id}/project-environments"
-            : "/api/threads/{thread_id}/project-defaults",
-          {
-            params: { path: { thread_id: threadId } },
-            body: {
-              expected_version: reviewed!.expected_version,
-              defaults_digest: reviewed!.defaults_digest,
-            },
-          },
-        ),
-      ),
-    onSuccess: () => {
-      setReviewed(null);
-      reconcile();
-    },
-    onError: reconcile,
-  });
+  const [selectionEdits, setSelectionEdits] = useState(false);
+  const [projectDialog, setProjectDialog] = useState(false);
+  const applyButton = useRef<HTMLButtonElement>(null);
   const data = inspection.data;
   return (
     <div className={styles.form}>
       <ErrorNotice
-        error={inspection.error || preview.error || apply.error}
+        error={inspection.error}
         retry={() => void inspection.refetch()}
       />
       {inspection.isPending && <p role="status">{t("Loading settings…")}</p>}
@@ -241,87 +227,39 @@ export function ConversationConfiguration({
                   threadId={threadId}
                   embedded
                   actionsContainer={actionsContainer}
+                  onEditsChange={setSelectionEdits}
                   configuration={data.next_run.configuration}
                 />
               )}
             </section>
           )}
           {!readOnly && data.next_run.configuration.project_id && (
-            <details className={layout.details}>
-              <summary>{t("Apply Project defaults")}</summary>
-              <p>
-                {t("Preview changes before replacing this chat’s settings.")}
-              </p>
-              <div className={styles.detailActions}>
-                <Button
-                  variant="outline"
-                  loading={preview.isPending}
-                  onClick={() => {
-                    setReviewed(null);
-                    apply.reset();
-                    setApplyEnvironments(false);
-                    preview.mutate(false);
-                  }}
-                >
-                  {t("Preview defaults")}
-                </Button>
-                <Button
-                  variant="outline"
-                  loading={preview.isPending}
-                  onClick={() => {
-                    setReviewed(null);
-                    apply.reset();
-                    setApplyEnvironments(true);
-                    preview.mutate(true);
-                  }}
-                >
-                  {t("Environments only")}
-                </Button>
-              </div>
-              <p>
-                {t(
-                  "Environment-only changes keep your Agent, model and connections.",
-                )}
-              </p>
-              {reviewed && (
-                <div className={styles.form}>
-                  <div className={styles.detailGrid}>
-                    <section>
-                      <h4>
-                        {t("Before - version {{version}}", {
-                          version: reviewed.expected_version,
-                        })}
-                      </h4>
-                      <ConfigurationSummary configuration={reviewed.current} />
-                    </section>
-                    <section>
-                      <h4>{t("After")}</h4>
-                      <ConfigurationSummary
-                        configuration={reviewed.replacement}
-                      />
-                    </section>
-                  </div>
-                  <Button
-                    loading={apply.isPending}
-                    disabled={
-                      !Object.keys(reviewed.patch).length || apply.isError
-                    }
-                    onClick={() => apply.mutate()}
-                  >
-                    {applyEnvironments
-                      ? t("Apply environments")
-                      : t("Apply defaults")}
-                  </Button>
-                  {apply.isError && (
-                    <p>
-                      {t(
-                        "Refresh and review the preview before applying. Nothing was retried.",
-                      )}
-                    </p>
+            <section>
+              <Button
+                variant="outline"
+                ref={applyButton}
+                disabled={selectionEdits}
+                onClick={() => setProjectDialog(true)}
+              >
+                {t("Apply Project defaults")}
+              </Button>
+              {selectionEdits && (
+                <p className={styles.settingsHint}>
+                  {t(
+                    "Save or discard your chat settings before applying project defaults.",
                   )}
-                </div>
+                </p>
               )}
-            </details>
+              {projectDialog && (
+                <ProjectDefaultsDialog
+                  key={threadId}
+                  threadId={threadId}
+                  onClose={() => setProjectDialog(false)}
+                  reconcile={reconcile}
+                  trigger={applyButton}
+                />
+              )}
+            </section>
           )}
           <details className={layout.details}>
             <summary>
@@ -389,16 +327,199 @@ export function ConversationConfiguration({
     </div>
   );
 }
+const projectDefaultsPaths = {
+  defaults: "/api/threads/{thread_id}/project-defaults",
+  environments: "/api/threads/{thread_id}/project-environments",
+} as const;
+
+function ProjectDefaultsDialog({
+  threadId,
+  onClose,
+  reconcile,
+  trigger,
+}: {
+  threadId: string;
+  onClose: () => void;
+  reconcile: () => void;
+  trigger: React.RefObject<HTMLButtonElement | null>;
+}) {
+  const { t } = useTranslation();
+  const { client } = useTransport();
+  type Mode = keyof typeof projectDefaultsPaths;
+  const [mode, setMode] = useState<Mode>("defaults");
+  const params = { path: { thread_id: threadId } };
+  const preview = useQuery({
+    queryKey: ["thread", threadId, "project-configuration-preview", mode],
+    queryFn: ({ signal }) =>
+      result(client.GET(projectDefaultsPaths[mode], { params, signal })),
+    refetchOnMount: "always",
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    gcTime: 0,
+    retry: false,
+  });
+  const reviewed = preview.data;
+  const apply = useMutation({
+    mutationFn: ({
+      mode,
+      reviewed,
+    }: {
+      mode: Mode;
+      reviewed: Schema<"ProjectDefaultsPreview">;
+    }) =>
+      result(
+        client.POST(projectDefaultsPaths[mode], {
+          params,
+          body: {
+            expected_version: reviewed.expected_version,
+            defaults_digest: reviewed.defaults_digest,
+          },
+        }),
+      ),
+    onSuccess: () => {
+      reconcile();
+      onClose();
+    },
+    onError: reconcile,
+  });
+  const stale = apply.error instanceof ApiError && apply.error.status === 409;
+  const changes = Object.keys(reviewed?.patch ?? {});
+  const applyLabel =
+    mode === "environments" ? t("Apply environments") : t("Apply defaults");
+  const refresh = () => {
+    apply.reset();
+    void preview.refetch();
+  };
+  return (
+    <ModalFrame
+      open
+      onOpenChange={(open) => {
+        if (!open && !apply.isPending) onClose();
+      }}
+      finalFocus={trigger}
+      title={t("Apply Project defaults")}
+      closeLabel={t("Close")}
+      size="lg"
+      footer={
+        <>
+          <Button
+            variant="outline"
+            disabled={apply.isPending}
+            onClick={onClose}
+          >
+            {t("Cancel")}
+          </Button>
+          <Button
+            loading={apply.isPending}
+            disabled={
+              !reviewed ||
+              !changes.length ||
+              preview.isFetching ||
+              !!preview.error ||
+              apply.isError
+            }
+            onClick={() => {
+              if (reviewed) apply.mutate({ mode, reviewed });
+            }}
+          >
+            {applyLabel}
+          </Button>
+        </>
+      }
+    >
+      <div className={styles.form}>
+        <SegmentedControl
+          label={t("Project settings to apply")}
+          value={mode}
+          onValueChange={(value) => {
+            apply.reset();
+            setMode(value as Mode);
+          }}
+          options={[
+            {
+              value: "defaults",
+              label: t("Defaults"),
+              disabled: apply.isPending,
+            },
+            {
+              value: "environments",
+              label: t("Environments only"),
+              disabled: apply.isPending,
+            },
+          ]}
+        />
+        {mode === "environments" && (
+          <p>
+            {t(
+              "Environments only replaces the chat’s remote environments, or clears them if the Project has none. It keeps your Agent, model and other connections.",
+            )}
+          </p>
+        )}
+        {preview.isFetching ? (
+          <p role="status">{t("Previewing changes…")}</p>
+        ) : preview.error ? (
+          <ErrorNotice error={preview.error} retry={refresh} />
+        ) : (
+          reviewed &&
+          (changes.length ? (
+            <div className={styles.detailGrid}>
+              <section>
+                <h4>
+                  {t("Before - version {{version}}", {
+                    version: reviewed.expected_version,
+                  })}
+                </h4>
+                <ConfigurationSummary
+                  configuration={reviewed.current}
+                  changed={changes}
+                />
+              </section>
+              <section>
+                <h4>{t("After")}</h4>
+                <ConfigurationSummary
+                  configuration={reviewed.replacement}
+                  changed={changes}
+                />
+              </section>
+            </div>
+          ) : (
+            <p>{t("No changes to apply.")}</p>
+          ))
+        )}
+        {apply.error && (
+          <>
+            <ErrorNotice error={apply.error} />
+            <p>
+              {stale
+                ? t(
+                    "The chat or Project defaults changed. Refresh and review the preview before applying.",
+                  )
+                : t(
+                    "Refresh and review the preview before applying. Nothing was retried.",
+                  )}
+            </p>
+            <Button variant="outline" onClick={refresh}>
+              {t("Refresh preview")}
+            </Button>
+          </>
+        )}
+      </div>
+    </ModalFrame>
+  );
+}
+
 export function ThreadSelections({
   threadId,
   configuration: current,
   embedded = false,
   actionsContainer,
+  onEditsChange,
 }: {
   threadId: string;
   configuration: Schema<"ThreadConfiguration">;
   embedded?: boolean;
   actionsContainer?: HTMLElement | null;
+  onEditsChange?: (dirty: boolean) => void;
 }) {
   const { t } = useTranslation();
   const transport = useTransport();
@@ -417,6 +538,9 @@ export function ThreadSelections({
     setBase(configuration);
     updatePatch(next);
   };
+  const dirty = Object.keys(patch).length > 0;
+  useEffect(() => onEditsChange?.(dirty), [onEditsChange, dirty]);
+  useEffect(() => () => onEditsChange?.(false), [onEditsChange]);
   const stale = base !== null && base.version !== latest.version;
   const mutation = useMutation({
     mutationFn: () =>

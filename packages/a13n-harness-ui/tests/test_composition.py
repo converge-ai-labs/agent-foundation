@@ -1113,6 +1113,22 @@ async def test_webui_collaboration_is_absent_from_reconstructed_children(tmp_pat
         assert not any(isinstance(item, ThreadCollaborationCapability) for item in child.definition.capabilities)
 
 
+async def test_only_native_root_definition_includes_quiet_output(tmp_path: Path) -> None:
+    from pydantic_ai import ToolOutput
+
+    source = await load_harness_ui_configuration(_write_source(tmp_path))
+    composition = AgentCompositionResolver(_catalog()).resolve_run(source, _selection())
+    reconstructor = AgentReconstructor(_catalog())
+    root = reconstructor.reconstruct(composition, subagent_operator=_UnusedOperator()).executable
+    linked = reconstructor.reconstruct(composition, subagent_operator=_UnusedOperator(), subagent=True).executable
+    output_types = root.definition.output_type
+    assert isinstance(output_types, list) and output_types[0] is str
+    assert isinstance(output_types[1], ToolOutput) and output_types[1].name == "finish_silently"
+    assert linked.definition.output_type is str
+    assert root.subagents
+    assert all(child.definition.output_type is str for child in root.subagents.values())
+
+
 @pytest.mark.parametrize("instructions", ["", "   \n", "Reply in Chinese; prioritize short patches."])
 async def test_system_prompt_is_always_frozen_separately_from_additions(tmp_path: Path, instructions: str) -> None:
     source = await load_harness_ui_configuration(_write_source(tmp_path))

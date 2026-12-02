@@ -277,6 +277,7 @@ beforeEach(() => {
 });
 afterEach(async () => {
   cleanup();
+  vi.useRealTimers();
   await i18n.changeLanguage("en");
   vi.unstubAllGlobals();
 });
@@ -713,6 +714,7 @@ async function chooseModel() {
 }
 
 it("shows download, verification and isolation progress; cancels and retries before saving Sandbox", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   let complete: ((value: Response) => void) | undefined;
   let phase = "downloading";
   let aborted = false;
@@ -766,21 +768,15 @@ it("shows download, verification and isolation progress; cancels and retries bef
   );
   phase = "verifying";
   fireEvent.click(screen.getByRole("button", { name: "Retry sandbox" }));
-  await waitFor(
-    () =>
-      expect(
-        screen.getAllByText("Verifying envd download…").length,
-      ).toBeGreaterThan(0),
-    { timeout: 3000 },
-  );
+  await act(() => vi.advanceTimersByTimeAsync(1000));
+  expect(
+    (await screen.findAllByText("Verifying envd download…")).length,
+  ).toBeGreaterThan(0);
   phase = "idle";
-  await waitFor(
-    () =>
-      expect(
-        screen.getAllByText("Checking Sandbox isolation…").length,
-      ).toBeGreaterThan(0),
-    { timeout: 3000 },
-  );
+  await act(() => vi.advanceTimersByTimeAsync(1000));
+  expect(
+    (await screen.findAllByText("Checking Sandbox isolation…")).length,
+  ).toBeGreaterThan(0);
   complete!(
     json({ ready: true, message: "Isolation ready", instructions: [] }),
   );

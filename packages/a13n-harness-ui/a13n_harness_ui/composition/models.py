@@ -68,7 +68,37 @@ class DependencyProvenance(CompositionModel):
     distribution_version: str | None = Field(default=None, min_length=1, max_length=128)
 
 
+class ModelCreationChoice(CompositionModel):
+    id: str
+    name: str
+    description: str = ""
+
+
+class AgentCreationChoice(CompositionModel):
+    id: str
+    name: str
+    description: str = ""
+    kind: Literal["agent", "acp_agent"]
+    model_id: str | None = None
+
+
+def task_guidance(description: str) -> str:
+    return " ".join(description.split())[:1024].rstrip()
+
+
+def creation_choice_line(
+    resource_id: str, name: str, description: str, default_id: str | None, *, detail: str | None = None
+) -> str:
+    qualifications = [value for value in (name if name != resource_id else None, detail) if value]
+    label = f"{resource_id} ({'; '.join(qualifications)})" if qualifications else resource_id
+    if resource_id == default_id:
+        label += " (default)"
+    guidance = task_guidance(description)
+    return f"- {label}: {guidance}" if guidance else f"- {label}"
+
+
 class ResolvedModelRecipe(CompositionModel):
+    description: str = Field(default="", exclude_if=lambda value: not value)
     model_id: str = Field(min_length=1, max_length=128)
     route: str = Field(min_length=3, max_length=512)
     base_model: str | None = Field(
@@ -323,6 +353,8 @@ class ResolvedRunComposition(CompositionModel):
         default_factory=AgentCreationConfiguration,
         exclude_if=lambda value: value == AgentCreationConfiguration(),
     )
+    creation_models: tuple[ModelCreationChoice, ...] = Field(default=(), exclude_if=lambda value: not value)
+    creation_agents: tuple[AgentCreationChoice, ...] = Field(default=(), exclude_if=lambda value: not value)
     subagents: SubagentsConfiguration = Field(default_factory=SubagentsConfiguration)
 
     role: Literal["ordinary", "coordinator", "worker"] | None = None

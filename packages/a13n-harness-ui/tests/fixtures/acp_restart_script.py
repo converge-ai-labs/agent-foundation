@@ -1,15 +1,30 @@
-"""ACP stdio peer that records protocol order across process replacements."""
+"""Scripted ACP frames for restart handoff tests."""
 
-import json
-import sys
-from pathlib import Path
+import asyncio
+from typing import Any
 
 
-def main() -> None:
-    journal, transport, behavior = sys.argv[1:]
-    path = Path(journal)
-    previous = [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
-    prompts = sum(item["method"] == "session/prompt" for item in previous)
+class RestartJournal:
+    def __init__(self) -> None:
+        self.frames: list[dict[str, Any]] = []
+        self.prompts = 0
+        self.changed = asyncio.Event()
+
+    def record(self, method: str, params: dict[str, Any]) -> None:
+        self.frames.append({"method": method, "params": params})
+        self.changed.set()
+
+    def protocol(self, method: str | None = None) -> list[dict[str, Any]]:
+        return [frame for frame in self.frames if method is None or frame["method"] == method]
+
+    async def wait_for_prompt(self, number: int = 1) -> None:
+        async with asyncio.timeout(10):
+            while self.prompts < number:
+                self.changed.clear()
+                await self.changed.wait()
+
+
+def restart_peer(journal: RestartJournal, transport: str, behavior: str):
     pending = None
     session_id = "restart-fixture"
     mode = {
@@ -21,23 +36,24 @@ def main() -> None:
         "options": [{"value": "chat", "name": "Chat"}, {"value": "plan", "name": "Plan"}],
     }
 
-    def send(**message):
-        print(json.dumps({"jsonrpc": "2.0", **message}), flush=True)
+    def handle(message: dict[str, Any]) -> list[dict[str, Any]]:
+        nonlocal pending
+        replies = []
 
-    def reply_text(text):
-        send(
-            method="session/update",
-            params={
-                "sessionId": session_id,
-                "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}},
-            },
-        )
+        def send(**message):
+            replies.append({"jsonrpc": "2.0", **message})
 
-    for line in sys.stdin:
-        message = json.loads(line)
+        def reply_text(text):
+            send(
+                method="session/update",
+                params={
+                    "sessionId": session_id,
+                    "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}},
+                },
+            )
+
         method, params, request_id = message["method"], message.get("params", {}), message.get("id")
-        with path.open("a") as log:
-            log.write(json.dumps({"method": method, "params": params}) + "\n")
+        journal.record(method, params)
         if method == "initialize":
             capabilities = {"loadSession": transport == "load"}
             if transport == "resume":
@@ -58,9 +74,9 @@ def main() -> None:
             assert params["configId"] == "mode" and params["value"] == "plan"
             send(id=request_id, result={"configOptions": [mode]})
         elif method == "session/prompt":
-            prompts += 1
-            if (behavior == "chained" and prompts <= 2) or (
-                prompts == 1 and behavior not in {"goal-boundary", "early"}
+            journal.prompts += 1
+            if (behavior == "chained" and journal.prompts <= 2) or (
+                journal.prompts == 1 and behavior not in {"goal-boundary", "early"}
             ):
                 pending = request_id
                 if behavior == "goal-compaction":
@@ -75,7 +91,7 @@ def main() -> None:
                             },
                         },
                     )
-                reply_text(f"Partial reply {prompts}.")
+                reply_text(f"Partial reply {journal.prompts}.")
                 send(
                     method="session/update",
                     params={
@@ -86,7 +102,7 @@ def main() -> None:
             else:
                 reply_text(
                     "ACP finished.\n[GOAL_COMPLETE]"
-                    if behavior.startswith("goal-") and prompts > 1
+                    if behavior.startswith("goal-") and journal.prompts > 1
                     else "ACP finished."
                 )
                 send(id=request_id, result={"stopReason": "end_turn"})
@@ -102,7 +118,6 @@ def main() -> None:
             pending = None
         elif request_id is not None:
             send(id=request_id, error={"code": -32601, "message": "Unimplemented fixture method"})
+        return replies
 
-
-if __name__ == "__main__":
-    main()
+    return handle

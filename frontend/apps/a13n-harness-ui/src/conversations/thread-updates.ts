@@ -74,7 +74,11 @@ export function applyThreadMutation(client: QueryClient, updated: Thread) {
       let membershipChanged = false;
       const update = (row: Schema<"ThreadActivityView">) => {
         const thread = mergeThreadSelections(row.thread, updated);
-        if (thread.starred !== row.thread.starred) membershipChanged = true;
+        if (
+          thread.starred !== row.thread.starred ||
+          thread.archived !== row.thread.archived
+        )
+          membershipChanged = true;
         return thread === row.thread ? row : { ...row, thread };
       };
       client.setQueryData(query.queryKey, {

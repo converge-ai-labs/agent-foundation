@@ -1,5 +1,12 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  fireEvent,
+  act,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 import { ApiError } from "../../service-client";
@@ -290,11 +297,10 @@ it("creates an E2B template configuration from ordinary fields without a schema-
   });
   expect((template as HTMLInputElement).value).toBe("");
   await user.clear(template);
-  await user.type(template, "my-template");
-  await user.type(
-    screen.getByRole("textbox", { name: "Name" }),
-    "Project template",
-  );
+  fireEvent.change(template, { target: { value: "my-template" } });
+  fireEvent.change(screen.getByRole("textbox", { name: "Name" }), {
+    target: { value: "Project template" },
+  });
   expect(
     screen.queryByRole("textbox", { name: "Template configuration (JSON)" }),
   ).toBeNull();
@@ -366,10 +372,9 @@ it("retains per-provider drafts and advanced JSON while switching fields", async
   expect(
     screen.queryByRole("textbox", { name: "E2B template name or ID" }),
   ).toBeNull();
-  await user.type(
-    screen.getByRole("textbox", { name: "Workspace path" }),
-    "/work/project",
-  );
+  fireEvent.change(screen.getByRole("textbox", { name: "Workspace path" }), {
+    target: { value: "/work/project" },
+  });
   await selectProvider(user, "E2B");
   expect(
     (
@@ -660,24 +665,21 @@ it("creates a connection in place, clears canceled credentials and retains the r
     .mockResolvedValueOnce({ data: { id: "envt_created" } });
   mountCreationPage();
   const user = userEvent.setup();
-  await user.type(
-    screen.getByRole("textbox", { name: "Name" }),
-    "Cloud template",
-  );
+  fireEvent.change(screen.getByRole("textbox", { name: "Name" }), {
+    target: { value: "Cloud template" },
+  });
   await user.click(await screen.findByRole("button", { name: "E2B" }));
   await user.click(screen.getByRole("button", { name: "Custom template" }));
   const recipe = screen.getByRole("textbox", {
     name: "E2B template name or ID",
   });
-  await user.clear(recipe);
-  await user.type(recipe, "custom-base");
+  fireEvent.change(recipe, { target: { value: "custom-base" } });
   // No connections exist: changing runtime must still isolate its draft.
   await user.click(screen.getByRole("tab", { name: "Own hosting" }));
   await user.click(screen.getByRole("button", { name: /Local directory/ }));
-  await user.type(
-    screen.getByRole("textbox", { name: "Workspace path" }),
-    "/local-only",
-  );
+  fireEvent.change(screen.getByRole("textbox", { name: "Workspace path" }), {
+    target: { value: "/local-only" },
+  });
   await user.click(screen.getByRole("tab", { name: "Cloud hosting" }));
   await user.click(screen.getByRole("button", { name: "E2B" }));
   expect(
@@ -691,7 +693,9 @@ it("creates a connection in place, clears canceled credentials and retains the r
   await user.click(await screen.findByRole("button", { name: "Add provider" }));
   await user.click(await screen.findByRole("button", { name: "E2B" }));
   let dialog = within(screen.getByRole("dialog"));
-  await user.type(dialog.getByLabelText("API key"), "discarded-test-key");
+  fireEvent.change(dialog.getByLabelText("API key"), {
+    target: { value: "discarded-test-key" },
+  });
   await user.click(dialog.getByRole("button", { name: "Cancel" }));
   const reopenedManagement = await screen.findByRole("dialog", {
     name: "Manage providers",
@@ -702,7 +706,9 @@ it("creates a connection in place, clears canceled credentials and retains the r
   await user.click(await screen.findByRole("button", { name: "E2B" }));
   dialog = within(screen.getByRole("dialog"));
   expect((dialog.getByLabelText("API key") as HTMLInputElement).value).toBe("");
-  await user.type(dialog.getByLabelText("API key"), "test-key");
+  fireEvent.change(dialog.getByLabelText("API key"), {
+    target: { value: "test-key" },
+  });
   await user.click(dialog.getByRole("button", { name: "Add provider" }));
   await screen.findByText("Connection rejected");
   expect(state.POST).toHaveBeenCalledTimes(1);

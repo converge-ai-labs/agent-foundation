@@ -13,16 +13,31 @@ from a13n_service.infra.ids import new_object_id
 from a13n_service.infra.platform import PLATFORM_GROUPS, PLATFORM_TOOLS
 from a13n_service.infra.telemetry import correlation_attributes
 from a13n_service.providers.traces import Span, SpanPage
+from a13n_service.resources.agents.routes import router as agents_router
+from a13n_service.resources.models.routes import router as models_router
+from a13n_service.resources.providers.routes import router as providers_router
 from a13n_service.runs.findings import analysis, preset
+from a13n_service.runs.findings.routes import router as findings_router
 from a13n_service.runs.findings.schemas import Category
+from a13n_service.runs.routes import router as runs_router
 from a13n_service.runs.schemas import Failure
 from a13n_service.runs.tables import RunRow
 from a13n_service.tenancy.authorize import BUILT_IN_ROLES, Grant, Principal
+from a13n_service.tenancy.organization_routes import router as organizations_router
 
+from .conftest import domain_http
 from .test_builtin_agents import historical_start
 
 pytestmark = pytest.mark.anyio
 TRACE = "a" * 32
+
+
+@pytest.fixture
+async def findings_http(runtime):
+    async with domain_http(
+        runtime, agents_router, models_router, providers_router, runs_router, findings_router, organizations_router
+    ) as served:
+        yield served
 
 
 def actor(service, role="admin"):
@@ -90,7 +105,8 @@ def finding(agent, run):
     }
 
 
-async def test_external_submission_review_retries_and_workspace_scope(service, scripted_model, runs_kit):
+async def test_external_submission_review_retries_and_workspace_scope(findings_http, scripted_model, runs_kit):
+    service = findings_http
     agent, run = await target(service, scripted_model, runs_kit)
     body = finding(agent, run)
     created = await service.client.post("/api/v1/findings", json=body)
@@ -124,7 +140,8 @@ async def test_external_submission_review_retries_and_workspace_scope(service, s
     assert hidden.status_code == 404
 
 
-async def test_categories_validate_persist_filter_and_bind_pagination(service, scripted_model, runs_kit):
+async def test_categories_validate_persist_filter_and_bind_pagination(findings_http, scripted_model, runs_kit):
+    service = findings_http
     from a13n_service.infra.db import short_session
     from a13n_service.runs.findings.tables import FindingRow
     from sqlalchemy import update
@@ -521,7 +538,8 @@ async def test_workspace_analysis_reviews_multiple_agents_and_excludes_finder_ru
     assert set(navigation_in(await analysis_input(service, capped.json()["run_id"]))) == {TRACE}
 
 
-async def test_analysis_needs_a_trace_backend(service, scripted_model, runs_kit):
+async def test_analysis_needs_a_trace_backend(findings_http, scripted_model, runs_kit):
+    service = findings_http
     agent, _ = await target(service, scripted_model, runs_kit)
     await service.client.post("/api/v1/finding-agent")
     unavailable = await service.client.post(
@@ -1082,8 +1100,9 @@ async def test_analysis_filters_root_metadata_before_sampling_and_freezes_select
 
 
 async def test_analysis_metadata_rejects_invalid_selectors_even_without_candidate_runs(
-    service, scripted_model, runs_kit
+    findings_http, scripted_model, runs_kit
 ):
+    service = findings_http
     agent = await runs_kit.create_agent(service, scripted_model)
     backend = Backend(service, "unused")
     service.app.state.runtime = replace(service.runtime, traces=backend)
@@ -1122,7 +1141,9 @@ async def test_analysis_metadata_rejects_invalid_selectors_even_without_candidat
     assert (await service.client.get("/api/v1/finding-analyses")).json()["items"] == []
 
 
-async def test_analysis_metadata_empty_pages_are_bounded_and_do_not_start_an_analysis(service):
+async def test_analysis_metadata_empty_pages_are_bounded_and_do_not_start_an_analysis(findings_http):
+    service = findings_http
+
     class EmptyBackend(Backend):
         async def query(self, query):
             self.requests.append(query)

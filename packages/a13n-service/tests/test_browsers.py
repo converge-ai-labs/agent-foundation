@@ -19,9 +19,13 @@ from a13n_service.providers.browser.definition import (
     ViewerGrant,
 )
 from a13n_service.providers.registry import Registry
+from a13n_service.resources.agents.routes import router as agents_router
+from a13n_service.resources.models.routes import router as models_router
+from a13n_service.resources.providers.routes import router as providers_router
 from a13n_service.runs.attempts import AttemptControl
 from a13n_service.runs.browsers import admission, control, execution, lifecycle, maintenance
 from a13n_service.runs.browsers.delivery import handbacks, require_notice
+from a13n_service.runs.browsers.routes import router as browsers_router
 from a13n_service.runs.browsers.schemas import BrowserBinding
 from a13n_service.runs.browsers.tables import (
     BrowserBlockedRow,
@@ -32,11 +36,23 @@ from a13n_service.runs.browsers.tables import (
 )
 from a13n_service.runs.claim import claim
 from a13n_service.runs.execute import execute
+from a13n_service.runs.provider_routes import router as provider_deletion_router
+from a13n_service.runs.routes import router as runs_router
 from a13n_service.runs.tables import InboxEntryRow
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import select
 
+from .conftest import domain_http
+
 pytestmark = pytest.mark.anyio
+
+
+@pytest.fixture
+async def service(runtime):
+    async with domain_http(
+        runtime, agents_router, models_router, providers_router, runs_router, browsers_router, provider_deletion_router
+    ) as served:
+        yield served
 
 
 class Inputs(BaseModel):
@@ -138,7 +154,8 @@ class Supplier:
 
 
 async def setup(service, runs_kit, *, supplier=None, supports_stop=False, **policies):
-    await runs_kit.pause_sweeps(service)
+    if any(task.get_name() == "control-sweeps" for task in service.app.state.background):
+        await runs_kit.pause_sweeps(service)
     supplier = supplier or Supplier()
 
     async def factory(config, credential, policy):

@@ -161,12 +161,11 @@ it("configures server instructions and omits the default in an MCP resource", as
   );
 });
 
-it("edits and clears title instructions in the Chat titles section", async () => {
+it("edits and clears title instructions in the Chat titles section", () => {
   renderFields(
     'schema_version: "1"\nchat_title_model: model-alternate\n',
     "chats",
   );
-  const user = userEvent.setup();
   const heading = screen.getByRole("heading", { name: "Chat titles" });
   const group = within(heading.closest("section")!);
   const instructions = group.getByRole("textbox", {
@@ -185,7 +184,7 @@ it("edits and clears title instructions in the Chat titles section", async () =>
   expect(yaml().chat_title_instructions).toBe(
     "Use English.\nPrefix with [Area].",
   );
-  await user.clear(instructions);
+  fireEvent.change(instructions, { target: { value: "" } });
   expect(yaml()).not.toHaveProperty("chat_title_instructions");
   expect(yaml().chat_title_model).toBe("model-alternate");
 });
@@ -389,19 +388,16 @@ it("keeps an empty environment-variable draft in its chosen credential mode", as
   ).toEqual({ kind: "api_key", env: "NEW_KEY" });
 });
 
-it("keeps HTTP transport selected while replacing its entire URL", async () => {
+it("keeps HTTP transport selected while replacing its entire URL", () => {
   renderFields(
     'schema_version: "1"\nkind: mcp_server\nid: mcp-one\nname: Remote\ntransport: {url: "https://old.example.test", headers: {custom: value}}\n',
   );
-  const user = userEvent.setup();
-  await user.clear(screen.getByRole("textbox", { name: "Server URL" }));
+  const url = screen.getByRole("textbox", { name: "Server URL" });
+  fireEvent.change(url, { target: { value: "" } });
   expect(
     screen.getByRole("combobox", { name: "Transport" }).textContent,
   ).toContain("Remote HTTP");
-  await user.type(
-    screen.getByRole("textbox", { name: "Server URL" }),
-    "https://new.example.test",
-  );
+  fireEvent.change(url, { target: { value: "https://new.example.test" } });
   expect(
     parse(screen.getByTestId("source").textContent ?? "").transport,
   ).toEqual({ url: "https://new.example.test", headers: { custom: "value" } });
@@ -422,10 +418,14 @@ it("keeps Project environment axes unspecified until explicitly edited", async (
     agent: "agent-main",
     default_environment: "thread-files",
   });
-  await user.click(screen.getByText("When applying to existing chats"));
   await user.click(
-    screen.getByRole("button", {
-      name: "Local only",
+    screen.getByRole("combobox", {
+      name: "Remote environments when applying Project defaults",
+    }),
+  );
+  await user.click(
+    await screen.findByRole("option", {
+      name: "Remove remote environments (local only)",
     }),
   );
   value = parse(screen.getByTestId("source").textContent ?? "");
@@ -435,13 +435,21 @@ it("keeps Project environment axes unspecified until explicitly edited", async (
     environment_bindings: [],
   });
   await user.click(
-    screen.getByRole("button", {
-      name: "Keep current",
+    screen.getByRole("combobox", {
+      name: "Remote environments when applying Project defaults",
     }),
   );
-  expect(parse(screen.getByTestId("source").textContent ?? "")).toEqual(
-    parse(initial),
+  await user.click(
+    await screen.findByRole("option", {
+      name: "Keep existing remote environments",
+    }),
   );
+  expect(
+    parse(screen.getByTestId("source").textContent ?? "").defaults,
+  ).toEqual({
+    agent: "agent-main",
+    default_environment: "thread-files",
+  });
 });
 
 it("allows the last local Project root to be removed only with Device bindings", async () => {
@@ -461,14 +469,11 @@ it("allows the last local Project root to be removed only with Device bindings",
       }) as HTMLButtonElement
     ).disabled,
   ).toBe(true);
-  fireEvent.click(screen.getByText("When applying to existing chats"));
   expect(
-    (
-      screen.getByRole("button", {
-        name: "Keep current",
-      }) as HTMLButtonElement
-    ).disabled,
-  ).toBe(true);
+    screen.queryByRole("combobox", {
+      name: "Remote environments when applying Project defaults",
+    }),
+  ).toBeNull();
 });
 
 it("removes a missing Device offline and saves its replacement default with the collection", async () => {
@@ -508,11 +513,9 @@ it("authors HTTP and reverse WebSocket Devices with credential references", asyn
     'schema_version: "1"\nkind: device\nid: device-one\nname: Build\ndevice_id: native-one\ntransport: {kind: http, configuration: {endpoint: https://device.example}}\nauthentication: {kind: api_key, env: DEVICE_TOKEN}\n';
   renderFields(initial);
   const user = userEvent.setup();
-  await user.clear(screen.getByRole("textbox", { name: "Device endpoint" }));
-  await user.type(
-    screen.getByRole("textbox", { name: "Device endpoint" }),
-    "https://build.example",
-  );
+  fireEvent.change(screen.getByRole("textbox", { name: "Device endpoint" }), {
+    target: { value: "https://build.example" },
+  });
   expect(
     parse(screen.getByTestId("source").textContent ?? "").transport
       .configuration.endpoint,
@@ -554,7 +557,6 @@ it("shows default-on memory without rewriting YAML and preserves organizer choic
       .getByRole("switch", { name: "Automatic organization" })
       .getAttribute("aria-checked"),
   ).toBe("true");
-  await user.click(screen.getByText("Memory updates"));
   expect(screen.getByTestId("source").textContent).toBe(initial);
   fireEvent.change(
     screen.getByRole("textbox", { name: "Update instructions" }),
@@ -563,6 +565,10 @@ it("shows default-on memory without rewriting YAML and preserves organizer choic
   await user.click(
     screen.getByRole("switch", { name: "Automatic organization" }),
   );
+  expect(screen.queryByRole("combobox", { name: "Update model" })).toBeNull();
+  expect(
+    screen.queryByRole("textbox", { name: "Update instructions" }),
+  ).toBeNull();
   await user.click(screen.getByRole("switch", { name: "File memory" }));
   expect(parse(screen.getByTestId("source").textContent!).memory).toEqual({
     enabled: false,
@@ -631,7 +637,6 @@ it("allows typing multiple skill directories and preserves advanced options", as
     'schema_version: "1"\nkind: agent\nid: agent-one\nname: Helper\ncapabilities:\n  - capability: skills\n    configuration: {roots: [], custom: keep}\n',
   );
   const user = userEvent.setup();
-  await user.click(screen.getByText("Capabilities", { exact: true }));
   const roots = await screen.findByRole("textbox", {
     name: "Additional skill directories",
   });
@@ -649,7 +654,6 @@ it("edits web options without replacing nested custom constraints", async () => 
     'schema_version: "1"\nkind: agent\nid: agent-one\nname: Helper\ncapabilities:\n  - capability: web\n    configuration:\n      search: {backends: [native, default], allow_domains: [example.com]}\n      download: {max_bytes: 1234}\n',
   );
   const user = userEvent.setup();
-  await user.click(screen.getByText("Capabilities", { exact: true }));
   await user.click(await screen.findByText("Web options"));
   const search = within(screen.getByRole("region", { name: "Search" }));
   await user.click(search.getByRole("switch", { name: "Native" }));
@@ -726,219 +730,142 @@ it("stores foreground waits as seconds when editing or pasting other units", () 
   expect(source().tools.execution.foreground_wait_seconds).toBe(1.5);
 });
 
-it("edits shared creation models and subagent controls through the root document", async () => {
-  renderFields('schema_version: "1"\n');
+async function choose(
+  user: ReturnType<typeof userEvent.setup>,
+  control: string,
+  option: RegExp,
+) {
+  await user.click(screen.getByRole("combobox", { name: control }));
+  await user.click(await screen.findByRole("option", { name: option }));
+}
+
+function savedSource() {
+  return parse(screen.getByTestId("source").textContent!);
+}
+
+it("adds models, changes or inherits the default, and configures built-in subagents", async () => {
+  renderFields('schema_version: "1"\n', "agents");
   const user = userEvent.setup();
-  const emptyNotice =
-    "Subagents can always use the current chat’s model. With no extra models selected, new chats and workers use their Agent’s model.";
-  expect(screen.getByText(emptyNotice)).toBeTruthy();
+  expect(
+    within(screen.getByRole("list", { name: "Allowed models" })).getByText(
+      "Default",
+    ),
+  ).toBeTruthy();
   await user.click(
     screen.getByRole("switch", { name: "Let the agent create subagents" }),
   );
-  expect(parse(screen.getByTestId("source").textContent!)).toEqual({
-    schema_version: "1",
-    subagents: { dynamic: { enabled: true } },
-  });
-  expect(screen.queryByRole("combobox", { name: "Default model" })).toBeNull();
-  await user.click(screen.getByRole("checkbox", { name: "Alternate" }));
-  expect(screen.queryByText(emptyNotice)).toBeNull();
-  expect(
-    screen.getByRole("combobox", { name: "Default model" }).textContent,
-  ).toContain("None");
-  await user.click(screen.getByRole("combobox", { name: "Default model" }));
-  expect(
-    (await screen.findAllByRole("option")).map((option) => option.textContent),
-  ).toEqual(["None", "Alternate"]);
-  await user.click(screen.getByRole("option", { name: "Alternate" }));
-  const limit = screen.getByRole("spinbutton", {
-    name: "Maximum running subagents",
-  });
-  expect((limit as HTMLInputElement).value).toBe("8");
-  fireEvent.change(limit, { target: { value: "4" } });
-  expect(parse(screen.getByTestId("source").textContent!)).toEqual({
-    schema_version: "1",
+  await user.click(screen.getByRole("switch", { name: "Explorer" }));
+  fireEvent.change(
+    screen.getByRole("spinbutton", { name: "Maximum running subagents" }),
+    { target: { value: "4" } },
+  );
+  await choose(user, "Add model", /Alternate/);
+  await user.click(
+    screen.getByRole("button", { name: "Set Alternate as default" }),
+  );
+  expect(savedSource()).toMatchObject({
     agent_creation: {
       allowed_models: ["model-alternate"],
       default_model: "model-alternate",
     },
     subagents: {
-      dynamic: {
-        enabled: true,
-      },
+      dynamic: { enabled: true },
       max_concurrent: 4,
+      include: ["explorer"],
     },
   });
-  fireEvent.change(limit, { target: { value: "8" } });
-  await user.click(screen.getByRole("checkbox", { name: "Primary" }));
-  await user.click(screen.getByRole("checkbox", { name: "Alternate" }));
-  expect(parse(screen.getByTestId("source").textContent!)).toEqual({
-    schema_version: "1",
-    agent_creation: { allowed_models: ["model-primary"] },
-    subagents: { dynamic: { enabled: true } },
+  await user.click(
+    screen.getByRole("button", { name: "Set Current chat model as default" }),
+  );
+  expect(savedSource().agent_creation).toEqual({
+    allowed_models: ["model-alternate"],
   });
-  await user.click(screen.getByRole("combobox", { name: "Default model" }));
-  await user.click(await screen.findByRole("option", { name: "Primary" }));
-  expect(
-    parse(screen.getByTestId("source").textContent!).agent_creation,
-  ).toEqual({
-    allowed_models: ["model-primary"],
-    default_model: "model-primary",
-  });
-  await user.click(screen.getByRole("combobox", { name: "Default model" }));
-  await user.click(await screen.findByRole("option", { name: "None" }));
-  expect(parse(screen.getByTestId("source").textContent!)).toEqual({
-    schema_version: "1",
-    agent_creation: { allowed_models: ["model-primary"] },
-    subagents: { dynamic: { enabled: true } },
-  });
+  await user.click(
+    screen.getByRole("button", { name: "Set Alternate as default" }),
+  );
+  await user.click(screen.getByRole("button", { name: "Remove Alternate" }));
+  expect(savedSource().agent_creation).toEqual({});
 });
 
-it("edits allowed agents and default agent under Agent creation", async () => {
+it("separates all agents, selected agents and disabled creation", async () => {
   renderFields('schema_version: "1"\n', "agents");
   const user = userEvent.setup();
-  expect(
-    screen.getByText(
-      "With no agents selected, all configured agents are allowed for new chats and workers.",
-    ),
-  ).toBeTruthy();
-  const defaultAgent = screen.getByRole("combobox", { name: "Default agent" });
-  expect(defaultAgent.textContent).toContain("Same as current agent");
-
-  // With allowed_agents omitted, Default agent lists all configured native and ACP agents.
-  await user.click(defaultAgent);
-  expect(
-    (await screen.findAllByRole("option")).map((option) => option.textContent),
-  ).toEqual([
-    "Same as current agent",
-    "Default assistant",
-    "Coordinator",
-    "Claude CodeACP agent",
-  ]);
-  await user.click(screen.getByRole("option", { name: /Claude Code/ }));
-  expect(
-    parse(screen.getByTestId("source").textContent!).agent_creation,
-  ).toEqual({
-    default_agent: "acp-claude",
-  });
-
-  // Checking Allowed agents restricts the Default agent dropdown and clears a disallowed default.
-  await user.click(screen.getByRole("checkbox", { name: "Default assistant" }));
-  expect(
-    parse(screen.getByTestId("source").textContent!).agent_creation,
-  ).toEqual({
+  await choose(user, "Default agent", /Claude Code/);
+  expect(savedSource().agent_creation).toEqual({ default_agent: "acp-claude" });
+  await user.click(screen.getByRole("button", { name: "Selected only" }));
+  expect(savedSource().agent_creation).toEqual({ default_agent: "acp-claude" });
+  await choose(user, "Add agent", /Default assistant/);
+  expect(savedSource().agent_creation).toEqual({
     allowed_agents: ["agent-default"],
   });
-  await user.click(screen.getByRole("checkbox", { name: /Claude Code/ }));
-  await user.click(screen.getByRole("combobox", { name: "Default agent" }));
-  expect(
-    (await screen.findAllByRole("option")).map((option) => option.textContent),
-  ).toEqual([
-    "Same as current agent",
-    "Default assistant",
-    "Claude CodeACP agent",
-  ]);
-  await user.click(screen.getByRole("option", { name: "Default assistant" }));
-  expect(
-    parse(screen.getByTestId("source").textContent!).agent_creation,
-  ).toEqual({
-    allowed_agents: ["agent-default", "acp-claude"],
-    default_agent: "agent-default",
+  await user.click(
+    screen.getByRole("button", { name: "Set Default assistant as default" }),
+  );
+  expect(savedSource().agent_creation.default_agent).toBe("agent-default");
+  await user.click(
+    screen.getByRole("button", {
+      name: "Set Same as current agent as default",
+    }),
+  );
+  expect(savedSource().agent_creation).toEqual({
+    allowed_agents: ["agent-default"],
   });
-
-  // Unchecking the selected default from a multi-agent allowlist clears default_agent.
-  await user.click(screen.getByRole("checkbox", { name: "Default assistant" }));
+  await user.click(
+    screen.getByRole("button", { name: "Remove Default assistant" }),
+  );
+  expect(savedSource().agent_creation).toEqual({ allowed_agents: [] });
   expect(
-    parse(screen.getByTestId("source").textContent!).agent_creation,
-  ).toEqual({
-    allowed_agents: ["acp-claude"],
-  });
-  // Unchecking the last allowed agent omits allowed_agents (all allowed) while preserving default_agent.
-  await user.click(screen.getByRole("combobox", { name: "Default agent" }));
-  await user.click(await screen.findByRole("option", { name: /Claude Code/ }));
+    screen
+      .getByRole("button", { name: "Disabled" })
+      .getAttribute("aria-pressed"),
+  ).toBe("true");
+  await user.click(screen.getByRole("button", { name: "All configured" }));
+  expect(savedSource().agent_creation).toEqual({});
   expect(
-    parse(screen.getByTestId("source").textContent!).agent_creation,
-  ).toEqual({
-    allowed_agents: ["acp-claude"],
-    default_agent: "acp-claude",
-  });
-  await user.click(screen.getByRole("checkbox", { name: /Claude Code/ }));
-  expect(
-    parse(screen.getByTestId("source").textContent!).agent_creation,
-  ).toEqual({
-    default_agent: "acp-claude",
-  });
+    screen.getByRole("combobox", { name: "Default agent" }).textContent,
+  ).toContain("Same as current agent");
 });
 
-it("preserves unavailable allowed_agents entries so they can be cleared", async () => {
+it("keeps missing policy entries removable and clears their default", async () => {
   renderFields(
-    'schema_version: "1"\nagent_creation:\n  allowed_agents:\n    - agent-missing\n',
+    'schema_version: "1"\nagent_creation: {allowed_agents: [agent-missing], default_agent: agent-missing}\n',
     "agents",
   );
-  const user = userEvent.setup();
-  const unavailable = screen.getByRole("checkbox", {
-    name: "agent-missing (unavailable)",
-  });
-  expect(unavailable.getAttribute("aria-checked")).toBe("true");
-  await user.click(unavailable);
   expect(
-    parse(screen.getByTestId("source").textContent!).agent_creation,
-  ).toEqual({});
+    within(screen.getByRole("list", { name: "Allowed agents" })).getByText(
+      "Unavailable",
+    ),
+  ).toBeTruthy();
+  await userEvent
+    .setup()
+    .click(screen.getByRole("button", { name: "Remove agent-missing" }));
+  expect(savedSource().agent_creation).toEqual({ allowed_agents: [] });
 });
 
-it("displays legacy subagents.dynamic model settings and migrates both fields on Allowed models edit", async () => {
-  renderFields(
-    'schema_version: "1"\nsubagents:\n  dynamic:\n    enabled: true\n    allowed_models:\n      - model-primary\n    default_model: model-primary\n',
-    "agents",
-  );
+it("migrates legacy model settings on either policy edit", async () => {
+  const source =
+    'schema_version: "1"\nsubagents:\n  dynamic:\n    enabled: true\n    allowed_models: [model-primary]\n    default_model: model-primary\n';
+  renderFields(source, "agents");
+  expect(screen.getByTestId("source").textContent).toBe(source);
   const user = userEvent.setup();
   expect(
     screen
-      .getByRole("checkbox", { name: "Primary" })
-      .getAttribute("aria-checked"),
+      .getByRole("button", { name: "Clear default for Primary" })
+      .getAttribute("aria-pressed"),
   ).toBe("true");
-  expect(
-    screen.getByRole("combobox", { name: "Default model" }).textContent,
-  ).toContain("Primary");
-  expect(
-    screen.queryByText(
-      "Choose at least one allowed model and a default model in Agent creation above.",
-    ),
-  ).toBeNull();
-
-  // Adding another allowed model migrates both allowed_models and default_model into agent_creation.
-  await user.click(screen.getByRole("checkbox", { name: "Alternate" }));
-  expect(parse(screen.getByTestId("source").textContent!)).toEqual({
+  await choose(user, "Add model", /Alternate/);
+  expect(savedSource()).toEqual({
     schema_version: "1",
     agent_creation: {
       allowed_models: ["model-primary", "model-alternate"],
       default_model: "model-primary",
     },
-    subagents: {
-      dynamic: {
-        enabled: true,
-      },
-    },
+    subagents: { dynamic: { enabled: true } },
   });
-});
-
-it("migrates legacy subagents.dynamic model settings when editing Default model", async () => {
-  renderFields(
-    'schema_version: "1"\nsubagents:\n  dynamic:\n    allowed_models:\n      - model-primary\n      - model-alternate\n    default_model: model-primary\n',
-    "agents",
+  await user.click(
+    screen.getByRole("button", { name: "Set Alternate as default" }),
   );
-  const user = userEvent.setup();
-  await user.click(screen.getByRole("combobox", { name: "Default model" }));
-  await user.click(await screen.findByRole("option", { name: "Alternate" }));
-  expect(parse(screen.getByTestId("source").textContent!)).toEqual({
-    schema_version: "1",
-    agent_creation: {
-      allowed_models: ["model-primary", "model-alternate"],
-      default_model: "model-alternate",
-    },
-    subagents: {
-      dynamic: {},
-    },
-  });
+  expect(savedSource().agent_creation.default_model).toBe("model-alternate");
 });
 
 it("persists independent Bot selections and updates the inherited Model without clearing an override", async () => {

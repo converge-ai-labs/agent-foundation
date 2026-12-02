@@ -1,3 +1,7 @@
+import {
+  verifyListenerStatus,
+  IncompatibleStatusError,
+} from "./listener-status";
 import { canConnect } from "./page-lifecycle";
 import { AppearanceProvider } from "./appearance/react";
 import { LanguageProvider, LanguageChoice } from "./i18n/language";
@@ -82,7 +86,6 @@ function BrowserContent() {
     </DebugProvider>
   );
 }
-class IncompatibleStatusError extends Error {}
 
 function OwnerApp() {
   const { t } = useTranslation();
@@ -179,16 +182,7 @@ function OwnerApp() {
       transport.client.GET("/api/status", { signal: controller.signal }),
     )
       .then((next) => {
-        if (
-          next.api_version !== "1" ||
-          typeof next.version !== "string" ||
-          !next.version ||
-          !next.app ||
-          !next.features
-        )
-          throw new IncompatibleStatusError(
-            "This server returned an incompatible status response.",
-          );
+        verifyListenerStatus(next);
         if (!active) return;
         hadAccess.current = true;
         retainKey(key);

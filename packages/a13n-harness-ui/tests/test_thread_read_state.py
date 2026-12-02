@@ -9,9 +9,9 @@ from a13n_harness_ui.storage import ObjectKind, ObjectRef, open_local_store
 from a13n_harness_ui.storage.contracts import ThreadReadModel, ThreadReadReceipt
 from sqlalchemy import event, text
 
+from .protocol_test_support import listener, listener_with_app
 from .test_app import _write_configuration
 from .test_configuration_protocol import HEADERS
-from .test_interactive_protocol import listener, listener_with_app
 from .test_thread_repository import _configuration, _initial
 
 pytestmark = pytest.mark.anyio

@@ -110,6 +110,7 @@ jobs:
 
       - name: Build Harness libraries and local distribution dependencies
         run: |
+          # This job owns the Harness-group build and isolated installation check.
           uv build --package a13n-envd-client --out-dir dist/harness
           uv build --package a13n-logging --out-dir dist/harness
           uv build --package a13n-harness --out-dir dist/harness

@@ -8,12 +8,14 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { parse } from "yaml";
 import { MemoryRouter } from "react-router";
 import { ModelFields } from "./model-editor";
+import { ResourceEditorTabs } from "./resource-editor-shell";
 import { normalizeModelSourceForSave } from "./documents";
 import { AddModelButton } from "./models";
 import { i18n } from "../i18n";
@@ -271,6 +273,29 @@ function mount(initial = original, onReady = vi.fn()) {
     </MemoryRouter>,
   );
 }
+it("edits the model's task guidance from the Connection panel", async () => {
+  const initial = original.replace(
+    "name: Existing",
+    "name: Existing\ndescription: Best for exploration",
+  );
+  mount(initial);
+  const panel = await screen.findByRole("tabpanel", { name: "Connection" });
+  const guidance = within(panel).getByRole<HTMLTextAreaElement>("textbox", {
+    name: "When to use",
+  });
+  expect(guidance.value).toBe("Best for exploration");
+  expect(source()).toBe(initial);
+
+  fireEvent.change(guidance, { target: { value: "Best for deep coding" } });
+  expect(parse(source())).toMatchObject({
+    description: "Best for deep coding",
+    route: parse(original).route,
+    settings: parse(original).settings,
+  });
+  fireEvent.change(guidance, { target: { value: "" } });
+  expect(parse(source()).description).toBeUndefined();
+});
+
 it("selects a base model and returns to automatic without editing the gateway route", async () => {
   mount();
   const user = userEvent.setup();
@@ -340,6 +365,60 @@ it("changes the WebSocket label without changing the edited model draft", async 
   ).toBe("true");
   expect(source()).toBe(draft);
   expect(parse(source()).settings.openai_transport).toBe("websocket");
+});
+
+it("shares one tablist with YAML without remounting the model defaults panel", async () => {
+  function FullPageModel() {
+    const [source, setSource] = useState(original);
+    const [tab, setTab] = useState("connection");
+    const [defaultsAvailable, setDefaultsAvailable] = useState(false);
+    return (
+      <ResourceEditorTabs
+        value={tab}
+        onValueChange={setTab}
+        model={{ defaultsAvailable }}
+        source={
+          <textarea
+            aria-label="Model YAML"
+            value={source}
+            onChange={(event) => setSource(event.target.value)}
+          />
+        }
+      >
+        <ModelFields
+          source={source}
+          onChange={setSource}
+          onDefaultsAvailable={setDefaultsAvailable}
+        />
+      </ResourceEditorTabs>
+    );
+  }
+  render(
+    <MemoryRouter>
+      <QueryClientProvider
+        client={
+          new QueryClient({ defaultOptions: { queries: { retry: false } } })
+        }
+      >
+        <FullPageModel />
+      </QueryClientProvider>
+    </MemoryRouter>,
+  );
+  const user = userEvent.setup();
+  await openDefaults(user);
+  expect(screen.getAllByRole("tablist")).toHaveLength(1);
+  const websocket = screen.getByRole("checkbox", { name: "Use WebSocket" });
+  await user.click(websocket);
+  await user.click(screen.getByRole("tab", { name: "YAML" }));
+  expect(
+    screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Model YAML" })
+      .value,
+  ).toContain("openai_transport: websocket");
+  await openDefaults(user);
+  expect(screen.getByRole("checkbox", { name: "Use WebSocket" })).toBe(
+    websocket,
+  );
+  expect(websocket.getAttribute("aria-checked")).toBe("true");
 });
 
 async function openDefaults(user: ReturnType<typeof userEvent.setup>) {

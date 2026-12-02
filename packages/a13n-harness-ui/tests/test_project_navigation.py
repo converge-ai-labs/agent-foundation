@@ -7,7 +7,7 @@ import pytest
 from a13n_harness_ui.app import open_harness_ui_app
 from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
 
-from .test_interactive_protocol import listener_with_app
+from .protocol_test_support import listener_with_app
 from .test_terminal_surfaces import _write_configuration
 
 pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("migrated_databases")]

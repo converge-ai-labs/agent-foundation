@@ -9,10 +9,9 @@ from a13n_harness_ui.mcp_apps.connections import CapturedCall
 from a13n_harness_ui.mcp_apps.resources import AppResourceRequest, matches_template, result_resource_uris
 from mcp.types import ResourceLink
 
-from . import test_mcp_apps_operations as fixtures
-
-app_transport = fixtures.app_transport
-apps = fixtures.apps
+from .mcp_test_support import mcp_app_wire as mcp_app_wire
+from .test_mcp_apps_operations import _policy
+from .test_mcp_apps_operations import apps as apps
 
 
 def test_templates_require_exact_supported_round_trip() -> None:
@@ -59,10 +58,10 @@ async def test_resource_reads_are_same_server_current_and_view_bound(apps, monke
     # A pending lane does not freeze yesterday's authority.
     async with connection.dispatch:
         waiting = asyncio.create_task(operations.read_resource("thread-1", view.view_id, request))
-        await fixtures._policy(operations, "deny")
+        await _policy(operations, "deny")
     with pytest.raises(HarnessUiError, match="denies"):
         await waiting
-    await fixtures._policy(operations, "allow")
+    await _policy(operations, "allow")
     operations.close_view("thread-1", view.view_id)
     with pytest.raises(HarnessUiError, match="closed"):
         await operations.read_resource("thread-1", view.view_id, request)

@@ -178,6 +178,105 @@ async def test_shared_model_authoring_http_contract_is_inert_and_has_one_setup_s
 
 
 @pytest.mark.anyio
+async def test_fresh_setup_publishes_only_references_and_http_thread_identity(tmp_path: Path) -> None:
+    import asyncio
+
+    import httpx
+    import yaml
+    from a13n_harness_ui.webui import create_webui
+
+    configuration = tmp_path / "configuration" / "config.yaml"
+    server = create_webui(
+        lambda: open_harness_ui_app(
+            HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data")),
+            configuration_path=configuration,
+            host_mode="webui",
+        ),
+        api_key="onboarding-test",
+    )
+    async with (
+        server.router.lifespan_context(server),
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=server),
+            base_url="http://localhost",
+            headers={"Authorization": "Bearer onboarding-test"},
+        ) as client,
+    ):
+
+        async def body(method: str, path: str, value=None):
+            result = await client.request(method, path, json=value)
+            assert result.status_code == 200, result.text
+            return result.json()
+
+        setup = await body("GET", "/api/setup")
+        assert setup["fresh"] and setup["needed"]
+        assert (await body("GET", "/api/models/catalog"))["status"] == "ready"
+        assert await body("GET", "/api/auth/logins") is None
+        choices = await body("GET", "/api/models/choices")
+        provider = next(choice for choice in choices["connections"] if choice["id"] == "openai-responses")
+        reference, secret = "key-onboarding-fixture", "fake-local-test-key"
+        saved_key = await client.put("/api/auth/keys", json={"credential_ref": reference, "key": secret})
+        assert saved_key.is_success and secret not in saved_key.text
+        request = {
+            "connection": provider["id"],
+            "model_id": provider["default_model"],
+            "base_url": provider["base_url"],
+        }
+        recipe = await body(
+            "POST",
+            "/api/models/prepare",
+            {**request, "authentication": {"kind": "api_key", "credential_ref": reference}},
+        )
+        selection = {**setup["defaults"], "default_agent": "agent-api-key", "model": recipe, "shell_review": False}
+        preview = await body("POST", "/api/setup/preview", selection)
+        root = next(path for path in preview["files"] if "/" not in path)
+        assert yaml.safe_load(preview["files"][root])["security"]["shell_review"]["enable"] is False
+        options = await body("POST", "/api/models/options", request)
+        selection.update(shell_review=True, shell_review_model=options["shell_review_models"][0]["value"])
+        reviewed = await body("POST", "/api/setup/preview", selection)
+        files = reviewed["files"]
+        reviewer = yaml.safe_load(files["models/api-key-review.yaml"])
+        assert reviewer["route"] == f"{provider['provider']}:{selection['shell_review_model']}"
+        assert reviewer["authentication"]["credential_ref"] == reference
+        assert reviewer["model_configuration"]["base_url"] == provider["base_url"]
+        rule = yaml.safe_load(files[root])["security"]["shell_review"]
+        assert rule["enable"] and rule["model"] == reviewer["id"]
+        assert not configuration.exists()
+        assert all(secret not in content for content in files.values())
+        assert (await body("POST", "/api/setup/apply", {"selection": selection}))["completed"]
+        for path, expected in files.items():
+            content = await body("GET", f"/api/configuration/sources/{path}")
+            assert content["content"] == expected
+        saved = await body("GET", "/api/setup")
+        assert not saved["fresh"] and not saved["needed"] and saved["draft_scope"] == setup["draft_scope"]
+
+        thread_id = "thread_" + "a" * 32
+        new_thread = {
+            "thread_id": thread_id,
+            "defaults": {
+                "agent_id": "agent-api-key",
+                "project_id": None,
+                "environment_profile_id": "environment-native",
+            },
+        }
+        results = await asyncio.gather(*(client.post("/api/threads", json=new_thread) for _ in range(2)))
+        assert sorted(result.status_code for result in results) == [200, 409]
+        assert (
+            next(result for result in results if result.status_code == 409).json()["error"]["code"] == "thread_exists"
+        )
+        thread = (await body("GET", f"/api/threads/{thread_id}"))["thread"]
+        assert thread["thread_id"] == thread_id and thread["root_activity"]["state"] == "inactive"
+        assert (await body("GET", "/api/threads"))["total"] == 1
+        legacy = "thread-" + "b" * 32
+        await body("POST", "/api/threads", {**new_thread, "thread_id": legacy})
+        assert (await body("GET", f"/api/threads/{legacy}"))["thread"]["thread_id"] == legacy
+        for prefix in ("thread_", "thread-"):
+            for suffix in ("a" * 31, "a" * 33, "A" * 32, "g" * 32):
+                result = await client.post("/api/threads", json={**new_thread, "thread_id": prefix + suffix})
+                assert result.status_code == 400 and result.json()["error"]["code"] == "request_invalid"
+
+
+@pytest.mark.anyio
 async def test_setup_status_exposes_acp_agents_and_environment_names_only(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

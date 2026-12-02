@@ -114,6 +114,7 @@ def test_windows_native_selection_exists_and_full_suite_is_retained() -> None:
         source = ROOT / path
         assert source.is_file(), selection
         if node:
+            node = node.partition("[")[0]
             names = {
                 item.name
                 for item in ast.parse(source.read_text()).body
@@ -125,6 +126,18 @@ def test_windows_native_selection_exists_and_full_suite_is_retained() -> None:
     assert "packages/a13n-harness-ui/tests/test_host_files.py" in selections
     assert "packages/a13n-harness-ui/tests/test_host_git.py" in selections
     assert "packages/a13n-harness-ui/tests/test_configuration_mutation.py" in selections
+    assert (
+        "packages/a13n-harness-ui/tests/test_acp_execution.py::test_acp_host_inputs_and_inbox_links[files]"
+        in selections
+    )
+    assert (
+        "packages/a13n-harness-ui/tests/test_chat_titles.py::test_async_first_title_and_explicit_regeneration"
+        in selections
+    )
+    assert (
+        "packages/a13n-harness-ui/tests/test_chat_titles.py::test_chat_title_instructions_yaml_serialization"
+        in selections
+    )
     full = by_name["Test full UI suite on Windows"]
     assert full["if"] == "github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'"
     assert shlex.split(full["run"])[-1] == "packages/a13n-harness-ui/tests"
@@ -211,7 +224,7 @@ def test_frontend_matrix_shards_console_and_tests_shared_packages_once() -> None
     for name in ("Check frontend workspace", "Build frontend workspace"):
         assert steps[name]["if"] == "matrix.phase == 'checks'"
     shared = steps["Test shared frontend"]
-    assert shared["if"] == "matrix.phase == 'tests' && matrix.shard == '1/3'"
+    assert shared["if"] == "matrix.phase == 'tests' && matrix.shard == '3/3'"
     assert [part for part in shlex.split(shared["run"]) if part.startswith("!")] == [
         "!a13n-console",
         "!a13n-harness-ui-webui",
@@ -225,3 +238,26 @@ def test_frontend_matrix_shards_console_and_tests_shared_packages_once() -> None
     reports = steps["Retain frontend test reports"]
     assert reports["if"] == "always() && matrix.phase == 'tests'"
     assert "strategy.job-index" in reports["with"]["name"]
+
+
+def test_frontend_and_webui_distribution_check_disjoint_formatting_inputs() -> None:
+    jobs = yaml.safe_load(WORKFLOW.read_text())["jobs"]
+    frontend = next(step for step in jobs["frontend"]["steps"] if step["name"] == "Check frontend workspace")
+    webui = next(step for step in jobs["distribution"]["steps"] if step["name"] == "Check WebUI")
+
+    def formatting_inputs(step: dict) -> list[str]:
+        commands = [shlex.split(line) for line in step["run"].splitlines()]
+        prefix = ["pnpm", "--dir", "frontend", "exec", "prettier", "--check"]
+        (command,) = [command for command in commands if command[: len(prefix)] == prefix]
+        return command[len(prefix) :]
+
+    assert set(formatting_inputs(frontend)) == {
+        "package.json",
+        "pnpm-workspace.yaml",
+        "tsconfig.base.json",
+        "apps/a13n-console",
+        "packages",
+        "apps/a13n-docs",
+        "apps/a13n-site",
+    }
+    assert formatting_inputs(webui) == ["apps/a13n-harness-ui"]

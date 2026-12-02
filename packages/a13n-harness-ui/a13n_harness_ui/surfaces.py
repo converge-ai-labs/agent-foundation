@@ -898,6 +898,7 @@ class AgentSummary(SurfaceModel):
     kind: Literal["agent", "acp_agent"] = "agent"
     agent_id: str = Field(min_length=1, max_length=128)
     name: str = Field(min_length=1, max_length=256)
+    description: str = ""
     model_id: str | None = Field(default=None, min_length=1, max_length=128)
     preset: str | None = Field(default=None, min_length=1, max_length=64, exclude_if=lambda value: value is None)
     source_path: str = Field(min_length=1, max_length=4096)
@@ -916,6 +917,7 @@ class SelectableResourceSummary(SurfaceModel):
 class ModelSummary(SurfaceModel):
     model_id: str = Field(min_length=1, max_length=128)
     name: str = Field(min_length=1, max_length=256)
+    description: str = ""
     route: str = Field(min_length=1)
     thinking: ThinkingControl | None = None
     fast: FastControl | None = None
@@ -983,6 +985,28 @@ class ProjectDefaultsPreview(SurfaceModel):
 class ProjectDefaultsApply(SurfaceModel):
     expected_version: int = Field(ge=1)
     defaults_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class ThreadDeletionActiveItem(SurfaceModel):
+    thread_id: str = Field(min_length=1, max_length=128)
+    title: str | None = None
+    role: ThreadRole
+    archived: bool
+    active_root: bool
+    active_subagents: int = Field(ge=0)
+    active_tools: int = Field(ge=0)
+
+
+class ThreadDeletionPreview(SurfaceModel):
+    thread_id: str = Field(min_length=1, max_length=128)
+    expected_version: int = Field(ge=1)
+    role: ThreadRole
+    worker_count: int = Field(ge=0)
+    archived_worker_count: int = Field(ge=0)
+    active_count: int = Field(ge=0)
+    active_worker_count: int = Field(ge=0)
+    active_items: tuple[ThreadDeletionActiveItem, ...]
+    workers_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
 class ProjectPathCompletion(SurfaceModel):

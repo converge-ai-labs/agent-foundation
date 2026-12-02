@@ -106,6 +106,7 @@ function ThreadRowView({
   const results = useResultTracker();
   const unsent = useHasUnsent(row.thread.thread_id);
   const canMarkUnread =
+    !row.thread.archived &&
     row.thread.role !== "worker" &&
     !row.thread.parent_thread_id &&
     !row.thread.memory_scope;
@@ -460,7 +461,8 @@ function ThreadRowView({
               <MenuItem
                 disabled={
                   archive.isPending ||
-                  row.thread.root_activity.state !== "inactive"
+                  row.thread.root_activity.state !== "inactive" ||
+                  (!row.thread.archived && activeWorkerCount > 0)
                 }
                 onClick={() => archive.mutate(!row.thread.archived)}
               >
@@ -469,11 +471,7 @@ function ThreadRowView({
               </MenuItem>
             )}
             {canDeleteThread(row.thread) && (
-              <MenuItem
-                variant="destructive"
-                disabled={row.thread.root_activity.state !== "inactive"}
-                onClick={() => setDeleting(true)}
-              >
+              <MenuItem variant="destructive" onClick={() => setDeleting(true)}>
                 <Trash />
                 {t("Delete chat")}
               </MenuItem>

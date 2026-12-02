@@ -37,39 +37,6 @@
 .settings > * + * {
   border-top: 1px solid var(--a13n-border);
 }
-.models {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 8px;
-  margin: 12px 0 0;
-  padding: 0;
-  list-style: none;
-}
-.models li {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  max-width: 100%;
-  padding: 4px 6px 4px 10px;
-  border-radius: 6px;
-  background: var(--a13n-surface);
-  font-size: var(--a13n-text-sm);
-}
-.modelLabel,
-.models li > span {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.models button {
-  flex: none;
-  color: var(--a13n-secondary);
-}
 .hint,
 .error {
   margin: 0;
@@ -84,21 +51,6 @@
   .settings > * {
     padding: 14px;
   }
-  .models {
-    justify-content: flex-start;
-  }
-}
-
-.modelLabel > :first-child,
-.models li > span > :first-child {
-  flex: none;
-}
-.modelLabel > span:last-child,
-.models li > span > span:last-child {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .settings

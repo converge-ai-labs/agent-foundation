@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from unittest.mock import AsyncMock
 
@@ -62,9 +63,12 @@ async def test_bot_opens_projects_and_uses_native_files_and_shell_without_new_th
             route.update(result["mounts"][0])
             name, args = "write", {"file_path": f"{route['path']}/result.txt", "content": "native Bot write"}
         elif step == 3:
-            name, args = "shell_exec", {"alias": route["alias"], "command": "pwd"}
+            command = "(Get-Location).Path" if os.name == "nt" else "pwd -P"
+            name, args = "shell_exec", {"alias": route["alias"], "command": command}
         elif step == 4:
-            assert str(tmp_path / "workspace") in str(returned[-1].content)
+            result = returned[-1].content
+            assert result["ok"] and result["status"]["exit_code"] == 0, result
+            assert Path(result["stdout"]["text"].strip()).resolve() == (tmp_path / "workspace").resolve()
             name, args = "open_environment_target", {"target_id": "project-missing"}
         elif step == 5:
             assert returned[-1].content["ok"] is False

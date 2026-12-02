@@ -8,15 +8,13 @@ import { data, ifMatch, type Schema } from "../../shared/api";
 import { ErrorNotice, Timestamp } from "../../shared/feedback";
 import styles from "./environments.module.css";
 import { Fact } from "./fact";
+import { idleLimit, IdleTimerFields, ReclamationFields } from "./idle-policy";
 import {
   idleDraft,
-  idleLimit,
   idlePolicy,
-  IdleTimerFields,
   reclamationDraft,
   reclamationPolicy,
-  ReclamationFields,
-} from "./idle-policy";
+} from "./idle-policy-data";
 
 export function EnvironmentPolicy({
   environment,

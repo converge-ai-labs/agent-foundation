@@ -338,6 +338,14 @@ export function savedEntryIdentity(entry: Schema<"TranscriptEntry">) {
   ]);
 }
 
+function isQuietCompletionTool(name: string | null | undefined, acp: unknown) {
+  return (
+    name === "finish_silently" &&
+    (acp == null ||
+      (typeof acp === "object" && "hostTool" in acp && acp.hostTool === true))
+  );
+}
+
 function savedRows(
   entries: Schema<"TranscriptEntry">[],
   groups: Map<Schema<"TranscriptPart">, ToolView[] | null>,
@@ -357,7 +365,7 @@ function savedRows(
       if (
         part.metadata?.display === false ||
         part.kind === "system" ||
-        (threadId === BOT_THREAD_ID && part.tool_name === "finish_silently")
+        isQuietCompletionTool(part.tool_name, part.metadata?.acp)
       )
         return;
       // Sibling parts can grow at later checkpoints without replacing this part.
@@ -495,9 +503,8 @@ function liveRows(
       block.diagnostic ||
       block.kind === "task" ||
       block.metadata?.display === false ||
-      (threadId === BOT_THREAD_ID &&
-        block.kind === "tool" &&
-        block.name === "finish_silently" &&
+      (block.kind === "tool" &&
+        isQuietCompletionTool(block.name, block.acp) &&
         !block.subagentRunId)
     )
       continue;

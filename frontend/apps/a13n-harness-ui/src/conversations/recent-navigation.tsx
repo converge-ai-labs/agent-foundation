@@ -30,7 +30,7 @@ export function RecentNavigation({
   });
   const {
     observed,
-    ownerIds,
+    anchoredOwnerIds,
     activeWorkerCounts,
     ownersWithObservedWorkers,
     owners,
@@ -45,7 +45,7 @@ export function RecentNavigation({
     .filter(
       ({ thread }) =>
         thread.role !== "worker" &&
-        (!thread.archived || ownerIds.has(thread.thread_id)),
+        (!thread.archived || anchoredOwnerIds.has(thread.thread_id)),
     )
     .sort((left, right) => {
       const a = left.thread.touched_at ?? left.thread.created_at ?? "";

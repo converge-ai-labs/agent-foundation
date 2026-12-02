@@ -1,6 +1,7 @@
 import { fireEvent, render } from "@testing-library/react";
 import { expect, it } from "vitest";
-import { BrandIcon, brands, resolveBrand } from "../src";
+import { BrandIcon } from "../src/brand/brand-icon";
+import { brands, resolveBrand } from "../src/brand/brands";
 
 it("uses canonical identities, exact aliases and exact hosts without substring matches", () => {
   expect(resolveBrand({ identity: "github", alias: "notion" })).toBe(

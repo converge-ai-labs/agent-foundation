@@ -78,9 +78,9 @@ a13n-harness-ui config validate
 
 `config path` 显示所选配置和数据路径。根 YAML 保存默认值；同级 `models/` 和 `agents/` 目录保存 Model 与 Agent 资源。`config validate` 检查文件和引用，不发送模型请求，因此仍需单独进行上面的回复测试。
 
-首次设置会将所选的聊天模型自动加入允许列表并设为默认创建模型（`agent_creation.allowed_models` 与 `agent_creation.default_model`）。你随时可以在 **Settings → Agents → Agent creation** 中配置允许使用的智能体（`agent_creation.allowed_agents`）、默认创建智能体（`agent_creation.default_agent`）以及可用模型和默认模型，该配置由独立会话、Coordinator Worker 与子智能体共同使用。
+首次设置会将所选的聊天模型加入 `agent_creation.allowed_models`，但不指定固定的默认模型，因此动态子智能体默认沿用当前聊天的模型。要修改策略，请打开**设置 → 智能体**，按需调整**新对话与 Worker**、**子智能体**或**可用模型**。
 
-**从旧版升级。** 请在 **Settings → Agents → Agent creation** 检查创建策略。原有的 `subagents.dynamic.allowed_models` 与 `subagents.dynamic.default_model` 已迁移至顶层 `agent_creation`；已有 YAML 文件仍可兼容加载并自动提升到 `agent_creation`（日志会输出弃用提示，若新旧字段同时存在且值冲突则会拒绝加载），在 WebUI 中编辑并保存可用模型或默认模型时会自动完成迁移。不设置 `agent_creation.allowed_agents` 时默认允许所有已配置的原生与 ACP 智能体；显式设为空列表 `[]` 会禁用智能体主动创建会话或 Worker。当 `agent_creation.allowed_models` 为空时，新对话和 Worker 使用各自智能体配置的模型，子智能体可以使用当前对话的模型。打开动态创建开关即可启用 `spawn_subagent`，无需另设默认模型。若已有 Agent 配置在 `tools` 白名单中显式列出了已移除的 `run_thread` 或 `steer_thread`，请将其删除（配置加载时会明确报错），并仅在需要同时支持空闲启动和活跃引导时再添加 `send_thread_message`。如果原先通过 `webui.sidekick` 指定模型，请在此重新选择，然后删除旧配置项。如果配置中仍有该字段，加载时会在日志中提示。
+**从旧版升级。** 请在**设置 → 智能体 → 可用模型**检查原有策略。原有的 `subagents.dynamic.allowed_models` 与 `subagents.dynamic.default_model` 已迁移至顶层 `agent_creation`；已有 YAML 文件仍可兼容加载并自动提升到 `agent_creation`（日志会输出弃用提示，若新旧字段同时存在且值冲突则会拒绝加载），在 WebUI 中编辑并保存可用模型或默认模型时会自动完成迁移。不设置 `agent_creation.allowed_agents` 时默认允许所有已配置的原生与 ACP 智能体；显式设为空列表 `[]` 会禁用智能体主动创建会话或 Worker。当 `agent_creation.allowed_models` 为空时，新对话和 Worker 使用各自智能体配置的模型，子智能体可以使用当前对话的模型。打开动态创建开关即可启用 `spawn_subagent`，无需另设默认模型。若已有 Agent 配置在 `tools` 白名单中显式列出了已移除的 `run_thread` 或 `steer_thread`，请将其删除（配置加载时会明确报错），并仅在需要同时支持空闲启动和活跃引导时再添加 `send_thread_message`。如果原先通过 `webui.sidekick` 指定模型，请在此重新选择，然后删除旧配置项。如果配置中仍有该字段，加载时会在日志中提示。
 
 ## 添加其他连接或 Agent
 

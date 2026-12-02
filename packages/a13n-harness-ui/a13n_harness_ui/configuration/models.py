@@ -785,6 +785,7 @@ class ModelResource(ConfigurationModel):
     kind: Literal["model"]
     id: ResourceId
     name: str = Field(min_length=1, max_length=256)
+    description: str = Field(default="", max_length=2048, exclude_if=lambda value: not value)
     route: str = Field(min_length=3, max_length=512)
     base_model: str | None = Field(
         default=None, pattern=r"^[^\s:]+:[^\s:]+$", max_length=512, exclude_if=lambda v: v is None
@@ -1268,6 +1269,7 @@ class AcpAgentResource(ConfigurationModel):
     kind: Literal["acp_agent"]
     id: ResourceId
     name: str = Field(min_length=1, max_length=256)
+    description: str = Field(default="", max_length=2048, exclude_if=lambda value: not value)
     preset: AcpAgentPreset = "custom"
     command: str | None = Field(default=None, min_length=1, max_length=4096)
     args: tuple[str, ...] | None = Field(default=None, max_length=128)
@@ -1336,6 +1338,7 @@ class AgentResource(ConfigurationModel):
     kind: Literal["agent"]
     id: ResourceId
     name: str = Field(min_length=1, max_length=256)
+    description: str = Field(default="", max_length=2048, exclude_if=lambda value: not value)
     model: ResourceId | None = None
     instructions: str = Field(default="", max_length=1024 * 1024)
     capabilities: tuple[CapabilitySelection, ...] = Field(default=(), max_length=128)

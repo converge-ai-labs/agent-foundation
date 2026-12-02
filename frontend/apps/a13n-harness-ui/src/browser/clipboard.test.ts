@@ -16,7 +16,7 @@ const notice = vi.fn();
 const receive = (text: string) =>
   connection.dispatchEvent(new CustomEvent("clipboard", { detail: { text } }));
 beforeEach(() => {
-  vi.clearAllMocks();
+  vi.resetAllMocks();
   root = document.createElement("div");
   root.tabIndex = 0;
   document.body.append(root);
@@ -57,8 +57,7 @@ it("uses noVNC's Unicode API and clipboard events without echoing remote copies"
     expect(writeText).toHaveBeenCalledWith("远端 copied ✨"),
   );
   connection.clipboardPasteFrom.mockClear();
-  bridge.sync();
-  await new Promise((resolve) => setTimeout(resolve, 0));
+  await bridge.sync();
   expect(connection.clipboardPasteFrom).not.toHaveBeenCalled();
 });
 
@@ -105,12 +104,12 @@ it("discards permission-delayed reads after handback or disconnection", async ()
       complete = resolve;
     }),
   );
-  bridge.sync();
+  const pending = bridge.sync();
   controller = false;
   bridge.stop();
   complete("must stay local");
   receive("must stay remote");
-  await new Promise((resolve) => setTimeout(resolve, 0));
+  await pending;
   expect(connection.clipboardPasteFrom).not.toHaveBeenCalled();
   expect(writeText).not.toHaveBeenCalled();
 });
@@ -208,6 +207,7 @@ it("suspends queued transfers and waits only for an already-issued OS write", as
   receive("in flight");
   await vi.waitFor(() => expect(writeText).toHaveBeenCalledOnce());
   receive("queued");
+  const queued = bridge.sync();
   const settled = vi.fn();
   const ready = bridge.suspend().then(settled);
   bridge.sync();
@@ -217,7 +217,7 @@ it("suspends queued transfers and waits only for an already-issued OS write", as
   finish();
   await ready;
   bridge.resume();
-  await new Promise((resolve) => setTimeout(resolve, 0));
+  await queued;
   expect(writeText).toHaveBeenCalledOnce();
   expect(readText).not.toHaveBeenCalled();
 });
@@ -239,7 +239,7 @@ it.each(["sync", "paste"])(
           bubbles: true,
         }),
       );
-    await Promise.resolve();
+    const stale = bridge.sync();
     await bridge.suspend();
     bridge.resume();
     bridge.sync();
@@ -247,7 +247,7 @@ it.each(["sync", "paste"])(
       expect(connection.clipboardPasteFrom).toHaveBeenCalledWith(local),
     );
     finish("stale permission result");
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await stale;
     expect(connection.clipboardPasteFrom).toHaveBeenCalledOnce();
     expect(shortcut).not.toHaveBeenCalled();
   },

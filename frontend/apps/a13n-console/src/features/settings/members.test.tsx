@@ -2,6 +2,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   cleanup,
+  fireEvent,
   render,
   screen,
   waitFor,
@@ -282,10 +283,9 @@ it.each(["workspace", "organization"] as const)(
     const user = userEvent.setup();
     await screen.findByText("Ada");
     await user.click(await screen.findByRole("button", { name: "Invite" }));
-    await user.type(
-      screen.getByRole("textbox", { name: "Email address" }),
-      "ada@example.com",
-    );
+    fireEvent.change(screen.getByRole("textbox", { name: "Email address" }), {
+      target: { value: "ada@example.com" },
+    });
     await user.click(screen.getByRole("button", { name: "Send invitation" }));
     await screen.findByText("Invitation sent");
     expect(http.POST).toHaveBeenCalledWith(
@@ -324,9 +324,9 @@ it("lets workspace administrators grant by principal ID without listing the orga
   http.POST.mockResolvedValue({
     response: new Response(null, { status: 201 }),
   });
-  await user.type(
+  fireEvent.change(
     within(dialog).getByRole("textbox", { name: "Principal ID" }),
-    "usr_grace",
+    { target: { value: "usr_grace" } },
   );
   await user.click(within(dialog).getByRole("button", { name: "Add member" }));
   expect(http.POST).toHaveBeenCalledWith(

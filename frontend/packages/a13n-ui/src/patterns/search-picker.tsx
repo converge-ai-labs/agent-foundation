@@ -32,6 +32,7 @@ export interface SearchOption {
   label: string;
   description?: string;
   badge?: string;
+  metadata?: string;
   icon?: ReactNode;
   keywords?: readonly string[];
   disabled?: boolean;
@@ -45,6 +46,7 @@ type GroupedOption = SearchOption & { group: string };
 export function SearchPicker({
   label,
   placeholder,
+  placeholderIcon,
   emptyMessage,
   groups,
   value,
@@ -61,6 +63,7 @@ export function SearchPicker({
 }: {
   label: string;
   placeholder: string;
+  placeholderIcon?: ReactNode;
   emptyMessage: string;
   groups: readonly SearchGroup[];
   value?: string;
@@ -104,7 +107,7 @@ export function SearchPicker({
           aria-describedby={describedBy}
         >
           <span className="flex min-w-0 items-center gap-2">
-            {selected?.icon}
+            {selected ? selected.icon : placeholderIcon}
             <SelectValue placeholder={placeholder} />
           </span>
         </SelectTrigger>
@@ -167,6 +170,7 @@ export function SearchPicker({
         [
           item.label,
           item.badge,
+          item.metadata,
           item.description,
           item.group,
           ...(item.keywords ?? []),
@@ -185,7 +189,7 @@ export function SearchPicker({
         render={<SelectButton />}
       >
         <span className="flex w-full min-w-0 items-center gap-2">
-          {selected?.icon}
+          {selected ? selected.icon : placeholderIcon}
           <span className="min-w-0 flex-1 truncate">
             <ComboboxValue placeholder={placeholder} />
           </span>
@@ -243,6 +247,11 @@ function OptionContent({ item }: { item: SearchOption }) {
       <span className="min-w-0 flex-1">
         <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
           <span className="max-w-full break-words">{item.label}</span>
+          {item.metadata && (
+            <span className="text-xs text-muted-foreground [overflow-wrap:anywhere]">
+              {item.metadata}
+            </span>
+          )}
           {item.badge && (
             <Badge
               variant="secondary"

@@ -396,8 +396,8 @@ async def test_resource_publication_capture_reconstruction_and_deletion(tmp_path
 async def test_descriptor_api_and_source_crud_require_authentication_without_probing(tmp_path, fake_provider):
     import httpx
 
+    from .protocol_test_support import listener_with_app
     from .test_app import _write_configuration
-    from .test_interactive_protocol import listener_with_app
 
     root = _write_configuration(tmp_path)
     _, calls = fake_provider

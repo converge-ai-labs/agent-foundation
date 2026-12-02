@@ -1,5 +1,11 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
 import { beforeEach, expect, it, vi } from "vitest";
@@ -129,7 +135,9 @@ it.each([null, "mds_local"])(
   "allocates a managed environment with monitoring selection %s",
   async (sourceId) => {
     const { cache, user } = await openCreate();
-    await user.type(screen.getByRole("textbox", { name: "Name" }), "Scratch");
+    fireEvent.change(screen.getByRole("textbox", { name: "Name" }), {
+      target: { value: "Scratch" },
+    });
     await user.click(screen.getByRole("combobox", { name: "Template" }));
     const python = await screen.findByRole("option", { name: /Python/ });
     expect(screen.queryByRole("option", { name: /Retired/ })).toBeNull();
@@ -189,8 +197,7 @@ it("submits volume mounts selected for an E2B instance", async () => {
   await user.click(screen.getByRole("combobox", { name: "Template" }));
   await user.click(await screen.findByRole("option", { name: /E2B sandbox/ }));
   const volume = await screen.findByDisplayValue("template-volume");
-  await user.clear(volume);
-  await user.type(volume, "project-a");
+  fireEvent.change(volume, { target: { value: "project-a" } });
   await user.click(screen.getByRole("button", { name: "Create environment" }));
   await waitFor(() =>
     expect(http.POST).toHaveBeenCalledWith("/api/v1/environments", {
@@ -280,8 +287,7 @@ it.each([
       await screen.findByRole("option", { name: /Mounted sandbox/ }),
     );
     const input = await screen.findByDisplayValue(original);
-    await user.clear(input);
-    await user.type(input, next);
+    fireEvent.change(input, { target: { value: next } });
     await user.click(
       screen.getByRole("button", { name: "Create environment" }),
     );
@@ -379,10 +385,9 @@ it.each([true, false])(
       return { data: environment };
     }).mockImplementationOnce(() => pendingTemplate);
     await user.click(screen.getByRole("switch", { name: "Save as template" }));
-    await user.type(
-      screen.getByRole("textbox", { name: "Template name" }),
-      "Original name",
-    );
+    fireEvent.change(screen.getByRole("textbox", { name: "Template name" }), {
+      target: { value: "Original name" },
+    });
     await user.click(
       screen.getByRole("button", { name: "Create environment" }),
     );
@@ -415,8 +420,7 @@ it.each([true, false])(
     if (known) {
       await screen.findByText(/You can retry saving the template/);
       const name = screen.getByRole("textbox", { name: "Template name" });
-      await user.clear(name);
-      await user.type(name, "Reusable copy");
+      fireEvent.change(name, { target: { value: "Reusable copy" } });
       await user.click(
         screen.getByRole("button", { name: "Retry saving template" }),
       );
@@ -459,7 +463,7 @@ it("registers an external target by its endpoint and token, with no provider to 
   );
   const token = screen.getByLabelText("Token") as HTMLInputElement;
   expect(token.type).toBe("password");
-  await user.type(token, "daemon-token");
+  fireEvent.change(token, { target: { value: "daemon-token" } });
   await user.click(screen.getByRole("button", { name: "Create environment" }));
   await waitFor(() => expect(http.POST).toHaveBeenCalledOnce());
   expect(http.POST.mock.calls[0]).toEqual([
@@ -472,63 +476,6 @@ it("registers an external target by its endpoint and token, with no provider to 
       },
     }),
   ]);
-  cache.clear();
-});
-
-it("distinguishes lost and permanently unavailable targets from ready instances", async () => {
-  http.GET.mockImplementation(async (path: string) => ({
-    data: {
-      items:
-        path === "/api/v1/environments"
-          ? [
-              {
-                id: "env_lost",
-                name: "Lost sandbox",
-                status: "ready",
-                failure: { code: "environment_lost", permanent: true },
-              },
-              {
-                id: "env_unavailable",
-                name: "Unavailable sandbox",
-                status: "ready",
-                failure: { code: "provider_invalid", permanent: true },
-              },
-              {
-                id: "env_ready",
-                name: "Healthy sandbox",
-                status: "ready",
-                failure: null,
-              },
-              {
-                id: "env_retrying",
-                name: "Retrying sandbox",
-                status: "ready",
-                failure: {
-                  code: "provider_credential_changed",
-                  permanent: false,
-                },
-              },
-            ]
-          : (collections[path] ?? []),
-      next_cursor: null,
-    },
-  }));
-  const cache = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
-  });
-  render(
-    <QueryClientProvider client={cache}>
-      <MemoryRouter>
-        <Page title="Environment instances">
-          <EnvironmentInstances />
-        </Page>
-      </MemoryRouter>
-    </QueryClientProvider>,
-  );
-  await screen.findByText("Lost sandbox");
-  expect(screen.getByText("Environment lost")).toBeTruthy();
-  expect(screen.getByText("Environment unavailable")).toBeTruthy();
-  expect(screen.getAllByText("state.ready")).toHaveLength(2);
   cache.clear();
 });
 

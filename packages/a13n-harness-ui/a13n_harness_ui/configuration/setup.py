@@ -54,6 +54,7 @@ class SetupSelection(StrictModel):
     new_agent_name: str = Field(default="", max_length=128)
     new_model_id: ResourceId | None = None
     new_model_name: str = Field(default="", max_length=128)
+    new_model_description: str = Field(default="", max_length=2048, exclude_if=lambda value: not value)
     existing_model_id: ResourceId | None = None
     connect_default: bool = False
     tool_capabilities: tuple[CapabilitySelection, ...] | None = None
@@ -161,6 +162,7 @@ def _templates(selection: SetupSelection, *, existing_model: dict[str, object] |
             "kind": "model",
             "id": model_id,
             "name": selection.new_model_name or display_name,
+            **({"description": selection.new_model_description} if selection.new_model_description else {}),
             **selected,
         }
     if selection.new_model_id is not None:
@@ -567,7 +569,6 @@ async def preview_setup(
         if path.name not in baseline and selected_model_id is not None:
             root["agent_creation"] = {
                 "allowed_models": [selected_model_id],
-                "default_model": selected_model_id,
             }
         if selection.include_default_subagents is not None and acp_id is None:
             subagents = root.setdefault("subagents", {})

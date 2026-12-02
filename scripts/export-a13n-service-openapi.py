@@ -169,6 +169,27 @@ def load_distribution(reference: str) -> Distribution:
     return value
 
 
+def check_documents(outputs: dict, *, validate_sdk_overlay: bool) -> None:
+    """Check generated documents and their SDK overlay without rebuilding the application."""
+    if validate_sdk_overlay:
+        overlay_path = TARGET / "sdk-overlay.json"
+        try:
+            overlay = json.loads(overlay_path.read_text(), object_pairs_hook=_unique_object)
+            validate_overlay(outputs[TARGET / "openapi.json"], overlay)
+        except (OSError, ValueError) as error:
+            raise ValueError(f"Service SDK overlay is invalid ({overlay_path}): {error}") from error
+    changed = []
+    for target, schema in outputs.items():
+        try:
+            current = json.loads(target.read_text())
+        except (OSError, ValueError):
+            current = None
+        if current != schema:
+            changed.append(str(target))
+    if changed:
+        raise ValueError(f"Service contract changed: {', '.join(changed)}. Run make service-contract-generate.")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true")
@@ -180,29 +201,17 @@ def main() -> None:
     )
     args = parser.parse_args()
     distribution = load_distribution(args.distribution)
-    changed = []
     outputs = {} if args.skills_only else documents(distribution)
-    if args.check and not args.skills_only and distribution is OSS:
-        overlay_path = TARGET / "sdk-overlay.json"
-        try:
-            overlay = json.loads(overlay_path.read_text(), object_pairs_hook=_unique_object)
-            validate_overlay(outputs[TARGET / "openapi.json"], overlay)
-        except (OSError, ValueError) as error:
-            parser.exit(1, f"Service SDK overlay is invalid ({overlay_path}): {error}\n")
     outputs[SKILL_SCHEMA] = AgentConfig.model_json_schema()
-    for target, schema in outputs.items():
-        if args.check:
-            try:
-                current = json.loads(target.read_text())
-            except (OSError, ValueError):
-                current = None
-            if current != schema:
-                changed.append(str(target))
-        else:
+    if args.check:
+        try:
+            check_documents(outputs, validate_sdk_overlay=not args.skills_only and distribution is OSS)
+        except ValueError as error:
+            parser.exit(1, f"{error}\n")
+    else:
+        for target, schema in outputs.items():
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(json.dumps(schema, indent=2, sort_keys=True) + "\n")
-    if changed:
-        parser.exit(1, f"Service contract changed: {', '.join(changed)}. Run make service-contract-generate.\n")
 
 
 if __name__ == "__main__":

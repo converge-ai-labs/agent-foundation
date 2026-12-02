@@ -1,3 +1,7 @@
+import {
+  groupProjectNavigationRows,
+  projectRowVisibility,
+} from "./navigation-projection";
 import { useTranslation } from "../i18n";
 import {
   useCallback,
@@ -460,7 +464,7 @@ function ProjectGroup({
   });
   const {
     observed,
-    ownerIds,
+    anchoredOwnerIds,
     activeWorkerCounts,
     ownersWithObservedWorkers,
     tracker,
@@ -472,38 +476,13 @@ function ProjectGroup({
     selected,
     selectedUpdatedAt,
   });
-  const activeRows: NavigationRow[] = [];
-  const unreadRows: NavigationRow[] = [];
-  const recentRows: NavigationRow[] = [];
-  let unreadCount = 0;
-  for (const row of observed.values()) {
-    if (row.thread.archived && !ownerIds.has(row.thread.thread_id)) continue;
-    if (row.thread.role === "worker") continue;
-    const unread = tracker?.isUnread(row.thread.thread_id);
-    if (unread) unreadCount++;
-    (row.thread.root_activity.state !== "inactive" ||
-    (row.thread.role === "coordinator" &&
-      activeWorkerCounts.has(row.thread.thread_id))
-      ? activeRows
-      : unread
-        ? unreadRows
-        : recentRows
-    ).push(row);
-  }
-  const byTouch = (a: NavigationRow, b: NavigationRow) => {
-    const left = a.thread.touched_at ?? a.thread.created_at;
-    const right = b.thread.touched_at ?? b.thread.created_at;
-    return left && right
-      ? right.localeCompare(left) ||
-          b.thread.thread_id.localeCompare(a.thread.thread_id)
-      : 0;
-  };
-  activeRows.sort(byTouch);
-  unreadRows.sort(byTouch);
-  recentRows.sort(
-    (a, b) =>
-      Number(!!b.thread.starred) - Number(!!a.thread.starred) || byTouch(a, b),
-  );
+  const { activeRows, unreadRows, recentRows, unreadCount } =
+    groupProjectNavigationRows(
+      observed.values(),
+      anchoredOwnerIds,
+      activeWorkerCounts,
+      (id) => tracker?.isUnread(id) ?? false,
+    );
   const arranged = (items: NavigationRow[]) => {
     const ranks = new Map(
       chatOrder
@@ -523,13 +502,11 @@ function ProjectGroup({
     ...arranged(recentRows.filter((row) => row.thread.starred)),
     ...arranged(recentRows.filter((row) => !row.thread.starred)),
   ];
-  const selectedRootId = selected?.coordinator_thread_id ?? selected?.thread_id;
-  const recentStart = activeRows.length + unreadRows.length;
-  const isVisible = (row: NavigationRow, index: number) =>
-    index < recentStart ||
-    row.thread.thread_id === selectedRootId ||
-    showAll ||
-    index < recentStart + 5;
+  const isVisible = projectRowVisibility(
+    activeRows.length + unreadRows.length,
+    selected,
+    showAll,
+  );
   const activeSet = new Set(activeRows);
   const unreadSet = new Set(unreadRows);
   const hasHiddenRows = rows.some((row, index) => !isVisible(row, index));

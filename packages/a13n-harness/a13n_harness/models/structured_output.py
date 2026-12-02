@@ -92,7 +92,8 @@ class StructuredOutputAutoToolChoiceCapability(AbstractCapability[AgentContext])
     ) -> ModelRequestContext:
         del ctx
         parameters = request_context.model_request_parameters
-        if parameters.output_tools:
+        # In auto mode Pydantic AI can decode structured text; it does not allow plain text.
+        if parameters.output_tools and (parameters.output_mode == "auto" or not parameters.allow_text_output):
             request_context.model = StructuredOutputAutoToolChoiceModel(request_context.model)
         return request_context
 

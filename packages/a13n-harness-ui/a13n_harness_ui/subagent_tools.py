@@ -60,12 +60,19 @@ class SubagentTools(AbstractModelContextCapability):
         return FunctionToolset(tools, id=self.id, instructions="\n\n".join(instructions))
 
     def _spawn_description(self) -> str:
+        from a13n_harness_ui.composition.models import creation_choice_line
+
         policy = self.composition.agent_creation
         description = "Start a task-specific leaf subagent. Return its execution receipt after admission."
-        parent_model = self.composition.require_native_root().model.model_id
-        models = ", ".join(policy.subagent_models(parent_model))
-        default = policy.subagent_default_model(parent_model)
-        return f"{description} model accepts {models}; when omitted, it uses {default}."
+        parent = self.composition.require_native_root().model
+        default = policy.subagent_default_model(parent.model_id)
+        choices = {item.id: item for item in self.composition.creation_models}
+        lines = []
+        for model_id in policy.subagent_models(parent.model_id):
+            choice = choices.get(model_id)
+            guidance = choice.description if choice else parent.description if model_id == parent.model_id else ""
+            lines.append(creation_choice_line(model_id, choice.name if choice else model_id, guidance, default))
+        return f"{description} Omit model to use {default}.\nAllowed models:\n" + "\n".join(lines)
 
     async def spawn_subagent(
         self,

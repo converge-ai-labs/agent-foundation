@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import AsyncIterator
+from pathlib import Path
 
 import pytest
 from a13n_harness import HarnessBuilder, HarnessState, RunBindings
@@ -16,10 +17,13 @@ from a13n_harness_ui.goal_prompts import (
     post_restore_audit_prompt,
 )
 from a13n_harness_ui.root_checkpoint import RootCheckpointCapability
+from anyio import Event, fail_after
 from pydantic_ai.agent.spec import AgentSpec
 from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, TextPart, UserPromptPart
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, DeltaToolCalls, FunctionModel
 from pydantic_ai.usage import RequestUsage
+
+from .app_test_support import _write_configuration, asgi_app
 
 pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("migrated_databases")]
 
@@ -260,7 +264,7 @@ async def test_app_captures_authored_objective_before_surface_transform_and_clea
     from a13n_harness_ui.thread_files import ComposerInput
     from pydantic_ai.messages import TextContent
 
-    from .test_app import _settings, _write_configuration
+    from .app_test_support import _settings
 
     root = _write_configuration(tmp_path)
     root.write_text(root.read_text() + "\nmax_goal_iterations: 0\n")
@@ -295,6 +299,118 @@ async def test_app_captures_authored_objective_before_surface_transform_and_clea
         operation = await app.wait_root_operation(receipt.receipt_id)
         assert operation.goal is None
         assert (await app.get_thread(thread.thread_id)).thread.goal is None
+
+
+@pytest.mark.parametrize("mode", ["normal", "goal"])
+async def test_native_root_output_validation_preserves_empty_retry_budget_and_goal_verification(
+    tmp_path, monkeypatch, mode
+):
+    from a13n_harness_ui.app import open_harness_ui_app
+    from a13n_harness_ui.model_runtime import HarnessUiModelResolver
+    from a13n_harness_ui.surfaces import RootOperationStatus
+
+    from .app_test_support import _settings
+
+    calls = 0
+
+    async def model(messages, info):
+        nonlocal calls
+        calls += 1
+        output_tools = {tool.name for tool in info.output_tools}
+        if mode == "normal":
+            assert "finish_silently" in output_tools
+            yield {}  # No assistant text or tool call.
+        else:
+            assert "finish_silently" not in output_tools
+            if calls == 1:
+                # The model cannot bypass the active Goal even by naming the hidden tool.
+                yield {0: DeltaToolCall(name="finish_silently", json_args="{}", tool_call_id="stale-tool")}
+            elif calls == 2:
+                yield "Work is done, but I still need to check the evidence."
+            else:
+                assert "every explicit requirement" in _text(messages).lower()
+                yield "I checked the evidence.\n[GOAL_COMPLETE]"
+
+    async def resolve(self, context, model_id):
+        return FunctionModel(stream_function=model)
+
+    monkeypatch.setattr(HarnessUiModelResolver, "__call__", resolve)
+    async with open_harness_ui_app(
+        _settings(tmp_path / "data"), configuration_path=_write_configuration(tmp_path)
+    ) as app:
+        thread = await app.create_thread()
+        receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="Do and verify the work.", mode=mode)
+        operation = await app.wait_root_operation(receipt.receipt_id)
+        if mode == "normal":
+            assert operation.status is RootOperationStatus.failed
+            assert operation.outcome is not None
+            failure = operation.outcome.execution.failure
+            assert failure is not None and failure.code == "agent_run_failed"
+            assert calls == 4  # Initial request plus the three ordinary output retries.
+        else:
+            assert operation.status is RootOperationStatus.completed
+            assert operation.goal is not None and operation.goal.status == "verified"
+            assert operation.goal.iteration == 1 and calls == 3
+
+
+async def test_goal_http_receipt_tracks_private_check_and_verified_outcome(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from a13n_harness_ui.model_runtime import HarnessUiModelResolver
+
+    root = _write_configuration(tmp_path)
+    checking, release_check = Event(), Event()
+    objective = "Verify the complete task"
+
+    async def model(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
+        if "<goal-check>" not in _text(messages):
+            yield "Implementation complete; about to check it."
+        else:
+            checking.set()
+            await release_check.wait()
+            yield "Every requirement checked.\n[GOAL_COMPLETE]"
+
+    async def resolve(self, context, model_id):
+        return FunctionModel(stream_function=model)
+
+    monkeypatch.setattr(HarnessUiModelResolver, "__call__", resolve)
+    async with asgi_app(tmp_path, configuration_path=root) as (api, app):
+        created = await api.post("/api/threads", json={})
+        assert created.status_code == 200, created.text
+        prefix = f"/api/threads/{created.json()['thread_id']}"
+        empty = await api.post(prefix + "/submit", json={"parts": ["  "], "mode": "goal"})
+        assert empty.status_code == 400
+        detail = (await api.get(prefix)).json()["thread"]
+        assert detail["goal"] is None and detail["root_activity"]["state"] == "inactive"
+
+        response = await api.post(prefix + "/submit", json={"parts": [objective], "mode": "goal"})
+        assert response.status_code == 200, response.text
+        receipt = response.json()["receipt_id"]
+        operation = f"/api/operations/{receipt}"
+        try:
+            with fail_after(10):
+                await checking.wait()
+            active = (await api.get(operation)).json()
+            assert active["status"] == "running"
+            assert (active["goal"]["status"], active["goal"]["iteration"]) == ("checking", 1)
+        finally:
+            release_check.set()
+        await app.wait_root_operation(receipt, timeout_seconds=10)
+        saved = (await api.get(operation)).json()
+        assert saved["status"] == "completed"
+        goal = saved["goal"]
+        assert (goal["status"], goal["iteration"], goal["objective"]) == ("verified", 1, objective)
+        assert (await api.get(prefix)).json()["thread"]["goal"] == goal
+        history = (await api.get(prefix + "/transcript")).json()
+        visible = [
+            part
+            for entry in history["entries"]
+            for part in entry["parts"]
+            if (part.get("metadata") or {}).get("display") is not False
+        ]
+        assert [part["text"] for part in visible if part["kind"] == "user"] == [objective]
+        display = json.dumps(visible)
+        assert "[GOAL_COMPLETE]" in display and "<goal-check>" not in display
 
 
 async def test_resumed_goal_token_totals_do_not_double_count_a_segment():

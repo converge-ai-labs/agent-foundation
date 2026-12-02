@@ -181,7 +181,7 @@ export function AgentNativeTools({
         ) && (
           <p role="status">
             {t(
-              "Some saved tools aren't available for this model. Review them in Capabilities or Advanced configuration.",
+              "Some saved tools aren't available for this model. Review them in Capabilities or YAML.",
             )}
           </p>
         )}

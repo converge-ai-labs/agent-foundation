@@ -4,6 +4,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Button, ModalFrame } from "a13n-ui";
 import { useSelectors, useTransport } from "../transport/context";
 import { result } from "../transport/client";
+import { useRootConfiguration } from "../configuration/root-configuration";
 import { template, updateDocument } from "../configuration/documents";
 import { ErrorNotice, TextField } from "../shell/ui";
 import {
@@ -26,6 +27,7 @@ export function NewProject({
   const [id] = useState(() => `project-${crypto.randomUUID()}`);
   const [name, setName] = useState("");
   const selectors = useSelectors();
+  const root = useRootConfiguration();
   const [environments, setEnvironments] = useState<EnvironmentSelection>({
     local_roots: [],
     environment_bindings: [],
@@ -93,6 +95,12 @@ export function NewProject({
           requireWorkspace
           value={environments}
           profiles={selectors.data?.environments}
+          inheritedProfile={
+            root.configuration
+              ? (root.configuration.defaults?.environment_profile ??
+                "environment-native")
+              : undefined
+          }
           onChange={(patch) => setEnvironments({ ...environments, ...patch })}
         />
         <ErrorNotice error={save.error} />

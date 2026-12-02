@@ -35,7 +35,6 @@ export function AgentEnvironment({
   composer = false,
   preparation,
   onPreparationChange,
-  preparationReadOnly,
   sessionConfiguration,
   onSessionConfigurationChange,
   sessionInvalid = false,
@@ -50,7 +49,6 @@ export function AgentEnvironment({
   composer?: boolean;
   preparation: EnvironmentPreparation;
   onPreparationChange: (value: EnvironmentPreparation) => void;
-  preparationReadOnly?: boolean;
   sessionConfiguration: AgentConfig["default_session_configuration"];
   onSessionConfigurationChange: (
     value: AgentConfig["default_session_configuration"],
@@ -222,7 +220,7 @@ export function AgentEnvironment({
                     render={
                       <button
                         type="button"
-                        disabled={disabled || readOnly || preparationReadOnly}
+                        disabled={disabled || readOnly}
                         className={styles.toolsetPermission}
                         aria-label={title}
                         aria-pressed={preparation === value}
@@ -246,7 +244,7 @@ export function AgentEnvironment({
         <AgentSessionConfiguration
           value={sessionConfiguration}
           onChange={onSessionConfigurationChange}
-          readOnly={composer || readOnly || disabled}
+          readOnly={readOnly || disabled}
           invalid={sessionInvalid}
         />
       </div>

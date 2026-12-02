@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 import pytest
@@ -13,19 +14,20 @@ from a13n_harness_ui.mcp_runtime.inputs import McpInputResponse
 from a13n_harness_ui.mcp_runtime.projection import HostToolset
 from a13n_harness_ui.model_runtime import HarnessUiModelResolver
 from a13n_harness_ui.surfaces import RootOperationStatus
+from fastmcp.client.transports import FastMCPTransport, StdioTransport
 from pydantic_ai.messages import ModelRequest, ToolReturnPart, UserPromptPart
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 
+from .mcp_input_server import create_server
 from .test_app import _settings, _write_configuration
-from .test_mcp_runtime import _SERVER
+
+_INPUT_SERVER = Path(__file__).with_name("mcp_input_server.py")
 
 pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("migrated_databases")]
 
 
 def input_configuration(tmp_path: Path, *, retained: bool) -> Path:
     root = _write_configuration(tmp_path)
-    server = tmp_path / "input_server.py"
-    server.write_text(_SERVER)
     directory = tmp_path / "mcp"
     directory.mkdir()
     (directory / "input.json").write_text(
@@ -35,7 +37,7 @@ def input_configuration(tmp_path: Path, *, retained: bool) -> Path:
                 "kind": "mcp_server",
                 "id": "mcp-input",
                 "name": "Input",
-                "transport": {"command": sys.executable, "arguments": [str(server)]},
+                "transport": {"command": sys.executable, "arguments": [str(_INPUT_SERVER)]},
             }
         )
     )
@@ -79,12 +81,13 @@ def install_input_model(monkeypatch):
 
 
 async def pending(app, thread_id):
-    async with asyncio.timeout(15):
+    async with app.summary_events() as events, asyncio.timeout(15):
         while True:
             requests = await app.mcp_input_requests(thread_id)
-            if any(item.state == "pending" for item in requests):
-                return next(item for item in requests if item.state == "pending")
-            await asyncio.sleep(0.01)
+            if request := next((item for item in requests if item.state == "pending"), None):
+                return request
+            while (await events.receive()).thread_id != thread_id:
+                pass
 
 
 @pytest.mark.parametrize("retained", [True])
@@ -237,7 +240,6 @@ async def test_terminal_input_keeps_active_job_and_restores_draft(tmp_path: Path
 async def test_child_input_scope_and_sticky_retention_are_not_parent_selection(tmp_path: Path, monkeypatch):
     from a13n_harness_ui.errors import HarnessUiError
     from a13n_harness_ui.mcp_runtime.connections import Operation
-    from fastmcp.client.transports import StdioTransport
 
     from .test_thread_repository import _initial
 
@@ -258,7 +260,7 @@ async def test_child_input_scope_and_sticky_retention_are_not_parent_selection(t
             "child-input",
             "mcp-input",
             "child-binding",
-            StdioTransport(command=sys.executable, args=[str(tmp_path / "input_server.py")]),
+            StdioTransport(command=sys.executable, args=[str(_INPUT_SERVER)]),
         )
 
         async def authorize():
@@ -300,6 +302,19 @@ async def test_child_input_scope_and_sticky_retention_are_not_parent_selection(t
 async def test_human_input_answers_original_call_after_foreground_detaches(tmp_path, monkeypatch, retained):
     root = input_configuration(tmp_path, retained=retained)
     root.write_text(root.read_text() + "tools:\n  execution: {mode: auto, foreground_wait_seconds: 0}\n")
+    original_connect = StdioTransport.connect_session
+
+    @asynccontextmanager
+    async def connect(self, **kwargs):
+        if self.args == [str(_INPUT_SERVER)]:
+            # This journey tests receipt handoff, not how the peer process is launched.
+            async with FastMCPTransport(create_server()).connect_session(**kwargs) as session:
+                yield session
+        else:
+            async with original_connect(self, **kwargs) as session:
+                yield session
+
+    monkeypatch.setattr(StdioTransport, "connect_session", connect)
     stage = 0
     execution_id = None
     received = asyncio.Event()

@@ -1,7 +1,7 @@
 import { useTranslation } from "../i18n";
 import { acpPresetBrand, ModelIdentity } from "../shell/model-identity";
-import { useCallback, useContext, useEffect, useRef, useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useCallback, useContext, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import {
   Button,
@@ -9,11 +9,19 @@ import {
   MenuTrigger,
   MenuPopup,
   MenuItem,
+  MenuSeparator,
   ModalFrame,
+  TabsPanel,
+  useMediaQuery,
 } from "a13n-ui";
-import { Plus, ArrowLeft, DotsThree, Trash } from "@phosphor-icons/react";
-import { useSelectors, useSources, useTransport } from "../transport/context";
-import { result, type Schema } from "../transport/client";
+import {
+  Plus,
+  DotsThree,
+  Trash,
+  ChatCircle,
+  ShareNetwork,
+} from "@phosphor-icons/react";
+import { useSelectors, useSources } from "../transport/context";
 import {
   EmptyList,
   ErrorNotice,
@@ -23,16 +31,26 @@ import {
   TextField as ModalTextField,
 } from "../shell/ui";
 import { inlineLabel } from "../shell/text";
-import { ConfirmAction } from "../shell/confirm-action";
+import {
+  isNativeInputTarget,
+  useWorkbenchKeydown,
+} from "../shell/workbench-shortcuts";
+import { useSourceDocument } from "./use-source-document";
+import { SettingsSaveDock } from "./settings-save-dock";
+import {
+  ResourceEditorShell,
+  ResourceEditorTabs,
+  CopyableValue,
+} from "./resource-editor-shell";
+import editorStyles from "./resource-editor.module.css";
+import { newConversationPath } from "../conversations/new-conversation";
+import { SharePanel } from "../sharing";
 import { SourceEditor } from "./editor";
 import { McpTools } from "./mcp-tools";
 import { AcpAuth, type AcpConnectionStatus } from "./acp-auth";
 import { ResourceFields, type RootSettingsGroup } from "./fields";
-import { reportQuantityValidity } from "./quantity-input";
 import { BrowserConfigurationFields } from "./browser-runtime";
 import {
-  applyAgentCapabilityUpgrade,
-  normalizeModelSourceForSave,
   readDocument,
   resourceKinds,
   template,
@@ -49,11 +67,10 @@ import styles from "../shell/workbench.module.css";
 import layout from "./settings.module.css";
 import {
   SettingsChoice as ChoiceField,
-  SettingsSection,
   SettingsTextField as TextField,
 } from "../shell/settings";
 
-import { DraftContext, type SourceDraft } from "./drafts";
+import { DraftContext } from "./drafts";
 
 export function NewResourceButton({
   kind,
@@ -468,20 +485,6 @@ export function SourcesPage({
   );
 }
 
-function acceptedDraft(source: Schema<"ConfigurationSourceView">): SourceDraft {
-  const raw = source.content ?? null;
-  const text =
-    source.upgraded_capabilities && raw
-      ? applyAgentCapabilityUpgrade(raw, source.upgraded_capabilities)
-      : (raw ?? "");
-  return {
-    content: text,
-    base: raw === null ? null : text,
-    digest: source.source_digest,
-    replacement: false,
-  };
-}
-
 export function SourcePage() {
   const [params] = useSearchParams();
   const path = params.get("path") ?? "";
@@ -497,167 +500,165 @@ export function SourceDocument({
   embedded = false,
   group,
   section,
+  projectId,
 }: {
   path: string;
   isNew?: boolean;
-  /** Null omits the heading when the containing section already supplies one. */
   title?: string | null;
   mediaOnly?: boolean;
   embedded?: boolean;
   group?: RootSettingsGroup;
   section?: "envd" | "execution" | "connections" | "browser";
+  projectId?: string;
 }) {
   const { t } = useTranslation();
-  const { client } = useTransport();
-  const queries = useQueryClient();
-  const drafts = useContext(DraftContext);
-  const navigate = useNavigate();
-  const [draft, setDraft] = useState<SourceDraft | null>(
-    () => drafts.get(path) ?? null,
-  );
-  const [notice, setNotice] = useState("");
-  const [modelReady, setModelReady] = useState(false);
-  const configurationForm = useRef<HTMLDivElement>(null);
-  const [deleting, setDeleting] = useState(false);
-  const [replacing, setReplacing] = useState(false);
-  const source = useQuery({
-    queryKey: ["source", path],
-    queryFn: ({ signal }) =>
-      result(
-        client.GET("/api/configuration/sources/{relative_path}", {
-          params: { path: { relative_path: path } },
-          signal,
-        }),
-      ),
-    enabled: !!path && !isNew,
-  });
   const selectors = useSelectors();
-  const sourceInfo = source.data;
-  const mcpName =
-    sourceInfo?.resource_kind === "mcp_server"
-      ? sourceInfo.resource_ids
-          .map(
-            (id) =>
-              selectors.data?.mcp_servers.find(
-                (item) => item.resource_id === id,
-              )?.name ?? id,
-          )
-          .join(", ")
-      : undefined;
-  const kind =
-    readDocument(draft?.content ?? "")?.get("kind") ??
-    sourceInfo?.resource_kind;
-  const [back, backLabel] =
-    kind === "agent" || kind === "acp_agent"
-      ? ["/settings/agents", "Agents"]
-      : kind === "model"
-        ? ["/settings/models", "Models"]
-        : kind === "device"
-          ? ["/settings/environments?tab=devices", "Devices"]
-          : kind === "environment_profile" ||
-              kind === "environment_run_extension"
-            ? ["/settings/environments?tab=profiles", "Environments"]
-            : kind === "mcp_server" ||
-                kind === "harness_plugin" ||
-                kind === "web_provider"
-              ? ["/settings/connections", "Connections"]
-              : ["/settings/resources", "Configuration files"];
-  // Hidden MCP connections have an empty placeholder with no editable base.
-  // Only an explicit replacement turns that placeholder into a source draft.
-  const dirty =
-    !!draft &&
-    (isNew || draft.replacement || draft.base !== null) &&
-    draft.content !== draft.base;
-  const sharedDraft = drafts.get(path);
-  useEffect(() => {
-    // Quick actions can publish this source while its clean editor stays mounted.
-    if (!dirty && sharedDraft && sharedDraft !== draft) setDraft(sharedDraft);
-  }, [dirty, sharedDraft, draft]);
-  const external =
-    !!source.data &&
-    !!draft?.digest &&
-    source.data.source_digest !== draft.digest;
-  const writable = isNew || source.data?.writable;
-  const update = (next: SourceDraft) => {
-    drafts.set(path, next);
-    setDraft(next);
-    setNotice("");
+  const navigate = useNavigate();
+  const narrow = useMediaQuery("(max-width: 600px)");
+  const [tab, setTab] = useState<string | null>(null);
+  const [modelReady, setModelReady] = useState(false);
+  const [modelDefaultsAvailable, setModelDefaultsAvailable] = useState(false);
+  const [editorRevision, setEditorRevision] = useState(0);
+  const configurationForm = useRef<HTMLDivElement>(null);
+  const errorNotice = useRef<HTMLDivElement>(null);
+  const [invalidQuantity, setInvalidQuantity] = useState(false);
+  const [folderEdited, setFolderEdited] = useState(false);
+  const invalidInput = () =>
+    configurationForm.current?.querySelector<HTMLInputElement>(
+      '[data-slot="quantity-control"] input:invalid',
+    );
+  const updateInputState = (target: EventTarget) => {
+    setInvalidQuantity(!!invalidInput());
+    if (
+      target instanceof HTMLInputElement &&
+      target.dataset.folderDraft !== undefined
+    )
+      setFolderEdited(target.value !== target.dataset.folderDraft);
   };
-  useEffect(() => {
-    if (source.data && !draft) {
-      const next = acceptedDraft(source.data);
-      drafts.set(path, next);
-      setDraft(next);
-    }
-  }, [source.data, draft, drafts, path]);
-  useEffect(() => {
-    if (!dirty) return;
-    const warn = (event: BeforeUnloadEvent) => {
-      event.preventDefault();
-    };
-    window.addEventListener("beforeunload", warn);
-    return () => window.removeEventListener("beforeunload", warn);
-  }, [dirty]);
-  const validate = useMutation({
-    mutationFn: (content: string) =>
-      result(
-        client.POST("/api/configuration/validate", {
-          params: { query: { path } },
-          body: { content },
-        }),
-      ),
-    onSuccess: () => setNotice("Configuration valid - not saved"),
-  });
-  const save = useMutation({
-    mutationFn: (content: string) =>
-      result(
-        client.PUT("/api/configuration/sources/{relative_path}", {
-          params: { path: { relative_path: path } },
-          body: { content },
-        }),
-      ),
-    onSuccess: (publication, submitted) => {
-      const current = drafts.get(path)!;
-      update({
-        ...current,
-        base: submitted,
-        digest: publication.source_digest,
-        replacement: false,
-      });
-      setNotice("Saved");
-      const savingAcp = readDocument(submitted)?.get("kind") === "acp_agent";
-      void queries.invalidateQueries({
-        // The new ACP source revision refreshes auth first, then its Settings catalog.
-        predicate: ({ queryKey: [kind, context] }) =>
-          !savingAcp ||
-          (kind !== "acp-auth" &&
-            !(kind === "acp-agent-options" && context === "settings")),
-      });
-      if (isNew)
-        navigate(`/settings/source?path=${encodeURIComponent(path)}`, {
-          replace: true,
-        });
-    },
-  });
-  const remove = useMutation({
-    mutationFn: () =>
-      result(
-        client.DELETE("/api/configuration/sources/{relative_path}", {
-          params: { path: { relative_path: path } },
-        }),
-      ),
-    onSuccess: () => {
-      drafts.delete(path);
-      void queries.invalidateQueries();
-      navigate(back);
-    },
-  });
-  const canEdit =
-    !!draft &&
-    !!writable &&
-    (source.data?.content_available || isNew || draft.replacement);
+  const [deleting, setDeleting] = useState(false);
+  const [replacing, setReplacing] = useState<"reload" | "discard" | null>(null);
+  const [reloading, setReloading] = useState(false);
+  const [sharing, setSharing] = useState(false);
+  const directory = resourceKinds.find(({ directory }) =>
+    path.startsWith(`${directory}/`),
+  );
+  const backItems: Record<string, [string, string]> = {
+    project: ["/projects", "Projects"],
+    agent: ["/settings/agents", "Agents"],
+    acp_agent: ["/settings/agents", "Agents"],
+    model: ["/settings/models", "Models"],
+    device: ["/settings/environments?tab=devices", "Devices"],
+    environment_profile: [
+      "/settings/environments?tab=profiles",
+      "Environments",
+    ],
+    environment_run_extension: [
+      "/settings/environments?tab=profiles",
+      "Environments",
+    ],
+    mcp_server: ["/settings/connections", "Connections"],
+    harness_plugin: ["/settings/connections", "Connections"],
+    web_provider: ["/settings/connections", "Connections"],
+  };
+  const backFor = (kind: string) =>
+    backItems[projectId ? "project" : kind] ?? [
+      "/settings/resources",
+      "Configuration files",
+    ];
+  const {
+    draft,
+    source,
+    writable,
+    canEdit,
+    dirty,
+    external,
+    notice,
+    update,
+    validate,
+    save,
+    submit,
+    discard,
+    remove,
+    pending,
+  } = useSourceDocument(
+    path,
+    isNew,
+    (kind) => backFor(kind || directory?.value || "")[0],
+    invalidQuantity || folderEdited,
+  );
+  const sourceInfo = source.data;
   const draftDocument = readDocument(draft?.content ?? "");
-  const savedDocument = readDocument(source.data?.content ?? "");
+  const savedDocument = readDocument(sourceInfo?.content ?? "");
+  const kind = String(
+    draftDocument?.get("kind") ??
+      sourceInfo?.resource_kind ??
+      directory?.value ??
+      "",
+  );
+  const [back, backLabel] = backFor(kind);
+  const hidden =
+    !!sourceInfo && !sourceInfo.content_available && !draft?.replacement;
+  const structured =
+    !path.endsWith(".md") &&
+    (kind === "root" || resourceKinds.some((item) => item.value === kind));
+  const model = kind === "model";
+  const sourceAppearance = path.endsWith(".md")
+    ? { language: "plain" as const, label: t("Source") }
+    : {};
+  const currentTab =
+    tab ?? (!draftDocument ? "yaml" : model ? "connection" : "settings");
+  const modelTab =
+    currentTab === "settings" ||
+    (currentTab === "defaults" && !modelDefaultsAvailable)
+      ? "connection"
+      : currentTab;
+  const ready = !model || !draftDocument || modelReady;
+  const checkFields = () => {
+    const folder = configurationForm.current?.querySelector<HTMLInputElement>(
+      "[data-folder-draft]",
+    );
+    const quantity = invalidInput();
+    setInvalidQuantity(!!quantity);
+    const invalid = folder && !folder.validity.valid ? folder : quantity;
+    if (invalid) {
+      const owner =
+        invalid.closest<HTMLElement>("[data-editor-tab]")?.dataset.editorTab;
+      if (owner && owner !== currentTab) flushSync(() => setTab(owner));
+      return invalid.reportValidity();
+    }
+    if (folder && document.activeElement === folder)
+      flushSync(() => folder.blur());
+    return true;
+  };
+  const saveDocument = () => submit(ready, checkFields);
+  const modalOpen = () => document.querySelector('[aria-modal="true"]');
+  const saveFromSource = () => {
+    if (!modalOpen()) saveDocument();
+  };
+  useWorkbenchKeydown((event) => {
+    if (
+      !canEdit ||
+      event.defaultPrevented ||
+      event.repeat ||
+      event.isComposing ||
+      isNativeInputTarget(event.target) ||
+      event.altKey ||
+      event.shiftKey ||
+      !(event.metaKey || event.ctrlKey) ||
+      event.key.toLowerCase() !== "s"
+    )
+      return;
+    if (
+      modalOpen() ||
+      (event.target instanceof Element &&
+        event.target.closest(
+          '[role="dialog"], [role="menu"], [data-slot="popover-popup"]',
+        ))
+    )
+      return;
+    event.preventDefault();
+    saveDocument();
+  });
   const acpAgentId =
     source.data?.resource_kind === "acp_agent"
       ? source.data.resource_ids[0]
@@ -684,73 +685,244 @@ export function SourceDocument({
     [acpKey],
   );
   const resourceLabel = inlineLabel(
-    resourceKinds.find((item) => item.value === draftDocument?.get("kind"))
-      ?.label ?? (path.endsWith(".md") ? "subagent" : "configuration"),
+    resourceKinds.find((item) => item.value === kind)?.label ?? "configuration",
   );
-  return (
-    <div
-      className={`${styles.sourceDocument} ${section || mediaOnly ? styles.sourceSubsection : ""}`}
-    >
-      {title !== null && (
-        <div className={styles.sourceHeader}>
-          {!embedded && (
-            <Link className={styles.back} to={back}>
-              <ArrowLeft />
-              {t(backLabel)}
-            </Link>
-          )}
-          <PageHeader
-            level={mediaOnly || section ? 2 : 1}
-            description={
-              mediaOnly
-                ? t("Used when your main model can't read this media.")
-                : section === "envd"
-                  ? t(
-                      "Server-wide settings. Save and restart Harness UI to apply.",
-                    )
-                  : section === "execution"
-                    ? t(
-                        "Used by new chats unless the project sets its own defaults.",
-                      )
-                    : undefined
-            }
-            title={
-              title ||
-              (isNew
-                ? t("Add {{resource}}", { resource: t(resourceLabel) })
-                : String(
-                    readDocument(draft?.content ?? "")?.get("name") ||
-                      mcpName ||
-                      path ||
-                      "Configuration",
-                  ))
-            }
-            actions={
-              source.data?.writable &&
-              source.data.resource_kind !== "root" && (
-                <Menu>
-                  <MenuTrigger
-                    aria-label={t("More configuration actions")}
-                    render={<Button variant="ghost" size="icon" />}
-                  >
-                    <DotsThree />
-                  </MenuTrigger>
-                  <MenuPopup align="end">
-                    <MenuItem
-                      variant="destructive"
-                      onClick={() => setDeleting(true)}
-                    >
-                      <Trash />
-                      {t("Delete")}
-                    </MenuItem>
-                  </MenuPopup>
-                </Menu>
-              )
-            }
-          />
-        </div>
+  const mcpName =
+    sourceInfo?.resource_kind === "mcp_server"
+      ? sourceInfo.resource_ids
+          .map(
+            (id) =>
+              selectors.data?.mcp_servers.find(
+                (item) => item.resource_id === id,
+              )?.name ?? id,
+          )
+          .join(", ")
+      : undefined;
+  const displayTitle =
+    (projectId && String(draftDocument?.get("name") ?? "")) ||
+    title ||
+    (isNew
+      ? t("Add {{resource}}", { resource: t(resourceLabel) })
+      : String(
+          draftDocument?.get("name") || mcpName || path || t("Configuration"),
+        ));
+  const deleteAllowed =
+    !!sourceInfo?.writable && sourceInfo.resource_kind !== "root";
+  const documentError = validate.error || save.error;
+  const localEdits = dirty || invalidQuantity || folderEdited;
+  const actionsDocked = embedded || narrow;
+  const status = localEdits ? t("Unsaved changes") : notice ? t(notice) : "";
+  const saveActions = canEdit && (
+    <>
+      {status && (
+        <span className={editorStyles.status} role="status">
+          {status}
+        </span>
       )}
-      <ErrorNotice error={source.error || remove.error} />
+      <div className={editorStyles.actions}>
+        {!actionsDocked && documentError && (
+          <Button
+            variant="ghost"
+            size="sm"
+            className={editorStyles.errorAction}
+            onClick={() => {
+              errorNotice.current?.focus({ preventScroll: true });
+              errorNotice.current?.scrollIntoView({ block: "nearest" });
+            }}
+          >
+            {t("View error")}
+          </Button>
+        )}
+        {(localEdits || isNew) && (
+          <Button
+            variant="ghost"
+            disabled={pending}
+            onClick={() => setReplacing("discard")}
+          >
+            {isNew ? t("Cancel") : t("Discard")}
+          </Button>
+        )}
+        <Button
+          loading={save.isPending}
+          disabled={pending || (!invalidQuantity && (!localEdits || !ready))}
+          onClick={saveDocument}
+          aria-keyshortcuts="Control+S Meta+S"
+        >
+          {isNew ? t("Create") : t("Save")}
+        </Button>
+      </div>
+    </>
+  );
+  const menu = (deleteAllowed || projectId) && (
+    <Menu>
+      <MenuTrigger
+        aria-label={t("More configuration actions")}
+        render={
+          <Button
+            variant="ghost"
+            size="icon"
+            className={editorStyles.headerIcon}
+          />
+        }
+      >
+        <DotsThree />
+      </MenuTrigger>
+      <MenuPopup align="end">
+        {projectId && (
+          <>
+            <MenuItem onClick={() => navigate(newConversationPath(projectId))}>
+              <ChatCircle />
+              {t("New chat in project")}
+            </MenuItem>
+            <MenuItem onClick={() => setSharing(true)}>
+              <ShareNetwork />
+              {t("Share")}
+            </MenuItem>
+            {deleteAllowed && <MenuSeparator />}
+          </>
+        )}
+        {deleteAllowed && (
+          <MenuItem variant="destructive" onClick={() => setDeleting(true)}>
+            <Trash />
+            {t("Delete")}
+          </MenuItem>
+        )}
+      </MenuPopup>
+    </Menu>
+  );
+  const sourceEditor = draft && (
+    <section className={styles.sourceCode}>
+      <div className={editorStyles.sourceToolbar}>
+        <CopyableValue value={path} label={t("Copy source path")} />
+        <Button
+          variant="outline"
+          loading={validate.isPending}
+          disabled={pending}
+          onClick={() => {
+            if (checkFields()) validate.mutate(draft.content);
+          }}
+        >
+          {t("Check settings")}
+        </Button>
+      </div>
+      <SourceEditor
+        {...sourceAppearance}
+        value={draft.content}
+        onChange={(content) => {
+          if (tab == null) setTab("yaml");
+          update({ ...draft, content });
+        }}
+        onSave={saveFromSource}
+      />
+      {notice === "Configuration valid - not saved" && (
+        <p role="status">{t(notice)}</p>
+      )}
+      {draftDocument?.has("kind") && (
+        <TextField
+          label="ID"
+          value={String(draftDocument.get("id") ?? "")}
+          description={t("Changing this ID can break references.")}
+          onChange={(id) =>
+            update({
+              ...draft,
+              content: updateDocument(draft.content, ["id"], id),
+            })
+          }
+        />
+      )}
+      {!path.endsWith(".md") && (
+        <p>{t("Use credential references for API keys.")}</p>
+      )}
+    </section>
+  );
+  const recovery = (
+    <div className={styles.notice}>
+      <p>{t("Fix the YAML syntax before editing settings.")}</p>
+      <Button variant="outline" onClick={() => setTab("yaml")}>
+        {t("Open YAML")}
+      </Button>
+    </div>
+  );
+  const structuredFields =
+    draft &&
+    (draftDocument ? (
+      <div key={editorRevision} className={styles.configurationForm}>
+        {acpAgentId && !executableDirty && (
+          <AcpAuth
+            key={acpKey}
+            agentId={acpAgentId}
+            revision={acpRevision}
+            onStatus={onAcpStatus}
+          />
+        )}
+        {section === "browser" ? (
+          <BrowserConfigurationFields
+            source={draft!.content}
+            savedSource={source.data?.content ?? ""}
+            onChange={(content) => update({ ...draft!, content })}
+          />
+        ) : section === "envd" ? (
+          <EnvdConfigurationFields
+            source={draft!.content}
+            onChange={(content) => update({ ...draft!, content })}
+          />
+        ) : section === "execution" ? (
+          <ExecutionDefaultsFields
+            source={draft!.content}
+            onChange={(content) => update({ ...draft!, content })}
+          />
+        ) : mediaOnly ? (
+          <MediaUnderstandingFields
+            title={t("Media models")}
+            description={t("Used when your main model can't read this media.")}
+            source={draft!.content}
+            onChange={(content) => update({ ...draft!, content })}
+          />
+        ) : (
+          <ResourceFields
+            group={group}
+            liveAvailable={
+              group === "chats" &&
+              readDocument(source.data?.content ?? "")?.getIn([
+                "live",
+                "enabled",
+              ]) === true
+            }
+            onReady={setModelReady}
+            onModelDefaultsAvailable={
+              model && !embedded ? setModelDefaultsAvailable : undefined
+            }
+            acpOptionsSource={
+              acpAgentId
+                ? {
+                    agentId: acpAgentId,
+                    revision: acpRevision,
+                    content: source.data?.content ?? "",
+                    executableDirty,
+                    status:
+                      acpStatus?.key === acpKey ? acpStatus.status : "checking",
+                  }
+                : undefined
+            }
+            connectionsOnly={section === "connections"}
+            source={draft!.content}
+            onChange={(content) => update({ ...draft!, content })}
+          />
+        )}
+      </div>
+    ) : embedded ? (
+      <p>
+        {t("Fix the YAML syntax before editing settings.")}{" "}
+        <Link to={`/settings/source?path=${encodeURIComponent(path)}`}>
+          {t("Open YAML")}
+        </Link>
+      </p>
+    ) : (
+      recovery
+    ));
+  const contents = (
+    <>
+      <ErrorNotice error={source.error} />
       {external && (
         <div className={styles.notice}>
           <p>
@@ -758,249 +930,157 @@ export function SourceDocument({
               "This file changed elsewhere. Your edits are kept. Saving will replace the newer file.",
             )}
           </p>
-          <Button variant="outline" onClick={() => setReplacing(true)}>
+          <Button
+            variant="outline"
+            disabled={pending}
+            onClick={() => setReplacing("reload")}
+          >
             {t("Reload saved")}
           </Button>
         </div>
       )}
+      {!actionsDocked && documentError && (
+        <div
+          className={editorStyles.documentError}
+          ref={errorNotice}
+          tabIndex={-1}
+        >
+          <ErrorNotice error={documentError} />
+        </div>
+      )}
       {!canEdit &&
-        !(writable && source.data?.content_available) &&
-        source.data?.resource_kind === "acp_agent" &&
+        !writable &&
+        sourceInfo?.resource_kind === "acp_agent" &&
         !dirty &&
-        source.data.resource_ids.map((id) => (
+        sourceInfo.resource_ids.map((id) => (
           <AcpAuth
             key={`${id}:${acpRevision}`}
             agentId={id}
             revision={acpRevision}
           />
         ))}
-      {source.data?.resource_kind === "mcp_server" &&
+      {sourceInfo?.resource_kind === "mcp_server" &&
         !draft?.replacement &&
-        source.data.resource_ids.map((id) => (
+        sourceInfo.resource_ids.map((id) => (
           <McpTools key={id} serverId={id} />
         ))}
-      {source.data && !source.data.content_available && !draft?.replacement && (
-        <details className={layout.groupDisclosure}>
-          <summary>{t("Server connection")}</summary>
-          <Panel title={t("Saved connection details are hidden")}>
-            <p>
-              {t(
-                "Tool selections are saved separately. Replacing the connection overwrites the whole file, including {{ids}}. Existing secrets and unknown fields cannot be recovered here.",
-                { ids: source.data.resource_ids.join(", ") },
-              )}
-            </p>
-            {writable && (
-              <Button
-                variant="outline"
-                onClick={() =>
-                  update({
-                    content: "",
-                    base: null,
-                    digest: source.data!.source_digest,
-                    replacement: true,
-                  })
-                }
-              >
-                {t("Replace file")}
-              </Button>
+      {hidden && (
+        <Panel title={t("Saved connection details are hidden")}>
+          <p>
+            {t(
+              "Tool selections are saved separately. Replacing the connection overwrites the whole file, including {{ids}}. Existing secrets and unknown fields cannot be recovered here.",
+              { ids: sourceInfo!.resource_ids.join(", ") },
             )}
-          </Panel>
-        </details>
+          </p>
+          {writable && (
+            <Button
+              variant="outline"
+              onClick={() => {
+                update({
+                  content: "",
+                  base: null,
+                  digest: sourceInfo!.source_digest,
+                  replacement: true,
+                });
+                setTab("yaml");
+              }}
+            >
+              {t("Replace file")}
+            </Button>
+          )}
+        </Panel>
       )}
       {canEdit && (
-        <div className={styles.configurationForm} ref={configurationForm}>
-          {acpAgentId && !executableDirty && (
-            <AcpAuth
-              key={acpKey}
-              agentId={acpAgentId}
-              revision={acpRevision}
-              onStatus={onAcpStatus}
-            />
-          )}
-          {section === "browser" ? (
-            <BrowserConfigurationFields
-              source={draft!.content}
-              savedSource={source.data?.content ?? ""}
-              onChange={(content) => update({ ...draft!, content })}
-            />
-          ) : section === "envd" ? (
-            <EnvdConfigurationFields
-              source={draft!.content}
-              onChange={(content) => update({ ...draft!, content })}
-            />
-          ) : section === "execution" ? (
-            <ExecutionDefaultsFields
-              source={draft!.content}
-              onChange={(content) => update({ ...draft!, content })}
-            />
-          ) : mediaOnly ? (
-            <MediaUnderstandingFields
-              source={draft!.content}
-              onChange={(content) => update({ ...draft!, content })}
-            />
-          ) : (
-            <ResourceFields
-              group={group}
-              liveAvailable={
-                group === "chats" &&
-                readDocument(source.data?.content ?? "")?.getIn([
-                  "live",
-                  "enabled",
-                ]) === true
-              }
-              onReady={setModelReady}
-              acpOptionsSource={
-                acpAgentId
+        <div
+          className={styles.configurationForm}
+          ref={configurationForm}
+          onInput={(event) => updateInputState(event.target)}
+          onChange={(event) => updateInputState(event.target)}
+          onPaste={(event) => updateInputState(event.target)}
+          onBlur={(event) => {
+            if (
+              event.target instanceof HTMLInputElement &&
+              event.target.dataset.folderDraft !== undefined &&
+              event.target.validity.valid
+            )
+              setFolderEdited(false);
+          }}
+        >
+          {embedded ? (
+            structuredFields
+          ) : structured ? (
+            <ResourceEditorTabs
+              model={
+                model
                   ? {
-                      agentId: acpAgentId,
-                      revision: acpRevision,
-                      content: source.data?.content ?? "",
-                      executableDirty,
-                      status:
-                        acpStatus?.key === acpKey
-                          ? acpStatus.status
-                          : "checking",
+                      defaultsAvailable:
+                        !!draftDocument && modelDefaultsAvailable,
                     }
                   : undefined
               }
-              connectionsOnly={section === "connections"}
-              source={draft!.content}
-              onChange={(content) => update({ ...draft!, content })}
-            />
+              value={
+                model
+                  ? modelTab
+                  : currentTab === "connection" || currentTab === "defaults"
+                    ? "settings"
+                    : currentTab
+              }
+              onValueChange={setTab}
+              source={sourceEditor}
+            >
+              {model && !draftDocument ? (
+                <TabsPanel value="connection">{recovery}</TabsPanel>
+              ) : (
+                structuredFields
+              )}
+            </ResourceEditorTabs>
+          ) : (
+            sourceEditor
           )}
-          {!mediaOnly &&
-            !(
-              embedded &&
-              !section &&
-              source.data?.resource_kind === "root"
-            ) && (
-              <details
-                className={styles.details}
-                open={
-                  (!readDocument(draft!.content) && draft!.replacement) ||
-                  path.endsWith(".md")
-                }
-              >
-                <summary>{t("Advanced configuration")}</summary>
-                <div className={styles.sourceAdvanced}>
-                  {readDocument(draft!.content)?.has("kind") && (
-                    <TextField
-                      label="ID"
-                      value={String(
-                        readDocument(draft!.content)?.get("id") ?? "",
-                      )}
-                      description={t("Changing this ID can break references.")}
-                      onChange={(id) =>
-                        update({
-                          ...draft!,
-                          content: updateDocument(draft!.content, ["id"], id),
-                        })
-                      }
-                    />
-                  )}
-                  <section className={styles.sourceCode}>
-                    <header>
-                      <h3>{t("Configuration file")}</h3>
-                      <p>{t("Use credential references for API keys.")}</p>
-                    </header>
-                    <SourceEditor
-                      value={draft!.content}
-                      onChange={(content) => update({ ...draft!, content })}
-                    />
-                  </section>
-                  <Button
-                    variant="outline"
-                    loading={validate.isPending}
-                    disabled={save.isPending}
-                    onClick={() => {
-                      if (reportQuantityValidity(configurationForm.current))
-                        validate.mutate(draft!.content);
-                    }}
-                  >
-                    {t("Check settings")}
-                  </Button>
-                </div>
-              </details>
-            )}
         </div>
       )}
-      {!dirty && !isNew && !validate.error && !save.error && notice && (
-        <p role="status">{t(notice)}</p>
+      {sourceInfo?.content_available && !writable && (
+        <Panel>
+          <CopyableValue value={path} label={t("Copy source path")} />
+          <SourceEditor
+            {...sourceAppearance}
+            value={sourceInfo.content ?? ""}
+            readOnly
+          />
+        </Panel>
       )}
-      {canEdit && (isNew || dirty || validate.error || save.error) && (
-        <footer
-          className={styles.editorActions}
-          aria-label={t("Configuration actions")}
-        >
-          {(validate.error || save.error) && (
-            <div className={styles.editorError}>
-              <ErrorNotice error={validate.error || save.error} />
+      {actionsDocked && canEdit && (localEdits || isNew || !!documentError) && (
+        <SettingsSaveDock>
+          {!!documentError && (
+            <div className={editorStyles.dockError}>
+              <ErrorNotice error={documentError} />
             </div>
           )}
-          <div className={styles.editorState}>
-            {dirty && <span>{t("Unsaved changes")}</span>}
-            {notice && <small role="status">{t(notice)}</small>}
-          </div>
-          <div className={styles.actions}>
-            {isNew ? (
-              <ConfirmAction
-                key={path}
-                trigger={
-                  <Button variant="ghost" disabled={save.isPending}>
-                    {t("Cancel")}
-                  </Button>
-                }
-                title={t("Discard draft?")}
-                description={t("Changes to {{path}} will be lost.", { path })}
-                confirmLabel={t("Discard draft")}
-                destructive
-                onConfirm={() => {
-                  drafts.delete(path);
-                  navigate(back);
-                }}
-              />
-            ) : (
-              <Button
-                variant="ghost"
-                disabled={!dirty || save.isPending}
-                onClick={() => setReplacing(true)}
-              >
-                {mediaOnly ? t("Discard") : t("Cancel")}
-              </Button>
-            )}
-            <Button
-              loading={save.isPending}
-              disabled={!dirty || (kind === "model" && !modelReady)}
-              onClick={() => {
-                if (!reportQuantityValidity(configurationForm.current)) return;
-                const current = draft!;
-                const content =
-                  kind === "model"
-                    ? normalizeModelSourceForSave(current.content)
-                    : current.content;
-                if (content !== current.content)
-                  update({ ...current, content });
-                save.mutate(content);
-              }}
-            >
-              {isNew ? t("Create") : t("Save")}
-            </Button>
-          </div>
-        </footer>
+          {saveActions}
+        </SettingsSaveDock>
       )}
-      {source.data?.content_available && !writable && (
-        <Panel>
-          <SourceEditor value={source.data.content ?? ""} readOnly />
-        </Panel>
+      {embedded && !dirty && !documentError && notice && (
+        <p role="status">{t(notice)}</p>
       )}
       <ModalFrame
         open={deleting}
         onOpenChange={setDeleting}
-        title={t("Delete this configuration?")}
-        description={t(
-          "This deletes {{path}} and every resource defined in it. References must be removed first. Unsaved edits will be discarded.",
-          { path },
-        )}
+        title={
+          kind === "project"
+            ? t("Delete this project?")
+            : t("Delete this configuration?")
+        }
+        description={
+          kind === "project"
+            ? t(
+                "This deletes {{path}} and every resource defined in it. Existing chats are not deleted, but must be moved to a different project or made projectless before they can run again.",
+                { path },
+              )
+            : t(
+                "This deletes {{path}} and every resource defined in it. References must be removed first. Unsaved edits will be discarded.",
+                { path },
+              )
+        }
         closeLabel={t("Close confirmation")}
         footer={
           <>
@@ -1020,31 +1100,96 @@ export function SourceDocument({
         <ErrorNotice error={remove.error} />
       </ModalFrame>
       <ModalFrame
-        open={replacing}
-        onOpenChange={setReplacing}
-        title={t("Discard this local draft?")}
-        description={t(
-          "Reload the saved file? Your unsaved edits will be lost.",
-        )}
+        open={replacing !== null}
+        onOpenChange={(open) => {
+          if (!open && !reloading) setReplacing(null);
+        }}
+        title={isNew ? t("Discard draft?") : t("Discard this local draft?")}
+        description={
+          isNew
+            ? t("Changes to {{path}} will be lost.", { path })
+            : t("Reload the saved file? Your unsaved edits will be lost.")
+        }
         closeLabel={t("Close confirmation")}
         footer={
           <>
-            <Button variant="outline" onClick={() => setReplacing(false)}>
-              {t("Keep editing")}
+            <Button
+              variant="outline"
+              disabled={reloading}
+              onClick={() => setReplacing(null)}
+            >
+              {isNew ? t("Cancel") : t("Keep editing")}
             </Button>
             <Button
-              onClick={() => {
-                update(acceptedDraft(source.data!));
-                setReplacing(false);
+              variant={isNew ? "destructive" : "default"}
+              loading={reloading}
+              onClick={async () => {
+                const reload = replacing === "reload";
+                if (reload) setReloading(true);
+                const discarded = await discard(reload);
+                if (reload) setReloading(false);
+                if (!discarded) return;
+                setInvalidQuantity(false);
+                setFolderEdited(false);
+                setEditorRevision((value) => value + 1);
+                if (draft?.replacement) setTab(null);
+                setModelReady(false);
+                setReplacing(null);
               }}
             >
-              {t("Reload saved")}
+              {isNew
+                ? t("Discard draft")
+                : replacing === "reload"
+                  ? t("Reload saved")
+                  : t("Discard")}
             </Button>
           </>
         }
       >
+        {replacing === "reload" && <ErrorNotice error={source.error} />}
         <p>{path}</p>
       </ModalFrame>
+
+      {projectId && (
+        <SharePanel
+          open={sharing}
+          onClose={() => setSharing(false)}
+          projectId={projectId}
+        />
+      )}
+    </>
+  );
+  return embedded ? (
+    <div
+      className={`${styles.sourceDocument} ${section || mediaOnly ? styles.sourceSubsection : ""}`}
+    >
+      {title !== null && (
+        <PageHeader
+          level={2}
+          title={displayTitle}
+          description={
+            section === "envd"
+              ? t("Server-wide settings. Save and restart Harness UI to apply.")
+              : section === "execution"
+                ? t(
+                    "Used by new chats unless the project sets its own defaults.",
+                  )
+                : undefined
+          }
+        />
+      )}
+      {contents}
     </div>
+  ) : (
+    <ResourceEditorShell
+      back={back}
+      backLabel={t(backLabel)}
+      title={displayTitle}
+      readOnly={!!sourceInfo && !writable}
+      actions={!narrow && saveActions}
+      menu={menu}
+    >
+      {contents}
+    </ResourceEditorShell>
   );
 }

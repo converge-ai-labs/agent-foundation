@@ -799,6 +799,40 @@ class HarnessUiSubagentOperator(SubagentOperator):
         async with self._lock:
             return frozenset(self._active)
 
+    async def cancel_for_roots(
+        self, root_thread_ids: frozenset[str], family_thread_ids: frozenset[str] = frozenset()
+    ) -> tuple[Event, ...]:
+        """Request cooperative cancellation for active child segments owned by the given roots."""
+        async with self._lock:
+            matching = tuple(
+                segment
+                for segment in self._active.values()
+                if segment.root_thread_id in root_thread_ids
+                or segment.parent_thread_id in family_thread_ids
+                or (segment.prepared is not None and segment.prepared.head.child_thread_id in family_thread_ids)
+            )
+        for segment in matching:
+            async with segment.settlement_lock:
+                if segment.status == "running":
+                    segment.status = "cancelling"
+                    if self._restart is not None and segment.prepared is not None:
+                        self._restart.active.pop(segment.prepared.head.child_thread_id, None)
+                        self._restart.signal()
+                    segment.stream.cancel()
+        return tuple(segment.done for segment in matching)
+
+    async def has_active_for_roots(
+        self, root_thread_ids: frozenset[str], family_thread_ids: frozenset[str] = frozenset()
+    ) -> bool:
+        """Return whether any locally owned active child segment belongs to the given roots."""
+        async with self._lock:
+            return any(
+                segment.root_thread_id in root_thread_ids
+                or segment.parent_thread_id in family_thread_ids
+                or (segment.prepared is not None and segment.prepared.head.child_thread_id in family_thread_ids)
+                for segment in self._active.values()
+            )
+
     async def query_child_executions(
         self,
         *,

@@ -2,10 +2,18 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { build } from "vite";
+import { build, normalizePath } from "vite";
 import { expect, it } from "vitest";
 
 const uiRoot = new URL("../", import.meta.url);
+const consoleBridge = normalizePath(
+  fileURLToPath(
+    new URL(
+      "../../../apps/a13n-console/src/app-plugins/bridge.ts",
+      import.meta.url,
+    ),
+  ),
+);
 
 it.each([
   "../../../apps/a13n-console/vite.config.ts",
@@ -28,6 +36,17 @@ it.each([
       root,
       publicDir: false,
       logLevel: "silent",
+      plugins: [
+        {
+          name: "stub-console-bridge-entry",
+          enforce: "pre",
+          load(id) {
+            // Keep the real application's extra entry and import map, but do not
+            // compile the Console runtime to test license emission on its chunks.
+            if (id === consoleBridge) return "export const fixture = true;";
+          },
+        },
+      ],
       build: {
         write: false,
         rolldownOptions: { input: { index: join(root, "index.html") } },

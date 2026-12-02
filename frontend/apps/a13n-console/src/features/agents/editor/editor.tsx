@@ -231,6 +231,9 @@ export function AgentEditor({
           ...(composer && {
             default_environment_id: draft.environmentId,
             default_environment_template_id: draft.environmentTemplateId,
+            lazy_environment: built.config.lazy_environment,
+            default_session_configuration:
+              built.config.default_session_configuration,
           }),
         },
         etag,
@@ -347,7 +350,6 @@ export function AgentEditor({
               mark={mark("environment")}
               preparation={draft.environmentPreparation}
               onPreparationChange={draft.setEnvironmentPreparation}
-              preparationReadOnly={!!preset}
               sessionConfiguration={draft.sessionConfiguration}
               onSessionConfigurationChange={draft.setSessionConfiguration}
               sessionInvalid={

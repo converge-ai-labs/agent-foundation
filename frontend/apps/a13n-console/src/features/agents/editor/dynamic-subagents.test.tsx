@@ -10,7 +10,15 @@ const parent = {
   provider_id: "provider",
   config: { model_name: "parent", model_api: "openai.chat_completions" },
 };
-const research = { ...parent, key: "research", name: "Research model" };
+const research = {
+  ...parent,
+  key: "research",
+  name: "Research model",
+  description: "Search broadly before drawing conclusions.",
+};
+vi.mock("../../../layout/workspace", () => ({
+  useWorkspace: () => ({ can: () => false }),
+}));
 vi.mock("../choices", () => ({
   useAgentChoices: () => ({
     data: {
@@ -65,7 +73,7 @@ vi.mock("../../models/model-icon", async (original) => ({
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
     t: (text: string, values?: Record<string, string>) =>
-      text.replace("{{model}}", values?.model ?? ""),
+      text.replace(/{{(\w+)}}/g, (_, key: string) => values?.[key] ?? ""),
   }),
 }));
 afterEach(cleanup);
@@ -97,7 +105,7 @@ function Editor({ model = "parent" }: { model?: string }) {
 it("requires an explicit async choice, preserves defaults and resets a removed default model", async () => {
   const user = userEvent.setup();
   render(<Editor />);
-  expect(screen.queryByRole("combobox", { name: "Default model" })).toBeNull();
+  expect(screen.queryByRole("list", { name: "Allowed models" })).toBeNull();
   await user.click(screen.getByRole("switch", { name: "Dynamic subagents" }));
   expect(
     screen.getByRole("combobox", { name: "Thinking effort" }).textContent,
@@ -115,7 +123,7 @@ it("requires an explicit async choice, preserves defaults and resets a removed d
     },
   });
   await user.click(
-    screen.getByRole("button", { name: "Remove allowed model research" }),
+    screen.getByRole("button", { name: "Remove Research model" }),
   );
   expect(JSON.parse(screen.getByRole("status").textContent!)).toMatchObject({
     dynamic: {
@@ -125,8 +133,11 @@ it("requires an explicit async choice, preserves defaults and resets a removed d
     },
   });
   expect(
-    screen.getByRole("combobox", { name: "Default model" }).textContent,
+    screen.getByRole("list", { name: "Allowed models" }).textContent,
   ).toContain("Parent model");
+  expect(
+    screen.getByRole("list", { name: "Allowed models" }).textContent,
+  ).toContain("Default");
 });
 
 it("requires a non-realtime default when a voice parent spawns dynamic subagents", async () => {
@@ -135,11 +146,21 @@ it("requires a non-realtime default when a voice parent spawns dynamic subagents
   await user.click(screen.getByRole("switch", { name: "Dynamic subagents" }));
   await user.click(screen.getByRole("button", { name: "Use async" }));
   await user.click(
-    screen.getByRole("button", { name: "Remove allowed model research" }),
+    screen.getByRole("button", { name: "Remove Research model" }),
+  );
+  expect(screen.getByRole("alert").textContent).toContain(
+    "Choose a non-realtime model as the default for subagents.",
+  );
+  const picker = screen.getByRole("combobox", { name: "Add allowed model" });
+  await user.click(picker);
+  await user.click(
+    await screen.findByRole("option", { name: /Research model/ }),
   );
   expect(
-    screen.getAllByText("Subagents require a non-realtime model.").length,
-  ).toBeGreaterThan(0);
-  const field = screen.getByRole("combobox", { name: "Default model" });
-  expect(field.getAttribute("aria-invalid")).toBe("true");
+    screen.getByText("Search broadly before drawing conclusions."),
+  ).toBeTruthy();
+  await user.click(
+    screen.getByRole("button", { name: "Set Research model as default" }),
+  );
+  expect(screen.queryByRole("alert")).toBeNull();
 });

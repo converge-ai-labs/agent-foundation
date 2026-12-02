@@ -510,6 +510,14 @@ async def test_acp_coordinator_with_native_default_agent_and_allowlist_enforceme
     acp = _resource().model_copy(update={"args": (str(_PEER), "ui")})
     (resources / "fixture.yaml").write_text(json.dumps(acp.model_dump(mode="json", exclude_none=True)))
     document = yaml.safe_load(root.read_text())
+    for name, description in (
+        ("agents/worker.yaml", "Review changes\n for correctness."),
+        ("models/primary.yaml", "Deep reasoning."),
+    ):
+        resource_path = tmp_path / name
+        resource = yaml.safe_load(resource_path.read_text())
+        resource["description"] = description
+        resource_path.write_text(yaml.safe_dump(resource))
     document["agent_creation"] = {
         "allowed_agents": ["agent-worker"],
         "default_agent": "agent-worker",
@@ -531,15 +539,31 @@ async def test_acp_coordinator_with_native_default_agent_and_allowlist_enforceme
         ctx = SimpleNamespace(deps=SimpleNamespace(thread_id=lead.thread_id))
 
         instructions = tools.get_instructions()
-        assert "Agent creation agents: agent-worker. Default agent: agent-worker." in instructions
-        assert "Agent creation models: model-primary. Default: model-primary." in instructions
+        assert (
+            "agent-worker (Worker; native; model: model-secondary) (default): Review changes for correctness."
+            in instructions
+        )
+        assert "Agent creation models:\n- model-primary" in instructions
+        assert "fallback for an unbound native Agent): Deep reasoning." in instructions
+        assert "If no Model resolves for a native Agent, use model-primary." in instructions
+        assert "Omit model to use model-primary." not in instructions
 
         # list_agents is filtered to allowed_agents; human selectors remain unfiltered.
         listed = await tools.list_agents(ctx, limit=20)
         assert listed["ok"] and listed["total"] == 1
         assert [item["id"] for item in listed["agents"]] == ["agent-worker"]
+        assert listed["agents"][0]["description"] == "Review changes\n for correctness."
+        listed_models = {item["id"]: item for item in (await tools.list_models(ctx, limit=20))["models"]}
+        assert listed_models["model-primary"]["description"] == "Deep reasoning."
+        assert listed_models["model-primary"]["allowed_for_creation"] is True
+        assert listed_models["model-secondary"]["allowed_for_creation"] is False
         human_selectors = await app.thread_selectors()
         assert {item.agent_id for item in human_selectors.agents} == {"agent-assistant", "agent-worker", acp.id}
+        assert (
+            next(model for model in human_selectors.models if model.model_id == "model-primary").description
+            == "Deep reasoning."
+        )
+        assert type(compose).model_validate_json(compose.model_dump_json()).creation_agents == compose.creation_agents
 
         # Omitting agent_id uses agent-worker with its own defaults (not ACP self-inheritance).
         created = await tools.create_worker(ctx, prompt="native worker task")
@@ -616,3 +640,96 @@ async def test_native_coordinator_with_acp_default_agent_and_empty_allowed_agent
         assert empty_agents["ok"] and empty_agents["total"] == 0 and empty_agents["agents"] == []
         blocked = await disabled_tools.create_worker(ctx, prompt="blocked")
         assert not blocked["ok"] and blocked["error"]["code"] == "creation_agent_not_allowed"
+
+
+async def test_archiving_coordinator_is_rejected_while_unarchived_worker_is_active(tmp_path: Path, monkeypatch) -> None:
+    from a13n_harness_ui.errors import RunCoordinationError
+    from a13n_harness_ui.model_runtime import HarnessUiModelResolver
+    from anyio import Event
+    from pydantic_ai.models.function import FunctionModel
+
+    root = coordinator_configuration(tmp_path)
+    started = Event()
+    release = Event()
+
+    async def stream(messages, info):
+        started.set()
+        await release.wait()
+        yield "Worker complete."
+
+    async def model(self, context, model_id):
+        return FunctionModel(stream_function=stream)
+
+    monkeypatch.setattr(HarnessUiModelResolver, "__call__", model)
+    async with open_harness_ui_app(_settings(tmp_path / "data"), configuration_path=root, host_mode="webui") as app:
+        defaults = NewThreadDefaults(project_id="project-main", agent_id="agent-assistant")
+        lead = await app.create_thread(defaults=defaults, coordinator=True)
+        await app.set_auto_followup(lead.thread_id, False)
+        worker = await app.create_thread(defaults=defaults, coordinator_thread_id=lead.thread_id)
+
+        # Idle owned worker does not block archiving eligibility.
+        assert "archive" in (await app.get_thread(lead.thread_id)).available_actions
+        page = await app.thread_activity(project_id="project-main", include_active=True)
+        lead_row = next(row for row in page.rows if row.thread.thread_id == lead.thread_id)
+        assert "archive" in lead_row.available_actions
+
+        async with app._summary_hub.subscribe() as hints:
+
+            async def wait_for_coordinator_hint() -> None:
+                with fail_after(3):
+                    while True:
+                        hint = await hints.receive()
+                        if hint.kind == "thread" and hint.thread_id == lead.thread_id:
+                            return
+
+            receipt = await app.submit_thread(thread_id=worker.thread_id, prompt="Run long task")
+            with fail_after(3):
+                await started.wait()
+            await wait_for_coordinator_hint()
+
+            # Active unarchived worker removes "archive" from detail/activity actions and rejects archive mutations.
+            assert "archive" not in (await app.get_thread(lead.thread_id)).available_actions
+            active_page = await app.thread_activity(project_id="project-main", include_active=True)
+            busy_lead_row = next(row for row in active_page.rows if row.thread.thread_id == lead.thread_id)
+            assert "archive" not in busy_lead_row.available_actions
+            with pytest.raises(RunCoordinationError, match="active workers") as exc_info:
+                await app.update_thread_metadata(
+                    thread_id=lead.thread_id,
+                    mutation=ThreadMetadataMutation(
+                        expected_version=lead.metadata_version,
+                        patch=ThreadMetadataPatch(archived=True),
+                    ),
+                )
+            assert exc_info.value.code == "thread_run_active"
+
+            release.set()
+            assert (await app.wait_root_operation(receipt.receipt_id)).status is RootOperationStatus.completed
+            await wait_for_coordinator_hint()
+
+        # Once the worker settles, archive becomes available and succeeds cleanly.
+        assert "archive" in (await app.get_thread(lead.thread_id)).available_actions
+        archived = await app.update_thread_metadata(
+            thread_id=lead.thread_id,
+            mutation=ThreadMetadataMutation(
+                expected_version=lead.metadata_version,
+                patch=ThreadMetadataPatch(archived=True),
+            ),
+        )
+        assert archived.archived is True
+
+        # An already-archived Coordinator retains no-op/title metadata updates even if an unarchived worker runs later.
+        started = Event()
+        release = Event()
+        second = await app.submit_thread(thread_id=worker.thread_id, prompt="Run while owner archived")
+        with fail_after(3):
+            await started.wait()
+        renamed = await app.update_thread_metadata(
+            thread_id=lead.thread_id,
+            mutation=ThreadMetadataMutation(
+                expected_version=archived.metadata_version,
+                patch=ThreadMetadataPatch(title="Archived lead", archived=True),
+            ),
+        )
+        assert renamed.archived is True and renamed.title == "Archived lead"
+        release.set()
+        assert (await app.wait_root_operation(second.receipt_id)).status is RootOperationStatus.completed

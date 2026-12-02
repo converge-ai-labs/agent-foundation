@@ -2,7 +2,10 @@ import { useRef, useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { Button, ModalFrame, SearchPicker, ChoiceField } from "../src";
+import { Button } from "../src/components/button";
+import { ModalFrame } from "../src/patterns/modal-frame";
+import { SearchPicker } from "../src/patterns/search-picker";
+import { ChoiceField } from "../src/patterns/choice-field";
 const groups = [
   {
     label: "Workspace",
@@ -27,6 +30,36 @@ const groups = [
   },
 ];
 describe("selection", () => {
+  it.each([1, 9])(
+    "shows a placeholder icon only without a selection (%i choices)",
+    (count) => {
+      const options = Array.from({ length: count }, (_, index) => ({
+        value: String(index),
+        label: `Model ${index}`,
+        icon: <span data-testid="model-icon" />,
+      }));
+      function Picker({ value }: { value?: string }) {
+        return (
+          <SearchPicker
+            label="Models"
+            placeholder="Add model"
+            placeholderIcon={<span data-testid="add-icon" />}
+            emptyMessage="No models"
+            groups={[{ label: "Models", options }]}
+            value={value}
+            onValueChange={() => {}}
+          />
+        );
+      }
+      const { rerender } = render(<Picker />);
+      const trigger = within(screen.getByRole("combobox", { name: "Models" }));
+      expect(trigger.getByTestId("add-icon")).toBeTruthy();
+      rerender(<Picker value="0" />);
+      expect(trigger.queryByTestId("add-icon")).toBeNull();
+      expect(trigger.getByTestId("model-icon")).toBeTruthy();
+    },
+  );
+
   it.each([0, 9])(
     "opens setup from a %i-option picker footer and restores trigger focus",
     async (count) => {

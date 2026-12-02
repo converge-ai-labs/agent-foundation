@@ -77,7 +77,7 @@ function ArchivedThreadItem({ row }: { row: Schema<"ThreadActivityView"> }) {
                 variant="destructive-outline"
                 size="xs"
                 aria-label={t("Delete {{title}}", { title })}
-                disabled={disabled}
+                disabled={restore.isPending}
                 onClick={() => setDeleting(true)}
               >
                 {t("Delete")}
@@ -119,6 +119,7 @@ export function ArchivedPage() {
         placeholder={t("Search archived chats…")}
         value={query}
         onChange={setQuery}
+        className={styles.search}
       />
       <ErrorNotice error={list.error} retry={() => void list.refetch()} />
       {list.isPending && <p role="status">{t("Loading archived chats…")}</p>}

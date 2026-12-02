@@ -12,9 +12,9 @@ from a13n_harness_ui.storage.contracts import ThreadReadModel
 from anyio import Event, fail_after
 from pydantic_ai.models.function import FunctionModel
 
+from .protocol_test_support import listener
 from .test_app import _write_configuration
 from .test_configuration_protocol import HEADERS, settled
-from .test_interactive_protocol import listener
 from .test_thread_repository import _configuration, _initial
 
 pytestmark = pytest.mark.anyio

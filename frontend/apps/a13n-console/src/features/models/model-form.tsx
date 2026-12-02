@@ -16,26 +16,18 @@ import {
   imageInputPolicy,
   imageInputErrors,
 } from "./image-input";
+import { characteristicsInput } from "./model-characteristics";
 import {
-  characteristicsInput,
-  characteristicsDefaults,
-} from "./model-information";
+  catalogPrice,
+  selectCatalogModel,
+  selectDiscoveredModel,
+  resetModelProvider,
+  type Draft,
+} from "./model-selection";
 import { requestDefaults } from "./model-settings";
-import { priceEntry, priceTable, type PriceTable } from "./model-pricing";
+import { priceEntry, priceTable } from "./price-table";
 import { useModelProviderDefinitions } from "./provider-definitions";
 import styles from "./models.module.css";
-
-type Draft = {
-  name: string;
-  key: string;
-  description: string;
-  model_name: string;
-  catalog_ref: Schema["CatalogRef"] | null;
-  model_api: string;
-  characteristics: Schema["HarnessModelCharacteristics-Input"];
-  pricing: PriceTable | null;
-  enabled: boolean;
-};
 
 export type ModelDraft = ReturnType<typeof useModelDraft>;
 
@@ -135,57 +127,34 @@ export function useModelDraft({
       change("catalog_ref", null);
       return;
     }
-    const official = catalog.data?.items.find(
-      (entry) =>
-        entry.identity === item.identity &&
-        `${entry.ref.provider}/${entry.ref.model}` === item.identity,
-    );
-    const pricing = item.pricing ?? official?.pricing ?? null;
+    const pricing = catalogPrice(item, catalog.data?.items);
     setPricingBase(pricing);
     setImageInput(imageInputDraft(item.characteristics.image_input));
-    setDraft((current) => ({
-      ...current,
-      catalog_ref: item.ref,
-      model_name: channels.includes(item.ref.provider) ? item.ref.model : "",
-      model_api: channels.includes(item.ref.provider)
-        ? (item.model_api ??
-          (definition?.realtime_model_apis?.includes(callingApi)
-            ? (definition?.default_model_api ?? "")
-            : callingApi))
-        : "openai.chat_completions",
-      name: current.name && nameEdited ? current.name : item.name,
-      characteristics: characteristicsDefaults(item.characteristics),
-      pricing: priceTable(pricing),
-    }));
+    setDraft((current) =>
+      selectCatalogModel(current, item, {
+        supported: channels.includes(item.ref.provider),
+        nameEdited,
+        callingApi,
+        defaultApi: definition?.default_model_api,
+        realtimeApis: definition?.realtime_model_apis,
+        pricing,
+      }),
+    );
   }
   function chooseDiscovered(item: Schema["ProviderModel"] | null) {
     setManual(!item);
     setPricingBase(null);
     setImageInput(imageInputDraft(item?.characteristics?.image_input));
-    setDraft((current) => ({
-      ...current,
-      catalog_ref: null,
-      model_name: item?.slug ?? "",
-      model_api: callingApi,
-      name:
-        current.name && nameEdited ? current.name : item?.display_name || "",
-      characteristics: characteristicsDefaults(item?.characteristics),
-      pricing: null,
-    }));
+    setDraft((current) =>
+      selectDiscoveredModel(current, item, callingApi, nameEdited),
+    );
   }
   function chooseProvider(id: string, preferredApi = "") {
     setProvider(id);
     setSettingsJson("{}");
     setPricingBase(null);
     setImageInput(imageInputDraft());
-    setDraft((current) => ({
-      ...current,
-      catalog_ref: null,
-      model_name: "",
-      model_api: preferredApi,
-      characteristics: {},
-      pricing: null,
-    }));
+    setDraft((current) => resetModelProvider(current, preferredApi));
   }
   function acceptProvider(item: Schema["Provider"], preferredApi?: string) {
     cache.setQueryData<Schema["Provider"][]>(

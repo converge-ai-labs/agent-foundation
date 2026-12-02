@@ -202,7 +202,23 @@ it.each([false, true])("saves preset edits (Composer %s)", async (composer) => {
     ).disabled,
   ).toBe(true);
   expect(screen.getByRole("combobox", { name: "Model" })).toBeTruthy();
+  const warmup = screen.getByRole<HTMLButtonElement>("button", {
+    name: "Warm up in parallel",
+  });
+  await user.click(
+    screen.getByRole("button", { name: /Default Session configuration/ }),
+  );
   if (composer) {
+    await user.click(warmup);
+    await user.click(
+      screen.getByRole("button", { name: "Configure Session defaults" }),
+    );
+    await user.click(
+      screen.getByRole("combobox", { name: "Outbound network" }),
+    );
+    await user.click(
+      await screen.findByRole("option", { name: "Deny outbound network" }),
+    );
     await user.click(
       screen.getByRole("combobox", { name: "Default environment" }),
     );
@@ -212,6 +228,10 @@ it.each([false, true])("saves preset edits (Composer %s)", async (composer) => {
     expect(screen.queryByRole("option", { name: "Private target" })).toBeNull();
     await user.click(shared);
   } else {
+    expect(warmup.disabled).toBe(true);
+    expect(
+      screen.queryByRole("button", { name: "Configure Session defaults" }),
+    ).toBeNull();
     expect(
       screen.queryByRole("combobox", { name: "Default environment" }),
     ).toBeNull();
@@ -245,6 +265,8 @@ it.each([false, true])("saves preset edits (Composer %s)", async (composer) => {
         ...(composer && {
           default_environment_id: "env_0123456789abcdef0123",
           default_environment_template_id: null,
+          lazy_environment: "warmup",
+          default_session_configuration: { egress_mode: "deny", egress: null },
         }),
       },
       '"ap_finding:2"',

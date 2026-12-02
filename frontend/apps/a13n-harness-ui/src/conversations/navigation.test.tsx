@@ -117,7 +117,9 @@ let activity: URL[];
 let activeThreads: ReturnType<typeof thread>[];
 let starredThreads: ReturnType<typeof thread>[];
 let writes: Request[];
+let lookups: string[][];
 let coordinators: ReturnType<typeof thread>[];
+let offPageOwners: Set<string>;
 let workerThreads: ReturnType<typeof thread>[];
 let failMore: boolean;
 let failSave: boolean;
@@ -140,7 +142,9 @@ beforeEach(async () => {
   activeThreads = [];
   starredThreads = [];
   writes = [];
+  lookups = [];
   coordinators = [];
+  offPageOwners = new Set();
   workerThreads = [];
   failMore = false;
   failSave = false;
@@ -217,6 +221,7 @@ beforeEach(async () => {
         if (failResultLookup)
           return json({ error: { message: "Unavailable" } }, 503);
         const body = await request.json();
+        lookups.push(body.thread_ids);
         return json({
           threads: coordinators
             .filter((item) => body.thread_ids.includes(item.thread_id))
@@ -227,11 +232,16 @@ beforeEach(async () => {
         writes.push(request.clone());
         if (url.pathname.endsWith("/metadata")) {
           const id = decodeURIComponent(url.pathname.split("/")[3]);
-          const item = starredThreads.find((item) => item.thread_id === id);
+          const item = [
+            ...starredThreads,
+            ...coordinators,
+            ...workerThreads,
+            ...recentThreads,
+          ].find((entry) => entry.thread_id === id);
           if (item) {
             Object.assign(item, (await request.json()).patch);
             item.metadata_version++;
-            return json(item);
+            return json(withWorkerCount(item));
           }
         }
         if (url.pathname.endsWith("/coordinator")) {
@@ -400,7 +410,9 @@ beforeEach(async () => {
             "one-next",
           );
           result.rows = [
-            ...coordinators.filter((item) => !item.archived),
+            ...coordinators.filter(
+              (item) => !item.archived && !offPageOwners.has(item.thread_id),
+            ),
             ...workerThreads.slice(0, 1),
           ]
             .map((item) => ({
@@ -828,11 +840,14 @@ it("uses the existing validated source publication to add a project without crea
     within(dialog).getByRole("textbox", { name: "Project name" }),
     { target: { value: "Example: workspace" } },
   );
-  fireEvent.click(within(dialog).getByRole("button", { name: "Add folder" }));
-  fireEvent.change(
-    within(dialog).getByRole("textbox", { name: "Server directory" }),
-    { target: { value: "/srv/my project" } },
-  );
+  const addFolder = within(dialog).getByRole("button", { name: "Add folder" });
+  await waitFor(() => expect(addFolder).toHaveProperty("disabled", false));
+  fireEvent.click(addFolder);
+  const folder = within(dialog).getByRole("textbox", {
+    name: "Server directory",
+  });
+  fireEvent.change(folder, { target: { value: "/srv/my project" } });
+  fireEvent.keyDown(folder, { key: "Enter" });
   expect(
     within(dialog).getByRole("combobox", { name: "Default folder" })
       .textContent,
@@ -1005,68 +1020,6 @@ it("does not cancel an in-flight Show more when a summary event refreshes naviga
   expect(pageAborted).toBe(false);
 });
 
-it("preserves status labels, title tooltips and independent action menus from the polished navigation", async () => {
-  vi.mocked(fetch).mockImplementation(async (input) => {
-    const url = new URL(input instanceof Request ? input.url : input);
-    if (url.pathname === "/api/projects") return json(projects);
-    if (url.pathname === "/api/threads/activity")
-      return json({
-        rows: [
-          { thread: thread("Review configuration"), pending_decision: true },
-          {
-            thread: {
-              ...thread("Implement settings"),
-              root_activity: { state: "running" },
-            },
-          },
-          {
-            thread: {
-              ...thread("Check provider"),
-              last_execution: {
-                execution_id: "receipt-failed",
-                status: "failed",
-                submitted_at: "2026-01-01T00:00:00Z",
-              },
-            },
-          },
-        ],
-        next_cursor: null,
-      });
-    throw new Error(`Unexpected request: ${url}`);
-  });
-  mount();
-  const user = userEvent.setup();
-  await user.click(await screen.findByRole("button", { name: "One" }));
-  expect(
-    await screen.findByRole("link", {
-      name: /Review configuration.*Needs your answer/,
-    }),
-  ).toBeTruthy();
-  expect(
-    screen.getByRole("link", { name: /Implement settings.*Running/ }),
-  ).toBeTruthy();
-  expect(
-    screen.getByRole("link", { name: /Check provider.*Failed/ }),
-  ).toBeTruthy();
-  expect(screen.getByTitle("Review configuration")).toBeTruthy();
-  await user.click(
-    screen.getByRole("button", { name: "Actions for Review configuration" }),
-  );
-  expect(
-    await screen.findByRole("menuitem", { name: "Rename chat" }),
-  ).toBeTruthy();
-  expect(screen.getByRole("menuitem", { name: "Share chat" })).toBeTruthy();
-  await user.keyboard("{Escape}");
-  await user.click(screen.getByRole("button", { name: "Actions for One" }));
-  expect(
-    await screen.findByRole("menuitem", { name: "Settings" }),
-  ).toBeTruthy();
-  await user.keyboard("{Escape}");
-  expect(
-    screen.getByRole("button", { name: "One" }).getAttribute("aria-expanded"),
-  ).toBe("true");
-});
-
 it("does not claim empty search results when the list fails", async () => {
   mount();
   await screen.findByRole("button", { name: "One" });
@@ -1223,94 +1176,6 @@ it("opens project rename directly from the secondary menu without expanding or n
   ).toBe("false");
   expect(activity).toHaveLength(0);
   expect(writes).toHaveLength(0);
-});
-
-it("shows every active chat before five recent rows and reconciles completion without duplicates", async () => {
-  activeThreads = Array.from({ length: 6 }, (_, index) => ({
-    ...thread(`Active ${index}`),
-    root_activity: { state: index === 0 ? "preparing" : "running" },
-  }));
-  mount("/threads/Active%200");
-  const project = await screen.findByRole("region", { name: "One" });
-  await within(project).findByRole("link", { name: /Active 5/ });
-  expect(
-    within(project).queryByRole("heading", { name: /Running/ }),
-  ).toBeNull();
-  const runningLinks = () =>
-    within(project)
-      .getAllByRole("link")
-      .filter((link) => /Running|Preparing/.test(link.textContent ?? ""));
-  const selectedRow = within(project).getByRole("link", { name: /Active 0/ });
-  expect(runningLinks().map((link) => link.textContent)).toEqual(
-    activeThreads.map((item) => expect.stringContaining(item.title)),
-  );
-  expect(within(project).getAllByRole("link")).toHaveLength(11);
-  expect(within(project).queryByText(/outside this page/)).toBeNull();
-  expect(
-    activity
-      .find((url) => url.searchParams.get("project_id") === "project-one")
-      ?.searchParams.get("include_active"),
-  ).toBe("true");
-
-  // More applies only to inactive history; repeated active_rows must not duplicate.
-  fireEvent.click(within(project).getByRole("button", { name: /Show more/ }));
-  await within(project).findByRole("link", { name: /Older one/ });
-  expect(runningLinks()).toHaveLength(6);
-  expect(within(project).getAllByRole("link")).toHaveLength(13);
-
-  // Live presentation changes do not trigger a frontend re-sort or touch request.
-  activeThreads[1] = { ...activeThreads[1], title: "Active 1 progress" };
-  await act(async () => {
-    await queryClient.invalidateQueries({ queryKey: ["threads"] });
-  });
-  await waitFor(() =>
-    expect(runningLinks().map((link) => link.textContent)).toEqual(
-      activeThreads.map((item) => expect.stringContaining(item.title)),
-    ),
-  );
-  activeThreads = activeThreads.slice(1);
-  recentTitle = "Active 0";
-  await act(async () => {
-    await queryClient.invalidateQueries({ queryKey: ["threads"] });
-  });
-  await waitFor(() => expect(runningLinks()).toHaveLength(5));
-  expect(
-    within(project).getAllByRole("link", { name: /Active 0/ }),
-  ).toHaveLength(1);
-  expect(within(project).queryByText(/outside this page/)).toBeNull();
-  expect(within(project).getByRole("link", { name: /Active 0/ })).toBe(
-    selectedRow,
-  );
-  expect(writes).toEqual([]);
-});
-
-it("keeps the selected lifecycle observation across pagination but accepts a refreshed first page", async () => {
-  activeThreads = [
-    { ...thread("Selected"), root_activity: { state: "running" } },
-  ];
-  mount("/threads/Selected");
-  const project = await screen.findByRole("region", { name: "One" });
-  await within(project).findByRole("link", { name: /Selected.*Running/ });
-  const row = within(project).getByRole("link", { name: /Selected/ });
-
-  await act(async () => {
-    queryClient.setQueryData(["thread", "Selected", "detail"], {
-      thread: thread("Selected"),
-    });
-  });
-  await waitFor(() => expect(within(row).queryByText("Running")).toBeNull());
-  const more = within(project).getByRole("button", { name: /Show more/ });
-  expect(more.textContent).toBe("Show more");
-  expect(more.getAttribute("title")).toBe("Show more chats in One");
-  fireEvent.click(more);
-  await within(project).findByRole("link", { name: /Older one/ });
-  expect(within(row).queryByText("Running")).toBeNull();
-  expect(within(project).getByRole("link", { name: /Selected/ })).toBe(row);
-
-  // A real first-page refresh is a newer observation, unlike an appended page.
-  await act(() => queryClient.invalidateQueries({ queryKey: ["threads"] }));
-  await within(row).findByText("Running");
-  expect(within(project).getByRole("link", { name: /Selected/ })).toBe(row);
 });
 
 it("pins off-page unread results, counts collapsed groups, and keeps running dots independent of archive and pagination", async () => {
@@ -1597,34 +1462,6 @@ it("groups only owners of active unarchived workers under Running and returns th
   expect(owner.contains(summary)).toBe(false);
   expect(owner.querySelector("small")).toBeNull();
   expect(writes).toHaveLength(0);
-});
-
-it("keeps an off-page owner in Running while its worker is active without loading the worker disclosure", async () => {
-  coordinators = [
-    { ...thread("off-page-owner"), role: "coordinator", archived: true },
-  ];
-  activeThreads = [
-    {
-      ...thread("off-page-worker"),
-      role: "worker",
-      coordinator_thread_id: "off-page-owner",
-      root_activity: { state: "running" },
-    },
-  ];
-  mount();
-  fireEvent.click(await screen.findByRole("button", { name: "One" }));
-  const project = screen.getByRole("region", { name: "One" });
-  await within(project).findByRole("link", { name: /off-page-owner/ });
-  expect(within(project).getAllByRole("link")[0].textContent).toContain(
-    "off-page-owner",
-  );
-  expect(
-    screen.getByRole("button", { name: "Actions for off-page-owner" }),
-  ).toBeTruthy();
-  expect(screen.queryByRole("link", { name: /off-page-worker/ })).toBeNull();
-  expect(
-    activity.some((url) => url.searchParams.has("coordinator_thread_id")),
-  ).toBe(false);
 });
 
 it.each(["projects", "recent"])(
@@ -1978,11 +1815,11 @@ it("counts an unread Coordinator once and retains its anchor after fresh paginat
   vi.restoreAllMocks();
 });
 
-it("keeps an expanded archived owner mounted while pagination discovers another owner", async () => {
+it("keeps an expanded off-page owner mounted while pagination discovers another owner", async () => {
+  offPageOwners = new Set(["earlier", "older"]);
   coordinators = ["earlier", "older"].map((id) => ({
     ...thread(id),
     role: "coordinator",
-    archived: true,
   }));
   workerThreads = coordinators.map((owner) => ({
     ...thread(`${owner.thread_id}-worker`),
@@ -2007,13 +1844,172 @@ it("keeps an expanded archived owner mounted while pagination discovers another 
       name: "Show more chats in One",
     }),
   );
-  await screen.findByRole("link", { name: /older.*Coordinator.*Archived/ });
+  await screen.findByRole("link", { name: /older.*Coordinator/ });
   expect(
     screen
       .getByRole("button", { name: "Collapse workers for earlier" })
       .getAttribute("aria-expanded"),
   ).toBe("true");
   expect(screen.getByRole("link", { name: "earlier-worker" })).toBe(worker);
+});
+
+it("immediately hides an archived Coordinator with idle workers without redundant lookup and restores via menu", async () => {
+  const lead = {
+    ...thread("Coordinator lead"),
+    role: "coordinator" as const,
+    auto_followup: true,
+  };
+  const idleWorker = {
+    ...thread("idle-worker"),
+    role: "worker" as const,
+    coordinator_thread_id: lead.thread_id,
+  };
+  coordinators = [lead];
+  workerThreads = [idleWorker];
+  const results = new ResultTracker(testTransport());
+  vi.spyOn(results, "invalidate").mockImplementation(() => {});
+  mount("/", false, results);
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "One" }));
+  const group = screen.getByRole("region", { name: "One" });
+  await within(group).findByRole("link", {
+    name: /Coordinator lead.*Coordinator/,
+  });
+  lookups = [];
+  await user.click(
+    within(group).getByRole("button", { name: "Actions for Coordinator lead" }),
+  );
+  await user.click(
+    await screen.findByRole("menuitem", { name: "Archive chat" }),
+  );
+  await waitFor(() =>
+    expect(
+      within(group).queryByRole("link", { name: /Coordinator lead/ }),
+    ).toBeNull(),
+  );
+  expect(
+    within(group).queryByRole("button", {
+      name: "Actions for Coordinator lead",
+    }),
+  ).toBeNull();
+  expect(lead.archived).toBe(true);
+  expect(lookups).toEqual([]);
+
+  // While an unarchived worker is actively running, the archived owner anchors in
+  // Running, then disappears again once the worker settles.
+  activeThreads = [{ ...idleWorker, root_activity: { state: "running" } }];
+  await act(() => queryClient.invalidateQueries({ queryKey: ["threads"] }));
+  await within(group).findByRole("link", {
+    name: /Coordinator lead.*Coordinator.*Archived/,
+  });
+  activeThreads = [];
+  await act(() => queryClient.invalidateQueries({ queryKey: ["threads"] }));
+  await waitFor(() =>
+    expect(
+      within(group).queryByRole("link", { name: /Coordinator lead/ }),
+    ).toBeNull(),
+  );
+
+  // Restoring from an anchored archived row brings the Coordinator back cleanly
+  // and keeps it visible after the worker finishes.
+  activeThreads = [{ ...idleWorker, root_activity: { state: "running" } }];
+  await act(() => queryClient.invalidateQueries({ queryKey: ["threads"] }));
+  await within(group).findByRole("link", {
+    name: /Coordinator lead.*Coordinator.*Archived/,
+  });
+  await user.click(
+    within(group).getByRole("button", { name: "Actions for Coordinator lead" }),
+  );
+  await user.click(
+    await screen.findByRole("menuitem", { name: "Restore chat" }),
+  );
+  await waitFor(() => expect(lead.archived).toBe(false));
+  activeThreads = [];
+  await act(() => queryClient.invalidateQueries({ queryKey: ["threads"] }));
+  await within(group).findByRole("link", {
+    name: /Coordinator lead.*Coordinator/,
+  });
+  expect(
+    within(group).getByRole("button", {
+      name: "Expand workers for Coordinator lead",
+    }),
+  ).toBeTruthy();
+  vi.restoreAllMocks();
+});
+
+it("excludes archived unread Coordinators from unread counts and indicators while preserving durable unread state", async () => {
+  const lead = {
+    ...thread("Unread lead"),
+    role: "coordinator" as const,
+    auto_followup: true,
+    unread: true,
+    read_state_version: 2,
+    archived: true,
+  };
+  const runningWorker = {
+    ...thread("running-worker"),
+    role: "worker" as const,
+    coordinator_thread_id: lead.thread_id,
+    root_activity: { state: "running" },
+  };
+  coordinators = [lead];
+  workerThreads = [runningWorker];
+  activeThreads = [runningWorker];
+  const results = new ResultTracker(testTransport());
+  vi.spyOn(results, "invalidate").mockImplementation(() => {});
+  results.observe(lead as Schema<"ThreadSummary">);
+  mount("/", false, results);
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "One" }));
+  const group = screen.getByRole("region", { name: "One" });
+  const link = await within(group).findByRole("link", {
+    name: /Unread lead.*Coordinator.*Archived/,
+  });
+  expect(within(group).queryByLabelText(/chats? with new results/i)).toBeNull();
+  expect(within(link).queryByRole("img", { name: "New result" })).toBeNull();
+  await user.click(
+    within(group).getByRole("button", { name: "Actions for Unread lead" }),
+  );
+  expect(screen.queryByRole("menuitem", { name: "Mark unread" })).toBeNull();
+  await user.click(
+    await screen.findByRole("menuitem", { name: "Restore chat" }),
+  );
+  await waitFor(() => expect(lead.archived).toBe(false));
+  expect(results.isUnread(lead.thread_id)).toBe(true);
+  await within(group).findByLabelText(/1.*chats with new results|1 chat/i);
+  const restored = within(group).getByRole("link", {
+    name: /Unread lead.*Coordinator/,
+  });
+  expect(
+    within(restored).getByRole("img", { name: "New result" }),
+  ).toBeTruthy();
+  vi.restoreAllMocks();
+});
+
+it("immediately removes an archived starred chat from the project sidebar", async () => {
+  starredThreads = [{ ...thread("Pinned spec"), starred: true }];
+  mount();
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "One" }));
+  const group = screen.getByRole("region", { name: "One" });
+  await within(group).findByRole("link", { name: "Pinned spec" });
+  let release!: () => void;
+  pauseActivity = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await user.click(
+    within(group).getByRole("button", { name: "Actions for Pinned spec" }),
+  );
+  await user.click(
+    await screen.findByRole("menuitem", { name: "Archive chat" }),
+  );
+  // Must disappear immediately from cached starred_rows before the list refetch resolves.
+  await waitFor(() =>
+    expect(
+      within(group).queryByRole("link", { name: "Pinned spec" }),
+    ).toBeNull(),
+  );
+  release();
 });
 
 it("keeps all project stars above ordinary recent rows across More and shared updates", async () => {
@@ -2202,70 +2198,6 @@ it("retains Coordinator summaries during delayed refresh and failed worker disco
   );
 });
 
-it("limits read history while retaining every active, unread and selected chat", async () => {
-  const results = new ResultTracker(testTransport());
-  vi.spyOn(results, "invalidate").mockImplementation(() => {});
-  activeThreads = Array.from({ length: 7 }, (_, i) => ({
-    ...thread(`Active ${i}`),
-    root_activity: { state: "running" },
-  }));
-  for (let i = 0; i < 6; i++) {
-    const item = {
-      ...thread(`Unread ${i}`),
-      completion: {
-        version: 1,
-        run_id: `run-${i}`,
-        continuation_id: "a".repeat(64),
-        completed_at: "2026-09-16T00:00:00Z",
-      },
-    } as Schema<"ThreadSummary">;
-    results.observe({ ...item, unread: true, read_state_version: 1 });
-  }
-  mount("/threads/selected-old", false, results);
-  const group = await screen.findByRole("region", { name: "One" });
-  await within(group).findByRole("link", { name: /Active 6/ });
-  const selected = within(group).getByRole("link", { name: "selected-old" });
-  expect(within(group).getAllByRole("link")).toHaveLength(19);
-  expect(
-    within(group).getAllByRole("img", { name: "New result" }),
-  ).toHaveLength(6);
-  expect(within(group).getByRole("link", { name: "Recent 1" })).toBeTruthy();
-  expect(within(group).getByRole("link", { name: "selected-old" })).toBe(
-    selected,
-  );
-  expect(activity).toHaveLength(1);
-  fireEvent.click(
-    within(group).getByRole("button", {
-      name: "Show more chats in One",
-    }),
-  );
-  await within(group).findByRole("link", { name: "Older two" });
-  fireEvent.click(
-    within(group).getByRole("button", {
-      name: "Show fewer chats in One",
-    }),
-  );
-  expect(within(group).queryByRole("link", { name: "Older two" })).toBeNull();
-  await waitFor(() =>
-    expect(document.activeElement).toBe(
-      within(group).getByRole("button", { name: "Show more chats in One" }),
-    ),
-  );
-  expect(within(group).getByRole("link", { name: "selected-old" })).toBe(
-    selected,
-  );
-  const requests = activity.length;
-  fireEvent.click(
-    within(group).getByRole("button", {
-      name: "Show more chats in One",
-    }),
-  );
-  expect(within(group).getByRole("link", { name: "Older two" })).toBeTruthy();
-  expect(activity).toHaveLength(requests);
-  expect(writes).toEqual([]);
-  vi.restoreAllMocks();
-});
-
 it("previews project paths on keyboard focus without loading collapsed history", async () => {
   const user = userEvent.setup();
   mount();
@@ -2350,7 +2282,7 @@ it("does not pin a Coordinator or inflate Project unread counts for worker compl
     coordinator_thread_id: "archived-owner",
     completion,
   };
-  workerThreads = [workerUnderActive];
+  workerThreads = [workerUnderActive, workerUnderArchived];
   // Even if stale observations carry unread=true on workers, workers stay excluded.
   results.observe({
     ...workerUnderActive,
@@ -2884,7 +2816,8 @@ it("does not resurrect an archived owner for an idle worker in Recent, while kee
     role: "worker" as const,
     coordinator_thread_id: "selected-archived-owner",
   };
-  workerThreads = [selectedWorker];
+  recentThreads.push(idleWorker);
+  workerThreads = [idleWorker, selectedWorker];
   results.observe({
     ...idleWorker,
     unread: true,

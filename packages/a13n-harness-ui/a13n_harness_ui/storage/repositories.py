@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Literal, TypedDict, cast
@@ -27,6 +27,7 @@ from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.orm import aliased, defer
 
 from a13n_harness_ui.bot_models import BOT_THREAD_ID
+from a13n_harness_ui.configuration import canonical_digest
 from a13n_harness_ui.conversation import ConversationExcerpt
 from a13n_harness_ui.environment_bindings import EnvironmentBindingSelection
 from a13n_harness_ui.errors import StoreConflictError, StoreIntegrityError
@@ -247,6 +248,30 @@ class ConfigurationRepository:
                 )
                 for row in rows
             )
+
+
+@dataclass(frozen=True, slots=True)
+class DeletionPreviewActiveEntry:
+    thread_id: str
+    title: str | None
+    role: Literal["ordinary", "coordinator", "worker"]
+    archived: bool
+    active_root: bool
+    active_subagents: int
+    active_tools: int
+
+
+@dataclass(frozen=True, slots=True)
+class DeletionPreviewState:
+    thread_id: str
+    expected_version: int
+    role: Literal["ordinary", "coordinator", "worker"]
+    worker_count: int
+    archived_worker_count: int
+    active_count: int
+    active_worker_count: int
+    active_items: tuple[DeletionPreviewActiveEntry, ...]
+    workers_digest: str
 
 
 class ThreadRepository:
@@ -616,6 +641,218 @@ class ThreadRepository:
             )
             return {row.worker_thread_id: row.coordinator_thread_id for row in rows}
 
+    async def active_worker_owners(self, active_thread_ids: Iterable[str]) -> set[str]:
+        """Return Coordinator Thread IDs that own at least one unarchived active worker."""
+        ids = tuple(set(active_thread_ids))
+        if not ids:
+            return set()
+        async with short_session(self._sessions) as session:
+            rows = await session.scalars(
+                select(CoordinatorWorkerRecord.coordinator_thread_id)
+                .join(ThreadRecord, ThreadRecord.thread_id == CoordinatorWorkerRecord.worker_thread_id)
+                .where(
+                    CoordinatorWorkerRecord.worker_thread_id.in_(ids),
+                    ThreadRecord.archived.is_(False),
+                )
+                .distinct()
+            )
+            return set(rows)
+
+    async def coordinator_worker_ids(self, coordinator_thread_id: str) -> tuple[str, ...]:
+        async with short_session(self._sessions) as session:
+            return tuple(
+                sorted(
+                    await session.scalars(
+                        select(CoordinatorWorkerRecord.worker_thread_id).where(
+                            CoordinatorWorkerRecord.coordinator_thread_id == coordinator_thread_id
+                        )
+                    )
+                )
+            )
+
+    async def family_thread_ids(self, root_ids: tuple[str, ...]) -> tuple[str, ...]:
+        """Return every root and recursive descendant Thread ID for the given roots."""
+        if not root_ids:
+            return ()
+        seen: dict[str, None] = {}
+        async with short_session(self._sessions) as session:
+            for offset in range(0, len(root_ids), 500):
+                chunk = root_ids[offset : offset + 500]
+                roots = (
+                    select(ThreadRecord.thread_id)
+                    .where(ThreadRecord.thread_id.in_(chunk))
+                    .cte("family_roots", recursive=True)
+                )
+                child = aliased(ThreadRecord)
+                families = roots.union_all(
+                    select(child.thread_id).join(roots, child.parent_thread_id == roots.c.thread_id)
+                )
+                for tid in await session.scalars(select(families.c.thread_id)):
+                    seen[tid] = None
+        return tuple(seen)
+
+    async def non_terminal_tool_executions(self, thread_ids: tuple[str, ...]) -> tuple[tuple[str, str], ...]:
+        """Return (thread_id, execution_id) pairs for non-terminal retained tool executions."""
+        if not thread_ids:
+            return ()
+        results: list[tuple[str, str]] = []
+        async with short_session(self._sessions) as session:
+            for offset in range(0, len(thread_ids), 500):
+                chunk = thread_ids[offset : offset + 500]
+                rows = (
+                    await session.execute(
+                        select(ToolExecutionHeadRecord.thread_id, ToolExecutionHeadRecord.execution_id).where(
+                            ToolExecutionHeadRecord.thread_id.in_(chunk),
+                            ToolExecutionHeadRecord.terminal.is_(False),
+                        )
+                    )
+                ).all()
+                results.extend((row[0], row[1]) for row in rows)
+        return tuple(results)
+
+    async def deletion_preview(
+        self,
+        thread_id: str,
+        *,
+        active_root_ids: Callable[[Iterable[str]], frozenset[str]],
+        active_execution_ids: frozenset[str],
+        busy_thread_ids: frozenset[str],
+        max_active_items: int = 5,
+    ) -> DeletionPreviewState:
+        """Compute owned worker counts, active items, and worker-set digest for deletion confirmation."""
+        async with short_session(self._sessions) as session:
+            root = await session.get(ThreadRecord, thread_id)
+            if root is None:
+                raise StoreConflictError("Thread does not exist.", code="thread_not_found")
+            is_coordinator = (await session.get(CoordinatorRecord, thread_id)) is not None
+            is_worker = False if is_coordinator else (await session.get(CoordinatorWorkerRecord, thread_id)) is not None
+            role: Literal["ordinary", "coordinator", "worker"] = (
+                "coordinator" if is_coordinator else ("worker" if is_worker else "ordinary")
+            )
+            worker_rows = (
+                (
+                    await session.execute(
+                        select(
+                            ThreadRecord.thread_id,
+                            ThreadRecord.title,
+                            ThreadRecord.first_input,
+                            ThreadRecord.archived,
+                        )
+                        .join(
+                            CoordinatorWorkerRecord, CoordinatorWorkerRecord.worker_thread_id == ThreadRecord.thread_id
+                        )
+                        .where(CoordinatorWorkerRecord.coordinator_thread_id == thread_id)
+                        .order_by(ThreadRecord.thread_id)
+                    )
+                ).all()
+                if is_coordinator
+                else []
+            )
+            worker_ids = tuple(row[0] for row in worker_rows)
+            archived_worker_count = sum(1 for row in worker_rows if row[3])
+            root_ids = (thread_id, *worker_ids)
+            root_by_thread: dict[str, str] = {}
+            for offset in range(0, len(root_ids), 500):
+                root_chunk = root_ids[offset : offset + 500]
+                roots = (
+                    select(
+                        ThreadRecord.thread_id.label("root_id"),
+                        ThreadRecord.thread_id.label("thread_id"),
+                    )
+                    .where(ThreadRecord.thread_id.in_(root_chunk))
+                    .cte("deletion_families", recursive=True)
+                )
+                child = aliased(ThreadRecord)
+                families = roots.union_all(
+                    select(roots.c.root_id, child.thread_id).join(roots, child.parent_thread_id == roots.c.thread_id)
+                )
+                for root_id, member_id in (
+                    await session.execute(select(families.c.root_id, families.c.thread_id))
+                ).all():
+                    root_by_thread[member_id] = root_id
+            busy_roots = {root_by_thread[mid] for mid in busy_thread_ids if mid in root_by_thread}
+            tool_counts: dict[str, int] = {}
+            subagent_counts: dict[str, int] = {}
+            member_ids = tuple(root_by_thread)
+            active_exec_list = tuple(active_execution_ids)
+            for offset in range(0, len(member_ids), 500):
+                chunk = member_ids[offset : offset + 500]
+                for mid, count in (
+                    await session.execute(
+                        select(ToolExecutionHeadRecord.thread_id, func.count(ToolExecutionHeadRecord.execution_id))
+                        .where(
+                            ToolExecutionHeadRecord.thread_id.in_(chunk),
+                            ToolExecutionHeadRecord.terminal.is_(False),
+                        )
+                        .group_by(ToolExecutionHeadRecord.thread_id)
+                    )
+                ).all():
+                    owner_root = root_by_thread[mid]
+                    tool_counts[owner_root] = tool_counts.get(owner_root, 0) + int(count)
+                if active_exec_list:
+                    for exec_offset in range(0, len(active_exec_list), 400):
+                        exec_chunk = active_exec_list[exec_offset : exec_offset + 400]
+                        for mid, count in (
+                            await session.execute(
+                                select(
+                                    ChildExecutionRecord.child_thread_id, func.count(ChildExecutionRecord.execution_id)
+                                )
+                                .where(
+                                    ChildExecutionRecord.child_thread_id.in_(chunk),
+                                    ChildExecutionRecord.execution_id.in_(exec_chunk),
+                                )
+                                .group_by(ChildExecutionRecord.child_thread_id)
+                            )
+                        ).all():
+                            owner_root = root_by_thread[mid]
+                            subagent_counts[owner_root] = subagent_counts.get(owner_root, 0) + int(count)
+            live_roots = active_root_ids(root_ids)
+
+            def build_active(
+                rid: str,
+                title: str | None,
+                first_input: str,
+                item_role: Literal["ordinary", "coordinator", "worker"],
+                archived: bool,
+            ) -> DeletionPreviewActiveEntry | None:
+                is_live_root = rid in live_roots
+                subagents = subagent_counts.get(rid, 0)
+                tools = tool_counts.get(rid, 0)
+                if not (is_live_root or subagents or tools or rid in busy_roots):
+                    return None
+                if not is_live_root and not subagents and not tools and rid in busy_roots:
+                    tools = 1
+                display = title or first_input or None
+                return DeletionPreviewActiveEntry(
+                    thread_id=rid,
+                    title=display,
+                    role=item_role,
+                    archived=archived,
+                    active_root=is_live_root,
+                    active_subagents=subagents,
+                    active_tools=tools,
+                )
+
+            target_entry = build_active(thread_id, root.title, root.first_input, role, root.archived)
+            worker_entries = [
+                entry
+                for wid, wtitle, wfirst, warchived in worker_rows
+                if (entry := build_active(wid, wtitle, wfirst, "worker", warchived)) is not None
+            ]
+            worker_entries.sort(key=lambda item: (item.archived, (item.title or "").casefold(), item.thread_id))
+            all_active = ([target_entry] if target_entry is not None else []) + worker_entries
+            return DeletionPreviewState(
+                thread_id=thread_id,
+                expected_version=root.metadata_version,
+                role=role,
+                worker_count=len(worker_ids),
+                archived_worker_count=archived_worker_count,
+                active_count=len(all_active),
+                active_worker_count=len(worker_entries),
+                active_items=tuple(all_active[:max_active_items]),
+                workers_digest=canonical_digest(worker_ids),
+            )
+
     async def touch(self, thread_id: str, *, touched_at: datetime | None = None) -> None:
         """Advance navigation recency without changing content or metadata versions."""
 
@@ -747,8 +984,11 @@ class ThreadRepository:
         expected_version: int,
         active_execution_ids: frozenset[str],
         busy_thread_ids: frozenset[str],
+        delete_workers: bool = False,
+        workers_digest: str | None = None,
+        fenced_worker_ids: frozenset[str] = frozenset(),
     ) -> tuple[str, ...]:
-        """Remove one root family atomically, preserving independent worker roots."""
+        """Remove one root family (and confirmed Coordinator workers) atomically."""
         async with transaction(self._sessions) as session:
             root = await session.get(ThreadRecord, thread_id)
             if root is None:
@@ -757,45 +997,69 @@ class ThreadRepository:
                 raise StoreConflictError(
                     "The chat changed. Review it before deleting.", code="thread_metadata_conflict"
                 )
-            if await session.scalar(
-                select(CoordinatorWorkerRecord.worker_thread_id)
-                .where(CoordinatorWorkerRecord.coordinator_thread_id == thread_id)
-                .limit(1)
-            ):
+            worker_ids = tuple(
+                sorted(
+                    await session.scalars(
+                        select(CoordinatorWorkerRecord.worker_thread_id).where(
+                            CoordinatorWorkerRecord.coordinator_thread_id == thread_id
+                        )
+                    )
+                )
+            )
+            if worker_ids and not delete_workers:
                 raise StoreConflictError(
                     "Delete this Coordinator's worker chats first.", code="thread_workers_conflict"
                 )
-            roots = (
-                select(ThreadRecord.thread_id)
-                .where(ThreadRecord.thread_id == thread_id)
-                .cte("deleted_family", recursive=True)
-            )
-            family = roots.union_all(
-                select(ThreadRecord.thread_id).join(roots, ThreadRecord.parent_thread_id == roots.c.thread_id)
-            )
-            thread_ids = tuple(await session.scalars(select(family.c.thread_id)))
-            executions = tuple(
-                await session.scalars(
-                    select(ChildExecutionRecord)
-                    .where(ChildExecutionRecord.child_thread_id.in_(thread_ids))
-                    .order_by(ChildExecutionRecord.segment_index.desc())
+            if delete_workers and (
+                workers_digest != canonical_digest(worker_ids) or frozenset(worker_ids) != fenced_worker_ids
+            ):
+                raise StoreConflictError(
+                    "This Coordinator's worker chats changed. Review them before deleting.",
+                    code="thread_workers_conflict",
                 )
-            )
-            retained_work = await session.scalar(
-                select(ToolExecutionHeadRecord.execution_id)
-                .where(
-                    ToolExecutionHeadRecord.thread_id.in_(thread_ids),
-                    ToolExecutionHeadRecord.terminal.is_(False),
+            root_ids = (thread_id, *worker_ids)
+            seen_ids: dict[str, None] = {}
+            for offset in range(0, len(root_ids), 500):
+                root_chunk = root_ids[offset : offset + 500]
+                roots = (
+                    select(ThreadRecord.thread_id)
+                    .where(ThreadRecord.thread_id.in_(root_chunk))
+                    .cte("deleted_family", recursive=True)
                 )
-                .limit(1)
-            )
+                family = roots.union_all(
+                    select(ThreadRecord.thread_id).join(roots, ThreadRecord.parent_thread_id == roots.c.thread_id)
+                )
+                for tid in await session.scalars(select(family.c.thread_id)):
+                    seen_ids[tid] = None
+            thread_ids = tuple(seen_ids)
+            all_executions: list[ChildExecutionRecord] = []
+            retained_work: str | None = None
+            for offset in range(0, len(thread_ids), 500):
+                chunk = thread_ids[offset : offset + 500]
+                all_executions.extend(
+                    await session.scalars(
+                        select(ChildExecutionRecord).where(ChildExecutionRecord.child_thread_id.in_(chunk))
+                    )
+                )
+                if retained_work is None:
+                    retained_work = await session.scalar(
+                        select(ToolExecutionHeadRecord.execution_id)
+                        .where(
+                            ToolExecutionHeadRecord.thread_id.in_(chunk),
+                            ToolExecutionHeadRecord.terminal.is_(False),
+                        )
+                        .limit(1)
+                    )
+            executions = tuple(sorted(all_executions, key=lambda item: item.segment_index, reverse=True))
             if (
                 retained_work is not None
                 or busy_thread_ids.intersection(thread_ids)
                 or any(execution.execution_id in active_execution_ids for execution in executions)
             ):
                 raise StoreConflictError(
-                    "Wait for this chat's subagents and tools to finish before deleting it.",
+                    "Wait for active worker chats, subagents, and tools to finish before deleting."
+                    if worker_ids
+                    else "Wait for this chat's subagents and tools to finish before deleting it.",
                     code="thread_run_active",
                 )
             # Resumed segments RESTRICT deletion of their predecessors. Delete
@@ -804,20 +1068,29 @@ class ThreadRepository:
                 await session.execute(
                     delete(ChildExecutionRecord).where(ChildExecutionRecord.execution_id == execution.execution_id)
                 )
-            await session.execute(delete(CompactionRecord).where(CompactionRecord.thread_id.in_(thread_ids)))
-            await session.execute(
-                delete(ToolExecutionHeadRecord).where(ToolExecutionHeadRecord.thread_id.in_(thread_ids))
-            )
-            await session.execute(
-                delete(ShareGrantRecord).where(
-                    ShareGrantRecord.scope == "thread", ShareGrantRecord.target_id.in_(thread_ids)
+            for offset in range(0, len(thread_ids), 500):
+                chunk = thread_ids[offset : offset + 500]
+                await session.execute(delete(CompactionRecord).where(CompactionRecord.thread_id.in_(chunk)))
+                await session.execute(
+                    delete(ToolExecutionHeadRecord).where(ToolExecutionHeadRecord.thread_id.in_(chunk))
                 )
-            )
+                await session.execute(
+                    delete(ShareGrantRecord).where(
+                        ShareGrantRecord.scope == "thread", ShareGrantRecord.target_id.in_(chunk)
+                    )
+                )
+            if worker_ids:
+                await session.execute(
+                    delete(CoordinatorWorkerRecord).where(CoordinatorWorkerRecord.coordinator_thread_id == thread_id)
+                )
             await session.execute(delete(CoordinatorRecord).where(CoordinatorRecord.thread_id == thread_id))
             # Commit deletion evidence with the removal, never infer it from a
             # missing row: a fork publishes its checkpoint before creating one.
             session.add_all(DeletedThreadRecord(thread_id=identity) for identity in thread_ids)
-            await session.execute(delete(ThreadRecord).where(ThreadRecord.thread_id == thread_id))
+            for offset in range(0, len(root_ids), 500):
+                await session.execute(
+                    delete(ThreadRecord).where(ThreadRecord.thread_id.in_(root_ids[offset : offset + 500]))
+                )
             return thread_ids
 
     async def memory_thread(self, scope: str) -> Thread | None:

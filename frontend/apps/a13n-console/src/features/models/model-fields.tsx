@@ -22,6 +22,7 @@ import { ModelInformation, ModelCapabilitySummary } from "./model-information";
 import { defaultModelKey, keyPattern } from "./model-options";
 import { ModelSettingsFields } from "./model-settings";
 import { ModelPricing } from "./model-pricing";
+import { ModelDescriptionField } from "./model-description";
 import styles from "./models.module.css";
 
 /** The model this draft points at, and the two fields that address it. */
@@ -172,16 +173,10 @@ export function ModelFields({
         >
           {/* A saved model's key is fixed and already in the dialog title. */}
           {compact ? <ModelKeyField model={model} /> : name}
-          <FormField label={t("Description")}>
-            <Input
-              maxLength={2048}
-              value={draft.description}
-              placeholder={t("Optional")}
-              onChange={(event) =>
-                model.change("description", event.target.value)
-              }
-            />
-          </FormField>
+          <ModelDescriptionField
+            value={draft.description}
+            onChange={(value) => model.change("description", value)}
+          />
         </div>
       </FormSection>
       {(!compact || !model.manual) && (

@@ -1,7 +1,7 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import type { Schema } from "../../shared/api";
 import { costColumnFormat, formatCost } from "../../shared/cost";
-import { observationCost } from "./cost";
+import { observationCost, readTraceCost } from "./cost";
 import { UNKNOWN } from "../../shared/unknown";
 
 function cost(id: string, value: string | null) {
@@ -60,4 +60,45 @@ it("gives a column of costs one decimal count so the digits align", () => {
   const dollars = costColumnFormat(["1.5", "0.0035"]);
   expect(["1.5", "0.0035"].map(dollars)).toEqual(["$1.50", "<$0.01"]);
   expect(costColumnFormat(["0.03", "0.25"])("0.03")).toBe("$0.03");
+});
+
+it("deduplicates the root and observations while following an empty intermediate page", async () => {
+  const root = cost("root", "0.1");
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce({
+      items: [root, cost("chat", "0.2")],
+      next_cursor: "empty",
+    })
+    .mockResolvedValueOnce({ items: [], next_cursor: "last" })
+    .mockResolvedValueOnce({
+      items: [cost("chat", "0.2"), cost("tool", "0.05")],
+      next_cursor: null,
+    });
+  await expect(readTraceCost(root, fetch)).resolves.toBe("0.35");
+  expect(fetch.mock.calls).toEqual([[undefined], ["empty"], ["last"]]);
+});
+
+it.each([true, false])(
+  "leaves incomplete cost unknown when the cursor %s repeats",
+  async (repeat) => {
+    let reads = 0;
+    const root = cost("root", "9");
+    const fetch = async () => {
+      reads++;
+      return { items: [root], next_cursor: repeat ? "same" : `page-${reads}` };
+    };
+    await expect(readTraceCost(root, fetch)).resolves.toBeNull();
+    expect(reads).toBe(repeat ? 2 : 20);
+  },
+);
+
+it("lets the caller distinguish a failed cost read from a complete cost", async () => {
+  const error = new Error("Cost read failed");
+  const root = cost("root", "9");
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce({ items: [root], next_cursor: "next" })
+    .mockRejectedValueOnce(error);
+  await expect(readTraceCost(root, fetch)).rejects.toBe(error);
 });

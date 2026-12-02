@@ -45,9 +45,15 @@
 .emptyFolders {
   padding-inline-start: 30px;
 }
-.folderHeading > button {
-  flex: none;
-  margin-inline-end: -6px;
+.folderActions,
+.folderTitle {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  align-items: center;
+}
+.folderActions {
+  justify-content: end;
 }
 .folder {
   min-height: 44px;
@@ -75,12 +81,8 @@
   border-radius: var(--harness-radius-control);
   text-align: start;
 }
-.folderPath:hover,
-.folderPath:focus-visible {
-  background: var(--a13n-hover);
-}
 .folderPath strong,
-.folderPath span {
+.folderPath > span {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -88,7 +90,7 @@
 .folderPath strong {
   font-weight: 500;
 }
-.folderPath span {
+.folderPath > span {
   color: var(--a13n-secondary);
   font-size: var(--a13n-text-xs);
 }
@@ -111,10 +113,6 @@
   display: grid;
   gap: 12px;
   min-width: 0;
-  padding: 12px;
-  border: 1px solid var(--a13n-border);
-  border-radius: var(--harness-radius-control);
-  background: var(--card);
 }
 .toolbar {
   display: flex;
@@ -176,5 +174,18 @@
   .folder button,
   .folderHeading button {
     min-height: 44px;
+  }
+}
+
+@media (max-width: 600px) {
+  .folder {
+    padding-inline-start: 0;
+    gap: 4px;
+  }
+  .folderPath {
+    margin-inline-start: 0;
+  }
+  .folderHeading {
+    flex-wrap: wrap;
   }
 }

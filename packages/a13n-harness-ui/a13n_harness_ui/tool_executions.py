@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from collections import OrderedDict
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import UTC, datetime
 from functools import partial
@@ -89,6 +90,7 @@ class ToolExecutions:
         self._offered: dict[str, set[str]] = {}
         self._retry: set[str] = set()
         self._deliveries: dict[str, CancelScope] = {}
+        self._suppressed: set[str] = set()
         self._group: TaskGroup | None = None
         self.deliver: Callable[[str, str, tuple[str, ...]], Awaitable[bool | Literal["unknown"]]] | None = None
         if store is not None:
@@ -106,12 +108,59 @@ class ToolExecutions:
             or any(record.thread_id == thread_id for record in self.runtime.active)
         )
 
-    def busy_thread_ids(self) -> frozenset[str]:
+    def is_suppressed(self, thread_id: str) -> bool:
+        return thread_id in self._suppressed
+
+    @asynccontextmanager
+    async def suppress_delivery(self, thread_ids: Iterable[str]) -> AsyncGenerator[set[str]]:
+        """Pause background completion delivery for Threads draining toward deletion."""
+        owner = self
+        added: set[str] = set()
+
+        class _SuppressedSet(set[str]):
+            def add(self, element: str) -> None:
+                if element not in owner._suppressed:
+                    owner._suppressed.add(element)
+                    added.add(element)
+                super().add(element)
+
+            def update(self, *others: Iterable[str]) -> None:
+                for other in others:
+                    for element in other:
+                        self.add(element)
+
+        tracked: set[str] = _SuppressedSet()
+        tracked.update(thread_ids)
+        self.cancel_deliveries(tracked)
+        failed = False
+        try:
+            yield tracked
+        except BaseException:
+            failed = True
+            raise
+        finally:
+            for tid in added:
+                self._suppressed.discard(tid)
+                if failed:
+                    self.retry(tid, refresh=self.store is not None)
+
+    def cancel_deliveries(self, thread_ids: Iterable[str]) -> None:
+        for thread_id in thread_ids:
+            if (scope := self._deliveries.get(thread_id)) is not None:
+                scope.cancel()
+
+    def has_active_work(self, thread_ids: frozenset[str]) -> bool:
+        return any(record.thread_id in thread_ids for record in self.runtime.active) or any(
+            thread_id in self._deliveries or thread_id in self._scheduled for thread_id in thread_ids
+        )
+
+    def busy_thread_ids(self, *, exclude_queued_for: frozenset[str] = frozenset()) -> frozenset[str]:
         """Include completion delivery that can still resume a child lane."""
+        queued = (frozenset(self._pending) | frozenset(self._subagent_inputs)) - exclude_queued_for
         return (
-            frozenset(self._pending)
-            | frozenset(self._subagent_inputs)
+            queued
             | frozenset(self._scheduled)
+            | frozenset(self._deliveries)
             | frozenset(record.thread_id for record in self.runtime.active)
         )
 
@@ -265,6 +314,7 @@ class ToolExecutions:
 
     def forget(self, thread_id: str) -> None:
         """Release local delivery bookkeeping when a Thread is deleted."""
+        self._suppressed.discard(thread_id)
         self._pending.pop(thread_id, None)
         self._subagent_inputs.pop(thread_id, None)
         self._offered.pop(thread_id, None)
@@ -284,7 +334,7 @@ class ToolExecutions:
         self.retry(thread_id, refresh=True)
 
     def _completed(self, record: ToolExecutionRecord) -> None:
-        if not self._accepting or not record.foreground_released:
+        if not self._accepting or not record.foreground_released or record.thread_id in self._suppressed:
             self._notify_settled(record.thread_id)
             return
         thread_id = record.thread_id
@@ -313,6 +363,7 @@ class ToolExecutions:
     def retry(self, thread_id: str, *, refresh: bool = False) -> None:
         if (
             not self._accepting
+            or thread_id in self._suppressed
             or self._group is None
             or (thread_id not in self._pending and thread_id not in self._subagent_inputs and not refresh)
         ):
@@ -327,21 +378,27 @@ class ToolExecutions:
         scope = CancelScope()
         self._deliveries[thread_id] = scope
         execution_ids: set[str] = set()
+        in_flight_ids: tuple[str, ...] = ()
         try:
             with scope:
                 await checkpoint()  # Coalesce completions from the same dispatch batch.
+                if thread_id in self._suppressed:
+                    return
                 if thread_id in self._changed:
                     self._changed.discard(thread_id)
                     if self.changed is not None:
                         await self.changed(thread_id)
+                if thread_id in self._suppressed:
+                    return
                 notices = self._subagent_inputs.pop(thread_id, [])
                 if notices and self.deliver_subagent is not None:
                     text = "\n\n".join(item[0] for item in notices)
                     references = tuple(dict.fromkeys(key for item in notices for key in item[1]))
                     try:
                         accepted = await self.deliver_subagent(thread_id, text, references)
-                    except Exception:
-                        self._subagent_inputs.setdefault(thread_id, [])[:0] = notices
+                    except BaseException as exc:
+                        if isinstance(exc, Exception) or thread_id in self._suppressed:
+                            self._subagent_inputs.setdefault(thread_id, [])[:0] = notices
                         raise
                     if not accepted:
                         self._subagent_inputs.setdefault(thread_id, [])[:0] = notices
@@ -356,7 +413,7 @@ class ToolExecutions:
                         self._pending[thread_id] = pending
                     else:
                         self._pending.pop(thread_id, None)
-                if thread_id not in self._pending or self.deliver is None:
+                if thread_id in self._suppressed or thread_id not in self._pending or self.deliver is None:
                     return
                 # Pop before awaiting: racing completions receive their own hint.
                 execution_ids = self._pending.pop(thread_id)
@@ -383,7 +440,9 @@ class ToolExecutions:
                 )
                 ids = tuple(completion_notices)
                 self._offered.setdefault(thread_id, set()).update(ids)
+                in_flight_ids = ids
                 delivery = await self.deliver(thread_id, prompt, ids)
+                in_flight_ids = ()
                 if delivery == "unknown":
                     if self.store is not None:
                         with CancelScope(shield=True):
@@ -393,6 +452,10 @@ class ToolExecutions:
                     self._pending.setdefault(thread_id, set()).update(ids)
                 elif self.store is not None:
                     self.retry(thread_id, refresh=True)
+            if scope.cancelled_caught and in_flight_ids:
+                self._offered.get(thread_id, set()).difference_update(in_flight_ids)
+                if thread_id in self._suppressed:
+                    self._pending.setdefault(thread_id, set()).update(in_flight_ids)
         except Exception:
             self._offered.get(thread_id, set()).difference_update(execution_ids)
             if execution_ids:
@@ -400,7 +463,8 @@ class ToolExecutions:
             get_logger(__name__).warning("Could not deliver tool completion hint: %s", thread_id, exc_info=True)
         finally:
             if self.store is not None and not self._offered.get(thread_id):
-                await self.store.completion_owners.release(thread_id)
+                with CancelScope(shield=True):
+                    await self.store.completion_owners.release(thread_id)
             self._deliveries.pop(thread_id, None)
             self._scheduled.discard(thread_id)
             if thread_id in self._retry:

@@ -12,7 +12,8 @@ import {
 import { useLocation } from "react-router";
 import { useTranslation } from "react-i18next";
 import { useWorkspace } from "../../layout/workspace";
-import { pageName, sectionName } from "../../layout/page-title";
+import { pageName } from "../../layout/page-name";
+import { sectionName } from "../../layout/page-title";
 import { ErrorToast, Loading } from "../../shared/feedback";
 import { useAgentComposer } from "./composer";
 import { ComposerPanelContext, type ComposerReference } from "./panel-context";

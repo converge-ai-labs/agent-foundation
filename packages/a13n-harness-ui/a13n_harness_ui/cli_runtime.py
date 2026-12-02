@@ -484,7 +484,7 @@ def _print_text_result(operation: RootOperationView, *, parts: tuple[TranscriptP
             from a13n_harness_ui.interactive.citations import cited_reply_text
 
             click.echo(cited_reply_text(output, parts))
-        else:
+        elif output is not None:
             click.echo(_render_text(_jsonable(output)))
         cleanup_count = len(outcome.environment.cleanup_failures)
         if cleanup_count:

@@ -43,7 +43,7 @@ import {
   runPath,
 } from "./api";
 import { Composer, RunOptions, useRunOptions } from "./composer";
-import type { EnvironmentChoice } from "./composer/options-dialog";
+import type { EnvironmentChoice } from "./composer/option-values";
 import { SessionBodyLoading, SessionError } from "./session-feedback";
 import { SessionList } from "./list";
 import { SessionAuthorsProvider } from "./message-authors";
