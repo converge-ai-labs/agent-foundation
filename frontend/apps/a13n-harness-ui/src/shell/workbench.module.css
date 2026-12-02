@@ -1194,9 +1194,11 @@ body:has(.settingsContent) [data-slot="select-list"] {
   font-weight: 500;
 }
 .workspaceMenu .profileAvatar {
-  width: 20px;
-  height: 20px;
+  width: 32px;
+  height: 32px;
   font-size: var(--a13n-text-body);
+  font-weight: 500;
+  line-height: 1;
 }
 .sidebarFooter .workspacePerson small {
   padding: 0;
