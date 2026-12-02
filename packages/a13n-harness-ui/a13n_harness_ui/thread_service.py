@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
+from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import Enum
@@ -60,6 +61,8 @@ from a13n_harness_ui.surfaces import (
     ProjectDefaultsPatch,
     ProjectDefaultsPreview,
     ThreadConfigurationResolution,
+    ThreadDeletionActiveItem,
+    ThreadDeletionPreview,
     ThreadMetadataMutation,
 )
 from a13n_harness_ui.thread_branch import EditableInput, boundaries, branch_prefix, editable_input
@@ -852,6 +855,54 @@ class ThreadService:
             )
             await self._store.publish_work(thread_id, published, state)
 
+    async def require_deletable(self, thread_id: str) -> Thread:
+        thread = await self.require_interactive(thread_id)
+        if thread_id == BOT_THREAD_ID:
+            raise ThreadError("Bot is retained for the instance.", code="bot_thread_reserved")
+        if thread.parent_thread_id is not None:
+            raise ThreadError("Delete subagent history with its parent chat.", code="child_thread_scoped")
+        if thread.configuration.agent_source.kind == "live":
+            raise ThreadError("The Live Thread stays available for voice sessions.", code="live_thread_reserved")
+        return thread
+
+    async def preview_deletion(
+        self,
+        thread_id: str,
+        *,
+        active_root_ids: Callable[[Iterable[str]], frozenset[str]],
+        active_execution_ids: frozenset[str],
+        busy_thread_ids: frozenset[str],
+    ) -> ThreadDeletionPreview:
+        await self.require_deletable(thread_id)
+        state = await self._store.threads.deletion_preview(
+            thread_id,
+            active_root_ids=active_root_ids,
+            active_execution_ids=active_execution_ids,
+            busy_thread_ids=busy_thread_ids,
+        )
+        return ThreadDeletionPreview(
+            thread_id=state.thread_id,
+            expected_version=state.expected_version,
+            role=state.role,
+            worker_count=state.worker_count,
+            archived_worker_count=state.archived_worker_count,
+            active_count=state.active_count,
+            active_worker_count=state.active_worker_count,
+            active_items=tuple(
+                ThreadDeletionActiveItem(
+                    thread_id=item.thread_id,
+                    title=item.title,
+                    role=item.role,
+                    archived=item.archived,
+                    active_root=item.active_root,
+                    active_subagents=item.active_subagents,
+                    active_tools=item.active_tools,
+                )
+                for item in state.active_items
+            ),
+            workers_digest=state.workers_digest,
+        )
+
     async def delete(
         self,
         thread_id: str,
@@ -859,20 +910,22 @@ class ThreadService:
         expected_version: int,
         active_execution_ids: frozenset[str],
         busy_thread_ids: frozenset[str],
+        delete_workers: bool = False,
+        workers_digest: str | None = None,
+        fenced_worker_ids: frozenset[str] = frozenset(),
     ) -> tuple[str, ...]:
-        async with checkpoint_lock(self._store.layout.root, thread_id):
-            thread = await self.require_interactive(thread_id)
-            if thread_id == BOT_THREAD_ID:
-                raise ThreadError("Bot is retained for the instance.", code="bot_thread_reserved")
-            if thread.parent_thread_id is not None:
-                raise ThreadError("Delete subagent history with its parent chat.", code="child_thread_scoped")
-            if thread.configuration.agent_source.kind == "live":
-                raise ThreadError("The Live Thread stays available for voice sessions.", code="live_thread_reserved")
+        async with AsyncExitStack() as locks:
+            for root_id in sorted({thread_id, *fenced_worker_ids}):
+                await locks.enter_async_context(checkpoint_lock(self._store.layout.root, root_id))
+            await self.require_deletable(thread_id)
             return await self._store.threads.delete(
                 thread_id,
                 expected_version=expected_version,
                 active_execution_ids=active_execution_ids,
                 busy_thread_ids=busy_thread_ids,
+                delete_workers=delete_workers,
+                workers_digest=workers_digest,
+                fenced_worker_ids=fenced_worker_ids,
             )
 
     async def mark_unread(self, thread_id: str) -> None:

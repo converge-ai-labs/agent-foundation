@@ -21,6 +21,7 @@ from pydantic_ai import RunContext
 from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.messages import AgentStreamEvent, ModelRequest, TextContent, UserPromptPart
 from pydantic_ai.models import ModelRequestContext
+from pydantic_ai.tools import ToolDefinition
 
 from a13n_harness_ui.goal_prompts import (
     goal_check_prompt,
@@ -138,6 +139,13 @@ class GoalCapability(AbstractCapability[AgentContext]):
     ) -> ModelRequestContext:
         await self.before_reply(ctx)
         return request_context
+
+    async def prepare_output_tools(
+        self, ctx: RunContext[AgentContext], tool_defs: list[ToolDefinition]
+    ) -> list[ToolDefinition]:
+        if self.goal is not None and self.goal.active:
+            return [tool for tool in tool_defs if tool.name != "finish_silently"]
+        return tool_defs
 
     async def before_reply(self, ctx: RunContext[AgentContext]) -> None:
         if ctx.run_id == self._active_run_id and self.goal is not None:

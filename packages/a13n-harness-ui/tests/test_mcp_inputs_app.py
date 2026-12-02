@@ -81,12 +81,13 @@ def install_input_model(monkeypatch):
 
 
 async def pending(app, thread_id):
-    async with asyncio.timeout(15):
+    async with app.summary_events() as events, asyncio.timeout(15):
         while True:
             requests = await app.mcp_input_requests(thread_id)
-            if any(item.state == "pending" for item in requests):
-                return next(item for item in requests if item.state == "pending")
-            await asyncio.sleep(0.01)
+            if request := next((item for item in requests if item.state == "pending"), None):
+                return request
+            while (await events.receive()).thread_id != thread_id:
+                pass
 
 
 @pytest.mark.parametrize("retained", [True])

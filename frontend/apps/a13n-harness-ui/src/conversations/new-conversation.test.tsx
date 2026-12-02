@@ -3890,3 +3890,24 @@ it("blocks during ACP option updates, steers the active receipt, and refreshes w
       .disabled,
   ).toBe(true);
 });
+
+it.each([newConversationPath("project-one", ownerId), "/"])(
+  "clears mounted Coordinator assignment immediately when discardDeleted runs on %s",
+  async (initialPath) => {
+    if (initialPath === "/") {
+      const seed = creations.get(drafts);
+      seed.defaults = { project_id: "project-one" };
+      seed.coordinatorThreadId = ownerId;
+      seed.save();
+    }
+    mount(initialPath);
+    await screen.findByText("Managed by - Project manager");
+    act(() => {
+      creations.discardDeleted(ownerId);
+    });
+    await waitFor(() =>
+      expect(screen.queryByText("Managed by - Project manager")).toBeNull(),
+    );
+    expect(creations.current?.coordinatorThreadId).toBeUndefined();
+  },
+);

@@ -25,7 +25,11 @@ SESSION = "fixture-session"
 MODE = sys.argv[1]
 FLAGS = set(sys.argv[2:])
 RESIDENT_ONLY = MODE == "ui" and "resident" in sys.argv[2:]
-CATALOG = ["identify", "ask_user_question"] if "questions" in sys.argv[2:] else ["identify"]
+CATALOG = ["identify"]
+if "questions" in FLAGS:
+    CATALOG.append("ask_user_question")
+if "quiet-catalog" in FLAGS:
+    CATALOG.append("finish_silently")
 STEERING = not RESIDENT_ONLY and MODE not in {"load", "new-no-system", "legacy"}
 PENDING = None
 ADDITIONAL = ()
@@ -98,10 +102,12 @@ def settle_prompt(reason):
         send(id=prompt, result={"stopReason": reason})
 
 
-def settle_when_released():
+def settle_when_released(before_settle=None):
     while not STEER_GATE.exists():
         sleep(0.01)
     if PENDING is not None:
+        if before_settle is not None:
+            before_settle()
         settle_prompt("end_turn")
 
 
@@ -193,6 +199,34 @@ def mcp(method, params=None, *, notification=False, expect_error=False, **meta):
         answer = json.loads(TERMINAL.stdout.readline())
     assert ("error" if expect_error else "result") in answer, answer
     return answer["error"] if expect_error else answer["result"]
+
+
+def host_tool(name, arguments, *, qualified=True, call_id=None):
+    call_id = call_id or f"host-{name}"
+    update(
+        "tool_call",
+        toolCallId=call_id,
+        title=name,
+        name=f"harness-host/{name}" if qualified else name,
+        status="in_progress",
+    )
+    result = mcp("tools/call", {"name": name, "arguments": arguments})
+    assert not result.get("isError"), result
+    output = json.loads(result["content"][0]["text"])
+    update("tool_call_update", toolCallId=call_id, status="completed", rawOutput=output)
+    return output
+
+
+def finish_silently(*, qualified=True):
+    catalog = mcp("tools/list")["tools"]
+    (tool,) = [item for item in catalog if item["name"] == "finish_silently"]
+    assert tool["inputSchema"] == {"type": "object", "properties": {}, "additionalProperties": False}, tool
+    return host_tool("finish_silently", {}, qualified=qualified)
+
+
+def reject_quiet_while_pending():
+    completion = host_tool("finish_silently", {}, call_id="host-finish-while-pending")
+    assert completion == {"ok": False, "error": "Handle the pending input before finishing this turn."}
 
 
 for line in sys.stdin.buffer:
@@ -310,7 +344,8 @@ for line in sys.stdin.buffer:
             catalog = [entry["name"] for entry in mcp("tools/list")["tools"]]
             if MODE != "ui":
                 assert set(catalog) == set(CATALOG)
-            assert mcp("tools/call", {"name": "identify"}, expect_error=True)["data"]["code"] == "acp_run_inactive"
+            inactive_tool = "finish_silently" if "quiet-catalog" in FLAGS else "identify"
+            assert mcp("tools/call", {"name": inactive_tool}, expect_error=True)["data"]["code"] == "acp_run_inactive"
         if method == "session/new" and "unique-session" in sys.argv[2:]:
             SESSION = f"fixture-session-{os.getpid()}-{next(IDS)}"
         response = {"sessionId": SESSION} if method == "session/new" else {}
@@ -463,6 +498,38 @@ for line in sys.stdin.buffer:
                     }
                 )
             )
+            send(id=ident, result={"stopReason": "end_turn"})
+            continue
+        if MODE == "ui" and "quiet-lifecycle" in FLAGS:
+            notice = next((block for block in blocks if "Host notification: Thread " in block), "")
+            if match := re.search(r"Host notification: Thread (\S+) ended a root operation", notice):
+                assert "call finish_silently" in notice
+                inspected = host_tool("get_thread", {"thread_id": match[1]})
+                assert "Worker verified the fix." in json.dumps(inspected), inspected
+                if "quiet-visible" in FLAGS:
+                    text("Worker results are ready for review.")
+                completion = finish_silently(qualified="quiet-visible" not in FLAGS)
+                assert completion["ok"] is True and completion["silent"] is True, completion
+                if "quiet-boilerplate" in FLAGS:
+                    text("Duplicate completion boilerplate.")
+                send(id=ident, result={"stopReason": "end_turn"})
+                continue
+        if MODE == "ui" and message in {"quiet-wait-steer", "quiet-then-peer-tool", "quiet-goal"}:
+            completion = finish_silently()
+            if message == "quiet-goal":
+                assert completion == {"ok": False, "error": "Cannot finish silently while Goal mode is active."}
+                text("Verified requested result.\n[GOAL_COMPLETE]")
+            else:
+                assert completion["ok"] is True and completion["silent"] is True, completion
+                text("Duplicate completion boilerplate.")
+                if message == "quiet-wait-steer":
+                    PENDING = ident
+                    if STEER_GATE is not None:
+                        Thread(target=settle_when_released, args=(reject_quiet_while_pending,), daemon=True).start()
+                    continue
+                update("tool_call", toolCallId="peer-finish", title="Peer command", name="finish_silently")
+                update("tool_call_update", toolCallId="peer-finish", status="completed")
+                text("Peer tool produced a new result.")
             send(id=ident, result={"stopReason": "end_turn"})
             continue
         if MODE == "ui" and message == "finish-steering-goal":
@@ -802,7 +869,13 @@ for line in sys.stdin.buffer:
         send(id=ident, result={"stopReason": "end_turn"})
     elif method == "_a13n/steer":
         assert PENDING is not None
-        if "files" in sys.argv[2:]:
+        if "quiet-steer" in FLAGS:
+            text("Answered before acknowledgement: " + params["text"])
+            send(id=ident, result={"delivery": "accepted"})
+            sleep(0.05)
+            text("The steered request is complete.")
+            settle_prompt("end_turn")
+        elif "files" in sys.argv[2:]:
             assert file_content(params["text"]) == "steered line\n" * 80
             send(id=ident, result={"delivery": "accepted"})
             text("Steering file read")

@@ -247,7 +247,7 @@ async def test_native_bot_observes_saved_thread_result_and_follows_up_on_heartbe
             names = {tool.name for tool in info.function_tools}
             if thread_id != BOT_THREAD_ID:
                 assert "publish_bot_message" not in names
-                assert not any(tool.name == "finish_silently" for tool in info.output_tools)
+                assert any(tool.name == "finish_silently" for tool in info.output_tools)
                 assert "kind='report'" in str(messages)
                 assert "saved final response" in str(messages)
                 working_runs += 1

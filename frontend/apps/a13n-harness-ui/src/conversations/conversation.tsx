@@ -2017,7 +2017,6 @@ function ConversationContent({
                 {!guest && thread && canDeleteThread(thread) && (
                   <Button
                     variant="destructive-outline"
-                    disabled={thread.root_activity.state !== "inactive"}
                     onClick={() => {
                       setInspection(false);
                       setDeleting(true);

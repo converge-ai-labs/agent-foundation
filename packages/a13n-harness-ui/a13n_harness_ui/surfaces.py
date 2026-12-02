@@ -985,6 +985,28 @@ class ProjectDefaultsApply(SurfaceModel):
     defaults_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
+class ThreadDeletionActiveItem(SurfaceModel):
+    thread_id: str = Field(min_length=1, max_length=128)
+    title: str | None = None
+    role: ThreadRole
+    archived: bool
+    active_root: bool
+    active_subagents: int = Field(ge=0)
+    active_tools: int = Field(ge=0)
+
+
+class ThreadDeletionPreview(SurfaceModel):
+    thread_id: str = Field(min_length=1, max_length=128)
+    expected_version: int = Field(ge=1)
+    role: ThreadRole
+    worker_count: int = Field(ge=0)
+    archived_worker_count: int = Field(ge=0)
+    active_count: int = Field(ge=0)
+    active_worker_count: int = Field(ge=0)
+    active_items: tuple[ThreadDeletionActiveItem, ...]
+    workers_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
 class ProjectPathCompletion(SurfaceModel):
     project_id: str = Field(min_length=1, max_length=128)
     mount: str = Field(min_length=1, max_length=128)

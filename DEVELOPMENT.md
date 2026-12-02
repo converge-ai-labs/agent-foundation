@@ -14,6 +14,23 @@ Good code expresses the problem clearly and makes behavior and change easy to fo
 
 Consider runtime, recovery, operational, and maintenance costs. Support performance trade-offs with measurements or an explicit capacity model. Match explanation and validation to the change; routine fixes do not need a separate design exercise.
 
+## Test coverage and runtime
+
+Test each behavior at the cheapest layer that can expose its regression. Keep real integrations where correctness depends on a transport, process, platform, or persistent store.
+
+| Surface                              | Behavior to protect                                                                                      | Integration to retain                                                                                                                                     |
+| ------------------------------------ | -------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Harness                              | Run admission, model and tool dispatch, result ordering, cancellation, and recovery                      | Use scripted model turns for deterministic execution. Keep real process launch, pipes, cleanup, and platform-specific behavior for Environment execution. |
+| Harness UI                           | Project and Thread state, submit/steer/rejoin, coordinator permissions, and persistence                  | Exercise the real application and SQLite for restart and schema upgrades. Keep subprocess and reconnect cases at the ACP or MCP transport boundary.       |
+| Service                              | Tenant and workspace isolation, credential scopes, streaming, idempotency, leases, and delivery          | Exercise real HTTP and MCP paths, PostgreSQL migrations and durable state, Redis coordination, and separate processes for worker crash and handoff.       |
+| Console, WebUI and shared components | Request payloads, visible errors, permissions, navigation, and keyboard behavior                         | Keep core interaction flows at the UI boundary. Test input combinations at the rule or serializer that owns them.                                         |
+| Envd and stream protocols            | Native process ownership, session isolation, wire compatibility, ordering, replay, and bounded retention | Keep native EIP transport and platform tests, and validate emitted events against the stream schemas.                                                     |
+| Tooling, examples and distribution   | Test discovery, shard coverage, failure propagation, package contents, and installed entry points        | Exercise real runners, installed artifacts, and CLIs on small inputs. Verify links, anchors, and sitemap URLs against the generated site.                 |
+
+When consolidating tests, identify the assertion that still covers each required scenario. Share expensive read-only inputs, give each test fresh mutable state, and wait for observable completion unless elapsed time is itself under test.
+
+Compare elapsed time for equivalent selections, including replacement tests, on the same runner class and worker count. For sharded suites, report the slowest shard and the sum of shard times. Use JUnit testcase durations to locate bottlenecks; concurrent testcase durations do not measure wall time. Report setup, build, or queue time separately when it affects the comparison.
+
 ## Frontend Tests
 
 Across Console, Harness UI, and shared UI, default to **logic tests plus core UI flows**.

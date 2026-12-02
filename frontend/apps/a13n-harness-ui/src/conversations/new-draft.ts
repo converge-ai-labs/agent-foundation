@@ -125,8 +125,20 @@ export class NewDraftStore {
   current: NewDraft | undefined;
   error = "";
   private unsubscribe: (() => void) | undefined;
+  private listeners = new Set<() => void>();
   private restored = false;
   private coordinatorByDefault = false;
+
+  subscribe(listener: () => void) {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  private notify() {
+    for (const listener of this.listeners) listener();
+  }
 
   get(
     composers: Map<string, ThreadDraft>,
@@ -167,6 +179,15 @@ export class NewDraftStore {
   }
 
   discardDeleted(threadId: string) {
+    if (
+      this.current?.coordinatorThreadId === threadId &&
+      !this.current.created
+    ) {
+      this.current.coordinatorThreadId = undefined;
+      this.current.save();
+      this.notify();
+      return;
+    }
     if (this.current?.threadId !== threadId) return;
     this.dispose();
     this.current = undefined;

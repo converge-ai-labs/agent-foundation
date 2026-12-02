@@ -3,8 +3,8 @@ import { createReadStream } from "node:fs";
 import { glob, readFile, stat, writeFile } from "node:fs/promises";
 import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
-import { parse } from "parse5";
 import { parseSitemap, SitemapStream, streamToPromise } from "sitemap";
+import { parseHead } from "./parse-head.mjs";
 
 const args = process.argv.slice(2);
 assert.ok(
@@ -17,10 +17,7 @@ const urls = new Set();
 
 // The assembled HTML owns indexability and canonical URLs for both applications.
 for await (const path of glob("**/*.html", { cwd: fileURLToPath(output) })) {
-  const document = parse(await readFile(new URL(path, output), "utf8"));
-  const head = document.childNodes
-    .find((node) => node.tagName === "html")
-    ?.childNodes.find((node) => node.tagName === "head");
+  const head = parseHead(await readFile(new URL(path, output), "utf8"));
   assert.ok(head, `${path} has no head`);
   const tags = head.childNodes
     .filter((node) => node.tagName === "meta" || node.tagName === "link")
