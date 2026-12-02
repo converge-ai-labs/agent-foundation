@@ -1139,7 +1139,7 @@ class AcpTurn(AbstractHarnessPlugin):
                     if self.silent_exit and isinstance(update, schema.AgentMessageChunk):
                         return
                     if isinstance(update, schema.ToolCallStart):
-                        name = update.name or update.title.removeprefix("Run ")
+                        name = update.name or (update.title or "").removeprefix("Run ")
                         host_quiet_call = name != "finish_silently" and acp_host_tool_name(name) == "finish_silently"
                         if not host_quiet_call and update.tool_call_id != quiet_call_id:
                             self.silent_exit = False

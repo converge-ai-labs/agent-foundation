@@ -31,7 +31,8 @@ from a13n_harness_ui.model_providers.transport import provider_http_client
 from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
 from anyio import create_task_group, fail_after, sleep
 from pydantic import BaseModel, Field
-from pydantic_ai.models.test import TestModel
+from pydantic_ai.messages import ModelMessage
+from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 pytestmark = pytest.mark.anyio
 
@@ -94,8 +95,11 @@ class ExampleProvider(ModelProviderPlugin):
         await sleep(0.02)
         return current.model_copy(update={"credentials": {"access_token": "example-renewed"}})
 
-    def build_model(self, ctx: BuildModelContext) -> TestModel:
-        return TestModel(custom_output_text="Response from Example Cloud")
+    def build_model(self, ctx: BuildModelContext) -> FunctionModel:
+        async def reply(_messages: list[ModelMessage], _info: AgentInfo) -> AsyncIterator[str]:
+            yield "Response from Example Cloud"
+
+        return FunctionModel(stream_function=reply)
 
     async def discover_models(self, ctx: AccountContext) -> tuple[PluginModelSuggestion, ...]:
         return (PluginModelSuggestion(model_id="discovered", label="Discovered Model", base_model="openai:gpt-5.4"),)
