@@ -24,7 +24,7 @@ ROOT = Path(__file__).resolve().parents[2]
 COMPOSE = Path(__file__).with_name("compose.yaml")
 RELEASE_SHA = "6c9f400c361bcaf558225097d91c8d1f50f2a008"
 DEFAULT_IMAGE = (
-    "ghcr.io/converge-ai-labs/a13n-service@sha256:b389993f36ca89883b0dd281b505226d706b86f14e6f91431349dd1b5da75ea3"
+    "ghcr.io/converge-ai-labs/a13n-service@sha256:2fd44902cddfe1d07c255640ec7a517e885b3bcec2849fcf3ae00616792f857f"
 )
 EMAIL = "sdk-admin@example.com"
 DOCKER_TIMEOUT = 120

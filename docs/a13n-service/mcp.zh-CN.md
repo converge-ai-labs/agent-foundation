@@ -128,7 +128,7 @@ curl --fail-with-body \
 curl --fail-with-body "${A13N_SERVICE_URL%/}/api/v1/threads" \
   -H "Authorization: Bearer $A13N_API_KEY" \
   -H "Content-Type: application/json" -H "Idempotency-Key: $MESSAGE_KEY" \
-  -d "{\"agent_id\":\"$AGENT_ID\",\"payload\":{\"content\":[{\"type\":\"text\",\"text\":\"Summarize these notes.\"}]}}"
+  -d "{\"agent_id\":\"$AGENT_ID\",\"input\":{\"content\":[{\"type\":\"text\",\"text\":\"Summarize these notes.\"}]}}"
 ```
 
 将 `thread.id` 和 `entry.id` 保存为 `THREAD_ID` 和 `ENTRY_ID`。输入排队时，响应中的 `run` 可能为 null。读取条目，直到 `assigned_run_id` 指出对应运行，再设置 `RUN_ID` 并读取运行：

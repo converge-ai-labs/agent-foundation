@@ -103,7 +103,9 @@ Submit **both** `approvals` and `calls` covering every pending ID to `POST /api/
 
 Approval actions are `{"action": "approve"}` or `{"action": "deny", "reason": "..."}`; call results are `{"status": "returned", "value": ...}` or `{"status": "failed", "message": "..."}`.
 
-## Interrupt, fork and archive
+<span id="interrupt-fork-and-archive"></span>
+
+## Cancel, fork and archive
 
 | Goal                                       | Endpoint                                                          |
 | ------------------------------------------ | ----------------------------------------------------------------- |

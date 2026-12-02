@@ -13,7 +13,7 @@ description: 使用工作区 API 密钥、官方多语言 SDK 或带幂等键与
 
 ## 使用官方 SDK 快速接入
 
-将示例保存为 `call_agent.py`，执行 `uv run --python 3.13 --with 'a13n==0.8.0' call_agent.py`。TypeScript、Go 和 Rust 示例见 [SDK 快速入门](sdks.md#choose-a-client)。
+将示例保存为 `call_agent.py`，执行 `uv run --python 3.13 --with 'a13n==0.9.0' call_agent.py`。TypeScript、Go 和 Rust 示例见 [SDK 快速入门](sdks.md#choose-a-client)。
 
 ```python title="call_agent.py"
 import asyncio
@@ -46,7 +46,7 @@ MESSAGE_KEY=$(uuidgen)
 curl --fail-with-body -sS -X POST "${A13N_SERVICE_URL%/}/api/v1/threads" \
   -H "Authorization: Bearer $A13N_API_KEY" -H "Content-Type: application/json" \
   -H "Idempotency-Key: $MESSAGE_KEY" \
-  -d "{\"agent_id\":\"$A13N_AGENT\",\"payload\":{\"content\":[{\"type\":\"text\",\"text\":\"Name two colors.\"}]}}" \
+  -d "{\"agent_id\":\"$A13N_AGENT\",\"input\":{\"content\":[{\"type\":\"text\",\"text\":\"Name two colors.\"}]}}" \
   > submitted.json
 
 THREAD_ID=$(jq -r '.thread.id' submitted.json)
