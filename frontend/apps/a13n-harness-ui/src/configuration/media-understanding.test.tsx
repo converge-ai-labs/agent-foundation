@@ -113,7 +113,6 @@ function setup(dirty = false) {
 
 it("selects compatible defaults, preserves root fields, saves and clears", async () => {
   const { user } = setup();
-  await user.click(screen.getByText("Media models"));
   const image = await screen.findByRole("combobox", {
     name: "Image understanding",
   });
@@ -128,7 +127,7 @@ it("selects compatible defaults, preserves root fields, saves and clears", async
   await user.click(await screen.findByRole("option", { name: "Vision" }));
   expect(state.put).not.toHaveBeenCalled();
   expect(screen.queryByRole("button", { name: "Check settings" })).toBeNull();
-  const actions = screen.getByRole("contentinfo", {
+  const actions = screen.getByRole("region", {
     name: "Configuration actions",
   });
   await user.click(within(actions).getByRole("button", { name: "Save" }));
@@ -149,7 +148,6 @@ it("selects compatible defaults, preserves root fields, saves and clears", async
 
 it("updates media labels without losing an unsaved selection", async () => {
   const { user, drafts } = setup();
-  await user.click(screen.getByText("Media models"));
   await user.click(
     await screen.findByRole("combobox", { name: "Image understanding" }),
   );
@@ -179,7 +177,6 @@ it("updates media labels without losing an unsaved selection", async () => {
 
 it("quick actions refresh the clean editor and disable unsupported purposes", async () => {
   const { user, drafts } = setup();
-  await user.click(screen.getByText("Media models"));
   await screen.findByRole("combobox", { name: "Image understanding" });
   await user.click(screen.getByRole("button", { name: "Actions for Vision" }));
   const video = await screen.findByRole("menuitem", {
@@ -202,7 +199,6 @@ it("quick actions refresh the clean editor and disable unsupported purposes", as
 
 it("does not quick-save an existing root draft and supports confirmed discard", async () => {
   const { user, drafts } = setup(true);
-  await user.click(screen.getByText("Media models"));
   await screen.findByRole("combobox", { name: "Image understanding" });
   await user.click(screen.getByRole("button", { name: "Actions for Vision" }));
   await user.click(
@@ -228,9 +224,7 @@ it("does not quick-save an existing root draft and supports confirmed discard", 
   const dialog = await screen.findByRole("dialog");
   expect(state.put).not.toHaveBeenCalled();
   expect(drafts.get("custom.yaml")?.content).toContain("theme: dark");
-  await user.click(
-    within(dialog).getByRole("button", { name: "Reload saved" }),
-  );
+  await user.click(within(dialog).getByRole("button", { name: "Discard" }));
   await waitFor(() =>
     expect(drafts.get("custom.yaml")?.content).toBe(state.content),
   );
@@ -238,7 +232,6 @@ it("does not quick-save an existing root draft and supports confirmed discard", 
 
 it("retains media edits and shows save failures beside the shared actions", async () => {
   const { user, drafts } = setup();
-  await user.click(screen.getByText("Media models"));
   await user.click(
     await screen.findByRole("combobox", { name: "Image understanding" }),
   );
@@ -250,7 +243,7 @@ it("retains media edits and shows save failures beside the shared actions", asyn
         rejectSave = reject;
       }),
   );
-  const actions = screen.getByRole("contentinfo", {
+  const actions = screen.getByRole("region", {
     name: "Configuration actions",
   });
   await user.click(within(actions).getByRole("button", { name: "Save" }));

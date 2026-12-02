@@ -450,19 +450,13 @@ export function ModelsPage() {
         )}
       </div>
       {root && (
-        <details className={layout.disclosure}>
-          <summary>
-            <span>{t("Media models")}</span>
-            <small>{t("Used when your main model can't read media.")}</small>
-          </summary>
-          <SourceDocument
-            key={root.relative_path}
-            path={root.relative_path}
-            title={null}
-            mediaOnly
-            embedded
-          />
-        </details>
+        <SourceDocument
+          key={root.relative_path}
+          path={root.relative_path}
+          title={null}
+          mediaOnly
+          embedded
+        />
       )}
     </div>
   );
