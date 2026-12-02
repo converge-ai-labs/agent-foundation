@@ -132,12 +132,16 @@ class ToolExecutions:
         tracked: set[str] = _SuppressedSet()
         tracked.update(thread_ids)
         self.cancel_deliveries(tracked)
+        failed = False
         try:
             yield tracked
+        except BaseException:
+            failed = True
+            raise
         finally:
             for tid in added:
                 self._suppressed.discard(tid)
-                if tid in self._pending or tid in self._subagent_inputs:
+                if failed:
                     self.retry(tid, refresh=self.store is not None)
 
     def cancel_deliveries(self, thread_ids: Iterable[str]) -> None:
@@ -310,6 +314,7 @@ class ToolExecutions:
 
     def forget(self, thread_id: str) -> None:
         """Release local delivery bookkeeping when a Thread is deleted."""
+        self._suppressed.discard(thread_id)
         self._pending.pop(thread_id, None)
         self._subagent_inputs.pop(thread_id, None)
         self._offered.pop(thread_id, None)
@@ -373,21 +378,27 @@ class ToolExecutions:
         scope = CancelScope()
         self._deliveries[thread_id] = scope
         execution_ids: set[str] = set()
+        in_flight_ids: tuple[str, ...] = ()
         try:
             with scope:
                 await checkpoint()  # Coalesce completions from the same dispatch batch.
+                if thread_id in self._suppressed:
+                    return
                 if thread_id in self._changed:
                     self._changed.discard(thread_id)
                     if self.changed is not None:
                         await self.changed(thread_id)
+                if thread_id in self._suppressed:
+                    return
                 notices = self._subagent_inputs.pop(thread_id, [])
                 if notices and self.deliver_subagent is not None:
                     text = "\n\n".join(item[0] for item in notices)
                     references = tuple(dict.fromkeys(key for item in notices for key in item[1]))
                     try:
                         accepted = await self.deliver_subagent(thread_id, text, references)
-                    except Exception:
-                        self._subagent_inputs.setdefault(thread_id, [])[:0] = notices
+                    except BaseException as exc:
+                        if isinstance(exc, Exception) or thread_id in self._suppressed:
+                            self._subagent_inputs.setdefault(thread_id, [])[:0] = notices
                         raise
                     if not accepted:
                         self._subagent_inputs.setdefault(thread_id, [])[:0] = notices
@@ -402,7 +413,7 @@ class ToolExecutions:
                         self._pending[thread_id] = pending
                     else:
                         self._pending.pop(thread_id, None)
-                if thread_id not in self._pending or self.deliver is None:
+                if thread_id in self._suppressed or thread_id not in self._pending or self.deliver is None:
                     return
                 # Pop before awaiting: racing completions receive their own hint.
                 execution_ids = self._pending.pop(thread_id)
@@ -429,7 +440,9 @@ class ToolExecutions:
                 )
                 ids = tuple(completion_notices)
                 self._offered.setdefault(thread_id, set()).update(ids)
+                in_flight_ids = ids
                 delivery = await self.deliver(thread_id, prompt, ids)
+                in_flight_ids = ()
                 if delivery == "unknown":
                     if self.store is not None:
                         with CancelScope(shield=True):
@@ -439,6 +452,10 @@ class ToolExecutions:
                     self._pending.setdefault(thread_id, set()).update(ids)
                 elif self.store is not None:
                     self.retry(thread_id, refresh=True)
+            if scope.cancelled_caught and in_flight_ids:
+                self._offered.get(thread_id, set()).difference_update(in_flight_ids)
+                if thread_id in self._suppressed:
+                    self._pending.setdefault(thread_id, set()).update(in_flight_ids)
         except Exception:
             self._offered.get(thread_id, set()).difference_update(execution_ids)
             if execution_ids:
@@ -446,7 +463,8 @@ class ToolExecutions:
             get_logger(__name__).warning("Could not deliver tool completion hint: %s", thread_id, exc_info=True)
         finally:
             if self.store is not None and not self._offered.get(thread_id):
-                await self.store.completion_owners.release(thread_id)
+                with CancelScope(shield=True):
+                    await self.store.completion_owners.release(thread_id)
             self._deliveries.pop(thread_id, None)
             self._scheduled.discard(thread_id)
             if thread_id in self._retry:

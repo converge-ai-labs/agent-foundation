@@ -1023,3 +1023,174 @@ it("previews Coordinator workers and active items, resets errors on refresh, han
     "Unsent worker prompt",
   );
 });
+
+it("disables confirmation and hides stale active items when preview refresh fails", async () => {
+  let failPreview = false;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (request: Request) => {
+      requests.push(request.clone());
+      const url = new URL(request.url);
+      if (url.pathname === "/api/threads/thread-one/deletion") {
+        if (failPreview) {
+          return new Response(
+            JSON.stringify({
+              error: { code: "internal_error", message: "Preview unavailable" },
+            }),
+            { status: 500, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            thread_id: "thread-one",
+            expected_version: 3,
+            role: "coordinator",
+            worker_count: 1,
+            archived_worker_count: 0,
+            active_count: 1,
+            active_worker_count: 1,
+            active_items: [
+              {
+                thread_id: "worker-1",
+                title: "Stale runner",
+                role: "worker",
+                archived: false,
+                active_root: true,
+                active_subagents: 0,
+                active_tools: 0,
+              },
+            ],
+            workers_digest: "c".repeat(64),
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response("{}", {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }),
+  );
+
+  mount({ coordinator: true });
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "Actions for Example" }));
+  await user.click(
+    await screen.findByRole("menuitem", { name: "Delete chat" }),
+  );
+  const dialog = await screen.findByRole("dialog", { name: "Delete chat?" });
+  await within(dialog).findByText("Running now (1)");
+
+  failPreview = true;
+  await user.click(within(dialog).getByRole("button", { name: "Refresh" }));
+  await within(dialog).findByText("Preview unavailable");
+  expect(within(dialog).queryByText("Running now (1)")).toBeNull();
+  expect(within(dialog).queryByText("Stale runner")).toBeNull();
+  expect(
+    (
+      within(dialog).getByRole("button", {
+        name: "Delete chat",
+      }) as HTMLButtonElement
+    ).disabled,
+  ).toBe(true);
+});
+
+it("adopts promoted Coordinator role from preview and disables active links while deleting", async () => {
+  let deleteCalls = 0;
+  let releaseDelete: (() => void) | null = null;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (request: Request) => {
+      requests.push(request.clone());
+      const url = new URL(request.url);
+      if (url.pathname === "/api/threads/thread-one/deletion") {
+        return new Response(
+          JSON.stringify({
+            thread_id: "thread-one",
+            expected_version: 4,
+            role: "coordinator",
+            worker_count: 1,
+            archived_worker_count: 0,
+            active_count: 1,
+            active_worker_count: 1,
+            active_items: [
+              {
+                thread_id: "worker-promoted",
+                title: "Promoted worker",
+                role: "worker",
+                archived: false,
+                active_root: true,
+                active_subagents: 0,
+                active_tools: 0,
+              },
+            ],
+            workers_digest: "d".repeat(64),
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (request.method === "DELETE") {
+        deleteCalls += 1;
+        if (deleteCalls === 1) {
+          return new Response(
+            JSON.stringify({
+              error: {
+                code: "thread_workers_conflict",
+                message: "This Coordinator manages worker chats.",
+              },
+            }),
+            { status: 409, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        await new Promise<void>((resolve) => {
+          releaseDelete = resolve;
+        });
+        return new Response(JSON.stringify(["thread-one", "worker-promoted"]), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response("{}", {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }),
+  );
+
+  // Thread initially rendered as ordinary before being promoted to Coordinator.
+  mount({ coordinator: false });
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "Actions for Example" }));
+  await user.click(
+    await screen.findByRole("menuitem", { name: "Delete chat" }),
+  );
+  const dialog = await screen.findByRole("dialog", { name: "Delete chat?" });
+  await user.click(within(dialog).getByRole("button", { name: "Delete chat" }));
+
+  // Preview reports role="coordinator"; confirm button switches to Stop and delete all.
+  await within(dialog).findByText("Running now (1)");
+  expect(
+    within(dialog).getByRole("link", { name: /Promoted worker.*Running/ }),
+  ).toBeTruthy();
+
+  await user.click(
+    within(dialog).getByRole("button", { name: "Stop and delete all" }),
+  );
+  // While deletion is pending, the active item is no longer an interactive link.
+  await waitFor(() =>
+    expect(
+      within(dialog).queryByRole("link", { name: /Promoted worker/ }),
+    ).toBeNull(),
+  );
+  expect(within(dialog).getByText("Promoted worker")).toBeTruthy();
+
+  releaseDelete!();
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  const deletes = requests.filter((r) => r.method === "DELETE");
+  expect(deletes).toHaveLength(2);
+  const secondUrl = new URL(deletes[1].url);
+  expect(secondUrl.searchParams.get("expected_version")).toBe("4");
+  expect(secondUrl.searchParams.get("delete_workers")).toBe("true");
+  expect(secondUrl.searchParams.get("workers_digest")).toBe("d".repeat(64));
+  expect(secondUrl.searchParams.get("stop_active")).toBe("true");
+});

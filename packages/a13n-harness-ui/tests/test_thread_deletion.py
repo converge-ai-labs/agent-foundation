@@ -4,6 +4,7 @@ import json
 from datetime import UTC, datetime
 
 import pytest
+from a13n_harness import ExternalExecutionState
 from a13n_harness_ui.app import open_harness_ui_app
 from a13n_harness_ui.errors import HarnessUiError, StoreConflictError, ThreadError
 from a13n_harness_ui.model_runtime import HarnessUiModelResolver
@@ -740,3 +741,143 @@ async def test_deleted_files_respect_other_app_use_and_preserve_symlink_targets(
     finally:
         await first.close()
         await second.close()
+
+
+async def test_stop_and_delete_failed_after_cancelling_delivery_releases_lock_and_resumes_delivery(
+    tmp_path, monkeypatch
+):
+    path = _write_configuration(tmp_path)
+    path.write_text(path.read_text() + "tools:\n  execution: {mode: auto, foreground_wait_seconds: 0}\n")
+    finish, first_entered, release_first, second_delivered = (Event() for _ in range(4))
+    calls = 0
+
+    async def slow() -> int:
+        await finish.wait()
+        return 7
+
+    install_slow_tool(monkeypatch, slow)
+
+    async def model(messages, info):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            yield {0: DeltaToolCall(name="run_code", json_args='{"code":"await slow()"}', tool_call_id="runner")}
+        else:
+            yield "Done"
+
+    async def resolve(self, context, model_id):
+        return FunctionModel(stream_function=model)
+
+    monkeypatch.setattr(HarnessUiModelResolver, "__call__", resolve)
+    async with open_harness_ui_app(_settings(tmp_path / "data"), configuration_path=path) as app:
+        original_deliver = app._tool_executions.deliver
+        deliver_attempts = 0
+
+        async def gated_deliver(thread_id, prompt, execution_ids):
+            nonlocal deliver_attempts
+            deliver_attempts += 1
+            if deliver_attempts == 1:
+                first_entered.set()
+                await release_first.wait()
+            result = await original_deliver(thread_id, prompt, execution_ids)
+            if deliver_attempts >= 2:
+                second_delivered.set()
+            return result
+
+        app._tool_executions.deliver = gated_deliver
+        thread = await app.create_thread(title="Delivery cancel recovery")
+        receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="Run background tool")
+        with fail_after(15):
+            try:
+                assert (await app.wait_root_operation(receipt.receipt_id)).status is RootOperationStatus.completed
+                finish.set()
+                await first_entered.wait()
+                # Trigger stop_active=True with a valid initial version, then fail DB deletion
+                # after cancelling the in-flight delivery (simulating a concurrent metadata edit).
+                # The cancelled delivery must release completion_owners and restore pending/offered
+                # state so suppress_delivery retries cleanly on failure.
+                original_delete = app._threads.delete
+                failed_once = False
+
+                async def conflict_once(*args, **kwargs):
+                    nonlocal failed_once
+                    if not failed_once:
+                        failed_once = True
+                        raise StoreConflictError("The chat changed.", code="thread_metadata_conflict")
+                    return await original_delete(*args, **kwargs)
+
+                monkeypatch.setattr(app._threads, "delete", conflict_once)
+                with pytest.raises(StoreConflictError) as conflict:
+                    await app.delete_thread(
+                        thread_id=thread.thread_id, expected_version=thread.metadata_version, stop_active=True
+                    )
+                assert conflict.value.code == "thread_metadata_conflict"
+                await second_delivered.wait()
+            finally:
+                finish.set()
+                release_first.set()
+            while app._tool_executions.busy_thread_ids() or app._root_runs.busy_thread_ids((thread.thread_id,)):
+                await sleep(0.01)
+            refreshed = await app._store.threads.get(thread.thread_id)
+            assert refreshed is not None
+            deleted = await app.delete_thread(
+                thread_id=thread.thread_id, expected_version=refreshed.metadata_version, stop_active=True
+            )
+            assert deleted == (thread.thread_id,)
+
+
+async def test_stop_and_delete_ignores_concurrent_external_tool_settlement(tmp_path, monkeypatch):
+    path = _write_configuration(tmp_path)
+    async with open_harness_ui_app(_settings(tmp_path / "data"), configuration_path=path) as app:
+        thread = await app.create_thread(title="External race")
+        execution = await app._tool_executions.runtime.admit_external(
+            ExternalExecutionState(
+                kind="ask_user_question",
+                tool_identity="interaction.ask_user_question_async",
+                arguments={
+                    "questions": [
+                        {
+                            "header": "Mode",
+                            "question": "Pick one?",
+                            "options": [
+                                {"label": "A", "description": "Option A"},
+                                {"label": "B", "description": "Option B"},
+                            ],
+                        }
+                    ]
+                },
+            ),
+            thread_id=thread.thread_id,
+            run_id="run-ext",
+            tool_call_id="ext-1",
+            tool_name="ask_user_question_async",
+            tool_call_id_verified=True,
+        )
+        original_settle = app._store.tool_executions.settle_external
+        raced = False
+
+        async def racing_settle(thread_id, execution_id, *, status, value=None, error=None):
+            nonlocal raced
+            if not raced:
+                raced = True
+                await original_settle(
+                    thread_id,
+                    execution_id,
+                    status="succeeded",
+                    value={"answers": {"Pick one?": "A"}},
+                )
+                raise ThreadError("Already answered concurrently.", code="external_execution_conflict")
+            return await original_settle(thread_id, execution_id, status=status, value=value, error=error)
+
+        monkeypatch.setattr(app._store.tool_executions, "settle_external", racing_settle)
+        preview = await app.preview_thread_deletion(thread.thread_id)
+        assert preview.active_count == 1
+        assert preview.active_items[0].active_tools == 1
+
+        deleted = await app.delete_thread(
+            thread_id=thread.thread_id, expected_version=preview.expected_version, stop_active=True
+        )
+        assert raced is True
+        assert execution.execution_id
+        assert deleted == (thread.thread_id,)
+        assert await app._store.threads.get(thread.thread_id) is None

@@ -343,7 +343,8 @@ class RootRunCoordinator:
         )
 
     async def cancel_threads(self, thread_ids: Iterable[str]) -> tuple[Event, ...]:
-        """Request cooperative cancellation for active root operations on the given Threads."""
+        """Request cooperative cancellation concurrently for active root operations on the given Threads."""
+        receipt_ids: list[str] = []
         done_events: list[Event] = []
         for thread_id in thread_ids:
             receipt_id = self._active_by_thread.get(thread_id)
@@ -352,8 +353,12 @@ class RootRunCoordinator:
             operation = self._operations.get(receipt_id)
             if operation is None:
                 continue
+            receipt_ids.append(receipt_id)
             done_events.append(operation.done)
-            await self.cancel(receipt_id)
+        if receipt_ids:
+            async with create_task_group() as group:
+                for receipt_id in receipt_ids:
+                    group.start_soon(self.cancel, receipt_id)
         return tuple(done_events)
 
     async def active_count(self) -> int:

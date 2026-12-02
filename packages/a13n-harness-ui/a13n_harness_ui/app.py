@@ -2595,7 +2595,11 @@ class HarnessUiApp:
                 for tid, eid in non_terminal:
                     existing = await self._tool_executions.runtime.info(tid, eid)
                     if existing is not None and existing.external_kind is not None:
-                        await self._store.tool_executions.settle_external(tid, eid, status="cancelled")
+                        try:
+                            await self._store.tool_executions.settle_external(tid, eid, status="cancelled")
+                        except ThreadError as exc:
+                            if exc.code not in {"external_execution_conflict", "tool_execution_unavailable"}:
+                                raise
                     else:
                         await self._tool_executions.runtime.cancel(tid, eid)
                 wait_events = (*root_events, *child_events)
@@ -2699,6 +2703,8 @@ class HarnessUiApp:
                         await self._acp_sessions.retire(removed)
                         self._root_runs.cancel_prediction(removed)
                         self._tool_executions.forget(removed)
+                        if self._tool_executions.store is not None:
+                            await self._tool_executions.store.completion_owners.release(removed)
                         self._tool_executions.clear_state(removed)
                         if (draft := self._shared_drafts.pop(removed, None)) is not None:
                             draft.close()
@@ -3684,7 +3690,7 @@ class HarnessUiApp:
         *,
         source: Literal["async_subagent", "tool_execution"],
     ) -> bool | Literal["unknown"]:
-        if self._state is not AppState.ready or self._tool_executions.is_suppressed(thread_id):
+        if self._state is not AppState.ready:
             return False
         operation = await self._root_runs.active(thread_id)
         if thread_id == BOT_THREAD_ID and operation is None:

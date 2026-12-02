@@ -53,9 +53,10 @@ export function DeleteThread({
   const results = useResultTracker();
   const unsent = useUnsentStore();
   const newDrafts = useContext(NewConversationDrafts);
-  const isCoordinator = thread.role === "coordinator";
   const [previewRequested, setPreviewRequested] = useState(
-    () => isCoordinator || thread.root_activity.state !== "inactive",
+    () =>
+      thread.role === "coordinator" ||
+      thread.root_activity.state !== "inactive",
   );
   const preview = useQuery({
     queryKey: ["thread", thread.thread_id, "deletion"],
@@ -71,7 +72,10 @@ export function DeleteThread({
         }),
       ),
   });
-  const ready = !previewRequested || !!preview.data;
+  const isCoordinator = preview.data
+    ? preview.data.role === "coordinator"
+    : thread.role === "coordinator";
+  const ready = !previewRequested || (!!preview.data && !preview.isError);
   const workerCount = preview.data?.worker_count ?? 0;
   const archivedWorkerCount = preview.data?.archived_worker_count ?? 0;
   const activeCount = preview.data?.active_count ?? 0;
@@ -226,7 +230,7 @@ export function DeleteThread({
           <Button
             variant="destructive"
             loading={deletion.isPending}
-            disabled={previewRequested && (!preview.data || preview.isFetching)}
+            disabled={previewRequested && (!ready || preview.isFetching)}
             onClick={() => deletion.mutate()}
           >
             {confirmLabel}
@@ -236,7 +240,7 @@ export function DeleteThread({
     >
       <ErrorNotice error={preview.error} retry={refreshPreview} />
       {hasActive && (
-        <div role="status" className={styles.deleteActiveSection}>
+        <div className={styles.deleteActiveSection}>
           <div className={styles.deleteActiveHeader}>
             <span>
               {t("Running now ({{count, number}})", { count: activeCount })}
@@ -255,30 +259,38 @@ export function DeleteThread({
             <ul className={styles.deleteActiveList}>
               {activeItems.map((item) => {
                 const itemTitle = item.title || t("Untitled chat");
+                const content = (
+                  <>
+                    <span className={styles.deleteActiveTitle}>
+                      <CircleNotch
+                        className={styles.threadRunning}
+                        aria-hidden="true"
+                      />
+                      <span title={itemTitle}>{itemTitle}</span>
+                    </span>
+                    <span className={styles.deleteActiveMeta}>
+                      {activeItemSummary(item, t)}
+                    </span>
+                  </>
+                );
                 return (
                   <li key={item.thread_id}>
-                    <Link
-                      to={`/threads/${encodeURIComponent(item.thread_id)}`}
-                      className={styles.deleteActiveRow}
-                      onClick={(event) => {
-                        if (deletion.isPending) {
-                          event.preventDefault();
-                          return;
-                        }
-                        close();
-                      }}
-                    >
-                      <span className={styles.deleteActiveTitle}>
-                        <CircleNotch
-                          className={styles.threadRunning}
-                          aria-hidden="true"
-                        />
-                        <span title={itemTitle}>{itemTitle}</span>
-                      </span>
-                      <span className={styles.deleteActiveMeta}>
-                        {activeItemSummary(item, t)}
-                      </span>
-                    </Link>
+                    {deletion.isPending ? (
+                      <div
+                        className={`${styles.deleteActiveRow} ${styles.deleteActiveRowDisabled}`}
+                        aria-disabled="true"
+                      >
+                        {content}
+                      </div>
+                    ) : (
+                      <Link
+                        to={`/threads/${encodeURIComponent(item.thread_id)}`}
+                        className={styles.deleteActiveRow}
+                        onClick={close}
+                      >
+                        {content}
+                      </Link>
+                    )}
                   </li>
                 );
               })}
@@ -291,7 +303,7 @@ export function DeleteThread({
           )}
         </div>
       )}
-      <ErrorNotice error={deletion.error} />
+      {!preview.error && <ErrorNotice error={deletion.error} />}
     </ModalFrame>
   );
 }

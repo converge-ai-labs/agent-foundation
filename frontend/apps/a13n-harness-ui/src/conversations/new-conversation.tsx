@@ -207,6 +207,13 @@ function NewConversation({
   const drafts = useContext(NewConversationDrafts);
   const [defaults, setDefaults] = useState(draft.defaults);
   const [ownerId, setOwnerId] = useState(draft.coordinatorThreadId);
+  useEffect(
+    () =>
+      drafts.subscribe(() => {
+        setOwnerId(draft.coordinatorThreadId);
+      }),
+    [drafts, draft],
+  );
   const owner = useQuery({
     queryKey: ["thread", ownerId, "detail"],
     enabled: !!ownerId,

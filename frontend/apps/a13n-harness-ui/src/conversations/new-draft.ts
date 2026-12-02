@@ -125,8 +125,20 @@ export class NewDraftStore {
   current: NewDraft | undefined;
   error = "";
   private unsubscribe: (() => void) | undefined;
+  private listeners = new Set<() => void>();
   private restored = false;
   private coordinatorByDefault = false;
+
+  subscribe(listener: () => void) {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  private notify() {
+    for (const listener of this.listeners) listener();
+  }
 
   get(
     composers: Map<string, ThreadDraft>,
@@ -173,6 +185,7 @@ export class NewDraftStore {
     ) {
       this.current.coordinatorThreadId = undefined;
       this.current.save();
+      this.notify();
       return;
     }
     if (this.current?.threadId !== threadId) return;

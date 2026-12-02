@@ -830,6 +830,13 @@
 .deleteActiveRow:hover {
   background: var(--a13n-hover);
 }
+.deleteActiveRowDisabled {
+  opacity: 0.6;
+  pointer-events: none;
+}
+.deleteActiveRowDisabled:hover {
+  background: transparent;
+}
 .deleteActiveTitle {
   display: inline-flex;
   align-items: center;
