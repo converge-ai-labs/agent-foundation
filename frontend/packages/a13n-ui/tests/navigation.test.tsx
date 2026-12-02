@@ -1,7 +1,8 @@
 import { expect, it } from "vitest";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { SettingsRow, SettingsSection, Switch } from "../src";
+import { SettingsRow, SettingsSection } from "../src/patterns/settings";
+import { Switch } from "../src/components/switch";
 it("setting labels activate their control and descriptions explain disabled states", async () => {
   const user = userEvent.setup();
   render(

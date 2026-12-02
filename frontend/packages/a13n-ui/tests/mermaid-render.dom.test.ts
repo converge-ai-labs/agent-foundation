@@ -1,4 +1,3 @@
-// @vitest-environment jsdom
 import { expect, it, vi } from "vitest";
 import { renderDiagram } from "../src/mermaid-render";
 import type { FrameReply } from "../src/mermaid-protocol";
@@ -10,6 +9,7 @@ function reply(frame: HTMLIFrameElement, data: FrameReply, origin = "null") {
 }
 
 it("keeps oversized diagrams and unsupported configuration out of the sandbox", async () => {
+  const existingFrame = document.querySelector("iframe");
   await expect(renderDiagram("x".repeat(50_001), false)).resolves.toEqual({
     reason: "Diagram source exceeds 50,000 characters.",
   });
@@ -20,7 +20,7 @@ it("keeps oversized diagrams and unsupported configuration out of the sandbox", 
       reason: "Diagram configuration directives are not supported in previews.",
     });
   }
-  expect(document.querySelector("iframe")).toBeNull();
+  expect(document.querySelector("iframe")).toBe(existingFrame);
 });
 
 it("queues complete diagrams in one opaque frame, ignores unrelated replies and recovers after timeout", async () => {

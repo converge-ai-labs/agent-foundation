@@ -102,7 +102,7 @@ export function bindClipboard({
   };
   const sync = (gesture = false) => {
     // Browsers have no clipboard-change event.
-    if (!allowed() || queued || (readBlocked && !gesture)) return;
+    if (!allowed() || queued || (readBlocked && !gesture)) return serial;
     const before = revision;
     const local = readLocal();
     enqueue(async (current) => {
@@ -113,6 +113,7 @@ export function bindClipboard({
         if (!pending) notice(unavailable);
       } else if (text !== last) await send(text);
     });
+    return serial;
   };
   const writeLocal = async (text: string) => {
     const write = navigator.clipboard.writeText(text);

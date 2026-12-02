@@ -1,7 +1,8 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
-import { Button, DisclosureSection } from "../src";
+import { Button } from "../src/components/button";
+import { DisclosureSection } from "../src/patterns/disclosure-section";
 
 it("keeps header actions separate from the disclosure trigger", async () => {
   const remove = vi.fn();

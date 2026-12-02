@@ -2,7 +2,10 @@ import { useRef, useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { Button, ModalFrame, SearchPicker, ChoiceField } from "../src";
+import { Button } from "../src/components/button";
+import { ModalFrame } from "../src/patterns/modal-frame";
+import { SearchPicker } from "../src/patterns/search-picker";
+import { ChoiceField } from "../src/patterns/choice-field";
 const groups = [
   {
     label: "Workspace",

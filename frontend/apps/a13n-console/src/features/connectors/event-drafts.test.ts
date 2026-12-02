@@ -1,5 +1,4 @@
-// @vitest-environment jsdom
-import { afterEach, expect, it, vi } from "vitest";
+import { beforeEach, afterEach, expect, it, vi } from "vitest";
 import type { Client } from "../../service-client";
 import {
   subscriptionPlan,
@@ -12,8 +11,19 @@ const draft = {
   parameters: { repo: "owner/repo" },
   target: { mode: "store_only" as const },
 };
+beforeEach(() => {
+  const entries = new Map<string, string>();
+  vi.stubGlobal("sessionStorage", {
+    get length() {
+      return entries.size;
+    },
+    getItem: (key: string) => entries.get(key) ?? null,
+    setItem: (key: string, value: string) => entries.set(key, value),
+    removeItem: (key: string) => entries.delete(key),
+  });
+});
 afterEach(() => {
-  sessionStorage.clear();
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 it("keeps replay keys through refresh and isolates drafts by user, workspace and connection", () => {

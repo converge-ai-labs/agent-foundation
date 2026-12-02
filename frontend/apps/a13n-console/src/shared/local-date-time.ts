@@ -19,3 +19,14 @@ export function parseLocalDateTime(value: string): Date | undefined {
     ? date
     : undefined;
 }
+
+/** A calendar unit remains selectable while its last instant lies in the future. */
+export function localTimeHasPassed(
+  day: Date,
+  [hour, minute, second]: readonly [number, number, number],
+  now: number,
+): boolean {
+  const date = new Date(day);
+  date.setHours(hour, minute, second, 0);
+  return date.getTime() <= now;
+}

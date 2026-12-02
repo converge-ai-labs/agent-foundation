@@ -2,6 +2,7 @@ import { expect, it } from "vitest";
 import { parse } from "yaml";
 import {
   applyAgentCapabilityUpgrade,
+  editableAgentLists,
   readDocument,
   updateDocument,
   template,
@@ -90,3 +91,21 @@ it("projects the server's Web upgrade into a saveable draft without rewriting un
   expect(draft).not.toContain("WebSearch");
   expect(parse(draft).capabilities[1]).toEqual(capabilities[1]);
 });
+
+it.each([
+  ["{}", true],
+  ["capabilities: [{capability: web, configuration: {keep: true}}]", true],
+  ["capabilities: null", false],
+  ["capabilities: [null]", false],
+  ["capabilities: [{capability: 2}]", false],
+  ["subagents: [{agent: assistant}, {markdown: delegate}]", true],
+  ["subagents: [{name: malformed}]", false],
+  ["tools: [lookup]", true],
+  ["tools: null", true],
+  ["tools: [42]", false],
+] as const)(
+  "determines whether agent lists can be edited without losing source data: %s",
+  (source, valid) => {
+    expect(editableAgentLists(readDocument(source)!.toJS())).toBe(valid);
+  },
+);

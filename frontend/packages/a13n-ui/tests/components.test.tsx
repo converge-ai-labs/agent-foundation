@@ -2,7 +2,11 @@ import { createRef } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { Button, ModalFrame, FormField, Input, ScrollArea } from "../src";
+import { Button } from "../src/components/button";
+import { ModalFrame } from "../src/patterns/modal-frame";
+import { FormField } from "../src/patterns/form-field";
+import { Input } from "../src/components/input";
+import { ScrollArea } from "../src/components/scroll-area";
 describe("component interaction contracts", () => {
   it("keeps button content mounted and prevents submission while loading", async () => {
     const click = vi.fn();

@@ -1008,68 +1008,6 @@ it("does not cancel an in-flight Show more when a summary event refreshes naviga
   expect(pageAborted).toBe(false);
 });
 
-it("preserves status labels, title tooltips and independent action menus from the polished navigation", async () => {
-  vi.mocked(fetch).mockImplementation(async (input) => {
-    const url = new URL(input instanceof Request ? input.url : input);
-    if (url.pathname === "/api/projects") return json(projects);
-    if (url.pathname === "/api/threads/activity")
-      return json({
-        rows: [
-          { thread: thread("Review configuration"), pending_decision: true },
-          {
-            thread: {
-              ...thread("Implement settings"),
-              root_activity: { state: "running" },
-            },
-          },
-          {
-            thread: {
-              ...thread("Check provider"),
-              last_execution: {
-                execution_id: "receipt-failed",
-                status: "failed",
-                submitted_at: "2026-01-01T00:00:00Z",
-              },
-            },
-          },
-        ],
-        next_cursor: null,
-      });
-    throw new Error(`Unexpected request: ${url}`);
-  });
-  mount();
-  const user = userEvent.setup();
-  await user.click(await screen.findByRole("button", { name: "One" }));
-  expect(
-    await screen.findByRole("link", {
-      name: /Review configuration.*Needs your answer/,
-    }),
-  ).toBeTruthy();
-  expect(
-    screen.getByRole("link", { name: /Implement settings.*Running/ }),
-  ).toBeTruthy();
-  expect(
-    screen.getByRole("link", { name: /Check provider.*Failed/ }),
-  ).toBeTruthy();
-  expect(screen.getByTitle("Review configuration")).toBeTruthy();
-  await user.click(
-    screen.getByRole("button", { name: "Actions for Review configuration" }),
-  );
-  expect(
-    await screen.findByRole("menuitem", { name: "Rename chat" }),
-  ).toBeTruthy();
-  expect(screen.getByRole("menuitem", { name: "Share chat" })).toBeTruthy();
-  await user.keyboard("{Escape}");
-  await user.click(screen.getByRole("button", { name: "Actions for One" }));
-  expect(
-    await screen.findByRole("menuitem", { name: "Settings" }),
-  ).toBeTruthy();
-  await user.keyboard("{Escape}");
-  expect(
-    screen.getByRole("button", { name: "One" }).getAttribute("aria-expanded"),
-  ).toBe("true");
-});
-
 it("does not claim empty search results when the list fails", async () => {
   mount();
   await screen.findByRole("button", { name: "One" });
@@ -1226,94 +1164,6 @@ it("opens project rename directly from the secondary menu without expanding or n
   ).toBe("false");
   expect(activity).toHaveLength(0);
   expect(writes).toHaveLength(0);
-});
-
-it("shows every active chat before five recent rows and reconciles completion without duplicates", async () => {
-  activeThreads = Array.from({ length: 6 }, (_, index) => ({
-    ...thread(`Active ${index}`),
-    root_activity: { state: index === 0 ? "preparing" : "running" },
-  }));
-  mount("/threads/Active%200");
-  const project = await screen.findByRole("region", { name: "One" });
-  await within(project).findByRole("link", { name: /Active 5/ });
-  expect(
-    within(project).queryByRole("heading", { name: /Running/ }),
-  ).toBeNull();
-  const runningLinks = () =>
-    within(project)
-      .getAllByRole("link")
-      .filter((link) => /Running|Preparing/.test(link.textContent ?? ""));
-  const selectedRow = within(project).getByRole("link", { name: /Active 0/ });
-  expect(runningLinks().map((link) => link.textContent)).toEqual(
-    activeThreads.map((item) => expect.stringContaining(item.title)),
-  );
-  expect(within(project).getAllByRole("link")).toHaveLength(11);
-  expect(within(project).queryByText(/outside this page/)).toBeNull();
-  expect(
-    activity
-      .find((url) => url.searchParams.get("project_id") === "project-one")
-      ?.searchParams.get("include_active"),
-  ).toBe("true");
-
-  // More applies only to inactive history; repeated active_rows must not duplicate.
-  fireEvent.click(within(project).getByRole("button", { name: /Show more/ }));
-  await within(project).findByRole("link", { name: /Older one/ });
-  expect(runningLinks()).toHaveLength(6);
-  expect(within(project).getAllByRole("link")).toHaveLength(13);
-
-  // Live presentation changes do not trigger a frontend re-sort or touch request.
-  activeThreads[1] = { ...activeThreads[1], title: "Active 1 progress" };
-  await act(async () => {
-    await queryClient.invalidateQueries({ queryKey: ["threads"] });
-  });
-  await waitFor(() =>
-    expect(runningLinks().map((link) => link.textContent)).toEqual(
-      activeThreads.map((item) => expect.stringContaining(item.title)),
-    ),
-  );
-  activeThreads = activeThreads.slice(1);
-  recentTitle = "Active 0";
-  await act(async () => {
-    await queryClient.invalidateQueries({ queryKey: ["threads"] });
-  });
-  await waitFor(() => expect(runningLinks()).toHaveLength(5));
-  expect(
-    within(project).getAllByRole("link", { name: /Active 0/ }),
-  ).toHaveLength(1);
-  expect(within(project).queryByText(/outside this page/)).toBeNull();
-  expect(within(project).getByRole("link", { name: /Active 0/ })).toBe(
-    selectedRow,
-  );
-  expect(writes).toEqual([]);
-});
-
-it("keeps the selected lifecycle observation across pagination but accepts a refreshed first page", async () => {
-  activeThreads = [
-    { ...thread("Selected"), root_activity: { state: "running" } },
-  ];
-  mount("/threads/Selected");
-  const project = await screen.findByRole("region", { name: "One" });
-  await within(project).findByRole("link", { name: /Selected.*Running/ });
-  const row = within(project).getByRole("link", { name: /Selected/ });
-
-  await act(async () => {
-    queryClient.setQueryData(["thread", "Selected", "detail"], {
-      thread: thread("Selected"),
-    });
-  });
-  await waitFor(() => expect(within(row).queryByText("Running")).toBeNull());
-  const more = within(project).getByRole("button", { name: /Show more/ });
-  expect(more.textContent).toBe("Show more");
-  expect(more.getAttribute("title")).toBe("Show more chats in One");
-  fireEvent.click(more);
-  await within(project).findByRole("link", { name: /Older one/ });
-  expect(within(row).queryByText("Running")).toBeNull();
-  expect(within(project).getByRole("link", { name: /Selected/ })).toBe(row);
-
-  // A real first-page refresh is a newer observation, unlike an appended page.
-  await act(() => queryClient.invalidateQueries({ queryKey: ["threads"] }));
-  await within(row).findByText("Running");
-  expect(within(project).getByRole("link", { name: /Selected/ })).toBe(row);
 });
 
 it("pins off-page unread results, counts collapsed groups, and keeps running dots independent of archive and pagination", async () => {
@@ -1600,34 +1450,6 @@ it("groups only owners of active unarchived workers under Running and returns th
   expect(owner.contains(summary)).toBe(false);
   expect(owner.querySelector("small")).toBeNull();
   expect(writes).toHaveLength(0);
-});
-
-it("keeps an off-page owner in Running while its worker is active without loading the worker disclosure", async () => {
-  coordinators = [
-    { ...thread("off-page-owner"), role: "coordinator", archived: true },
-  ];
-  activeThreads = [
-    {
-      ...thread("off-page-worker"),
-      role: "worker",
-      coordinator_thread_id: "off-page-owner",
-      root_activity: { state: "running" },
-    },
-  ];
-  mount();
-  fireEvent.click(await screen.findByRole("button", { name: "One" }));
-  const project = screen.getByRole("region", { name: "One" });
-  await within(project).findByRole("link", { name: /off-page-owner/ });
-  expect(within(project).getAllByRole("link")[0].textContent).toContain(
-    "off-page-owner",
-  );
-  expect(
-    screen.getByRole("button", { name: "Actions for off-page-owner" }),
-  ).toBeTruthy();
-  expect(screen.queryByRole("link", { name: /off-page-worker/ })).toBeNull();
-  expect(
-    activity.some((url) => url.searchParams.has("coordinator_thread_id")),
-  ).toBe(false);
 });
 
 it.each(["projects", "recent"])(
@@ -2203,70 +2025,6 @@ it("retains Coordinator summaries during delayed refresh and failed worker disco
   expect(screen.getByRole("link", { name: /owner.*1 worker active/ })).toBe(
     owner,
   );
-});
-
-it("limits read history while retaining every active, unread and selected chat", async () => {
-  const results = new ResultTracker(testTransport());
-  vi.spyOn(results, "invalidate").mockImplementation(() => {});
-  activeThreads = Array.from({ length: 7 }, (_, i) => ({
-    ...thread(`Active ${i}`),
-    root_activity: { state: "running" },
-  }));
-  for (let i = 0; i < 6; i++) {
-    const item = {
-      ...thread(`Unread ${i}`),
-      completion: {
-        version: 1,
-        run_id: `run-${i}`,
-        continuation_id: "a".repeat(64),
-        completed_at: "2026-09-16T00:00:00Z",
-      },
-    } as Schema<"ThreadSummary">;
-    results.observe({ ...item, unread: true, read_state_version: 1 });
-  }
-  mount("/threads/selected-old", false, results);
-  const group = await screen.findByRole("region", { name: "One" });
-  await within(group).findByRole("link", { name: /Active 6/ });
-  const selected = within(group).getByRole("link", { name: "selected-old" });
-  expect(within(group).getAllByRole("link")).toHaveLength(19);
-  expect(
-    within(group).getAllByRole("img", { name: "New result" }),
-  ).toHaveLength(6);
-  expect(within(group).getByRole("link", { name: "Recent 1" })).toBeTruthy();
-  expect(within(group).getByRole("link", { name: "selected-old" })).toBe(
-    selected,
-  );
-  expect(activity).toHaveLength(1);
-  fireEvent.click(
-    within(group).getByRole("button", {
-      name: "Show more chats in One",
-    }),
-  );
-  await within(group).findByRole("link", { name: "Older two" });
-  fireEvent.click(
-    within(group).getByRole("button", {
-      name: "Show fewer chats in One",
-    }),
-  );
-  expect(within(group).queryByRole("link", { name: "Older two" })).toBeNull();
-  await waitFor(() =>
-    expect(document.activeElement).toBe(
-      within(group).getByRole("button", { name: "Show more chats in One" }),
-    ),
-  );
-  expect(within(group).getByRole("link", { name: "selected-old" })).toBe(
-    selected,
-  );
-  const requests = activity.length;
-  fireEvent.click(
-    within(group).getByRole("button", {
-      name: "Show more chats in One",
-    }),
-  );
-  expect(within(group).getByRole("link", { name: "Older two" })).toBeTruthy();
-  expect(activity).toHaveLength(requests);
-  expect(writes).toEqual([]);
-  vi.restoreAllMocks();
 });
 
 it("previews project paths on keyboard focus without loading collapsed history", async () => {

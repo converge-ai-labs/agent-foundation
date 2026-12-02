@@ -161,12 +161,11 @@ it("configures server instructions and omits the default in an MCP resource", as
   );
 });
 
-it("edits and clears title instructions in the Chat titles section", async () => {
+it("edits and clears title instructions in the Chat titles section", () => {
   renderFields(
     'schema_version: "1"\nchat_title_model: model-alternate\n',
     "chats",
   );
-  const user = userEvent.setup();
   const heading = screen.getByRole("heading", { name: "Chat titles" });
   const group = within(heading.closest("section")!);
   const instructions = group.getByRole("textbox", {
@@ -185,7 +184,7 @@ it("edits and clears title instructions in the Chat titles section", async () =>
   expect(yaml().chat_title_instructions).toBe(
     "Use English.\nPrefix with [Area].",
   );
-  await user.clear(instructions);
+  fireEvent.change(instructions, { target: { value: "" } });
   expect(yaml()).not.toHaveProperty("chat_title_instructions");
   expect(yaml().chat_title_model).toBe("model-alternate");
 });
@@ -389,19 +388,16 @@ it("keeps an empty environment-variable draft in its chosen credential mode", as
   ).toEqual({ kind: "api_key", env: "NEW_KEY" });
 });
 
-it("keeps HTTP transport selected while replacing its entire URL", async () => {
+it("keeps HTTP transport selected while replacing its entire URL", () => {
   renderFields(
     'schema_version: "1"\nkind: mcp_server\nid: mcp-one\nname: Remote\ntransport: {url: "https://old.example.test", headers: {custom: value}}\n',
   );
-  const user = userEvent.setup();
-  await user.clear(screen.getByRole("textbox", { name: "Server URL" }));
+  const url = screen.getByRole("textbox", { name: "Server URL" });
+  fireEvent.change(url, { target: { value: "" } });
   expect(
     screen.getByRole("combobox", { name: "Transport" }).textContent,
   ).toContain("Remote HTTP");
-  await user.type(
-    screen.getByRole("textbox", { name: "Server URL" }),
-    "https://new.example.test",
-  );
+  fireEvent.change(url, { target: { value: "https://new.example.test" } });
   expect(
     parse(screen.getByTestId("source").textContent ?? "").transport,
   ).toEqual({ url: "https://new.example.test", headers: { custom: "value" } });
@@ -517,11 +513,9 @@ it("authors HTTP and reverse WebSocket Devices with credential references", asyn
     'schema_version: "1"\nkind: device\nid: device-one\nname: Build\ndevice_id: native-one\ntransport: {kind: http, configuration: {endpoint: https://device.example}}\nauthentication: {kind: api_key, env: DEVICE_TOKEN}\n';
   renderFields(initial);
   const user = userEvent.setup();
-  await user.clear(screen.getByRole("textbox", { name: "Device endpoint" }));
-  await user.type(
-    screen.getByRole("textbox", { name: "Device endpoint" }),
-    "https://build.example",
-  );
+  fireEvent.change(screen.getByRole("textbox", { name: "Device endpoint" }), {
+    target: { value: "https://build.example" },
+  });
   expect(
     parse(screen.getByTestId("source").textContent ?? "").transport
       .configuration.endpoint,
@@ -895,12 +889,10 @@ it("preserves unavailable allowed_agents entries so they can be cleared", async 
   ).toEqual({});
 });
 
-it("displays legacy subagents.dynamic model settings and migrates both fields on Allowed models edit", async () => {
-  renderFields(
-    'schema_version: "1"\nsubagents:\n  dynamic:\n    enabled: true\n    allowed_models:\n      - model-primary\n    default_model: model-primary\n',
-    "agents",
-  );
-  const user = userEvent.setup();
+it("shows legacy creation models without rewriting untouched YAML", () => {
+  const source =
+    'schema_version: "1"\nsubagents:\n  dynamic:\n    enabled: true\n    allowed_models:\n      - model-primary\n    default_model: model-primary\n';
+  renderFields(source, "agents");
   expect(
     screen
       .getByRole("checkbox", { name: "Primary" })
@@ -915,40 +907,7 @@ it("displays legacy subagents.dynamic model settings and migrates both fields on
     ),
   ).toBeNull();
 
-  // Adding another allowed model migrates both allowed_models and default_model into agent_creation.
-  await user.click(screen.getByRole("checkbox", { name: "Alternate" }));
-  expect(parse(screen.getByTestId("source").textContent!)).toEqual({
-    schema_version: "1",
-    agent_creation: {
-      allowed_models: ["model-primary", "model-alternate"],
-      default_model: "model-primary",
-    },
-    subagents: {
-      dynamic: {
-        enabled: true,
-      },
-    },
-  });
-});
-
-it("migrates legacy subagents.dynamic model settings when editing Default model", async () => {
-  renderFields(
-    'schema_version: "1"\nsubagents:\n  dynamic:\n    allowed_models:\n      - model-primary\n      - model-alternate\n    default_model: model-primary\n',
-    "agents",
-  );
-  const user = userEvent.setup();
-  await user.click(screen.getByRole("combobox", { name: "Default model" }));
-  await user.click(await screen.findByRole("option", { name: "Alternate" }));
-  expect(parse(screen.getByTestId("source").textContent!)).toEqual({
-    schema_version: "1",
-    agent_creation: {
-      allowed_models: ["model-primary", "model-alternate"],
-      default_model: "model-alternate",
-    },
-    subagents: {
-      dynamic: {},
-    },
-  });
+  expect(screen.getByTestId("source").textContent).toBe(source);
 });
 
 it("persists independent Bot selections and updates the inherited Model without clearing an override", async () => {
