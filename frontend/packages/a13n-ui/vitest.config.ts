@@ -1,6 +1,7 @@
 import { defineConfig } from "vitest/config";
 export default defineConfig({
   test: {
+    pool: "threads",
     deps: {
       optimizer: {
         client: {
@@ -20,6 +21,7 @@ export default defineConfig({
         test: {
           name: "unit",
           include: ["tests/**/*.test.ts"],
+          exclude: ["tests/**/*.dom.test.ts"],
           environment: "node",
         },
       },
@@ -27,7 +29,7 @@ export default defineConfig({
         extends: true,
         test: {
           name: "dom",
-          include: ["tests/**/*.test.tsx"],
+          include: ["tests/**/*.test.tsx", "tests/**/*.dom.test.ts"],
           environment: "jsdom",
           setupFiles: ["./tests/setup.ts"],
         },

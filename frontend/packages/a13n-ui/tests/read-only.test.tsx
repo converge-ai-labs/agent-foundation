@@ -1,6 +1,8 @@
 import { render, screen } from "@testing-library/react";
 import { expect, it } from "vitest";
-import { ChoiceField, FormField, Input } from "../src";
+import { ChoiceField } from "../src/patterns/choice-field";
+import { FormField } from "../src/patterns/form-field";
+import { Input } from "../src/components/input";
 
 it("renders fixed values as named text while temporary disabled fields remain controls", () => {
   const options = [{ value: "openai", label: "OpenAI" }];
