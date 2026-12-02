@@ -59,7 +59,11 @@ function PageOutlet() {
     pathname,
   );
   return (
-    <main id="main-content" tabIndex={-1} className="min-h-0 min-w-0 flex-1">
+    <main
+      id="main-content"
+      tabIndex={-1}
+      className="min-h-0 min-w-0 flex-1 focus:outline-none"
+    >
       <Suspense
         fallback={
           session ? (
