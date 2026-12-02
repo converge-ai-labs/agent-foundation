@@ -2,10 +2,11 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import pytest
 import yaml
@@ -752,6 +753,20 @@ def test_component_jobs_retain_scoped_failure_reports(workflow_name: str, job: s
         marker in commands
         for marker in ("junitxml", "--reporter=junit", "test-results/native.log", "EIP_TEST_REPORT_DIR")
     )
+
+
+def test_ui_frontend_retains_junit_reports_for_console_and_shared_packages() -> None:
+    jobs = yaml.safe_load((WORKFLOWS / "ci-a13n-harness-ui.yml").read_text())["jobs"]
+    steps = {step["name"]: step for step in jobs["frontend"]["steps"]}
+    upload = steps["Retain frontend test reports"]
+    upload_paths = upload["with"]["path"].splitlines()
+
+    for step, directory in (("Test Console", "apps/a13n-console"), ("Test shared frontend", "packages/a13n-ui")):
+        args = shlex.split(steps[step]["run"])
+        assert "--reporter=junit" in args
+        (output,) = [arg.removeprefix("--outputFile=") for arg in args if arg.startswith("--outputFile=")]
+        report = PurePosixPath("frontend", directory, output)
+        assert any(report.match(pattern) for pattern in upload_paths)
 
 
 @pytest.mark.parametrize("result", ["success", "failure", "cancelled", "skipped"])
