@@ -9,7 +9,7 @@ import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import "./workspace-composer-panel";
 import "../../i18n";
-import { MemoryRouter, useLocation } from "react-router";
+import { Link, MemoryRouter, useLocation } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
 import { ToastProvider } from "a13n-ui";
 import { WorkspaceComposer, ComposerShortcut } from "./workspace-composer";
@@ -74,9 +74,12 @@ it("keeps drafts and retries the first submission in place, then continues and e
       }
     >
       <ToastProvider closeLabel="Dismiss">
-        <MemoryRouter initialEntries={["/workspace/ws_test/agents"]}>
+        <MemoryRouter initialEntries={["/workspace/ws_test/schedules"]}>
           <WorkspaceComposer>
             <ComposerShortcut />
+            <Link to="/workspace/ws_test/schedules/sch_test/">
+              View schedule
+            </Link>
             <Location />
           </WorkspaceComposer>
         </MemoryRouter>
@@ -92,22 +95,35 @@ it("keeps drafts and retries the first submission in place, then continues and e
   expect(
     api.POST.mock.calls.filter(([path]) => path.endsWith("/threads")),
   ).toHaveLength(0);
-  const chip = panel.getByRole("button", { name: "Preview Agents" });
+  expect(
+    panel.getByRole("button", { name: "Preview Schedules" }),
+  ).toBeDefined();
+  await user.click(screen.getByRole("link", { name: "View schedule" }));
+  await user.click(
+    panel.getByRole("button", { name: "Reference current page" }),
+  );
+  const chip = panel.getByRole("button", {
+    name: "Preview Schedules · sch_test",
+  });
   await user.click(chip);
   const preview = await screen.findByRole("dialog", {
     name: "Reference sent with your message",
   });
   const reference = JSON.parse(preview.querySelector("pre")!.textContent!);
-  expect(reference.value).toEqual({
-    page: "/workspace/ws_test/agents",
-    workspace_id: "ws_test",
+  expect(reference).toEqual({
+    label: "Schedules · sch_test",
+    value: {
+      page: "/workspace/ws_test/schedules/sch_test/",
+      workspace_id: "ws_test",
+      schedule_id: "sch_test",
+    },
   });
   await user.keyboard("{Escape}");
-  await user.type(input, "Which agents are available?");
+  await user.type(input, "When did this schedule run?");
   await user.click(panel.getByRole("button", { name: "Close" }));
   await user.click(open);
   expect((input as HTMLTextAreaElement).value).toBe(
-    "Which agents are available?",
+    "When did this schedule run?",
   );
   const send = panel.getByRole("button", { name: "Send" });
   await user.click(send);
@@ -119,8 +135,9 @@ it("keeps drafts and retries the first submission in place, then continues and e
   );
   expect(starts).toHaveLength(2);
   expect(starts[0]).toEqual(starts[1]);
-  expect(starts[0]![1].body.input.content[0].text).toContain(
-    "Console reference: " + JSON.stringify(reference),
+  expect(starts[0]![1].body.input.content[0].text).toBe(
+    "When did this schedule run?\n\nConsole reference: " +
+      JSON.stringify(reference),
   );
   await user.click(panel.getByRole("button", { name: "Remove reference" }));
   await user.type(input, "Continue");

@@ -10,6 +10,7 @@ const destinations: Record<string, string> = {
   memories: "Memory collections",
   "memory-spaces": "Memory Spaces",
   models: "Models",
+  schedules: "Schedules",
   sessions: "Sessions",
   settings: "Settings",
   skills: "Skills",
