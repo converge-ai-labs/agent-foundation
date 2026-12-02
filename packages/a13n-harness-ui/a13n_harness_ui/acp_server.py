@@ -14,6 +14,7 @@ from a13n_harness.context import AgentContext
 from a13n_harness.events import TaskChangedPayload, UsageReportPayload
 from a13n_harness.models.codex import CodexRequestModel
 from a13n_stream_protocol import CustomEventAssembler
+from a13n_stream_protocol.display import ItemCreation
 from acp import Client, RequestError
 from acp.schema import (
     AgentCapabilities,
@@ -35,6 +36,7 @@ from acp.schema import (
     SessionResumeCapabilities,
     SessionUpdateCompactionUpdate,
     SetSessionConfigOptionResponse,
+    TerminalAuthMethod,
     TextContentBlock,
     ToolCallProgress,
     ToolCallStart,
@@ -112,6 +114,19 @@ def _client_supports_compaction(capabilities: object) -> bool:
     return False
 
 
+def _client_supports_terminal_auth(capabilities: ClientCapabilities | dict[str, Any] | None) -> bool:
+    if isinstance(capabilities, ClientCapabilities):
+        return (capabilities.auth is not None and capabilities.auth.terminal is True) or (
+            (capabilities.field_meta or {}).get("terminal-auth") is True
+        )
+    if isinstance(capabilities, dict):
+        auth, meta = capabilities.get("auth"), capabilities.get("_meta")
+        return (isinstance(auth, dict) and auth.get("terminal") is True) or (
+            isinstance(meta, dict) and meta.get("terminal-auth") is True
+        )
+    return False
+
+
 class AcpAgent:
     def __init__(self, app: HarnessUiApp, *, unattended: bool = False) -> None:
         self.app = app
@@ -119,6 +134,7 @@ class AcpAgent:
         self.client: Client
         self.initialized = False
         self.client_supports_compaction = False
+        self.terminal_auth_advertised = False
         self.disconnected = False
         self.resuming: set[str] = set()
         self.sessions: dict[str, tuple[SessionMcpServer, ...]] = {}
@@ -147,7 +163,15 @@ class AcpAgent:
     ) -> InitializeResponse:
         self.initialized = True
         self.client_supports_compaction = _client_supports_compaction(client_capabilities)
+        self.terminal_auth_advertised = not self.unattended and _client_supports_terminal_auth(client_capabilities)
         return InitializeResponse(
+            auth_methods=[
+                TerminalAuthMethod(
+                    id="setup", name="Set up Harness UI", description="Connect a model in Harness UI.", args=["--setup"]
+                )
+            ]
+            if self.terminal_auth_advertised
+            else None,
             field_meta={PROFILE: {"version": 1, "unattended": self.unattended}},
             protocol_version=1,
             agent_info=Implementation(name="a13n-harness-ui", title="Harness UI", version=version("a13n-harness-ui")),
@@ -172,6 +196,10 @@ class AcpAgent:
         directory = _cwd(cwd)
         servers, meta = select_session_mcp(directory, mcp_servers, _profile(kwargs), unattended=self.unattended)
         try:
+            if self.terminal_auth_advertised and not await self.app.cwd_session_model_configured(directory):
+                await self.app.reload_configuration()
+                if not await self.app.cwd_session_model_configured(directory):
+                    raise RequestError.auth_required({"message": "Run a13n-harness-ui acp --setup to connect a model."})
             project_id = await self.app.ensure_cwd_project(directory)
             thread = await self.app.create_thread(defaults=NewThreadDefaults(project_id=project_id))
         except HarnessUiError as exc:
@@ -304,6 +332,8 @@ class AcpAgent:
         except LivePresentationError as exc:
             raise RequestError.internal_error({"code": exc.code}) from exc
         except HarnessUiError as exc:
+            if self.terminal_auth_advertised and exc.code == "agent_model_required":
+                raise RequestError.auth_required({"code": exc.code, "message": str(exc)}) from exc
             raise _app_error(exc) from exc
         finally:
             try:
@@ -614,17 +644,19 @@ class AcpAgent:
         if event.payload_omitted:
             raise RequestError.internal_error({"code": "live_payload_omitted"})
         payload = event.payload or {}
-        item = event.item
-        if item is not None and item.kind == "tool_call":
-            if event.event_type == "TOOL_CALL_START":
-                call_id, name = payload.get("toolCallId"), payload.get("toolCallName")
+        for change in event.item.changes if event.item is not None else ():
+            if isinstance(change, ItemCreation):
+                item = change.item
+                if item.kind != "tool_call" or event.event_type != "TOOL_CALL_START":
+                    continue
+                call_id, name = item.content.get("toolCallId"), item.content.get("toolCallName")
                 if isinstance(call_id, str) and isinstance(name, str) and item.id not in turn.tool_calls:
                     turn.tool_calls[item.id] = call_id
                     await self._start_tool_call(session_id, turn, call_id, name)
-            elif item.state in {"completed", "failed", "interrupted"}:
-                if (call_id := turn.tool_calls.pop(item.id, None)) is not None:
+            elif (state := change.fields.get("state")) in {"completed", "failed", "interrupted"}:
+                if (call_id := turn.tool_calls.pop(change.id, None)) is not None:
                     turn.open_calls.discard(call_id)
-                    status = "completed" if item.state == "completed" else "failed"
+                    status = "completed" if state == "completed" else "failed"
                     await self.client.session_update(session_id, ToolCallProgress(tool_call_id=call_id, status=status))
         if event.event_type == "CUSTOM":
             await self._custom_update(session_id, turn, payload)

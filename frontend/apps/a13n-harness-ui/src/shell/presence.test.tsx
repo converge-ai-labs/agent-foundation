@@ -205,7 +205,7 @@ it("routes ACP option invalidations to the matching active queries without prewa
         sequence: 1,
         thread_id: "active",
       });
-      await vi.advanceTimersByTimeAsync(200);
+      await vi.advanceTimersByTimeAsync(216);
     });
     expect(active.queryFn).toHaveBeenCalledTimes(2);
     expect(detail.queryFn).toHaveBeenCalledTimes(2);
@@ -215,7 +215,7 @@ it("routes ACP option invalidations to the matching active queries without prewa
 
     await act(async () => {
       receive({ kind: "acp_options", epoch: "epoch", sequence: 2 });
-      await vi.advanceTimersByTimeAsync(200);
+      await vi.advanceTimersByTimeAsync(216);
     });
     expect(active.queryFn).toHaveBeenCalledTimes(3);
     expect(override.queryFn).toHaveBeenCalledTimes(2);

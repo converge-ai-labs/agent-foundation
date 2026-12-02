@@ -1240,3 +1240,40 @@ async def test_cancelling_queued_explicit_barrier_preserves_transitive_predecess
     finally:
         finish.set()
         await runtime.close()
+
+
+async def test_terminal_commit_survives_failed_concurrent_foreground_release(monkeypatch):
+    store = MemoryToolExecutionStore()
+    runtime = ToolExecutionRuntime(store=store)
+    published, continue_save = asyncio.Event(), asyncio.Event()
+    terminal_saves = 0
+    save = store.save
+
+    async def save_terminal(execution):
+        nonlocal terminal_saves
+        if execution.record.terminal:
+            terminal_saves += 1
+            if terminal_saves > 1:
+                raise OSError("terminal metadata unavailable")
+        await save(execution)
+        if execution.record.terminal:
+            published.set()
+            await continue_save.wait()
+
+    async def unavailable_release(thread_id, execution_id):
+        raise OSError("foreground metadata unavailable")
+
+    async def operation():
+        return "committed"
+
+    monkeypatch.setattr(store, "save", save_terminal)
+    monkeypatch.setattr(store, "release_foreground", unavailable_release)
+    receipt = admit(runtime, operation)
+    await asyncio.wait_for(published.wait(), timeout=5)
+    with pytest.raises(OSError, match="foreground metadata unavailable"):
+        await runtime.release_foreground(receipt.thread_id, receipt.execution_id)
+    continue_save.set()
+    settled = await runtime.wait(receipt.thread_id, receipt.execution_id, timeout_seconds=5)
+    assert settled.record.status == "succeeded" and settled.result == "committed"
+    assert terminal_saves == 1 and runtime.accepting
+    await runtime.close()

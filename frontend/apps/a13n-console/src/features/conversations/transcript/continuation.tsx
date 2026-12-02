@@ -48,7 +48,7 @@ export function ContinueWithoutFeedback({
           disabled={!confirmed}
           label={t("Resolve and continue")}
           placeholder={t("Answer above, or send a new message")}
-          submit={async (payload, key) => {
+          submit={async (input, key) => {
             const workspace_id = workspace.id;
             // Explicitly resolve the whole wait before submitting ordinary guidance.
             const resumed = data(
@@ -92,7 +92,7 @@ export function ContinueWithoutFeedback({
                   body: {
                     kind: "message",
                     delivery: "steer",
-                    payload,
+                    input,
                     agent_id: run.agent_id,
                   },
                 }),

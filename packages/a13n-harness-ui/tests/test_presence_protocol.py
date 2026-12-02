@@ -79,9 +79,8 @@ async def test_two_tabs_page_membership_focus_availability_and_draft_independenc
                         edited = await frame_until(
                             draft, lambda frame: frame.get("update_base64") != initial["update_base64"]
                         )
-                        await first.send(
-                            json.dumps(report({"kind": "file", "path": str(native)}, root_thread_id=thread))
-                        )
+                        file_focus = {"kind": "file", "path": str(native)}
+                        await first.send(json.dumps(report(file_focus, root_thread_id=thread)))
                         moved = await frame_until(
                             second,
                             lambda frame: any(
@@ -91,6 +90,21 @@ async def test_two_tabs_page_membership_focus_availability_and_draft_independenc
                             ),
                         )
                         assert moved["same_page_participant_ids"] == []
+                        file_peer = next(item for item in moved["participants"] if item["participant_id"] == a)
+                        assert file_peer["focus"]["root_thread_id"] == thread
+                        assert file_peer["availability"] == "available"
+                        await second.send(json.dumps(report(file_focus)))
+                        for connection, peer in ((first, b), (second, a)):
+                            await frame_until(
+                                connection,
+                                lambda frame, peer=peer: (
+                                    frame.get("same_page_participant_ids") == [peer]
+                                    and all(
+                                        item["focus"] is not None and item["focus"]["target"] == file_focus
+                                        for item in frame["participants"]
+                                    )
+                                ),
+                            )
                         assert (await api.get(prefix + "/transcript")).json() == before
                         assert (await api.get(prefix + "/comments")).status_code == 404
                         async with connect(ws + prefix + "/draft/connect", proxy=None, origin=http) as observer:

@@ -1,6 +1,9 @@
 // @vitest-environment jsdom
-import { expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { captureReadingAnchor, restoreReadingAnchor } from "./reading-anchor";
+
+beforeEach(() => vi.stubGlobal("CSS", { escape: (value: string) => value }));
+afterEach(() => vi.unstubAllGlobals());
 
 it("preserves the visible row offset after earlier content changes height", () => {
   const reader = document.createElement("div");

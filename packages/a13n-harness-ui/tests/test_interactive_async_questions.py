@@ -400,7 +400,7 @@ async def test_summary_updates_discover_requests_while_foreground_reader_is_busy
             await subscribed.wait()
             for i in range(2):
                 records.append(request(f"exec-{i}", question("Rollout", f"Plan {i}?")))
-                events.put_nowait(SimpleNamespace(thread_id="thread-one", kind="thread", notice=None))
+                events.put_nowait(SimpleNamespace(thread_id="thread-one", kind="tool_execution", notice=None))
                 await until(lambda count=i + 1: len(shell.async_questions) == count)
                 assert shell.bell.call_count == i + 1
                 assert shell.busy and shell.app.layout.has_focus(shell.composer)

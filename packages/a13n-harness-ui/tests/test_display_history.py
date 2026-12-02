@@ -549,7 +549,7 @@ def test_capture_and_supplements_share_one_dirty_set_without_consuming_publicati
     changes = collector.drain()
     assert changes is not None and not changes.reset
     assert changes.items == frozen.items
-    assert changes.continuation == frozen.continuation
+    assert changes.position == frozen.continuation.position
     assert len({item.id for item in changes.items}) == len(changes.items)
     assert collector.drain() is None
     assert next(item for item in frozen.items if item.kind == "tool_call").content["tool_images"] == [

@@ -382,7 +382,7 @@ async def test_initial_history_survives_a_root_without_a_checkpoint(service, scr
     await runs_kit.pause_sweeps(service)
     agent = await runs_kit.create_agent(service, scripted_model)
     initial = await runs_kit.start_thread(service, agent, "Cancelled request", message_history=HISTORY_INPUT)
-    assert (await service.client.post(f"{service.api}/runs/{initial['run']['id']}/interrupt")).status_code == 200
+    assert (await service.client.post(f"{service.api}/runs/{initial['run']['id']}/cancel")).status_code == 200
     response = await runs_kit.submit(service, initial["thread"]["id"], runs_kit.message(agent, "Try again"))
     assert response.status_code == 201, response.text
     scripted_model.say("Done")

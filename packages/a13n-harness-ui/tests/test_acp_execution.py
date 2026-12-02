@@ -1660,7 +1660,7 @@ async def test_acp_presets_resolve_npx_adapters_and_peer_updates_preserve_order(
             path=str(fake_bin),
         ) == ("codex-acp",)
 
-    # Concurrent updates preserve arrival order across async persistence.
+    # Optional title persistence may fail without losing ordered remote updates.
     root = tmp_path / "a13n-harness-ui.yaml"
     root.write_text('schema_version: "1"\ndefaults:\n  project: project-main\n  agent: acp-fixture\n')
     projects = tmp_path / "projects"
@@ -1682,25 +1682,27 @@ async def test_acp_presets_resolve_npx_adapters_and_peer_updates_preserve_order(
     settings = HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data"), pricing_auto_update=False)
     async with open_harness_ui_app(settings, configuration_path=root, instrumentation=None) as app:
         ordered_thread = await app.create_thread()
-        commands_entered = asyncio.Event()
-        release_commands = asyncio.Event()
-        original_save_acp = app._store.threads.save_acp_state
+        title_entered = asyncio.Event()
+        release_title = asyncio.Event()
 
-        async def slow_commands_save(tid: str, payload: str) -> None:
-            if tid == ordered_thread.thread_id and "cmd-slow" in payload and not commands_entered.is_set():
-                commands_entered.set()
-                await release_commands.wait()
-            await original_save_acp(tid, payload)
+        async def unavailable_title(tid: str, title: str) -> bool:
+            assert tid == ordered_thread.thread_id and title == "Peer title"
+            title_entered.set()
+            await release_title.wait()
+            raise OSError("title update unavailable")
 
         async def two_chunk_prompt(self, prompt, *, binding, context=()):
             self.client.available_commands = [schema.AvailableCommand(name="cmd-slow", description="slow")]
-            t0 = asyncio.create_task(
-                binding.on_update(
-                    schema.AvailableCommandsUpdate(
-                        session_update="available_commands_update",
-                        available_commands=self.client.available_commands,
-                    )
+            await binding.on_update(
+                schema.AvailableCommandsUpdate(
+                    session_update="available_commands_update",
+                    available_commands=self.client.available_commands,
                 )
+            )
+            assert [command.name for command in await app.acp_commands(ordered_thread.thread_id)] == ["cmd-slow"]
+            self.client.session_title = "Peer title"
+            t0 = asyncio.create_task(
+                binding.on_update(schema.SessionInfoUpdate(session_update="session_info_update", title="Peer title"))
             )
             t1 = asyncio.create_task(
                 binding.on_update(
@@ -1709,7 +1711,7 @@ async def test_acp_presets_resolve_npx_adapters_and_peer_updates_preserve_order(
                     )
                 )
             )
-            await commands_entered.wait()
+            await title_entered.wait()
             t2 = asyncio.create_task(
                 binding.on_update(
                     schema.AgentMessageChunk(
@@ -1718,15 +1720,18 @@ async def test_acp_presets_resolve_npx_adapters_and_peer_updates_preserve_order(
                 )
             )
             await asyncio.sleep(0)
-            release_commands.set()
+            release_title.set()
             await asyncio.gather(t0, t1, t2)
             return schema.PromptResponse(stop_reason="end_turn")
 
-        monkeypatch.setattr(app._store.threads, "save_acp_state", slow_commands_save)
+        monkeypatch.setattr(app._store.threads, "set_acp_title", unavailable_title)
         monkeypatch.setattr(AcpSessionRuntime, "prompt", two_chunk_prompt)
         ordered = await app.submit_thread(thread_id=ordered_thread.thread_id, prompt="order check")
         assert (await app.wait_root_operation(ordered.receipt_id)).status is RootOperationStatus.completed
         assert (await app.get_thread(ordered_thread.thread_id)).thread.excerpt.latest_reply == "AB"
+
+        saved = await app._store.threads.acp_state(ordered_thread.thread_id)
+        assert saved is not None and '"cmd-slow"' in saved
 
 
 async def test_acp_compaction_negotiation_projection_goal_semantics_and_context_invalidation(tmp_path: Path) -> None:

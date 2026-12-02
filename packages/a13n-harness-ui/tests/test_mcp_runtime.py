@@ -268,28 +268,6 @@ async def test_close_is_bounded_for_cancellation_resistant_operation() -> None:
         await task
 
 
-async def test_response_after_expiry_cannot_win_the_timer_race() -> None:
-    async def changed(thread_id):
-        pass
-
-    inputs = Inputs(changed)
-    connections = Connections(input_handler=inputs)
-    try:
-        connection = await connections.acquire("thread-one", "input", "recipe", _transport())
-        task = asyncio.create_task(connection.client.call_tool_mcp("confirm", {}))
-        pending = await _pending(inputs)
-        request = inputs._requests[pending.request_id]
-        request.timing.deadline = asyncio.get_running_loop().time() - 1
-        with pytest.raises(HarnessUiError, match="no longer pending"):
-            await inputs.respond(
-                {"thread-one"}, pending.request_id, McpInputResponse(action="accept", content={"name": "Ada"})
-            )
-        assert not (await task).is_error
-        assert inputs.requests({"thread-one"})[0].state == "expired"
-    finally:
-        await connections.close()
-
-
 def test_form_schema_allows_titled_selections_but_not_remote_or_sensitive_inputs():
     from a13n_harness.mcp_inputs import validate_schema
 

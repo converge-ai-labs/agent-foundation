@@ -3669,7 +3669,7 @@
       ],
       "workspace_scoped": true
     },
-    "interrupt_run": {
+    "cancel_run": {
       "idempotency_key": false,
       "if_match": "none",
       "method": "POST",
@@ -3678,7 +3678,7 @@
         "{run_id}"
       ],
       "pagination": "none",
-      "path": "/api/v1/runs/{run_id}/interrupt",
+      "path": "/api/v1/runs/{run_id}/cancel",
       "retry": "safe_repeat_post",
       "sdk_method": "cancel",
       "success_statuses": [

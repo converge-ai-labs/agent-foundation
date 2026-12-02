@@ -759,7 +759,7 @@ async def delegating(service: SimpleNamespace, model: ScriptedModel, mode: str, 
 
 
 def message(agent: dict[str, Any], text: str, **fields: Any) -> dict[str, Any]:
-    return {"agent_id": agent["id"], "payload": {"content": [{"type": "text", "text": text}]}, **fields}
+    return {"agent_id": agent["id"], "input": {"content": [{"type": "text", "text": text}]}, **fields}
 
 
 def fresh_key() -> dict[str, str]:

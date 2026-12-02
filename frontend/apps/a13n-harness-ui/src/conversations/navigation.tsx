@@ -1,6 +1,6 @@
 import { useTranslation } from "../i18n";
 import {
-  Fragment,
+  useCallback,
   useContext,
   useEffect,
   useId,
@@ -42,7 +42,7 @@ import { useProjects, useTransport } from "../transport/context";
 import { result, type Schema } from "../transport/client";
 import { ErrorNotice } from "../shell/ui";
 import { ConnectionNoticeContext } from "../shell/connection";
-import { useResults } from "./results";
+import { useLookupFailed, useResultTracker } from "./results";
 import { refreshThreadLists, useThread, useThreads } from "./queries";
 import {
   useProjectExpansion,
@@ -105,7 +105,8 @@ export function ConversationNavigation() {
   const { t } = useTranslation();
   const newChatShortcut = useWorkbenchShortcut("new_chat");
   const disconnected = useContext(ConnectionNoticeContext);
-  const { tracker, lookupFailed } = useResults();
+  const tracker = useResultTracker();
+  const lookupFailed = useLookupFailed();
   const projects = useProjects();
   const navigate = useNavigate();
   const match = useMatch("/threads/:threadId");
@@ -421,20 +422,35 @@ function ProjectGroup({
   const [markReadFailed, setMarkReadFailed] = useState(false);
   const [sharing, setSharing] = useState(false);
   const [showAll, setShowAll] = useState(false);
+  const [disclosed, setDisclosed] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const setDisclosedWorkerGroup = useCallback((id: string, open: boolean) => {
+    setDisclosed((previous) => {
+      if (previous.has(id) === open) return previous;
+      const next = new Set(previous);
+      if (open) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  }, []);
   const summaryId = useId();
   const headingRef = useRef<HTMLDivElement>(null);
   const showMoreRef = useRef<HTMLButtonElement>(null);
   const projects = useProjects();
-  const belongs = (thread: Schema<"ThreadSummary">) => {
-    const project = thread.configuration.project_id;
-    return group.scope === "projectless"
-      ? project == null
-      : group.scope === "unavailable"
-        ? project != null &&
-          !!projects.data &&
-          !projects.data.some((item) => item.project_id === project)
-        : project === group.projectId;
-  };
+  const belongs = useCallback(
+    (thread: Schema<"ThreadSummary">) => {
+      const project = thread.configuration.project_id;
+      return group.scope === "projectless"
+        ? project == null
+        : group.scope === "unavailable"
+          ? project != null &&
+            !!projects.data &&
+            !projects.data.some((item) => item.project_id === project)
+          : project === group.projectId;
+    },
+    [group.scope, group.projectId, projects.data],
+  );
   const list = useThreads("", group.projectId, false, {
     scope: group.scope,
     enabled: enabled && expanded,
@@ -447,7 +463,7 @@ function ProjectGroup({
     ownerIds,
     activeWorkerCounts,
     ownersWithObservedWorkers,
-    results,
+    tracker,
     owners,
   } = useNavigationObservations({
     list,
@@ -461,10 +477,9 @@ function ProjectGroup({
   const recentRows: NavigationRow[] = [];
   let unreadCount = 0;
   for (const row of observed.values()) {
-    if (row.thread.archived && !ownerIds.includes(row.thread.thread_id))
-      continue;
+    if (row.thread.archived && !ownerIds.has(row.thread.thread_id)) continue;
     if (row.thread.role === "worker") continue;
-    const unread = results.tracker?.isUnread(row.thread.thread_id);
+    const unread = tracker?.isUnread(row.thread.thread_id);
     if (unread) unreadCount++;
     (row.thread.root_activity.state !== "inactive" ||
     (row.thread.role === "coordinator" &&
@@ -515,13 +530,15 @@ function ProjectGroup({
     row.thread.thread_id === selectedRootId ||
     showAll ||
     index < recentStart + 5;
+  const activeSet = new Set(activeRows);
+  const unreadSet = new Set(unreadRows);
   const hasHiddenRows = rows.some((row, index) => !isVisible(row, index));
   const showMore = () => {
     setShowAll(true);
     if (!hasHiddenRows) void list.fetchNextPage();
   };
   const markAllRead = async () => {
-    if (!results.tracker || markingRead) return;
+    if (!tracker || markingRead) return;
     // Capture the displayed group's versions before storage writes can yield.
     const unread = [...observed.values()]
       .filter(({ thread }) => !thread.archived && thread.role !== "worker")
@@ -529,7 +546,7 @@ function ProjectGroup({
     setMarkingRead(true);
     setMarkReadFailed(false);
     try {
-      setMarkReadFailed(!(await results.tracker.acknowledgeAll(unread)));
+      setMarkReadFailed(!(await tracker.acknowledgeAll(unread)));
     } finally {
       setMarkingRead(false);
     }
@@ -761,39 +778,44 @@ function ProjectGroup({
       <div hidden={!expanded} className={styles.groupThreads}>
         <ErrorNotice error={owners.error} retry={() => void owners.refetch()} />
         <div>
-          {rows.map((row, index) => (
-            <Fragment key={row.thread.thread_id}>
-              <div
-                hidden={!isVisible(row, index)}
-                data-nav-bucket={
-                  activeRows.includes(row)
-                    ? "active"
-                    : unreadRows.includes(row)
-                      ? "unread"
-                      : row.thread.starred
-                        ? "starred"
-                        : "recent"
-                }
-              >
-                {row.thread.role === "coordinator" ? (
-                  <CoordinatorEntry
-                    row={row}
-                    activeWorkerCount={
-                      activeWorkerCounts.get(row.thread.thread_id) ?? 0
+          {enabled &&
+            expanded &&
+            rows.map(
+              (row, index) =>
+                isVisible(row, index) && (
+                  <div
+                    key={row.thread.thread_id}
+                    data-nav-bucket={
+                      activeSet.has(row)
+                        ? "active"
+                        : unreadSet.has(row)
+                          ? "unread"
+                          : row.thread.starred
+                            ? "starred"
+                            : "recent"
                     }
-                    hasObservedWorker={ownersWithObservedWorkers.has(
-                      row.thread.thread_id,
+                  >
+                    {row.thread.role === "coordinator" ? (
+                      <CoordinatorEntry
+                        row={row}
+                        activeWorkerCount={
+                          activeWorkerCounts.get(row.thread.thread_id) ?? 0
+                        }
+                        hasObservedWorker={ownersWithObservedWorkers.has(
+                          row.thread.thread_id,
+                        )}
+                        enabled
+                        disclosed={disclosed.has(row.thread.thread_id)}
+                        onDisclosureChange={setDisclosedWorkerGroup}
+                        selected={selected}
+                        selectedUpdatedAt={selectedUpdatedAt}
+                      />
+                    ) : (
+                      <ThreadRow row={row} />
                     )}
-                    enabled={enabled && expanded && isVisible(row, index)}
-                    selected={selected}
-                    selectedUpdatedAt={selectedUpdatedAt}
-                  />
-                ) : (
-                  <ThreadRow row={row} />
-                )}
-              </div>
-            </Fragment>
-          ))}
+                  </div>
+                ),
+            )}
           {expanded && !rows.length && !list.data && list.isPending && (
             <div
               role="status"

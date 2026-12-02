@@ -575,7 +575,7 @@ async def analysis_input(service, run_id):
 
     async with short_session(service.runtime.storage) as session:
         entry = await session.scalar(select(InboxEntryRow).where(InboxEntryRow.assigned_run_id == run_id))
-        task = next(part["value"] for part in entry.payload["content"] if part["type"] == "json")
+        task = next(part["value"] for part in entry.input["content"] if part["type"] == "json")
         assert task["kind"] == "finding_analysis"
         return json.dumps(task, ensure_ascii=False)
 

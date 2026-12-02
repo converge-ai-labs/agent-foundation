@@ -32,7 +32,7 @@ from .transcript import Transcript
 
 if TYPE_CHECKING:
     from a13n_harness.usage import BoundedRequestUsage, ModelUsageRecord
-    from a13n_stream_protocol.display import Item, ItemRef, StreamPosition
+    from a13n_stream_protocol.display import Item, ItemPatch, StreamPosition
 
     from a13n_harness_ui.goal import GoalView
     from a13n_harness_ui.model_accounts.models import MainAccountSelection
@@ -340,7 +340,6 @@ class StreamRenderer:
 
     def __init__(self, status: Status, *, limit: int | None = None) -> None:
         from a13n_stream_protocol import CustomEventAssembler
-        from a13n_stream_protocol.display import DisplayFold
 
         from .tasks import TaskPanel
 
@@ -363,7 +362,7 @@ class StreamRenderer:
         self._line_open = False
         self._local_output: dict[str, int] = {}
         self._custom_events = CustomEventAssembler()
-        self._display_fold: DisplayFold | None = None
+        self._display_position: tuple[str, StreamPosition] | None = None
         self._display_items: dict[str, Item] = {}
         self._display_blocks: dict[str, int] = {}
         self._display_staged: list[Item] = []
@@ -905,41 +904,36 @@ class StreamRenderer:
         run_id: str = "root",
         execution_id: str | None = None,
         display_position: StreamPosition | None = None,
-        item: ItemRef | None = None,
+        item: ItemPatch | None = None,
     ) -> None:
         from a13n_stream_protocol import AUTHORED_INPUT_EVENT_NAMES, ContentMetadata
-        from a13n_stream_protocol.display import DisplayFold, DisplaySnapshot, Item
+        from a13n_stream_protocol.display import Item, StreamPosition, apply_item_patch
 
-        if payload is None:
-            if display_position is not None:
+        if display_position is not None and not child:
+            held = self._display_position
+            if held is not None and held[0] == run_id:
+                previous = held[1]
+                if display_position.attempt == previous.attempt and display_position.sequence <= previous.sequence:
+                    return
+                if display_position.attempt != previous.attempt or display_position.sequence != previous.sequence + 1:
+                    self.display_gap = True
+                    return
+            elif display_position.sequence != 1:
                 self.display_gap = True
-            else:
-                self.gap = True
+                return
+            self._display_position = (run_id, display_position)
+        if item is not None and not child:
+            try:
+                changed = apply_item_patch(self._display_items, item)
+            except ValueError:
+                self.display_gap = True
+                return
+            self._display_rows(sorted(changed, key=lambda row: row.ordinal), run_id=run_id)
             return
-        if display_position is not None:
-            fold = self._display_fold
-            if fold is None or fold.run_id != run_id or fold.attempt != display_position.attempt:
-                fold = self._display_fold = DisplayFold(run_id, attempt=display_position.attempt, full_content=True)
-            if display_position.sequence <= fold.sequence:
-                return
-            if display_position.sequence != fold.sequence + 1:
-                # Only a new compact baseline can repair a missing raw suffix.
-                self.display_gap = True
-                return
-            fold.fold([dict(payload)])
-            if item is not None and item.id in fold.items:
-                current = fold.items[item.id]
-                content = dict(current.content)
-                if item.response_group is not None:
-                    content["responseGroup"] = item.response_group
-                if item.failure is not None:
-                    content["failure"] = item.failure
-                fold.items[item.id] = current.model_copy(update={"state": item.state, "content": content})
-            self._display_rows(
-                [fold.items[key] for key in sorted(fold.changed, key=lambda key: fold.items[key].ordinal)],
-                run_id=run_id,
-            )
-            fold.changed.clear()
+        if display_position is not None and not child:
+            return
+        if payload is None:
+            self.gap = True
             return
         if event_type == "CUSTOM":
             payload = self._custom_events.accept(payload)
@@ -956,13 +950,11 @@ class StreamRenderer:
                 self.gap = True
                 return
             self._display_staged.extend(Item.model_validate(row) for row in value["items"])
-            if value.get("continuation") is None:
+            if value.get("position") is None:
                 return
-            snapshot = DisplaySnapshot.model_validate({**value, "items": self._display_staged})
+            self._display_position = (run_id, StreamPosition.model_validate(value["position"]))
+            self._display_rows(self._display_staged, run_id=run_id)
             self._display_staged.clear()
-            self._display_fold = DisplayFold.restore(snapshot)
-            self._display_fold.changed.clear()
-            self._display_rows(snapshot.items, run_id=run_id)
             self.display_gap = False
             return
         inline_child = payload.get("subagentRunId")

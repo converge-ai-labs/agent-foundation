@@ -9,13 +9,11 @@ the winner committed while it waited for a lock, then replays the winner.
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 
-from a13n_harness.configuration import RunConfiguration
 from pydantic import TypeAdapter, ValidationError
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from a13n_service.app_provenance import AppProvenance
-from a13n_service.execution_policy import matches
 from a13n_service.infra.audit import record
 from a13n_service.infra.db import transaction
 from a13n_service.infra.errors import ServiceError, conflict, invalid
@@ -40,13 +38,19 @@ from a13n_service.runs.accept import (
 from a13n_service.runs.attachments import asset_fields, require_readable
 from a13n_service.runs.environments.mounts import PRIMARY, mount_environments, shared_mounts, thread_has_primary
 from a13n_service.runs.environments.schemas import MountCreate
-from a13n_service.runs.inbox import Request, append_message, check_replay, compatible_steer, find_request
+from a13n_service.runs.inbox import (
+    Request,
+    append_message,
+    check_replay,
+    compatible_steer,
+    find_request,
+    read_entry_view,
+)
 from a13n_service.runs.memories.mounts import mount_memories, shared_memory_mounts
 from a13n_service.runs.memories.session_memory import configure
 from a13n_service.runs.runs import run_view
 from a13n_service.runs.runtime import Runtime
 from a13n_service.runs.schemas import (
-    EntryView,
     ExistingRunEnvironment,
     Fork,
     InitialMounts,
@@ -78,6 +82,7 @@ async def validate_message(
     *,
     authority: ExecutionAuthority,
     initial_environments: InitialMounts = (),
+    require_compatible_steer: bool = True,
 ) -> tuple[definitions.Definition, AgentOverride | None, RunOptions]:
     """Malformed or unauthorized input fails before anything is appended, and a pending edit before it applies.
     Returns the selected definition, validated overrides and resolved execution options.
@@ -90,21 +95,16 @@ async def validate_message(
     options = message.options
     revision_id = message.agent_revision_id
     receiving_options = None
-    if thread.agent_snapshot is not None:
-        options = await snapshot_options(session, thread, options)
-    elif message.delivery == "steer" and thread.current_run_id is not None:
+    if message.delivery == "steer" and thread.current_run_id is not None:
         current = await session.get_one(RunRow, thread.current_run_id)
         accepted = stored.require(RunOptions, current.options, kind="run", id=current.id)
-        if options.configuration is not None and options.configuration != (
-            accepted.configuration or RunConfiguration()
-        ):
-            raise conflict("run", current.id, "run_configuration_immutable")
-        if not matches(accepted.execution, options.execution):
-            raise conflict("run", current.id, "execution_policy_immutable")
         if compatible_steer(message, options, current, accepted):
             revision_id = current.agent_revision_id
             receiving_options = accepted
+        elif require_compatible_steer:
+            raise conflict("run", current.id, "steer_incompatible")
     if thread.agent_snapshot is not None:
+        options = await snapshot_options(session, thread, options)
         revision = await definitions.resolve(
             session, thread, message.agent_id, message.agent_revision_id, message.options.overrides, accepting=True
         )
@@ -139,7 +139,7 @@ async def validate_message(
                 primary_id = primary.environment_id
         await mount_environments(session, thread, initial_environments, principal=principal, run_primary_id=primary_id)
     await require_thread_tool_names(session, thread, revision, overrides)
-    await require_usable(session, scope.workspace_id, asset_fields(message.payload))
+    await require_usable(session, scope.workspace_id, asset_fields(message.input))
     primary = (
         options.environment.mode != "none"
         if options.environment is not None
@@ -147,7 +147,7 @@ async def validate_message(
         or await primary_source(session, thread, revision.config) is not None
     )
     await require_readable(
-        session, principal, scope, revision, overrides, message.payload, authority=authority, primary=primary
+        session, principal, scope, revision, overrides, message.input, authority=authority, primary=primary
     )
     return revision, overrides, options
 
@@ -196,10 +196,11 @@ async def prepare_message(
 async def receipt(session: AsyncSession, thread: ThreadRow, entry: InboxEntryRow) -> Submitted:
     """The entry's current disposition and the run that owns it, if any."""
     await refresh_version(session, thread)
-    run = await session.get(RunRow, entry.assigned_run_id) if entry.assigned_run_id is not None else None
+    view = await read_entry_view(session, thread.id, entry.id)
+    run = await session.get(RunRow, view.assigned_run_id) if view.assigned_run_id is not None else None
     return Submitted(
         thread=ThreadView.model_validate(thread),
-        entry=stored.read(EntryView, entry, kind="inbox_entry", id=entry.id),
+        entry=view,
         run=await run_view(session, run) if run is not None else None,
     )
 

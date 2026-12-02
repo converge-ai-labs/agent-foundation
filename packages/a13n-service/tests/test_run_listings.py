@@ -60,7 +60,7 @@ async def test_input_previews_are_unicode_bounded_pg_projections(service, script
             & item.keys()
         )
         assert len(response.content) < 2500
-        assert any("left(" in query and "inbox_entries.payload" in query for query in sql)
+        assert any("left(" in query and "inbox_entries.input" in query for query in sql)
         assert not any(
             "runs.output" in query or "runs.options" in query or "threads.message_history" in query for query in sql
         )
@@ -74,7 +74,7 @@ async def test_thread_pages_anchor_and_bidirectional_cursors_do_not_skip_runs(se
     thread_id = started["thread"]["id"]
     ids = [started["run"]["id"]]
     for number in range(1, 8):
-        stopped = await service.client.post(f"{service.api}/runs/{ids[-1]}/interrupt")
+        stopped = await service.client.post(f"{service.api}/runs/{ids[-1]}/cancel")
         assert stopped.status_code == 200, stopped.text
         added = await runs_kit.submit(service, thread_id, runs_kit.message(agent, f"input {number}"))
         assert added.status_code == 201, added.text
@@ -142,7 +142,7 @@ async def test_input_preview_preserves_part_order_and_resume_input(service, scri
         ],
     )
     body = runs_kit.message(agent, "ignored")
-    body["payload"]["content"] = [
+    body["input"]["content"] = [
         {"type": "text", "text": "first"},
         {"type": "json", "value": {"a": 1}},
         {"type": "text", "text": "last"},
@@ -175,7 +175,7 @@ async def test_lineage_budget_continues_without_duplicates(service, scripted_mod
     started = await runs_kit.start_thread(service, agent, "汉😀" * 100)
     ids = [started["run"]["id"]]
     for _ in range(14):
-        await service.client.post(f"{service.api}/runs/{ids[-1]}/interrupt")
+        await service.client.post(f"{service.api}/runs/{ids[-1]}/cancel")
         added = await runs_kit.submit(service, started["thread"]["id"], runs_kit.message(agent, "汉😀" * 100))
         assert added.status_code == 201, added.text
         ids.append(added.json()["run"]["id"])
@@ -190,7 +190,7 @@ async def test_lineage_budget_continues_without_duplicates(service, scripted_mod
         assert response.status_code == 200, response.text
         page = response.json()
         assert reads.size(page) < reads.BODY_CHARS
-        assert sum("inbox_entries.payload" in query for query in sql) == 1
+        assert sum("inbox_entries.input" in query for query in sql) == 1
         seen.extend(item["id"] for item in page["items"])
         pages += 1
         cursor = page["next_cursor"]
@@ -207,7 +207,7 @@ async def test_thread_counts_share_the_page_snapshot(service, scripted_model, ru
     agent = await runs_kit.create_agent(service, scripted_model)
     started = await runs_kit.start_thread(service, agent, "first")
     run_id, thread_id = started["run"]["id"], started["thread"]["id"]
-    await service.client.post(f"{service.api}/runs/{run_id}/interrupt")
+    await service.client.post(f"{service.api}/runs/{run_id}/cancel")
     original = listings.views
 
     async def concurrent_insert(session, rows):

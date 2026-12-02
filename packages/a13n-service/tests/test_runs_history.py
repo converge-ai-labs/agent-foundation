@@ -120,7 +120,7 @@ async def test_a_cancelled_runs_history_continues_with_its_open_calls_interrupte
     await scripted_model.request()
     # The worker's request means the delegate call is committed and executing.
     await scripted_model.request()
-    interrupted = await service.client.post(f"{service.api}/runs/{run_id}/interrupt")
+    interrupted = await service.client.post(f"{service.api}/runs/{run_id}/cancel")
     assert interrupted.status_code == 200, interrupted.text
     assert (await runs_kit.sealed(service, run_id))["status"] == "cancelled"
     gate.set()

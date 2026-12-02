@@ -36,7 +36,7 @@ class MessageInput(BaseModel):
     message: Annotated[str, Field(min_length=1, max_length=65536)]
     idempotency_key: IdempotencyValue
 
-    def payload(self) -> MessagePayload:
+    def input(self) -> MessagePayload:
         return MessagePayload(content=(TextPart(type="text", text=self.message),))
 
 
@@ -101,7 +101,7 @@ async def create_thread(ctx: ToolContext, *, body: CreateThread) -> SubmissionRe
         NewThread(
             agent_id=body.agent_id,
             agent_revision_id=body.agent_revision_id,
-            payload=body.payload(),
+            input=body.input(),
             session_id=body.session_id,
             session=SessionCreate(title=body.title, labels=body.labels)
             if body.title is not None or body.labels
@@ -128,7 +128,7 @@ async def send_thread_message(ctx: ToolContext, *, body: SendMessage) -> Submiss
         Message(
             agent_id=body.agent_id,
             agent_revision_id=body.agent_revision_id,
-            payload=body.payload(),
+            input=body.input(),
             delivery=body.delivery,
         ),
         request_key=body.idempotency_key,

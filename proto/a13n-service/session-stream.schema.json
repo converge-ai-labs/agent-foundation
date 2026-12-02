@@ -704,84 +704,6 @@
       "title": "ChildEnvironmentPolicy",
       "type": "object"
     },
-    "Citation": {
-      "additionalProperties": false,
-      "properties": {
-        "anchor": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/CitationAnchor"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
-        },
-        "sources": {
-          "items": {
-            "$ref": "#/$defs/CitationSource"
-          },
-          "maxItems": 4,
-          "minItems": 1,
-          "title": "Sources",
-          "type": "array"
-        }
-      },
-      "required": [
-        "sources"
-      ],
-      "title": "Citation",
-      "type": "object"
-    },
-    "CitationAnchor": {
-      "additionalProperties": false,
-      "description": "Half-open Unicode code-point range in the item's text.",
-      "properties": {
-        "end": {
-          "exclusiveMinimum": 0,
-          "title": "End",
-          "type": "integer"
-        },
-        "kind": {
-          "enum": [
-            "content",
-            "marker"
-          ],
-          "title": "Kind",
-          "type": "string"
-        },
-        "start": {
-          "minimum": 0,
-          "title": "Start",
-          "type": "integer"
-        }
-      },
-      "required": [
-        "kind",
-        "start",
-        "end"
-      ],
-      "title": "CitationAnchor",
-      "type": "object"
-    },
-    "CitationSource": {
-      "discriminator": {
-        "mapping": {
-          "document": "#/$defs/DocumentCitationSource",
-          "web": "#/$defs/WebCitationSource"
-        },
-        "propertyName": "kind"
-      },
-      "oneOf": [
-        {
-          "$ref": "#/$defs/WebCitationSource"
-        },
-        {
-          "$ref": "#/$defs/DocumentCitationSource"
-        }
-      ]
-    },
     "ClientOutputAlternative": {
       "additionalProperties": false,
       "properties": {
@@ -1133,7 +1055,7 @@
       "type": "string"
     },
     "Delta": {
-      "description": "One raw AG-UI event, sequenced by the producer and correlated to its display item.",
+      "description": "One sequenced AG-UI event and its ordered display changes.",
       "properties": {
         "attempt": {
           "title": "Attempt",
@@ -1147,7 +1069,7 @@
         "item": {
           "anyOf": [
             {
-              "$ref": "#/$defs/ItemRef"
+              "$ref": "#/$defs/ItemPatch"
             },
             {
               "type": "null"
@@ -1219,129 +1141,6 @@
         "mode"
       ],
       "title": "DisabledSandbox",
-      "type": "object"
-    },
-    "DisplayContinuation": {
-      "additionalProperties": false,
-      "description": "Parsing state at a semantic cut; Host paging may retire only immutable items.",
-      "properties": {
-        "arguments": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/_Arguments"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
-        },
-        "fragments": {
-          "$ref": "#/$defs/FragmentState"
-        },
-        "full_content": {
-          "default": false,
-          "title": "Full Content",
-          "type": "boolean"
-        },
-        "memory_sources": {
-          "additionalProperties": {
-            "items": {
-              "$ref": "#/$defs/MemorySource"
-            },
-            "type": "array"
-          },
-          "title": "Memory Sources",
-          "type": "object"
-        },
-        "next_ordinal": {
-          "minimum": 1,
-          "title": "Next Ordinal",
-          "type": "integer"
-        },
-        "observer": {
-          "$ref": "#/$defs/ObserverContinuation"
-        },
-        "open_request_items": {
-          "additionalProperties": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "title": "Open Request Items",
-          "type": "object"
-        },
-        "position": {
-          "$ref": "#/$defs/StreamPosition"
-        },
-        "response_groups": {
-          "additionalProperties": {
-            "type": "string"
-          },
-          "title": "Response Groups",
-          "type": "object"
-        },
-        "run_id": {
-          "title": "Run Id",
-          "type": "string"
-        }
-      },
-      "required": [
-        "run_id",
-        "position",
-        "next_ordinal"
-      ],
-      "title": "DisplayContinuation",
-      "type": "object"
-    },
-    "DocumentCitationSource": {
-      "additionalProperties": false,
-      "properties": {
-        "document_id": {
-          "anyOf": [
-            {
-              "maxLength": 2048,
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Document Id"
-        },
-        "excerpts": {
-          "default": [],
-          "items": {
-            "maxLength": 512,
-            "type": "string"
-          },
-          "maxItems": 2,
-          "title": "Excerpts",
-          "type": "array"
-        },
-        "kind": {
-          "const": "document",
-          "default": "document",
-          "title": "Kind",
-          "type": "string"
-        },
-        "title": {
-          "anyOf": [
-            {
-              "maxLength": 256,
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Title"
-        }
-      },
-      "title": "DocumentCitationSource",
       "type": "object"
     },
     "DynamicSubagents": {
@@ -1498,6 +1297,18 @@
           ],
           "title": "Assigned Run Id"
         },
+        "blocked_by_run_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Blocked By Run Id"
+        },
         "child_run_id": {
           "anyOf": [
             {
@@ -1554,6 +1365,13 @@
           ],
           "title": "Incorporated Checkpoint Seq"
         },
+        "input": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "title": "Input",
+          "type": "object"
+        },
         "kind": {
           "enum": [
             "message",
@@ -1580,13 +1398,6 @@
           ],
           "title": "Origin Run Id"
         },
-        "payload": {
-          "additionalProperties": {
-            "$ref": "#/$defs/JsonValue"
-          },
-          "title": "Payload",
-          "type": "object"
-        },
         "position": {
           "title": "Position",
           "type": "integer"
@@ -1611,7 +1422,7 @@
         "position",
         "status",
         "principal_id",
-        "payload",
+        "input",
         "agent_id",
         "agent_revision_id",
         "options",
@@ -2042,68 +1853,6 @@
       "title": "Failure",
       "type": "object"
     },
-    "FileSource": {
-      "additionalProperties": false,
-      "properties": {
-        "bytes": {
-          "minimum": 0,
-          "title": "Bytes",
-          "type": "integer"
-        },
-        "path": {
-          "title": "Path",
-          "type": "string"
-        },
-        "sha256": {
-          "title": "Sha256",
-          "type": "string"
-        },
-        "truncated": {
-          "default": false,
-          "title": "Truncated",
-          "type": "boolean"
-        }
-      },
-      "required": [
-        "path",
-        "sha256",
-        "bytes"
-      ],
-      "title": "FileSource",
-      "type": "object"
-    },
-    "FragmentState": {
-      "additionalProperties": false,
-      "description": "Incomplete custom payloads, not a journal of completed events.",
-      "properties": {
-        "gap": {
-          "default": false,
-          "title": "Gap",
-          "type": "boolean"
-        },
-        "max_bytes": {
-          "default": 67108864,
-          "minimum": 1,
-          "title": "Max Bytes",
-          "type": "integer"
-        },
-        "max_pending": {
-          "default": 8,
-          "minimum": 1,
-          "title": "Max Pending",
-          "type": "integer"
-        },
-        "pending": {
-          "additionalProperties": {
-            "$ref": "#/$defs/_Assembly"
-          },
-          "title": "Pending",
-          "type": "object"
-        }
-      },
-      "title": "FragmentState",
-      "type": "object"
-    },
     "FreshRunEnvironment": {
       "additionalProperties": false,
       "description": "Reserve a primary instance for this accepted Run without changing Thread mounts.",
@@ -2370,6 +2119,91 @@
       "title": "Item",
       "type": "object"
     },
+    "ItemAppend": {
+      "properties": {
+        "path": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Path",
+          "type": "array"
+        },
+        "text": {
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "text"
+      ],
+      "title": "ItemAppend",
+      "type": "object"
+    },
+    "ItemChange": {
+      "discriminator": {
+        "mapping": {
+          "create": "#/$defs/ItemCreation",
+          "update": "#/$defs/ItemUpdate"
+        },
+        "propertyName": "op"
+      },
+      "oneOf": [
+        {
+          "$ref": "#/$defs/ItemCreation"
+        },
+        {
+          "$ref": "#/$defs/ItemUpdate"
+        }
+      ]
+    },
+    "ItemCreation": {
+      "properties": {
+        "item": {
+          "$ref": "#/$defs/Item"
+        },
+        "op": {
+          "const": "create",
+          "default": "create",
+          "title": "Op",
+          "type": "string"
+        }
+      },
+      "required": [
+        "item"
+      ],
+      "title": "ItemCreation",
+      "type": "object"
+    },
+    "ItemFields": {
+      "properties": {
+        "ended_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Ended At"
+        },
+        "kind": {
+          "$ref": "#/$defs/ItemKind"
+        },
+        "last_stream_id": {
+          "title": "Last Stream Id",
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/ItemState"
+        }
+      },
+      "title": "ItemFields",
+      "type": "object"
+    },
     "ItemKind": {
       "enum": [
         "text_message",
@@ -2379,106 +2213,78 @@
       ],
       "type": "string"
     },
-    "ItemRef": {
-      "description": "The item a live event changed, and its state after the event.",
+    "ItemPatch": {
+      "description": "The ordered display changes produced by one event.",
       "properties": {
-        "citations": {
-          "anyOf": [
-            {
-              "items": {
-                "$ref": "#/$defs/Citation"
-              },
-              "type": "array"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Citations"
-        },
-        "failure": {
-          "anyOf": [
-            {
-              "additionalProperties": {
-                "$ref": "#/$defs/JsonValue"
-              },
-              "type": "object"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Failure"
-        },
-        "id": {
-          "title": "Id",
-          "type": "string"
-        },
-        "kind": {
-          "$ref": "#/$defs/ItemKind"
-        },
-        "memory_sources": {
-          "anyOf": [
-            {
-              "items": {
-                "$ref": "#/$defs/MemorySource"
-              },
-              "type": "array"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Memory Sources"
-        },
-        "ordinal": {
-          "anyOf": [
-            {
-              "minimum": 1,
-              "type": "integer"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Ordinal"
-        },
-        "response_group": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Response Group"
-        },
-        "state": {
-          "$ref": "#/$defs/ItemState"
+        "changes": {
+          "items": {
+            "$ref": "#/$defs/ItemChange"
+          },
+          "minItems": 1,
+          "title": "Changes",
+          "type": "array"
         }
       },
       "required": [
-        "id",
-        "kind",
-        "state"
+        "changes"
       ],
-      "title": "ItemRef",
+      "title": "ItemPatch",
       "type": "object"
     },
     "ItemState": {
       "enum": [
         "in_progress",
+        "waiting",
         "completed",
         "interrupted",
         "failed"
       ],
       "type": "string"
+    },
+    "ItemUpdate": {
+      "properties": {
+        "append": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ItemAppend"
+          },
+          "title": "Append",
+          "type": "array"
+        },
+        "fields": {
+          "$ref": "#/$defs/ItemFields"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "op": {
+          "const": "update",
+          "default": "update",
+          "title": "Op",
+          "type": "string"
+        },
+        "set": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "title": "Set",
+          "type": "object"
+        },
+        "unset": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Unset",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "title": "ItemUpdate",
+      "type": "object"
     },
     "JsonPart": {
       "additionalProperties": false,
@@ -2718,90 +2524,6 @@
       "title": "MemoryMount",
       "type": "object"
     },
-    "MemorySource": {
-      "additionalProperties": false,
-      "description": "One automatic delivery in this Run; content remains in the memory or execution archive.",
-      "properties": {
-        "cursor": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Cursor"
-        },
-        "files": {
-          "default": [],
-          "items": {
-            "$ref": "#/$defs/FileSource"
-          },
-          "title": "Files",
-          "type": "array"
-        },
-        "kind": {
-          "enum": [
-            "record",
-            "file"
-          ],
-          "title": "Kind",
-          "type": "string"
-        },
-        "memory": {
-          "title": "Memory",
-          "type": "string"
-        },
-        "memory_id": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Memory Id"
-        },
-        "records": {
-          "default": [],
-          "items": {
-            "$ref": "#/$defs/RecordSource"
-          },
-          "title": "Records",
-          "type": "array"
-        },
-        "sources_truncated": {
-          "default": false,
-          "title": "Sources Truncated",
-          "type": "boolean"
-        },
-        "status": {
-          "enum": [
-            "recalled",
-            "failed",
-            "timeout",
-            "full",
-            "changes",
-            "unchanged",
-            "omitted",
-            "unavailable"
-          ],
-          "title": "Status",
-          "type": "string"
-        }
-      },
-      "required": [
-        "kind",
-        "memory",
-        "status"
-      ],
-      "title": "MemorySource",
-      "type": "object"
-    },
     "MessagePayload": {
       "additionalProperties": false,
       "properties": {
@@ -2869,41 +2591,6 @@
         "mode"
       ],
       "title": "NoPrimaryEnvironment",
-      "type": "object"
-    },
-    "ObserverContinuation": {
-      "additionalProperties": false,
-      "description": "Native conversion cursors required to resume mid-part, without raw history.",
-      "properties": {
-        "run_id": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Run Id"
-        },
-        "state": {
-          "$ref": "#/$defs/_ObserverState"
-        },
-        "thread_id": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Thread Id"
-        }
-      },
-      "title": "ObserverContinuation",
       "type": "object"
     },
     "OccurrenceEvent": {
@@ -3637,25 +3324,6 @@
       "title": "PublicDestinations",
       "type": "object"
     },
-    "RecordSource": {
-      "additionalProperties": false,
-      "properties": {
-        "id": {
-          "title": "Id",
-          "type": "string"
-        },
-        "sha256": {
-          "title": "Sha256",
-          "type": "string"
-        }
-      },
-      "required": [
-        "id",
-        "sha256"
-      ],
-      "title": "RecordSource",
-      "type": "object"
-    },
     "RequestContext": {
       "additionalProperties": false,
       "description": "Explicit business headers, frozen in accepted Run options and kept out of model projections.",
@@ -3993,16 +3661,6 @@
           "title": "Complete",
           "type": "boolean"
         },
-        "continuation": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/DisplayContinuation"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
         "first": {
           "title": "First",
           "type": "integer"
@@ -4028,7 +3686,6 @@
         "run_id",
         "first",
         "items",
-        "continuation",
         "complete"
       ],
       "title": "RunSnapshot",
@@ -4744,27 +4401,6 @@
         "immediate"
       ],
       "type": "string"
-    },
-    "StreamPosition": {
-      "additionalProperties": false,
-      "properties": {
-        "attempt": {
-          "minimum": 0,
-          "title": "Attempt",
-          "type": "integer"
-        },
-        "sequence": {
-          "minimum": 0,
-          "title": "Sequence",
-          "type": "integer"
-        }
-      },
-      "required": [
-        "attempt",
-        "sequence"
-      ],
-      "title": "StreamPosition",
-      "type": "object"
     },
     "StructuredOutputAlternative": {
       "additionalProperties": false,
@@ -5744,227 +5380,6 @@
         "desktop_control"
       ],
       "type": "string"
-    },
-    "WebCitationSource": {
-      "additionalProperties": false,
-      "properties": {
-        "excerpts": {
-          "default": [],
-          "items": {
-            "maxLength": 512,
-            "type": "string"
-          },
-          "maxItems": 2,
-          "title": "Excerpts",
-          "type": "array"
-        },
-        "kind": {
-          "const": "web",
-          "default": "web",
-          "title": "Kind",
-          "type": "string"
-        },
-        "title": {
-          "anyOf": [
-            {
-              "maxLength": 256,
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Title"
-        },
-        "url": {
-          "maxLength": 2048,
-          "minLength": 1,
-          "title": "Url",
-          "type": "string"
-        }
-      },
-      "required": [
-        "url"
-      ],
-      "title": "WebCitationSource",
-      "type": "object"
-    },
-    "_Arguments": {
-      "description": "A tool-call part's streamed arguments so far and the one observation item that holds them.",
-      "properties": {
-        "at": {
-          "format": "date-time",
-          "title": "At",
-          "type": "string"
-        },
-        "event": {
-          "anyOf": [
-            {
-              "additionalProperties": true,
-              "type": "object"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "title": "Event"
-        },
-        "key": {
-          "title": "Key",
-          "type": "string"
-        },
-        "sequence": {
-          "title": "Sequence",
-          "type": "integer"
-        },
-        "size": {
-          "title": "Size",
-          "type": "integer"
-        },
-        "stream": {
-          "$ref": "#/$defs/JsonValue"
-        }
-      },
-      "required": [
-        "stream",
-        "key",
-        "at",
-        "sequence",
-        "event",
-        "size"
-      ],
-      "title": "_Arguments",
-      "type": "object"
-    },
-    "_Assembly": {
-      "properties": {
-        "count": {
-          "title": "Count",
-          "type": "integer"
-        },
-        "parts": {
-          "items": {
-            "type": "string"
-          },
-          "title": "Parts",
-          "type": "array"
-        },
-        "size": {
-          "default": 0,
-          "title": "Size",
-          "type": "integer"
-        }
-      },
-      "required": [
-        "count"
-      ],
-      "title": "_Assembly",
-      "type": "object"
-    },
-    "_ObserverState": {
-      "properties": {
-        "children": {
-          "additionalProperties": {
-            "$ref": "#/$defs/_ObserverState"
-          },
-          "title": "Children",
-          "type": "object"
-        },
-        "parts": {
-          "additionalProperties": {
-            "$ref": "#/$defs/_PartCursor"
-          },
-          "title": "Parts",
-          "type": "object"
-        },
-        "parts_request_index": {
-          "anyOf": [
-            {
-              "type": "integer"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Parts Request Index"
-        },
-        "request_index": {
-          "default": 0,
-          "title": "Request Index",
-          "type": "integer"
-        },
-        "text_message_ids": {
-          "additionalProperties": {
-            "type": "string"
-          },
-          "title": "Text Message Ids",
-          "type": "object"
-        },
-        "threads": {
-          "additionalProperties": {
-            "type": "string"
-          },
-          "title": "Threads",
-          "type": "object"
-        }
-      },
-      "title": "_ObserverState",
-      "type": "object"
-    },
-    "_PartCursor": {
-      "properties": {
-        "citations": {
-          "default": [],
-          "items": {
-            "$ref": "#/$defs/Citation"
-          },
-          "title": "Citations",
-          "type": "array"
-        },
-        "emitted_content": {
-          "default": false,
-          "title": "Emitted Content",
-          "type": "boolean"
-        },
-        "emitted_signature": {
-          "default": false,
-          "title": "Emitted Signature",
-          "type": "boolean"
-        },
-        "kind": {
-          "enum": [
-            "text",
-            "reasoning",
-            "tool_call"
-          ],
-          "title": "Kind",
-          "type": "string"
-        },
-        "part_id": {
-          "title": "Part Id",
-          "type": "string"
-        },
-        "tool_name": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "Tool Name"
-        }
-      },
-      "required": [
-        "kind",
-        "part_id"
-      ],
-      "title": "_PartCursor",
-      "type": "object"
     }
   },
   "frames": {

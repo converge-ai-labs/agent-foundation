@@ -16,7 +16,11 @@ import type { Transport } from "../transport/client";
 import { InputNavigation } from "./input-navigation";
 import { previewInput, type LocalInput } from "./local-input";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
 
 it("loads directory pages on demand and excludes steer and duplicate local inputs", async () => {
   const GET = vi
@@ -248,7 +252,6 @@ it("keeps one reader observer while streaming revisions update the active input"
   rendered.unmount();
   expect(disconnect).toHaveBeenCalledTimes(1);
   client.clear();
-  vi.unstubAllGlobals();
 });
 
 it("reveals the phone history trigger while the person scrolls the reader", () => {
@@ -302,5 +305,4 @@ it("reveals the phone history trigger while the person scrolls the reader", () =
   expect(trigger.hasAttribute("data-revealed")).toBe(true);
   rendered.unmount();
   client.clear();
-  vi.useRealTimers();
 });

@@ -13,10 +13,11 @@ from a13n_stream_protocol.display import (
     DisplayContinuation,
     Item,
     ItemKind,
-    ItemRef,
+    ItemPatch,
     ItemState,
     Observed,
     StreamPosition,
+    bounded_live_item,
     extend,
     fragment,
     item_id,
@@ -42,7 +43,7 @@ __all__ = [
     "DisplayFold",
     "Item",
     "ItemKind",
-    "ItemRef",
+    "ItemPatch",
     "ItemState",
     "Observed",
     "Page",
@@ -191,7 +192,7 @@ class DisplayFold(SemanticDisplayFold):
         self.open_request_items.clear()
         kept = {item_id(self.run_id, "tool_call", call) for call in open_calls}
         for key, item in self.items.items():
-            if item.state == "in_progress" and key not in kept:
+            if item.state in {"in_progress", "waiting"} and key not in kept:
                 self.items[key] = item.model_copy(update={"state": "interrupted"})
                 self.clear_progress(key)
                 self.changed.add(key)
@@ -210,7 +211,7 @@ class DisplayFold(SemanticDisplayFold):
             if self.revisable_speech is not None and item.ordinal >= self.revisable_speech:
                 break
             if (
-                item.state == "in_progress"
+                item.state in {"in_progress", "waiting"}
                 or item.id in open_items
                 or (
                     self.arguments is not None
@@ -248,9 +249,10 @@ class DisplayFold(SemanticDisplayFold):
                 self.paged.add(item.id)
         self.first = snapshot.tail.first
 
-    def _put(
-        self, key: str, kind: ItemKind, state: ItemState, content: dict[str, JsonValue], *, at: datetime
-    ) -> ItemRef:
+    def patch_item(self, key: str) -> Item:
+        return bounded_live_item(super().patch_item(key))
+
+    def _put(self, key: str, kind: ItemKind, state: ItemState, content: dict[str, JsonValue], *, at: datetime) -> Item:
         if key in self.paged:
             raise RuntimeError("An event changed a display item that is already in a page")
         return super()._put(key, kind, state, content, at=at)

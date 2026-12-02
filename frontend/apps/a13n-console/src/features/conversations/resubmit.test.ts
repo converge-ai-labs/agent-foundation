@@ -17,7 +17,7 @@ it("resubmits a stopped Run's message with its options and only a chosen pin", (
       }),
     ),
   ).toEqual({
-    payload: { content: [{ type: "text", text: "Run the checks" }] },
+    input: { content: [{ type: "text", text: "Run the checks" }] },
     agent_revision_id: "rev_1",
     options,
   });
@@ -41,7 +41,7 @@ it("sends a pending message again with the options it was accepted with", () => 
       position: 1,
       status: "pending",
       principal_id: "usr_1",
-      payload: textInput("Run the checks"),
+      input: textInput("Run the checks"),
       agent_id: "agt_1",
       agent_revision_id: null,
       options,
@@ -54,7 +54,7 @@ it("sends a pending message again with the options it was accepted with", () => 
       finished_at: null,
     }),
   ).toEqual({
-    payload: textInput("Run the checks"),
+    input: textInput("Run the checks"),
     agent_id: "agt_1",
     agent_revision_id: null,
     delivery: "next_run",
@@ -78,7 +78,7 @@ it("resubmits snapshot input without inventing a revision or changing frozen opt
       }),
     ),
   ).toEqual({
-    payload: textInput("Run the checks"),
+    input: textInput("Run the checks"),
     agent_revision_id: null,
     options,
   });
@@ -107,7 +107,7 @@ it("never resubmits what a message did not start", () => {
       position: 1,
       status: "pending",
       principal_id: "usr_1",
-      payload: { child_run_id: "run_child", status: "completed" },
+      input: { child_run_id: "run_child", status: "completed" },
       agent_id: null,
       agent_revision_id: null,
       options: {},
@@ -123,7 +123,7 @@ it("never resubmits what a message did not start", () => {
 });
 
 it("reads every part of a stored message and nothing that is not one", () => {
-  const payload = {
+  const input = {
     content: [
       { type: "text", text: "Compare" },
       { type: "asset", asset_id: "ast_0123456789abcdef0123" },
@@ -131,7 +131,7 @@ it("reads every part of a stored message and nothing that is not one", () => {
       { type: "json", value: { rows: 2 } },
     ],
   };
-  expect(messagePayload(payload)).toEqual(payload);
+  expect(messagePayload(input)).toEqual(input);
   expect(messagePayload(textInput("Hello"))).toEqual(textInput("Hello"));
   expect(messagePayload({ content: [{ type: "binary" }] })).toBeNull();
   expect(messagePayload({ approvals: {}, calls: {} })).toBeNull();

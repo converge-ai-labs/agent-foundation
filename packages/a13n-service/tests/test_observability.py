@@ -233,7 +233,7 @@ async def test_a_seal_that_rolls_back_is_never_counted_or_logged(
     assert measured(reader, "a13n.run.duration", {"status": "cancelled"}) == duration_before
     assert not messages(logged, "Run sealed")
 
-    response = await service.client.post(f"{service.api}/runs/{run['id']}/interrupt")
+    response = await service.client.post(f"{service.api}/runs/{run['id']}/cancel")
     assert response.status_code == 200, response.text
     assert measured(reader, "a13n.runs.sealed", cancelled) == before + 1
     assert measured(reader, "a13n.run.duration", {"status": "cancelled"}) == duration_before + 1

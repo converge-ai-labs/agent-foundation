@@ -225,7 +225,7 @@ async def test_background_links_return_cached_targets_and_signal_only_changes(tm
     from a13n_harness_ui import thread_links
     from a13n_harness_ui.github_link_status import GitHubLinkStatus
     from a13n_harness_ui.thread_link_models import GitHubLinkView
-    from anyio import Event, fail_after, move_on_after
+    from anyio import Event, fail_after
 
     monkeypatch.setattr(thread_links, "_MAX_REFRESHES", 2)
     started, release = Event(), Event()
@@ -249,7 +249,16 @@ async def test_background_links_return_cached_targets_and_signal_only_changes(tm
         headers = {"Authorization": "Bearer owner-test-key"}
         for thread_id in (first, other, deferred):
             await app._thread_links.link(thread_id, "url", target, None, allow_host_git=False)
-        async with app._summary_hub.subscribe() as summary:
+        refreshed = Event()
+        refresh = app._thread_links._refresh
+
+        async def observe_refresh(thread, *args):
+            await refresh(thread, *args)
+            if thread.thread_id == deferred:
+                refreshed.set()
+
+        monkeypatch.setattr(app._thread_links, "_refresh", observe_refresh)
+        async with app.summary_events() as summary:
             with fail_after(5):
                 for thread_id in (first, first, other):
                     response = await client.get(f"/api/threads/{thread_id}/links", params=params, headers=headers)
@@ -259,17 +268,18 @@ async def test_background_links_return_cached_targets_and_signal_only_changes(tm
                 waiting = await client.get(f"/api/threads/{deferred}/links", params=params, headers=headers)
                 assert waiting.json()["refresh_deferred"] is True
                 release.set()
-                observed = set()
+                observed = []
                 while len(observed) < 2:
                     event = await summary.receive()
                     if event.kind == "thread_links":
-                        observed.add(event.thread_id)
-                assert observed == {first, other}
+                        observed.append(event.thread_id)
+                assert set(observed) == {first, other}
                 updated = await client.get(f"/api/threads/{deferred}/links", params=params, headers=headers)
                 assert updated.json()["refresh_deferred"] is False
                 assert updated.json()["urls"][0]["github"]["title"] == "Ready"
-            with move_on_after(0.1) as unchanged:
-                while (await summary.receive()).kind != "thread_links":
-                    pass
-            assert unchanged.cancel_called
+                await refreshed.wait()
+                boundary = app._summary_hub.cursor.sequence
+                while event.sequence < boundary:
+                    event = await summary.receive()
+                    assert event.kind != "thread_links"
             assert len(calls) == 1

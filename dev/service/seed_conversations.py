@@ -73,7 +73,7 @@ class Talk:
 
 def _message(agent: Json, text: str, assets: Sequence[Json] = ()) -> Json:
     parts = [{"type": "text", "text": text}, *({"type": "asset", "asset_id": asset["id"]} for asset in assets)]
-    return {"agent_id": agent["id"], "payload": {"content": parts}}
+    return {"agent_id": agent["id"], "input": {"content": parts}}
 
 
 def scenarios(talk: Talk, cast: Cast, environment: Json, assets: dict[str, Json]) -> tuple[Scenario, ...]:
@@ -137,7 +137,7 @@ def scenarios(talk: Talk, cast: Cast, environment: Json, assets: dict[str, Json]
         run = talk.running(submitted)
         queued = _message(cast.assistant, "Next: turn the plan into a checklist.")
         talk.submit(run["thread_id"], {**queued, "delivery": "next_run"})
-        api.post(f"/api/v1/runs/{run['id']}/interrupt")
+        api.post(f"/api/v1/runs/{run['id']}/cancel")
         talk.expect(api.sealed_run(run["id"]), "cancelled")
         return {"interrupted": run["id"]}
 

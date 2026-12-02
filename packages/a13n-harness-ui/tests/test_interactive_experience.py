@@ -26,6 +26,8 @@ from prompt_toolkit.application import create_app_session
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
 
+from .display_test_support import render_snapshot
+
 
 def _text(renderer: StreamRenderer) -> str:
     return "\n".join(block.source for block in renderer.transcript.blocks.values())
@@ -648,11 +650,7 @@ def test_composed_input_display_renders_once_from_live_events_or_snapshot(baseli
                 renderer.ingest(event["type"], event, run_id="run", display_position=fold.position, item=batch.item)
     if baseline:
         for _ in range(2):
-            renderer.ingest(
-                "CUSTOM",
-                {"name": "a13n.display.snapshot", "value": fold.export().model_dump(mode="json")},
-                run_id="run",
-            )
+            render_snapshot(renderer, fold)
     assert _text(renderer) == "> Keep this direction"
     assert all(block.kind == "user" for block in renderer.transcript.blocks.values())
     assert not renderer.gap
@@ -674,11 +672,7 @@ def test_compact_tool_arguments_complete_before_result(baseline: bool) -> None:
         if not baseline:
             renderer.ingest(event["type"], event, run_id="run", display_position=fold.position, item=batch.item)
     if baseline:
-        renderer.ingest(
-            "CUSTOM",
-            {"name": "a13n.display.snapshot", "value": fold.export().model_dump(mode="json")},
-            run_id="run",
-        )
+        render_snapshot(renderer, fold)
     preview = renderer._tools[("run", "call")]
     assert "echo hello" in preview.arguments
     assert preview.summary == "echo hello"
@@ -686,7 +680,7 @@ def test_compact_tool_arguments_complete_before_result(baseline: bool) -> None:
 
 
 @pytest.mark.parametrize("cut", range(7))
-def test_active_snapshot_raw_suffix_keeps_cli_text_and_tools_single(cut: int) -> None:
+def test_active_snapshot_with_item_patches_keeps_cli_text_and_tools_single(cut: int) -> None:
     from a13n_stream_protocol.display import DisplayFold
 
     events = [
@@ -701,16 +695,12 @@ def test_active_snapshot_raw_suffix_keeps_cli_text_and_tools_single(cut: int) ->
     fold = DisplayFold("run", full_content=True)
     fold.fold(events[:cut])
     renderer = StreamRenderer(Status())
-    renderer.ingest(
-        "CUSTOM", {"name": "a13n.display.snapshot", "value": fold.export().model_dump(mode="json")}, run_id="run"
-    )
+    render_snapshot(renderer, fold)
     for payload in events[cut:]:
         observation = fold.fold([payload])[0]
         renderer.ingest(payload["type"], payload, run_id="run", display_position=fold.position, item=observation.item)
     assert len(renderer._display_blocks) == 1
     assert len(renderer._tools) == 1
-    import json
-
     assert json.loads(renderer._tools[("run", "call")].arguments) == {"command": "echo hello"}
     assert renderer._tools[("run", "call")].summary == "echo hello"
     assert (

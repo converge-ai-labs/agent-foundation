@@ -99,7 +99,7 @@ async def test_model_http_failure_preserves_status_without_exposing_the_response
 
 
 def test_configuration_has_canonical_idempotency_digest():
-    base = {"agent_id": "agt_000000000000000000000000", "payload": {"content": [{"type": "text", "text": "hi"}]}}
+    base = {"agent_id": "agt_000000000000000000000000", "input": {"content": [{"type": "text", "text": "hi"}]}}
     first = Message.model_validate({**base, "options": {"configuration": {"allowed_hosts": ["B.test", "a.test."]}}})
     second = Message.model_validate(
         {**base, "options": {"configuration": {"allowed_hosts": ["a.test", "b.test", "a.test"]}}}
@@ -139,7 +139,7 @@ async def test_steering_retains_or_matches_the_accepted_configuration(
         headers=runs_kit.if_match(thread),
     )
     assert edited.status_code == 409, edited.text
-    assert "run_configuration_immutable" in edited.text
+    assert "steer_incompatible" in edited.text
 
     running = await runs_kit.attempt(service)
     await scripted_model.request()
@@ -147,7 +147,7 @@ async def test_steering_retains_or_matches_the_accepted_configuration(
         body = runs_kit.message(agent, "change", options={"configuration": value})
         response = await runs_kit.submit(service, thread_id, body)
         assert response.status_code == 409, response.text
-        assert "run_configuration_immutable" in response.text
+        assert "steer_incompatible" in response.text
     equal = await runs_kit.submit(
         service, thread_id, runs_kit.message(agent, "same config", options={"configuration": configuration})
     )
@@ -205,7 +205,7 @@ async def test_initial_url_input_is_denied_before_any_request(service, scripted_
     async with listen(app) as url:
         message = runs_kit.message(agent, "start", options={"configuration": configuration})
         denied_url = url.replace("127.0.0.1", "localhost")
-        message["payload"] = {"content": [{"type": "url", "url": f"{denied_url}/input"}]}
+        message["input"] = {"content": [{"type": "url", "url": f"{denied_url}/input"}]}
         response = await service.client.post(f"{service.api}/threads", json=message, headers=runs_kit.fresh_key())
         assert response.status_code == 201, response.text
         await (await runs_kit.attempt(service))

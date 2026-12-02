@@ -375,7 +375,6 @@ async def test_native_inbox_location_during_post_and_after_rewind(
 
 async def test_thread_mark_read_is_owner_only_scoped_and_bounded(tmp_path: Path) -> None:
     from a13n_harness_ui.webui import create_webui
-    from anyio import move_on_after
     from httpx import ASGITransport, AsyncClient
 
     root = coordinator_configuration(tmp_path)
@@ -432,10 +431,9 @@ async def test_thread_mark_read_is_owner_only_scoped_and_bounded(tmp_path: Path)
                 with fail_after(2):
                     event = await events.receive()
                 assert event.kind == "inbox" and event.thread_id == thread.thread_id and event.inbox is None
+                cursor = app._summary_hub.cursor
                 assert (await client.post(path + "/mark-read", json=mark)).status_code == 204
-                with move_on_after(0.05) as scope:
-                    await events.receive()
-                assert scope.cancelled_caught
+                assert app._summary_hub.cursor == cursor
 
             page = (await client.get("/api/inbox")).json()
             by_id = {item["item_id"]: item for item in page["items"]}

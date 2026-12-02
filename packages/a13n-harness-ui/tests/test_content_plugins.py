@@ -98,6 +98,9 @@ def test_cli_installs_lists_and_uninstalls_content_plugin(
     listed = json.loads(capsys.readouterr().out)["plugins"]
     assert [(item["plugin_id"], item["path"]) for item in listed] == [("plugin-reviewer", installed["path"])]
 
+    main(["--data-root", os.fspath(data_root), "plugin", "list"])
+    assert "Plugin ID: plugin-reviewer" in capsys.readouterr().out
+
     main(["--data-root", os.fspath(data_root), "plugin", "uninstall", "plugin-reviewer", "--format", "json"])
     removed = json.loads(capsys.readouterr().out)
     assert removed == {"plugin_id": "plugin-reviewer", "removed_path": installed["path"]}

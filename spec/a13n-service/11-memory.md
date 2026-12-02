@@ -253,7 +253,7 @@ Mounts reach a thread in these ways:
 - **New threads and forks** may name initial `memories`, added in the transaction that creates the thread. A fork also copies the origin thread's mounts; copied and named mounts count together.
 - **Agent defaults.** An agent configuration's `memory_mounts` ([04](04-resources.md#agents)) join at the thread's **first acceptance**, before any run of the thread has sealed: each default whose name and memory the thread does not use yet is mounted. A default whose memory is gone refuses the start, and the entry fails with `invalid_argument` at `memory_mounts.{index}.memory_id`; defaults that would exceed the limit fail it with `memory_mount_limit`. Afterwards agent defaults are no longer added, so removing an agent default's mount keeps it removed. Session Space selections are evaluated separately at each business acceptance.
 - **Child threads** adopt their parent run's standalone mounts, except memories deleted since, and then take their own agent's standalone defaults at their first acceptance. Space mounts follow [Session selection and Run views](#session-selection-and-run-views).
-- **Archive** removes the thread's memory mounts with its environment mounts ([05](05-runs.md#waiting-interrupt-and-fork)).
+- **Archive** removes the thread's memory mounts with its environment mounts ([05](05-runs.md#waiting-cancel-and-fork)).
 
 Mount edits affect later runs only. **Acceptance** freezes the thread's standalone mounts and applicable Space mounts, ordered by name, into `runs.memory_mounts`. Each entry holds `{name, memory_id, access, recall}`; Space entries also hold `space_id` and `roots`. The frozen set never changes afterwards.
 

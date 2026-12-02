@@ -473,7 +473,7 @@ Terminal publication follows:
 4. select the checkpoint and terminal execution status in one short transaction;
 5. acknowledge terminal completion.
 
-An execution is not `succeeded` until step 4 commits. A checkpoint failure never promotes an earlier progress checkpoint to terminal success.
+An execution is not `succeeded` until step 4 commits. A checkpoint failure never promotes an earlier progress checkpoint to terminal success. If the terminal transaction exhausts SQLite’s writer wait, the live child segment ends and the saved head remains unchanged. An unowned active head is observed as `unknown`; terminal result delivery requires a committed terminal head.
 
 ### Compact Child Display
 

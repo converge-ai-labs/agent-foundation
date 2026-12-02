@@ -13,6 +13,7 @@ import { FocusDisplay } from "./stream";
 const live = vi.hoisted(() => ({ revision: 0 }));
 vi.mock("./live-threads", () => ({
   useLiveThread: () => ({ display, connection: "Connected", ...live }),
+  useLiveThreadControl: () => ({ display, connection: "Connected", ...live }),
 }));
 
 const missing = "This Inbox item is not in the chat's current history.";

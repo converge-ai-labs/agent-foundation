@@ -44,17 +44,33 @@ class DatabaseMigrator:
 
     def upgrade(self) -> None:
         self.verify_history()
+        scripts = ScriptDirectory.from_config(self._config())
+        head = scripts.get_current_head()
+        known = {revision.revision for revision in scripts.walk_revisions()}
 
-        def upgrade_known_history(config: Config) -> None:
-            connection = self._connection(config)
+        def needs_upgrade(connection: Connection) -> bool:
             current = self._current_head(connection)
-            known = {revision.revision for revision in ScriptDirectory.from_config(config).walk_revisions()}
             if current is not None and current not in known:
-                # A newer compatible package owns this head. Never downgrade,
-                # stamp, or pass an unknown future revision to older Alembic code.
+                # Accept a newer compatible schema without taking ownership of it.
                 self._verify_structure(connection)
-                return
+                return False
+            return current != head
+
+        if self._path.is_file():
+            engine = self._engine(read_only=True)
+            try:
+                with engine.connect() as connection:
+                    if not needs_upgrade(connection):
+                        return
+            finally:
+                engine.dispose()
+
+        def upgrade_known_history(config: Config) -> bool:
+            # Another App may have migrated while this one waited for the writer.
+            if not needs_upgrade(self._connection(config)):
+                return False
             command.upgrade(config, "head")
+            return True
 
         self._run(upgrade_known_history, write=True)
 
@@ -118,20 +134,23 @@ class DatabaseMigrator:
                     connection.exec_driver_sql("BEGIN IMMEDIATE")
                 config = self._config()
                 config.attributes["connection"] = connection
-                operation(config)
+                changed = operation(config)
+                if write and changed is not False:
+                    if connection.exec_driver_sql("PRAGMA foreign_key_check").first() is not None:
+                        raise DatabaseSchemaError("Harness UI migration left invalid foreign keys")
                 if connection.in_transaction():
                     connection.commit()
-                if write:
-                    connection.exec_driver_sql("PRAGMA foreign_keys=ON")
-                    violations = connection.exec_driver_sql("PRAGMA foreign_key_check").fetchall()
-                    if violations:
-                        raise DatabaseSchemaError("Harness UI migration left invalid foreign keys")
         finally:
             engine.dispose()
 
-    def _engine(self) -> Engine:
+    def _engine(self, *, read_only: bool = False) -> Engine:
+        url = (
+            URL.create("sqlite", database=self._path.as_uri(), query={"mode": "ro", "uri": "true"})
+            if read_only
+            else URL.create("sqlite", database=str(self._path))
+        )
         return create_engine(
-            URL.create("sqlite", database=str(self._path)),
+            url,
             poolclass=NullPool,
             connect_args={"timeout": self._busy_timeout_seconds},
         )

@@ -6,10 +6,10 @@ import { parse } from "yaml";
 let app: Awaited<ReturnType<typeof startApp>>;
 beforeAll(async () => {
   app = await startApp("--setup");
-}, 40000);
+});
 afterAll(async () => {
   await app?.close();
-}, 20000);
+});
 async function request(
   path: string,
   body?: unknown,
@@ -155,4 +155,4 @@ it("takes an untouched real App from offline choices to saved configuration and 
       expect((await invalid.json()).error.code).toBe("request_invalid");
     }
   }
-}, 30000);
+});

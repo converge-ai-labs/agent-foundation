@@ -16,8 +16,27 @@ export function scheduleRefresh(
   delayMs = 200,
   source: RefreshSource = "action",
 ) {
+  scheduleRefreshes(client, [{ matches, delayMs }], source);
+}
+
+export type RefreshRequest = {
+  matches: (query: Query) => boolean;
+  delayMs: number;
+};
+
+export function scheduleRefreshes(
+  client: QueryClient,
+  requests: readonly RefreshRequest[],
+  source: RefreshSource,
+) {
+  if (!requests.length) return;
   const cache = client.getQueryCache();
-  for (const query of cache.getAll().filter(matches)) {
+  for (const query of cache.getAll()) {
+    let delayMs = Infinity;
+    for (const request of requests)
+      if (request.delayMs < delayMs && request.matches(query))
+        delayMs = request.delayMs;
+    if (delayMs === Infinity) continue;
     const [kind, , section, continuation] = query.queryKey;
     // Exact saved sources do not change on reconnect, lifecycle or configuration
     // hints. Detail owns cutover to a new source; failed reads remain retryable.
@@ -103,6 +122,18 @@ export function refreshThread(
   executionId?: string | null,
   source: RefreshSource = "action",
 ) {
+  scheduleRefreshes(
+    client,
+    [threadRefresh(threadId, reason, executionId)],
+    source,
+  );
+}
+
+export function threadRefresh(
+  threadId: string,
+  reason: ThreadRefresh,
+  executionId?: string | null,
+): RefreshRequest {
   const sections: Record<ThreadRefresh, readonly string[]> = {
     reconcile: [],
     configuration: ["detail", "configuration", "skills", "acp-options"],
@@ -135,9 +166,8 @@ export function refreshThread(
     children: ["work", "children", "child-review", "tool-executions"],
     work: ["work"],
   };
-  scheduleRefresh(
-    client,
-    (query) => {
+  return {
+    matches: (query) => {
       const [kind, id, section, root] = query.queryKey;
       // Collection changes are coalesced into scoped activity lookups by summary.
       if (kind === "threads") return false;
@@ -154,7 +184,26 @@ export function refreshThread(
         (reason === "reconcile" || sections[reason].includes(String(section)))
       );
     },
-    reason === "lifecycle" ? 25 : 200,
-    source,
-  );
+    delayMs: reason === "lifecycle" ? 25 : 200,
+  };
+}
+
+// Root tool lists can also inspect a child owner. Background work, unanswered
+// questions and exact output use tagged keys for the owning thread instead.
+export function toolExecutionRefresh(owner: string): RefreshRequest {
+  return {
+    delayMs: 200,
+    matches(query) {
+      const [kind, root, section, target] = query.queryKey;
+      if (kind !== "thread" || section !== "tool-executions") return false;
+      switch (target) {
+        case "background":
+        case "open-questions":
+        case "output":
+          return root === owner;
+        default:
+          return (target ?? root) === owner;
+      }
+    },
+  };
 }

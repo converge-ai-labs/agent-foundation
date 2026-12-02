@@ -41,12 +41,12 @@ Use the [Realtime API (Alpha)](realtime.md) on a `control` or `all` replica. Sel
 
 ## Submit a message
 
-Send follow-ups to `POST /api/v1/threads/{thread_id}/inbox` with `agent_id`, `payload`, optional `delivery`, and a fresh `Idempotency-Key`:
+Send follow-ups to `POST /api/v1/threads/{thread_id}/inbox` with `agent_id`, `input`, optional `delivery`, and a fresh `Idempotency-Key`:
 
-- **`delivery: "steer"` (default):** Joins an active compatible run at the next model boundary (or starts a run if idle).
+- **`delivery: "steer"` (default):** Joins a compatible active run. An incompatible agent, revision, or options returns HTTP 409 with `reason: "steer_incompatible"`; use `next_run` to start a separate run. On an idle thread, a steer can start a run.
 - **`delivery: "next_run"`:** Waits in the inbox to start a separate run after the current run finishes.
 
-Manage queued `pending` entries with the thread's `If-Match` via `PATCH` / `DELETE /api/v1/threads/{thread_id}/inbox/{entry_id}` and `PUT .../inbox/order`. Pass one-run overrides or request caps via `options`:
+A pending entry with `blocked_by_run_id` names the run that is waiting or has paused the thread. Manage queued `pending` entries with the thread's `If-Match` via `PATCH` / `DELETE /api/v1/threads/{thread_id}/inbox/{entry_id}` and `PUT .../inbox/order`. Pass one-run overrides or request caps via `options`:
 
 ```json
 {
@@ -107,7 +107,7 @@ Approval actions are `{"action": "approve"}` or `{"action": "deny", "reason": ".
 
 | Goal                                       | Endpoint                                                          |
 | ------------------------------------------ | ----------------------------------------------------------------- |
-| Stop an active or queued run               | `POST /api/v1/runs/{run_id}/interrupt`                            |
+| Stop an active or queued run               | `POST /api/v1/runs/{run_id}/cancel`                               |
 | Branch into a new thread from an ended run | `POST /api/v1/runs/{run_id}/fork` (`fresh_environments` optional) |
 | Permanently close a thread                 | `POST /api/v1/threads/{thread_id}/archive` (`If-Match` required)  |
 

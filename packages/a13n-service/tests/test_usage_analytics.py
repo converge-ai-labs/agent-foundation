@@ -584,7 +584,7 @@ async def test_context_usage_selects_main_call_and_current_capacity(service, scr
             "kind": "message",
             "delivery": "next_run",
             "agent_id": agent["id"],
-            "payload": {"content": [{"type": "text", "text": "Next round"}]},
+            "input": {"content": [{"type": "text", "text": "Next round"}]},
             "options": {"overrides": {"model_characteristics": {"context_window_tokens": 32000}}},
         },
     )

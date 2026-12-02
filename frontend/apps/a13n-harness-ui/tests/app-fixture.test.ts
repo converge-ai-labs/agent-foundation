@@ -25,58 +25,83 @@ function serverFixture() {
     server.signalCode = signal;
     server.emit("exit", code, signal);
   };
-  const ready = () => server.stdout.write('{"origin":"http://fixture"}\n');
-  return { server, exit, ready };
+  const close = () => server.emit("close", server.exitCode, server.signalCode);
+  const ready = () =>
+    server.stdout.write(
+      '{"origin":"http://fixture","native_root":"native","fixture_root":"root"}\n',
+    );
+  return { server, exit, close, ready };
 }
 
-it("accepts graceful App shutdown", async () => {
-  const { server, exit, ready } = serverFixture();
+it("accepts graceful App shutdown and stops only once", async () => {
+  const { server, exit, close, ready } = serverFixture();
   const started = startApp();
   ready();
   const app = await started;
-  server.stdin.on("finish", () => exit(0));
-  await expect(app.close()).resolves.toBeUndefined();
+  const stop = vi.spyOn(server.stdin, "end");
+  server.stdin.on("finish", () => {
+    exit(0);
+    close();
+  });
+  await Promise.all([app.close(), app.close()]);
+  expect(stop).toHaveBeenCalledOnce();
 });
 
-it("reports an App that already exited abnormally with stderr", async () => {
-  const { server, exit, ready } = serverFixture();
+it("reports an App that already exited abnormally with stderr after exit", async () => {
+  const { server, exit, close, ready } = serverFixture();
   const started = startApp();
   ready();
   const app = await started;
-  server.stderr.write("cleanup failed");
   exit(1);
-  await expect(app.close()).rejects.toThrow(
-    "code=1, signal=null): cleanup failed",
+  const stopped = expect(app.close()).rejects.toThrow(
+    /code=1, signal=null\)[\s\S]*cleanup failed/,
   );
+  server.stderr.write("cleanup failed");
+  close();
+  await stopped;
 });
 
-it("fails teardown when its shutdown watchdog must kill the App", async () => {
+it("kills a stalled startup, then reports the startup and cleanup failure with drained stderr", async () => {
   vi.useFakeTimers();
-  const { server, exit, ready } = serverFixture();
+  const { server, exit, close } = serverFixture();
   const kill = vi.spyOn(server, "kill").mockImplementation(() => {
     exit(null, "SIGKILL");
     return true;
   });
-  const started = startApp();
-  ready();
-  const app = await started;
-  const closed = expect(app.close()).rejects.toThrow("signal=SIGKILL");
-  await vi.advanceTimersByTimeAsync(15000);
-  await closed;
+  const started = expect(startApp()).rejects.toThrow(
+    /startup timed out[\s\S]*Cleanup failed:[\s\S]*SIGKILL[\s\S]*migration still running/,
+  );
+  await vi.advanceTimersByTimeAsync(37000);
   expect(kill).toHaveBeenCalledWith("SIGKILL");
+  server.stderr.write("migration still running");
+  close();
+  await started;
+  expect(vi.getTimerCount()).toBe(0);
 });
 
-it("preserves the startup failure when cleanup also fails", async () => {
-  const { server, exit } = serverFixture();
-  const started = startApp();
-  server.stderr.write("startup failed");
-  exit(2);
-  const error = await started.catch((error: unknown) => error);
-  expect(error).toBeInstanceOf(AggregateError);
-  expect((error as AggregateError).errors.map(String)).toEqual([
-    expect.stringContaining("Test App exited (2): startup failed"),
-    expect.stringContaining(
-      "Test App shutdown failed (code=2, signal=null): startup failed",
-    ),
-  ]);
+it("reports a missing Python executable", async () => {
+  const { server } = serverFixture();
+  const started = expect(startApp()).rejects.toThrow(
+    /Could not start Test App with .*ENOENT/,
+  );
+  server.emit("error", new Error("spawn ENOENT"));
+  server.emit("close", -2, null);
+  await started;
+});
+
+it("reports invalid readiness JSON without letting the line handler crash", async () => {
+  const { server, exit, close } = serverFixture();
+  server.stdin.on("finish", () => {
+    server.stdin.emit(
+      "error",
+      Object.assign(new Error("closed pipe"), { code: "EPIPE" }),
+    );
+    exit(0);
+    close();
+  });
+  const started = expect(startApp()).rejects.toThrow(
+    "Invalid Test App readiness JSON",
+  );
+  server.stdout.write("{broken}\n");
+  await started;
 });

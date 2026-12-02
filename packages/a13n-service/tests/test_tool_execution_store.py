@@ -193,7 +193,7 @@ async def test_original_invocation_survives_run_and_another_runtime_reads_result
         assert len(await _deliver(service.runtime)) == 1
         entries = await runs_kit.inbox(service, lease.thread_id)
         assert entries[-1]["kind"] == "tool_result"
-        assert entries[-1]["payload"]["execution_id"] == record.execution_id
+        assert entries[-1]["input"]["execution_id"] == record.execution_id
         assert not (await second.result(lease.thread_id, record.execution_id)).record.delivery_acknowledged
         async with transaction(service.runtime.storage) as session:
             row = await session.get_one(ToolExecutionRow, record.execution_id)
@@ -476,7 +476,7 @@ async def test_service_retains_real_mcp_call_after_run_seals(
             assert calls == 1
             if handoff == "steer":
                 assert any(
-                    entry["status"] == "consumed" and "continue now" in str(entry["payload"])
+                    entry["status"] == "consumed" and "continue now" in str(entry["input"])
                     for entry in await runs_kit.inbox(service, lease.thread_id)
                 )
             finish.set()

@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import sqlite3
 from collections.abc import AsyncGenerator, Callable
-from contextlib import asynccontextmanager, closing
+from contextlib import asynccontextmanager, closing, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol, cast
@@ -13,7 +14,7 @@ from alembic.util.exc import CommandError
 from anyio import CancelScope, Lock, Semaphore, fail_after, move_on_after, to_thread
 from anyio.lowlevel import checkpoint_if_cancelled
 from sqlalchemy import URL, event, text
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import OperationalError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import AsyncAdaptedQueuePool
 
@@ -46,8 +47,14 @@ class DatabaseSessions(async_sessionmaker[AsyncSession]):
 
     def __init__(self, engine: AsyncEngine) -> None:
         super().__init__(engine, expire_on_commit=False, autoflush=False)
+        capacity = _POOL_SIZE + _MAX_OVERFLOW
+        if capacity < 1:
+            raise ValueError("Database pool capacity must be at least 1.")
         self.write_lock = Lock()
-        self.connection_slots = Semaphore(_POOL_SIZE + _MAX_OVERFLOW)
+        self._dedicated_writer_slot = capacity > 1
+        # Reserve one pool slot for the serialized writer when capacity allows;
+        # a single-connection pool shares its lone slot between reads and writes.
+        self.read_slots = Semaphore(capacity - 1 if self._dedicated_writer_slot else 1)
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,19 +111,23 @@ async def open_database(path: Path, settings: StorageSettings) -> AsyncGenerator
 
 
 @asynccontextmanager
+async def _admitted_session(factory: DatabaseSessions) -> AsyncGenerator[AsyncSession]:
+    # Shield driver I/O through connection return, never admission waits.
+    with CancelScope(shield=True):
+        session = factory()
+        try:
+            yield session
+        finally:
+            await session.close()
+
+
+@asynccontextmanager
 async def short_session(factory: DatabaseSessions) -> AsyncGenerator[AsyncSession]:
-    """Own one short session and return its connection before cancellation propagates."""
+    """Own one short read session and return its connection before cancellation propagates."""
 
     await checkpoint_if_cancelled()
-    async with factory.connection_slots:
-        # Repeated AnyIO cancellation during aiosqlite I/O can interrupt driver
-        # invalidation itself. Shield only admitted work, never admission waits.
-        with CancelScope(shield=True):
-            session = factory()
-            try:
-                yield session
-            finally:
-                await session.close()
+    async with factory.read_slots, _admitted_session(factory) as session:
+        yield session
 
 
 @asynccontextmanager
@@ -124,18 +135,27 @@ async def transaction(factory: DatabaseSessions) -> AsyncGenerator[AsyncSession]
     """Own one short transaction and its session through commit or rollback."""
 
     await checkpoint_if_cancelled()
-    # SQLite has one writer. Queue locally before checking out a connection,
-    # leaving the pool available to readers and cancelled waiters free to exit.
-    # BEGIN IMMEDIATE still arbitrates writers from other App processes.
-    async with factory.write_lock, short_session(factory) as session:
-        await session.execute(text("BEGIN IMMEDIATE"))
-        try:
-            yield session
-        except BaseException:
-            await session.rollback()
-            raise
-        else:
-            await session.commit()
+    # Queue locally before checking out a connection; BEGIN IMMEDIATE arbitrates other Apps.
+    async with factory.write_lock:
+        await checkpoint_if_cancelled()
+        slot = nullcontext() if factory._dedicated_writer_slot else factory.read_slots
+        async with slot, _admitted_session(factory) as session:
+            await session.execute(text("BEGIN IMMEDIATE"))
+            try:
+                yield session
+            except BaseException:
+                await session.rollback()
+                raise
+            else:
+                await session.commit()
+
+
+def is_sqlite_busy(error: OperationalError) -> bool:
+    """Recognize SQLite contention, including extended BUSY and LOCKED codes."""
+    return isinstance(error.orig, sqlite3.OperationalError) and getattr(error.orig, "sqlite_errorcode", 0) & 0xFF in (
+        sqlite3.SQLITE_BUSY,
+        sqlite3.SQLITE_LOCKED,
+    )
 
 
 async def check_database(database: Database, *, timeout_seconds: float = 20.0) -> None:

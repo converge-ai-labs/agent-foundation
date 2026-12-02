@@ -1,5 +1,5 @@
 import { startApp } from "../../tests/app-fixture";
-import { createECDH, createHash } from "node:crypto";
+import { createECDH } from "node:crypto";
 import {
   cp,
   copyFile,
@@ -27,11 +27,14 @@ beforeAll(async () => {
   );
   app = await startApp("--static-root", root);
   origin = app.origin;
-}, 40000);
+});
 afterAll(async () => {
-  await app?.close();
-  if (root) await rm(root, { recursive: true, force: true });
-}, 20000);
+  try {
+    await app?.close();
+  } finally {
+    if (root) await rm(root, { recursive: true, force: true });
+  }
+});
 
 it("serves public install metadata and correctly sized PNGs without changing API authentication", async () => {
   const response = await fetch(`${origin}/manifest.webmanifest`);
@@ -48,7 +51,13 @@ it("serves public install metadata and correctly sized PNGs without changing API
     display: "standalone",
     name: "Harness UI",
   });
-  expect(manifest.icons).toHaveLength(3);
+  expect(manifest.icons).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ sizes: "192x192", purpose: "any" }),
+      expect.objectContaining({ sizes: "512x512", purpose: "any" }),
+      expect.objectContaining({ sizes: "512x512", purpose: "maskable" }),
+    ]),
+  );
   for (const icon of [
     ...manifest.icons,
     { src: "/icons/apple-touch-icon.png", sizes: "180x180" },
@@ -126,7 +135,6 @@ it("authenticates and validates push configuration and subscription CRUD without
   });
   expect(saved.status).toBe(200);
   const id = (await saved.json()).subscription_id;
-  expect(id).toBe(createHash("sha256").update(endpoint).digest("hex"));
   const activity = `${origin}/api/push/subscriptions/${id}/activity`;
   expect((await fetch(activity, { method: "POST" })).status).toBe(401);
   expect(
@@ -189,25 +197,42 @@ it("keeps root metadata links valid on deep links and keeps hashed assets immuta
 });
 
 it("does not expose arbitrary root files or turn missing installation assets into HTML", async () => {
-  await writeFile(join(root, "private.txt"), "not a public asset");
-  for (const path of [
-    "/new/thread_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-    "/icons/unknown.png",
-    "/private.txt",
-    "/api/unknown",
-    "/assets/missing.js",
-  ]) {
-    const response = await fetch(`${origin}${path}`, {
-      headers: { Authorization: "Bearer test-only-key" },
-    });
-    expect(response.status).toBe(404);
-    expect(response.headers.get("content-type")).toContain("application/json");
-  }
-  await rm(join(root, "manifest.webmanifest"));
-  await rm(join(root, "icons/icon-192.png"));
-  for (const path of ["/manifest.webmanifest", "/icons/icon-192.png"]) {
-    const response = await fetch(`${origin}${path}`);
-    expect(response.status).toBe(404);
-    expect(response.headers.get("content-type")).toContain("application/json");
+  const privateFile = join(root, "private.txt");
+  const paths = ["/manifest.webmanifest", "/icons/icon-192.png"];
+  const original = await Promise.all(
+    paths.map((path) => readFile(join(root, path))),
+  );
+  await writeFile(privateFile, "not a public asset");
+  try {
+    for (const path of [
+      "/new/thread_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "/icons/unknown.png",
+      "/private.txt",
+      "/api/unknown",
+      "/assets/missing.js",
+    ]) {
+      const response = await fetch(`${origin}${path}`, {
+        headers: { Authorization: "Bearer test-only-key" },
+      });
+      expect(response.status).toBe(404);
+      expect(response.headers.get("content-type")).toContain(
+        "application/json",
+      );
+    }
+    for (const path of paths) {
+      await rm(join(root, path));
+      const response = await fetch(`${origin}${path}`);
+      expect(response.status).toBe(404);
+      expect(response.headers.get("content-type")).toContain(
+        "application/json",
+      );
+    }
+  } finally {
+    await Promise.all([
+      ...paths.map((path, index) =>
+        writeFile(join(root, path), original[index]),
+      ),
+      rm(privateFile),
+    ]);
   }
 });

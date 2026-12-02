@@ -57,7 +57,7 @@ from a13n_harness_ui.surfaces import (
     QuestionView,
     ReviewView,
     RootActivityState,
-    RootOperationView,
+    RootOperationSummary,
     SelectableResourceSummary,
     SkillCatalogItemView,
     SkillCatalogView,
@@ -238,7 +238,7 @@ class TerminalProjectionService:
             return ()
         thread_ids = tuple(item.thread_id for item in records)
         threads = await self._threads.summarize_records(records)
-        latest = await self._root_runs.latest_many(thread_ids)
+        latest = await self._root_runs.latest_summaries(thread_ids)
         counts, running = await self._store.child_executions.status_counts_for_roots(thread_ids)
         active_child_ids = await self._children.active_execution_ids()
 
@@ -873,7 +873,7 @@ def _pending_summary(value: DeferredToolRequests | None) -> PendingDecisionSumma
 def _latest_activity(
     thread: ThreadSummary,
     decision: PendingDecisionSummary | None,
-    operation: RootOperationView | None,
+    operation: RootOperationSummary | None,
     children: ChildStatusCounts,
     retained: ActivitySummary | None,
 ) -> ActivitySummary | None:
@@ -886,7 +886,7 @@ def _latest_activity(
         if operation.failure is not None:
             return ActivitySummary(
                 kind="failure",
-                text=operation.failure.message[:2048],
+                text=operation.failure.message,
                 occurred_at=operation.completed_at,
             )
         return ActivitySummary(

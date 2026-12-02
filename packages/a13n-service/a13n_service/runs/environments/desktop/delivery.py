@@ -99,7 +99,7 @@ async def eligible(session: AsyncSession, runtime: Runtime, registration: Deskto
 
 async def require_notices(session: AsyncSession, runtime: Runtime, entries: Sequence[InboxEntryRow]) -> None:
     registrations = {
-        entry.id: await session.get(DesktopBlockedRow, entry.payload["registration_id"]) for entry in entries
+        entry.id: await session.get(DesktopBlockedRow, entry.input["registration_id"]) for entry in entries
     }
     await lock_targets(session, [item for item in registrations.values() if item is not None])
     for entry in entries:

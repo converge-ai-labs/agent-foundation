@@ -159,5 +159,8 @@ def test_citations_are_scoped_to_inline_child_even_with_matching_native_id():
     )
     assert delta.item is not None
     root, child = fold.items.values()
-    assert "citations" not in root.content and child.id == delta.item.id
+    from a13n_stream_protocol.display import ItemUpdate
+
+    [change] = delta.item.changes
+    assert isinstance(change, ItemUpdate) and "citations" not in root.content and child.id == change.id
     assert child.content["citations"][0]["sources"][0]["url"] == "https://example.com"

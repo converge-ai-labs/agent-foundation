@@ -613,6 +613,8 @@ jobs:
         run: >-
           uv run --locked --no-sync python -m pytest -n 4 --dist loadgroup --durations=20 --junitxml=test-results/ui-native.xml
           packages/a13n-harness-ui/tests/test_entrypoint.py
+          packages/a13n-harness-ui/tests/test_acp.py::test_acp_stdio_wire
+          packages/a13n-harness-ui/tests/test_acp_transport.py::test_windows_stdio_pipe_transport
           packages/a13n-harness-ui/tests/test_external_editor.py
           packages/a13n-harness-ui/tests/test_thread_files.py
           packages/a13n-harness-ui/tests/test_checkpoint_pruning.py

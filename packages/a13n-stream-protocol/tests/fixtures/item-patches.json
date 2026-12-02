@@ -1,0 +1,2113 @@
+[
+  {
+    "run_id": "run",
+    "attempt": 2,
+    "full_content": false,
+    "steps": [
+      {
+        "event": {
+          "type": "CUSTOM",
+          "name": "a13n.harness.lifecycle",
+          "value": {
+            "event": {
+              "payload": {
+                "type": "model_request_started"
+              }
+            }
+          },
+          "timestamp": 1700000000000
+        },
+        "patch": {
+          "changes": [
+            {
+              "op": "create",
+              "item": {
+                "id": "itm_65f91c9028f85faf17ae80c8c20261b1",
+                "ordinal": 1,
+                "kind": "observation",
+                "state": "completed",
+                "first_stream_id": "2-1",
+                "last_stream_id": "2-1",
+                "started_at": "2023-11-14T22:13:20Z",
+                "ended_at": "2023-11-14T22:13:20Z",
+                "content": {
+                  "name": "a13n.harness.lifecycle",
+                  "value": {
+                    "event": {
+                      "payload": {
+                        "type": "model_request_started"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      {
+        "event": {
+          "type": "CUSTOM",
+          "name": "a13n.input.user",
+          "value": {
+            "event": {
+              "message_id": "user",
+              "content": "Question",
+              "source": "user"
+            }
+          },
+          "timestamp": 1700000000001
+        },
+        "patch": {
+          "changes": [
+            {
+              "op": "create",
+              "item": {
+                "id": "itm_431de69745d869393b82c0e3755bbb44",
+                "ordinal": 2,
+                "kind": "text_message",
+                "state": "completed",
+                "first_stream_id": "2-2",
+                "last_stream_id": "2-2",
+                "started_at": "2023-11-14T22:13:20.001000Z",
+                "ended_at": "2023-11-14T22:13:20.001000Z",
+                "content": {
+                  "messageId": "user",
+                  "role": "user",
+                  "text": "Question",
+                  "input_source": "user",
+                  "input_group": null
+                }
+              }
+            }
+          ]
+        }
+      },
+      {
+        "event": {
+          "type": "CUSTOM",
+          "name": "a13n.input.media",
+          "value": {
+            "event": {
+              "message_id": "media",
+              "content": [
+                {
+                  "type": "image",
+                  "url": "asset://image"
+                }
+              ],
+              "source": "steering",
+              "input_id": "input"
+            }
+          },
+          "timestamp": 1700000000002
+        },
+        "patch": {
+          "changes": [
+            {
+              "op": "create",
+              "item": {
+                "id": "itm_487908cff6b55affa66d283bf3250784",
+                "ordinal": 3,
+                "kind": "text_message",
+                "state": "completed",
+                "first_stream_id": "2-3",
+                "last_stream_id": "2-3",
+                "started_at": "2023-11-14T22:13:20.002000Z",
+                "ended_at": "2023-11-14T22:13:20.002000Z",
+                "content": {
+                  "messageId": "media",
+                  "role": "user",
+                  "input_media": [
+                    {
+                      "type": "image",
+                      "url": "asset://image"
+                    }
+                  ],
+                  "input_source": "steering",
+                  "input_group": "input"
+                }
+              }
+            }
+          ]
+        }
+      },
+      {
+        "event": {
+          "type": "TEXT_MESSAGE_START",
+          "messageId": "m",
+          "role": "assistant",
+          "metadata": {
+            "display": true
+          },
+          "timestamp": 1700000000003
+        },
+        "patch": {
+          "changes": [
+            {
+              "op": "create",
+              "item": {
+                "id": "itm_34b1c47b6338df3d761051e4181751d5",
+                "ordinal": 4,
+                "kind": "text_message",
+                "state": "in_progress",
+                "first_stream_id": "2-4",
+                "last_stream_id": "2-4",
+                "started_at": "2023-11-14T22:13:20.003000Z",
+                "ended_at": null,
+                "content": {
+                  "messageId": "m",
+                  "role": "assistant",
+                  "metadata": {
+                    "display": true
+                  },
+                  "responseGroup": "run:2:1"
+                }
+              }
+            }
+          ]
+        }
+      },
+      {
+        "event": {
+          "type": "TEXT_MESSAGE_CONTENT",
+          "messageId": "m",
+          "delta": "Hello 🐍",
+          "timestamp": 1700000000004
+        },
+        "patch": {
+          "changes": [
+            {
+              "op": "update",
+              "id": "itm_34b1c47b6338df3d761051e4181751d5",
+              "fields": {
+                "last_stream_id": "2-5"
+              },
+              "set": {
+                "text": "Hello 🐍"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "event": {
+          "type": "REASONING_MESSAGE_START",
+          "messageId": "r",
+          "subagentRunId": "child",
+          "timestamp": 1700000000005
+        },
+        "patch": {
+          "changes": [
+            {
+              "op": "create",
+              "item": {
+                "id": "itm_91adf4740ce16b799dedb4903d6dd045",
+                "ordinal": 5,
+                "kind": "reasoning_message",
+                "state": "in_progress",
+                "first_stream_id": "2-6",
+                "last_stream_id": "2-6",
+                "started_at": "2023-11-14T22:13:20.005000Z",
+                "ended_at": null,
+                "content": {
+                  "messageId": "r",
+                  "subagentRunId": "child"
+                }
+              }
+            }
+          ]
+        }
+      },
+      {
+        "event": {
+          "type": "REASONING_MESSAGE_CONTENT",
+          "messageId": "r",
+          "subagentRunId": "child",
+          "delta": "Think",
+          "timestamp": 1700000000006
+        },
+        "patch": {
+          "changes": [
+            {
+              "op": "update",
+              "id": "itm_91adf4740ce16b799dedb4903d6dd045",
+              "fields": {
+                "last_stream_id": "2-7"
+              },
+              "set": {
+                "text": "Think"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "event": {
+          "type": "TOOL_CALL_START",
+          "toolCallId": "t",
+          "toolCallName": "search",
+          "timestamp": 1700000000007
+        },
+        "patch": {
+          "changes": [
+            {
+              "op": "create",
+              "item": {
+                "id": "itm_a22095e4994eb7e68751b61bcfc68f61",
+                "ordinal": 6,
+                "kind": "tool_call",
+                "state": "in_progress",
+                "first_stream_id": "2-8",
+                "last_stream_id": "2-8",
+                "started_at": "2023-11-14T22:13:20.007000Z",
+                "ended_at": null,
+                "content": {
+                  "toolCallId": "t",
+                  "toolCallName": "search",
+                  "responseGroup": "run:2:1"
+                }
+              }
+            }
+          ]
+        }
+      },
+      {
+        "event": {
+          "type": "TOOL_CALL_ARGS",
+          "toolCallId": "t",
+          "delta": "{\"q\":",
+          "timestamp": 1700000000008
+        },
+        "patch": {
+          "changes": [
+            {
+              "op": "update",
+              "id": "itm_a22095e4994eb7e68751b61bcfc68f61",
+              "fields": {
+                "last_stream_id": "2-9"
+              },
+              "set": {
+                "arguments": "{\"q\":"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "event": {
+          "type": "CUSTOM",
+          "name": "a13n.stream.fragment",
+          "value": {
+            "id": "f",
+            "index": 0,
+            "count": 2,
+            "data": "{\"type\": \"CUSTOM\", \"name\": \"a13n.co"
+          },
+          "timestamp": 1700000000009
+        },
+        "patch": null
+      },
+      {
+        "event": {
+          "type": "CUSTOM",
+          "name": "a13n.stream.fragment",
+          "value": {
+            "id": "f",
+            "index": 1,
+            "count": 2,
+            "data": "ntext.compaction_summary\", \"value\": {\"event\": {\"summary\": \"Keep this summary\"}}}"
+          },
+          "timestamp": 1700000000010
+        },
+        "patch": {
+          "changes": [
+            {
+              "op": "create",
+              "item": {
+                "id": "itm_450571ed7c9766a075e7a0dc9b26b859",
+                "ordinal": 7,
+                "kind": "observation",
+                "state": "completed",
+                "first_stream_id": "2-11",
+                "last_stream_id": "2-11",
+                "started_at": "2023-11-14T22:13:20.010000Z",
+                "ended_at": "2023-11-14T22:13:20.010000Z",
+                "content": {
+                  "name": "a13n.context.compaction_summary",
+                  "value": {
+                    "event": {
+                      "summary": "Keep this summary"
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      {
+        "event": {
+          "type": "CUSTOM",
+          "name": "a13n.pydantic_ai.part_delta",
+          "value": {
+            "thread_id": "thread",
+            "run_id": "run",
+            "sequence": 11,
+            "event": {
+              "index": 1,
+              "delta": {
+                "part_delta_kind": "tool_call",
+                "args_delta": "{\"q\":"
+              }
+            }
+          },
+          "timestamp": 1700000000011
+        },
+        "patch": {
+          "changes": [
+            {
+              "op": "create",
+              "item": {
+                "id": "itm_394bda20bbc545817493febe30009794",
+                "ordinal": 8,
+                "kind": "observation",
+                "state": "completed",
+                "first_stream_id": "2-12",
+                "last_stream_id": "2-12",
+                "started_at": "2023-11-14T22:13:20.011000Z",
+                "ended_at": "2023-11-14T22:13:20.011000Z",
+                "content": {
+                  "name": "a13n.pydantic_ai.part_delta",
+                  "value": {
+                    "thread_id": "thread",
+                    "run_id": "run",
+                    "sequence": 11,
+                    "event": {
+                      "index": 1,
+                      "delta": {
+                        "part_delta_kind": "tool_call",
+                        "args_delta": "{\"q\":"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      {
+        "event": {
+          "type": "CUSTOM",
+          "name": "a13n.pydantic_ai.part_delta",
+          "value": {
+            "thread_id": "thread",
+            "run_id": "run",
+            "sequence": 12,
+            "event": {
+              "index": 1,
+              "delta": {
+                "part_delta_kind": "tool_call",
+                "args_delta": "\"查\"}"
+              }
+            }
+          },
+          "timestamp": 1700000000012
+        },
+        "patch": {
+          "changes": [
+            {
+              "op": "update",
+              "id": "itm_394bda20bbc545817493febe30009794",
+              "fields": {
+                "last_stream_id": "2-13"
+              },
+              "append": [
+                {
+                  "path": [
+                    "value",
+                    "event",
+                    "delta",
+                    "args_delta"
+                  ],
+                  "text": "\"查\"}"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "event": {
+          "type": "TEXT_MESSAGE_CONTENT",
+          "messageId": "m",
+          "delta": " world",
+          "timestamp": 1700000000013
+        },
+        "patch": {
+          "changes": [
+            {
+              "op": "update",
+              "id": "itm_34b1c47b6338df3d761051e4181751d5",
+              "fields": {
+                "last_stream_id": "2-14"
+              },
+              "append": [
+                {
+                  "path": [
+                    "text"
+                  ],
+                  "text": " world"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "event": {
+          "type": "TEXT_MESSAGE_END",
+          "messageId": "m",
+          "timestamp": 1700000000014
+        },
+        "patch": {
+          "changes": [
+            {
+              "op": "update",
+              "id": "itm_34b1c47b6338df3d761051e4181751d5",
+              "fields": {
+                "state": "completed",
+                "last_stream_id": "2-15",
+                "ended_at": "2023-11-14T22:13:20.014000Z"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "event": {
+          "type": "REASONING_MESSAGE_END",
+          "messageId": "r",
+          "subagentRunId": "child",
+          "timestamp": 1700000000015
+        },
+        "patch": {
+          "changes": [
+            {
+              "op": "update",
+              "id": "itm_91adf4740ce16b799dedb4903d6dd045",
+              "fields": {
+                "state": "completed",
+                "last_stream_id": "2-16",
+                "ended_at": "2023-11-14T22:13:20.015000Z"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "event": {
+          "type": "TOOL_CALL_ARGS",
+          "toolCallId": "t",
+          "delta": "\"query\"}",
+          "timestamp": 1700000000016
+        },
+        "patch": {
+          "changes": [
+            {
+              "op": "update",
+              "id": "itm_a22095e4994eb7e68751b61bcfc68f61",
+              "fields": {
+                "last_stream_id": "2-17"
+              },
+              "append": [
+                {
+                  "path": [
+                    "arguments"
+                  ],
+                  "text": "\"query\"}"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "event": {
+          "type": "TOOL_CALL_END",
+          "toolCallId": "t",
+          "timestamp": 1700000000017
+        },
+        "patch": {
+          "changes": [
+            {
+              "op": "update",
+              "id": "itm_a22095e4994eb7e68751b61bcfc68f61",
+              "fields": {
+                "last_stream_id": "2-18"
+              },
+              "set": {
+                "arguments_complete": true
+              }
+            }
+          ]
+        }
+      },
+      {
+        "event": {
+          "type": "TOOL_CALL_RESULT",
+          "toolCallId": "t",
+          "content": [
+            {
+              "type": "image",
+              "url": "asset://result"
+            }
+          ],
+          "timestamp": 1700000000018
+        },
+        "patch": {
+          "changes": [
+            {
+              "op": "update",
+              "id": "itm_a22095e4994eb7e68751b61bcfc68f61",
+              "fields": {
+                "state": "completed",
+                "last_stream_id": "2-19",
+                "ended_at": "2023-11-14T22:13:20.018000Z"
+              },
+              "set": {
+                "result_parts": [
+                  {
+                    "type": "image",
+                    "url": "asset://result"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      },
+      {
+        "event": {
+          "type": "CUSTOM",
+          "name": "a13n.tool_images",
+          "value": {
+            "event": {
+              "tool_call_id": "t",
+              "images": [
+                {
+                  "path": "image.png"
+                }
+              ],
+              "unavailable": false
+            }
+          },
+          "timestamp": 1700000000019
+        },
+        "patch": {
+          "changes": [
+            {
+              "op": "update",
+              "id": "itm_a22095e4994eb7e68751b61bcfc68f61",
+              "fields": {
+                "last_stream_id": "2-20",
+                "ended_at": "2023-11-14T22:13:20.019000Z"
+              },
+              "set": {
+                "tool_images": [
+                  {
+                    "path": "image.png"
+                  }
+                ],
+                "tool_image_unavailable": false
+              }
+            }
+          ]
+        }
+      },
+      {
+        "event": {
+          "type": "CUSTOM",
+          "name": "a13n.harness-ui.mcp_apps",
+          "value": {
+            "event": {
+              "tool_call_id": "t",
+              "apps": [
+                {
+                  "app_id": "app"
+                }
+              ]
+            }
+          },
+          "timestamp": 1700000000020
+        },
+        "patch": {
+          "changes": [
+            {
+              "op": "update",
+              "id": "itm_a22095e4994eb7e68751b61bcfc68f61",
+              "fields": {
+                "last_stream_id": "2-21",
+                "ended_at": "2023-11-14T22:13:20.020000Z"
+              },
+              "set": {
+                "mcp_apps": [
+                  {
+                    "app_id": "app"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      },
+      {
+        "event": {
+          "type": "CUSTOM",
+          "name": "a13n.pydantic_ai.part_start",
+          "value": {
+            "event": {
+              "part": {
+                "part_kind": "builtin-tool-call",
+                "tool_call_id": "native",
+                "tool_name": "browse",
+                "args": {
+                  "query": "search",
+                  "options": [
+                    true,
+                    null
+                  ]
+                },
+                "provider_name": "p"
+              }
+            }
+          },
+          "subagentRunId": "child",
+          "timestamp": 1700000000021
+        },
+        "patch": {
+          "changes": [
+            {
+              "op": "create",
+              "item": {
+                "id": "itm_87631589d2e393911542dc41c58fe87a",
+                "ordinal": 9,
+                "kind": "tool_call",
+                "state": "in_progress",
+                "first_stream_id": "2-22",
+                "last_stream_id": "2-22",
+                "started_at": "2023-11-14T22:13:20.021000Z",
+                "ended_at": null,
+                "content": {
+                  "toolCallId": "native",
+                  "subagentRunId": "child",
+                  "provider": "p",
+                  "toolCallName": "browse",
+                  "arguments": "{\"query\":\"search\",\"options\":[true,null]}",
+                  "arguments_complete": true
+                }
+              }
+            }
+          ]
+        }
+      },
+      {
+        "event": {
+          "type": "CUSTOM",
+          "name": "a13n.pydantic_ai.part_end",
+          "value": {
+            "event": {
+              "part": {
+                "part_kind": "builtin-tool-return",
+                "tool_call_id": "native",
+                "tool_name": "browse",
+                "content": {
+                  "ok": true
+                },
+                "provider_name": "p"
+              }
+            }
+          },
+          "subagentRunId": "child",
+          "timestamp": 1700000000022
+        },
+        "patch": {
+          "changes": [
+            {
+              "op": "update",
+              "id": "itm_87631589d2e393911542dc41c58fe87a",
+              "fields": {
+                "state": "completed",
+                "last_stream_id": "2-23",
+                "ended_at": "2023-11-14T22:13:20.022000Z"
+              },
+              "set": {
+                "value": {
+                  "ok": true
+                },
+                "outcome": null,
+                "retry": false
+              }
+            }
+          ]
+        }
+      },
+      {
+        "event": {
+          "type": "CUSTOM",
+          "name": "a13n.text_citations",
+          "value": {
+            "event": {
+              "message_id": "m",
+              "citations": [
+                {
+                  "sources": [
+                    {
+                      "kind": "web",
+                      "url": "https://example.com/spec"
+                    }
+                  ],
+                  "anchor": {
+                    "kind": "content",
+                    "start": 0,
+                    "end": 2
+                  }
+                }
+              ]
+            }
+          }
+        },
+        "patch": {
+          "changes": [
+            {
+              "op": "update",
+              "id": "itm_34b1c47b6338df3d761051e4181751d5",
+              "fields": {
+                "last_stream_id": "2-24"
+              },
+              "set": {
+                "citations": [
+                  {
+                    "sources": [
+                      {
+                        "kind": "web",
+                        "url": "https://example.com/spec",
+                        "title": null,
+                        "excerpts": []
+                      }
+                    ],
+                    "anchor": {
+                      "kind": "content",
+                      "start": 0,
+                      "end": 2
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      },
+      {
+        "event": {
+          "type": "CUSTOM",
+          "name": "a13n.text_citations",
+          "value": {
+            "event": {
+              "message_id": "m",
+              "citations": [],
+              "replace": true
+            }
+          }
+        },
+        "patch": {
+          "changes": [
+            {
+              "op": "update",
+              "id": "itm_34b1c47b6338df3d761051e4181751d5",
+              "fields": {
+                "last_stream_id": "2-25"
+              },
+              "set": {
+                "citations": []
+              }
+            }
+          ]
+        }
+      },
+      {
+        "event": {
+          "type": "CUSTOM",
+          "name": "a13n.text_citations",
+          "value": {
+            "event": {
+              "message_id": "m",
+              "citations": [
+                {
+                  "sources": [
+                    {
+                      "kind": "web",
+                      "url": "https://example.com/spec"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        "patch": {
+          "changes": [
+            {
+              "op": "update",
+              "id": "itm_34b1c47b6338df3d761051e4181751d5",
+              "fields": {
+                "last_stream_id": "2-26"
+              },
+              "set": {
+                "citations": [
+                  {
+                    "sources": [
+                      {
+                        "kind": "web",
+                        "url": "https://example.com/spec",
+                        "title": null,
+                        "excerpts": []
+                      }
+                    ],
+                    "anchor": null
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      }
+    ],
+    "items": [
+      {
+        "id": "itm_65f91c9028f85faf17ae80c8c20261b1",
+        "ordinal": 1,
+        "kind": "observation",
+        "state": "completed",
+        "first_stream_id": "2-1",
+        "last_stream_id": "2-1",
+        "started_at": "2023-11-14T22:13:20Z",
+        "ended_at": "2023-11-14T22:13:20Z",
+        "content": {
+          "name": "a13n.harness.lifecycle",
+          "value": {
+            "event": {
+              "payload": {
+                "type": "model_request_started"
+              }
+            }
+          }
+        }
+      },
+      {
+        "id": "itm_431de69745d869393b82c0e3755bbb44",
+        "ordinal": 2,
+        "kind": "text_message",
+        "state": "completed",
+        "first_stream_id": "2-2",
+        "last_stream_id": "2-2",
+        "started_at": "2023-11-14T22:13:20.001000Z",
+        "ended_at": "2023-11-14T22:13:20.001000Z",
+        "content": {
+          "messageId": "user",
+          "role": "user",
+          "text": "Question",
+          "input_source": "user",
+          "input_group": null
+        }
+      },
+      {
+        "id": "itm_487908cff6b55affa66d283bf3250784",
+        "ordinal": 3,
+        "kind": "text_message",
+        "state": "completed",
+        "first_stream_id": "2-3",
+        "last_stream_id": "2-3",
+        "started_at": "2023-11-14T22:13:20.002000Z",
+        "ended_at": "2023-11-14T22:13:20.002000Z",
+        "content": {
+          "messageId": "media",
+          "role": "user",
+          "input_media": [
+            {
+              "type": "image",
+              "url": "asset://image"
+            }
+          ],
+          "input_source": "steering",
+          "input_group": "input"
+        }
+      },
+      {
+        "id": "itm_34b1c47b6338df3d761051e4181751d5",
+        "ordinal": 4,
+        "kind": "text_message",
+        "state": "completed",
+        "first_stream_id": "2-4",
+        "last_stream_id": "2-26",
+        "started_at": "2023-11-14T22:13:20.003000Z",
+        "ended_at": "2023-11-14T22:13:20.014000Z",
+        "content": {
+          "messageId": "m",
+          "role": "assistant",
+          "metadata": {
+            "display": true
+          },
+          "responseGroup": "run:2:1",
+          "text": "Hello 🐍 world",
+          "citations": [
+            {
+              "sources": [
+                {
+                  "kind": "web",
+                  "url": "https://example.com/spec",
+                  "title": null,
+                  "excerpts": []
+                }
+              ],
+              "anchor": null
+            }
+          ]
+        }
+      },
+      {
+        "id": "itm_91adf4740ce16b799dedb4903d6dd045",
+        "ordinal": 5,
+        "kind": "reasoning_message",
+        "state": "completed",
+        "first_stream_id": "2-6",
+        "last_stream_id": "2-16",
+        "started_at": "2023-11-14T22:13:20.005000Z",
+        "ended_at": "2023-11-14T22:13:20.015000Z",
+        "content": {
+          "messageId": "r",
+          "subagentRunId": "child",
+          "text": "Think"
+        }
+      },
+      {
+        "id": "itm_a22095e4994eb7e68751b61bcfc68f61",
+        "ordinal": 6,
+        "kind": "tool_call",
+        "state": "completed",
+        "first_stream_id": "2-8",
+        "last_stream_id": "2-21",
+        "started_at": "2023-11-14T22:13:20.007000Z",
+        "ended_at": "2023-11-14T22:13:20.020000Z",
+        "content": {
+          "toolCallId": "t",
+          "toolCallName": "search",
+          "responseGroup": "run:2:1",
+          "arguments": "{\"q\":\"query\"}",
+          "arguments_complete": true,
+          "result_parts": [
+            {
+              "type": "image",
+              "url": "asset://result"
+            }
+          ],
+          "tool_images": [
+            {
+              "path": "image.png"
+            }
+          ],
+          "tool_image_unavailable": false,
+          "mcp_apps": [
+            {
+              "app_id": "app"
+            }
+          ]
+        }
+      },
+      {
+        "id": "itm_450571ed7c9766a075e7a0dc9b26b859",
+        "ordinal": 7,
+        "kind": "observation",
+        "state": "completed",
+        "first_stream_id": "2-11",
+        "last_stream_id": "2-11",
+        "started_at": "2023-11-14T22:13:20.010000Z",
+        "ended_at": "2023-11-14T22:13:20.010000Z",
+        "content": {
+          "name": "a13n.context.compaction_summary",
+          "value": {
+            "event": {
+              "summary": "Keep this summary"
+            }
+          }
+        }
+      },
+      {
+        "id": "itm_394bda20bbc545817493febe30009794",
+        "ordinal": 8,
+        "kind": "observation",
+        "state": "completed",
+        "first_stream_id": "2-12",
+        "last_stream_id": "2-13",
+        "started_at": "2023-11-14T22:13:20.011000Z",
+        "ended_at": "2023-11-14T22:13:20.011000Z",
+        "content": {
+          "name": "a13n.pydantic_ai.part_delta",
+          "value": {
+            "thread_id": "thread",
+            "run_id": "run",
+            "sequence": 11,
+            "event": {
+              "index": 1,
+              "delta": {
+                "part_delta_kind": "tool_call",
+                "args_delta": "{\"q\":\"查\"}"
+              }
+            }
+          }
+        }
+      },
+      {
+        "id": "itm_87631589d2e393911542dc41c58fe87a",
+        "ordinal": 9,
+        "kind": "tool_call",
+        "state": "completed",
+        "first_stream_id": "2-22",
+        "last_stream_id": "2-23",
+        "started_at": "2023-11-14T22:13:20.021000Z",
+        "ended_at": "2023-11-14T22:13:20.022000Z",
+        "content": {
+          "toolCallId": "native",
+          "subagentRunId": "child",
+          "provider": "p",
+          "toolCallName": "browse",
+          "arguments": "{\"query\":\"search\",\"options\":[true,null]}",
+          "arguments_complete": true,
+          "value": {
+            "ok": true
+          },
+          "outcome": null,
+          "retry": false
+        }
+      }
+    ]
+  },
+  {
+    "run_id": "run",
+    "attempt": 2,
+    "full_content": true,
+    "steps": [
+      {
+        "event": {
+          "type": "CUSTOM",
+          "name": "a13n.harness.lifecycle",
+          "value": {
+            "event": {
+              "payload": {
+                "type": "model_request_started"
+              }
+            }
+          },
+          "timestamp": 1700000000000
+        },
+        "patch": {
+          "changes": [
+            {
+              "op": "create",
+              "item": {
+                "id": "itm_65f91c9028f85faf17ae80c8c20261b1",
+                "ordinal": 1,
+                "kind": "observation",
+                "state": "completed",
+                "first_stream_id": "2-1",
+                "last_stream_id": "2-1",
+                "started_at": "2023-11-14T22:13:20Z",
+                "ended_at": "2023-11-14T22:13:20Z",
+                "content": {
+                  "name": "a13n.harness.lifecycle",
+                  "value": {
+                    "event": {
+                      "payload": {
+                        "type": "model_request_started"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      {
+        "event": {
+          "type": "CUSTOM",
+          "name": "a13n.input.user",
+          "value": {
+            "event": {
+              "message_id": "user",
+              "content": "Question",
+              "source": "user"
+            }
+          },
+          "timestamp": 1700000000001
+        },
+        "patch": {
+          "changes": [
+            {
+              "op": "create",
+              "item": {
+                "id": "itm_431de69745d869393b82c0e3755bbb44",
+                "ordinal": 2,
+                "kind": "text_message",
+                "state": "completed",
+                "first_stream_id": "2-2",
+                "last_stream_id": "2-2",
+                "started_at": "2023-11-14T22:13:20.001000Z",
+                "ended_at": "2023-11-14T22:13:20.001000Z",
+                "content": {
+                  "messageId": "user",
+                  "role": "user",
+                  "text": "Question",
+                  "input_source": "user",
+                  "input_group": null
+                }
+              }
+            }
+          ]
+        }
+      },
+      {
+        "event": {
+          "type": "CUSTOM",
+          "name": "a13n.input.media",
+          "value": {
+            "event": {
+              "message_id": "media",
+              "content": [
+                {
+                  "type": "image",
+                  "url": "asset://image"
+                }
+              ],
+              "source": "steering",
+              "input_id": "input"
+            }
+          },
+          "timestamp": 1700000000002
+        },
+        "patch": {
+          "changes": [
+            {
+              "op": "create",
+              "item": {
+                "id": "itm_487908cff6b55affa66d283bf3250784",
+                "ordinal": 3,
+                "kind": "text_message",
+                "state": "completed",
+                "first_stream_id": "2-3",
+                "last_stream_id": "2-3",
+                "started_at": "2023-11-14T22:13:20.002000Z",
+                "ended_at": "2023-11-14T22:13:20.002000Z",
+                "content": {
+                  "messageId": "media",
+                  "role": "user",
+                  "input_media": [
+                    {
+                      "type": "image",
+                      "url": "asset://image"
+                    }
+                  ],
+                  "input_source": "steering",
+                  "input_group": "input"
+                }
+              }
+            }
+          ]
+        }
+      },
+      {
+        "event": {
+          "type": "TEXT_MESSAGE_START",
+          "messageId": "m",
+          "role": "assistant",
+          "metadata": {
+            "display": true
+          },
+          "timestamp": 1700000000003
+        },
+        "patch": {
+          "changes": [
+            {
+              "op": "create",
+              "item": {
+                "id": "itm_34b1c47b6338df3d761051e4181751d5",
+                "ordinal": 4,
+                "kind": "text_message",
+                "state": "in_progress",
+                "first_stream_id": "2-4",
+                "last_stream_id": "2-4",
+                "started_at": "2023-11-14T22:13:20.003000Z",
+                "ended_at": null,
+                "content": {
+                  "messageId": "m",
+                  "role": "assistant",
+                  "metadata": {
+                    "display": true
+                  },
+                  "responseGroup": "run:2:1"
+                }
+              }
+            }
+          ]
+        }
+      },
+      {
+        "event": {
+          "type": "TEXT_MESSAGE_CONTENT",
+          "messageId": "m",
+          "delta": "Hello 🐍",
+          "timestamp": 1700000000004
+        },
+        "patch": {
+          "changes": [
+            {
+              "op": "update",
+              "id": "itm_34b1c47b6338df3d761051e4181751d5",
+              "fields": {
+                "last_stream_id": "2-5"
+              },
+              "set": {
+                "text": "Hello 🐍"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "event": {
+          "type": "REASONING_MESSAGE_START",
+          "messageId": "r",
+          "subagentRunId": "child",
+          "timestamp": 1700000000005
+        },
+        "patch": {
+          "changes": [
+            {
+              "op": "create",
+              "item": {
+                "id": "itm_91adf4740ce16b799dedb4903d6dd045",
+                "ordinal": 5,
+                "kind": "reasoning_message",
+                "state": "in_progress",
+                "first_stream_id": "2-6",
+                "last_stream_id": "2-6",
+                "started_at": "2023-11-14T22:13:20.005000Z",
+                "ended_at": null,
+                "content": {
+                  "messageId": "r",
+                  "subagentRunId": "child"
+                }
+              }
+            }
+          ]
+        }
+      },
+      {
+        "event": {
+          "type": "REASONING_MESSAGE_CONTENT",
+          "messageId": "r",
+          "subagentRunId": "child",
+          "delta": "Think",
+          "timestamp": 1700000000006
+        },
+        "patch": {
+          "changes": [
+            {
+              "op": "update",
+              "id": "itm_91adf4740ce16b799dedb4903d6dd045",
+              "fields": {
+                "last_stream_id": "2-7"
+              },
+              "set": {
+                "text": "Think"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "event": {
+          "type": "TOOL_CALL_START",
+          "toolCallId": "t",
+          "toolCallName": "search",
+          "timestamp": 1700000000007
+        },
+        "patch": {
+          "changes": [
+            {
+              "op": "create",
+              "item": {
+                "id": "itm_a22095e4994eb7e68751b61bcfc68f61",
+                "ordinal": 6,
+                "kind": "tool_call",
+                "state": "in_progress",
+                "first_stream_id": "2-8",
+                "last_stream_id": "2-8",
+                "started_at": "2023-11-14T22:13:20.007000Z",
+                "ended_at": null,
+                "content": {
+                  "toolCallId": "t",
+                  "toolCallName": "search",
+                  "responseGroup": "run:2:1"
+                }
+              }
+            }
+          ]
+        }
+      },
+      {
+        "event": {
+          "type": "TOOL_CALL_ARGS",
+          "toolCallId": "t",
+          "delta": "{\"q\":",
+          "timestamp": 1700000000008
+        },
+        "patch": {
+          "changes": [
+            {
+              "op": "update",
+              "id": "itm_a22095e4994eb7e68751b61bcfc68f61",
+              "fields": {
+                "last_stream_id": "2-9"
+              },
+              "set": {
+                "arguments": "{\"q\":"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "event": {
+          "type": "CUSTOM",
+          "name": "a13n.stream.fragment",
+          "value": {
+            "id": "f",
+            "index": 0,
+            "count": 2,
+            "data": "{\"type\": \"CUSTOM\", \"name\": \"a13n.co"
+          },
+          "timestamp": 1700000000009
+        },
+        "patch": null
+      },
+      {
+        "event": {
+          "type": "CUSTOM",
+          "name": "a13n.stream.fragment",
+          "value": {
+            "id": "f",
+            "index": 1,
+            "count": 2,
+            "data": "ntext.compaction_summary\", \"value\": {\"event\": {\"summary\": \"Keep this summary\"}}}"
+          },
+          "timestamp": 1700000000010
+        },
+        "patch": {
+          "changes": [
+            {
+              "op": "create",
+              "item": {
+                "id": "itm_450571ed7c9766a075e7a0dc9b26b859",
+                "ordinal": 7,
+                "kind": "observation",
+                "state": "completed",
+                "first_stream_id": "2-11",
+                "last_stream_id": "2-11",
+                "started_at": "2023-11-14T22:13:20.010000Z",
+                "ended_at": "2023-11-14T22:13:20.010000Z",
+                "content": {
+                  "name": "a13n.context.compaction_summary",
+                  "value": {
+                    "event": {
+                      "summary": "Keep this summary"
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        }
+      },
+      {
+        "event": {
+          "type": "CUSTOM",
+          "name": "a13n.pydantic_ai.part_delta",
+          "value": {
+            "thread_id": "thread",
+            "run_id": "run",
+            "sequence": 11,
+            "event": {
+              "index": 1,
+              "delta": {
+                "part_delta_kind": "tool_call",
+                "args_delta": "{\"q\":"
+              }
+            }
+          },
+          "timestamp": 1700000000011
+        },
+        "patch": null
+      },
+      {
+        "event": {
+          "type": "CUSTOM",
+          "name": "a13n.pydantic_ai.part_delta",
+          "value": {
+            "thread_id": "thread",
+            "run_id": "run",
+            "sequence": 12,
+            "event": {
+              "index": 1,
+              "delta": {
+                "part_delta_kind": "tool_call",
+                "args_delta": "\"查\"}"
+              }
+            }
+          },
+          "timestamp": 1700000000012
+        },
+        "patch": null
+      },
+      {
+        "event": {
+          "type": "TEXT_MESSAGE_CONTENT",
+          "messageId": "m",
+          "delta": " world",
+          "timestamp": 1700000000013
+        },
+        "patch": {
+          "changes": [
+            {
+              "op": "update",
+              "id": "itm_34b1c47b6338df3d761051e4181751d5",
+              "fields": {
+                "last_stream_id": "2-14"
+              },
+              "append": [
+                {
+                  "path": [
+                    "text"
+                  ],
+                  "text": " world"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "event": {
+          "type": "TEXT_MESSAGE_END",
+          "messageId": "m",
+          "timestamp": 1700000000014
+        },
+        "patch": {
+          "changes": [
+            {
+              "op": "update",
+              "id": "itm_34b1c47b6338df3d761051e4181751d5",
+              "fields": {
+                "state": "completed",
+                "last_stream_id": "2-15",
+                "ended_at": "2023-11-14T22:13:20.014000Z"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "event": {
+          "type": "REASONING_MESSAGE_END",
+          "messageId": "r",
+          "subagentRunId": "child",
+          "timestamp": 1700000000015
+        },
+        "patch": {
+          "changes": [
+            {
+              "op": "update",
+              "id": "itm_91adf4740ce16b799dedb4903d6dd045",
+              "fields": {
+                "state": "completed",
+                "last_stream_id": "2-16",
+                "ended_at": "2023-11-14T22:13:20.015000Z"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "event": {
+          "type": "TOOL_CALL_ARGS",
+          "toolCallId": "t",
+          "delta": "\"query\"}",
+          "timestamp": 1700000000016
+        },
+        "patch": {
+          "changes": [
+            {
+              "op": "update",
+              "id": "itm_a22095e4994eb7e68751b61bcfc68f61",
+              "fields": {
+                "last_stream_id": "2-17"
+              },
+              "append": [
+                {
+                  "path": [
+                    "arguments"
+                  ],
+                  "text": "\"query\"}"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "event": {
+          "type": "TOOL_CALL_END",
+          "toolCallId": "t",
+          "timestamp": 1700000000017
+        },
+        "patch": {
+          "changes": [
+            {
+              "op": "update",
+              "id": "itm_a22095e4994eb7e68751b61bcfc68f61",
+              "fields": {
+                "last_stream_id": "2-18"
+              },
+              "set": {
+                "arguments_complete": true
+              }
+            }
+          ]
+        }
+      },
+      {
+        "event": {
+          "type": "TOOL_CALL_RESULT",
+          "toolCallId": "t",
+          "content": [
+            {
+              "type": "image",
+              "url": "asset://result"
+            }
+          ],
+          "timestamp": 1700000000018
+        },
+        "patch": {
+          "changes": [
+            {
+              "op": "update",
+              "id": "itm_a22095e4994eb7e68751b61bcfc68f61",
+              "fields": {
+                "state": "completed",
+                "last_stream_id": "2-19",
+                "ended_at": "2023-11-14T22:13:20.018000Z"
+              },
+              "set": {
+                "result_parts": [
+                  {
+                    "type": "image",
+                    "url": "asset://result"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      },
+      {
+        "event": {
+          "type": "CUSTOM",
+          "name": "a13n.harness-ui.tool_images",
+          "value": {
+            "event": {
+              "tool_call_id": "t",
+              "images": [
+                {
+                  "path": "image.png"
+                }
+              ],
+              "unavailable": false
+            }
+          },
+          "timestamp": 1700000000019
+        },
+        "patch": {
+          "changes": [
+            {
+              "op": "update",
+              "id": "itm_a22095e4994eb7e68751b61bcfc68f61",
+              "fields": {
+                "last_stream_id": "2-20",
+                "ended_at": "2023-11-14T22:13:20.019000Z"
+              },
+              "set": {
+                "tool_images": [
+                  {
+                    "path": "image.png"
+                  }
+                ],
+                "tool_image_unavailable": false
+              }
+            }
+          ]
+        }
+      },
+      {
+        "event": {
+          "type": "CUSTOM",
+          "name": "a13n.harness-ui.mcp_apps",
+          "value": {
+            "event": {
+              "tool_call_id": "t",
+              "apps": [
+                {
+                  "app_id": "app"
+                }
+              ]
+            }
+          },
+          "timestamp": 1700000000020
+        },
+        "patch": {
+          "changes": [
+            {
+              "op": "update",
+              "id": "itm_a22095e4994eb7e68751b61bcfc68f61",
+              "fields": {
+                "last_stream_id": "2-21",
+                "ended_at": "2023-11-14T22:13:20.020000Z"
+              },
+              "set": {
+                "mcp_apps": [
+                  {
+                    "app_id": "app"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      },
+      {
+        "event": {
+          "type": "CUSTOM",
+          "name": "a13n.pydantic_ai.part_start",
+          "value": {
+            "event": {
+              "part": {
+                "part_kind": "builtin-tool-call",
+                "tool_call_id": "native",
+                "tool_name": "browse",
+                "args": {
+                  "query": "search",
+                  "options": [
+                    true,
+                    null
+                  ]
+                },
+                "provider_name": "p"
+              }
+            }
+          },
+          "subagentRunId": "child",
+          "timestamp": 1700000000021
+        },
+        "patch": {
+          "changes": [
+            {
+              "op": "create",
+              "item": {
+                "id": "itm_87631589d2e393911542dc41c58fe87a",
+                "ordinal": 8,
+                "kind": "tool_call",
+                "state": "in_progress",
+                "first_stream_id": "2-22",
+                "last_stream_id": "2-22",
+                "started_at": "2023-11-14T22:13:20.021000Z",
+                "ended_at": null,
+                "content": {
+                  "toolCallId": "native",
+                  "subagentRunId": "child",
+                  "provider": "p",
+                  "toolCallName": "browse",
+                  "arguments": "{\"query\":\"search\",\"options\":[true,null]}",
+                  "arguments_complete": true
+                }
+              }
+            }
+          ]
+        }
+      },
+      {
+        "event": {
+          "type": "CUSTOM",
+          "name": "a13n.pydantic_ai.part_end",
+          "value": {
+            "event": {
+              "part": {
+                "part_kind": "builtin-tool-return",
+                "tool_call_id": "native",
+                "tool_name": "browse",
+                "content": {
+                  "ok": true
+                },
+                "provider_name": "p"
+              }
+            }
+          },
+          "subagentRunId": "child",
+          "timestamp": 1700000000022
+        },
+        "patch": {
+          "changes": [
+            {
+              "op": "update",
+              "id": "itm_87631589d2e393911542dc41c58fe87a",
+              "fields": {
+                "state": "completed",
+                "last_stream_id": "2-23",
+                "ended_at": "2023-11-14T22:13:20.022000Z"
+              },
+              "set": {
+                "value": {
+                  "ok": true
+                },
+                "outcome": null,
+                "retry": false
+              }
+            }
+          ]
+        }
+      },
+      {
+        "event": {
+          "type": "CUSTOM",
+          "name": "a13n.text_citations",
+          "value": {
+            "event": {
+              "message_id": "m",
+              "citations": [
+                {
+                  "sources": [
+                    {
+                      "kind": "web",
+                      "url": "https://example.com/spec"
+                    }
+                  ],
+                  "anchor": {
+                    "kind": "content",
+                    "start": 0,
+                    "end": 2
+                  }
+                }
+              ]
+            }
+          }
+        },
+        "patch": {
+          "changes": [
+            {
+              "op": "update",
+              "id": "itm_34b1c47b6338df3d761051e4181751d5",
+              "fields": {
+                "last_stream_id": "2-24"
+              },
+              "set": {
+                "citations": [
+                  {
+                    "sources": [
+                      {
+                        "kind": "web",
+                        "url": "https://example.com/spec",
+                        "title": null,
+                        "excerpts": []
+                      }
+                    ],
+                    "anchor": {
+                      "kind": "content",
+                      "start": 0,
+                      "end": 2
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      },
+      {
+        "event": {
+          "type": "CUSTOM",
+          "name": "a13n.text_citations",
+          "value": {
+            "event": {
+              "message_id": "m",
+              "citations": [],
+              "replace": true
+            }
+          }
+        },
+        "patch": {
+          "changes": [
+            {
+              "op": "update",
+              "id": "itm_34b1c47b6338df3d761051e4181751d5",
+              "fields": {
+                "last_stream_id": "2-25"
+              },
+              "set": {
+                "citations": []
+              }
+            }
+          ]
+        }
+      },
+      {
+        "event": {
+          "type": "CUSTOM",
+          "name": "a13n.text_citations",
+          "value": {
+            "event": {
+              "message_id": "m",
+              "citations": [
+                {
+                  "sources": [
+                    {
+                      "kind": "web",
+                      "url": "https://example.com/spec"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        "patch": {
+          "changes": [
+            {
+              "op": "update",
+              "id": "itm_34b1c47b6338df3d761051e4181751d5",
+              "fields": {
+                "last_stream_id": "2-26"
+              },
+              "set": {
+                "citations": [
+                  {
+                    "sources": [
+                      {
+                        "kind": "web",
+                        "url": "https://example.com/spec",
+                        "title": null,
+                        "excerpts": []
+                      }
+                    ],
+                    "anchor": null
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      }
+    ],
+    "items": [
+      {
+        "id": "itm_65f91c9028f85faf17ae80c8c20261b1",
+        "ordinal": 1,
+        "kind": "observation",
+        "state": "completed",
+        "first_stream_id": "2-1",
+        "last_stream_id": "2-1",
+        "started_at": "2023-11-14T22:13:20Z",
+        "ended_at": "2023-11-14T22:13:20Z",
+        "content": {
+          "name": "a13n.harness.lifecycle",
+          "value": {
+            "event": {
+              "payload": {
+                "type": "model_request_started"
+              }
+            }
+          }
+        }
+      },
+      {
+        "id": "itm_431de69745d869393b82c0e3755bbb44",
+        "ordinal": 2,
+        "kind": "text_message",
+        "state": "completed",
+        "first_stream_id": "2-2",
+        "last_stream_id": "2-2",
+        "started_at": "2023-11-14T22:13:20.001000Z",
+        "ended_at": "2023-11-14T22:13:20.001000Z",
+        "content": {
+          "messageId": "user",
+          "role": "user",
+          "text": "Question",
+          "input_source": "user",
+          "input_group": null
+        }
+      },
+      {
+        "id": "itm_487908cff6b55affa66d283bf3250784",
+        "ordinal": 3,
+        "kind": "text_message",
+        "state": "completed",
+        "first_stream_id": "2-3",
+        "last_stream_id": "2-3",
+        "started_at": "2023-11-14T22:13:20.002000Z",
+        "ended_at": "2023-11-14T22:13:20.002000Z",
+        "content": {
+          "messageId": "media",
+          "role": "user",
+          "input_media": [
+            {
+              "type": "image",
+              "url": "asset://image"
+            }
+          ],
+          "input_source": "steering",
+          "input_group": "input"
+        }
+      },
+      {
+        "id": "itm_34b1c47b6338df3d761051e4181751d5",
+        "ordinal": 4,
+        "kind": "text_message",
+        "state": "completed",
+        "first_stream_id": "2-4",
+        "last_stream_id": "2-26",
+        "started_at": "2023-11-14T22:13:20.003000Z",
+        "ended_at": "2023-11-14T22:13:20.014000Z",
+        "content": {
+          "messageId": "m",
+          "role": "assistant",
+          "metadata": {
+            "display": true
+          },
+          "responseGroup": "run:2:1",
+          "text": "Hello 🐍 world",
+          "citations": [
+            {
+              "sources": [
+                {
+                  "kind": "web",
+                  "url": "https://example.com/spec",
+                  "title": null,
+                  "excerpts": []
+                }
+              ],
+              "anchor": null
+            }
+          ]
+        }
+      },
+      {
+        "id": "itm_91adf4740ce16b799dedb4903d6dd045",
+        "ordinal": 5,
+        "kind": "reasoning_message",
+        "state": "completed",
+        "first_stream_id": "2-6",
+        "last_stream_id": "2-16",
+        "started_at": "2023-11-14T22:13:20.005000Z",
+        "ended_at": "2023-11-14T22:13:20.015000Z",
+        "content": {
+          "messageId": "r",
+          "subagentRunId": "child",
+          "text": "Think"
+        }
+      },
+      {
+        "id": "itm_a22095e4994eb7e68751b61bcfc68f61",
+        "ordinal": 6,
+        "kind": "tool_call",
+        "state": "completed",
+        "first_stream_id": "2-8",
+        "last_stream_id": "2-21",
+        "started_at": "2023-11-14T22:13:20.007000Z",
+        "ended_at": "2023-11-14T22:13:20.020000Z",
+        "content": {
+          "toolCallId": "t",
+          "toolCallName": "search",
+          "responseGroup": "run:2:1",
+          "arguments": "{\"q\":\"query\"}",
+          "arguments_complete": true,
+          "result_parts": [
+            {
+              "type": "image",
+              "url": "asset://result"
+            }
+          ],
+          "tool_images": [
+            {
+              "path": "image.png"
+            }
+          ],
+          "tool_image_unavailable": false,
+          "mcp_apps": [
+            {
+              "app_id": "app"
+            }
+          ]
+        }
+      },
+      {
+        "id": "itm_450571ed7c9766a075e7a0dc9b26b859",
+        "ordinal": 7,
+        "kind": "observation",
+        "state": "completed",
+        "first_stream_id": "2-11",
+        "last_stream_id": "2-11",
+        "started_at": "2023-11-14T22:13:20.010000Z",
+        "ended_at": "2023-11-14T22:13:20.010000Z",
+        "content": {
+          "name": "a13n.context.compaction_summary",
+          "value": {
+            "event": {
+              "summary": "Keep this summary"
+            }
+          }
+        }
+      },
+      {
+        "id": "itm_87631589d2e393911542dc41c58fe87a",
+        "ordinal": 8,
+        "kind": "tool_call",
+        "state": "completed",
+        "first_stream_id": "2-22",
+        "last_stream_id": "2-23",
+        "started_at": "2023-11-14T22:13:20.021000Z",
+        "ended_at": "2023-11-14T22:13:20.022000Z",
+        "content": {
+          "toolCallId": "native",
+          "subagentRunId": "child",
+          "provider": "p",
+          "toolCallName": "browse",
+          "arguments": "{\"query\":\"search\",\"options\":[true,null]}",
+          "arguments_complete": true,
+          "value": {
+            "ok": true
+          },
+          "outcome": null,
+          "retry": false
+        }
+      }
+    ]
+  }
+]

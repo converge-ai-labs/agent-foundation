@@ -107,11 +107,12 @@ class EntrySummary(BaseModel):
     child_run_id: str | None
     origin_run_id: str | None
     assigned_run_id: str | None
+    blocked_by_run_id: str | None = None
     created_at: datetime
     finished_at: datetime | None
-    payload: Preview
+    input: Preview
     failure: FailureSummary | None
-    omitted_sections: tuple[str, ...] = ("payload", "options")
+    omitted_sections: tuple[str, ...] = ("input", "options")
 
 
 class EntrySummaryPage(BaseModel):
@@ -121,11 +122,11 @@ class EntrySummaryPage(BaseModel):
 
 
 def entry_summary(value: EntryView) -> EntrySummary:
-    fields = EntrySummary.model_fields.keys() - {"view", "payload", "failure", "omitted_sections"}
+    fields = EntrySummary.model_fields.keys() - {"view", "input", "failure", "omitted_sections"}
     return bounded(
         EntrySummary(
             **{name: getattr(value, name) for name in fields},
-            payload=preview(value.payload),
+            input=preview(value.input),
             failure=FailureSummary(code=value.failure.code, message=preview(value.failure.message, 500))
             if value.failure
             else None,

@@ -7,8 +7,6 @@ may withdraw or reorder its input; only an entry's own principal may edit it.
 
 from collections.abc import Sequence
 
-from sqlalchemy import select
-
 from a13n_service.infra import cursors, reads
 from a13n_service.infra.db import Storage, now, short_session, transaction
 from a13n_service.infra.errors import ServiceError
@@ -22,6 +20,7 @@ from a13n_service.runs.schemas import (
     EntryUpdate,
     EntryView,
     InboxOrder,
+    RunOptions,
     Submitted,
     ThreadView,
 )
@@ -48,7 +47,7 @@ async def list_entries(
     async with short_session(storage) as session:
         scope = await workspace_scope(session, actor, workspace_id, "read")
         thread = await get_thread(session, scope.workspace_id, thread_id)
-        query = select(InboxEntryRow).where(InboxEntryRow.thread_id == thread.id)
+        query = inbox.entry_view_query().where(InboxEntryRow.thread_id == thread.id)
         if status:
             query = query.where(InboxEntryRow.status.in_(status))
         if kind is not None:
@@ -59,11 +58,8 @@ async def list_entries(
             if len(position) != 1 or not isinstance(position[0], int):
                 raise ServiceError("invalid_cursor", "Invalid collection cursor")
             query = query.where(InboxEntryRow.position > position[0])
-        rows = (await session.scalars(query.order_by(InboxEntryRow.position).limit(limit + 1))).all()
-        values = [
-            stored.batch_item(lambda row=row: stored.read(EntryView, row, kind="inbox_entry", id=row.id))
-            for row in rows[:limit]
-        ]
+        rows = (await session.execute(query.order_by(InboxEntryRow.position).limit(limit + 1))).tuples().all()
+        values = [stored.batch_item(lambda row=row: inbox.entry_view(*row)) for row in rows[:limit]]
         if view == "compact":
             summaries = [
                 value if isinstance(value, reads.UnavailableConfiguration) else read_views.entry_summary(value)
@@ -73,12 +69,12 @@ async def list_entries(
             return read_views.EntrySummaryPage(
                 items=[value for value in summaries[:count] if not isinstance(value, reads.UnavailableConfiguration)],
                 unavailable=[value for value in summaries[:count] if isinstance(value, reads.UnavailableConfiguration)],
-                next_cursor=cursors.encode("inbox", owner, rows[count - 1].position) if len(rows) > count else None,
+                next_cursor=cursors.encode("inbox", owner, rows[count - 1][0].position) if len(rows) > count else None,
             )
         return EntryPage(
             items=[value for value in values if not isinstance(value, reads.UnavailableConfiguration)],
             unavailable=[value for value in values if isinstance(value, reads.UnavailableConfiguration)],
-            next_cursor=cursors.encode("inbox", owner, rows[limit - 1].position) if len(rows) > limit else None,
+            next_cursor=cursors.encode("inbox", owner, rows[limit - 1][0].position) if len(rows) > limit else None,
         )
 
 
@@ -86,7 +82,7 @@ async def get_entry(storage: Storage, actor: Principal, workspace_id: str, threa
     async with short_session(storage) as session:
         scope = await workspace_scope(session, actor, workspace_id, "read")
         thread = await get_thread(session, scope.workspace_id, thread_id)
-        return stored.read(EntryView, await inbox.get_entry(session, thread, entry_id), kind="inbox_entry", id=entry_id)
+        return await inbox.read_entry_view(session, thread.id, entry_id)
 
 
 async def edit(
@@ -106,7 +102,22 @@ async def edit(
         entry = await inbox.editable_entry(session, thread, entry_id, editor_id=actor.id)
         message = inbox.edited(entry, body)
         authority = ExecutionAuthority.model_validate(entry.authority)
-        await validate_message(session, runtime, actor, scope, thread, message, authority=authority)
+        previous = stored.require(RunOptions, entry.options, kind="inbox_entry", id=entry.id)
+        choices_changed = (
+            message.delivery != entry.delivery
+            or message.agent_revision_id != entry.agent_revision_id
+            or message.options != previous
+        )
+        await validate_message(
+            session,
+            runtime,
+            actor,
+            scope,
+            thread,
+            message,
+            authority=authority,
+            require_compatible_steer=choices_changed,
+        )
         await inbox.edit_entry(session, thread, entry, message, control=runtime.settings.control)
         runtime.mailbox.notify(session, entry)
         return await receipt(session, thread, entry)

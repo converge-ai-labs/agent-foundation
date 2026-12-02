@@ -676,3 +676,19 @@ async def test_attachment_storage_extensions_and_legacy_content_compatibility(tm
         assert data == b"legacy-bytes"
     finally:
         await files.close()
+
+
+@pytest.mark.anyio
+async def test_scratch_prune_skips_busy_thread_gate_and_collects_other_scratch(tmp_path):
+    files = ThreadFiles(tmp_path, retention_seconds=1)
+    threads = ("thread-busy", "thread-idle")
+    for thread_id in threads:
+        await files.touch(thread_id)
+    await files.close()
+    for thread_id in threads:
+        _expire(files.directory(thread_id) / "tmp")
+    with files._gate("thread-busy"):
+        with fail_after(1):
+            assert await files.prune() == ("thread-idle",)
+        assert (files.directory("thread-busy") / "tmp").is_dir()
+    assert await files.prune() == ("thread-busy",)

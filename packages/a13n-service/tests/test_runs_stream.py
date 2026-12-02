@@ -593,7 +593,7 @@ async def test_display_retains_standard_interrupt_and_scopes_child_native_ids() 
     fold.interrupt(open_calls={"same"})
     saved = fold.snapshot().tail
     root, child, interrupt = saved.items
-    assert root.id != child.id and root.state == "in_progress" and child.state == "completed"
+    assert root.id != child.id and root.state == "waiting" and root.ended_at is None and child.state == "completed"
     assert child.content["subagentRunId"] == "child"
     assert child.content["result_parts"] == events[2]["content"]
     assert interrupt.content == events[-1]
@@ -1083,3 +1083,94 @@ async def test_cancelled_first_join_does_not_publish_an_empty_watch(monkeypatch:
     assert hub.sessions[reader.scope].readers == {reader}
     hub.leave(reader)
     assert not hub.sessions and not hub.owners and not hub.cursors
+
+
+async def test_deferred_model_call_from_recovered_checkpoint_gets_a_waiting_patch() -> None:
+    from a13n_stream_protocol.display import apply_item_patch
+
+    first = DisplayFold(RUN, Tail(), attempt=1, page_items=256, page_bytes=1048576)
+    first.fold(
+        [
+            {"type": "TOOL_CALL_START", "toolCallId": "recovered", "toolCallName": "dispatch"},
+            {"type": "TOOL_CALL_START", "toolCallId": "other", "toolCallName": "dispatch"},
+        ]
+    )
+    recovered = DisplayFold(RUN, first.snapshot().tail, attempt=2, page_items=256, page_bytes=1048576)
+    recovered.interrupt(open_calls={"recovered"})
+    base = dict(recovered.items)
+    [terminal] = recovered.fold(
+        [
+            {
+                "type": "RUN_FINISHED",
+                "outcome": {
+                    "type": "interrupt",
+                    "interrupts": [{"id": "public", "toolCallId": "recovered", "reason": "approval"}],
+                },
+            }
+        ]
+    )
+    base.update((item.id, item) for item in apply_item_patch(base, terminal.item))
+    assert base == recovered.items
+    call, other, _ = recovered.items.values()
+    assert (call.state, call.first_stream_id, call.last_stream_id) == ("waiting", "1-1", "2-1")
+    assert other.state == "interrupted" and other.last_stream_id == "1-2"
+
+
+@pytest.mark.parametrize("size", [140000, 300000])
+async def test_structured_live_result_fits_envelope_without_losing_completion(runtime: Runtime, size: int) -> None:
+    from a13n_stream_protocol.display import ItemPatch, apply_item_patch
+
+    thread_id = f"thr_{uuid4().hex}"
+    fold = DisplayFold(RUN, Tail(), attempt=1, page_items=256, page_bytes=1048576)
+    result = [{"type": "text", "text": "x" * size}]
+    from a13n_service.runs.coalesce import _Event
+
+    async with ThreadStream(runtime.redis, runtime.settings, thread_id=thread_id, run_id=RUN, attempt=1) as stream:
+        tool = {"type": "TOOL_CALL_RESULT", "toolCallId": "call", "messageId": "result", "content": result}
+        [observed] = fold.fold([tool])
+        stream.delta(observed.model_copy(update={"event": _Event.of(tool).transport}))
+    [(_, values)] = await runtime.redis.xrange(stream_key(thread_id))
+    assert len(values["event"].encode()) + len(values["item"].encode()) <= stream_module.MAX_DELTA_BYTES
+    assert json.loads(values["event"])["toolCallId"] == "call"
+    [live] = apply_item_patch({}, ItemPatch.model_validate_json(values["item"]))
+    assert live.state == "completed"
+    if size < stream_module.MAX_DELTA_BYTES:
+        assert live.content["result_parts"] == result
+    else:
+        assert live.content["truncated"] is True
+        assert "result_parts" not in live.content
+    assert next(iter(fold.items.values())).content["result_parts"] == result
+
+
+@pytest.mark.parametrize(
+    ("start", "event_type", "identity", "field"),
+    [
+        (
+            {"type": "TOOL_CALL_START", "toolCallName": "dispatch"},
+            "TOOL_CALL_ARGS",
+            {"toolCallId": "call"},
+            "arguments",
+        ),
+        ({"type": "TEXT_MESSAGE_START", "role": "assistant"}, "TEXT_MESSAGE_CONTENT", {"messageId": "text"}, "text"),
+        ({"type": "REASONING_MESSAGE_START"}, "REASONING_MESSAGE_CONTENT", {"messageId": "thought"}, "text"),
+    ],
+)
+async def test_large_live_fragment_fits_envelope_without_losing_the_patch(
+    runtime: Runtime, start: dict[str, str], event_type: str, identity: dict[str, str], field: str
+) -> None:
+    from a13n_stream_protocol.display import ItemPatch, apply_item_patch
+
+    thread_id = f"thr_{uuid4().hex}"
+    fold = DisplayFold(RUN, Tail(), attempt=1, page_items=256, page_bytes=1048576)
+    value = "x" * 140000
+    delta = {"type": event_type, **identity, "delta": value}
+    observations = fold.fold([{**start, **identity}, delta])
+    async with ThreadStream(runtime.redis, runtime.settings, thread_id=thread_id, run_id=RUN, attempt=1) as stream:
+        for observation in observations:
+            stream.delta(observation)
+    [(_, initial), (_, fragment)] = await runtime.redis.xrange(stream_key(thread_id))
+    assert len(fragment["event"].encode()) + len(fragment["item"].encode()) <= stream_module.MAX_DELTA_BYTES
+    assert json.loads(fragment["event"]) == {**delta, "delta": ""}
+    [base] = apply_item_patch({}, ItemPatch.model_validate_json(initial["item"]))
+    [live] = apply_item_patch({base.id: base}, ItemPatch.model_validate_json(fragment["item"]))
+    assert live.content[field] == value

@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from a13n_logging import exception_details, get_logger
-from a13n_stream_protocol.display import ItemRef
+from a13n_stream_protocol.display import ItemPatch
 from pydantic import BaseModel, Field
 from pydantic.json_schema import JsonSchemaMode, models_json_schema
 from sqlalchemy import func, select
@@ -55,13 +55,13 @@ POSITION = r"^(0|[1-9][0-9]{0,19})-(0|[1-9][0-9]{0,19})$"
 
 
 class Delta(BaseModel):
-    """One raw AG-UI event, sequenced by the producer and correlated to its display item."""
+    """One sequenced AG-UI event and its ordered display changes."""
 
     run_id: str
     attempt: int
     sequence: int
     event: dict[str, Any]
-    item: ItemRef | None
+    item: ItemPatch | None
 
 
 class Boundary(BaseModel):

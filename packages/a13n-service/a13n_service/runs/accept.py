@@ -83,7 +83,7 @@ def eligible(thread: ThreadRow, last: RunRow | None) -> bool:
 
 def paused(last: RunRow | None) -> bool:
     """After a failed or cancelled run only an explicit action continues the thread."""
-    return last is not None and last.status in {"failed", "cancelled"}
+    return last is not None and last.status in inbox.PAUSED_RUN_STATUSES
 
 
 async def require_message_source(session: AsyncSession, thread: ThreadRow, agent_id: str) -> None:
@@ -493,11 +493,11 @@ async def start_run(
     if source.trigger == "desktop_handback" and source.entry is not None:
         # Eligibility proved the desired mount still equals its originating frozen binding.
         # Preserve that exact value rather than constructing a new binding from later selection.
-        frozen = source.entry.payload["mount"]
+        frozen = source.entry.input["mount"]
         mounts = [frozen if mount["name"] == frozen["name"] else mount for mount in mounts]
     payload = source.resume.input if source.resume is not None else None
     if source.entry is not None and source.entry.kind == "message":
-        payload = MessagePayload.model_validate(source.entry.payload)
+        payload = MessagePayload.model_validate(source.entry.input)
     if payload is not None:
         await require_readable(
             session,

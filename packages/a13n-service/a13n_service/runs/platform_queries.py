@@ -197,7 +197,7 @@ async def get_inbox_entry(
                 content.InboxSource(thread_id=thread_id, entry_id=entry_id, section=section),
                 getattr(value, section),
             )
-            for section in ("payload", "options", "failure")
+            for section in ("input", "options", "failure")
         },
     )
 

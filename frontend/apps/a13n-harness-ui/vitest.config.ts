@@ -10,7 +10,6 @@ const protocolTests = [
 
 export default defineConfig({
   test: {
-    setupFiles: ["./tests/setup.ts"],
     // Threads share one process; forks re-load every dependency per worker.
     pool: "threads",
     // Bound concurrent jsdom initialization so focus/readiness checks retain
@@ -22,12 +21,23 @@ export default defineConfig({
         extends: true,
         test: {
           name: "unit",
+          setupFiles: ["./tests/setup.ts"],
           exclude: [...configDefaults.exclude, ...protocolTests],
         },
       },
       {
         extends: true,
-        test: { name: "protocol", include: protocolTests },
+        test: {
+          name: "protocol",
+          include: protocolTests,
+          environment: "node",
+          maxWorkers: 2,
+          // An unfiltered run needs separate scheduling groups for different worker counts.
+          sequence: { groupOrder: 1 },
+          // Allow the 25s startup and bounded shutdown to finish before Vitest aborts a hook.
+          hookTimeout: 45000,
+          testTimeout: 20000,
+        },
       },
     ],
     deps: {

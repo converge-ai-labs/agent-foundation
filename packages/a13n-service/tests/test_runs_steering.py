@@ -53,7 +53,7 @@ async def test_a_steer_that_cannot_be_read_fails_alone(skill_service, scripted_m
     await scripted_model.request()
     unreadable = {
         "agent_id": agent["id"],
-        "payload": {"content": [{"type": "url", "url": f"{scripted_model.url}/gone"}]},
+        "input": {"content": [{"type": "url", "url": f"{scripted_model.url}/gone"}]},
     }
     rejected = (await runs_kit.submit(service, thread_id, unreadable)).json()["entry"]
     gate.set()
@@ -72,7 +72,7 @@ async def test_a_steer_a_recovered_attempt_cannot_read_fails_alone(service, scri
     scripted_model.say("Done")
     submitted = await runs_kit.start_thread(service, agent, "hello")
     thread_id, run_id = submitted["thread"]["id"], submitted["run"]["id"]
-    gone = {"agent_id": agent["id"], "payload": {"content": [{"type": "url", "url": f"{scripted_model.url}/gone"}]}}
+    gone = {"agent_id": agent["id"], "input": {"content": [{"type": "url", "url": f"{scripted_model.url}/gone"}]}}
     steer = (await runs_kit.submit(service, thread_id, gone)).json()["entry"]
     # An earlier attempt assigned the steer at a boundary and ended before a checkpoint incorporated it.
     async with transaction(service.runtime.storage) as session:
@@ -117,7 +117,8 @@ async def test_a_steer_joins_with_the_default_options_or_the_runs_own(skill_serv
     other_revision = await runs_kit.submit(
         service, thread_id, runs_kit.message(agent, "start voice", agent_revision_id=new_revision.json()["id"])
     )
-    assert other_revision.status_code == 400 and "realtime conversation" in other_revision.text
+    assert other_revision.status_code == 409
+    assert other_revision.json()["error"]["details"] == {"kind": "run", "id": run_id, "reason": "steer_incompatible"}
     running = await runs_kit.attempt(service)
     await scripted_model.request()
     # A client such as the Console steers with no options; another names the run's options as submitted.
@@ -137,5 +138,5 @@ async def test_a_steer_joins_with_the_default_options_or_the_runs_own(skill_serv
     for joining in (plain, same):
         steered = entries[joining.json()["entry"]["id"]]
         assert (steered["status"], steered["assigned_run_id"]) == ("consumed", run_id), steered
-    queued = entries[other.json()["entry"]["id"]]
-    assert queued["assigned_run_id"] != run_id and queued["options"]["labels"] == {"team": "b"}, queued
+    assert other.status_code == 409 and other.json()["error"]["details"]["reason"] == "steer_incompatible"
+    assert len(entries) == 3

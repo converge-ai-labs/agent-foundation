@@ -1,8 +1,7 @@
 import { EventSchema } from "@ag-ui/core/schemas";
 import {
   isDisplayItem,
-  isItemRef,
-  type DisplayContinuation,
+  isItemPatch,
   type DisplayEvent,
   type DisplayItem,
 } from "a13n-ui/display";
@@ -31,7 +30,6 @@ export interface RunSnapshot {
   run_id: string;
   first: number;
   items: DisplayItem[];
-  continuation: DisplayContinuation | null;
   /** The run's final display. */
   complete: boolean;
 }
@@ -216,7 +214,6 @@ function parseFrame(event: string, text: string): SessionFrame | undefined {
     data.first > 0 &&
     Array.isArray(data.items) &&
     data.items.every(isDisplayItem) &&
-    (data.continuation === null || isRecord(data.continuation)) &&
     typeof data.complete === "boolean"
   )
     return { type: "items", data: data as unknown as RunSnapshot };
@@ -227,7 +224,7 @@ function parseFrame(event: string, text: string): SessionFrame | undefined {
     isRecord(data.event) &&
     // Validate AG-UI within the Host-owned position and identity envelope.
     EventSchema.safeParse(data.event).success &&
-    (data.item === null || isItemRef(data.item))
+    (data.item === null || isItemPatch(data.item))
   )
     return { type: "delta", data: data as unknown as SessionDelta };
   throw new ProtocolError(`Invalid session stream ${event} frame.`);

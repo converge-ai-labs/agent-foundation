@@ -76,7 +76,7 @@ export function ForkRun({
         agent_id: run.agent_id,
         agent_revision_id: run.agent_revision_id,
         options: run.options,
-        payload: { content: [{ type: "text", text: message }] },
+        input: { content: [{ type: "text", text: message }] },
         fresh_environments: fresh,
       };
       return data(

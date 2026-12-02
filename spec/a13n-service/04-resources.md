@@ -107,7 +107,7 @@ Agent revision `config.output_spec` and Run `options.overrides.output_spec` use 
 | `"text"`                          | Allow ordinary text.                                                                                                                                                                                     |
 | Object with `kind: "structured"`  | Validate a final value with the named JSON Schema.                                                                                                                                                       |
 | Namespaced string                 | Select a server output handler. `"builtin.finish_silently"` completes with JSON `null`; `"<plugin instance>:<key>"` selects an [enabled plugin contribution](15-app-plugins.md#accepted-run-activation). |
-| Object with `kind: "client_tool"` | Declare a name and object parameter `schema`. A valid call waits for a [terminal receipt](05-runs.md#waiting-interrupt-and-fork).                                                                        |
+| Object with `kind: "client_tool"` | Declare a name and object parameter `schema`. A valid call waits for a [terminal receipt](05-runs.md#waiting-cancel-and-fork).                                                                           |
 
 Text is allowed only if listed, and appears at most once. Output tool names are distinct. Other bare strings are invalid. `options.overrides.output_spec` replaces the complete contract for the accepted Run; it neither merges alternatives nor edits the Agent revision. A tool output does not publish a chat reply or retract already-streamed text. The caller decides what to publish.
 

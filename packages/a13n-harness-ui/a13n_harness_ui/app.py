@@ -370,7 +370,7 @@ from a13n_harness_ui.storage import (
 from a13n_harness_ui.storage import (
     ThreadConfigurationPatch as StoredThreadConfigurationPatch,
 )
-from a13n_harness_ui.storage.contracts import ThreadExecution
+from a13n_harness_ui.storage.contracts import AcpAgentSource, ThreadExecution
 from a13n_harness_ui.storage.shares import ShareRepository
 from a13n_harness_ui.storage.usage import ThreadUsageView
 from a13n_harness_ui.storage.usage_analytics import UsageAnalyticsView, UsageQuery
@@ -514,6 +514,16 @@ def _cwd_project_ids(source: LoadedHarnessUiConfiguration, directory: str) -> tu
             project.id for project in source.projects.values() if project.roots and project.roots[0].path == directory
         )
     )
+
+
+def _cwd_project_id(source: LoadedHarnessUiConfiguration, directory: str) -> str | None:
+    matches = _cwd_project_ids(source, directory)
+    if len(matches) > 1:
+        raise AppStateError(
+            "Multiple Projects use this default directory. Resume a specific session or edit the Project roots.",
+            code="project_ambiguous",
+        )
+    return matches[0] if matches else None
 
 
 def _new_cwd_project_id(directory: str) -> str:
@@ -1520,6 +1530,22 @@ class HarnessUiApp:
             "next_offset": end if end < len(value.text) else None,
         }
 
+    async def cwd_session_model_configured(self, directory: Path) -> bool:
+        """Check the default session's model selection before allocating a Project or Thread."""
+        source = await self.current_configuration()
+        if source is None:
+            return False
+        project_id = _cwd_project_id(source, str(directory))
+        try:
+            selection = resolve_thread_configuration(source, RootThreadDefaults(project_id=project_id))
+        except ThreadError as exc:
+            if exc.code != "thread_agent_missing":
+                raise
+            return False
+        agent = selection.agent_source
+        # An outbound ACP Agent supplies its own model. Native Agents may be saved without one.
+        return isinstance(agent, AcpAgentSource) or source.agents[agent.id].model is not None
+
     async def ensure_cwd_project(self, directory: Path) -> str:
         """Select or create an ordinary Project without retargeting saved Threads.
 
@@ -1534,14 +1560,9 @@ class HarnessUiApp:
         source = await self.current_configuration()
         if source is None:
             raise AppStateError("Configure a model with /setup first.", code="configuration_unavailable")
-        exact = _cwd_project_ids(source, root)
-        if len(exact) > 1:
-            raise AppStateError(
-                "Multiple Projects use this default directory. Resume a specific session or edit the Project roots.",
-                code="project_ambiguous",
-            )
-        if exact:
-            return exact[0]
+        existing = _cwd_project_id(source, root)
+        if existing is not None:
+            return existing
         destination = f"projects/{project_id}.yaml"
         if project_id in source.projects or any(item.relative_path == destination for item in source.sources):
             raise AppStateError("Project identity conflicts with a configured resource.", code="project_conflict")
@@ -3519,11 +3540,7 @@ class HarnessUiApp:
             return execution_view(record)
 
     async def _tool_execution_changed(self, thread_id: str) -> None:
-        thread = await self._store.threads.get(thread_id)
-        if thread is not None:
-            await self._summary_hub.publish(
-                kind="thread", thread_id=thread_id, root_thread_id=await self._subagent_operator._root_thread_id(thread)
-            )
+        await self._summary_hub.publish(kind="tool_execution", thread_id=thread_id)
 
     async def _deliver_tool_completion(
         self, thread_id: str, prompt: str, execution_ids: tuple[str, ...]

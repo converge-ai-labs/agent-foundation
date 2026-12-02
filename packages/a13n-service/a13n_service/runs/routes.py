@@ -418,7 +418,7 @@ async def get_inbox_entry(
     entry_id: str,
     actor: Actor,
     view: reads.View = "detailed",
-    section: Literal["payload", "options", "failure"] | None = None,
+    section: Literal["input", "options", "failure"] | None = None,
     offset: reads.Offset = 0,
     limit: reads.TextLimit = 4000,
     version: reads.Version = None,
@@ -556,8 +556,8 @@ async def update_run(
     return tagged(response, result)
 
 
-@router.post("/runs/{run_id}/interrupt", response_model=RunView)
-async def interrupt_run(
+@router.post("/runs/{run_id}/cancel", response_model=RunView)
+async def cancel_run(
     runtime: CurrentRuntime, response: Response, workspace_id: WorkspaceId, run_id: str, actor: Actor
 ) -> RunView:
     return tagged(response, await runs.interrupt(runtime, actor, workspace_id, run_id))

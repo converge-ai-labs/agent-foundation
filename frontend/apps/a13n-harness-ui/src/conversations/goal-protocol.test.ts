@@ -10,12 +10,15 @@ beforeAll(async () => {
   app = await startApp("--goal");
   vi.stubGlobal("window", { location: { origin: app.origin } });
   transport = createTransport("test-only-key", () => {});
-}, 40000);
+});
 afterAll(async () => {
-  transport?.close();
-  await app?.close();
-  vi.unstubAllGlobals();
-}, 20000);
+  try {
+    transport?.close();
+    await app?.close();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
 
 it("submits private Goal intent through the real App and saves one receipt's verified outcome without displaying audit input", async () => {
   const created = await result(
@@ -48,6 +51,7 @@ it("submits private Goal intent through the real App and saves one receipt's ver
       },
       { timeout: 10000, interval: 20 },
     );
+    app.releaseGoal();
     await vi.waitFor(
       async () => {
         const operation = await inspect();

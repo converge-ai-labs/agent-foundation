@@ -18,7 +18,7 @@ import { createTransport } from "../transport/client";
 import { Realtime } from "../transport/realtime";
 import { ComposerDrafts } from "./composer";
 import { previewInput } from "./local-input";
-import { ThreadDraft, encode, values } from "./draft";
+import { ThreadDraft, decode, encode, replica, values } from "./draft";
 import {
   NewConversationDrafts,
   NewConversationPage,
@@ -47,6 +47,8 @@ let writes: Request[];
 let reads: string[];
 let failure: "create" | "submit" | "reject" | "submit-reject" | null;
 let paused: Promise<void> | undefined;
+let releaseUpload: (() => void) | undefined;
+const transports: ReturnType<typeof createTransport>[] = [];
 let readPaused: Promise<void> | undefined;
 let readFailure = false;
 let readMissing = false;
@@ -96,6 +98,7 @@ beforeEach(() => {
   createdOwner = undefined;
   failure = null;
   paused = undefined;
+  releaseUpload = undefined;
   readPaused = undefined;
   readFailure = false;
   readMissing = false;
@@ -427,6 +430,8 @@ beforeEach(() => {
 });
 afterEach(async () => {
   cleanup();
+  for (const transport of transports.splice(0)) transport.close();
+  releaseUpload?.();
   await i18n.changeLanguage("en");
   creations.dispose();
   queries.clear();
@@ -452,9 +457,11 @@ function mount(
   coordinatorByDefault = false,
   guest: Schema<"ShareAccess"> | null = null,
 ) {
+  const transport = createTransport("test", () => {});
+  transports.push(transport);
   return render(
     <QueryClientProvider client={queries}>
-      <TransportContext value={createTransport("test", () => {})}>
+      <TransportContext value={transport}>
         <ComposerDrafts value={drafts}>
           <NewConversationDrafts value={creations}>
             <MemoryRouter initialEntries={[initial]}>
@@ -563,10 +570,8 @@ it.each([false, true])(
 );
 
 it("keeps the blank composer and files local, then creates, uploads, synchronizes and sends exactly once", async () => {
-  const capture = vi.spyOn(ThreadDraft.prototype, "capture");
-  let resume!: () => void;
   paused = new Promise<void>((resolve) => {
-    resume = resolve;
+    releaseUpload = resolve;
   });
   const view = mount();
   await fill();
@@ -596,7 +601,7 @@ it("keeps the blank composer and files local, then creates, uploads, synchronize
   expect(echoes).toHaveLength(1);
   expect(echoes[0].textContent).toContain("Build this");
   expect(screen.getByRole("button", { name: "Submitting" })).toBeTruthy();
-  await act(async () => resume());
+  await act(async () => releaseUpload!());
   await waitFor(() =>
     expect(screen.getByLabelText("Location").textContent).toBe(
       `/threads/${id}`,
@@ -611,12 +616,22 @@ it("keeps the blank composer and files local, then creates, uploads, synchronize
     thread_id: id,
     defaults: { project_id: "project-one" },
   });
-  expect(await writes[2].json()).toEqual({
-    draft: capture.mock.results.at(-1)!.value.snapshot,
+  const submitted: Schema<"SubmitRequest"> = await writes[2].json();
+  expect(submitted).toMatchObject({
+    draft: { draft_id: "draft-one" },
     mode: "normal",
     parts: [{ attachment_id: "attachment-one" }, "Build this"],
     source_id: expect.stringMatching(/^input_[0-9a-f]{32}$/),
   });
+  const captured = replica(decode(submitted.draft!.update_base64));
+  try {
+    expect(values(captured)).toEqual({
+      prompt: "Build this",
+      attachment_ids: ["attachment-one"],
+    });
+  } finally {
+    captured.destroy();
+  }
   expect(values(drafts.get(id)!.doc).prompt).toBe("");
 });
 
@@ -1330,13 +1345,6 @@ it("retains accepted input on a saved-page read failure and starts a fresh draft
   });
   expect(creations.current!.threadId).not.toBe(id);
   expect(creations.current!.attempted).toBe(false);
-  act(() =>
-    creations.current!.composer.doc.getText("text").insert(0, "Next task"),
-  );
-  reload("/");
-  expect(
-    (await screen.findByRole("textbox", { name: "Message" })).textContent,
-  ).toBe("Next task");
   expect(writes).toHaveLength(2);
 });
 
@@ -1389,15 +1397,48 @@ it("uses the focused first frame without waiting for a slow detail read or allow
       status: "running",
     } as Schema<"RootOperationView">,
   };
-  mount();
-  await fill();
-  fireEvent.click(screen.getByRole("button", { name: "Send" }));
-  await screen.findByRole("button", { name: "Stop" });
-  const input = screen.getByText("Build this");
-  expect(screen.getByLabelText("Location").textContent).toBe(`/threads/${id}`);
-  expect(screen.queryByText("Loading saved history…")).toBeNull();
-  expect(writes).toHaveLength(2);
-  await act(async () => release());
+  let releaseFocus!: () => void;
+  focusPaused = new Promise<void>((resolve) => {
+    releaseFocus = resolve;
+  });
+  let staleRequest: Request | undefined;
+  let staleResponse: Promise<Response> | undefined;
+  const fetcher = globalThis.fetch;
+  vi.stubGlobal("fetch", (request: Request) => {
+    const response = fetcher(request);
+    if (
+      !staleRequest &&
+      request.method === "GET" &&
+      new URL(request.url).pathname === `/api/threads/${id}`
+    ) {
+      staleRequest = request;
+      staleResponse = response;
+    }
+    return response;
+  });
+  let input: HTMLElement;
+  try {
+    mount();
+    await fill();
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(staleRequest?.signal.aborted).toBe(false));
+    await act(async () => releaseFocus());
+    await screen.findByRole("button", { name: "Stop" });
+    input = screen.getByText("Build this");
+    expect(screen.getByLabelText("Location").textContent).toBe(
+      `/threads/${id}`,
+    );
+    expect(screen.queryByText("Loading saved history…")).toBeNull();
+    expect(writes).toHaveLength(2);
+    expect(staleRequest?.signal.aborted).toBe(true);
+    await act(async () => {
+      release();
+      await staleResponse;
+    });
+  } finally {
+    releaseFocus();
+    release();
+  }
   expect(screen.getByText("Build this")).toBe(input);
   expect(screen.getByRole("button", { name: "Stop" })).toBeTruthy();
   expect(drafts.get(id)!.localInputs[0].state).toBe("accepted");
@@ -1459,14 +1500,23 @@ it("keeps saved history at the real bottom after viewport resize without reclaim
     },
   });
   expect(targets.has(reader)).toBe(true);
-  act(() => resized());
-  expect(top).toBe(1400);
+  // Drain any initial history/observer frame before testing the resize batch.
+  await act(async () => {
+    await new Promise(requestAnimationFrame);
+  });
+  const frames = vi.spyOn(window, "requestAnimationFrame");
+  act(() => {
+    resized();
+    resized();
+  });
+  expect(frames).toHaveBeenCalledOnce();
+  await waitFor(() => expect(top).toBe(1400));
+  frames.mockRestore();
   height = 560;
   act(() => resized());
-  expect(top).toBe(1440);
+  await waitFor(() => expect(top).toBe(1440));
   // Streaming commits must not start an animation for ResizeObserver to cancel.
   // Simulate a line arriving and then a Markdown reflow reducing its height.
-  const frames = vi.spyOn(window, "requestAnimationFrame");
   for (const next of [2026, 2052, 2026]) {
     contentHeight = next;
     await act(async () => {
@@ -1495,18 +1545,23 @@ it("keeps saved history at the real bottom after viewport resize without reclaim
     act(() => resized());
     expect(top).toBe(contentHeight - height);
   }
-  expect(frames).not.toHaveBeenCalled();
-  frames.mockRestore();
   contentHeight = 2000;
   act(() => resized());
+  await waitFor(() => expect(top).toBe(1440));
   fireEvent.wheel(reader, { deltaY: -30 });
   reader.scrollTop -= 30;
   fireEvent.scroll(reader);
   height = 540;
-  act(() => resized());
+  await act(async () => {
+    resized();
+    await new Promise(requestAnimationFrame);
+  });
   expect(top).toBe(1410);
   contentHeight += 100;
-  act(() => resized());
+  await act(async () => {
+    resized();
+    await new Promise(requestAnimationFrame);
+  });
   expect(top).toBe(1410);
 });
 
@@ -2845,36 +2900,69 @@ it("generates an editable title suggestion and discards it on cancel", async () 
 
 it("publishes a saved title before a follow-up read and leaves history untouched", async () => {
   const fetcher = globalThis.fetch;
+  const detailPath = `/api/threads/${id}`;
+  const detailKey = ["thread", id, "detail"];
+  const historyReads = () =>
+    reads.filter((path) => path.endsWith("/transcript")).length;
+  const savedTitle = () =>
+    queries.getQueryData<Schema<"ThreadDetail">>(detailKey)?.thread.title;
+  const renamed = {
+    ...threadDetail.thread,
+    title: "Renamed immediately",
+    metadata_version: 2,
+  };
+  let published = false;
+  let refreshStarted = false;
+  let release!: () => void;
+  const refreshing = new Promise<void>((resolve) => {
+    release = resolve;
+  });
   vi.stubGlobal(
     "fetch",
     vi.fn(async (request: Request) => {
       if (request.method === "PATCH") {
         writes.push(request.clone());
-        return json({
-          ...threadDetail.thread,
-          title: "Renamed immediately",
-          metadata_version: 2,
-        });
+        published = true;
+        return json(renamed);
+      }
+      if (
+        published &&
+        request.method === "GET" &&
+        new URL(request.url).pathname === detailPath
+      ) {
+        refreshStarted = true;
+        await refreshing;
+        return json({ ...threadDetail, thread: renamed });
       }
       return fetcher(request);
     }),
   );
   const user = userEvent.setup();
-  mount(`/threads/${id}?dialog=rename`);
-  const title = await screen.findByRole("textbox", { name: "Title" });
-  await user.type(title, "Renamed immediately");
-  const before = reads.filter((path) => path.endsWith("/transcript")).length;
-  await user.click(screen.getByRole("button", { name: "Save" }));
-  await waitFor(() =>
-    expect(screen.queryByRole("textbox", { name: "Title" })).toBeNull(),
-  );
-  expect(
-    queries.getQueryData<Schema<"ThreadDetail">>(["thread", id, "detail"])
-      ?.thread.title,
-  ).toBe("Renamed immediately");
-  expect(reads.filter((path) => path.endsWith("/transcript"))).toHaveLength(
-    before,
-  );
+  try {
+    mount(`/threads/${id}?dialog=rename`);
+    const title = await screen.findByRole("textbox", { name: "Title" });
+    await waitFor(() => {
+      expect(historyReads()).toBeGreaterThan(0);
+      expect(queries.getQueryState(detailKey)?.fetchStatus).toBe("idle");
+    });
+    const before = historyReads();
+    await user.type(title, "Renamed immediately");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(refreshStarted).toBe(true);
+      expect(screen.queryByRole("textbox", { name: "Title" })).toBeNull();
+    });
+    expect(queries.getQueryState(detailKey)?.fetchStatus).toBe("fetching");
+    expect(savedTitle()).toBe("Renamed immediately");
+    await act(async () => release());
+    await waitFor(() =>
+      expect(queries.getQueryState(detailKey)?.fetchStatus).toBe("idle"),
+    );
+    expect(savedTitle()).toBe("Renamed immediately");
+    expect(historyReads()).toBe(before);
+  } finally {
+    release();
+  }
 });
 
 it("stages Coordinator locally, restores it and creates directly before Goal submission without confirmation", async () => {

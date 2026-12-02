@@ -75,7 +75,7 @@ async def test_stopped_origin_retains_cleanup_and_never_wakes(service, scripted_
     record = await _admit(service.runtime, lease, operation, release=cleanup)
     try:
         await asyncio.wait_for(entered.wait(), 5)
-        stopped = await service.client.post(f"{service.api}/runs/{lease.run_id}/interrupt")
+        stopped = await service.client.post(f"{service.api}/runs/{lease.run_id}/cancel")
         assert stopped.status_code == 200, stopped.text
         assert (await heartbeat(service.runtime, lease.worker_id))[0] == ((lease.thread_id, record.execution_id),)
         service.runtime.executions.request_cancellation(lease.thread_id, record.execution_id)
@@ -146,7 +146,7 @@ async def test_cross_worker_barrier_and_later_stop_scope(
             assert not pending.done()
         else:
             await asyncio.wait_for(next_entered.wait(), 5)
-        stopped = await service.client.post(f"{service.api}/runs/{successor.run_id}/interrupt")
+        stopped = await service.client.post(f"{service.api}/runs/{successor.run_id}/cancel")
         assert stopped.status_code == 200, stopped.text
         assert (await heartbeat(service.runtime, origin.worker_id))[0] == ()
         assert (await service.runtime.executions.info(origin.thread_id, record.execution_id)).status == "running"
@@ -266,7 +266,7 @@ async def test_large_failure_hint_delivers_without_copying_error(service, script
     assert len(await _deliver(service.runtime)) == 1
     hints = [entry for entry in await runs_kit.inbox(service, lease.thread_id) if entry["kind"] == "tool_result"]
     assert len(hints) == 1
-    assert hints[0]["payload"] == {"execution_id": record.execution_id, "tool_name": "slow", "status": "failed"}
+    assert hints[0]["input"] == {"execution_id": record.execution_id, "tool_name": "slow", "status": "failed"}
     result = await service.runtime.executions.result(lease.thread_id, record.execution_id)
     assert result.record.error == message
     assert result.retry_prompt == (message if retry else None)

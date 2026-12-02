@@ -25,7 +25,7 @@ def upgrade_desktop(database):
 
 async def cancel_fixture_run(service, run_id):
     """Settle current-version work before crossing the Session binding migration."""
-    response = await service.client.post(f"{service.api}/runs/{run_id}/interrupt")
+    response = await service.client.post(f"{service.api}/runs/{run_id}/cancel")
     assert response.status_code == 200, response.text
     assert response.json()["status"] == "cancelled"
 

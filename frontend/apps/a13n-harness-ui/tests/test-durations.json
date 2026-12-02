@@ -46,7 +46,6 @@
   "src/i18n/catalog.test.ts": 8.6,
   "src/native/environment-monitor.test.tsx": 2.0,
   "src/native/native.test.tsx": 3.8,
-  "src/native/presence-protocol.test.ts": 10.6,
   "src/native/protocol.test.ts": 16.7,
   "src/native/terminal.test.tsx": 2.9,
   "src/native/workspace.test.tsx": 14.1,

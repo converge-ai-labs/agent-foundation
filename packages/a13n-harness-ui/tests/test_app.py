@@ -3262,7 +3262,7 @@ async def test_focused_watch_does_not_pin_consumed_bootstrap(tmp_path: Path) -> 
             thread_id=thread.thread_id,
             run_id="run",
             events=(),
-            display=DisplayPublication(tuple(observations), tuple(fold.items.values()), fold.export_continuation()),
+            display=DisplayPublication(tuple(observations), tuple(fold.items.values()), fold.position),
         )
         async with app.watch_thread(root_thread_id=thread.thread_id) as watch:
             snapshot = weakref.ref(watch.snapshot)

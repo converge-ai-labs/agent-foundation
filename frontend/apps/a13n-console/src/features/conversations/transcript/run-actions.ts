@@ -79,17 +79,14 @@ export function useRunAcceptance(
   };
 }
 
-export function useInterruptRun(
-  run: Schema["RunView"],
-  refresh: () => unknown,
-) {
+export function useCancelRun(run: Schema["RunView"], refresh: () => unknown) {
   const client = useClient(),
     { workspace } = useWorkspace();
   return useMutation({
     mutationFn: () =>
       client
         .workspace(workspace.id)
-        .POST("/api/v1/runs/{run_id}/interrupt", {
+        .POST("/api/v1/runs/{run_id}/cancel", {
           params: { path: { run_id: run.id } },
         })
         .then(data),

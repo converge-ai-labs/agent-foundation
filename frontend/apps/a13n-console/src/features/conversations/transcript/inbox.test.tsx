@@ -34,7 +34,7 @@ const entry = (id: string, text: string) => ({
   delivery: "next_run",
   status: "pending",
   position: 1,
-  payload: { content: [{ type: "text", text }] },
+  input: { content: [{ type: "text", text }] },
   agent_id: "agt_1",
   agent_revision_id: null,
   assigned_run_id: null,
@@ -223,7 +223,7 @@ it("runs the next message of a paused Thread by withdrawing and resubmitting it"
   expect(submission?.headers.get("Idempotency-Key")).toBe("resubmit:inb_1");
   expect(await submission!.json()).toEqual({
     kind: "message",
-    payload: { content: [{ type: "text", text: "Try again" }] },
+    input: { content: [{ type: "text", text: "Try again" }] },
     agent_id: "agt_1",
     agent_revision_id: "rev_1",
     delivery: "next_run",

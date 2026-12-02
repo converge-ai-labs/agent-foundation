@@ -632,7 +632,7 @@ async def test_thread_sessions_survive_attempt_and_run_replacement(
     if successor:
         # A new user turn inherits the Thread's continuing context independently
         # of the Run checkpoint and old worker's transport cleanup.
-        response = await service.client.post(f"{service.api}/runs/{run_id}/interrupt")
+        response = await service.client.post(f"{service.api}/runs/{run_id}/cancel")
         assert response.status_code == 200, response.text
         assert (await saved_state()).descriptor.session_id == original.session_id
         response = await runs_kit.submit(service, submitted["thread"]["id"], runs_kit.message(agent, "Continue"))

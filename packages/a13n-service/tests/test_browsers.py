@@ -199,7 +199,7 @@ async def bound_run(
     )
     assert response.status_code == 200, response.text
     # The first accepted Run predates the binding. Stop it, then accept from desired state.
-    await service.client.post(f"{service.api}/runs/{started['run']['id']}/interrupt")
+    await service.client.post(f"{service.api}/runs/{started['run']['id']}/cancel")
     response = await runs_kit.submit(
         service, thread["id"], runs_kit.message(agent, "use browser", options=run_options or {})
     )
@@ -322,7 +322,7 @@ async def test_stop_suppression_survives_later_input(service, runs_kit, scripted
     await command(service, runs_kit, browser["id"], "takeover", thread_id=lease.thread_id)
     with pytest.raises(BrowserHumanControl):
         await admission.admit(service.runtime, lease, binding)
-    await service.client.post(f"{service.api}/runs/{lease.run_id}/interrupt")
+    await service.client.post(f"{service.api}/runs/{lease.run_id}/cancel")
     await command(service, runs_kit, browser["id"], "handback")
     async with transaction(service.runtime.storage) as session:
         registration = (await session.scalars(select(BrowserBlockedRow))).one()

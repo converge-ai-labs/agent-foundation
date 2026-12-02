@@ -10,7 +10,7 @@ import { ComposerDrafts } from "./composer";
 import { NewConversationDrafts, newConversationPath } from "./new-conversation";
 import { conversationTitle } from "./local-input";
 import { refreshThreadLists } from "./queries";
-import { useUnsent } from "./unsent";
+import { useUnsentStore } from "./unsent";
 
 export function canDeleteThread(thread: Schema<"ThreadSummary">) {
   return (
@@ -34,7 +34,7 @@ export function DeleteThread({
   const navigate = useNavigate();
   const location = useLocation();
   const composers = useContext(ComposerDrafts);
-  const unsent = useUnsent();
+  const unsent = useUnsentStore();
   const newDrafts = useContext(NewConversationDrafts);
   const deletion = useMutation({
     mutationFn: () =>
@@ -51,7 +51,7 @@ export function DeleteThread({
         newDrafts.discardDeleted(id);
         composers.get(id)?.setAnnotations([]);
         composers.delete(id);
-        unsent.store?.forget(id);
+        unsent?.forget(id);
         await queries.cancelQueries({ queryKey: ["thread", id] });
         queries.removeQueries({ queryKey: ["thread", id] });
       }

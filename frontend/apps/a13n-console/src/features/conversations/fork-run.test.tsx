@@ -205,7 +205,7 @@ it.each(["chat", "debug"] as const)(
         agent_revision_id: "rev_1",
         options: origin.options,
         fresh_environments: false,
-        payload: {
+        input: {
           content: [{ type: "text", text: "Explore another option" }],
         },
       },

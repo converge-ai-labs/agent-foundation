@@ -6,12 +6,19 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import userEvent from "@testing-library/user-event";
 import { Link, MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { BotActions, BotComposerProvider, BotPage, BOT_THREAD_ID } from "./bot";
+import {
+  BotActions,
+  BotComposerProvider,
+  BotNavigation,
+  BotPage,
+  BOT_THREAD_ID,
+} from "./bot";
 import { ConversationPage } from "./conversations/conversation";
 import type { DecisionResponse } from "./conversations/decision-inputs";
 import { createTransport, type Schema } from "./transport/client";
@@ -21,6 +28,7 @@ import { ThreadDraft } from "./conversations/draft";
 import * as Y from "yjs";
 import { DraftContext, type SourceDraft } from "./configuration/drafts";
 import { readDocument } from "./configuration/documents";
+import { WorkspaceSettingsPage } from "./configuration/settings";
 import { DebugProvider } from "./shell/debug";
 import { recordAudio } from "./conversations/dictation-audio";
 import conversationStyles from "./conversations/conversation.module.css";
@@ -38,7 +46,10 @@ vi.mock("./conversations/live-threads", async () => {
     reconnections: 0,
     revision: 0,
   };
-  return { useLiveThread: () => snapshot };
+  return {
+    useLiveThread: () => snapshot,
+    useLiveThreadControl: () => snapshot,
+  };
 });
 
 const tracker = vi.hoisted(() => ({
@@ -49,25 +60,14 @@ const tracker = vi.hoisted(() => ({
   fenceManualUnread: vi.fn(),
 }));
 vi.mock("./conversations/results", () => ({
-  useResults: () => ({
-    tracker,
-    threads: new Map(
-      snapshot?.thread
-        ? [
-            [
-              BOT_THREAD_ID,
-              {
-                thread: {
-                  ...snapshot.thread,
-                  unread: true,
-                  read_state_version: snapshot.thread.completion?.version ?? 0,
-                },
-              },
-            ],
-          ]
-        : [],
-    ),
-  }),
+  useResultTracker: () => tracker,
+  useThreadReadState: () =>
+    snapshot?.thread && {
+      ...snapshot.thread,
+      unread: true,
+      read_state_version: snapshot.thread.completion?.version ?? 0,
+    },
+  useUnread: () => !!snapshot?.thread,
 }));
 
 let snapshot: Schema<"BotSnapshot">;
@@ -130,6 +130,14 @@ function typeMessage(text: string) {
     input.insert(0, text);
   });
 }
+const geometry = [
+  [Range.prototype, "getClientRects"],
+  [Range.prototype, "getBoundingClientRect"],
+] as const;
+const geometryDescriptors = geometry.map(([target, key]) =>
+  Object.getOwnPropertyDescriptor(target, key),
+);
+
 beforeEach(() => {
   vi.clearAllMocks();
   localStorage.removeItem("a13n-harness-ui.debug");
@@ -335,6 +343,10 @@ beforeEach(() => {
       if (path === "/api/selectors")
         return Response.json({
           dictation: { context_words: 100 },
+          environments: [],
+          harness_plugins: [],
+          environment_run_extensions: [],
+          mcp_servers: [],
           agents: [
             {
               agent_id: "agent-assistant",
@@ -367,16 +379,18 @@ beforeEach(() => {
             },
           ],
         });
+      const rootInfo: Schema<"ConfigurationSourceInfo"> = {
+        resource_kind: "root",
+        resource_ids: [],
+        relative_path: "root.yaml",
+        source_digest: "saved",
+        content_available: true,
+        writable,
+      };
       if (path === "/api/configuration/sources")
         return Response.json({
-          sources: [
-            {
-              resource_kind: "root",
-              relative_path: "root.yaml",
-              content_available: true,
-              writable,
-            },
-          ],
+          sources: [rootInfo],
+          generation_digest: "saved",
         });
       if (path === "/api/configuration/sources/root.yaml") {
         if (request.method === "PUT") {
@@ -390,10 +404,19 @@ beforeEach(() => {
           configurationWrites.push(submitted);
           await saveGate;
           rootSource = submitted;
-          snapshot = { ...snapshot, enabled: true };
+          snapshot = {
+            ...snapshot,
+            enabled:
+              readDocument(submitted)?.getIn(["webui", "bot", "enabled"]) ===
+              true,
+          };
           return Response.json({ source_digest: "saved" });
         }
-        return Response.json({ content: rootSource, writable });
+        return Response.json({
+          ...rootInfo,
+          content: rootSource,
+          generation_digest: "saved",
+        });
       }
       if (path === "/api/bot") return Response.json(snapshot);
       return Response.json(
@@ -409,6 +432,11 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  geometry.forEach(([target, key], index) => {
+    const descriptor = geometryDescriptors[index];
+    if (descriptor) Object.defineProperty(target, key, descriptor);
+    else Reflect.deleteProperty(target, key);
+  });
   transport.close();
   draft.doc.destroy();
   queries.clear();
@@ -443,6 +471,9 @@ function mount(initial = "/bot", withActions = false) {
                   <Link to="/elsewhere">Leave</Link>
                   <Link to="/bot">Return</Link>
                   <CurrentLocation />
+                  <nav aria-label="Chat shortcuts">
+                    <BotNavigation />
+                  </nav>
                   <Routes>
                     <Route
                       path="/bot"
@@ -461,6 +492,10 @@ function mount(initial = "/bot", withActions = false) {
                           unauthorized={() => {}}
                         />
                       }
+                    />
+                    <Route
+                      path="/settings/bot"
+                      element={<WorkspaceSettingsPage group="bot" />}
                     />
                     <Route path="/elsewhere" element={<p>Elsewhere</p>} />
                   </Routes>
@@ -716,6 +751,44 @@ webui:
   },
 );
 
+it("shows the sidebar link and unread dot only after Bot is enabled in Settings", async () => {
+  const user = userEvent.setup();
+  snapshot = {
+    ...snapshot,
+    enabled: false,
+    thread: { thread_id: BOT_THREAD_ID } as Schema<"ThreadSummary">,
+  };
+  let finishBotRead!: () => void;
+  botReadGate = new Promise<void>((resolve) => {
+    finishBotRead = resolve;
+  });
+  mount("/settings/bot");
+  const navigation = within(
+    screen.getByRole("navigation", { name: "Chat shortcuts" }),
+  );
+  const toggle = await screen.findByRole("switch", { name: "Bot" });
+  expect(navigation.queryByRole("link")).toBeNull();
+  finishBotRead();
+  await waitFor(() =>
+    expect(queries.getQueryData<Schema<"BotSnapshot">>(["bot"])?.enabled).toBe(
+      false,
+    ),
+  );
+  expect(navigation.queryByRole("link")).toBeNull();
+
+  await user.click(toggle);
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  const link = await navigation.findByRole("link");
+  expect(link.getAttribute("href")).toBe("/bot");
+  expect(within(link).getByLabelText("New result")).toBeTruthy();
+
+  await user.click(screen.getByRole("switch", { name: "Bot" }));
+  await user.click(await screen.findByRole("button", { name: "Turn off" }));
+  expect(navigation.getByRole("link")).toBe(link);
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(navigation.queryByRole("link")).toBeNull());
+});
+
 it("keeps used off Bot history read-only with settings recovery and no Notes management", async () => {
   snapshot.enabled = false;
   snapshot.messages = [
@@ -729,10 +802,15 @@ it("keeps used off Bot history read-only with settings recovery and no Notes man
   mount();
   await screen.findByText("Verified saved result");
   expect(screen.queryByRole("textbox", { name: "Shared prompt" })).toBeNull();
-  expect(
-    screen.getByRole("link", { name: "Bot settings" }).getAttribute("href"),
-  ).toBe("/settings/bot");
   expect(screen.queryByText("Registered work")).toBeNull();
+  expect(
+    within(
+      screen.getByRole("navigation", { name: "Chat shortcuts" }),
+    ).queryByRole("link"),
+  ).toBeNull();
+  await userEvent.click(screen.getByRole("link", { name: "Bot settings" }));
+  expect(await screen.findByRole("switch", { name: "Bot" })).toBeTruthy();
+  expect(screen.getByTestId("location").textContent).toBe("/settings/bot");
 });
 
 it("keeps read-only setup disabled and protects unsaved global settings", async () => {

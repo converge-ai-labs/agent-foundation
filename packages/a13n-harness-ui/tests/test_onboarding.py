@@ -291,24 +291,37 @@ async def test_landing_reuses_one_application_and_replaces_question_content() ->
             assert application.full_screen
             # A bare Escape otherwise waits 0.5 s for a longer input sequence and 1 s for a key chord.
             application.ttimeoutlen = application.timeoutlen = 0.05
-            screen.emit("First step status")
-            first = asyncio.create_task(screen.ask(Question("first", "First question", "first value", ())))
-            await asyncio.sleep(0.02)
-            pipe.send_text("answer one\r")
-            assert await asyncio.wait_for(first, 2) == "answer one"
-            screen.emit("Second step status")
-            second = asyncio.create_task(screen.ask(Question("second", "Second question", "second value", ())))
-            await asyncio.sleep(0.02)
-            assert screen.application is application
-            assert screen.notice == "Second step status"
-            assert screen.question.text == "Second question"
-            assert screen.field.text == ""
-            assert "first value" not in str(screen._choices())
-            pipe.send_text("\x1b")
-            from a13n_harness_ui.interactive.onboarding import SetupBack
+            focused = asyncio.Event()
+            question = Question("first", "First question", "first value", ())
 
-            with pytest.raises(SetupBack):
-                await asyncio.wait_for(second, 2)
+            def observe_focus(app):
+                if screen.question is question and app.layout.has_focus(screen.field):
+                    focused.set()
+
+            application.after_render.add_handler(observe_focus)
+            async with asyncio.timeout(10), asyncio.TaskGroup() as tasks:
+                screen.emit("First step status")
+                first = tasks.create_task(screen.ask(question))
+                await focused.wait()
+                pipe.send_text("answer one\r")
+                assert await first == "answer one"
+
+                focused.clear()
+                question = Question("second", "Second question", "second value", ())
+                screen.emit("Second step status")
+
+                async def go_back():
+                    with pytest.raises(SetupBack):
+                        await screen.ask(question)
+
+                second = tasks.create_task(go_back())
+                await focused.wait()
+                assert screen.application is application
+                assert screen.notice == "Second step status"
+                assert screen.field.text == ""
+                assert "first value" not in str(screen._choices())
+                pipe.send_text("\x1b")
+                await second
         assert not application.is_running
 
 
@@ -389,23 +402,34 @@ async def test_landing_chat_keeps_terminal_and_enables_composer_only_when_ready(
         async with LandingScreen() as screen:
             application = screen.application
             shell = CliShell(CliRequest())
-            chat = asyncio.create_task(screen.run_chat(shell, backend))
-            await asyncio.wait_for(preparing.wait(), 2)
-            assert shell.app is application and application.is_running
-            assert not shell.ready
-            assert application.renderer.mouse_support()
-            shell.mouse = False
-            assert not application.renderer.mouse_support()
-            pipe.send_text("draft\r")
-            await asyncio.sleep(0.1)
-            assert shell.composer.text == "draft"
-            release.set()
-            async with asyncio.timeout(2):
-                while not shell.ready:
-                    await asyncio.sleep(0.01)
-            shell.composer.text = ""
-            pipe.send_text("/quit\r")
-            await asyncio.wait_for(chat, 2)
+            draft, ready = asyncio.Event(), asyncio.Event()
+
+            def observe_draft(buffer):
+                if buffer.text == "draft":
+                    draft.set()
+
+            def observe_ready(_app):
+                if shell.ready:
+                    ready.set()
+
+            shell.composer.buffer.on_text_changed.add_handler(observe_draft)
+            application.after_render.add_handler(observe_ready)
+            async with asyncio.timeout(10), asyncio.TaskGroup() as tasks:
+                chat = tasks.create_task(screen.run_chat(shell, backend))
+                await preparing.wait()
+                assert shell.app is application and application.is_running
+                assert not shell.ready
+                assert application.renderer.mouse_support()
+                shell.mouse = False
+                assert not application.renderer.mouse_support()
+                pipe.send_text("draft\r")
+                await draft.wait()
+                assert shell.composer.text == "draft"
+                release.set()
+                await ready.wait()
+                shell.composer.text = ""
+                pipe.send_text("/quit\r")
+                await chat
         assert not application.is_running
     assert loop.get_exception_handler() is previous_handler
 

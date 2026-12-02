@@ -24,7 +24,7 @@ from sqlalchemy import (
     update,
 )
 from sqlalchemy.dialects.sqlite import insert
-from sqlalchemy.orm import aliased
+from sqlalchemy.orm import aliased, defer
 
 from a13n_harness_ui.bot_models import BOT_THREAD_ID
 from a13n_harness_ui.conversation import ConversationExcerpt
@@ -862,15 +862,28 @@ class ThreadRepository:
         async with short_session(self._sessions) as session:
             by_project = project_id is not None or project_ids is not None or projectless
             configuration_join = ThreadConfigurationRecord.thread_id == ThreadRecord.thread_id
-            statement = select(ThreadRecord, ThreadConfigurationRecord).join(
-                ThreadConfigurationRecord, configuration_join, isouter=not by_project
+            statement = (
+                select(ThreadRecord, ThreadConfigurationRecord)
+                .options(
+                    defer(ThreadRecord.search_text, raiseload=True),
+                    defer(ThreadRecord.external_context_json, raiseload=True),
+                    defer(ThreadRecord.acp_state_json, raiseload=True),
+                )
+                .join(ThreadConfigurationRecord, configuration_join, isouter=not by_project)
             )
             count_statement = select(func.count()).select_from(ThreadRecord)
             if by_project:
                 count_statement = count_statement.join(ThreadConfigurationRecord, configuration_join)
-            scope = [ThreadRecord.memory_scope.is_not(None) if memory else ThreadRecord.memory_scope.is_(None)]
+            # Unary + preserves IS NULL while excluding the broad scope indexes.
+            root_memory_scope = literal_column("+thread.memory_scope").is_(None)
+            root_parent_scope = literal_column("+thread.parent_thread_id").is_(None)
+            explicit_ids = thread_ids is not None and not memory
+            if memory:
+                scope = [ThreadRecord.memory_scope.is_not(None)]
+            else:
+                scope = [root_memory_scope if explicit_ids else ThreadRecord.memory_scope.is_(None)]
             if not include_children:
-                scope.append(ThreadRecord.parent_thread_id.is_(None))
+                scope.append(root_parent_scope if explicit_ids else ThreadRecord.parent_thread_id.is_(None))
             predicates: list[ColumnElement[bool]] = []
             workers = select(CoordinatorWorkerRecord.worker_thread_id)
             coordinator_workers = (
@@ -907,13 +920,7 @@ class ThreadRepository:
                 partition.append(ThreadRecord.starred.is_(starred))
             if exclude_thread_ids:
                 partition.append(ThreadRecord.thread_id.not_in(exclude_thread_ids))
-            # Unary + leaves IS NULL unchanged and keeps SQLite from preferring the
-            # single-column indexes over the matching touch-order partial index.
-            ordered_scope = (
-                [literal_column("+thread.memory_scope").is_(None), literal_column("+thread.parent_thread_id").is_(None)]
-                if ordered_roots
-                else scope
-            )
+            ordered_scope = [root_memory_scope, root_parent_scope] if ordered_roots else scope
             statement = statement.where(*ordered_scope, *predicates, *partition)
             count_statement = count_statement.where(*scope, *predicates, *(partition if count == "filtered" else ()))
             if coordinator_workers is not None:
@@ -1562,7 +1569,7 @@ class ChildExecutionRepository:
             )
             .where(
                 ThreadRecord.thread_id.in_(root_thread_ids),
-                ThreadRecord.parent_thread_id.is_(None),
+                literal_column("+thread.parent_thread_id").is_(None),
             )
             .cte("thread_lineage", recursive=True)
         )
@@ -1582,11 +1589,13 @@ class ChildExecutionRepository:
                     ),
                 )
                 .select_from(lineage)
-                .join(
+                # Keep the bounded lineage as the outer loop, then omit roots with no executions.
+                .outerjoin(
                     ChildExecutionRecord,
                     ChildExecutionRecord.parent_thread_id == lineage.c.thread_id,
                 )
                 .group_by(lineage.c.root_thread_id, ChildExecutionRecord.status)
+                .having(ChildExecutionRecord.status.is_not(None))
             )
         counts: dict[str, dict[ExecutionStatus, int]] = {thread_id: {} for thread_id in root_thread_ids}
         running: dict[str, tuple[str, ...]] = {thread_id: () for thread_id in root_thread_ids}
@@ -1674,6 +1683,8 @@ class ChildExecutionRepository:
         if checkpoint is not None:
             _require_kind(checkpoint, ObjectKind.child_checkpoint)
         now = _utc(completed_at)
+        failure_json = None if failure is None else json.dumps(failure.model_dump(mode="json"), separators=(",", ":"))
+
         async with transaction(self._sessions) as session:
             record = await session.get(ChildExecutionRecord, execution_id)
             if record is None:
@@ -1692,9 +1703,7 @@ class ChildExecutionRepository:
             if checkpoint is not None:
                 record.selected_checkpoint_schema_version = checkpoint.object_schema_version
                 record.selected_checkpoint_digest = checkpoint.logical_digest
-            record.failure_json = (
-                None if failure is None else json.dumps(failure.model_dump(mode="json"), separators=(",", ":"))
-            )
+            record.failure_json = failure_json
             record.updated_at = now
             record.completed_at = now
             await session.flush()

@@ -95,9 +95,13 @@ import {
 import { refreshThread, scheduleRefresh } from "./refresh";
 import { refreshActivity } from "./activity-updates";
 import { applyThreadMutation } from "./thread-updates";
-import { showFocusedOutput } from "./stream";
+import {
+  showFocusedOutput,
+  type DisplayBlock,
+  type FocusDisplay,
+} from "./stream";
 import type { InlineEdit } from "./message-edit";
-import { useLiveThread } from "./live-threads";
+import { useLiveThread, useLiveThreadControl } from "./live-threads";
 import { ConnectionNoticeContext } from "../shell/connection";
 import {
   ConversationUnavailable,
@@ -116,7 +120,7 @@ import {
 import { AsyncQuestions } from "./async-questions";
 import styles from "./conversation.module.css";
 import layout from "../shell/workbench.module.css";
-import { useResults } from "./results";
+import { useResultTracker, useThreadReadState } from "./results";
 import { observeSavedResult } from "./result-visibility";
 import { useThreadInbox } from "./thread-inbox";
 import { ReplyAnnotations } from "./reply-annotations";
@@ -155,6 +159,50 @@ function findInboxPost(container: HTMLElement, callId: string) {
 
 function atReaderBottom(element: HTMLDivElement) {
   return element.scrollHeight - element.scrollTop - element.clientHeight <= 1;
+}
+
+// The boundary consumes every presentation update, but switches saved history
+// and its complementary live suffix in the same render. Controls observe only
+// lifecycle, connection and usage changes.
+function FocusedTranscript({
+  threadId,
+  continuation,
+  hasLater,
+  runId,
+  replacingHistory,
+  visibleSaved,
+  onLayout,
+  children,
+}: {
+  threadId: string;
+  continuation?: string | null;
+  hasLater: boolean;
+  runId?: string | null;
+  replacingHistory: boolean;
+  visibleSaved: string;
+  onLayout: (content: string) => void;
+  children: (
+    display: FocusDisplay,
+    presentation: FocusDisplay,
+    live: boolean,
+    blocks: DisplayBlock[],
+  ) => ReactNode;
+}) {
+  const { display, revision } = useLiveThread(threadId);
+  const presentation = display.presentationFor(continuation);
+  const live =
+    !hasLater &&
+    showFocusedOutput(presentation, continuation, runId, replacingHistory);
+  const blocks = live ? presentation.blocksAfter(continuation) : [];
+  const content = `${visibleSaved}:${blocks
+    .filter((block) => !block.diagnostic && block.metadata?.display !== false)
+    .map(
+      (block) =>
+        `${block.id}:${block.text.length}:${block.result?.length ?? 0}`,
+    )
+    .join("|")}`;
+  useLayoutEffect(() => onLayout(content), [onLayout, content, revision]);
+  return children(display, presentation, live, blocks);
 }
 
 function ConversationContent({
@@ -223,8 +271,8 @@ function ConversationContent({
       ? ownerId
       : undefined;
   const owner = useThread(accessibleOwner ?? "");
-  const results = useResults();
-  const tracker = readOnly ? undefined : results.tracker;
+  const resultTracker = useResultTracker();
+  const tracker = readOnly ? undefined : resultTracker;
   useEffect(() => {
     if (detail.data) tracker?.observe(detail.data.thread, detail.dataUpdatedAt);
   }, [detail.data, detail.dataUpdatedAt, tracker]);
@@ -294,9 +342,8 @@ function ConversationContent({
     display,
     connection,
     reconnections,
-    revision,
     reset: resetFocus,
-  } = useLiveThread(threadId);
+  } = useLiveThreadControl(threadId);
   const [showAvailable, setShowAvailable] = useState(false);
   const pageReady = useInitialReady(
     publication?.ready ||
@@ -323,17 +370,24 @@ function ConversationContent({
     if (!open) closeDialog();
   };
   const reader = useRef<HTMLDivElement>(null);
-  const restoreScroll = useRef(readPreference(`scroll.${threadId}`, ""));
+  const [initialScroll] = useState(() =>
+    readPreference(`scroll.${threadId}`, ""),
+  );
+  const restoreScroll = useRef(initialScroll);
   const follow = useRef(true);
   const readingAnchor = useRef<ReadingAnchor | undefined>(undefined);
   const [scrolledAway, setScrolledAway] = useState(false);
   const scrollFrame = useRef<number | null>(null);
-  const rememberReadingPosition = useCallback((element: HTMLDivElement) => {
-    readingAnchor.current = follow.current
-      ? undefined
-      : captureReadingAnchor(element);
-    setScrolledAway(scrollFrame.current === null && !atReaderBottom(element));
-  }, []);
+  const rememberReadingPosition = useCallback(
+    (element: HTMLDivElement, anchorRestored = false) => {
+      if (!anchorRestored)
+        readingAnchor.current = follow.current
+          ? undefined
+          : captureReadingAnchor(element);
+      setScrolledAway(scrollFrame.current === null && !atReaderBottom(element));
+    },
+    [],
+  );
   const stopScrolling = useCallback(() => {
     if (scrollFrame.current !== null) cancelAnimationFrame(scrollFrame.current);
     scrollFrame.current = null;
@@ -579,7 +633,7 @@ function ConversationContent({
     (history.isPreviousHistory || history.isError
       ? 0
       : (history.data?.pages[0]?.completion_version ?? 0));
-  const readState = results.threads.get(threadId)?.thread;
+  const readState = useThreadReadState(threadId);
   const threadRole = detail.data?.thread.role ?? readState?.role;
   useLayoutEffect(
     () => tracker?.registerReadView(threadId),
@@ -600,7 +654,7 @@ function ConversationContent({
     const element = reader.current;
     if (!element) return;
     return observeSavedResult(element, () => {
-      if (!olderAnchor.current)
+      if (!olderAnchor.current && !restoreScroll.current)
         void tracker.acknowledge(
           threadId,
           completionVersion,
@@ -740,22 +794,9 @@ function ConversationContent({
       operation?.run_id,
       history.isPreviousHistory,
     );
-  const liveBlocks = presentation.blocksAfter(continuation);
-  const visibleContent = `${publication?.revision ?? ""}:${continuation}:${entries.length}:${draft.localInputs.map((input) => input.id).join(",")}:${
-    showLive
-      ? liveBlocks
-          .filter(
-            (block) => !block.diagnostic && block.metadata?.display !== false,
-          )
-          .map(
-            (block) =>
-              `${block.id}:${block.text.length}:${block.result?.length ?? 0}`,
-          )
-          .join("|")
-      : ""
-  }`;
+  const visibleSaved = `${publication?.revision ?? ""}:${continuation}:${entries.length}:${draft.localInputs.map((input) => input.id).join(",")}`;
   const lastContent = useRef("");
-  useLayoutEffect(() => {
+  const layoutTranscript = (visibleContent?: string) => {
     const element = reader.current;
     if (!pageReady || !element || (!history.data && !publication)) return;
     const restored = !!restoreScroll.current;
@@ -771,12 +812,11 @@ function ConversationContent({
       }
       restoreScroll.current = "";
     }
-    if (
+    const anchorRestored =
       !follow.current &&
       !olderAnchor.current &&
       !restored &&
-      !pendingJump.current
-    )
+      !pendingJump.current &&
       restoreReadingAnchor(element, readingAnchor.current);
     if (olderAnchor.current && !fetchingEarlier) {
       element.scrollTop =
@@ -791,24 +831,15 @@ function ConversationContent({
     } else if (
       !restored &&
       !olderAnchor.current &&
+      visibleContent !== undefined &&
       lastContent.current !== visibleContent
     )
       setNewOutput(true);
-    rememberReadingPosition(element);
-    lastContent.current = visibleContent;
-  }, [
-    pageReady,
-    revision,
-    visibleContent,
-    responseNeeded,
-    history.data,
-    publicationHistory?.revision,
-    fetchingEarlier,
-    scrollToLatest,
-    rememberReadingPosition,
-  ]);
+    rememberReadingPosition(element, anchorRestored);
+    if (visibleContent !== undefined) lastContent.current = visibleContent;
+  };
   // Replay or the terminal checkpoint can supply the card after we return to Latest.
-  useLayoutEffect(() => {
+  const landPendingLivePost = () => {
     const pending = pendingLivePost.current;
     const element = reader.current;
     if (
@@ -831,7 +862,46 @@ function ConversationContent({
     ) {
       pendingLivePost.current = undefined;
     }
+  };
+  const readerLayout = useRef<number | undefined>(undefined);
+  const nextLayoutContent = useRef<string | undefined>(undefined);
+  const applyReaderLayout = useEffectEvent(() => {
+    const content = nextLayoutContent.current;
+    nextLayoutContent.current = undefined;
+    layoutTranscript(content);
+    landPendingLivePost();
   });
+  const scheduleReaderLayout = useCallback((content?: string) => {
+    if (content !== undefined) nextLayoutContent.current = content;
+    readerLayout.current ??= requestAnimationFrame(() => {
+      readerLayout.current = undefined;
+      applyReaderLayout();
+    });
+  }, []);
+  // Parent commits (including the first saved page) settle the scroll before
+  // passive top-edge pagination runs. Token-only child commits use the frame.
+  useLayoutEffect(() => {
+    if (readerLayout.current !== undefined) {
+      cancelAnimationFrame(readerLayout.current);
+      readerLayout.current = undefined;
+    }
+    applyReaderLayout();
+  }, [
+    pageReady,
+    history.data,
+    publicationHistory?.revision,
+    fetchingEarlier,
+    responseNeeded,
+    visibleSaved,
+  ]);
+  useLayoutEffect(
+    () => () => {
+      if (readerLayout.current !== undefined)
+        cancelAnimationFrame(readerLayout.current);
+      readerLayout.current = undefined;
+    },
+    [],
+  );
   useEffect(() => {
     const element = reader.current;
     const content = element?.firstElementChild;
@@ -842,22 +912,11 @@ function ConversationContent({
       typeof ResizeObserver === "undefined"
     )
       return;
-    const observer = new ResizeObserver(() => {
-      // Both late content and a growing composer can move the actual bottom.
-      if (
-        follow.current &&
-        !olderAnchor.current &&
-        scrollFrame.current === null
-      )
-        scrollToLatest(true);
-      else if (!follow.current && !olderAnchor.current && !pendingJump.current)
-        restoreReadingAnchor(element, readingAnchor.current);
-      rememberReadingPosition(element);
-    });
+    const observer = new ResizeObserver(() => scheduleReaderLayout());
     observer.observe(element);
     observer.observe(content);
     return () => observer.disconnect();
-  }, [pageReady, scrollToLatest, rememberReadingPosition]);
+  }, [pageReady, scheduleReaderLayout]);
   useEffect(() => {
     const element = reader.current;
     // Also retry the top-edge observation after an in-flight refetch settles.
@@ -1422,7 +1481,7 @@ function ConversationContent({
               continuation={continuation}
               localInputs={draft.localInputs}
               reader={reader}
-              revision={visibleContent}
+              revision={visibleSaved}
               onSelect={jumpToInput}
             />
           )}
@@ -1515,63 +1574,76 @@ function ConversationContent({
                     }
                     active={!!operation && operation.state !== "inactive"}
                   >
-                    <ConversationTranscript
-                      publications={publication?.messages}
-                      hasEarlier={history.hasNextPage}
-                      hasLater={hasLater}
-                      connectorOffers={
-                        !guest ? connectorOffers.data : undefined
-                      }
-                      terminalTurn={terminalTurn}
-                      currentFailureRunId={
-                        thread?.last_execution?.status === "failed"
-                          ? thread.last_execution.run_id
-                          : undefined
-                      }
-                      entries={entries}
-                      running={
-                        operation?.state === "running" &&
-                        presentation === display &&
-                        operation.run_id === presentation.runId
-                      }
-                      blocks={showLive ? liveBlocks : []}
-                      localInputs={hasLater ? [] : draft.localInputs}
-                      turns={turns}
-                      loadDetails
-                      onSavedEntries={reconcileSavedInputs}
-                      continuation={continuation}
-                      gap={showLive && display.gap}
+                    <FocusedTranscript
                       threadId={threadId}
-                      activity={
-                        publication?.activity ??
-                        (!readOnly &&
-                        !showGoal &&
-                        !hasLater &&
-                        !thread?.archived &&
-                        !responseNeeded ? (
-                          <RunActivity
-                            recovery={display.recovery}
-                            activity={operation}
-                            submission={draft.submission}
-                            operation={observedOperation.data}
-                            lastExecution={thread?.last_execution}
-                          />
-                        ) : undefined)
-                      }
-                      pending={
-                        !hasLater && detail.data?.deferred_requests?.length
-                          ? {
-                              requestIds: detail.data.deferred_requests
-                                .filter(
-                                  (request) =>
-                                    request.tool_name === "ask_user_question",
-                                )
-                                .map((request) => request.request_id),
-                              content: decisions.slot,
-                            }
-                          : undefined
-                      }
-                    />
+                      continuation={continuation}
+                      hasLater={hasLater}
+                      runId={operation?.run_id}
+                      replacingHistory={history.isPreviousHistory}
+                      visibleSaved={visibleSaved}
+                      onLayout={scheduleReaderLayout}
+                    >
+                      {(display, presentation, showLive, liveBlocks) => (
+                        <ConversationTranscript
+                          publications={publication?.messages}
+                          hasEarlier={history.hasNextPage}
+                          hasLater={hasLater}
+                          connectorOffers={
+                            !guest ? connectorOffers.data : undefined
+                          }
+                          terminalTurn={terminalTurn}
+                          currentFailureRunId={
+                            thread?.last_execution?.status === "failed"
+                              ? thread.last_execution.run_id
+                              : undefined
+                          }
+                          entries={entries}
+                          running={
+                            operation?.state === "running" &&
+                            presentation === display &&
+                            operation.run_id === presentation.runId
+                          }
+                          blocks={showLive ? liveBlocks : []}
+                          localInputs={hasLater ? [] : draft.localInputs}
+                          turns={turns}
+                          loadDetails
+                          onSavedEntries={reconcileSavedInputs}
+                          continuation={continuation}
+                          gap={showLive && display.gap}
+                          threadId={threadId}
+                          activity={
+                            publication?.activity ??
+                            (!readOnly &&
+                            !showGoal &&
+                            !hasLater &&
+                            !thread?.archived &&
+                            !responseNeeded ? (
+                              <RunActivity
+                                recovery={display.recovery}
+                                activity={operation}
+                                submission={draft.submission}
+                                operation={observedOperation.data}
+                                lastExecution={thread?.last_execution}
+                              />
+                            ) : undefined)
+                          }
+                          pending={
+                            !hasLater && detail.data?.deferred_requests?.length
+                              ? {
+                                  requestIds: detail.data.deferred_requests
+                                    .filter(
+                                      (request) =>
+                                        request.tool_name ===
+                                        "ask_user_question",
+                                    )
+                                    .map((request) => request.request_id),
+                                  content: decisions.slot,
+                                }
+                              : undefined
+                          }
+                        />
+                      )}
+                    </FocusedTranscript>
                     {decisions.portal}
                     {!guest && !hasLater && (
                       <McpInputs

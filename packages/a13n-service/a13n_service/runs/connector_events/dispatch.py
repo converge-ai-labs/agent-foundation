@@ -67,7 +67,7 @@ async def deliver(runtime: Runtime, event_id: str) -> None:
                     "delivery": "next_run",
                     "agent_id": target.agent_id,
                     "agent_revision_id": target.agent_revision_id,
-                    "payload": {
+                    "input": {
                         "content": [
                             {"type": "text", "text": target.instruction},
                             {
