@@ -564,7 +564,12 @@ def test_service_e2e_owns_automated_scenarios(path: str, selected: bool) -> None
         ("deploy/kubernetes/values.yaml", True),
         ("deploy/docker/images/sandbox/Dockerfile", True),
         ("crates/a13n-envd/src/main.rs", True),
-        ("packages/a13n-service/a13n_service/providers/environment/kubernetes.py", True),
+        ("packages/a13n-service/a13n_service/providers/environments/kubernetes/management.py", True),
+        ("packages/a13n-harness/a13n_harness/providers/environment/kubernetes/runtime.py", True),
+        ("packages/a13n-service/a13n_service/providers/browser/kubernetes.py", True),
+        ("deploy/docker/images/browser/Dockerfile", True),
+        ("e2e/service/deployed_browser.py", True),
+        ("scripts/tests/test_k8s_local.py", True),
         ("e2e/service/test_kubernetes.py", True),
     ],
 )
@@ -656,16 +661,22 @@ def test_docker_journey_consumes_the_source_matched_image_or_successful_same_run
     assert jobs["scenarios"]["needs"] == "changes"
     assert jobs["sandbox-image"]["needs"] == "sandbox-binary"
     assert "needs.changes.outputs.image == ''" in jobs["sandbox-binary"]["if"]
-    for name in ("docker", "deployment"):
-        assert jobs[name]["needs"] == ["changes", "sandbox-image"]
-        assert "needs.changes.outputs.image != '' || needs.sandbox-image.result == 'success'" in jobs[name]["if"]
+    assert jobs["docker"]["needs"] == ["changes", "sandbox-image"]
+    result = "needs.changes.outputs.image != '' || needs.sandbox-image.result == 'success'"
+    assert result in jobs["docker"]["if"]
+    deployment = jobs["deployment"]
+    assert deployment["needs"] == ["changes", "sandbox-image", "deployment-images"]
+    assert result in deployment["with"]["sandbox_ready"]
+    assert "needs.deployment-images.result == 'success'" in deployment["with"]["deploy_images_ready"]
+    for component in ("service", "browser"):
+        assert deployment["with"][f"{component}_image"] == f"${{{{ needs.changes.outputs.{component}_image }}}}"
     steps = jobs["docker"]["steps"]
     load = next(step for step in steps if step.get("uses") == "./.github/actions/load-ci-sandbox")
     assert load["with"]["tag"] == "a13n-sandbox:local"
     run = next(step for step in steps if step.get("run", "").startswith("make service-e2e "))
     assert steps.index(load) < steps.index(run)
     assert "--require-all" in run["run"] and "if" not in run
-    assert "-k docker" in run["run"]
+    assert "--lane docker" in run["run"]
     assert workflow["jobs"]["scenarios"]["strategy"]["fail-fast"] is False
     reports = next(step for step in steps if step.get("uses", "").startswith("actions/upload-artifact@"))
     assert reports["with"]["name"] == "service-e2e-docker-${{ github.run_attempt }}"
@@ -701,7 +712,7 @@ def test_service_e2e_gate_requires_support_and_scenarios(support: str, scenarios
 
 @pytest.mark.parametrize(
     "cases,accepted",
-    [("", False), ("<testcase/>", True)]
+    [("", False), ("<testcase/>", True), ("<testcase/><testcase/>", False)]
     + [(f"<testcase><{status}/></testcase>", False) for status in ("skipped", "failure", "error")],
 )
 def test_service_e2e_report_requires_success(tmp_path: Path, cases: str, accepted: bool) -> None:
@@ -716,7 +727,7 @@ def test_service_e2e_report_requires_success(tmp_path: Path, cases: str, accepte
     result = subprocess.run(
         ["bash", "-eo", "pipefail", "-c", step["run"]],
         cwd=tmp_path,
-        env={**os.environ, "GITHUB_STEP_SUMMARY": str(tmp_path / "summary.md")},
+        env={**os.environ, "EXPECTED": "1", "GITHUB_STEP_SUMMARY": str(tmp_path / "summary.md")},
         capture_output=True,
         check=False,
     )
@@ -801,7 +812,7 @@ def test_cluster_jobs_load_the_same_sandbox_before_startup():
         load = next(step for step in steps if step.get("uses") == "./.github/actions/load-ci-sandbox")
         assert load["with"] == {"image": "${{ inputs.image }}", "tag": "a13n-sandbox:ci"}
         assert steps.index(load) < next(
-            i for i, step in enumerate(steps) if step["name"] == "Require successful cluster creation"
+            i for i, step in enumerate(steps) if step["name"] == "Create the pinned cluster and wait for readiness"
         )
     assert jobs["helm"]["env"]["K8S_SANDBOX_IMAGE"] == "a13n-sandbox:ci"
 
