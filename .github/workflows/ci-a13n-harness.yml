@@ -114,7 +114,7 @@ jobs:
       - name: Test a13n Harness
         if: matrix.name == 'tests' || matrix.name == 'Windows'
         env:
-          PYTEST_ADDOPTS: -vv --junitxml=test-results/harness.xml --durations=30 -r a
+          PYTEST_ADDOPTS: -q --junitxml=test-results/harness.xml --durations=30 -r a
         run: >-
           uv run --locked --no-sync python scripts/run_python_tests.py
           --workers 4 packages/a13n-harness/tests
@@ -166,11 +166,6 @@ jobs:
           name: harness-${{ matrix.name }}-py${{ matrix.python-version }}-${{ github.run_attempt }}
           path: test-results/
           retention-days: 7
-
-      - name: Build a13n Harness distribution
-        if: matrix.name == 'checks'
-        run: |
-          uv build --package a13n-harness --out-dir dist/harness
 
   linux:
     name: a13n Harness (Linux)

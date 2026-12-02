@@ -575,41 +575,50 @@ async def test_capability_projects_stable_tools_and_one_bounded_fresh_mount_snap
 
 
 @requires_posix_process_groups
-async def test_native_shell_default_wait_works_without_tool_execution_binding(tmp_path: Path):
-    import asyncio
+async def test_native_shell_default_wait_works_without_tool_execution_binding(tmp_path: Path, monkeypatch):
+    from a13n_harness.providers.environment.direct_local.processes import LocalProcessManager
 
-    started = 0.0
-    elapsed = 0.0
+    original_wait = LocalProcessManager.wait
+    waits = []
+
+    async def expire_first_wait(self, handle, **kwargs):
+        waits.append(kwargs["timeout_seconds"])
+        if len(waits) == 1:
+            raise EnvironmentError("Wait expired", code="environment_timeout")
+        return await original_wait(self, handle, **kwargs)
+
+    monkeypatch.setattr(LocalProcessManager, "wait", expire_first_wait)
 
     async def model(messages, info):
-        nonlocal started, elapsed
-        returns = [part for message in messages for part in message.parts if isinstance(part, ToolReturnPart)]
+        returns = [part.content for message in messages for part in message.parts if isinstance(part, ToolReturnPart)]
         if not returns:
-            started = asyncio.get_running_loop().time()
             yield {
                 0: DeltaToolCall(
-                    name="shell_exec",
-                    json_args=json.dumps({"command": "while [ ! -f release ]; do sleep 0.01; done; printf done"}),
-                    tool_call_id="shell-one",
+                    name="shell_exec", json_args=json.dumps({"command": "read line; printf done"}), tool_call_id="start"
                 )
             }
-        elif len(returns) == 1 or returns[-1].content["status"]["phase"] == "running":
-            result = returns[0].content
-            if len(returns) == 1:
-                elapsed = asyncio.get_running_loop().time() - started
-                assert result["status"]["phase"] == "running"
-                assert "execution_id" not in result
-                (tmp_path / "release").touch()
+        elif len(returns) == 1:
+            assert returns[0]["status"]["phase"] == "running"
+            assert "execution_id" not in returns[0]
+            yield {
+                0: DeltaToolCall(
+                    name="shell_input",
+                    json_args=json.dumps({"process_id": returns[0]["process_id"], "data": "go\n", "close_stdin": True}),
+                    tool_call_id="release",
+                )
+            }
+        elif len(returns) == 2:
+            assert returns[1]["ok"]
             yield {
                 0: DeltaToolCall(
                     name="shell_wait",
-                    json_args=json.dumps({"process_id": result["process_id"], "timeout_seconds": 2}),
-                    tool_call_id=f"shell-wait-{len(returns)}",
+                    json_args=json.dumps({"process_id": returns[0]["process_id"], "timeout_seconds": 2}),
+                    tool_call_id="wait",
                 )
             }
         else:
-            assert returns[-1].content["status"]["phase"] == "exited"
-            assert returns[-1].content["stdout"]["text"] == "done"
+            assert returns[-1]["status"]["phase"] == "exited"
+            assert returns[-1]["stdout"]["text"] == "done"
             yield "completed"
 
     executable = HarnessBuilder().build(
@@ -622,7 +631,7 @@ async def test_native_shell_default_wait_works_without_tool_execution_binding(tm
     assert bindings.tool_execution is None
     result = await asyncio.wait_for(executable.run("start", bindings=bindings), 15)
     assert result.output_or_raise() == "completed"
-    assert elapsed >= 5.0
+    assert waits[0] == 5.0
 
 
 @requires_posix_process_groups

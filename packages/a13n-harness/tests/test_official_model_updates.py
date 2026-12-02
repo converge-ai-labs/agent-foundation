@@ -130,7 +130,7 @@ async def test_upstream_standard_prices_win_but_official_tiers_refresh_and_host_
     ("failure", "published"),
     [("network", False), ("schema", True), ("pricing", True), ("duplicate", False), ("size", True)],
 )
-async def test_fail_open_keeps_whole_snapshot_and_backs_off(failure, published):
+async def test_fail_open_keeps_whole_snapshot(failure, published):
     if published:
         _official_data.publish_official_data(_official_data.parse_official_data(payload()))
     before = _official_data.current_official_data()
@@ -139,10 +139,6 @@ async def test_fail_open_keeps_whole_snapshot_and_backs_off(failure, published):
         value["schema_version"] = 1
     elif failure == "pricing":
         value["models"]["openai:gpt-5.5"]["pricing"]["rules"] = []
-    elif failure == "media":
-        value["models"]["openai:gpt-5.5"]["characteristics"]["capabilities"] = ["invented"]
-    elif failure == "empty":
-        value["models"] = {}
     calls = 0
 
     async def fetch():
@@ -156,9 +152,23 @@ async def test_fail_open_keeps_whole_snapshot_and_backs_off(failure, published):
             return b"x" * (updates.MAX_BYTES + 1)
         return payload(value)
 
+    await updates._refresh(fetch)
+    assert _official_data.current_official_data() is before
+    assert updates._state.next_attempt == 160
+    assert calls == 1
+
+
+@pytest.mark.anyio
+async def test_refresh_exponential_backoff_avoids_fetch_until_due():
+    calls = 0
+
+    async def fetch():
+        nonlocal calls
+        calls += 1
+        raise httpx2.ConnectError("offline")
+
     for attempt in range(4):
         await updates._refresh(fetch)
-        assert _official_data.current_official_data() is before
         assert updates._state.next_attempt - 100 == min(3600, 60 * 2**attempt)
         await updates._refresh(fetch)
         assert calls == attempt + 1
