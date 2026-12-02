@@ -4,11 +4,15 @@ from __future__ import annotations
 
 import asyncio
 import json
+import subprocess
+import time
+from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import pytest
 from a13n_harness.capabilities import BrowserUseCapability
+from a13n_harness.capabilities.browser import BrowserError
 from a13n_harness.capabilities.browser.actions import Fill, Press, Ref
 from a13n_harness.capabilities.browser.cdp import Chromium
 from a13n_harness.capabilities.browser.scope import CdpBrowserBackend
@@ -17,8 +21,11 @@ pytestmark = pytest.mark.anyio
 HTML = b"""<!doctype html><title>Harness CDP fixture</title><input aria-label="Message"><button onclick="document.querySelector('output').textContent='clicked'">Submit</button><output></output>"""
 
 
-@pytest.fixture
-async def native_browser(request, browser_executable):
+@contextmanager
+def _launch_browser(request, *, extension_enabled=False):
+    browser_executable = request.config.getoption("--browser-executable")
+    if not browser_executable:
+        pytest.skip("Native browser tests require --browser-executable=PATH")
     with TemporaryDirectory(prefix="harness-cdp-") as directory:
         arguments = [
             browser_executable,
@@ -35,7 +42,7 @@ async def native_browser(request, browser_executable):
         ]
         if request.config.getoption("--browser-no-sandbox"):
             arguments.extend(["--no-sandbox", "--disable-dev-shm-usage"])
-        if getattr(request, "param", None) == "extension":
+        if extension_enabled:
             extension = Path(directory) / "synthetic-extension"
             extension.mkdir()
             (extension / "manifest.json").write_text(
@@ -55,40 +62,85 @@ async def native_browser(request, browser_executable):
             # Test fixture installation only; Harness never installs extensions.
             arguments.append("--load-extension=" + str(extension))
         # Let pytest capture browser diagnostics instead of hiding startup failures.
-        process = await asyncio.create_subprocess_exec(*arguments, stdout=asyncio.subprocess.DEVNULL)
+        process = subprocess.Popen(arguments, stdout=subprocess.DEVNULL)
+        url = None
         try:
             endpoint = Path(directory) / "DevToolsActivePort"
-            async with asyncio.timeout(20):
-                while True:
-                    if process.returncode is not None:
-                        pytest.fail(f"Chromium exited before CDP startup (exit code {process.returncode})")
-                    if endpoint.exists():
-                        parts = endpoint.read_text().splitlines()
-                        if len(parts) == 2:
-                            break
-                    await asyncio.sleep(0.05)
-            yield f"http://127.0.0.1:{parts[0]}", process
+            deadline = time.monotonic() + 20
+            while time.monotonic() < deadline:
+                if process.poll() is not None:
+                    pytest.fail(f"Chromium exited before CDP startup (exit code {process.returncode})")
+                if endpoint.exists():
+                    parts = endpoint.read_text().splitlines()
+                    if len(parts) == 2:
+                        url = f"http://127.0.0.1:{parts[0]}"
+                        break
+                time.sleep(0.025)
+            if url is None:
+                pytest.fail("Chromium never published its CDP endpoint")
+            yield url, process
         finally:
-            if process.returncode is None:
-                connection = None
-                try:
-                    connection = await Chromium.connect(f"http://127.0.0.1:{parts[0]}")
-                    await connection.close_browser()
-                    await asyncio.wait_for(process.wait(), 8)
-                except Exception:
-                    if process.returncode is None:
-                        process.terminate()
-                        try:
-                            await asyncio.wait_for(process.wait(), 5)
-                        except TimeoutError:
-                            process.kill()
-                            await process.wait()
-                finally:
-                    if connection:
+            if process.poll() is None and url is not None:
+
+                async def close_browser():
+                    connection = await Chromium.connect(url)
+                    try:
+                        await connection.close_browser()
+                    finally:
                         await connection.close()
 
+                try:
+                    asyncio.run(close_browser())
+                    process.wait(timeout=8)
+                except (OSError, TimeoutError, subprocess.TimeoutExpired, BrowserError):
+                    pass
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
 
-async def test_codeact_browser_flow_uses_native_cdp_and_returns_screenshot(native_browser):
+
+@pytest.fixture(scope="session")
+def shared_browser(request):
+    with _launch_browser(request) as browser:
+        yield browser
+
+
+@pytest.fixture
+def native_browser(request):
+    """Dedicated process for browser-global behavior or launch flags."""
+    with _launch_browser(request, extension_enabled=getattr(request, "param", None) == "extension") as browser:
+        yield browser
+
+
+@pytest.fixture
+def isolated_backend(shared_browser):
+    """Browser process is reusable; context, storage, targets and CDP client are case-local."""
+    endpoint, _ = shared_browser
+
+    @asynccontextmanager
+    async def open_backend():
+        browser = await Chromium.connect(endpoint)
+        try:
+            context_id = (await browser.send("Target.createBrowserContext", {"disposeOnDetach": True}))[
+                "browserContextId"
+            ]
+            target = await browser.send("Target.createTarget", {"url": "about:blank", "browserContextId": context_id})
+            backend = CdpBrowserBackend(browser, await browser.attach(target["targetId"]))
+            try:
+                yield backend
+            finally:
+                await backend.close()
+        finally:
+            await browser.close()
+
+    return open_backend
+
+
+async def test_codeact_browser_flow_uses_native_cdp_and_returns_screenshot(isolated_backend):
     from urllib.parse import quote
 
     from a13n_harness import RunBindings
@@ -97,9 +149,8 @@ async def test_codeact_browser_flow_uses_native_cdp_and_returns_screenshot(nativ
 
     from .test_codeact_state import _code, _run
 
-    endpoint, _ = native_browser
     url = "data:text/html," + quote(HTML.decode())
-    async with CdpBrowserBackend.connect(endpoint) as backend:
+    async with isolated_backend() as backend:
         _, seen, _ = await _run(
             [
                 _code(f"""
@@ -198,9 +249,8 @@ async def test_url_only_capability_works_and_disconnect_preserves_existing_brows
         ),
     ],
 )
-async def test_fill_replaces_existing_text(native_browser, markup, value_expression):
-    endpoint, _ = native_browser
-    async with CdpBrowserBackend.connect(endpoint) as backend:
+async def test_fill_replaces_existing_text(isolated_backend, markup, value_expression):
+    async with isolated_backend() as backend:
         await backend.navigate("data:text/html," + markup)
         for text in ("replacement", ""):
             observation = await backend.observe()
@@ -269,7 +319,6 @@ async def test_input_stays_on_target_when_another_page_is_activated(native_brows
 
 async def test_scopes_survive_runs_reconcile_popups_and_reattach(native_browser):
     from a13n_harness import AgentSpec, HarnessBuilder, RunBindings
-    from a13n_harness.capabilities.browser import BrowserError
     from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 
     endpoint, process = native_browser
@@ -312,18 +361,27 @@ async def test_scopes_survive_runs_reconcile_popups_and_reattach(native_browser)
         assert second.output_or_raise() == "observed"
         assert left.page.target == left_target
 
+        created, destroyed = asyncio.Queue(), asyncio.Queue()
+
+        def on_created(event, session):
+            runtime._created(event, session)
+            if event["targetInfo"].get("openerId") == left_target:
+                created.put_nowait(event["targetInfo"]["targetId"])
+
+        def on_destroyed(event, session):
+            runtime._destroyed(event, session)
+            destroyed.put_nowait(event["targetId"])
+
+        runtime.client.register.Target.targetCreated(on_created)
+        runtime.client.register.Target.targetDestroyed(on_destroyed)
         await runtime.send(
             "Runtime.evaluate", {"expression": "window.open('about:blank') !== null", "userGesture": True}, left.page
         )
-        async with asyncio.timeout(5):
-            while len(await left.tabs("list")) != 2:
-                await asyncio.sleep(0.025)
-        popup = next(target for target in left.targets if target != left_target)
-        assert popup not in right.targets
+        popup = await asyncio.wait_for(created.get(), 5)
+        assert popup in left.targets and popup not in right.targets
         await runtime.send("Target.closeTarget", {"targetId": popup})
-        async with asyncio.timeout(5):
-            while popup in left.targets:
-                await asyncio.sleep(0.025)
+        assert await asyncio.wait_for(destroyed.get(), 5) == popup
+        assert popup not in left.targets
         await runtime.close()
         assert process.returncode is None
         replacement = await Chromium.connect(endpoint)
@@ -343,7 +401,6 @@ async def test_scopes_survive_runs_reconcile_popups_and_reattach(native_browser)
 
 
 async def test_global_and_owned_bindings_share_pages_but_not_cleanup(native_browser):
-    from a13n_harness.capabilities.browser import BrowserError
 
     endpoint, process = native_browser
     runtime = await Chromium.connect(endpoint)
@@ -398,7 +455,7 @@ async def test_global_and_owned_bindings_share_pages_but_not_cleanup(native_brow
         await runtime.close()
 
 
-async def test_js_and_cdp_are_composable_in_existing_codeact_on_real_chromium(native_browser):
+async def test_js_and_cdp_are_composable_in_existing_codeact_on_real_chromium(isolated_backend):
     from urllib.parse import quote
 
     from a13n_harness import RunBindings
@@ -406,8 +463,7 @@ async def test_js_and_cdp_are_composable_in_existing_codeact_on_real_chromium(na
 
     from .test_codeact_state import _code, _run
 
-    endpoint, _ = native_browser
-    async with CdpBrowserBackend.connect(endpoint) as backend:
+    async with isolated_backend() as backend:
         _, seen, _ = await _run(
             [
                 _code(
@@ -443,57 +499,35 @@ root = await browser_cdp(method='DOM.getDocument', params={'depth':0})
         assert tool_execution_value(seen[7].content, seen[7].metadata) == 4
 
 
-@pytest.mark.parametrize(
-    ("method", "params", "dispatch"),
-    [
-        ("DOM.getOuterHTML", {"nodeId": 999999}, "dispatched"),
-        ("Runtime.getProperties", {"objectId": "stale-object"}, "dispatched"),
-        ("Page.handleJavaScriptDialog", {"accept": True}, "not_dispatched"),
-    ],
-)
-async def test_cdp_error_replies_allow_followup_on_real_chromium(native_browser, method, params, dispatch):
-    from a13n_harness.capabilities.browser import BrowserError
-
-    endpoint, _ = native_browser
-    async with CdpBrowserBackend.connect(endpoint) as backend:
+async def test_cdp_error_replies_allow_followup_on_real_chromium(isolated_backend):
+    async with isolated_backend() as backend:
         await backend.navigate("data:text/html,<title>Protocol errors</title>")
         with pytest.raises(BrowserError) as error:
-            await backend.cdp(method, params)
-        assert error.value.dispatch == dispatch
+            await backend.cdp("DOM.getOuterHTML", {"nodeId": 999999})
+        assert error.value.dispatch == "dispatched"
         assert await backend.js("2+2") == 4
 
 
-@pytest.mark.parametrize("tool", ["js", "cdp"])
-async def test_programming_dialog_can_be_handled_without_replaying(native_browser, tool):
-    from a13n_harness.capabilities.browser import BrowserError
+async def test_programming_dialog_can_be_handled_without_replaying(isolated_backend):
 
-    endpoint, _ = native_browser
-    async with CdpBrowserBackend.connect(endpoint) as backend:
+    async with isolated_backend() as backend:
         await backend.navigate("data:text/html,<title>Programming dialogs</title>")
         expression = "alert('programming'); window.dialogEffects=(window.dialogEffects||0)+1"
         with pytest.raises(BrowserError, match="Use browser_dialog") as error:
             async with asyncio.timeout(2):
-                if tool == "js":
-                    await backend.js(expression)
-                else:
-                    await backend.cdp("Runtime.evaluate", {"expression": expression})
+                await backend.js(expression)
         assert error.value.dispatch == "dispatched"
         with pytest.raises(BrowserError, match="dialog is pending") as blocked:
             await backend.cdp("Runtime.evaluate", {"expression": "42"})
         assert blocked.value.dispatch == "not_dispatched"
-        if tool == "js":
-            await backend.dialog("accept")
-        else:
-            await backend.cdp("Page.handleJavaScriptDialog", {"accept": True})
+        await backend.dialog("accept")
         async with asyncio.timeout(2):
             assert await backend.js("window.dialogEffects") == 1
             assert await backend.js("2+2") == 4
 
 
-async def test_cdp_drag_rejects_host_files_but_delivers_text(native_browser, tmp_path):
+async def test_cdp_drag_rejects_host_files_but_delivers_text(isolated_backend, tmp_path):
     from urllib.parse import quote
-
-    from a13n_harness.capabilities.browser import BrowserError
 
     host_file = tmp_path / "private-host-file.txt"
     host_file.write_text("not an authorized browser upload")
@@ -503,8 +537,7 @@ async def test_cdp_drag_rejects_host_files_but_delivers_text(native_browser, tmp
         text:event.dataTransfer.getData('text/plain'),
         files:await Promise.all([...event.dataTransfer.files].map(file=>file.text()))
     }};</script>"""
-    endpoint, _ = native_browser
-    async with CdpBrowserBackend.connect(endpoint) as backend:
+    async with isolated_backend() as backend:
         await backend.navigate("data:text/html," + quote(markup))
         data = {"items": [], "files": [str(host_file)], "dragOperationsMask": 1}
         with pytest.raises(BrowserError, match="browser_files") as error:

@@ -234,6 +234,16 @@ async def test_cdp_pending_dialog_rejects_document_commands_but_allows_handling(
     browser.client.send_raw.assert_awaited_once_with("Page.handleJavaScriptDialog", {"accept": True}, "session-one")
 
 
+async def test_cdp_handle_no_dialog_reports_protocol_rejection(scoped_browser):
+    browser, _ = scoped_browser
+    backend = CdpBrowserBackend(browser, browser.pages["one"])
+    browser.client.send_raw.side_effect = RuntimeError({"code": -32602, "message": "No dialog is showing"})
+    with pytest.raises(BrowserError, match="Correct the request") as error:
+        await backend.cdp("Page.handleJavaScriptDialog", {"accept": True})
+    assert error.value.dispatch == "not_dispatched"
+    browser.client.send_raw.assert_awaited_once_with("Page.handleJavaScriptDialog", {"accept": True}, "session-one")
+
+
 @pytest.mark.parametrize("files", [["/host/private.txt"], ["relative.txt"]])
 async def test_cdp_drag_cannot_supply_host_files(scoped_browser, files):
     browser, _ = scoped_browser

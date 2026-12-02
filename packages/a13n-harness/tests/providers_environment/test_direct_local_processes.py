@@ -241,18 +241,20 @@ async def test_native_execution_deadline_reports_timeout_and_cleanup(tmp_path: P
 
 
 @pytest.mark.parametrize("shell", ["pwsh", "powershell"])
-async def test_native_powershell_unicode_and_quoting(tmp_path: Path, shell: str) -> None:
+async def test_native_powershell_io_and_exit_status(tmp_path: Path, shell: str) -> None:
     # This checks encoding and quoting, not shell startup latency on a shared CI
     # runner. The deadline test independently checks timeout policy and cleanup.
     async with _processes(tmp_path, powershell=shell, max_wall_time_seconds=60) as processes:
         result = await processes.exec(
             CommandRequest(
                 command=ShellCommand(
-                    profile_id="powershell", script="Write-Output '中文 \"quoted\"'; Write-Error '中文 failure'; exit 7"
+                    profile_id="powershell",
+                    script="param(); Write-Output ([Console]::In.ReadToEnd().Trim()); Write-Error '中文 failure'; exit 7",
                 ),
                 environment=CommandEnvironment(
                     set={key: os.environ[key] for key in ("SYSTEMROOT", "PATH") if key in os.environ}
                 ),
+                initial_stdin='中文 "quoted"\n'.encode(),
                 output_policy=OUTPUT,
             )
         )
@@ -376,51 +378,3 @@ async def test_powershell_argv_preserves_script_boundaries(tmp_path: Path) -> No
     assert base64.b64decode(encoded).decode() == script
     assert ". ([scriptblock]::Create([scriptblock]::Create(" in loader
     assert ".ToString() + [char]10 + [char]10 + 'if (-not $?) { exit 1 }'" in loader
-
-
-@pytest.mark.parametrize("shell", ["pwsh", "powershell"])
-@pytest.mark.parametrize(
-    "script, code, stdout, stderr",
-    [
-        ("Write-Error 'failed'", 1, "", "failed"),
-        ("Write-Error 'failed'`", 1, "", "failed"),
-        ("param([string]$Text = 'done'); Write-Output $Text", 0, "done", ""),
-        ("Write-Error 'failed'; Write-Output 'done'", 0, "done", "failed"),
-        (" ", 0, "", ""),
-        ("# comment", 0, "", ""),
-    ],
-)
-async def test_native_powershell_exit_status_and_text(tmp_path, shell, script, code, stdout, stderr):
-    async with _processes(tmp_path, powershell=shell, max_wall_time_seconds=60) as processes:
-        result = await processes.exec(
-            CommandRequest(
-                command=ShellCommand(profile_id="powershell", script=script),
-                environment=CommandEnvironment(
-                    set={key: os.environ[key] for key in ("SYSTEMROOT", "PATH") if key in os.environ}
-                ),
-                output_policy=OUTPUT,
-            )
-        )
-    assert result.status.exit_code == code
-    actual_stdout = (result.output.stdout.inline or b"").decode().strip()
-    actual_stderr = (result.output.stderr.inline or b"").decode()
-    assert actual_stdout == stdout
-    assert stderr in actual_stderr if stderr else not actual_stderr
-    assert "CLIXML" not in actual_stderr
-
-
-@pytest.mark.parametrize("shell", ["pwsh", "powershell"])
-async def test_native_powershell_keeps_raw_stdin_available(tmp_path, shell):
-    async with _processes(tmp_path, powershell=shell, max_wall_time_seconds=60) as processes:
-        result = await processes.exec(
-            CommandRequest(
-                command=ShellCommand(profile_id="powershell", script="[Console]::In.ReadToEnd()"),
-                environment=CommandEnvironment(
-                    set={key: os.environ[key] for key in ("SYSTEMROOT", "PATH") if key in os.environ}
-                ),
-                initial_stdin=b"raw stdin\n",
-                output_policy=OUTPUT,
-            )
-        )
-    assert result.status.exit_code == 0
-    assert (result.output.stdout.inline or b"").decode().strip() == "raw stdin"

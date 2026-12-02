@@ -991,22 +991,31 @@ it("does not pretend unavailable MCP source is an editable empty document", asyn
     ),
   );
   render(<BrowserApp />);
-  const connection = await screen.findByText("Server connection");
-  expect(connection.closest("details")?.open).toBe(false);
-  expect(screen.queryByText(/Unsaved changes/)).toBeNull();
-  await userEvent.click(connection);
   await screen.findByRole("heading", {
     name: "Saved connection details are hidden",
   });
-  const connectionDetails = within(connection.closest("details")!);
-  expect(connectionDetails.queryByRole("button", { name: "Save" })).toBeNull();
+  expect(screen.queryByText(/Unsaved changes/)).toBeNull();
   expect(screen.queryByLabelText("YAML source")).toBeNull();
   const toolSaves = await screen.findAllByRole("button", { name: "Save" });
   expect(toolSaves).toHaveLength(2);
   for (const button of toolSaves)
     expect(button).toHaveProperty("disabled", true);
   expect(screen.getByRole("button", { name: "Replace file" })).toBeTruthy();
-  expect(connectionDetails.getByText(/mcp-one, mcp-two/)).toBeTruthy();
+  expect(
+    screen.getByText(/Tool selections are saved separately/).textContent,
+  ).toContain("mcp-one, mcp-two");
+  await userEvent.click(screen.getByRole("button", { name: "Replace file" }));
+  expect(
+    screen.getByRole("tab", { name: "YAML", selected: true }),
+  ).toBeTruthy();
+  await userEvent.click(screen.getByRole("button", { name: "Discard" }));
+  await userEvent.click(
+    within(await screen.findByRole("dialog")).getByRole("button", {
+      name: "Discard",
+    }),
+  );
+  await screen.findByRole("button", { name: "Replace file" });
+  expect(screen.queryByRole("tab", { name: "YAML" })).toBeNull();
 });
 
 it("reopens an unpublished resource draft without treating it as a missing server source", async () => {
@@ -1151,9 +1160,7 @@ it("retains source edits across rejected access and reauthentication", async () 
     target: { value: "Before access expired" },
   });
   expire = true;
-  fireEvent.click(
-    screen.getByText("Advanced configuration", { selector: "summary" }),
-  );
+  fireEvent.click(screen.getByRole("tab", { name: "YAML" }));
   fireEvent.click(screen.getByRole("button", { name: "Check settings" }));
   await screen.findByText(
     "Access expired. Enter the API key printed by this server.",
@@ -1344,10 +1351,10 @@ it.each([
     );
     render(<BrowserApp />);
     await screen.findByText(message);
-    fireEvent.click(
-      screen.getByText("Advanced configuration", { selector: "summary" }),
-    );
-    expect(screen.getByText("Configuration file")).toBeTruthy();
+    fireEvent.click(screen.getByRole("tab", { name: "YAML" }));
+    expect(
+      screen.getByRole("tab", { name: "YAML", selected: true }),
+    ).toBeTruthy();
     expect(screen.getByRole("button", { name: "Check settings" })).toBeTruthy();
   },
 );
@@ -1428,7 +1435,6 @@ it("adds a configurable capability to the chosen agent and preserves unrelated c
       )) as HTMLTextAreaElement
     ).value,
   ).toBe("Unfinished instructions");
-  await user.click(screen.getByText("Capabilities", { exact: true }));
   await user.click(
     await screen.findByRole("combobox", { name: "Add capability" }),
   );
@@ -1443,6 +1449,41 @@ it("adds a configurable capability to the chosen agent and preserves unrelated c
   expect(saved).toContain("keep: true");
   expect(saved).toContain("retain: 42");
   expect(saved).toContain("instructions: Unfinished instructions");
+});
+
+it("opens the owning agent editor to repair malformed capability YAML", async () => {
+  window.history.replaceState(null, "", "/settings/capabilities");
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (request: Request) => {
+      const path = decodeURIComponent(new URL(request.url).pathname);
+      if (path === "/api/selectors")
+        return json({
+          agents: [{ agent_id: "agent-assistant", name: "Assistant" }],
+          environments: [],
+          harness_plugins: [],
+          environment_run_extensions: [],
+          mcp_servers: [],
+        });
+      if (path === "/api/configuration/sources/agents/assistant.yaml")
+        return json({ ...source, content: "capabilities: [" });
+      return fixture(request);
+    }),
+  );
+  render(<BrowserApp />);
+  fireEvent.click(
+    await screen.findByRole("link", { name: /Assistant.*No model selected/ }),
+  );
+  await screen.findByRole("tab", { name: "YAML", selected: true });
+  fireEvent.click(screen.getByRole("tab", { name: "Settings" }));
+  expect(
+    screen.getByText("Fix the YAML syntax before editing settings."),
+  ).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Open YAML" }));
+  expect(
+    screen.getByRole("tab", { name: "YAML", selected: true }),
+  ).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Check settings" })).toBeTruthy();
 });
 
 it.each(["read-only", "missing"])(
@@ -1956,10 +1997,16 @@ it("synchronizes quick rename with the mounted clean Project editor before savin
   await waitFor(() =>
     expect((nameField as HTMLInputElement).value).toBe("Renamed"),
   );
-  expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
-  await user.click(screen.getByTitle("/test"));
+  expect(screen.getByRole("button", { name: "Save" })).toHaveProperty(
+    "disabled",
+    true,
+  );
+  await user.click(screen.getByRole("button", { name: "Edit directory 1" }));
   fireEvent.change(screen.getByRole("textbox", { name: "Server directory" }), {
     target: { value: "/changed" },
+  });
+  fireEvent.keyDown(screen.getByRole("textbox", { name: "Server directory" }), {
+    key: "Enter",
   });
   await user.click(screen.getByRole("button", { name: "Save" }));
   await waitFor(() => expect(writes).toHaveLength(2));
@@ -2003,8 +2050,9 @@ it("shares the root draft across Chats and Environments", async () => {
   render(<BrowserApp />);
   const user = userEvent.setup();
   const live = await screen.findByRole("switch", { name: "Live" });
-  expect(screen.queryByText("Voice settings")).toBeNull();
+  expect(screen.queryByRole("combobox", { name: "Codex model" })).toBeNull();
   await user.click(live);
+  expect(screen.getByRole("combobox", { name: "Codex model" })).toBeTruthy();
   await user.click(screen.getByRole("link", { name: "Environments" }));
   await user.click(await screen.findByRole("combobox", { name: "Runtime" }));
   await user.click(await screen.findByRole("option", { name: "envd" }));

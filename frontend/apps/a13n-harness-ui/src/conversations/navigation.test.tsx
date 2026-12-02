@@ -828,11 +828,14 @@ it("uses the existing validated source publication to add a project without crea
     within(dialog).getByRole("textbox", { name: "Project name" }),
     { target: { value: "Example: workspace" } },
   );
-  fireEvent.click(within(dialog).getByRole("button", { name: "Add folder" }));
-  fireEvent.change(
-    within(dialog).getByRole("textbox", { name: "Server directory" }),
-    { target: { value: "/srv/my project" } },
-  );
+  const addFolder = within(dialog).getByRole("button", { name: "Add folder" });
+  await waitFor(() => expect(addFolder).toHaveProperty("disabled", false));
+  fireEvent.click(addFolder);
+  const folder = within(dialog).getByRole("textbox", {
+    name: "Server directory",
+  });
+  fireEvent.change(folder, { target: { value: "/srv/my project" } });
+  fireEvent.keyDown(folder, { key: "Enter" });
   expect(
     within(dialog).getByRole("combobox", { name: "Default folder" })
       .textContent,

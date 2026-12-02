@@ -165,7 +165,7 @@ it("browses a level at a time, paginates with a revision, follows links, and sel
   await screen.findByTitle("/actual");
   fireEvent.click(screen.getByRole("button", { name: "Use this directory" }));
   expect(
-    screen.queryByRole("region", { name: "Browse server directories" }),
+    screen.queryByRole("dialog", { name: "Browse server directories" }),
   ).toBeNull();
   expect(screen.getByLabelText("Roots").textContent).toBe(
     '[{"path":"/actual"}]',
@@ -184,14 +184,16 @@ it("keeps manual rows usable without native sharing and removes only the selecte
   expect(
     screen.queryByRole("button", { name: "Browse directory 1" }),
   ).toBeNull();
-  fireEvent.change(screen.getByRole("textbox", { name: "Server directory" }), {
-    target: { value: "/one" },
+  await clickAdd();
+  const first = screen.getByRole("textbox", { name: "Server directory" });
+  fireEvent.change(first, { target: { value: "/one" } });
+  fireEvent.keyDown(first, { key: "Enter" });
+  await clickAdd();
+  const second = screen.getByRole("textbox", {
+    name: "Additional server directory 1",
   });
-  fireEvent.click(screen.getByRole("button", { name: "Add folder" }));
-  fireEvent.change(
-    screen.getByRole("textbox", { name: "Additional server directory 1" }),
-    { target: { value: "/two" } },
-  );
+  fireEvent.change(second, { target: { value: "/two" } });
+  fireEvent.keyDown(second, { key: "Enter" });
   fireEvent.click(screen.getByRole("button", { name: "Remove directory 1" }));
   expect(screen.getByLabelText("Roots").textContent).toBe('[{"path":"/two"}]');
   expect(
@@ -230,18 +232,18 @@ it("restarts changed directory pagination and does not submit the project when e
   expect(submitted).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
   expect(
-    screen.queryByRole("region", { name: "Browse server directories" }),
+    screen.queryByRole("dialog", { name: "Browse server directories" }),
   ).toBeNull();
 });
 
 it("keeps the open directory browser and draft paths when the language changes", async () => {
   mount();
-  fireEvent.change(
-    await screen.findByRole("textbox", { name: "Server directory" }),
-    {
-      target: { value: "/srv" },
-    },
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Edit directory 1" }),
   );
+  const folder = screen.getByRole("textbox", { name: "Server directory" });
+  fireEvent.change(folder, { target: { value: "/srv" } });
+  fireEvent.keyDown(folder, { key: "Enter" });
   await clickAdd();
   await screen.findByRole("button", { name: "code" });
   fireEvent.change(
@@ -252,7 +254,7 @@ it("keeps the open directory browser and draft paths when the language changes",
   );
   await act(() => i18n.changeLanguage("zh-CN"));
   expect(
-    screen.getByRole("region", { name: i18n.t("Browse server directories") }),
+    screen.getByRole("dialog", { name: i18n.t("Browse server directories") }),
   ).toBeTruthy();
   expect(
     (

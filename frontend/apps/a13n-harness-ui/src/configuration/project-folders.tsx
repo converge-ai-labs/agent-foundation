@@ -1,17 +1,19 @@
 import { useTranslation } from "../i18n";
-import { useState } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import {
   useInfiniteQuery,
   useMutation,
   useQueryClient,
 } from "@tanstack/react-query";
-import { Button, Input, ScrollArea } from "a13n-ui";
+import { Badge, Button, Input, ModalFrame, ScrollArea } from "a13n-ui";
 import {
   ArrowUpIcon,
   CaretRightIcon,
   FolderIcon,
   DesktopIcon,
   PlusIcon,
+  PencilSimpleIcon,
+  ArrowLineUpIcon,
   XIcon,
 } from "@phosphor-icons/react";
 import { useSetup, useStatus, useTransport } from "../transport/context";
@@ -23,32 +25,46 @@ import styles from "./project-folders.module.css";
 export function ProjectFolders({
   roots,
   allowEmpty = false,
+  defaultIndex,
+  headerAction,
+  resultNotice,
   onChange,
 }: {
   roots: { path: string }[];
   allowEmpty?: boolean;
+  defaultIndex?: number;
+  headerAction?: ReactNode;
+  resultNotice?: ReactNode;
   onChange: (roots: { path: string }[]) => void;
 }) {
   const { t } = useTranslation();
   const status = useStatus();
   const setup = useSetup();
   const { client } = useTransport();
+  const addButton = useRef<HTMLButtonElement>(null);
   const [browsing, setBrowsing] = useState(false);
-  const [editing, setEditing] = useState<number | null>(null);
+  const [editing, setEditing] = useState<{ index: number; path: string }>();
   const picker = useMutation({
     mutationFn: () => result(client.POST("/api/host/files/pick-directory")),
   });
   const empty = roots.findIndex((root) => !root.path.trim());
-  const update = (index: number, path: string) =>
-    onChange(roots.map((root, i) => (i === index ? { ...root, path } : root)));
-  const select = (path: string) => {
-    if (!roots.some((root) => root.path === path)) {
-      if (empty >= 0) update(empty, path);
-      else onChange([...roots, { path }]);
-    }
-    picker.reset();
+  const update = (index: number, path: string) => {
+    if (!path.trim() || roots[index]?.path === path) return;
+    onChange(
+      index === roots.length
+        ? [...roots, { path }]
+        : roots.map((root, i) => (i === index ? { ...root, path } : root)),
+    );
+  };
+  const closeBrowser = () => {
     setBrowsing(false);
-    setEditing(null);
+    picker.reset();
+  };
+  const select = (path: string) => {
+    if (!roots.some((root) => root.path === path))
+      update(empty >= 0 ? empty : roots.length, path);
+    closeBrowser();
+    setEditing(undefined);
   };
   const addFolder = () => {
     if (status.data?.features?.file_manager) {
@@ -60,11 +76,55 @@ export function ProjectFolders({
       });
     } else if (status.data?.features?.host_files) {
       setBrowsing(true);
-    } else {
-      setEditing(empty >= 0 ? empty : roots.length);
-      if (empty < 0) onChange([...roots, { path: "" }]);
-    }
+    } else setEditing({ index: empty >= 0 ? empty : roots.length, path: "" });
   };
+  const folderLabel = (index: number) =>
+    index === 0
+      ? t("Server directory")
+      : t("Additional server directory {{number}}", { number: index });
+  const commitEdit = (path: string) => {
+    if (!editing) return;
+    update(editing.index, path);
+    setEditing(undefined);
+  };
+  const draftInput = (label: string) =>
+    editing && (
+      <Input
+        aria-label={label}
+        value={editing.path}
+        placeholder="/path/to/project"
+        autoFocus
+        autoComplete="off"
+        data-folder-draft={roots[editing.index]?.path ?? ""}
+        required={!!roots[editing.index]?.path}
+        pattern=".*\S.*"
+        onChange={(event) =>
+          setEditing({ ...editing, path: event.target.value })
+        }
+        onBlur={(event) => {
+          if (event.currentTarget.validity.valid)
+            commitEdit(event.currentTarget.value);
+        }}
+        onKeyDown={(event) => {
+          if (event.nativeEvent.isComposing) return;
+          if (event.key === "Enter") {
+            event.preventDefault();
+            event.stopPropagation();
+            if (!event.currentTarget.reportValidity()) return;
+            if (document.activeElement === event.currentTarget)
+              event.currentTarget.blur();
+            else commitEdit(event.currentTarget.value);
+          }
+          if (event.key === "Escape") {
+            event.preventDefault();
+            event.stopPropagation();
+            event.currentTarget.value = roots[editing.index]?.path ?? "";
+            event.currentTarget.blur();
+            setEditing(undefined);
+          }
+        }}
+      />
+    );
   return (
     <div className={styles.folders}>
       <div className={styles.folderHeading}>
@@ -75,58 +135,74 @@ export function ProjectFolders({
             <p>{t("The computer running Harness.")}</p>
           </div>
         </div>
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          onClick={addFolder}
-          loading={picker.isPending}
-          disabled={
-            status.isPending || browsing || (empty < 0 && roots.length >= 64)
-          }
-        >
-          <PlusIcon />
-          {t("Add folder")}
-        </Button>
+        <div className={styles.folderActions}>
+          {headerAction}
+          <Button
+            ref={addButton}
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={addFolder}
+            loading={picker.isPending}
+            disabled={
+              status.isPending || browsing || (empty < 0 && roots.length >= 64)
+            }
+          >
+            <PlusIcon />
+            {t("Add folder")}
+          </Button>
+        </div>
       </div>
-      {!roots.length && (
+      {resultNotice}
+      {!roots.length && !editing && (
         <p className={styles.emptyFolders}>{t("Chat files only")}</p>
       )}
       {roots.map((root, index) => {
-        const label =
-          index === 0
-            ? t("Server directory")
-            : t("Additional server directory {{number}}", { number: index });
+        const label = folderLabel(index);
         return (
           <div key={index} className={styles.folder}>
             <FolderIcon aria-hidden />
-            {editing === index || !root.path ? (
-              <Input
-                aria-label={label}
-                value={root.path}
-                placeholder="/path/to/project"
-                autoFocus={editing === index}
-                autoComplete="off"
-                onFocus={() => setEditing(index)}
-                onChange={(event) => update(index, event.target.value)}
-                onBlur={() => setEditing(null)}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter") {
-                    event.preventDefault();
-                    event.currentTarget.blur();
-                  }
-                }}
-              />
+            {editing?.index === index ? (
+              draftInput(label)
             ) : (
-              <button
-                type="button"
-                className={styles.folderPath}
-                title={root.path}
-                onClick={() => setEditing(index)}
-              >
-                <strong>{basename(root.path) || root.path}</strong>
+              <div className={styles.folderPath} title={root.path}>
+                <div className={styles.folderTitle}>
+                  <strong>
+                    {basename(root.path) || root.path || t("Empty directory")}
+                  </strong>
+                  {defaultIndex === index && (
+                    <Badge variant="secondary">{t("Default")}</Badge>
+                  )}
+                </div>
                 <span dir="auto">{root.path}</span>
-              </button>
+              </div>
+            )}
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              aria-label={t("Edit directory {{number}}", { number: index + 1 })}
+              title={t("Edit directory {{number}}", { number: index + 1 })}
+              onClick={() => setEditing({ index, path: root.path })}
+            >
+              <PencilSimpleIcon />
+            </Button>
+            {index > 0 && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                aria-label={t("Move directory {{number}} to first", {
+                  number: index + 1,
+                })}
+                title={t("Move to first")}
+                onClick={() => {
+                  setEditing(undefined);
+                  onChange([root, ...roots.filter((_, i) => i !== index)]);
+                }}
+              >
+                <ArrowLineUpIcon />
+              </Button>
             )}
             {(allowEmpty || roots.length > 1) && (
               <Button
@@ -137,7 +213,7 @@ export function ProjectFolders({
                   number: index + 1,
                 })}
                 onClick={() => {
-                  setEditing(null);
+                  setEditing(undefined);
                   onChange(roots.filter((_, i) => i !== index));
                 }}
               >
@@ -147,21 +223,34 @@ export function ProjectFolders({
           </div>
         );
       })}
-      <ErrorNotice error={picker.error} />
-      {browsing && (
-        <DirectoryBrowser
-          initialPath={
-            roots.find((root) => root.path.trim())?.path ||
-            setup.data?.suggested_project_path ||
-            ""
-          }
-          select={select}
-          close={() => {
-            setBrowsing(false);
-            picker.reset();
-          }}
-        />
+      {editing?.index === roots.length && (
+        <div className={styles.folder}>
+          <FolderIcon aria-hidden />
+          {draftInput(folderLabel(editing.index))}
+        </div>
       )}
+      {!browsing && <ErrorNotice error={picker.error} />}
+      <ModalFrame
+        open={browsing}
+        onOpenChange={(open) => {
+          if (!open) closeBrowser();
+        }}
+        title={t("Browse server directories")}
+        closeLabel={t("Close")}
+        finalFocus={addButton}
+      >
+        {browsing && (
+          <DirectoryBrowser
+            initialPath={
+              roots.find((root) => root.path.trim())?.path ||
+              setup.data?.suggested_project_path ||
+              ""
+            }
+            select={select}
+            close={closeBrowser}
+          />
+        )}
+      </ModalFrame>
     </div>
   );
 }
@@ -212,7 +301,6 @@ function DirectoryBrowser({
   return (
     <section
       className={styles.browser}
-      aria-label={t("Browse server directories")}
       onKeyDown={(event) => {
         if (event.key === "Enter" && event.target instanceof HTMLInputElement) {
           event.preventDefault();
@@ -233,15 +321,6 @@ function DirectoryBrowser({
           onClick={() => navigate(input.trim())}
         >
           {t("Go")}
-        </Button>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          aria-label={t("Close directory browser")}
-          onClick={close}
-        >
-          <XIcon />
         </Button>
       </div>
       <div className={styles.toolbar}>

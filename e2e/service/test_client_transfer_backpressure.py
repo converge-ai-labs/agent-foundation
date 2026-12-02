@@ -26,6 +26,7 @@ pytestmark = [
 class ThrottledLink:
     connections: int = 0
     uploaded: int = 0
+    release: asyncio.Event = field(default_factory=asyncio.Event)
     tasks: set[asyncio.Task] = field(default_factory=set)
 
     async def connect(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, port: int) -> None:
@@ -41,7 +42,11 @@ class ThrottledLink:
                 await asyncio.sleep(0.035)
                 while data := await source.read(1024):
                     # Limit actual carrier bytes, not the application's consumption of file chunks.
-                    await asyncio.sleep(len(data) / rate)
+                    if not self.release.is_set():
+                        try:
+                            await asyncio.wait_for(self.release.wait(), len(data) / rate)
+                        except TimeoutError:
+                            pass
                     destination.write(data)
                     await destination.drain()
                     if upload:
@@ -85,7 +90,7 @@ class ThrottledLink:
             await asyncio.gather(*active, return_exceptions=True)
 
 
-# Include cold Docker/Service startup as well as the roughly 52-second throttled transfer.
+# Include cold Docker/Service startup and the reverse-link transfer.
 @pytest.mark.timeout(240)
 async def test_asset_ref_and_sibling_controls_survive_slow_reverse_link(stack, request):
     if BINARY is None or not Path(BINARY).is_file():
@@ -181,6 +186,7 @@ async def test_asset_ref_and_sibling_controls_survive_slow_reverse_link(stack, r
                     )
                     assert link.uploaded < len(payload), "control made progress only after the transfer drained"
 
+                link.release.set()
                 result = await api.sealed(receipt["run"]["id"], timeout=120)
                 assert result["status"] == "completed", result
                 requests = await model.requests("[import]")

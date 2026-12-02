@@ -180,16 +180,27 @@ def quickstart_smoke(port: str) -> None:
         stack("down", "--volumes")
 
 
-def kind_smoke() -> None:
-    """The running local kind deployment serves Console and signs its generated administrator in."""
-    admin = read_env(state_directory() / ADMIN_FILE)
-    check(CONSOLE_URL, admin["EMAIL"], admin["PASSWORD"], first_run=False)
-    if os.environ.get("K8S_ENVIRONMENTS") == "1":
-        subprocess.run(
-            ["uv", "run", "--locked", "python", "-m", "e2e.service.deployed_kubernetes"], cwd=ROOT, check=True
-        )
-    if os.environ.get("K8S_BROWSERS") == "1":
-        subprocess.run(["uv", "run", "--locked", "python", "-m", "e2e.service.deployed_browser"], cwd=ROOT, check=True)
+def kind_smoke(*, upgrade: bool = False) -> None:
+    """Run the selected installed journeys with one sign-in and scripted model."""
+    sandbox = os.environ.get("K8S_ENVIRONMENTS") == "1"
+    browser = os.environ.get("K8S_BROWSERS") == "1"
+    if not upgrade:
+        admin = read_env(state_directory() / ADMIN_FILE)
+        check(CONSOLE_URL, admin["EMAIL"], admin["PASSWORD"], first_run=False)
+    if not (sandbox or browser or upgrade):
+        return
+    arguments = []
+    if not sandbox:
+        arguments.append("--without-sandbox")
+    if browser:
+        arguments.append("--browser")
+    if upgrade:
+        arguments.append("--upgrade")
+    subprocess.run(
+        ["uv", "run", "--locked", "python", "-m", "e2e.service.deployed_kubernetes", *arguments],
+        cwd=ROOT,
+        check=True,
+    )
 
 
 def main() -> None:
@@ -199,7 +210,8 @@ def main() -> None:
     stack.add_argument("--port", default=os.environ.get("COMPOSE_SMOKE_PORT", "18080"))
     trial = commands.add_parser("quickstart", help="Exercise and remove a disposable pre-initialized trial stack")
     trial.add_argument("--port", default=os.environ.get("COMPOSE_SMOKE_PORT", "18080"))
-    commands.add_parser("kind", help="Exercise the running local kind deployment")
+    kind = commands.add_parser("kind", help="Exercise the running local kind deployment")
+    kind.add_argument("--upgrade", action="store_true", help="Roll out and verify a fresh revision 2 after smoke")
     arguments = parser.parse_args()
     try:
         if arguments.target == "compose":
@@ -207,8 +219,8 @@ def main() -> None:
         elif arguments.target == "quickstart":
             quickstart_smoke(arguments.port)
         else:
-            kind_smoke()
-    except (OSError, RuntimeError, KeyError) as error:
+            kind_smoke(upgrade=arguments.upgrade)
+    except (OSError, RuntimeError, KeyError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"{error}\n")
 
 

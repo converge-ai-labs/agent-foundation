@@ -245,8 +245,8 @@ async def backend(provider: str, directory: Path, config: pytest.Config) -> Asyn
     "provider",
     [
         "local",
-        "docker",
-        pytest.param("kubernetes", marks=pytest.mark.kubernetes),
+        pytest.param("docker", marks=pytest.mark.ci_lane("docker")),
+        pytest.param("kubernetes", marks=[pytest.mark.kubernetes, pytest.mark.ci_lane("kubernetes-recovery")]),
         *(pytest.param(provider, marks=pytest.mark.hosted(provider)) for provider in HOSTED),
     ],
 )

@@ -51,6 +51,7 @@ class Turn(BaseModel):
     # The text streams as this many deltas, `delay` seconds apart.
     chunks: int = Field(default=1, ge=1)
     delay: float = Field(default=0, ge=0)
+    pause_after_first_chunk: str | None = None
 
 
 class Observed(BaseModel):
@@ -198,6 +199,8 @@ async def _stream(turn: Turn, *, include_usage: bool):
             if offset and turn.delay:
                 await asyncio.sleep(turn.delay)
             yield _chunk({"content": text[offset : offset + size]})
+            if offset == 0 and turn.pause_after_first_chunk is not None:
+                await gates.setdefault(turn.pause_after_first_chunk, asyncio.Event()).wait()
         yield _chunk({}, "stop")
     if include_usage:
         yield _chunk(None, usage=True)

@@ -683,11 +683,25 @@ async def test_resize_prepares_screen_before_setting_window_bounds(browser):
 
 
 @pytest.mark.parametrize("actual_width,accepted", [(500, True), (389, False)])
-async def test_resize_accepts_native_minimum_but_not_undersized_content(browser, actual_width, accepted):
+async def test_resize_accepts_native_minimum_but_not_undersized_content(browser, actual_width, accepted, monkeypatch):
     page = Page("page", "session")
     browser.window = AsyncMock(return_value={"windowId": 1, "bounds": {"width": actual_width + 8, "height": 935}})
     browser.window_bounds = AsyncMock()
     browser.evaluate = AsyncMock(return_value={"width": actual_width, "height": 844})
+    from types import SimpleNamespace
+
+    from a13n_harness.capabilities.browser import cdp
+
+    ticks = 0
+
+    async def tick(delay):
+        nonlocal ticks
+        assert delay == 0.05
+        ticks += 1
+        if ticks == 5:
+            raise TimeoutError
+
+    monkeypatch.setattr(cdp, "asyncio", SimpleNamespace(sleep=tick, timeout=asyncio.timeout, wait_for=asyncio.wait_for))
     if accepted:
         await browser.resize_window(page, 390, 844, allow_minimum=True)
         assert browser.window_bounds.await_count >= 4
