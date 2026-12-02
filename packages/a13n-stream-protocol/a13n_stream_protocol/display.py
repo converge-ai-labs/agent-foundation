@@ -433,12 +433,17 @@ class DisplayFold:
         continuation: DisplayContinuation | None = None,
     ):
         self.run_id, self.attempt = run_id, attempt
-        self.items = {item.id: item.model_copy(deep=True) for item in items}
+        self._items: dict[str, Item] = {item.id: item.model_copy(deep=True) for item in items}
+        self._buffers: dict[tuple[str, str], list[str]] = {}
+        self._buffer_lens: dict[tuple[str, str], int] = {}
+        self._pending_stream_id: dict[str, str] = {}
+        self._custom_patch_item = type(self).patch_item is not DisplayFold.patch_item
         self.next = first + len(items)
         self._progress: dict[str, ToolProgressPayload] = {}
         self._before: dict[str, Item | None] = {}
-        self.changed: set[str] = set(self.items)
-        self._checkpoint_changed: set[str] = set(self.items)
+        self.changed: set[str] = set(self._items)
+        self._full_changed: set[str] = set(self._items)
+        self._checkpoint_changed: set[str] = set(self._items)
         self.sequence = 0
         self.full_content = full_content
         # Keep the same item identities and observation policy, but let a durable Host store full values.
@@ -466,17 +471,68 @@ class DisplayFold:
             self.assembler = CustomEventAssembler.restore(state.fragments)
             self.observer = HarnessAguiStreamObserver.restore(state.observer, processor=process)
 
+    @property
+    def items(self) -> dict[str, Item]:
+        self._flush_all()
+        return self._items
+
+    def _flush_item(self, key: str) -> None:
+        pending_stream_id = self._pending_stream_id.pop(key, None)
+        updates: dict[str, JsonValue] = {}
+        for field in ("text", "arguments"):
+            chunks = self._buffers.pop((key, field), None)
+            self._buffer_lens.pop((key, field), None)
+            if chunks is not None:
+                updates[field] = "".join(chunks)
+        if not updates and pending_stream_id is None:
+            return
+        item = self._items.get(key)
+        if item is None:
+            return
+        patch: dict[str, Any] = {}
+        if pending_stream_id is not None:
+            patch["last_stream_id"] = pending_stream_id
+        if updates:
+            patch["content"] = {**item.content, **updates}
+        self._items[key] = item.model_copy(update=patch)
+
+    def _flush_all(self) -> None:
+        if not self._pending_stream_id:
+            return
+        for key in tuple(self._pending_stream_id):
+            self._flush_item(key)
+
     def live_item(self, key: str) -> Item:
         """Apply the live overlay without changing the durable item or its cursor."""
-        item = self.items[key]
+        self._flush_item(key)
+        item = self._items[key]
         if item.state == "in_progress" and (progress := self._progress.get(key)) is not None:
             return item.model_copy(update={"content": {**item.content, "progress": progress.model_dump(mode="json")}})
         return item
 
+    def take_materialized_changes(
+        self, *, reset: bool = False, live_keys: set[str] | None = None, materialize_appends: bool = False
+    ) -> tuple[Item, ...]:
+        """Return full items for changes, optionally skipping materialization of pure-append buffers."""
+        if live_keys is not None:
+            live_keys.update(self.changed)
+        if reset and live_keys is not None:
+            keys = live_keys
+        elif materialize_appends:
+            keys = set(self.changed)
+        else:
+            keys = self._full_changed & self.changed
+        self._full_changed.clear()
+        self.changed.clear()
+        if not keys:
+            return ()
+        return tuple(self.live_item(key) for key in sorted(keys, key=lambda key: self._items[key].ordinal))
+
     def export(self) -> DisplaySnapshot:
         """Detach a pure cut. Export never ends, interrupts or pages active content."""
+        self._flush_all()
         return DisplaySnapshot(
-            items=list(self.items.values()),
+            items=list(self._items.values()),
             continuation=self.export_continuation(),
         ).model_copy(deep=True)
 
@@ -486,10 +542,12 @@ class DisplayFold:
         The Host retains earlier cuts. Clearing ``changed`` for a live subscriber
         does not consume checkpoint changes; corrections retain their item IDs.
         """
+        for key in self._checkpoint_changed:
+            self._flush_item(key)
         snapshot = DisplaySnapshot(
             items=[
-                self.items[key].model_copy(deep=True)
-                for key in sorted(self._checkpoint_changed, key=lambda key: self.items[key].ordinal)
+                self._items[key].model_copy(deep=True)
+                for key in sorted(self._checkpoint_changed, key=lambda key: self._items[key].ordinal)
             ],
             continuation=self.export_continuation(),
         )
@@ -537,6 +595,70 @@ class DisplayFold:
         """The AG-UI events of one Harness event, as the JSON the stream carries."""
         return [event.model_dump(mode="json", by_alias=True) for event in self.observer.observe(source)]
 
+    def _try_fast_append(self, payload: dict[str, Any]) -> ItemPatch | None:
+        if self._custom_patch_item:
+            return None
+        event_type = payload["type"]
+        field = _ACCUMULATED.get(event_type)
+        if field is None:
+            return None
+        delta = payload["delta"]
+        if not isinstance(delta, str):
+            return None
+        if event_type == "TOOL_CALL_ARGS":
+            kind: ItemKind = "tool_call"
+            source_id = payload["toolCallId"]
+        else:
+            kind = _MESSAGE_KINDS[event_type]
+            source_id = payload["messageId"]
+        subagent_run_id = payload.get("subagentRunId")
+        key = item_id(self.run_id, kind, f"{subagent_run_id}:{source_id}" if subagent_run_id else source_id)
+        previous = self._items.get(key)
+        if previous is None or previous.kind != kind or previous.state in _FINISHED or key in self._progress:
+            return None
+        content = previous.content
+        for name in _COPIED:
+            if name in payload and (name not in content or content[name] != payload[name]):
+                return None
+        scope = str(content.get("subagentRunId") or "root")
+        if self.response_groups.get(scope) is not None and "responseGroup" not in content:
+            return None
+        buf_key = (key, field)
+        chunks = self._buffers.get(buf_key)
+        if chunks is None:
+            existing = content.get(field)
+            if not isinstance(existing, str):
+                return None
+            cur_len = len(existing)
+        else:
+            cur_len = self._buffer_lens[buf_key]
+        unbounded = self.full_content or self.retain_content
+        if not unbounded:
+            if cur_len >= MAX_FIELD_CHARS:
+                if not content.get("truncated"):
+                    return None
+                delta = ""
+            elif cur_len + len(delta) > MAX_FIELD_CHARS:
+                return None
+        position = str(self.position)
+        previous_stream_id = self._pending_stream_id.get(key, previous.last_stream_id)
+        if delta:
+            if chunks is None:
+                existing_str = cast(str, content[field])
+                chunks = [existing_str, delta] if existing_str else [delta]
+                self._buffers[buf_key] = chunks
+            else:
+                chunks.append(delta)
+            self._buffer_lens[buf_key] = cur_len + len(delta)
+        self._pending_stream_id[key] = position
+        self.changed.add(key)
+        self._checkpoint_changed.add(key)
+        fields: ItemFields = {"last_stream_id": position} if previous_stream_id != position else {}
+        appended = (ItemAppend(path=(field,), text=delta),) if delta else ()
+        if not fields and not appended:
+            return None
+        return ItemPatch(changes=(ItemUpdate(id=key, fields=fields, append=appended),))
+
     def fold(
         self,
         events: Sequence[dict[str, Any]],
@@ -548,12 +670,18 @@ class DisplayFold:
         present, its call's item fails and the last event reports it."""
         observed: list[Observed] = []
         failed = _failed_tool_call(source) if source is not None else None
+        last_index = len(events)
         for index, payload in enumerate(events, start=1):
-            self._before.clear()
             if sequence_progress or payload.get("name") != TOOL_PROGRESS_EVENT:
                 self.sequence += 1
+            if not (index == last_index and source is not None and failed is not None):
+                fast = self._try_fast_append(payload)
+                if fast is not None:
+                    observed.append(Observed(sequence=self.sequence, event=payload, item=fast))
+                    continue
+            self._before.clear()
             self._fold(payload)
-            if index == len(events) and source is not None and failed is not None:
+            if index == last_index and source is not None and failed is not None:
                 self._fail_tool_call(
                     *failed,
                     at=_occurred(payload),
@@ -576,7 +704,7 @@ class DisplayFold:
 
     def _remember(self, key: str) -> None:
         if key not in self._before:
-            self._before[key] = self.patch_item(key) if key in self.items else None
+            self._before[key] = self.patch_item(key) if key in self._items else None
 
     def _settle_scope(self, payload: dict[str, Any]) -> None:
         scope = payload.get("subagentRunId")
@@ -590,13 +718,16 @@ class DisplayFold:
                 if isinstance(call, dict) and isinstance(call.get("toolCallId"), str):
                     call_id = call["toolCallId"]
                     waiting.add(item_id(self.run_id, "tool_call", f"{scope}:{call_id}" if scope else call_id))
-        for key, item in self.items.items():
+        for key, item in self._items.items():
             if item.content.get("subagentRunId") != scope or item.state != "in_progress":
                 continue
             deferred = key in waiting
             # Recovery can defer a call from its native checkpoint without emitting another START.
-            if not deferred and not item.last_stream_id.startswith(f"{self.attempt}-"):
+            last_stream_id = self._pending_stream_id.get(key, item.last_stream_id)
+            if not deferred and not last_stream_id.startswith(f"{self.attempt}-"):
                 continue
+            self._flush_item(key)
+            item = self._items[key]
             state: ItemState = "waiting" if deferred else "interrupted"
             self._put(key, item.kind, state, item.content, at=_occurred(payload))
 
@@ -612,7 +743,7 @@ class DisplayFold:
                 self.open_request_items.pop(scope, None)
             self._settle_scope(payload)
             for key in tuple(self._progress):
-                item = self.items.get(key)
+                item = self._items.get(key)
                 if item is None or scope is None or item.content.get("subagentRunId") == scope:
                     self.clear_progress(key)
         if event_type in {
@@ -636,7 +767,8 @@ class DisplayFold:
         key = item_id(
             self.run_id, kind, f"{payload['subagentRunId']}:{source_id}" if payload.get("subagentRunId") else source_id
         )
-        previous = self.items.get(key)
+        self._flush_item(key)
+        previous = self._items.get(key)
         content: dict[str, JsonValue] = dict(previous.content) if previous is not None else {}
         content.update({name: payload[name] for name in _COPIED if name in payload})
         group = self.response_groups.get(str(content.get("subagentRunId") or "root"))
@@ -696,7 +828,8 @@ class DisplayFold:
         value: JsonValue = assembled.get("value")  # type: ignore[assignment]
         if assembled.get("name") == "a13n.acp.tool" and isinstance(value, dict):
             key = item_id(self.run_id, "tool_call", str(value.get("toolCallId")))
-            previous = self.items.get(key)
+            self._flush_item(key)
+            previous = self._items.get(key)
             if previous is None:
                 return None
             details: JsonValue = value
@@ -711,7 +844,7 @@ class DisplayFold:
             scope = assembled.get("subagentRunId")
             key = item_id(self.run_id, "text_message", f"{scope}:{message_id}" if scope else message_id)
             text = str(input_event["text"])
-            if not text.strip() and key not in self.items:
+            if not text.strip() and key not in self._items:
                 return None
             content: dict[str, JsonValue] = {"messageId": message_id, "role": input_event["role"], "speech": True}
             if isinstance(scope, str):
@@ -806,7 +939,8 @@ class DisplayFold:
             return None
         scope = event.get("subagentRunId")
         key = item_id(self.run_id, "text_message", f"{scope}:{message_id}" if scope else message_id)
-        previous = self.items.get(key)
+        self._flush_item(key)
+        previous = self._items.get(key)
         if previous is None or previous.content.get("role") != "assistant":
             return None
         content = previous.content
@@ -818,18 +952,20 @@ class DisplayFold:
         if stored == existing:
             return None
         self._remember(key)
-        self.items[key] = previous.model_copy(
+        self._items[key] = previous.model_copy(
             update={"last_stream_id": str(self.position), "content": {**content, "citations": stored}}
         )
         self.changed.add(key)
+        self._full_changed.add(key)
         self._checkpoint_changed.add(key)
-        return self.items[key]
+        return self._items[key]
 
     def clear_progress(self, key: str) -> None:
         if key in self._progress:
-            if key in self.items:
+            if key in self._items:
                 self._remember(key)
                 self.changed.add(key)
+                self._full_changed.add(key)
             del self._progress[key]
 
     def _observe_progress(self, event: dict[str, Any]) -> Item | None:
@@ -840,12 +976,13 @@ class DisplayFold:
         scope = event.get("subagentRunId")
         call_id = progress.tool_call_id
         key = item_id(self.run_id, "tool_call", f"{scope}:{call_id}" if scope else call_id)
-        item = self.items.get(key)
+        item = self._items.get(key)
         if item is None or item.state != "in_progress":
             return None
         self._remember(key)
         self._progress[key] = progress
         self.changed.add(key)
+        self._full_changed.add(key)
         return item
 
     def _tool_observation(self, event: Mapping[str, object], value: dict[str, Any]) -> Item | None:
@@ -866,7 +1003,8 @@ class DisplayFold:
         provider = str(source.get("provider_name") or "provider") if native else None
         identity = f"native:{provider}:{call_id}" if native else call_id
         key = item_id(self.run_id, "tool_call", f"{scope}:{identity}" if scope else identity)
-        previous = self.items.get(key)
+        self._flush_item(key)
+        previous = self._items.get(key)
         content = dict(previous.content) if previous is not None else {}
         content["toolCallId"] = call_id
         if isinstance(scope, str):
@@ -938,7 +1076,8 @@ class DisplayFold:
         key = item_id(
             self.run_id, "tool_call", f"{subagent_run_id}:{tool_call_id}" if subagent_run_id else tool_call_id
         )
-        previous = self.items.get(key)
+        self._flush_item(key)
+        previous = self._items.get(key)
         if previous is None:
             return None
         content = {**previous.content, "failure": {"code": "tool_failed", "message": message}}
@@ -957,12 +1096,12 @@ class DisplayFold:
         if state != "in_progress":
             self._progress.pop(key, None)
         position = str(self.position)
-        previous = self.items.get(key)
+        previous = self._items.get(key)
         if previous is None:
             ordinal, self.next = self.next, self.next + 1
         else:
             ordinal = previous.ordinal
-        self.items[key] = Item(
+        self._items[key] = Item(
             id=key,
             ordinal=ordinal,
             kind=kind,
@@ -974,5 +1113,6 @@ class DisplayFold:
             content=content,
         )
         self.changed.add(key)
+        self._full_changed.add(key)
         self._checkpoint_changed.add(key)
-        return self.items[key]
+        return self._items[key]

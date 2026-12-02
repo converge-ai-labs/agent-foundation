@@ -15,7 +15,7 @@ from a13n_harness_ui.errors import ThreadError
 from a13n_harness_ui.model_runtime import HarnessUiModelResolver
 from a13n_harness_ui.surfaces import RootOperationStatus
 from a13n_harness_ui.tool_executions import ToolExecutions
-from anyio import Event, create_task_group, fail_after, sleep
+from anyio import Event, create_task_group, fail_after
 from pydantic_ai import BinaryContent, FunctionToolset, Tool, ToolReturn
 from pydantic_ai.capabilities import Capability
 from pydantic_ai.messages import ToolReturnPart
@@ -40,6 +40,71 @@ async def complete(owner, execution_id, *, detached=True, delivered=False):
     )
     await owner.runtime.store.save(StoredToolExecution(record, 42))
     owner._completed(record)
+
+
+def test_tool_output_preview_only_encodes_a_bounded_prefix(monkeypatch):
+    from a13n_harness_ui.app import _bounded_json_preview
+
+    value = {"stdout": {"text": ('审\x00"\n' * 80_000)}}
+    dumps = json.dumps
+    expected = dumps(value, ensure_ascii=False, separators=(",", ":"))[:65_536]
+    sizes = []
+
+    def encode(item, **kwargs):
+        assert isinstance(item, str)
+        sizes.append(len(item))
+        return dumps(item, **kwargs)
+
+    monkeypatch.setattr(json, "dumps", encode)
+    assert _bounded_json_preview(value, 65_536) == (expected, True)
+    assert max(sizes) <= 32_768
+    assert sum(sizes) < 100_000
+
+
+async def test_dirty_empty_codeact_owner_survives_until_exact_state_is_selected():
+    from a13n_harness.codeact.config import CodeActConfig
+    from a13n_harness.codeact.state import CODEACT_STATE_ID, CodeActStoredValues
+    from a13n_harness.state import AgentContextStateSnapshot, CapabilityState, HarnessState
+
+    owner = ToolExecutions()
+    thread_id = "thr_state"
+    live = owner.state(thread_id)
+    original = CodeActStoredValues(values={"key": "value"})
+    await live.initialize(thread_id, original)
+    config = CodeActConfig()
+    await live.store("z", 1, config)
+    await live.store("a", 2, config)
+
+    def saved(values):
+        return HarnessState.new(
+            thread_id=thread_id,
+            agent_context_state=AgentContextStateSnapshot(
+                entries={CODEACT_STATE_ID: CapabilityState(version="1", data=values.model_dump(mode="json"))},
+            ),
+        )
+
+    non_alpha = await live.snapshot()
+    await owner.mark_state_persisted(thread_id, saved(non_alpha))
+    for key in ("key", "z", "a"):
+        assert await live.forget(key)
+    # A stale selected cut cannot prove the current empty revision was saved.
+    await owner.mark_state_persisted(thread_id, saved(non_alpha))
+    owner.run_settled(thread_id)
+    await owner.state(thread_id).initialize(thread_id, original)
+    assert owner.state(thread_id) is live
+    assert await owner.state(thread_id).keys() == []
+
+    await owner.mark_state_persisted(thread_id, saved(await live.snapshot()))
+    owner.run_settled(thread_id)
+    assert owner.state(thread_id) is not live
+
+    # Non-alphabetical keys also evict cleanly once their exact snapshot is selected.
+    reopened = owner.state(thread_id)
+    await reopened.store("z", 1, config)
+    await reopened.store("a", 2, config)
+    await owner.mark_state_persisted(thread_id, saved(await reopened.snapshot()))
+    owner.run_settled(thread_id)
+    assert owner.state(thread_id) is not reopened
 
 
 async def test_completion_hints_coalesce_and_skip_fast_or_delivered_calls():
@@ -379,7 +444,11 @@ async def test_app_detached_codeact_completion_resumes_once_and_keeps_late_state
             if part.metadata.source_id == "tool_execution.completion"
         ]
         assert len(hints) == 1 and hints[0].metadata.display
-        assert (await app._tool_executions.state(thread.thread_id).snapshot()).values == {"late": 42}
+        selected = await app._store.threads.get(thread.thread_id)
+        assert selected is not None and selected.continuation is not None
+        saved = await app._store.read_continuation(thread.thread_id, selected.continuation)
+        codeact = saved.harness_state.agent_context_state.get("a13n.codeact")
+        assert codeact is not None and codeact.data == {"values": {"late": 42}}
         other = await app.create_thread()
         assert await app.tool_executions(other.thread_id) == ()
         with pytest.raises(Exception, match="unavailable"):
@@ -1731,11 +1800,9 @@ async def test_recovery_maintenance_survives_scan_failure(monkeypatch):
             raise OSError("Store temporarily unavailable")
         owner.stop()
 
-    async def no_delay(seconds):
-        await sleep(0)
-
+    wake = owner._wake
+    wake.set()
     monkeypatch.setattr(owner, "recover", recover)
-    monkeypatch.setattr("a13n_harness_ui.tool_executions.sleep", no_delay)
     with fail_after(1):
         await owner.maintain()
     assert calls == 2

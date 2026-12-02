@@ -33,6 +33,43 @@ async def test_idle_root_byte_budget_keeps_subscribed_roots_until_unsubscribe() 
     assert error.value.code == "live_cursor_expired"
 
 
+@pytest.mark.parametrize("scope", [None, "root"])
+async def test_rich_delta_retention_expires_old_cursors(scope) -> None:
+    from ag_ui.core.events import ToolCallArgsEvent
+
+    hub = HarnessUiLiveHub(epoch="live-test", active_root_ring_bytes=50_000)
+    for _ in range(3):
+        await hub.publish(
+            run_kind="root",
+            root_thread_id="root",
+            parent_thread_id=None,
+            thread_id="root",
+            run_id="run",
+            events=(ToolCallArgsEvent(tool_call_id="call", delta="x", raw_event={"data": "z" * 20_000}),),
+        )
+    retained = await hub.snapshot(root_thread_id=scope)
+    assert retained[-1].payload is not None and "z" * 20_000 in str(retained[-1].payload)
+    assert 1 <= len(retained) < 3
+    with pytest.raises(LivePresentationError) as error:
+        async with hub.subscribe(root_thread_id=scope, after=LiveCursor(epoch="live-test", sequence=0)):
+            pytest.fail("The oldest rich delta exceeded the retained byte budget")
+    assert error.value.code == "live_cursor_expired"
+
+
+async def test_simple_delta_still_obeys_the_encoded_payload_limit() -> None:
+    hub = HarnessUiLiveHub()
+    await hub.publish(
+        run_kind="root",
+        root_thread_id="root",
+        parent_thread_id=None,
+        thread_id="root",
+        run_id="run",
+        events=(_text_event("\x00" * 11_000),),
+    )
+    [event] = await hub.snapshot(root_thread_id="root")
+    assert event.payload is None and event.payload_omitted
+
+
 async def test_terminal_byte_budget_expires_replay_without_unpinning_an_active_run() -> None:
     from datetime import UTC, datetime
 
@@ -895,8 +932,23 @@ async def test_guest_patches_apply_after_join_and_hide_forwarded_tool_data() -> 
         items = {item.id: item for item in baselines}
         assert len(items) == 3
         projection = GuestToolEvents()  # A new guest has not seen either TOOL_CALL_START.
+        for delta in ('{"q":', '"London"}'):
+            await publish({"type": "TOOL_CALL_ARGS", "toolCallId": "public", "delta": delta})
+            event = projection.event(run_id, await subscription.receive())
+            items.update((item.id, item) for item in apply_item_patch(items, event.item))
+            async with hub.subscribe(root_thread_id="root", guest=True) as joined:
+                assert joined.root_stream is not None
+                snapshot = {
+                    item.id: item
+                    for batch in joined.root_stream.batches()
+                    for wrapped in batch
+                    for value in wrapped.payload["value"]["items"]
+                    for item in (Item.model_validate(value),)
+                }
+            assert items == snapshot
+            public = next(item for item in items.values() if item.content.get("toolCallId") == "public")
+            assert "arguments" not in public.content
         events = [
-            {"type": "TOOL_CALL_ARGS", "toolCallId": "public", "delta": '{"q":"London"}'},
             {"type": "TOOL_CALL_END", "toolCallId": "public"},
             {"type": "TOOL_CALL_RESULT", "toolCallId": "public", "messageId": "mp", "content": "public result"},
             {"type": "TEXT_MESSAGE_CONTENT", "messageId": "m", "delta": "tool_execution_result"},

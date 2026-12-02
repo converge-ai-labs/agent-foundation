@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -13,7 +13,7 @@ from a13n_harness.model_context import ModelContextCoordinatorCapability
 from anyio import CancelScope
 from pydantic_ai import RunContext
 from pydantic_ai.capabilities import AbstractCapability, CapabilityOrdering
-from pydantic_ai.messages import CapabilityEvent, ModelResponse
+from pydantic_ai.messages import CapabilityEvent, ModelMessage, ModelResponse
 from pydantic_ai.models import ModelRequestContext
 
 
@@ -30,13 +30,16 @@ class RootCheckpointCapability(AbstractCapability[AgentContext]):
 
     def __init__(
         self,
-        save: Callable[[HarnessState], Awaitable[str | tuple[str, str]]],
+        save: Callable[..., Awaitable[str | tuple[str, str]]],
         *,
         before_response: Callable[[], Awaitable[None]] | None = None,
+        pass_messages: bool = False,
     ) -> None:
         self._save = save
         self._before_response = before_response
+        self._pass_messages = pass_messages
         self._active_run_id: str | None = None
+        self._pending_messages: Sequence[ModelMessage] | None = None
 
     def get_ordering(self) -> CapabilityOrdering:
         return CapabilityOrdering(position="innermost", wrapped_by=(ModelContextCoordinatorCapability,))
@@ -59,21 +62,25 @@ class RootCheckpointCapability(AbstractCapability[AgentContext]):
             # Before-hooks and the context coordinator have committed their state
             # and history transformations. Provider-facing messages can be merged
             # or filtered; checkpoint only the canonical native history.
+            self._pending_messages = tuple(ctx.messages) if self._pass_messages else None
             state = await ctx.deps.export_state(ctx.messages)
             # Native model cancellation uses Task.cancel(), which an AnyIO
             # shield alone cannot defer. Join publication, head advancement and
             # its stream marker before cancellation can start terminal saving.
             with CancelScope(shield=True):
-                checkpoint = asyncio.create_task(self._checkpoint(ctx, state))
-                cancelled: asyncio.CancelledError | None = None
-                while not checkpoint.done():
-                    try:
-                        await asyncio.shield(checkpoint)
-                    except asyncio.CancelledError as exc:
-                        cancelled = exc
-                checkpoint.result()
-                if cancelled is not None:
-                    raise cancelled
+                try:
+                    checkpoint = asyncio.create_task(self._checkpoint(ctx, state))
+                    cancelled: asyncio.CancelledError | None = None
+                    while not checkpoint.done():
+                        try:
+                            await asyncio.shield(checkpoint)
+                        except asyncio.CancelledError as exc:
+                            cancelled = exc
+                    checkpoint.result()
+                    if cancelled is not None:
+                        raise cancelled
+                finally:
+                    self._pending_messages = None
         return request_context
 
     async def after_model_request(
@@ -90,6 +97,8 @@ class RootCheckpointCapability(AbstractCapability[AgentContext]):
         return response
 
     async def _checkpoint(self, ctx: RunContext[AgentContext], state: HarnessState) -> None:
-        saved = await self._save(state)
+        messages = self._pending_messages
+        self._pending_messages = None
+        saved = await (self._save(state, messages) if self._pass_messages else self._save(state))
         continuation_id, position = saved if isinstance(saved, tuple) else (saved, None)
         await ctx.emit(ThreadCheckpointEvent(continuation_id=continuation_id, display_position=position))

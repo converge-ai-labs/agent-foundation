@@ -5,8 +5,13 @@ import pytest
 from a13n_harness.usage import BoundedRequestUsage, UsageSnapshot
 from a13n_harness_ui.settings import StorageSettings
 from a13n_harness_ui.storage.database import open_database, transaction
-from a13n_harness_ui.storage.models import ThreadConfigurationRecord, ThreadUsageRecord
-from a13n_harness_ui.storage.usage import ThreadUsageRepository, usage_model
+from a13n_harness_ui.storage.models import (
+    ThreadConfigurationRecord,
+    ThreadUsageEntryRecord,
+    ThreadUsageRecord,
+    UsageFactRecord,
+)
+from a13n_harness_ui.storage.usage import ThreadUsageRepository, encode_usage_entry, usage_model
 from a13n_harness_ui.storage.usage_analytics import UsageAnalyticsRepository, UsageQuery
 from pydantic import ValidationError
 
@@ -144,17 +149,23 @@ async def test_scope_and_legacy_duplicates_are_selected_before_filters(tmp_path,
         )
         if snapshot_first:
             await writer.save(thread_id="root", snapshot=snapshot)
-            # Seed a retained legacy row directly; current append rejects conflicting facts.
+            # Seed a retained legacy fact: append rejects conflicting identities.
             async with transaction(db.sessions) as session:
+                row = ThreadUsageRecord(
+                    root_thread_id="root",
+                    origin_thread_id="root",
+                    record_id=later.record_id,
+                    run_id=later.run_id,
+                    descendant=False,
+                    observed_at=datetime.now(UTC),
+                )
+                session.add(row)
+                await session.flush()
                 session.add(
-                    ThreadUsageRecord(
+                    ThreadUsageEntryRecord(
+                        usage_sequence=row.sequence,
                         root_thread_id="root",
-                        origin_thread_id="root",
-                        record_id=later.record_id,
-                        run_id=later.run_id,
-                        descendant=False,
-                        payload_json=later.model_dump_json(),
-                        observed_at=datetime.now(UTC),
+                        **encode_usage_entry(later, 0, descendant=False),
                     )
                 )
         else:
@@ -340,19 +351,13 @@ async def test_historical_backfill_is_atomic_resumable_and_not_repeated(tmp_path
         async with transaction(db.sessions) as session:
             session.add(_thread("root"))
             await session.flush()
-            for i in range(3):
-                record = _model(i)
-                session.add(
-                    ThreadUsageRecord(
-                        root_thread_id="root",
-                        origin_thread_id="root",
-                        record_id=record.record_id,
-                        run_id=record.run_id,
-                        descendant=False,
-                        payload_json=record.model_dump_json(),
-                        observed_at=datetime.now(UTC),
-                    )
-                )
+        from sqlalchemy import delete, update
+
+        writer = ThreadUsageRepository(db.sessions)
+        await writer.append(thread_id="root", records=tuple(_model(i) for i in range(3)))
+        async with transaction(db.sessions) as session:
+            await session.execute(delete(UsageFactRecord))
+            await session.execute(update(ThreadUsageRecord).values(indexed_through=None))
         original = usage_index.index_facts
         visited = []
 
@@ -367,12 +372,12 @@ async def test_historical_backfill_is_atomic_resumable_and_not_repeated(tmp_path
         with pytest.raises(RuntimeError, match="interrupted"):
             await reader.snapshot(_query(), project_names={})
         async with short_session(db.sessions) as session:
-            assert list(await session.scalars(select(UsageFactRecord.sequence))) == [visited[0]]
+            assert list(await session.scalars(select(UsageFactRecord.sequence))) == []
         result = await reader.snapshot(_query(), project_names={})
         assert result.summary.model_requests == 3
-        assert visited == [1, 2, 2, 3]
+        assert visited == [1, 2, 1, 2, 3]
         await reader.snapshot(_query(group_by="model"), project_names={})
-        assert len(visited) == 4
+        assert len(visited) == 5
 
 
 async def test_earlier_scope_can_acquire_a_later_scopes_record(tmp_path):
@@ -393,20 +398,26 @@ async def test_earlier_scope_can_acquire_a_later_scopes_record(tmp_path):
         assert view.summary.model_cost_usd == "0.1"
 
 
-async def test_older_writer_can_replace_an_indexed_snapshot(tmp_path):
-    from a13n_harness_ui.storage.usage import _StoredSnapshot
-    from sqlalchemy import update
+async def test_analytics_backfills_normalized_entries_if_index_coverage_is_missing(tmp_path):
+    from a13n_harness.usage import UsageDelta
+    from sqlalchemy import delete, update
 
     from .test_thread_usage import _snapshot
 
     async with open_database(tmp_path / "db.sqlite", StorageSettings(data_root=tmp_path)) as db:
         async with transaction(db.sessions) as session:
             session.add(_thread("root"))
-        await ThreadUsageRepository(db.sessions).save(thread_id="root", snapshot=_snapshot(_model(0), thread_id="root"))
-        replaced = _StoredSnapshot(
-            snapshot=_snapshot(_model(0), _model(1), thread_id="root", sequence=2), observed_through=datetime.now(UTC)
-        )
+        repo = ThreadUsageRepository(db.sessions)
+        first = _snapshot(_model(0), _model(1), thread_id="root", sequence=2)
+        await repo.save(thread_id="root", snapshot=first)
         async with transaction(db.sessions) as session:
-            await session.execute(update(ThreadUsageRecord).values(payload_json=replaced.model_dump_json()))
+            await session.execute(delete(UsageFactRecord))
+            await session.execute(update(ThreadUsageRecord).values(indexed_through=None))
+        # A delta arriving before backfill must not mark earlier entries as indexed.
+        third = _model(2)
+        await repo.save_delta(
+            thread_id="root",
+            delta=UsageDelta(scope=first.scope.model_copy(update={"sequence": 3}), after_sequence=2, records=(third,)),
+        )
         result = await UsageAnalyticsRepository(db.sessions).snapshot(_query(), project_names={})
-        assert result.summary.model_requests == 2
+        assert result.summary.model_requests == 3

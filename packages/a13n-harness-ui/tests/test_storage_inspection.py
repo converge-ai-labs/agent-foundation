@@ -1,14 +1,16 @@
 """Atomic inspection replacement without rewriting an unchanged transcript prefix."""
 
-from datetime import UTC, datetime
+import json
+from datetime import UTC, datetime, timedelta
 
 import pytest
+import zstandard
 from a13n_harness_ui.settings import StorageSettings
 from a13n_harness_ui.storage.database import open_database, short_session, transaction
 from a13n_harness_ui.storage.inspection import InspectionData, InspectionRepository, InspectionTurn
-from a13n_harness_ui.storage.models import ThreadRecord
+from a13n_harness_ui.storage.models import ThreadInspectionRecord, ThreadRecord, TranscriptEntryRecord
 from anyio import create_task_group
-from sqlalchemy import event, text
+from sqlalchemy import event, select, text, update
 
 pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("migrated_databases")]
 _THREAD = "thr_inspection"
@@ -45,6 +47,47 @@ async def changes(database):
         return await session.scalar(text("SELECT total_changes()"))
 
 
+async def test_compressed_tool_lookup_and_lru_keep_the_recently_read_inspection(database):
+    repository = InspectionRepository(database.sessions)
+    cold = "thr_cold"
+    now = datetime.now(UTC)
+    async with transaction(database.sessions) as session:
+        session.add(
+            ThreadRecord(
+                thread_id=cold,
+                created_at=now,
+                updated_at=now,
+                initial_state_schema_version="1",
+                initial_state_digest="a" * 64,
+            )
+        )
+    large = json.dumps({"parts": [{"kind": "tool_call", "tool_call_id": "call_review", "value": "edit\n" * 20_000}]})
+    near_match = json.dumps({"parts": [{"kind": "tool_call", "tool_call_id": "call_review_other"}]})
+    for thread_id in (_THREAD, cold):
+        assert await repository.publish(thread_id, _INITIAL, InspectionData("{}", (large, near_match), ()))
+    async with transaction(database.sessions) as session:
+        table = ThreadInspectionRecord
+        await session.execute(update(table).values(accessed_at=now - timedelta(hours=2)))
+        await session.execute(
+            update(table).where(table.thread_id == _THREAD).values(accessed_at=now - timedelta(days=1))
+        )
+        blob = await session.scalar(
+            select(TranscriptEntryRecord.value_zstd).where(
+                TranscriptEntryRecord.thread_id == _THREAD, TranscriptEntryRecord.position == 0
+            )
+        )
+        assert len(blob) < len(large) // 10
+        assert zstandard.ZstdDecompressor().decompress(blob).decode() == large
+    assert await repository.header(_THREAD, _INITIAL) is not None
+    assert await repository.matching_entries(_THREAD, _INITIAL, "call_review") == (large,)
+    assert await repository.prune(max_bytes=0, keep_recent=1) == 1
+    assert await repository.header(_THREAD, _INITIAL) is not None
+    assert await repository.header(cold, _INITIAL) is None
+    async with short_session(database.sessions) as session:
+        assert await session.get(ThreadRecord, cold) is not None
+        assert await session.get(TranscriptEntryRecord, (cold, 0)) is None
+
+
 async def test_inspection_replacement_writes_only_changes_and_repeated_publication_is_noop(database):
     repository = InspectionRepository(database.sessions)
     first = InspectionData("{}", ("first", "second"), (InspectionTurn("turn-1", 0, 2, "old turn"),))
@@ -53,7 +96,7 @@ async def test_inspection_replacement_writes_only_changes_and_repeated_publicati
     latest = InspectionData("{}", (*first.entries, "third"), (InspectionTurn("turn-1", 0, 3, "new turn"),))
     before = await changes(database)
     assert await repository.publish(_THREAD, _NEXT, latest)
-    assert await changes(database) - before == 3  # Header, one new message, one changed turn.
+    assert await changes(database) - before == 4  # Header, message, turn, and payload bytes.
     assert await repository.entries(_THREAD, _NEXT, (0, 1, 2)) == latest.entries
     assert await repository.turns(_THREAD, _NEXT) == ("new turn",)
     before = await changes(database)
@@ -77,16 +120,25 @@ async def test_inspection_replacement_handles_edits_truncation_and_version_rebui
     latest = InspectionData("{}", ("replacement",), (InspectionTurn("turn-new", 0, 1, "new"),))
     assert await repository.publish(_THREAD, _NEXT, latest)
     async with short_session(database.sessions) as session:
-        assert (await session.execute(text("SELECT position, value_json FROM transcript_entry"))).all() == [
-            (0, "replacement")
-        ]
+        assert (await session.execute(text("SELECT position FROM transcript_entry"))).all() == [(0,)]
         assert (await session.execute(text("SELECT position, turn_id FROM transcript_turn"))).all() == [(0, "turn-new")]
+    assert await repository.entries(_THREAD, _NEXT, (0,)) == ("replacement",)
     monkeypatch.setattr(inspection, "INSPECTION_VERSION", inspection.INSPECTION_VERSION + 1)
     assert await repository.header(_THREAD, _NEXT) is None
-    rebuilt = InspectionData('{"rebuilt":true}', ("new encoding",), ())
+    unchanged_json = json.dumps(
+        {"parts": [{"kind": "assistant", "text": "Title text"}, {"kind": "tool_call", "tool_call_id": "call_v"}]}
+    )
+    rebuilt = InspectionData('{"rebuilt":true}', (unchanged_json,), ())
+    assert await repository.publish(_THREAD, _NEXT, rebuilt)
+    async with transaction(database.sessions) as session:
+        await session.execute(update(TranscriptEntryRecord).values(has_title_context=False))
+        await session.execute(text("DELETE FROM transcript_tool_call"))
+    monkeypatch.setattr(inspection, "INSPECTION_VERSION", inspection.INSPECTION_VERSION + 1)
     assert await repository.publish(_THREAD, _NEXT, rebuilt)
     assert (await repository.header(_THREAD, _NEXT)).metadata_json == rebuilt.metadata_json
     assert await repository.entries(_THREAD, _NEXT, (0,)) == rebuilt.entries
+    assert await repository.title_entries(_THREAD, _NEXT) == rebuilt.entries
+    assert await repository.matching_entries(_THREAD, _NEXT, "call_v") == rebuilt.entries
     assert await repository.turns(_THREAD, _NEXT) == ()
 
 

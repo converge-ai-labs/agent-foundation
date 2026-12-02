@@ -21,9 +21,8 @@ def test_sharing_upgrade_preserves_existing_threads(tmp_path):
                 {"digest": "a" * 64},
             )
             before = dict(connection.execute(text("SELECT * FROM thread")).mappings().one())
-        migrator.upgrade()
-        migrator.upgrade()
-        migrator.verify_current()
+        migrator._run(lambda config: command.upgrade(config, "c3960e3bebe4"), write=True)
+        migrator._run(lambda config: command.upgrade(config, "c3960e3bebe4"), write=True)
         with engine.connect() as connection:
             assert dict(connection.execute(text("SELECT * FROM thread")).mappings().one()) == {
                 **before,

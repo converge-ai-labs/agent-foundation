@@ -73,8 +73,8 @@ class CheckpointPruner:
         references = sorted(
             (
                 ref
-                for ref in await self._objects.references()
-                if ref.object_kind == ObjectKind.continuation and ref.logical_digest not in retained
+                for ref in await self._objects.references(ObjectKind.continuation)
+                if ref.logical_digest not in retained
             ),
             key=lambda ref: ref.logical_digest,
         )

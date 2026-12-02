@@ -11,7 +11,7 @@ from uuid import uuid4
 from a13n_harness import HarnessState
 from a13n_harness.capabilities.steering import steering_input_ids, without_input
 from a13n_harness.content import request_parts
-from pydantic_ai.messages import ModelRequest, TextContent
+from pydantic_ai.messages import ModelMessage, ModelRequest, TextContent
 
 InputDelivery = Literal["accepted", "not_delivered", "unknown"]
 
@@ -54,13 +54,19 @@ class StrictRootInputs:
             return offer
         return None
 
-    def prepare_cut(self, state: HarnessState, *, primary: bool = False) -> tuple[HarnessState, tuple[str, ...]]:
+    def prepare_cut(
+        self, state: HarnessState, *, primary: bool = False, messages: Sequence[ModelMessage] | None = None
+    ) -> tuple[HarnessState, tuple[str, ...]]:
         """Strip pending inputs from both native history and recovery ledgers.
 
         At a primary boundary a native delivery ID in history is evidence of
         incorporation. At any other cut only already committed IDs may survive.
         """
-        incorporated = set(steering_input_ids(state.message_history)) if primary else set()
+        if not self.steers:
+            return state, ()
+        incorporated = (
+            set(steering_input_ids(state.message_history if messages is None else messages)) if primary else set()
+        )
         committed = []
         for input_id, offer in tuple(self.steers.items()):
             if offer.completion.done() and offer.completion.result() == "accepted":
@@ -71,10 +77,12 @@ class StrictRootInputs:
                 state = without_input(state, input_id=offer.native_id, source_id=offer.native_id)
         return state, tuple(committed)
 
-    def commit(self, state: HarnessState, steers: Sequence[str]) -> None:
+    def commit(
+        self, state: HarnessState, steers: Sequence[str], *, messages: Sequence[ModelMessage] | None = None
+    ) -> None:
         pending = {token: input_id for input_id, token in self._prompts.items() if token is not None}
         if pending:
-            for message in state.message_history:
+            for message in state.message_history if messages is None else messages:
                 if isinstance(message, ModelRequest):
                     for _, items in request_parts(message):
                         for item in items or ():

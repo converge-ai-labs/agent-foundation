@@ -8,8 +8,10 @@ from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
+from a13n_harness._json import dump_json_text
 from a13n_harness.codeact.config import CodeActConfig
 from a13n_harness.codeact.values import JsonLimitExceeded, bounded_json_size
+from a13n_harness.state import AgentContextStateSnapshot
 
 CODEACT_STATE_ID = "a13n.codeact"
 CODEACT_STATE_VERSION = "1"
@@ -38,7 +40,16 @@ class CodeActStateOwner:
     def __init__(self) -> None:
         self._thread_id: str | None = None
         self._state = CodeActStoredValues()
+        self._revision = 0
         self._lock = asyncio.Lock()
+
+    @property
+    def revision(self) -> int:
+        return self._revision
+
+    @property
+    def is_empty(self) -> bool:
+        return not self._state.values
 
     async def initialize(self, thread_id: str, state: CodeActStoredValues) -> None:
         async with self._lock:
@@ -51,6 +62,22 @@ class CodeActStateOwner:
     async def snapshot(self) -> CodeActStoredValues:
         async with self._lock:
             return self._state.model_copy(deep=True)
+
+    async def checkpoint_revision(self, checkpoint: AgentContextStateSnapshot) -> int | None:
+        """Return the live revision only if its values equal this exact saved cut."""
+        # Mutations replace _state, so the captured object is stable during worker comparison.
+        revision, state = self._revision, self._state
+
+        def matches() -> bool:
+            saved = checkpoint.get(CODEACT_STATE_ID)
+            return (
+                saved is not None
+                and saved.version == CODEACT_STATE_VERSION
+                and dump_json_text(saved.data, sort_keys=True)
+                == dump_json_text({"values": state.values}, sort_keys=True)
+            )
+
+        return revision if await asyncio.to_thread(matches) else None
 
     async def keys(self) -> list[str]:
         async with self._lock:
@@ -69,10 +96,14 @@ class CodeActStateOwner:
             # after validation so rejected writes do not allocate a detached tree.
             values[key] = deepcopy(value)
             self._state = candidate
+            self._revision += 1
 
     async def forget(self, key: StateKey) -> bool:
         async with self._lock:
             if key not in self._state.values:
                 return False
-            del self._state.values[key]
+            values = self._state.values.copy()
+            del values[key]
+            self._state = self._state.model_copy(update={"values": values})
+            self._revision += 1
             return True

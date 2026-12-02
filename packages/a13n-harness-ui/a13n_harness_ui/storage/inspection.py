@@ -2,12 +2,18 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Sequence
+from contextlib import suppress
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from hashlib import blake2b
 
-from anyio import to_thread
-from sqlalchemy import and_, delete, func, or_, select, text
+import zstandard
+from anyio import move_on_after, to_thread
+from sqlalchemy import delete, func, or_, select, text, update
 from sqlalchemy.dialects.sqlite import insert
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from a13n_harness_ui.errors import ThreadError
@@ -17,11 +23,15 @@ from .models import (
     ThreadInspectionRecord,
     ThreadRecord,
     TranscriptEntryRecord,
+    TranscriptToolCallRecord,
     TranscriptTurnRecord,
 )
 from .repositories import latest_child_checkpoint_query
 
-INSPECTION_VERSION = 8
+INSPECTION_VERSION = 9
+_DEFAULT_INSPECTION_CACHE_BYTES = 128 * 1024 * 1024
+_DEFAULT_KEEP_RECENT = 64
+_ACCESS_REFRESH_INTERVAL = timedelta(hours=1)
 
 
 @dataclass(frozen=True)
@@ -50,6 +60,59 @@ class InspectionData:
     sealed_prefix_digest: str | None = None
 
 
+def _entry_flags(raw_json: str) -> tuple[bool, tuple[str, ...]]:
+    try:
+        parsed = json.loads(raw_json)
+    except ValueError:
+        return False, ()
+    parts = parsed.get("parts") if isinstance(parsed, dict) else None
+    if not isinstance(parts, list):
+        return False, ()
+    has_title = False
+    tool_calls: list[str] = []
+    seen_calls: set[str] = set()
+    for part in parts:
+        if not isinstance(part, dict):
+            continue
+        kind = part.get("kind")
+        if kind == "tool_call":
+            call_id = part.get("tool_call_id")
+            if isinstance(call_id, str) and call_id and call_id not in seen_calls:
+                seen_calls.add(call_id)
+                tool_calls.append(call_id)
+        if has_title:
+            continue
+        raw_metadata = part.get("metadata")
+        metadata = raw_metadata if isinstance(raw_metadata, dict) else {}
+        if metadata.get("a13n.context") in ("handoff", "compaction"):
+            continue
+        raw_hui = metadata.get("harness_ui")
+        hui = raw_hui if isinstance(raw_hui, dict) else {}
+        if hui.get("mcp_app_context") or hui.get("long_text_skipped"):
+            continue
+        text_value = part.get("text")
+        has_text = isinstance(text_value, str) and text_value.strip(" \t\n\r") != ""
+        if kind == "assistant" and has_text:
+            has_title = True
+        elif kind in ("user", "media") and metadata.get("a13n.steering-source", "user") == "user":
+            display = metadata.get("display", 1)
+            visible = display is not False and display != 0
+            attachment = hui.get("attachment")
+            has_attachment = isinstance(attachment, dict) and attachment.get("attachment_id") is not None
+            skills = hui.get("selected_skills")
+            has_skills = isinstance(skills, list) and len(skills) > 0
+            if (visible and (has_text or kind == "media")) or has_attachment or has_skills:
+                has_title = True
+    return has_title, tuple(tool_calls)
+
+
+def _decompress_entries(blobs: Sequence[bytes]) -> tuple[str, ...]:
+    if not blobs:
+        return ()
+    decompressor = zstandard.ZstdDecompressor()
+    return tuple(decompressor.decompress(blob).decode("utf-8") for blob in blobs)
+
+
 async def _selected_source(session: AsyncSession, thread: ThreadRecord) -> str:
     if thread.parent_thread_id is not None:
         selected = await session.scalar(latest_child_checkpoint_query(thread.thread_id))
@@ -66,30 +129,46 @@ def _header_key(record: ThreadInspectionRecord | None) -> tuple[str, int] | None
 def _changed_rows(
     thread_id: str,
     data: InspectionData,
-    entries: Sequence[tuple[int, str]],
+    existing_digests: Sequence[tuple[int, str]],
     turns: Sequence[tuple[int, str, int, int, str]],
-) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
-    old_entries = dict(entries)
+) -> tuple[list[dict[str, object]], list[int], list[dict[str, object]], list[dict[str, object]]]:
+    old_digests = dict(existing_digests)
     old_turns = {position: InspectionTurn(turn_id, start, end, value) for position, turn_id, start, end, value in turns}
-    return (
-        [
-            {"thread_id": thread_id, "position": position, "value_json": value}
-            for position, value in enumerate(data.entries, data.entry_offset)
-            if old_entries.get(position) != value
-        ],
-        [
+    compressor = zstandard.ZstdCompressor(level=1)
+    changed_entries: list[dict[str, object]] = []
+    changed_positions: list[int] = []
+    changed_tool_calls: list[dict[str, object]] = []
+    for position, value in enumerate(data.entries, data.entry_offset):
+        raw = value.encode("utf-8")
+        digest = blake2b(raw, digest_size=16).hexdigest()
+        if old_digests.get(position) == digest:
+            continue
+        has_title, tool_call_ids = _entry_flags(value)
+        changed_entries.append(
             {
                 "thread_id": thread_id,
                 "position": position,
-                "turn_id": turn.turn_id,
-                "input_position": turn.input_position,
-                "end_position": turn.end_position,
-                "value_json": turn.value_json,
+                "value_zstd": compressor.compress(raw),
+                "value_digest": digest,
+                "has_title_context": has_title,
             }
-            for position, turn in enumerate(data.turns, data.turn_offset)
-            if old_turns.get(position) != turn
-        ],
-    )
+        )
+        changed_positions.append(position)
+        for call_id in tool_call_ids:
+            changed_tool_calls.append({"thread_id": thread_id, "tool_call_id": call_id, "position": position})
+    changed_turns = [
+        {
+            "thread_id": thread_id,
+            "position": position,
+            "turn_id": turn.turn_id,
+            "input_position": turn.input_position,
+            "end_position": turn.end_position,
+            "value_json": turn.value_json,
+        }
+        for position, turn in enumerate(data.turns, data.turn_offset)
+        if old_turns.get(position) != turn
+    ]
+    return changed_entries, changed_positions, changed_tool_calls, changed_turns
 
 
 class InspectionRepository:
@@ -109,17 +188,48 @@ class InspectionRepository:
             record = await session.get(ThreadInspectionRecord, thread_id)
             if record is None or record.source_id != source_id or record.version != INSPECTION_VERSION:
                 return None
-            return InspectionHeader(record.source_id, record.message_count, record.turn_count, record.metadata_json)
+            header = InspectionHeader(record.source_id, record.message_count, record.turn_count, record.metadata_json)
+            accessed_at = record.accessed_at
+        now = datetime.now(UTC)
+        cutoff = now - _ACCESS_REFRESH_INTERVAL
+        if accessed_at is None or accessed_at < cutoff:
+            table = ThreadInspectionRecord
+            # Cache recency is advisory: do not queue or stall a read behind a writer.
+            with suppress(SQLAlchemyError, TimeoutError), move_on_after(0.05):
+                async with self._sessions.write_lock, short_session(self._sessions) as session:
+                    previous_timeout = int((await session.scalar(text("PRAGMA busy_timeout"))) or 0)
+                    await session.execute(text("PRAGMA busy_timeout=25"))
+                    try:
+                        await session.execute(text("BEGIN IMMEDIATE"))
+                        try:
+                            await session.execute(
+                                update(table)
+                                .where(
+                                    table.thread_id == thread_id,
+                                    table.source_id == source_id,
+                                    table.version == INSPECTION_VERSION,
+                                    or_(table.accessed_at.is_(None), table.accessed_at < cutoff),
+                                )
+                                .values(accessed_at=now)
+                            )
+                        except BaseException:
+                            await session.rollback()
+                            raise
+                        else:
+                            await session.commit()
+                    finally:
+                        await session.execute(text(f"PRAGMA busy_timeout={previous_timeout}"))
+        return header
 
     async def publish(
         self, thread_id: str, source_id: str, data: InspectionData, *, expected_source: str | None = None
     ) -> bool:
-        """Prepare a delta without the writer lock, then publish one atomic source."""
+        """Prepare a compressed delta without the writer lock, then publish one atomic source."""
         target = (source_id, INSPECTION_VERSION)
         while True:
             async with short_session(self._sessions) as session:
                 # SQLite's legacy transaction mode does not begin on SELECT.
-                # Read the header and its rows from one coherent snapshot.
+                # Read the header and its digests from one coherent snapshot.
                 await session.execute(text("BEGIN"))
                 thread = await session.get(ThreadRecord, thread_id)
                 if thread is None or await _selected_source(session, thread) != source_id:
@@ -128,21 +238,22 @@ class InspectionRepository:
                 previous = _header_key(record)
                 if previous == target:
                     return True
+                same_version = record is not None and record.version == INSPECTION_VERSION
                 if (data.entry_offset or data.turn_offset) and previous != (expected_source, INSPECTION_VERSION):
                     # Every checkpoint in the same Run can replace its entire revisable tail.
                     if not (
-                        record is not None
-                        and record.version == INSPECTION_VERSION
+                        same_version
+                        and record is not None
                         and data.sealed_prefix_digest is not None
                         and record.sealed_prefix_digest == data.sealed_prefix_digest
                         and record.message_count >= data.entry_offset
                         and record.turn_count >= data.turn_offset
                     ):
                         return False
-                entries = (
+                existing_digests = (
                     (
                         await session.execute(
-                            select(TranscriptEntryRecord.position, TranscriptEntryRecord.value_json).where(
+                            select(TranscriptEntryRecord.position, TranscriptEntryRecord.value_digest).where(
                                 TranscriptEntryRecord.thread_id == thread_id,
                                 TranscriptEntryRecord.position >= data.entry_offset,
                             )
@@ -150,6 +261,8 @@ class InspectionRepository:
                     )
                     .tuples()
                     .all()
+                    if same_version
+                    else ()
                 )
                 turns = (
                     (
@@ -168,8 +281,13 @@ class InspectionRepository:
                     )
                     .tuples()
                     .all()
+                    if same_version
+                    else ()
                 )
-            changed_entries, changed_turns = await to_thread.run_sync(_changed_rows, thread_id, data, entries, turns)
+            changed_entries, changed_positions, changed_tool_calls, changed_turns = await to_thread.run_sync(
+                _changed_rows, thread_id, data, existing_digests, turns
+            )
+            now = datetime.now(UTC)
             async with transaction(self._sessions) as session:
                 thread = await session.get(ThreadRecord, thread_id)
                 if thread is None or await _selected_source(session, thread) != source_id:
@@ -189,6 +307,8 @@ class InspectionRepository:
                     turn_count=data.turn_offset + len(data.turns),
                     metadata_json=data.metadata_json,
                     sealed_prefix_digest=data.sealed_prefix_digest,
+                    payload_bytes=0,
+                    accessed_at=now,
                 )
                 await session.execute(
                     header.on_conflict_do_update(
@@ -200,15 +320,30 @@ class InspectionRepository:
                             "turn_count": header.excluded.turn_count,
                             "metadata_json": header.excluded.metadata_json,
                             "sealed_prefix_digest": header.excluded.sealed_prefix_digest,
+                            "accessed_at": header.excluded.accessed_at,
                         },
                     )
                 )
+                tail_start = data.entry_offset + len(data.entries)
                 await session.execute(
                     delete(TranscriptEntryRecord).where(
                         TranscriptEntryRecord.thread_id == thread_id,
-                        TranscriptEntryRecord.position >= data.entry_offset + len(data.entries),
+                        TranscriptEntryRecord.position >= tail_start,
                     )
                 )
+                await session.execute(
+                    delete(TranscriptToolCallRecord).where(
+                        TranscriptToolCallRecord.thread_id == thread_id,
+                        TranscriptToolCallRecord.position >= tail_start,
+                    )
+                )
+                for start in range(0, len(changed_positions), 200):
+                    await session.execute(
+                        delete(TranscriptToolCallRecord).where(
+                            TranscriptToolCallRecord.thread_id == thread_id,
+                            TranscriptToolCallRecord.position.in_(changed_positions[start : start + 200]),
+                        )
+                    )
                 await session.execute(
                     delete(TranscriptTurnRecord).where(
                         TranscriptTurnRecord.thread_id == thread_id,
@@ -218,7 +353,18 @@ class InspectionRepository:
                 entry = insert(TranscriptEntryRecord)
                 entry = entry.on_conflict_do_update(
                     index_elements=[TranscriptEntryRecord.thread_id, TranscriptEntryRecord.position],
-                    set_={"value_json": entry.excluded.value_json},
+                    set_={
+                        "value_zstd": entry.excluded.value_zstd,
+                        "value_digest": entry.excluded.value_digest,
+                        "has_title_context": entry.excluded.has_title_context,
+                    },
+                )
+                tool_call = insert(TranscriptToolCallRecord).on_conflict_do_nothing(
+                    index_elements=[
+                        TranscriptToolCallRecord.thread_id,
+                        TranscriptToolCallRecord.tool_call_id,
+                        TranscriptToolCallRecord.position,
+                    ]
                 )
                 turn = insert(TranscriptTurnRecord)
                 turn = turn.on_conflict_do_update(
@@ -230,21 +376,33 @@ class InspectionRepository:
                         "value_json": turn.excluded.value_json,
                     },
                 )
-                # Submit only changed rows, not a long unchanged JSON prefix.
+                # Submit only changed rows, not a long unchanged prefix.
                 # Batches stay bounded and no partially published index is visible.
                 for start in range(0, len(changed_entries), 100):
                     await session.execute(entry, changed_entries[start : start + 100])
+                for start in range(0, len(changed_tool_calls), 200):
+                    await session.execute(tool_call, changed_tool_calls[start : start + 200])
                 for start in range(0, len(changed_turns), 100):
                     await session.execute(turn, changed_turns[start : start + 100])
+                total_bytes = await session.scalar(
+                    select(func.coalesce(func.sum(func.length(TranscriptEntryRecord.value_zstd)), 0)).where(
+                        TranscriptEntryRecord.thread_id == thread_id
+                    )
+                )
+                await session.execute(
+                    update(ThreadInspectionRecord)
+                    .where(ThreadInspectionRecord.thread_id == thread_id)
+                    .values(payload_bytes=int(total_bytes or 0))
+                )
             return True
 
     async def entries(self, thread_id: str, source_id: str, positions: tuple[int, ...]) -> tuple[str, ...]:
         if not positions:
             return ()
         async with short_session(self._sessions) as session:
-            values = tuple(
+            blobs = tuple(
                 await session.scalars(
-                    select(TranscriptEntryRecord.value_json)
+                    select(TranscriptEntryRecord.value_zstd)
                     .join(ThreadInspectionRecord)
                     .where(
                         ThreadInspectionRecord.thread_id == thread_id,
@@ -254,67 +412,51 @@ class InspectionRepository:
                     .order_by(TranscriptEntryRecord.position)
                 )
             )
-        if len(values) != len(set(positions)):
+        if len(blobs) != len(set(positions)):
             raise ThreadError("The selected history changed.", code="thread_history_continuation_changed")
-        return values
+        return await to_thread.run_sync(_decompress_entries, blobs)
 
     async def title_entries(self, thread_id: str, source_id: str) -> tuple[str, ...]:
         """Read the first and last conversation entries with title context."""
         async with short_session(self._sessions) as session:
-            parts = func.json_each(TranscriptEntryRecord.value_json, "$.parts").table_valued("value")
-            kind = func.json_extract(parts.c.value, "$.kind")
-            visible = func.coalesce(func.json_extract(parts.c.value, "$.metadata.display"), 1) == 1
-            has_text = func.trim(func.json_extract(parts.c.value, "$.text"), " \t\n\r") != ""
-            attachment = func.json_extract(parts.c.value, "$.metadata.harness_ui.attachment.attachment_id")
-            user_input = and_(
-                kind.in_(("user", "media")),
-                func.coalesce(func.json_extract(parts.c.value, '$.metadata."a13n.steering-source"'), "user") == "user",
-                or_(
-                    and_(visible, or_(has_text, kind == "media")),
-                    attachment.is_not(None),
-                    func.json_array_length(parts.c.value, "$.metadata.harness_ui.selected_skills") > 0,
-                ),
-            )
-            matching_part = (
-                select(1)
-                .select_from(parts)
-                .where(
-                    or_(user_input, and_(kind == "assistant", has_text)),
-                    func.coalesce(func.json_extract(parts.c.value, '$.metadata."a13n.context"'), "").not_in(
-                        ("handoff", "compaction")
-                    ),
-                    func.coalesce(func.json_extract(parts.c.value, "$.metadata.harness_ui.mcp_app_context"), 0) == 0,
-                    func.coalesce(func.json_extract(parts.c.value, "$.metadata.harness_ui.long_text_skipped"), 0) == 0,
-                )
-            )
             position = TranscriptEntryRecord.position
             query = (
-                select(position, TranscriptEntryRecord.value_json)
+                select(position, TranscriptEntryRecord.value_zstd)
                 .join(ThreadInspectionRecord)
                 .where(
                     TranscriptEntryRecord.thread_id == thread_id,
                     ThreadInspectionRecord.source_id == source_id,
-                    matching_part.exists(),
+                    TranscriptEntryRecord.has_title_context.is_(True),
                 )
             )
             first = query.order_by(position).limit(2).subquery()
             last = query.order_by(position.desc()).limit(24).subquery()
             edges = select(first).union(select(last)).subquery()
-            return tuple(await session.scalars(select(edges.c.value_json).order_by(edges.c.position)))
+            blobs = tuple(await session.scalars(select(edges.c.value_zstd).order_by(edges.c.position)))
+        return await to_thread.run_sync(_decompress_entries, blobs)
 
     async def matching_entries(self, thread_id: str, source_id: str, reference: str) -> tuple[str, ...]:
         """Bounded retained rows containing a tool-call reference."""
         async with short_session(self._sessions) as session:
             query = (
-                select(TranscriptEntryRecord.value_json)
-                .join(ThreadInspectionRecord)
+                select(TranscriptEntryRecord.value_zstd)
+                .join(
+                    ThreadInspectionRecord,
+                    ThreadInspectionRecord.thread_id == TranscriptEntryRecord.thread_id,
+                )
+                .join(
+                    TranscriptToolCallRecord,
+                    (TranscriptToolCallRecord.thread_id == TranscriptEntryRecord.thread_id)
+                    & (TranscriptToolCallRecord.position == TranscriptEntryRecord.position),
+                )
                 .where(
                     ThreadInspectionRecord.thread_id == thread_id,
                     ThreadInspectionRecord.source_id == source_id,
-                    func.instr(TranscriptEntryRecord.value_json, reference) > 0,
+                    TranscriptToolCallRecord.tool_call_id == reference,
                 )
             )
-            return tuple(await session.scalars(query.order_by(TranscriptEntryRecord.position.desc()).limit(20)))
+            blobs = tuple(await session.scalars(query.order_by(TranscriptEntryRecord.position.desc()).limit(20)))
+        return await to_thread.run_sync(_decompress_entries, blobs)
 
     async def turns(
         self,
@@ -348,3 +490,59 @@ class InspectionRepository:
         if selected != source_id:
             raise ThreadError("The selected history changed.", code="thread_history_continuation_changed")
         return values
+
+    async def prune(
+        self,
+        *,
+        max_bytes: int = _DEFAULT_INSPECTION_CACHE_BYTES,
+        keep_recent: int = _DEFAULT_KEEP_RECENT,
+    ) -> int:
+        """Evict oldest cold derived inspection caches when compressed bytes exceed the budget."""
+        if max_bytes < 0 or keep_recent < 0:
+            return 0
+        scanned_at = datetime.now(UTC)
+        async with short_session(self._sessions) as session:
+            rows = (
+                (
+                    await session.execute(
+                        select(
+                            ThreadInspectionRecord.thread_id,
+                            ThreadInspectionRecord.payload_bytes,
+                        ).order_by(
+                            ThreadInspectionRecord.accessed_at.desc().nulls_last(),
+                            ThreadInspectionRecord.thread_id.desc(),
+                        )
+                    )
+                )
+                .tuples()
+                .all()
+            )
+        total = sum(size for _, size in rows)
+        if total <= max_bytes or len(rows) <= keep_recent:
+            return 0
+        evict: list[str] = []
+        # Walk from oldest to newest beyond the protected recent window.
+        for thread_id, size in reversed(rows[keep_recent:]):
+            if total <= max_bytes:
+                break
+            evict.append(thread_id)
+            total -= size
+        if not evict:
+            return 0
+        removed = 0
+        for start in range(0, len(evict), 50):
+            batch = evict[start : start + 50]
+            async with transaction(self._sessions) as session:
+                result = await session.scalars(
+                    delete(ThreadInspectionRecord)
+                    .where(
+                        ThreadInspectionRecord.thread_id.in_(batch),
+                        or_(
+                            ThreadInspectionRecord.accessed_at.is_(None),
+                            ThreadInspectionRecord.accessed_at <= scanned_at,
+                        ),
+                    )
+                    .returning(ThreadInspectionRecord.thread_id)
+                )
+                removed += len(result.all())
+        return removed

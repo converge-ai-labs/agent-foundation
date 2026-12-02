@@ -494,8 +494,20 @@ class ToolExecutionRepository:
             entries = await to_thread.run_sync(lambda: list(islice(scan, limit)))
             if len(entries) < limit:
                 self._prune_scan = None
-            for reference in entries:
-                if reference is None or reference in removed:
+            candidates_refs = [ref for ref in entries if ref is not None and ref not in removed]
+            if candidates_refs:
+                async with short_session(self.sessions) as session:
+                    live_digests = set(
+                        await session.scalars(
+                            select(head.payload_digest).where(
+                                head.payload_digest.in_([ref.logical_digest for ref in candidates_refs])
+                            )
+                        )
+                    )
+            else:
+                live_digests = set()
+            for reference in candidates_refs:
+                if reference.logical_digest in live_digests:
                     continue
                 try:
                     # Resolve ownership from the verified payload before checking its head.

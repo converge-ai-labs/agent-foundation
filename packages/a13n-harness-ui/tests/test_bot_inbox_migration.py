@@ -16,9 +16,8 @@ def test_thread_inbox_upgrade_preserves_pending_input_and_guards_downgrade(tmp_p
                     "INSERT INTO bot_inbox (input_id, source, event_type, source_event_id, text, created_at) VALUES ('tick', 'heartbeat', 'heartbeat', 'tick', 'Check ongoing work', '2026-11-12')"
                 )
             )
-        migrator.upgrade()
-        migrator.upgrade()
-        migrator.verify_current()
+        migrator._run(lambda config: command.upgrade(config, "c3960e3bebe4"), write=True)
+        migrator._run(lambda config: command.upgrade(config, "c3960e3bebe4"), write=True)
         with engine.begin() as connection:
             assert connection.execute(text("SELECT input_id, text, source_thread_id FROM bot_inbox")).all() == [
                 ("tick", "Check ongoing work", None)

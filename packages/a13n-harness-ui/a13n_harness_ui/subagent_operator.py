@@ -15,6 +15,7 @@ from functools import partial, wraps
 from types import CoroutineType
 from typing import Any, Literal
 from uuid import uuid4
+from weakref import WeakValueDictionary
 
 from a13n_harness import (
     AgentIdentityRef,
@@ -339,7 +340,7 @@ class HarnessUiSubagentOperator(SubagentOperator):
         self._summary_hub = summary_hub
         self._cleanup_timeout_seconds = cleanup_timeout_seconds
         self._lock = Lock()
-        self._admission_locks: dict[str, Lock] = {}
+        self._admission_locks: WeakValueDictionary[str, Lock] = WeakValueDictionary()
         self._parents: dict[tuple[str, str, str], ParentRunScope] = {}
         self._active: dict[str, _ActiveSegment] = {}
         self._completion_continuations: dict[str, _CompletionContinuation] = {}
@@ -529,7 +530,11 @@ class HarnessUiSubagentOperator(SubagentOperator):
 
     @asynccontextmanager
     async def _admission(self, scope: ParentRunScope) -> AsyncGenerator[None]:
-        async with self._admission_locks.setdefault(scope.root_thread_id, Lock()):
+        lock = self._admission_locks.get(scope.root_thread_id)
+        if lock is None:
+            lock = Lock()
+            self._admission_locks[scope.root_thread_id] = lock
+        async with lock:
             async with self._lock:
                 self._require_started_locked()
                 running = sum(item.root_thread_id == scope.root_thread_id for item in self._active.values())
@@ -1976,6 +1981,8 @@ class HarnessUiSubagentOperator(SubagentOperator):
                         tool_completions=completions,
                     )
                     active.status = status
+                if self._tool_executions is not None:
+                    await self._tool_executions.mark_state_persisted(head.child_thread_id, state)
             except OperationalError:
                 raise
             except BaseException as exc:
@@ -2064,6 +2071,8 @@ class HarnessUiSubagentOperator(SubagentOperator):
             failure=failure,
             tool_completions=completions,
         )
+        if checkpoint is not None and state is not None and self._tool_executions is not None:
+            await self._tool_executions.mark_state_persisted(head.child_thread_id, state)
 
     async def _publish_checkpoint(
         self,

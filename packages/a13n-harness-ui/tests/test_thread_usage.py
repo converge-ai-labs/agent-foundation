@@ -4,20 +4,24 @@ import json
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from hashlib import sha256
 from pathlib import Path
 from random import Random
 from weakref import ref
 
 import pytest
 from a13n_harness import HarnessRunResult, HarnessRunResultEvent
+from a13n_harness.errors import RunError, StateError
 from a13n_harness.events import HarnessEvent, HarnessExtensionEvent, UsageReportPayload
+from a13n_harness.state import AgentContextStateSnapshot, CapabilityState, HarnessState
 from a13n_harness.usage import (
+    USAGE_CAPABILITY_ID,
     BoundedRequestUsage,
     ModelUsageRecord,
     ProviderUsage,
     ProviderUsageRecord,
     RunUsageSummary,
+    UsageDelta,
+    UsageDeltaReporter,
     UsageMeasure,
     UsageSnapshot,
 )
@@ -29,7 +33,7 @@ from a13n_harness_ui.storage.migration import DatabaseMigrator
 from a13n_harness_ui.storage.models import ThreadRecord
 from a13n_harness_ui.storage.usage import ThreadUsageRepository
 from alembic import command
-from sqlalchemy import MetaData, Table, create_engine, select
+from sqlalchemy import MetaData, Table, create_engine, select, text
 
 pytestmark = pytest.mark.anyio
 _NOW = datetime(2026, 9, 7, tzinfo=UTC)
@@ -148,7 +152,7 @@ def test_usage_aggregation_reuses_existing_group_totals(monkeypatch) -> None:
     from a13n_harness_ui.storage import usage as usage_module
 
     aggregate = usage_module._Aggregation()
-    contributions = [usage_module._pack_usage_row(b"", _model(i).model_dump_json()).records[0] for i in range(65)]
+    contributions = [usage_module._summarize_record(_model(i)) for i in range(65)]
     aggregate.add(1, False, contributions[0], _NOW, _NOW, 1)
     allocations = 0
     original = usage_module._Totals.__init__
@@ -170,18 +174,18 @@ def test_usage_aggregation_reuses_existing_group_totals(monkeypatch) -> None:
 
 
 def test_legacy_acp_cache_coverage_is_independent_for_reads_and_writes() -> None:
-    from a13n_harness_ui.storage.usage import _Aggregation, _pack_usage_row
+    from a13n_harness_ui.storage.usage import _Aggregation, _summarize_record
 
     aggregate = _Aggregation()
     record = _model(1).model_copy(update={"source": "acp"})
-    aggregate.add(1, False, _pack_usage_row(b"", record.model_dump_json()).records[0], _NOW, _NOW, 1)
+    aggregate.add(1, False, _summarize_record(record), _NOW, _NOW, 1)
     root = aggregate.view("thread-root", {}).root
     assert dict(root.tokens)["cache_read_tokens"] == 60
     assert (root.unknown_cache_reads, root.unknown_cache_writes) == (0, 1)
 
     usage = BoundedRequestUsage(input_tokens=100, output_tokens=20, cache_write_tokens=8)
     child = _model(2, child=True).model_copy(update={"source": "acp", "request_usage": usage})
-    aggregate.add(2, True, _pack_usage_row(b"", child.model_dump_json()).records[0], _NOW, _NOW, 2)
+    aggregate.add(2, True, _summarize_record(child), _NOW, _NOW, 2)
     view = aggregate.view("thread-root", {})
     assert dict(view.combined.tokens)["cache_write_tokens"] == 8
     assert (view.descendants.unknown_cache_reads, view.descendants.unknown_cache_writes) == (1, 0)
@@ -372,9 +376,6 @@ async def test_usage_projection_survives_other_writers(tmp_path):
 
 @pytest.mark.usefixtures("migrated_databases")
 async def test_legacy_and_auxiliary_records_reaggregate_without_repricing_or_context_pollution(tmp_path: Path) -> None:
-    import json
-
-    from a13n_harness_ui.storage.models import ThreadUsageRecord
 
     settings = StorageSettings(data_root=tmp_path)
     async with open_database(tmp_path / "metadata.sqlite3", settings) as database:
@@ -393,19 +394,8 @@ async def test_legacy_and_auxiliary_records_reaggregate_without_repricing_or_con
             legacy.pop(field, None)
         async with transaction(database.sessions) as session:
             session.add(_thread("thread-root"))
-            await session.flush()
-            session.add(
-                ThreadUsageRecord(
-                    root_thread_id="thread-root",
-                    origin_thread_id="thread-root",
-                    record_id=legacy["record_id"],
-                    run_id=legacy["run_id"],
-                    descendant=False,
-                    payload_json=json.dumps(legacy),
-                    observed_at=_NOW,
-                )
-            )
         repository = ThreadUsageRepository(database.sessions)
+        await repository.append(thread_id="thread-root", records=(ModelUsageRecord.model_validate(legacy),))
         assert await repository.latest_root_request(thread_id="thread-root") == ModelUsageRecord.model_validate(legacy)
         primary = _model(1, cost=Decimal("0.1")).model_copy(update={"model_name": "switched-model"})
         media = _model(2, cost=Decimal("0.2")).model_copy(
@@ -566,50 +556,109 @@ def _snapshot(*records, sequence=1, usage_id="usage-scope", thread_id="thr_root"
     )
 
 
-def test_usage_cache_evicts_cold_rows_and_skips_oversized_replacements():
-    from a13n_harness_ui.storage.usage import _StoredSnapshot, _UsageRowCache
+@pytest.mark.usefixtures("migrated_databases")
+async def test_delta_reporter_retries_refines_and_restores_a_scope(tmp_path, monkeypatch):
+    async with open_database(tmp_path / "metadata.sqlite3", StorageSettings(data_root=tmp_path)) as database:
+        async with transaction(database.sessions) as session:
+            session.add(_thread("thr_root"))
+        repository = ThreadUsageRepository(database.sessions)
+        reporter = repository.reporter("thr_root")
+        assert isinstance(reporter, UsageDeltaReporter)
+        first = _model(0)
+        baseline = _snapshot(first)
+        delta = UsageDelta(scope=baseline.scope, after_sequence=0, records=(first,))
+        save_delta = repository.save_delta
+        attempts = 0
 
-    def payload(scope, *records, sequence=1):
-        snapshot = _snapshot(*records, usage_id=scope, sequence=sequence)
-        return _StoredSnapshot(snapshot=snapshot, observed_through=_NOW).model_dump_json()
+        async def lose_first_acknowledgement(**kwargs):
+            nonlocal attempts
+            attempts += 1
+            await save_delta(**kwargs)
+            if attempts == 1:
+                raise TimeoutError("commit acknowledgement lost")
 
-    first_json, second_json, third_json = (payload(f"scope-{i}", _model(i)) for i in range(3))
-    sizing = _UsageRowCache()
-    decoded_budget = sum(sizing.decode(i, raw).retained_bytes for i, raw in enumerate((first_json, second_json)))
-    cache = _UsageRowCache(max_bytes=decoded_budget)
-    first = cache.decode(1, first_json)
-    assert first.digest == sha256(first_json.encode()).digest()
-    cache.decode(2, second_json)
-    assert cache._bytes == decoded_budget
-    assert cache.decode(1, first_json) is first
-    third = cache.decode(3, third_json)
-    assert tuple(cache._rows) == (1, 3)
-    assert cache._bytes == first.retained_bytes + third.retained_bytes <= decoded_budget
+        with monkeypatch.context() as patch:
+            patch.setattr(repository, "save_delta", lose_first_acknowledgement)
+            await reporter.report_delta(delta)
+        assert attempts == 2
+        refined = first.model_copy(update={"request_usage": BoundedRequestUsage(input_tokens=200, output_tokens=20)})
+        second = _model(1)
+        next_scope = baseline.scope.model_copy(update={"sequence": 3, "tool_calls": 1})
+        with pytest.raises(StateError, match="starts after"):
+            await reporter.report_delta(UsageDelta(scope=next_scope, after_sequence=2, records=(refined, second)))
+        combined = UsageDelta(scope=next_scope, after_sequence=1, records=(refined, second))
+        await reporter.report_delta(combined)
+        await reporter.report_delta(delta)  # An older compatible observation is a no-op.
+        conflicted = first.model_copy(update={"call_id": "call_different"})
+        with pytest.raises(RunError, match="changed its attribution"):
+            await reporter.report_delta(delta.model_copy(update={"records": (conflicted,)}))
+        with pytest.raises(StateError, match="conflicting facts"):
+            await reporter.report_delta(combined.model_copy(update={"records": (first, second)}))
+        assert await repository.latest_root_request(thread_id="thr_root") == second
+        totals = (await repository.snapshot(thread_id="thr_root")).root
+        assert totals.model_requests == 2 and dict(totals.tokens)["input_tokens"] == 300
+        state = HarnessState.new(
+            thread_id="thr_root",
+            agent_context_state=AgentContextStateSnapshot(
+                entries={USAGE_CAPABILITY_ID: CapabilityState(version="1", data=baseline.model_dump(mode="json"))}
+            ),
+        )
+        restored = await repository.restore(thread_id="thr_root", state=state)
+        assert UsageSnapshot.from_state(restored) == UsageSnapshot(**dict(next_scope), records=(refined, second))
+        # A full snapshot reconciliation with reordered existing records retains first ordinals and retries idempotently.
+        reordered = UsageSnapshot(
+            **dict(next_scope.model_copy(update={"sequence": 4})),
+            records=(second, refined),
+        )
+        await repository.save(thread_id="thr_root", snapshot=reordered)
+        await repository.save(thread_id="thr_root", snapshot=reordered)
+        assert await repository.latest_root_request(thread_id="thr_root") == second
+        assert UsageSnapshot.from_state(await repository.restore(thread_id="thr_root", state=state)) == UsageSnapshot(
+            **dict(reordered.scope), records=(refined, second)
+        )
 
-    # The oversized replacement leaves only the unrelated hot scope resident.
-    large = payload("scope-0", *(_model(i) for i in range(25)), sequence=2)
-    decoded = cache.decode(1, large)
-    assert len(decoded.records) == 25
-    assert decoded.retained_bytes > decoded_budget
-    assert tuple(cache._rows) == (3,)
-    assert cache._bytes == third.retained_bytes
-    assert cache.decode(3, third_json) is third
+        # Seeding an empty scope during recovery still indexes configured recipes on the first resumed delta.
+        from types import SimpleNamespace
+
+        recipe_record = _model(9, run="run-seeded").model_copy(update={"model_id": "recipe-seeded"})
+        seeded = _snapshot(recipe_record, usage_id="usage-seeded", sequence=0).model_copy(update={"records": ()})
+        seeded_state = HarnessState.new(
+            thread_id="thr_root",
+            agent_context_state=AgentContextStateSnapshot(
+                entries={USAGE_CAPABILITY_ID: CapabilityState(version="1", data=seeded.model_dump(mode="json"))}
+            ),
+        )
+        await repository.restore(thread_id="thr_root", state=seeded_state)
+        configured = {"recipe-seeded": SimpleNamespace(model_id="named-model", route="openai:gpt-5")}
+        await repository.reporter("thr_root", configured).report_delta(
+            UsageDelta(
+                scope=seeded.scope.model_copy(update={"sequence": 1}), after_sequence=0, records=(recipe_record,)
+            )
+        )
+        assert "named-model" in dict((await repository.snapshot(thread_id="thr_root")).models)
 
 
-def _ledger_payload(records, *, through=_NOW):
-    return json.dumps(
-        {
-            "kind": "snapshot",
-            "observed_through": through.isoformat(),
-            "snapshot": {"sequence": 1, "records": [record.model_dump(mode="json") for record in records]},
-        }
-    )
+def _projected_rows(sequence, descendant, records, observed, through):
+    from a13n_harness_ui.storage.usage import encode_usage_entry
+    from a13n_harness_ui.storage.usage_index import StoredScopeHeader
+
+    scope = _snapshot(_model(0)).scope
+    header = StoredScopeHeader(scope=scope, observed_through=through, record_count=len(records)).model_dump_json()
+    return [
+        (
+            sequence,
+            descendant,
+            encode_usage_entry(record, ordinal, descendant=descendant)["summary_json"],
+            observed,
+            header,
+        )
+        for ordinal, record in enumerate(records)
+    ]
 
 
 @pytest.mark.parametrize("seed", [7, 31, 95])
 def test_packed_views_match_ordered_ledger_winners(seed) -> None:
-    from a13n_harness_ui.storage.usage import _build_usage_snapshot, _latest_root_from_rows, _UsageRowCache
-    from a13n_harness_ui.storage.usage_index import unpack_usage_row
+    from a13n_harness_ui.storage.usage import _build_usage_snapshot
 
     random = Random(seed)
     ids = [f"observation-{index}" for index in range(42)]
@@ -648,34 +697,23 @@ def test_packed_views_match_ordered_ledger_winners(seed) -> None:
         random.shuffle(records)
         observed = _NOW + timedelta(seconds=random.randrange(60))
         through = observed + timedelta(seconds=random.randrange(30))
-        raw_rows.append((sequence, sequence % 3 == 1, _ledger_payload(records, through=through), observed))
+        raw_rows.append((sequence, sequence % 3 == 1, records, observed, through))
 
-    # Reference traversal uses complete typed records, independent of the cache.
     family = {}
-    root_only = {}
     winner_rows = []
-    for sequence, child, payload, observed in raw_rows:
-        _, through, records = unpack_usage_row(payload)
-        winners = []
+    for sequence, child, records, observed, through in raw_rows:
         for record in records:
-            if not child:
-                root_only.setdefault(record.record_id, record)
             if record.record_id not in family:
                 family[record.record_id] = (child, record, observed, through)
-                winners.append(record)
-        if winners:
-            winner_rows.append((sequence, child, _ledger_payload(winners, through=through), observed))
+                winner_rows.extend(_projected_rows(sequence, child, [record], observed, through))
 
-    cache = _UsageRowCache()
     recipes = [("recipe-a", "display-key", "provider:route"), ("recipe-b", None, None)]
     identities = {"display-key": ("Current display name", "provider:route")}
-    reference = _build_usage_snapshot("root", winner_rows, recipes, identities, _UsageRowCache(0))
-    assert _build_usage_snapshot("root", raw_rows, recipes, identities, cache) == reference
-    assert _build_usage_snapshot("root", raw_rows, recipes, identities, cache) == reference
+    reference = _build_usage_snapshot("root", winner_rows, recipes, identities)
     assert reference.first_observed_at == min(observed for _, _, observed, _ in family.values())
     assert reference.observed_through == max(through for _, _, _, through in family.values())
     assert any(model.display_name == "Current display name" for model in reference.model_scopes)
-    changed = _build_usage_snapshot("root", raw_rows, recipes, {"display-key": ("Renamed", "new:route")}, cache)
+    changed = _build_usage_snapshot("root", winner_rows, recipes, {"display-key": ("Renamed", "new:route")})
     assert any(model.display_name == "Renamed" for model in changed.model_scopes)
     assert changed.combined == reference.combined
 
@@ -694,23 +732,9 @@ def test_packed_views_match_ordered_ledger_winners(seed) -> None:
             for currency in {record.usage.currency for record in receipts} - {None}
         }
 
-    root_rows = [(sequence, payload) for sequence, child, payload, _ in raw_rows if not child]
-    for run_id in (None, "r1", "r2", "r3", "absent"):
-        candidates = [
-            record
-            for record in root_only.values()
-            if isinstance(record, ModelUsageRecord)
-            and record.source == "agent"
-            and record.usage_status != "unavailable"
-            and (run_id is None or record.run_id == run_id)
-        ]
-        assert _latest_root_from_rows(root_rows, run_id=run_id, row_cache=cache) == next(
-            iter(reversed(candidates)), None
-        )
-
 
 def test_packed_view_retains_currency_reported_name_and_explicit_zero_limits() -> None:
-    from a13n_harness_ui.storage.usage import _build_usage_snapshot, _UsageRowCache
+    from a13n_harness_ui.storage.usage import _build_usage_snapshot
 
     # Pydantic validates currency codes, but the projection must impose its own
     # per-bucket display bound in ledger order, not alphabetical order.
@@ -731,7 +755,7 @@ def test_packed_view_retains_currency_reported_name_and_explicit_zero_limits() -
                 }
             )
         )
-    view = _build_usage_snapshot("root", [(1, False, _ledger_payload(records), _NOW)], [], None, _UsageRowCache())
+    view = _build_usage_snapshot("root", _projected_rows(1, False, records, _NOW, _NOW), [], None)
     assert view.combined.model_cost_usd == 0
     assert view.combined.unknown_model_costs == 0
     assert (view.combined.unknown_cache_reads, view.combined.unknown_cache_writes) == (18, 18)
@@ -766,164 +790,21 @@ async def test_earlier_scope_can_claim_an_id_and_root_context_ignores_child_winn
         assert await repository.latest_root_request(thread_id="thr_root") == visible
 
 
-def test_latest_candidate_shadowing_falls_back_before_run_and_source_filtering(monkeypatch) -> None:
-    from a13n_harness_ui.storage import usage as usage_module
-
-    zero = _model(1).model_copy(update={"request_usage": BoundedRequestUsage(cost=Decimal("0"))})
-    raw_zero = zero.model_dump(mode="json")
-    raw_zero.pop("source")
-    shadowed = _model(2)
-    blocker = _model(0, run="other").model_copy(update={"record_id": shadowed.record_id, "source": "tool"})
-    valid = _model(3).model_copy(update={"usage_status": "partial"})
-    unavailable = _model(4).model_copy(update={"usage_status": "unavailable"})
-    older = json.dumps(raw_zero)
-    scope = _ledger_payload([valid, unavailable, shadowed])
-    rows = [(1, older), (2, blocker.model_dump_json()), (3, scope)]
-    cache = usage_module._UsageRowCache()
-    assert usage_module._latest_root_from_rows(rows[:1], run_id=None, row_cache=cache) == zero
-    assert usage_module._latest_root_from_rows(rows, run_id="run-root", row_cache=cache) == valid
-    decoded = []
-    unpack = usage_module.unpack_usage_row
-
-    def observe(payload):
-        decoded.append(payload)
-        return unpack(payload)
-
-    monkeypatch.setattr(usage_module, "unpack_usage_row", observe)
-    assert usage_module._latest_root_from_rows(rows, run_id=None, row_cache=cache) == valid
-    assert decoded == [scope]  # On a warm read only the shadowed row needs a canonical replay.
-    assert usage_module._latest_root_from_rows(rows, run_id="other", row_cache=cache) is None
-
-
 @pytest.mark.usefixtures("migrated_databases")
-@pytest.mark.parametrize("new_already_cached", [False, True])
-async def test_old_same_revision_decode_cannot_displace_new_content(tmp_path, monkeypatch, new_already_cached):
-    import threading
-
-    from a13n_harness_ui.storage import usage as usage_module
-    from a13n_harness_ui.storage.models import ThreadUsageRecord
-    from anyio import Event, create_task_group, fail_after, from_thread
-    from sqlalchemy import update
-
-    path = tmp_path / "metadata.sqlite3"
-    settings = StorageSettings(data_root=tmp_path)
-    older = _model(0)
-    newer = older.model_copy(update={"request_usage": BoundedRequestUsage(input_tokens=765)})
-    old_payload, new_payload = older.model_dump_json(), newer.model_dump_json()
-    entered, released = Event(), threading.Event()
-    original = usage_module._pack_usage_row
-    first_read = []
-
-    def pause_old(digest, payload):
-        if payload == old_payload:
-            from_thread.run_sync(entered.set)
-            assert released.wait(5)
-        return original(digest, payload)
-
-    async with open_database(path, settings) as writer_db, open_database(path, settings) as reader_db:
-        writer, reader = ThreadUsageRepository(writer_db.sessions), ThreadUsageRepository(reader_db.sessions)
-        async with transaction(writer_db.sessions) as session:
+async def test_latest_candidate_shadowing_falls_back_before_run_and_source_filtering(tmp_path) -> None:
+    async with open_database(tmp_path / "usage.sqlite3", StorageSettings(data_root=tmp_path)) as database:
+        async with transaction(database.sessions) as session:
             session.add(_thread("thr_root"))
-        await writer.append(thread_id="thr_root", records=(newer if new_already_cached else older,))
-
-        async def overwrite(payload):
-            # An earlier App changes the exact JSON without a new ledger/envelope sequence.
-            async with transaction(writer_db.sessions) as session:
-                await session.execute(update(ThreadUsageRecord).values(payload_json=payload))
-
-        if new_already_cached:
-            assert await reader.latest_root_request(thread_id="thr_root") == newer
-            await overwrite(old_payload)
-        monkeypatch.setattr(usage_module, "_pack_usage_row", pause_old)
-
-        async def read_old():
-            first_read.append(await reader.latest_root_request(thread_id="thr_root"))
-
-        async with create_task_group() as tasks:
-            tasks.start_soon(read_old)
-            try:
-                with fail_after(3):
-                    await entered.wait()
-                    await overwrite(new_payload)
-                    assert await reader.latest_root_request(thread_id="thr_root") == newer
-                    [new_entry] = reader._row_cache._rows.values()
-            finally:
-                released.set()
-        assert first_read == [older]  # Each read still returns its own pinned content.
-        assert next(iter(reader._row_cache._rows.values())) is new_entry
-        assert new_entry.value.digest == sha256(new_payload.encode()).digest()
-        assert not reader._row_cache._pending
-        assert dict((await reader.snapshot(thread_id="thr_root")).root.tokens)["input_tokens"] == 765
-
-
-@pytest.mark.usefixtures("migrated_databases")
-@pytest.mark.parametrize("publish_new_first", [False, True])
-async def test_old_pinned_read_reaching_cache_late_does_not_cancel_new_fill(tmp_path, monkeypatch, publish_new_first):
-    import threading
-
-    from a13n_harness_ui.storage import usage as usage_module
-    from a13n_harness_ui.storage.models import ThreadUsageRecord
-    from anyio import Event, create_task_group, fail_after, from_thread
-    from sqlalchemy import update
-
-    path = tmp_path / "metadata.sqlite3"
-    settings = StorageSettings(data_root=tmp_path)
-    old = _model(0)
-    new = old.model_copy(update={"request_usage": BoundedRequestUsage(input_tokens=810)})
-    old_payload, new_payload = old.model_dump_json(), new.model_dump_json()
-    old_pinned, old_done, new_packing = Event(), Event(), Event()
-    resume_old, resume_new = threading.Event(), threading.Event()
-    answers = {}
-    original_latest, original_pack = usage_module._latest_root_from_rows, usage_module._pack_usage_row
-
-    def wait_before_old_cache_access(rows, **kwargs):
-        if rows[0][1] == old_payload:
-            from_thread.run_sync(old_pinned.set)
-            assert resume_old.wait(5)
-        return original_latest(rows, **kwargs)
-
-    def pause_new_pack(digest, payload):
-        if payload == new_payload:
-            from_thread.run_sync(new_packing.set)
-            assert resume_new.wait(5)
-        return original_pack(digest, payload)
-
-    async with open_database(path, settings) as writer_db, open_database(path, settings) as reader_db:
-        writer, reader = ThreadUsageRepository(writer_db.sessions), ThreadUsageRepository(reader_db.sessions)
-        async with transaction(writer_db.sessions) as session:
-            session.add(_thread("thr_root"))
-        await writer.append(thread_id="thr_root", records=(old,))
-        assert await reader.latest_root_request(thread_id="thr_root") == old
-        monkeypatch.setattr(usage_module, "_latest_root_from_rows", wait_before_old_cache_access)
-        monkeypatch.setattr(usage_module, "_pack_usage_row", pause_new_pack)
-
-        async def read(label):
-            answers[label] = await reader.latest_root_request(thread_id="thr_root")
-            if label == "old":
-                old_done.set()
-
-        async with create_task_group() as tasks:
-            tasks.start_soon(read, "old")
-            try:
-                with fail_after(3):
-                    await old_pinned.wait()
-                    async with transaction(writer_db.sessions) as session:
-                        await session.execute(update(ThreadUsageRecord).values(payload_json=new_payload))
-                    if publish_new_first:
-                        resume_new.set()
-                        await read("new")
-                        resume_old.set()
-                    else:
-                        tasks.start_soon(read, "new")
-                        await new_packing.wait()
-                        resume_old.set()
-                        await old_done.wait()  # Old content is still a hit while the new content is being packed.
-            finally:
-                resume_old.set()
-                resume_new.set()
-        assert answers == {"old": old, "new": new}
-        assert next(iter(reader._row_cache._rows.values())).value.digest == sha256(new_payload.encode()).digest()
-        assert not reader._row_cache._pending
+        repo = ThreadUsageRepository(database.sessions)
+        shadowed = _model(2)
+        blocker = _model(0, run="other").model_copy(update={"record_id": shadowed.record_id, "source": "tool"})
+        valid = _model(3).model_copy(update={"usage_status": "partial"})
+        unavailable = _model(4).model_copy(update={"usage_status": "unavailable"})
+        await repo.append(thread_id="thr_root", records=(blocker,))
+        await repo.save(thread_id="thr_root", snapshot=_snapshot(valid, unavailable, shadowed))
+        assert await repo.latest_root_request(thread_id="thr_root") == valid
+        assert await repo.latest_root_request(thread_id="thr_root", run_id="run-root") == valid
+        assert await repo.latest_root_request(thread_id="thr_root", run_id="other") is None
 
 
 @pytest.mark.usefixtures("migrated_databases")
@@ -1017,23 +898,23 @@ async def test_snapshot_preparation_leaves_writers_free_and_cancels_before_admis
         loop_thread = threading.get_ident()
         entered, finished = Event(), Event()
         release = threading.Event()
-        original = usage_module._prepare_snapshot_write
+        original = usage_module._prepare_scope_write
         scope = CancelScope()
 
-        def prepare(snapshot, previous_payload):
+        def prepare(scope_header, records, previous_payload, *other):
             # A misplaced inline call fails immediately instead of blocking the test loop.
             assert threading.get_ident() != loop_thread
             assert previous_payload is not None
             from_thread.run_sync(entered.set)
             assert release.wait(5)
-            return original(snapshot, previous_payload)
+            return original(scope_header, records, previous_payload, *other)
 
         async def save():
             with scope:
                 await repository.save(thread_id="thr_root", snapshot=_snapshot(_model(0), _model(1), sequence=2))
             finished.set()
 
-        monkeypatch.setattr(usage_module, "_prepare_snapshot_write", prepare)
+        monkeypatch.setattr(usage_module, "_prepare_scope_write", prepare)
         async with create_task_group() as tasks:
             tasks.start_soon(save)
             try:
@@ -1076,22 +957,22 @@ async def test_prepared_snapshot_rechecks_an_independent_writer_without_losing_u
             await writer.save(thread_id="thr_root", snapshot=_snapshot(_model(0)))
         entered = Event()
         release = threading.Event()
-        original = usage_module._prepare_snapshot_write
+        original = usage_module._prepare_scope_write
         preparations = 0
 
-        def prepare(snapshot, previous_payload):
+        def prepare(scope_header, records, previous_payload, *other):
             nonlocal preparations
-            if snapshot.sequence == 2:
+            if scope_header.sequence == 2:
                 preparations += 1
                 if preparations == 1:
                     from_thread.run_sync(entered.set)
                     assert release.wait(5)
-            return original(snapshot, previous_payload)
+            return original(scope_header, records, previous_payload, *other)
 
         async def save():
             await writer.save(thread_id="thr_root", snapshot=_snapshot(_model(0), _model(1), sequence=2))
 
-        monkeypatch.setattr(usage_module, "_prepare_snapshot_write", prepare)
+        monkeypatch.setattr(usage_module, "_prepare_scope_write", prepare)
         async with create_task_group() as tasks:
             tasks.start_soon(save)
             try:
@@ -1166,11 +1047,21 @@ async def test_restore_uses_latest_accounting_without_changing_execution_history
 
 
 async def test_shipped_usage_payload_survives_upgrade_and_current_snapshot_updates(tmp_path):
-    from a13n_harness_ui.storage.models import ThreadUsageRecord
+    import zstandard
+    from a13n_harness_ui.storage.models import (
+        ThreadInspectionRecord,
+        ThreadUsageEntryRecord,
+        TranscriptEntryRecord,
+        UsageFactRecord,
+    )
 
     path = tmp_path / "metadata.sqlite3"
     migrator = DatabaseMigrator(path)
-    migrator._run(lambda config: command.upgrade(config, "11422c5bac45"), write=True)
+    migrator._run(lambda config: command.upgrade(config, "c3960e3bebe4"), write=True)
+    before = _snapshot(_model(0, cost=Decimal("0.2")), sequence=2)
+    old_snapshot = json.dumps(
+        {"kind": "snapshot", "snapshot": before.model_dump(mode="json"), "observed_through": _NOW.isoformat()}
+    )
     # Literal pre-snapshot payload: never normalize it through today's models before storage.
     raw = (
         '{"kind":"model","record_id":"old-fact","run_id":"old-run",'
@@ -1195,38 +1086,62 @@ async def test_shipped_usage_payload_survives_upgrade_and_current_snapshot_updat
                     initial_state_digest="a" * 64,
                 )
             )
+            usage = Table("thread_usage", MetaData(), autoload_with=connection)
             connection.execute(
-                Table("thread_usage", MetaData(), autoload_with=connection)
-                .insert()
-                .values(
-                    root_thread_id="thr_root",
-                    origin_thread_id="thr_root",
-                    record_id="old-fact",
-                    run_id="old-run",
-                    descendant=False,
-                    payload_json=raw,
-                    observed_at=_NOW,
-                )
+                usage.insert(),
+                [
+                    dict(
+                        root_thread_id="thr_root",
+                        origin_thread_id="thr_root",
+                        record_id=record_id,
+                        run_id=run_id,
+                        descendant=False,
+                        payload_json=payload,
+                        observed_at=_NOW,
+                    )
+                    for record_id, run_id, payload in (
+                        ("old-fact", "old-run", raw),
+                        (before.usage_id, before.run_id, old_snapshot),
+                    )
+                ],
+            )
+            connection.execute(
+                text("""
+                INSERT INTO thread_inspection
+                  (thread_id, source_id, version, message_count, turn_count, metadata_json)
+                VALUES ('thr_root', 'v8-source', 8, 1, 0, '{}')
+            """)
+            )
+            connection.execute(
+                text("""
+                INSERT INTO transcript_entry (thread_id, position, value_json)
+                VALUES ('thr_root', 0, '{"parts": []}')
+            """)
             )
     finally:
         engine.dispose()
     for _ in range(2):
         async with open_database(path, StorageSettings(data_root=tmp_path)) as database:
             repository = ThreadUsageRepository(database.sessions)
-            await repository.save(thread_id="thr_root", snapshot=_snapshot(_model(0, cost=Decimal("0.2"))))
+            assert await repository.latest_root_request(thread_id="thr_root") == before.records[0]
+            after = before.model_copy(update={"sequence": 3})
+            await repository.save(thread_id="thr_root", snapshot=after)
             view = await repository.snapshot(thread_id="thr_root")
             assert view.combined.model_requests == 2
             assert view.combined.model_cost_usd == Decimal("0.325")
             async with transaction(database.sessions) as session:
-                assert (
-                    await session.scalar(
-                        select(ThreadUsageRecord.payload_json).where(
-                            ThreadUsageRecord.record_id == "old-fact",
-                        )
+                assert await session.scalar(
+                    select(ThreadUsageEntryRecord.payload_zstd).where(
+                        ThreadUsageEntryRecord.record_id == "old-fact",
                     )
-                    == raw
-                )
+                ) == zstandard.ZstdCompressor(level=1).compress(raw.encode())
                 assert await session.scalar(select(ThreadRecord.title)) == "Retain me"
+                assert set(await session.scalars(select(UsageFactRecord.record_id))) == {
+                    "old-fact",
+                    before.records[0].record_id,
+                }
+                assert await session.get(ThreadInspectionRecord, "thr_root") is None
+                assert await session.get(TranscriptEntryRecord, ("thr_root", 0)) is None
 
 
 @pytest.mark.usefixtures("migrated_databases")
@@ -1265,7 +1180,6 @@ async def test_projection_pins_one_read_snapshot_during_concurrent_replacement(t
 
 @pytest.mark.usefixtures("migrated_databases")
 async def test_usage_queries_read_saved_envelope_metadata_without_sqlite_json_extraction(tmp_path):
-    import json
 
     settings = StorageSettings(data_root=tmp_path)
     async with open_database(tmp_path / "metadata.sqlite3", settings) as database:
@@ -1329,8 +1243,9 @@ async def test_repeated_receipts_do_not_rescan_family_in_write_transaction(tmp_p
         await repository.save(
             thread_id="thr_root", snapshot=_snapshot(_model(0), _model(1), _receipt(), new_receipt, sequence=3)
         )
-        [receipt_lookup] = [statement for statement in statements if "json_each" in statement]
-        assert "usage_fact" in receipt_lookup
+        [receipt_lookup] = [statement for statement in statements if "earlier_usage_entry" in statement]
+        assert "record_id IN (?)" in receipt_lookup
+        assert not any("json_each" in statement for statement in statements)
         event.remove(database.engine.sync_engine, "before_cursor_execute", observe)
         assert (await repository.snapshot(thread_id="thr_root")).combined.provider_receipts == 2
 
@@ -1339,7 +1254,6 @@ async def test_repeated_receipts_do_not_rescan_family_in_write_transaction(tmp_p
 @pytest.mark.parametrize("older_write", [True, False])
 async def test_receipt_lookup_checks_covered_and_invalidated_scopes(tmp_path, older_write):
     from a13n_harness_ui.storage.models import ThreadUsageRecord
-    from a13n_harness_ui.storage.usage import _StoredSnapshot
     from sqlalchemy import update
 
     async with open_database(tmp_path / "metadata.sqlite3", StorageSettings(data_root=tmp_path)) as db:
@@ -1351,15 +1265,10 @@ async def test_receipt_lookup_checks_covered_and_invalidated_scopes(tmp_path, ol
         model, receipt = _model(0), _receipt()
         await repo.save(thread_id="thr_root", snapshot=_snapshot(model))
         revised = _snapshot(model, receipt, sequence=2)
+        await repo.save(thread_id="thr_root", snapshot=revised)
         if older_write:
             async with transaction(db.sessions) as session:
-                await session.execute(
-                    update(ThreadUsageRecord).values(
-                        payload_json=_StoredSnapshot(snapshot=revised, observed_through=_NOW).model_dump_json()
-                    )
-                )
-        else:
-            await repo.save(thread_id="thr_root", snapshot=revised)
+                await session.execute(update(ThreadUsageRecord).values(indexed_through=None))
 
         before = await repo.snapshot(thread_id="thr_root")  # Warm the packed projection before admission checks.
         child_receipt = _receipt(run="child")

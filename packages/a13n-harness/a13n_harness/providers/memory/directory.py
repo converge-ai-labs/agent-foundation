@@ -38,6 +38,7 @@ class DirectoryFileStore:
     def __init__(self, root: str | os.PathLike[str], *, format: FileFormat | None = None) -> None:
         self.root = Path(root)
         self.format = format or FileFormat()
+        self._entry_cache: dict[Path, tuple[tuple[int, int, int, int], FileEntry | None]] = {}
 
     async def list(self) -> list[FileEntry]:
         return await to_thread.run_sync(self._list)
@@ -121,6 +122,8 @@ class DirectoryFileStore:
 
     def _list(self) -> list[FileEntry]:
         entries: list[FileEntry] = []
+        previous = self._entry_cache
+        next_cache: dict[Path, tuple[tuple[int, int, int, int], FileEntry | None]] = {}
         with self._reading():
             for directory, directories, names in os.walk(self.root):
                 parent = Path(directory)
@@ -130,26 +133,47 @@ class DirectoryFileStore:
                     if (parent != self.root or name != _BOOKKEEPING) and not _is_link(parent / name)
                 ]
                 for name in names:
-                    entry = self._entry(Path(directory, name))
+                    file = Path(directory, name)
+                    entry = self._entry(file, previous, next_cache)
                     if entry is not None:
                         entries.append(entry)
+        self._entry_cache = next_cache
         return sorted(entries, key=lambda entry: entry.path)
 
-    def _entry(self, file: Path) -> FileEntry | None:
+    def _entry(
+        self,
+        file: Path,
+        previous: Mapping[Path, tuple[tuple[int, int, int, int], FileEntry | None]],
+        next_cache: dict[Path, tuple[tuple[int, int, int, int], FileEntry | None]],
+    ) -> FileEntry | None:
         """A listed file; files the store could not have written, such as non-UTF-8 ones, are left out."""
         if _is_link(file):
             return None
         try:
+            stat = file.stat()
+            stamp = (stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size)
+        except OSError:
+            return None
+        cached = previous.get(file)
+        if cached is not None and cached[0] == stamp:
+            next_cache[file] = cached
+            return cached[1]
+        try:
             path = validate_path(file.relative_to(self.root).as_posix(), self.format)
             data = file.read_bytes()
             text = data.decode()
-        except (MemoryStoreError, OSError, UnicodeDecodeError):
+        except OSError:
+            return None
+        except (MemoryStoreError, UnicodeDecodeError):
+            next_cache[file] = (stamp, None)
             return None
         try:
             description = describe(text, self.format)
         except MemoryStoreError:
             description = None
-        return FileEntry(path=path, version=_version(data), size=len(data), description=description)
+        entry = FileEntry(path=path, version=_version(data), size=len(data), description=description)
+        next_cache[file] = (stamp, entry)
+        return entry
 
     def _locate(self, path: str) -> Path:
         """Resolve a memory-relative path without following links or junctions."""

@@ -234,10 +234,14 @@ class LocalStore:
         return tuple(dict.fromkeys(repaired))
 
     async def refresh_object_count(self) -> None:
-        self._object_count = await self.objects.count()
+        # Reset local delta before scanning so writes during the scan are preserved.
+        self.objects.take_count_delta()
+        base = await self.objects.count()
+        self._object_count = max(0, base + self.objects.take_count_delta())
 
     async def object_count(self) -> int:
-        """Return the maintenance sample without enumerating files on status requests."""
+        """Return the maintenance sample adjusted by local publications and removals."""
+        self._object_count = max(0, self._object_count + self.objects.take_count_delta())
         return self._object_count
 
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 
 from a13n_harness.toolsets.interaction import ASK_USER_QUESTION_ASYNC_TOOL_NAME
-from a13n_stream_protocol.display import Item, ItemPatch, apply_item_patch, item_change
+from a13n_stream_protocol.display import Item, ItemPatch, ItemUpdate, apply_item_patch, item_change
 from pydantic import JsonValue
 
 _PRIVATE_TOOL_NAMES = (ASK_USER_QUESTION_ASYNC_TOOL_NAME, "tool_execution_result", "tool_execution_wait")
@@ -79,6 +79,31 @@ def guest_item(item: Item) -> Item | None:
     elif private_tool_payload(content) or uncorrelated_tool_observation(content):
         return None
     return item
+
+
+def guest_append_patch(base: Item | None, patch: ItemPatch) -> tuple[bool, ItemPatch | None]:
+    """O(1) guest projection for pure text/reasoning/streaming-argument appends."""
+    if base is None or len(patch.changes) != 1:
+        return False, None
+    change = patch.changes[0]
+    if (
+        not isinstance(change, ItemUpdate)
+        or change.id != base.id
+        or change.set
+        or change.unset
+        or any(key != "last_stream_id" for key in change.fields)
+    ):
+        return False, None
+    if base.kind in {"text_message", "reasoning_message"} and all(item.path == ("text",) for item in change.append):
+        return True, None if private_tool_payload(base.content.get("metadata")) else patch
+    if (
+        base.kind == "tool_call"
+        and not base.content.get("arguments_complete")
+        and all(item.path == ("arguments",) for item in change.append)
+    ):
+        # The visible row advances even when arguments are private until completion.
+        return True, ItemPatch(changes=(change.model_copy(update={"append": ()}),)) if change.fields else None
+    return False, None
 
 
 def guest_changes(items: Mapping[str, Item], patch: ItemPatch) -> tuple[tuple[Item, ...], ItemPatch | None]:

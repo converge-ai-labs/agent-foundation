@@ -6,33 +6,31 @@ import json
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
-from typing import Annotated, Literal
+from typing import Annotated
 
-from a13n_harness.usage import ModelUsageRecord, UsageRecord
+import zstandard
+from a13n_harness.usage import ModelUsageRecord, UsageRecord, UsageScope
 from anyio.to_thread import run_sync
-from pydantic import BaseModel, Field, TypeAdapter
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 from sqlalchemy import select, text, update
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .database import DatabaseSessions, short_session, transaction
-from .models import ThreadUsageRecord, UsageFactRecord
+from .models import ThreadUsageEntryRecord, ThreadUsageRecord, UsageFactRecord
+
+_RECORD = TypeAdapter(Annotated[UsageRecord, Field(discriminator="kind")])
+_BACKFILL_BATCH = 64
+_BACKFILL_FACT_TARGET = 4096
 
 
-class _SnapshotRecords(BaseModel):
-    # Writes validate the complete UsageSnapshot, including its serialized size.
-    # Reads need only the typed records, without reserializing the whole snapshot.
-    records: tuple[UsageRecord, ...]
-    sequence: int = Field(default=0, ge=0)
+class StoredScopeHeader(BaseModel):
+    """Compact scope metadata retained in thread_usage.scope_json without the records list."""
 
-
-class _SnapshotEnvelope(BaseModel):
-    kind: Literal["snapshot"]
-    snapshot: _SnapshotRecords
+    model_config = ConfigDict(extra="forbid")
+    scope: UsageScope
     observed_through: datetime
-
-
-_ENVELOPE = TypeAdapter(Annotated[_SnapshotEnvelope | UsageRecord, Field(discriminator="kind")])
+    record_count: int = Field(ge=0)
 
 
 def configured_model(name: str) -> tuple[str, str]:
@@ -85,51 +83,66 @@ async def index_facts(session: AsyncSession, sequence: int, root: str, facts: Se
     await session.execute(stmt, [dict(f, root_thread_id=root, sequence=sequence) for f in facts])
 
 
-def unpack_usage_row(payload: str) -> tuple[int, datetime | None, tuple[UsageRecord, ...]]:
-    envelope = _ENVELOPE.validate_json(payload)
-    if isinstance(envelope, _SnapshotEnvelope):
-        return envelope.snapshot.sequence, envelope.observed_through, envelope.snapshot.records
-    return 0, None, (envelope,)
-
-
-def _unpack(payload: str, observed: datetime) -> tuple[datetime, list[dict[str, object]]]:
-    _, through, records = unpack_usage_row(payload)
-    return through or observed, [fact(r) for r in records]
+def _unpack_facts(blobs: Sequence[bytes]) -> list[dict[str, object]]:
+    decompressor = zstandard.ZstdDecompressor()
+    return [fact(_RECORD.validate_json(decompressor.decompress(blob))) for blob in blobs]
 
 
 async def backfill_usage_index(sessions: DatabaseSessions) -> None:
-    # Commit one bounded envelope at a time. No writer or connection during decoding.
+    """Backfill unindexed usage scopes in bounded batches without holding the writer during decode."""
     ledger = ThreadUsageRecord
     pending = ledger.indexed_through.is_(None)
     while True:
         async with short_session(sessions) as session:
-            row = (
-                await session.execute(
-                    select(ledger.sequence, ledger.root_thread_id, ledger.payload_json, ledger.observed_at)
-                    .where(pending)
-                    .order_by(ledger.sequence)
-                    .limit(1)
+            headers = (
+                (
+                    await session.execute(
+                        select(ledger.sequence, ledger.root_thread_id, ledger.scope_json, ledger.observed_at)
+                        .where(pending)
+                        .order_by(ledger.sequence)
+                        .limit(_BACKFILL_BATCH)
+                    )
                 )
-            ).first()
-        if row is None:
-            return
-        sequence, root, payload, observed = row
-        through, facts = await run_sync(_unpack, payload, observed)
-        async with transaction(sessions) as session:
-            # Skip when another reader backfilled or a writer replaced this scope.
-            claimed = await session.scalar(
-                update(ledger)
-                .where(ledger.sequence == sequence, pending, ledger.payload_json == payload)
-                .values(indexed_through=through)
-                .returning(ledger.sequence)
+                .tuples()
+                .all()
             )
-            if claimed is not None:
-                await index_facts(session, sequence, root, facts)
+        if not headers:
+            return
+        prepared: list[tuple[int, str, str | None, datetime, list[dict[str, object]]]] = []
+        fact_count = 0
+        for sequence, root, scope_json, observed in headers:
+            through = StoredScopeHeader.model_validate_json(scope_json).observed_through if scope_json else observed
+            scope_match = ledger.scope_json.is_(None) if scope_json is None else ledger.scope_json == scope_json
+            async with short_session(sessions) as session:
+                # Only one scope's compressed payloads are materialized at a time.
+                blobs = (
+                    await session.scalars(
+                        select(ThreadUsageEntryRecord.payload_zstd)
+                        .join(ledger, ledger.sequence == ThreadUsageEntryRecord.usage_sequence)
+                        .where(ledger.sequence == sequence, pending, scope_match)
+                    )
+                ).all()
+            facts = await run_sync(_unpack_facts, blobs)
+            del blobs
+            prepared.append((sequence, root, scope_json, through, facts))
+            fact_count += len(facts)
+            if fact_count >= _BACKFILL_FACT_TARGET:
+                break
+        async with transaction(sessions) as session:
+            for sequence, root, scope_json, through, facts in prepared:
+                scope_match = ledger.scope_json.is_(None) if scope_json is None else ledger.scope_json == scope_json
+                claimed = await session.scalar(
+                    update(ledger)
+                    .where(ledger.sequence == sequence, pending, scope_match)
+                    .values(indexed_through=through)
+                    .returning(ledger.sequence)
+                )
+                if claimed is not None:
+                    await index_facts(session, sequence, root, facts)
 
 
 @asynccontextmanager
 async def indexed_usage_session(sessions: DatabaseSessions) -> AsyncIterator[AsyncSession]:
-    # An old App may write even between the last backfill commit and this read.
     # Verify coverage in the same SQLite snapshot used to read the report.
     while True:
         async with short_session(sessions) as session:

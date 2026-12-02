@@ -14,6 +14,7 @@ from a13n_harness import (
     AgentIdentityRef,
     AgentInstanceContext,
     CodeActStateOwner,
+    HarnessState,
     ToolExecutionRecord,
     ToolExecutionRuntime,
     format_external_completion_notice,
@@ -26,7 +27,7 @@ from a13n_harness.tool_execution import ExternalExecutionState, StoredToolExecut
 from a13n_harness.toolsets.interaction import AskUserQuestionRequest
 from a13n_harness.toolsets.process_manager import recover_shell
 from a13n_logging import get_logger
-from anyio import CancelScope, Lock, sleep
+from anyio import CancelScope, Event, Lock, move_on_after
 from anyio.abc import TaskGroup
 from anyio.lowlevel import checkpoint
 
@@ -82,6 +83,7 @@ class ToolExecutions:
         self._recovery_lock = Lock()
         self.runtime = ToolExecutionRuntime(store=store, max_active=256, on_completed=self._completed)
         self._states: dict[str, CodeActStateOwner] = {}
+        self._persisted_state_revisions: dict[str, int] = {}
         self._pending: OrderedDict[str, set[str]] = OrderedDict()
         self._subagent_inputs: dict[str, list[tuple[str, tuple[str, ...]]]] = {}
         self.deliver_subagent: Callable[[str, str, tuple[str, ...]], Awaitable[bool]] | None = None
@@ -98,6 +100,11 @@ class ToolExecutions:
         self.changed: Callable[[str], Awaitable[None]] | None = None
         self.settled: Callable[[str], None] | None = None
         self._accepting = True
+        self._wake = Event()
+
+    def _signal_maintain(self) -> None:
+        self._wake.set()
+        self._wake = Event()
 
     def has_pending_work(self, thread_id: str) -> bool:
         """Include hints in flight, whose IDs have already left the pending queue."""
@@ -171,10 +178,21 @@ class ToolExecutions:
     def state(self, thread_id: str) -> CodeActStateOwner:
         return self._states.setdefault(thread_id, CodeActStateOwner())
 
+    async def mark_state_persisted(self, thread_id: str, state: HarnessState) -> None:
+        owner = self._states.get(thread_id)
+        if owner is not None:
+            revision = await owner.checkpoint_revision(state.agent_context_state)
+            if self._states.get(thread_id) is owner:
+                if revision is None:
+                    self._persisted_state_revisions.pop(thread_id, None)
+                else:
+                    self._persisted_state_revisions[thread_id] = revision
+
     def clear_state(self, thread_id: str) -> None:
         # Admitted calls retain their original owner; late writes cannot restore
         # values into the fresh namespace selected by explicit context clearing.
         self._states.pop(thread_id, None)
+        self._persisted_state_revisions.pop(thread_id, None)
 
     def start(self, group: TaskGroup) -> None:
         self._group = group
@@ -281,12 +299,17 @@ class ToolExecutions:
 
     async def maintain(self) -> None:
         while self._accepting:
+            wake = self._wake
             try:
                 await self.recover()
                 await self._restore_pending()
             except Exception:
                 get_logger(__name__).warning("Tool recovery scan failed", exc_info=True)
-            await sleep(1)
+            if not self._accepting:
+                return
+            delay = 1.0 if (self._pending or self._scheduled or self.runtime.active) else 10.0
+            with move_on_after(delay):
+                await wake.wait()
 
     async def _supervise(self, execution: StoredToolExecution, environment: EnvironmentRuntime) -> object:
         record = execution.record
@@ -328,9 +351,11 @@ class ToolExecutions:
         self._subagent_inputs.clear()
         for scope in self._deliveries.values():
             scope.cancel()
+        self._signal_maintain()
 
     def external_admitted(self, thread_id: str) -> None:
         self._changed.add(thread_id)
+        self._signal_maintain()
         self.retry(thread_id, refresh=True)
 
     def _completed(self, record: ToolExecutionRecord) -> None:
@@ -351,6 +376,14 @@ class ToolExecutions:
 
     def run_settled(self, thread_id: str) -> None:
         self._offered.pop(thread_id, None)
+        if not self.has_pending_work(thread_id):
+            owner = self._states.get(thread_id)
+            if owner is not None and (
+                (owner.revision == 0 and owner.is_empty)
+                or owner.revision == self._persisted_state_revisions.get(thread_id)
+            ):
+                self._states.pop(thread_id, None)
+                self._persisted_state_revisions.pop(thread_id, None)
         self.retry(thread_id, refresh=self.store is not None)
 
     def offer_subagent_input(self, thread_id: str, text: str, execution_ids: tuple[str, ...]) -> None:
