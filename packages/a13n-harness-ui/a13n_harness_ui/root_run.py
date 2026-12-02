@@ -1293,14 +1293,20 @@ class RootRunCoordinator:
             notice = None
             if not (
                 operation.status is RootOperationStatus.completed
-                and (thread_id == BOT_THREAD_ID or admission.published.value.coordinator_thread_id is not None)
+                and (
+                    thread_id == BOT_THREAD_ID
+                    or admission.published.value.coordinator_thread_id is not None
+                    or (outcome is not None and outcome.quiet_completion)
+                )
             ):
                 try:
                     notice = root_operation_notice(
                         _view(operation),
-                        output=outcome.result.output
-                        if outcome is not None and isinstance(outcome.result.output, str)
-                        else None,
+                        output=None
+                        if outcome is None
+                        else (
+                            outcome.result.output if isinstance(outcome.result.output, str) else outcome.visible_reply
+                        ),
                         deferred=outcome.result.deferred if outcome is not None else None,
                     )
                 except Exception:

@@ -59,7 +59,7 @@ from a13n_harness.toolsets.interaction import (
     UserInteractionToolset,
 )
 from a13n_harness.toolsets.shell import ShellToolset
-from pydantic_ai import RunContext, ToolOutput
+from pydantic_ai import ModelRetry, RunContext, ToolOutput
 from pydantic_ai.capabilities import AbstractCapability, CapabilityOrdering
 from pydantic_ai.messages import TextContent
 from pydantic_ai.toolsets import AbstractToolset, CombinedToolset, DynamicToolset, ToolsetTool, WrapperToolset
@@ -148,8 +148,14 @@ class ReconstructedAgent:
         return FileMediaUnderstanding(self.media_models, self.model_resolver.fresh(), thread_id=thread_id)
 
 
-def _finish_bot_silently() -> None:
-    """Finish this Bot turn without adding a final user-facing reply."""
+def _finish_silently(ctx: RunContext[AgentContext]) -> None:
+    """Finish this turn only when no final user-facing reply is needed.
+
+    Use after delivering the response elsewhere or after inspecting a lifecycle
+    notice with no new outcome to report. Never use to ignore a user request.
+    """
+    if ctx.pending_messages:
+        raise ModelRetry("Handle the pending input before finishing this turn.")
 
 
 class _ResumingUserInteraction(AbstractCapability[AgentContext]):
@@ -458,6 +464,7 @@ class AgentReconstructor:
                 subagent_capability=subagent_capability,
                 root_capabilities=(*root_capabilities, ToolExecutionCapability(composition.tool_execution)),
                 root=True,
+                subagent=subagent,
                 agent_creation=composition.agent_creation,
                 path_layout=path_layout,
                 model_recipes=model_recipes,
@@ -613,6 +620,7 @@ class AgentReconstructor:
         path_layout: EnvironmentPathLayout,
         model_recipes: dict[str, ResolvedModelRecipe],
         native_default_tools: bool,
+        subagent: bool = False,
         coordinator_skills: bool = False,
         question_mode: Literal["async", "sync"] | None = None,
         resume_legacy_question: bool = False,
@@ -802,9 +810,7 @@ class AgentReconstructor:
                 system_prompt=list(node.system_prompt),
                 instructions=list(node.instructions),
             ),
-            output_type=[str, ToolOutput(_finish_bot_silently, name="finish_silently")]
-            if node.source_kind == "bot"
-            else str,
+            output_type=[str, ToolOutput(_finish_silently, name="finish_silently")] if root and not subagent else str,
             definition_id=f"a13n-harness-ui:{node.source_kind}:{node.source_id}",
             capabilities=tuple(capabilities),
             plugins=plugins,

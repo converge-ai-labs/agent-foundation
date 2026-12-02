@@ -58,6 +58,7 @@ class AcpRunStream:
         self._message: tuple[str, str] | None = None
         self._sequence = 0
         self._tools: dict[str, _Tool] = {}
+        self._host_tools: set[str] = set()
         self._completed: set[str] = set()
         self._compactions: dict[str, _Compaction] = {}
         self._started = self._finished = False
@@ -163,6 +164,13 @@ class AcpRunStream:
             state.summary = _bound_utf8(state.summary + text)
         self._emit_compaction(update.compaction_id, state)
 
+    def mark_host_tool(self, call_id: str) -> None:
+        """Identify an ACP call matched to a Host invocation in either arrival order."""
+        self._host_tools.add(call_id)
+        if (tool := self._tools.get(call_id)) is not None:
+            tool.metadata["hostTool"] = True
+            self._event("CUSTOM", name="a13n.acp.tool", value={"toolCallId": call_id, **tool.metadata})
+
     def _tool(self, update: schema.ToolCallStart | schema.ToolCallProgress) -> None:
         self._close_message()
         call_id = update.tool_call_id
@@ -178,6 +186,8 @@ class AcpRunStream:
             title = update.title or "Tool"
             name = update.name or title.removeprefix("Run ")
             canonical = acp_host_tool_name(name)
+            if canonical != name or call_id in self._host_tools:
+                tool.metadata["hostTool"] = True
             self._event(
                 "TOOL_CALL_START",
                 toolCallId=call_id,

@@ -813,7 +813,7 @@ async def test_acp_turn_runs_in_harness_and_reuses_session(tmp_path: Path) -> No
     def turn() -> AcpTurn:
         return AcpTurn(
             sessions,
-            _resource("questions"),
+            _resource("questions", "quiet-catalog"),
             "digest",
             AcpSessionSetup(cwd=str(tmp_path), instructions=("guide",)),
             events.append,
@@ -2720,6 +2720,80 @@ async def test_acp_active_steer_uses_one_resident_session(
             if case not in {"injected", "late_injected"}:
                 text = [part.text for part in retained if part.text]
                 assert text.index("waiting") < text.index("echo-prompt first")
+
+
+@pytest.mark.parametrize("followup", ["steering", "queued", "peer_tool", "goal"])
+async def test_acp_finish_silently_does_not_hide_followup_work(tmp_path: Path, followup: str) -> None:
+    from a13n_harness_ui.app import open_harness_ui_app
+    from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
+    from a13n_harness_ui.surfaces import RootOperationStatus
+
+    gate = tmp_path / "release-peer"
+    flags = ("no-steering", f"steer-gate={gate}") if followup == "queued" else ("quiet-steer",)
+    config = _ui_peer_config(tmp_path, *flags)
+    settings = HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data"), pricing_auto_update=False)
+    async with asyncio.timeout(20), open_harness_ui_app(settings, configuration_path=config, host_mode="webui") as app:
+        thread = await app.create_thread()
+        async with app.live_events(root_thread_id=thread.thread_id) as live:
+            prompt = {
+                "steering": "quiet-wait-steer",
+                "queued": "quiet-wait-steer",
+                "peer_tool": "quiet-then-peer-tool",
+                "goal": "quiet-goal",
+            }[followup]
+            if followup == "goal":
+                receipt = await app.submit_thread(thread_id=thread.thread_id, prompt=prompt, mode="goal")
+            else:
+                receipt = await app.submit_thread(thread_id=thread.thread_id, prompt=prompt)
+            text_deltas = []
+            while True:
+                event = await live.receive()
+                payload = event.payload or {}
+                if event.event_type == "TEXT_MESSAGE_CONTENT":
+                    text_deltas.append(payload.get("delta"))
+                if (
+                    followup in {"steering", "queued"}
+                    and payload.get("toolCallId") == "host-finish_silently"
+                    and event.event_type == "TOOL_CALL_RESULT"
+                ):
+                    offer = await app.steer_root_operation(
+                        receipt_id=receipt.receipt_id,
+                        message="A new request",
+                        allow_acp_interrupt=False,
+                    )
+                    assert offer.accepted
+                    if followup == "queued":
+                        gate.touch()
+                if event.event_type in {"RUN_FINISHED", "RUN_ERROR"}:
+                    break
+            outcome = await app.wait_root_operation(receipt.receipt_id)
+        assert outcome.status is RootOperationStatus.completed, outcome.failure
+        assert outcome.outcome is not None
+        assert (await app.get_thread(thread.thread_id)).thread.unread
+        saved = await app.get_thread_transcript(thread_id=thread.thread_id)
+        parts = [part for entry in saved.entries for part in entry.parts]
+        if followup == "steering":
+            assert text_deltas == ["Answered before acknowledgement: A new request", "The steered request is complete."]
+            assert outcome.outcome.execution.output == text_deltas[-1]
+            assert [part.text for part in parts if part.kind == "assistant"] == text_deltas
+        elif followup == "queued":
+            assert text_deltas == ["done:A new request"]
+            assert outcome.outcome.execution.output == text_deltas[0]
+            denied = next(
+                part
+                for part in parts
+                if part.tool_call_id == "host-finish-while-pending" and part.kind == "tool_result"
+            )
+            assert "Handle the pending input before finishing this turn." in str(denied.value)
+        elif followup == "peer_tool":
+            assert text_deltas == ["Peer tool produced a new result."]
+            assert outcome.outcome.execution.output == text_deltas[0]
+            peer_call = next(part for part in parts if part.tool_call_id == "peer-finish")
+            assert peer_call.tool_name == "finish_silently"
+            assert not peer_call.metadata.model_dump()["acp"].get("hostTool")
+        else:
+            assert text_deltas == ["Verified requested result.\n[GOAL_COMPLETE]"]
+            assert outcome.goal is not None and outcome.goal.status == "verified"
 
 
 async def test_acp_steering_during_goal_decision_supersedes_the_generated_prompt(tmp_path, monkeypatch):

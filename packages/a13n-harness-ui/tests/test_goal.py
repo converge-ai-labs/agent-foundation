@@ -301,6 +301,58 @@ async def test_app_captures_authored_objective_before_surface_transform_and_clea
         assert (await app.get_thread(thread.thread_id)).thread.goal is None
 
 
+@pytest.mark.parametrize("mode", ["normal", "goal"])
+async def test_native_root_output_validation_preserves_empty_retry_budget_and_goal_verification(
+    tmp_path, monkeypatch, mode
+):
+    from a13n_harness_ui.app import open_harness_ui_app
+    from a13n_harness_ui.model_runtime import HarnessUiModelResolver
+    from a13n_harness_ui.surfaces import RootOperationStatus
+
+    from .app_test_support import _settings
+
+    calls = 0
+
+    async def model(messages, info):
+        nonlocal calls
+        calls += 1
+        output_tools = {tool.name for tool in info.output_tools}
+        if mode == "normal":
+            assert "finish_silently" in output_tools
+            yield {}  # No assistant text or tool call.
+        else:
+            assert "finish_silently" not in output_tools
+            if calls == 1:
+                # The model cannot bypass the active Goal even by naming the hidden tool.
+                yield {0: DeltaToolCall(name="finish_silently", json_args="{}", tool_call_id="stale-tool")}
+            elif calls == 2:
+                yield "Work is done, but I still need to check the evidence."
+            else:
+                assert "every explicit requirement" in _text(messages).lower()
+                yield "I checked the evidence.\n[GOAL_COMPLETE]"
+
+    async def resolve(self, context, model_id):
+        return FunctionModel(stream_function=model)
+
+    monkeypatch.setattr(HarnessUiModelResolver, "__call__", resolve)
+    async with open_harness_ui_app(
+        _settings(tmp_path / "data"), configuration_path=_write_configuration(tmp_path)
+    ) as app:
+        thread = await app.create_thread()
+        receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="Do and verify the work.", mode=mode)
+        operation = await app.wait_root_operation(receipt.receipt_id)
+        if mode == "normal":
+            assert operation.status is RootOperationStatus.failed
+            assert operation.outcome is not None
+            failure = operation.outcome.execution.failure
+            assert failure is not None and failure.code == "agent_run_failed"
+            assert calls == 4  # Initial request plus the three ordinary output retries.
+        else:
+            assert operation.status is RootOperationStatus.completed
+            assert operation.goal is not None and operation.goal.status == "verified"
+            assert operation.goal.iteration == 1 and calls == 3
+
+
 async def test_goal_http_receipt_tracks_private_check_and_verified_outcome(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
