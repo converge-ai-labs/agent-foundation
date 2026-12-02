@@ -335,7 +335,7 @@ async def test_voice_http_and_websocket_authentication_receipt_and_disconnect(tm
     from websockets.asyncio.client import connect
     from websockets.exceptions import ConnectionClosed, InvalidStatus
 
-    from .test_interactive_protocol import frame_until, listener_with_app
+    from .protocol_test_support import frame_until, listener_with_app
 
     root = live_configuration(tmp_path)
     fake = FakeVoiceModel()

@@ -13,8 +13,12 @@ import pytest
 import yaml
 from a13n_harness.context import AgentContext
 from a13n_harness_ui.acp_server import AcpAgent, _Approval, _Turn
-from a13n_harness_ui.app import HarnessUiApp
-from a13n_harness_ui.live import LiveSubscription
+from a13n_harness_ui.app import HarnessUiApp, open_harness_ui_app
+from a13n_harness_ui.live import HarnessUiSummaryHub, LiveSubscription
+from a13n_harness_ui.restart import GracefulRestart
+from a13n_harness_ui.root_checkpoint import RootCheckpointCapability
+from a13n_harness_ui.root_execution import RootRunExecutor
+from a13n_harness_ui.root_run import RootRunCoordinator
 from a13n_harness_ui.surfaces import RootRunReceipt
 from acp import Client
 from acp.schema import AgentThoughtChunk, RequestPermissionResponse, TextContentBlock
@@ -24,7 +28,7 @@ from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart, ToolRetu
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 from pydantic_ai.tools import ToolApproved, ToolDenied
 
-from .acp_test_support import _FAKE, PROFILE, _agent, _in_process_agent, _wait_for_marker
+from .acp_test_support import PROFILE, _in_process_agent, _model, codex, review
 from .test_interactive import _seed
 
 pytestmark = pytest.mark.usefixtures("migrated_databases")
@@ -59,7 +63,16 @@ async def test_disconnect_denies_approval_queued_behind_blocked_update():
         await blocked.wait()
         raise AssertionError("Expected transport teardown to abandon the observer")
 
+    queued = asyncio.Event()
+
+    class Notifications(asyncio.Queue):
+        def put_nowait(self, item):
+            super().put_nowait(item)
+            if isinstance(item, _Approval):
+                queued.set()
+
     agent, turn = _approval_turn(wait_root_operation=wait_for_teardown)
+    turn.notifications = Notifications()
     agent.on_connect(cast(Client, SimpleNamespace(session_update=session_update)))
     turn.notifications.put_nowait(AgentThoughtChunk(content=TextContentBlock(type="text", text="thinking")))
     events = cast(LiveSubscription, SimpleNamespace(receive=wait_for_teardown))
@@ -70,7 +83,7 @@ async def test_disconnect_denies_approval_queued_behind_blocked_update():
             await update_started.wait()
             approval = asyncio.create_task(_request_approval(agent, turn))
             tasks.append(approval)
-            await asyncio.sleep(0)  # Queue the approval while the output is blocked.
+            await queued.wait()
             assert turn.notifications.qsize() == 1
             assert not approval.done()
             agent.disconnect()
@@ -203,7 +216,7 @@ async def test_approval_requested_after_disconnect_is_denied_without_queueing():
 async def test_permission_choices_and_cancel_pending_interactive_request(tmp_path, monkeypatch):
     path = await _seed(tmp_path, monkeypatch, shell_review=True)
     marker = tmp_path / "shell-marker"
-    async with _agent(path, tmp_path) as rpc:
+    async with _in_process_agent(path, tmp_path, monkeypatch) as rpc:
         for index, choice in enumerate(("reject-once", "allow-once", None)):
             new_id = index * 2 + 2
             prompt_id = new_id + 1
@@ -249,7 +262,7 @@ async def test_permission_choices_and_cancel_pending_interactive_request(tmp_pat
                 )
                 assert not marker.exists()
                 continue
-            rpc.process.stdin.write(
+            await rpc.send_bytes(
                 json.dumps(
                     {
                         "jsonrpc": "2.0",
@@ -259,7 +272,6 @@ async def test_permission_choices_and_cancel_pending_interactive_request(tmp_pat
                 ).encode()
                 + b"\n"
             )
-            await rpc.process.stdin.drain()
             reply, _ = await rpc.response(prompt_id)
             allowed = choice == "allow-once"
             assert reply["result"]["_meta"][PROFILE]["finalOutput"] == (
@@ -274,62 +286,60 @@ async def test_permission_choices_and_cancel_pending_interactive_request(tmp_pat
 @pytest.mark.anyio
 async def test_checkpoint_finishes_when_client_disconnects_after_selection(tmp_path, monkeypatch):
     path = await _seed(tmp_path, monkeypatch)
-    hooks = """
-from a13n_harness_ui import acp_server
-from a13n_harness_ui.app import HarnessUiApp
-from a13n_harness_ui.restart import GracefulRestart
-from a13n_harness_ui.root_checkpoint import RootCheckpointCapability
-from a13n_harness_ui.root_execution import RootRunExecutor
-from a13n_harness_ui.root_run import RootRunCoordinator
+    selected = asyncio.Event()
+    stopping = asyncio.Event()
+    release = asyncio.Event()
+    boundary_reached = asyncio.Event()
+    published = asyncio.Event()
+    checkpoint_emitted = asyncio.Event()
+    settled: list[str] = []
 
-original_persist = RootRunCoordinator._persist_execution
-original_select = RootRunExecutor._select_state
-original_boundary = GracefulRestart.boundary
-original_checkpoint = RootCheckpointCapability._checkpoint
-original_stop = HarnessUiApp._stop
+    original_select = RootRunExecutor._select_state
+    original_boundary = GracefulRestart.boundary
+    original_publish = HarnessUiSummaryHub.publish
+    original_checkpoint = RootCheckpointCapability._checkpoint
+    original_stop = HarnessUiApp._stop
+    original_persist = RootRunCoordinator._persist_execution
 
-async def select(self, **kwargs):
-    selected = await original_select(self, **kwargs)
-    if not Path('primary-selected').exists():
-        assert selected.status == 'selected'
-        summary = self._summary_hub
-        assert summary is not None
-        original_publish = type(summary).publish
-        async def publish(hub, **kw):
-            await original_publish(hub, **kw)
-            if Path('restart-boundary').exists():
-                Path('summary-published').touch()
-        type(summary).publish = publish
-        Path('primary-selected').touch()
-        while not Path('release-primary').exists():
-            await asyncio.sleep(0.01)
-    return selected
+    async def select(self, **kwargs):
+        selection = await original_select(self, **kwargs)
+        if not selected.is_set():
+            assert selection.status == "selected"
+            selected.set()
+            await release.wait()
+        return selection
 
-async def boundary(self, item):
-    await original_boundary(self, item)
-    Path('restart-boundary').touch()
+    async def boundary(self, item):
+        await original_boundary(self, item)
+        boundary_reached.set()
 
-async def checkpoint(self, ctx, state):
-    await original_checkpoint(self, ctx, state)
-    assert Path('summary-published').exists()
-    Path('checkpoint-emitted').touch()
+    async def publish(self, **kwargs):
+        await original_publish(self, **kwargs)
+        if boundary_reached.is_set():
+            published.set()
 
-async def stop(self, **kwargs):
-    Path('app-stopping').touch()
-    await original_stop(self, **kwargs)
+    async def checkpoint(self, ctx, state):
+        await original_checkpoint(self, ctx, state)
+        assert published.is_set()
+        checkpoint_emitted.set()
 
-async def persist(self, operation):
-    await original_persist(self, operation)
-    if operation.completed_at is not None:
-        Path('settled-status').write_text(operation.status.value)
+    async def stop(self, **kwargs):
+        stopping.set()
+        await original_stop(self, **kwargs)
 
-RootRunCoordinator._persist_execution = persist
-RootRunExecutor._select_state = select
-GracefulRestart.boundary = boundary
-RootCheckpointCapability._checkpoint = checkpoint
-HarnessUiApp._stop = stop
-"""
-    async with _agent(path, tmp_path, hooks=hooks, discard_stdout=True) as rpc:
+    async def persist(self, operation):
+        await original_persist(self, operation)
+        if operation.completed_at is not None:
+            settled.append(operation.status.value)
+
+    monkeypatch.setattr(RootRunExecutor, "_select_state", select)
+    monkeypatch.setattr(GracefulRestart, "boundary", boundary)
+    monkeypatch.setattr(HarnessUiSummaryHub, "publish", publish)
+    monkeypatch.setattr(RootCheckpointCapability, "_checkpoint", checkpoint)
+    monkeypatch.setattr(HarnessUiApp, "_stop", stop)
+    monkeypatch.setattr(RootRunCoordinator, "_persist_execution", persist)
+
+    async with _in_process_agent(path, tmp_path, monkeypatch) as rpc:
         await rpc.send("session/new", id=2, cwd=str(tmp_path), mcpServers=[])
         reply, _ = await rpc.response(2)
         await rpc.send(
@@ -339,14 +349,15 @@ HarnessUiApp._stop = stop
             prompt=[{"type": "text", "text": "continue"}],
             _meta={PROFILE: {"inputIds": ["initial"]}},
         )
-        try:
-            await _wait_for_marker(tmp_path / "primary-selected")
-            rpc.shutdown_input()
-            await _wait_for_marker(tmp_path / "app-stopping", timeout=8)
-        finally:
-            (tmp_path / "release-primary").touch()
-        await _wait_for_marker(tmp_path / "checkpoint-emitted", timeout=8)
-    assert (tmp_path / "settled-status").read_text() == "cancelled"
+        async with asyncio.timeout(15):
+            try:
+                await selected.wait()
+                rpc.shutdown_input()
+                await stopping.wait()
+            finally:
+                release.set()
+            await checkpoint_emitted.wait()
+    assert settled and settled[-1] == "cancelled"
 
 
 @pytest.mark.parametrize(
@@ -357,14 +368,14 @@ HarnessUiApp._stop = stop
     ],
 )
 @pytest.mark.anyio
-async def test_default_unattended_surface_and_shell_review(tmp_path, monkeypatch, acp):
+async def test_default_unattended_surface_and_shell_review(tmp_path, monkeypatch, capsys, acp):
     path = await _seed(tmp_path, monkeypatch, shell_review=True)
     root = yaml.safe_load(path.read_text())
     root["agent_creation"] = {"allowed_models": ["model-codex"], "default_model": "model-codex"}
     root["subagents"] = {"dynamic": {"enabled": True}}
     path.write_text(yaml.safe_dump(root))
     if acp:
-        async with _agent(path, tmp_path, unattended=True) as rpc:
+        async with _in_process_agent(path, tmp_path, monkeypatch, unattended=True) as rpc:
             await rpc.send("session/new", id=2, cwd=str(tmp_path), mcpServers=[])
             reply, _ = await rpc.response(2)
             session_id = reply["result"]["sessionId"]
@@ -377,7 +388,7 @@ async def test_default_unattended_surface_and_shell_review(tmp_path, monkeypatch
             reply, _ = await rpc.response(4)
             assert isinstance(reply["result"]["omittedTools"], list)
     else:
-        await _one_shot_shell_check(path, tmp_path)
+        await _one_shot_shell_check(path, tmp_path, monkeypatch, capsys)
     names = set(json.loads((tmp_path / "shell-tool-surface").read_text()))
     assert {
         "shell_exec",
@@ -403,29 +414,19 @@ async def test_default_unattended_surface_and_shell_review(tmp_path, monkeypatch
     assert not (tmp_path / "shell-marker").exists()
 
 
-async def _one_shot_shell_check(path, tmp_path):
-    process = await asyncio.create_subprocess_exec(
-        sys.executable,
-        "-c",
-        _FAKE,
-        "--config",
-        str(path),
-        "--data-root",
-        str(tmp_path / "data"),
-        "run",
-        "shell check",
-        cwd=tmp_path,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-    )
-    try:
-        stdout, stderr = await asyncio.wait_for(process.communicate(), 60)
-    finally:
-        if process.returncode is None:
-            process.kill()
-            await process.wait()
-    assert process.returncode == 0, stderr.decode()
-    assert b"denied automatically" in stdout
+async def _one_shot_shell_check(path, tmp_path, monkeypatch, capsys):
+    from a13n_harness.tools.permissions import ToolPermissionsCapability
+    from a13n_harness_ui.cli import CliRequest
+    from a13n_harness_ui.cli_runtime import _run_one_shot
+    from a13n_harness_ui.settings_loader import load_harness_ui_settings
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(codex, "SubscriptionCodexModel", lambda name, **kwargs: _model(name, workspace=tmp_path))
+    monkeypatch.setattr(ToolPermissionsCapability, "review", review)
+    source = await load_harness_ui_settings(path, data_root=tmp_path / "data")
+    async with open_harness_ui_app(source.settings, configuration_path=source.path, unattended=True) as app:
+        assert await _run_one_shot(app, CliRequest(command="run", prompt="shell check")) == 0
+    assert "denied automatically" in capsys.readouterr().out
 
 
 @pytest.mark.anyio

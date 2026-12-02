@@ -6,7 +6,7 @@ import asyncio
 import json
 import os
 import socket
-from contextlib import ExitStack
+from contextlib import ExitStack, asynccontextmanager
 from types import SimpleNamespace
 from typing import cast
 
@@ -16,10 +16,52 @@ from a13n_harness_ui.app import HarnessUiApp
 from acp import Client
 from acp.schema import TextContentBlock
 
-from .acp_test_support import PROFILE, _agent, _in_process_agent, _wait_for_marker
+from .acp_test_support import PROFILE, _agent, _in_process_agent
 from .test_interactive import _seed
 
 pytestmark = pytest.mark.usefixtures("migrated_databases")
+
+
+_BARRIER = """
+import os
+import socket
+
+barrier = socket.socket(fileno=int(os.environ['ACP_TEST_BARRIER_FD']))
+
+def announce(event):
+    barrier.sendall(event.encode() + b'\\n')
+
+async def await_release():
+    barrier.setblocking(False)
+    try:
+        assert await asyncio.get_running_loop().sock_recv(barrier, 1) == b'x'
+    finally:
+        barrier.setblocking(True)
+"""
+
+
+@asynccontextmanager
+async def _barrier_agent(path, tmp_path, *, hooks, **kwargs):
+    peer, child = socket.socketpair()
+    with peer, child:
+        peer.setblocking(False)
+        reader, writer = await asyncio.open_connection(sock=peer)
+
+        async def expect(event):
+            async with asyncio.timeout(20):
+                assert await reader.readline() == event.encode() + b"\n"
+
+        async def release():
+            writer.write(b"x")
+            await writer.drain()
+
+        try:
+            async with _agent(path, tmp_path, hooks=_BARRIER + hooks, barrier_fd=child.fileno(), **kwargs) as rpc:
+                child.close()
+                yield rpc, expect, release
+        finally:
+            writer.close()
+            await writer.wait_closed()
 
 
 @pytest.mark.anyio
@@ -76,25 +118,30 @@ original_start = RootRunCoordinator.start
 original_inventory = AcpAgent._inventory
 original_readuntil = _StdinReader.readuntil
 original_feed_data = _StdinReader.feed_data
-waiting = Path('handler-waiting')
+handler_gate = asyncio.Event()
+first_inventory = True
+reader_paused = False
 gate_next_read = False
 startup_input_paused = asyncio.Event()
 
 async def readuntil(self, separator):
     global gate_next_read
     if gate_next_read:
-        while not Path('reader-release').exists():
-            await asyncio.sleep(0.01)
+        await await_release()
+        gate_next_read = False
+        asyncio.create_task(release_handler())
     line = await original_readuntil(self, separator)
     if line.startswith(b'{') and json.loads(line).get('id') == 3:
         gate_next_read = True
     return line
 
 def feed_data(self, data):
+    global reader_paused
     original_feed_data(self, data)
     if self._pipe is not None and not self._pipe.is_reading():
-        if gate_next_read:
-            Path('reader-paused').touch()
+        if gate_next_read and not reader_paused:
+            reader_paused = True
+            announce('reader-paused')
         else:
             startup_input_paused.set()
 
@@ -103,11 +150,16 @@ async def start(self):
     await asyncio.wait_for(startup_input_paused.wait(), 10)
     return await original_start(self)
 
+async def release_handler():
+    await await_release()
+    handler_gate.set()
+
 async def inventory(self, session_id):
-    if not waiting.exists():
-        waiting.touch()
-        while not Path('handler-release').exists():
-            await asyncio.sleep(0.02)
+    global first_inventory
+    if first_inventory:
+        first_inventory = False
+        announce('handler-waiting')
+        await handler_gate.wait()
     return await original_inventory(self, session_id)
 
 RootRunCoordinator.start = start
@@ -115,12 +167,16 @@ AcpAgent._inventory = inventory
 _StdinReader.readuntil = readuntil
 _StdinReader.feed_data = feed_data
 """
-    async with _agent(path, tmp_path, hooks=hooks, init_meta={"workspaceContext": "x" * (3 * 1024 * 1024)}) as rpc:
+    async with _barrier_agent(path, tmp_path, hooks=hooks, init_meta={"workspaceContext": "x" * (3 * 1024 * 1024)}) as (
+        rpc,
+        expect,
+        release,
+    ):
         await rpc.send("session/new", id=2, cwd=str(tmp_path), mcpServers=[])
         reply, _ = await rpc.response(2)
         session_id = reply["result"]["sessionId"]
         await rpc.send("_a13n/inventory", id=3, sessionId=session_id)
-        await _wait_for_marker(tmp_path / "handler-waiting", timeout=10)
+        await expect("handler-waiting")
         ids = set(range(4, 12))
         burst = b"".join(
             json.dumps(
@@ -139,8 +195,8 @@ _StdinReader.feed_data = feed_data
         )
         sender = asyncio.create_task(rpc.send_bytes(burst))
         try:
-            await _wait_for_marker(tmp_path / "reader-paused", timeout=10)
-            (tmp_path / "reader-release").touch()
+            await expect("reader-paused")
+            await release()
             await asyncio.wait_for(sender, 10)
         finally:
             if not sender.done():
@@ -151,7 +207,7 @@ _StdinReader.feed_data = feed_data
             assert "result" in reply, reply
             ids.remove(reply["id"])
         assert not ids
-        (tmp_path / "handler-release").touch()
+        await release()
         reply, _ = await rpc.response(3)
         assert "result" in reply, reply
 
@@ -179,10 +235,17 @@ original_readuntil = _StdinReader.readuntil
 original_feed_data = _StdinReader.feed_data
 original_stop = HarnessUiApp._stop
 
+import atexit
+atexit.register(announce, 'app-exited')
+stdout_blocked = False
+stdin_high_water = False
+
 async def drain(self):
+    global stdout_blocked
     _, high = self.transport.get_write_buffer_limits()
-    if self.transport.get_write_buffer_size() > high:
-        Path('stdout-blocked').touch()
+    if not stdout_blocked and self.transport.get_write_buffer_size() > high:
+        stdout_blocked = True
+        announce('stdout-blocked')
     await original_drain(self)
 
 async def inventory(self, session_id):
@@ -191,16 +254,18 @@ async def inventory(self, session_id):
 async def readuntil(self, separator):
     line = await original_readuntil(self, separator)
     if line == b'not JSON\\n':
-        Path('parse-error-read').touch()
+        announce('parse-error-read')
     return line
 
 def feed_data(self, data):
     original_feed_data(self, data)
-    if len(self._buffer) > 2 * self._limit:
-        Path('stdin-high-water').touch()
+    global stdin_high_water
+    if not stdin_high_water and self._pipe is not None and not self._pipe.is_reading():
+        stdin_high_water = True
+        announce('stdin-high-water')
 
 async def stop(self, **kwargs):
-    Path('app-stopping').touch()
+    announce('app-stopping')
     await original_stop(self, **kwargs)
 
 asyncio.StreamWriter.drain = drain
@@ -214,29 +279,29 @@ HarnessUiApp._stop = stop
         if use_socket:
             peer, child = socket.socketpair()
             sockets = resources.enter_context(peer), resources.enter_context(child)
-        async with _agent(path, tmp_path, hooks=hooks, discard_stdout=True, stdin_sockets=sockets) as rpc:
+        async with _barrier_agent(path, tmp_path, hooks=hooks, discard_stdout=True, stdin_sockets=sockets) as (
+            rpc,
+            expect,
+            _,
+        ):
             await rpc.send("session/new", id=2, cwd=str(tmp_path), mcpServers=[])
             reply, _ = await rpc.response(2)
             await rpc.send("_a13n/inventory", id=3, sessionId=reply["result"]["sessionId"])
-            await _wait_for_marker(tmp_path / "stdout-blocked")
+            await expect("stdout-blocked")
             # Pause stdin while the SDK waits to write its parse error.
             await rpc.send_bytes(b"not JSON\n")
-            await _wait_for_marker(tmp_path / "parse-error-read", timeout=8)
+            await expect("parse-error-read")
             sender = asyncio.create_task(rpc.send_bytes(b"\n" * (4 * 1024 * 1024)))
             try:
-                await _wait_for_marker(tmp_path / "stdin-high-water", timeout=8)
+                await expect("stdin-high-water")
             finally:
                 sender.cancel()
                 await asyncio.gather(sender, return_exceptions=True)
             # Do not flush past high water or close the socket's read side.
             rpc.shutdown_input()
-            await _wait_for_marker(tmp_path / "app-stopping", timeout=8)
-            # Keep stdout unread until child exit. Process.wait() also waits
-            # for the parent's stdout transport, so observe the exit directly.
-            async with asyncio.timeout(8):
-                while rpc.process.returncode is None:
-                    await asyncio.sleep(0.02)
-            assert rpc.process.returncode == 0
+            await expect("app-stopping")
+            # Keep stdout unread until the child has left the App and reached interpreter shutdown.
+            await expect("app-exited")
 
 
 @pytest.mark.xdist_group("harness-ui-acp-summary-backpressure")
@@ -254,28 +319,46 @@ original = RootCheckpointCapability._checkpoint
 
 async def checkpoint(self, ctx, state):
     await original(self, ctx, state)
-    Path('checkpoint-emitted').touch()
+    barrier.sendall(b'checkpoint-emitted\\n')
 
 async def thinking(messages, info):
     yield {0: DeltaThinkingPart(content='public summary' + 'x' * (256 * 1024), signature='private signature')}
     yield 'final answer'
-    Path('model-finished').touch()
+    barrier.sendall(b'model-finished\\n')
 
 RootCheckpointCapability._checkpoint = checkpoint
 codex.SubscriptionCodexModel = lambda *a, **kw: WrapperModel(WrapperModel(FunctionModel(stream_function=thinking)))
 """
-    async with _agent(path, tmp_path, hooks=hooks, discard_stdout=True) as rpc:
-        await rpc.send("session/new", id=2, cwd=str(tmp_path), mcpServers=[])
-        reply, _ = await rpc.response(2)
-        await rpc.send(
-            "session/prompt",
-            id=3,
-            sessionId=reply["result"]["sessionId"],
-            prompt=[{"type": "text", "text": "think"}],
-            _meta={PROFILE: {"inputIds": ["initial"]}},
-        )
-        await _wait_for_marker(tmp_path / "checkpoint-emitted")
-        await _wait_for_marker(tmp_path / "model-finished", timeout=8)
+    checkpoint_emitted, model_finished = asyncio.Event(), asyncio.Event()
+
+    async def observe(reader, writer):
+        try:
+            while line := await reader.readline():
+                if line == b"checkpoint-emitted\n":
+                    checkpoint_emitted.set()
+                elif line == b"model-finished\n":
+                    model_finished.set()
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+    # A separate loopback channel also works on Windows, where the child does not inherit pass_fds.
+    async with await asyncio.start_server(observe, "127.0.0.1", 0) as barrier:
+        (listener,) = barrier.sockets
+        bootstrap = f"import socket\nbarrier = socket.create_connection({listener.getsockname()!r})\n"
+        async with _agent(path, tmp_path, hooks=bootstrap + hooks, discard_stdout=True) as rpc:
+            await rpc.send("session/new", id=2, cwd=str(tmp_path), mcpServers=[])
+            reply, _ = await rpc.response(2)
+            await rpc.send(
+                "session/prompt",
+                id=3,
+                sessionId=reply["result"]["sessionId"],
+                prompt=[{"type": "text", "text": "think"}],
+                _meta={PROFILE: {"inputIds": ["initial"]}},
+            )
+            async with asyncio.timeout(20):
+                await checkpoint_emitted.wait()
+                await model_finished.wait()
 
 
 @pytest.mark.anyio

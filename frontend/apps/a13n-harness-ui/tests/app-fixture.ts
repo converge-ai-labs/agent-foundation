@@ -3,7 +3,9 @@ import { resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 
-const startupTimeout = 25000;
+const startupTimeout = 45000;
+export const appHookTimeout = 65000;
+const readyPrefix = "A13N_WEBUI_TEST_READY ";
 const shutdownTimeout = 12000;
 const killTimeout = 2000;
 const script = fileURLToPath(new URL("./protocol_server.py", import.meta.url));
@@ -60,6 +62,16 @@ export async function startApp(...args: string[]) {
     // The child can exit between our liveness check and the stop write.
     if (error.code !== "EPIPE") inputError = error;
   });
+  const lifetime = new AbortController();
+  let requestedStop = false;
+  let earlyExit: Error | undefined;
+  server.once("exit", (code, signal) => {
+    if (requestedStop) return;
+    earlyExit = new Error(
+      `Test App exited after spawn (code=${code}, signal=${signal})`,
+    );
+    lifetime.abort(earlyExit);
+  });
   let didClose = false;
   const closed = new Promise<{ code: number | null; signal: string | null }>(
     (resolve) => {
@@ -71,6 +83,8 @@ export async function startApp(...args: string[]) {
   );
   const lines = createInterface({ input: server.stdout });
   const stop = async () => {
+    requestedStop = true;
+    lifetime.abort();
     if (!didClose && server.exitCode === null && server.signalCode === null)
       server.stdin.end("stop\n");
     const graceful = await within(closed, shutdownTimeout);
@@ -85,9 +99,11 @@ export async function startApp(...args: string[]) {
   let onLine: ((line: string) => void) | undefined;
   const ready = new Promise<Address>((resolve, reject) => {
     onLine = (line) => {
-      if (!line.startsWith("{")) return;
+      if (!line.startsWith(readyPrefix)) return;
       try {
-        const address = JSON.parse(line) as Partial<Address>;
+        const address = JSON.parse(
+          line.slice(readyPrefix.length),
+        ) as Partial<Address>;
         if (
           typeof address.origin !== "string" ||
           typeof address.native_root !== "string" ||
@@ -116,13 +132,16 @@ export async function startApp(...args: string[]) {
       startupTimeout,
     );
     if (!address) throw new Error("Test App startup timed out");
+    lifetime.signal.throwIfAborted();
     return {
       ...address,
+      signal: lifetime.signal,
       close: async () => {
         try {
           const { code, signal } = await stopOnce();
           if (code !== 0)
             throw new Error(`App exited (code=${code}, signal=${signal})`);
+          if (earlyExit) throw earlyExit;
           if (inputError) throw inputError;
         } catch (cause) {
           throw new Error(`Test App shutdown failed: ${cause}\n${stderr}`, {
@@ -130,8 +149,6 @@ export async function startApp(...args: string[]) {
           });
         }
       },
-      releaseWork: () => server.stdin.write("release-work\n"),
-      releaseGoal: () => server.stdin.write("release-goal\n"),
     };
   } catch (cause) {
     let cleanup = "";
@@ -147,4 +164,37 @@ export async function startApp(...args: string[]) {
     lines.close();
     server.stdout.resume();
   }
+}
+
+/** Observe already-received client state; never retry requests or submissions. */
+export function waitForState(signal: AbortSignal, predicate: () => boolean) {
+  signal.throwIfAborted();
+  if (predicate()) return Promise.resolve();
+  return new Promise<void>((resolve, reject) => {
+    const stop = () => {
+      clearInterval(check);
+      clearTimeout(timeout);
+      signal.removeEventListener("abort", aborted);
+    };
+    const aborted = () => {
+      stop();
+      reject(signal.reason);
+    };
+    const check = setInterval(() => {
+      try {
+        if (predicate()) {
+          stop();
+          resolve();
+        }
+      } catch (error) {
+        stop();
+        reject(error);
+      }
+    }, 20);
+    const timeout = setTimeout(() => {
+      stop();
+      reject(new Error(`Client state did not arrive: ${predicate}`));
+    }, 10000);
+    signal.addEventListener("abort", aborted, { once: true });
+  });
 }

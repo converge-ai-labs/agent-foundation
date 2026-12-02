@@ -358,3 +358,196 @@ async def test_empty_disk_files_are_complete_zero_byte_transfers(tmp_path: Path,
     assert response.headers["content-length"] == "0"
     assert response.headers["accept-ranges"] == "bytes"
     assert not content and opened.stream.closed
+
+
+@pytest.mark.usefixtures("migrated_databases")
+async def test_transfer_http_scope_ranges_cas_and_capture(tmp_path: Path) -> None:
+    import httpx
+
+    from .app_test_support import _write_configuration, asgi_app
+
+    configuration = _write_configuration(tmp_path)
+    with configuration.open("a", encoding="utf-8") as file:
+        file.write("browser: {mode: disabled}\n")
+    media = tmp_path / "workspace/clip.mp4"
+    data = b"HEAD\x00\xffTAIL"
+    media.write_bytes(data)
+    html = tmp_path / "workspace/page.html"
+    html.write_text("<script>active content</script>", encoding="utf-8")
+    issue = "/api/host/files/transfers"
+    async with asgi_app(tmp_path, configuration_path=configuration, sharing=True) as (api, _):
+        features = (await api.get("/api/status")).json()["features"]
+        assert features["host_files"] and features["host_git"] and features["host_terminal"]
+        thread = await api.post("/api/threads", json={})
+        assert thread.status_code == 200, thread.text
+        prefix = f"/api/threads/{thread.json()['thread_id']}"
+        assert (await api.get(prefix + "/browser")).json()["status"] == "disabled"
+        capture = prefix + "/host-file-captures"
+        async with httpx.AsyncClient(transport=api._transport, base_url=api.base_url) as unsigned:
+            assert (await unsigned.post(issue, json={})).status_code == 401
+            assert (await unsigned.get("/api/host/files/transfer")).status_code == 401
+
+            async def request_url(path: Path) -> tuple[dict[str, str], str]:
+                info = await api.get("/api/host/files/info", params={"path": str(path)})
+                assert info.status_code == 200, info.text
+                body = {"path": str(path), "expected_revision": info.json()["entry"]["revision"]}
+                issued = await api.post(issue, json={**body, "disposition": "inline"})
+                assert issued.status_code == 200, issued.text
+                return body, issued.json()["url"]
+
+            body, url = await request_url(media)
+            assert set(parse_qs(urlsplit(url).query)) == {"token"}
+            token = parse_qs(urlsplit(url).query)["token"][0]
+            assert (await unsigned.get(url, headers={"Origin": "https://untrusted.invalid"})).status_code == 403
+            assert (
+                await api.post(issue, json=body, headers={"Origin": "https://untrusted.invalid"})
+            ).status_code == 403
+            assert (await unsigned.put(url)).status_code == 401
+            assert (
+                await unsigned.get("/api/host/files", params={"path": str(media.parent), "token": token})
+            ).status_code == 401
+            assert (await unsigned.get(url + "x")).status_code == 401
+
+            for header, expected, content in (
+                ("bytes=0-3", f"bytes 0-3/{len(data)}", b"HEAD"),
+                ("bytes=-4", f"bytes 6-9/{len(data)}", b"TAIL"),
+                ("bytes=6-", f"bytes 6-9/{len(data)}", b"TAIL"),
+            ):
+                response = await unsigned.get(url, headers={"Range": header})
+                assert response.status_code == 206 and response.content == content
+                assert response.headers["content-range"] == expected
+                assert response.headers["content-type"] == "video/mp4"
+                assert response.headers["content-disposition"].startswith("inline;")
+                assert response.headers["cache-control"] == "no-store"
+            head = await unsigned.head(url, headers={"Range": "bytes=0-3"})
+            assert head.status_code == 200 and head.content == b""
+            assert head.headers["content-length"] == str(len(data))
+            assert head.headers["etag"] == f'"{body["expected_revision"]}"'
+            invalid = await unsigned.get(url, headers={"Range": f"bytes={len(data)}-"})
+            assert invalid.status_code == 416 and invalid.headers["content-range"] == f"bytes */{len(data)}"
+            conditional = await unsigned.get(url, headers={"Range": "bytes=0-3", "If-Range": '"other-revision"'})
+            assert conditional.status_code == 200 and conditional.content == data
+            assert (
+                await unsigned.get(url, headers={"Range": "bytes=0-3", "If-Range": head.headers["etag"]})
+            ).status_code == 206
+
+            media.write_bytes(data + b" changed")
+            assert (await unsigned.head(url)).status_code == 409
+            assert (await api.post(issue, json={**body, "disposition": "inline"})).status_code == 409
+            assert (await api.post(capture, json=body)).status_code == 409
+            with media.open("wb") as file:
+                file.truncate(11 * 1024 * 1024)
+            large_body, _ = await request_url(media)
+            assert (await api.post(capture, json=large_body)).status_code == 413
+
+            html_body, document = await request_url(html)
+            detached = await unsigned.get(document)
+            assert detached.status_code == 200 and detached.content == html.read_bytes()
+            assert detached.headers["content-disposition"].startswith("attachment;")
+            assert detached.headers["content-type"] == "application/octet-stream"
+            assert "sandbox" in detached.headers["content-security-policy"]
+            first = await api.put("/api/host/files/text", json={**html_body, "text": "updated"})
+            assert first.status_code == 200, first.text
+            assert (await api.put("/api/host/files/text", json={**html_body, "text": "stale"})).status_code == 409
+            updated = await api.post(capture, json={**html_body, "expected_revision": first.json()["revision"]})
+            assert updated.status_code == 200, updated.text
+            assert "updated" in updated.json()["prompt_text"]
+
+        for method, status in (("GET", 404), ("HEAD", 405)):
+            assert (
+                await api.request(method, "/api/host/files/content", params={"path": str(media)})
+            ).status_code == status
+        uploaded = await api.put("/api/host/files/content", params={"path": str(media)}, content=data)
+        assert uploaded.status_code == 409  # existing destination requires its revision
+        target = media.with_name("uploaded.bin")
+        uploaded = await api.put("/api/host/files/content", params={"path": str(target)}, content=data)
+        assert uploaded.status_code == 200, uploaded.text
+        transferred = await api.post(
+            issue,
+            json={"path": str(target), "expected_revision": uploaded.json()["revision"], "disposition": "attachment"},
+        )
+        assert transferred.status_code == 200, transferred.text
+        assert (await api.get(transferred.json()["url"])).content == data
+        listing = await api.get("/api/host/files", params={"path": str(target.parent), "limit": 1})
+        assert listing.status_code == 200, listing.text
+        page = listing.json()
+        following = await api.get(
+            "/api/host/files",
+            params={
+                "path": str(target.parent),
+                "limit": 1,
+                "offset": page["next_offset"],
+                "revision": page["directory"]["revision"],
+            },
+        )
+        assert following.status_code == 200 and following.json()["entries"] != page["entries"]
+        moved = await api.post(
+            "/api/host/files/move",
+            json={
+                "path": str(target),
+                "destination": str(target.with_name("moved.bin")),
+                "expected_revision": uploaded.json()["revision"],
+            },
+        )
+        assert moved.status_code == 200, moved.text
+        deleted = await api.post(
+            "/api/host/files/delete", json={"path": moved.json()["path"], "expected_revision": moved.json()["revision"]}
+        )
+        assert deleted.status_code == 200 and deleted.json()["removed_entries"] == 1
+
+
+@pytest.mark.usefixtures("migrated_databases")
+async def test_transfer_listener_closes_open_file_on_real_client_disconnect(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import httpx
+    from a13n_harness_ui.app import HarnessUiApp
+    from a13n_harness_ui.host_files import FileStream
+    from anyio import Event, fail_after, sleep_forever
+
+    from .protocol_test_support import listener
+
+    path = tmp_path / "clip.mp4"
+    path.write_bytes(b"a" * (FILE_CHUNK_BYTES + 1))
+    reading_next, closed = Event(), Event()
+    read = HarnessUiApp.read_host_file_stream
+    close = FileStream.close
+    interrupted: FileStream | None = None
+
+    async def gated_read(self, opened: FileStream, offset: int, count: int) -> bytes:
+        nonlocal interrupted
+        if offset:
+            interrupted = opened
+            reading_next.set()
+            await sleep_forever()
+        return await read(self, opened, offset, count)
+
+    async def observe_close(self: FileStream) -> None:
+        await close(self)
+        if self is interrupted:
+            closed.set()
+
+    monkeypatch.setattr(HarnessUiApp, "read_host_file_stream", gated_read)
+    monkeypatch.setattr(FileStream, "close", observe_close)
+    async with listener(tmp_path) as (origin, _):
+        async with httpx.AsyncClient(
+            base_url=origin, headers={"Authorization": "Bearer test-only-key"}, trust_env=False
+        ) as api:
+            info = await api.get("/api/host/files/info", params={"path": str(path)})
+            assert info.status_code == 200, info.text
+            access = await api.post(
+                "/api/host/files/transfers",
+                json={
+                    "path": str(path),
+                    "expected_revision": info.json()["entry"]["revision"],
+                    "disposition": "inline",
+                },
+            )
+            assert access.status_code == 200, access.text
+            with fail_after(10):
+                async with api.stream("GET", access.json()["url"]) as response:
+                    assert response.status_code == 200
+                    assert (await anext(response.aiter_bytes()))[:1] == b"a"
+                    await reading_next.wait()
+                await closed.wait()
+            assert isinstance(interrupted, FileStream) and interrupted.stream.closed

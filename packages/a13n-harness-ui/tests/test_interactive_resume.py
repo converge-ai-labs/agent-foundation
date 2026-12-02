@@ -478,11 +478,6 @@ async def test_resume_browser_end_to_end_with_saved_execution(tmp_path: Path, mo
         calls.append(messages)
         yield "The saved answer to find"
 
-    async def until(predicate):
-        async with asyncio.timeout(5):
-            while not predicate():
-                await asyncio.sleep(0.01)
-
     monkeypatch.setattr(
         runtime, "SubscriptionCodexModel", lambda *args, **kwargs: FunctionModel(stream_function=stream)
     )
@@ -505,9 +500,21 @@ async def test_resume_browser_end_to_end_with_saved_execution(tmp_path: Path, mo
         with create_pipe_input() as pipe, create_app_session(input=pipe, output=DummyOutput()):
             shell = CliShell(CliRequest(), directory=tmp_path, status=backend.status)
             shell.backend = backend
+            rendered = asyncio.Event()
+
+            def observe_render(_application):
+                rendered.set()
+
+            async def until(predicate):
+                async with asyncio.timeout(5):
+                    while not predicate():
+                        await rendered.wait()
+                        rendered.clear()
+
+            shell.app.after_render += observe_render
             terminal = asyncio.create_task(shell.app.run_async())
             try:
-                await until(lambda: shell.app.is_running)
+                await rendered.wait()
                 shell.open_resume()
                 await until(lambda: shell.resume_browser.selected is not None)
                 browser = shell.resume_browser

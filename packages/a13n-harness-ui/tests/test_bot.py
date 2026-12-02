@@ -7,6 +7,7 @@ import pytest
 from a13n_harness_ui.app import open_harness_ui_app
 from a13n_harness_ui.bot_models import BOT_THREAD_ID, BotInput, BotSubmit
 from a13n_harness_ui.errors import HarnessUiError
+from a13n_harness_ui.storage import open_local_store
 from anyio import fail_after, sleep
 
 from .test_app import _CompletedReconstructor, _settings
@@ -125,42 +126,50 @@ async def test_heartbeat_is_coalesced_text_is_visible_and_pause_still_allows_cha
 
 @pytest.mark.parametrize("state", ["dispatching", "admitted"])
 async def test_pending_limit_includes_active_inputs_and_allows_idempotent_retry(tmp_path: Path, state) -> None:
-    root = _write_configuration(tmp_path)
-    async with open_harness_ui_app(_settings(tmp_path / "data"), configuration_path=root, host_mode="webui") as app:
-        bot = await ready(app)
-        async with bot._settlement_lock:
-            repository = app._store.bot
-            active = await repository.retain(
+    async with open_local_store(_settings(tmp_path / "data").storage) as store:
+        repository = store.bot
+        active = await repository.retain(
+            BotInput(input_id="active", source="user", text="In progress", created_at=datetime.now(UTC), state=state)
+        )
+        for index in range(15):
+            await repository.retain(
                 BotInput(
-                    input_id="active", source="user", text="In progress", created_at=datetime.now(UTC), state=state
+                    input_id=f"queued-{index}", source="user", text=f"Message {index}", created_at=datetime.now(UTC)
                 )
             )
-            for index in range(15):
-                await repository.retain(
-                    BotInput(
-                        input_id=f"queued-{index}", source="user", text=f"Message {index}", created_at=datetime.now(UTC)
-                    )
-                )
-            overflow = BotInput(input_id="overflow", source="user", text="One more", created_at=datetime.now(UTC))
-            with pytest.raises(HarnessUiError) as error:
-                await repository.retain(overflow)
-            assert error.value.code == "bot_input_full"
-            assert await repository.retain(active) == active
-            assert len(await repository.inputs(pending_only=True)) == 16
-            await repository.save_input(active.model_copy(update={"state": "completed"}))
-            assert await repository.retain(overflow) == overflow
-            assert len(await repository.inputs(pending_only=True)) == 16
+        overflow = BotInput(input_id="overflow", source="user", text="One more", created_at=datetime.now(UTC))
+        with pytest.raises(HarnessUiError) as error:
+            await repository.retain(overflow)
+        assert error.value.code == "bot_input_full"
+        assert await repository.retain(active) == active
+        assert len(await repository.inputs(pending_only=True)) == 16
+        await repository.save_input(active.model_copy(update={"state": "completed"}))
+        assert await repository.retain(overflow) == overflow
+        assert len(await repository.inputs(pending_only=True)) == 16
 
 
 @pytest.mark.parametrize("retained_state", ["queued", "dispatching", "admitted"])
-async def test_restart_never_replays_uncertain_input(tmp_path: Path, retained_state) -> None:
-    root = _write_configuration(tmp_path)
-    async with open_harness_ui_app(_settings(tmp_path / "data"), configuration_path=root, host_mode="webui") as app:
-        await ready(app)
-        await app._threads.bot_thread()
-        state = await app._store.bot.state()
-        await app._store.bot.save_state(state.model_copy(update={"activated": True}))
-        await app._store.bot.retain(
+async def test_restart_never_replays_uncertain_input(tmp_path: Path, retained_state, monkeypatch) -> None:
+    from unittest.mock import AsyncMock, Mock
+
+    from a13n_harness_ui.bot import BotController
+    from a13n_harness_ui.composition import AgentCompositionResolver, CompositionAcceptanceService
+    from a13n_harness_ui.configuration import load_harness_ui_configuration
+    from a13n_harness_ui.extensions import HarnessUiExtensionCatalog
+    from a13n_harness_ui.live import HarnessUiSummaryHub
+    from a13n_harness_ui.root_run import RootRunCoordinator
+    from a13n_harness_ui.thread_files import ThreadFiles
+    from a13n_harness_ui.thread_projection import ThreadProjectionService
+    from a13n_harness_ui.thread_service import ThreadService
+    from anyio import Event, create_task_group
+
+    source = await load_harness_ui_configuration(_write_configuration(tmp_path))
+    async with open_local_store(_settings(tmp_path / "data").storage) as store:
+        configurations = CompositionAcceptanceService(store, AgentCompositionResolver(HarnessUiExtensionCatalog()))
+        await configurations.accept(source, expected_current_digest=None)
+        state = await store.bot.state()
+        await store.bot.save_state(state.model_copy(update={"activated": True}))
+        await store.bot.retain(
             BotInput(
                 input_id="uncertain",
                 source="user",
@@ -170,13 +179,36 @@ async def test_restart_never_replays_uncertain_input(tmp_path: Path, retained_st
                 receipt_id="receipt-lost",
             )
         )
-    async with open_harness_ui_app(_settings(tmp_path / "data"), configuration_path=root, host_mode="webui") as app:
-        bot = await ready(app)
-        item = await consumed(app, "uncertain")
-        assert item.state == "interrupted"
-        snapshot = await bot.snapshot()
-        assert snapshot.state.paused and snapshot.state.last_error
-        assert await app._root_runs.active(BOT_THREAD_ID) is None
+        runs = Mock(spec_set=RootRunCoordinator)
+        runs.active.return_value = None
+        bot = BotController(
+            store=store,
+            threads=Mock(spec_set=ThreadService),
+            configurations=configurations,
+            runs=runs,
+            projections=Mock(spec_set=ThreadProjectionService),
+            summaries=HarnessUiSummaryHub(epoch="test-epoch"),
+            files=ThreadFiles(store.layout.root),
+            prepare_input=AsyncMock(),
+        )
+        recovered = Event()
+
+        async def startup_complete():
+            recovered.set()
+
+        monkeypatch.setattr(bot, "introduce_workspace", startup_complete)
+        async with create_task_group() as tasks:
+            tasks.start_soon(bot.run, True)
+            with fail_after(10):
+                await recovered.wait()
+            await bot.deliver_automatic_inputs()
+            item = await store.bot.get_input("uncertain")
+            assert item is not None and item.state == "interrupted"
+            snapshot = await bot.snapshot()
+            assert snapshot.state.paused and snapshot.state.last_error
+            assert snapshot.operation is None
+            runs.submit_prompt.assert_not_awaited()
+            tasks.cancel_scope.cancel()
 
 
 async def test_bot_rejects_ordinary_nonhuman_wakes_and_terminal_has_no_bot(tmp_path: Path) -> None:
