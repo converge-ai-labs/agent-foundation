@@ -13,6 +13,12 @@ from a13n_service.resources.environment_instances.tables import EnvironmentRow
 
 EDITABLE_KINDS = frozenset({"composer", "finding"})
 MODEL_SETTINGS = frozenset({"thinking", "max_tokens", "temperature", "top_p"})
+COMPOSER_ENVIRONMENT_FIELDS = (
+    "default_environment_id",
+    "default_environment_template_id",
+    "lazy_environment",
+    "default_session_configuration",
+)
 
 
 def editable(head: AgentRow) -> bool:
@@ -39,7 +45,7 @@ async def validate_edit(session: AsyncSession, head: AgentRow | None, config: Ag
     previous = stored.read(AgentConfig, base.config, kind=base.KIND, id=base.id)
     allowed = {"model", "model_settings", "instructions"}
     if head.preset_kind == "composer":
-        allowed.update({"default_environment_id", "default_environment_template_id"})
+        allowed.update(COMPOSER_ENVIRONMENT_FIELDS)
         if config.default_environment_id and config.default_environment_id != previous.default_environment_id:
             kind = await session.scalar(
                 select(EnvironmentRow.kind).where(

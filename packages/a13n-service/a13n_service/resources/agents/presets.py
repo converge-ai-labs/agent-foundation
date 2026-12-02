@@ -101,10 +101,7 @@ async def prepare_in_session(
         config = config.model_copy(update={"model_settings": settings, "instructions": held.instructions})
         if kind == "composer":
             config = config.model_copy(
-                update={
-                    "default_environment_id": held.default_environment_id,
-                    "default_environment_template_id": held.default_environment_template_id,
-                }
+                update={field: getattr(held, field) for field in preset_edits.COMPOSER_ENVIRONMENT_FIELDS}
             )
         if config == held:
             return agent_view(head)

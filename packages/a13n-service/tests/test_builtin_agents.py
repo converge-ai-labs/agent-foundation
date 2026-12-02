@@ -164,7 +164,11 @@ async def test_tool_definition_updates_are_automatic_for_finding_and_candidates_
     head, path, original = await prepared(service, endpoint)
     config = {**original["config"], "model_settings": {"max_tokens": 1536}, "instructions": "Keep this."}
     if endpoint == "agent-composer":
-        config["default_environment_template_id"] = service.skill_template_id
+        config.update(
+            default_environment_template_id=service.skill_template_id,
+            lazy_environment="warmup",
+            default_session_configuration={"working_directory": "/project"},
+        )
     saved = await service.client.post(
         f"{path}/revisions",
         json={"config": config},
@@ -172,21 +176,25 @@ async def test_tool_definition_updates_are_automatic_for_finding_and_candidates_
     )
     assert saved.status_code == 201, saved.text
     definition = module.configuration
-    monkeypatch.setattr(
-        module, "configuration", lambda model: definition(model).model_copy(update={"lazy_environment": False})
-    )
+    monkeypatch.setattr(module, "configuration", lambda model: definition(model).model_copy(update={"summarize": True}))
     refreshed, _, current = await prepared(service, endpoint)
     if endpoint == "agent-composer":
         assert current == saved.json()
     else:
         assert current["id"] != saved.json()["id"]
-        assert current["config"]["lazy_environment"] is False
+        assert current["config"]["summarize"] is True
         assert current["config"]["instructions"] == "Keep this."
     versions = (await service.client.get(f"{path}/revisions")).json()["items"]
     assert len(versions) == 3
     candidate = versions[0]
     assert candidate["config"]["default_environment_template_id"] == config.get("default_environment_template_id")
-    assert candidate["config"]["lazy_environment"] is False
+    assert candidate["config"]["summarize"] is True
+    assert candidate["config"]["lazy_environment"] == config["lazy_environment"]
+    assert candidate["config"].get("default_session_configuration") == saved.json()["config"].get(
+        "default_session_configuration"
+    )
+    if endpoint == "agent-composer":
+        assert candidate["config"]["default_session_configuration"]["working_directory"] == "/project"
     assert candidate["config"]["model_settings"] == {"max_tokens": 1536}
     assert candidate["config"]["instructions"] == "Keep this."
     again, _, _ = await prepared(service, endpoint)
@@ -244,7 +252,7 @@ async def test_composer_default_instance_requires_a_shared_target_and_can_be_cle
     with patch.object(
         composer,
         "configuration",
-        side_effect=lambda model: official(model).model_copy(update={"lazy_environment": False}),
+        side_effect=lambda model: official(model).model_copy(update={"summarize": True}),
     ):
         current, _, revision = await prepared(service, "agent-composer")
         assert revision["id"] == saved.json()["id"]
@@ -257,12 +265,17 @@ async def test_composer_default_instance_requires_a_shared_target_and_can_be_cle
         assert skipped["run"]["environment_mounts"] == []
 
     finding, path, original = await prepared(service, "finding-agent")
-    refused = await service.client.post(
-        f"{path}/revisions",
-        json={"config": {**original["config"], "default_environment_template_id": service.skill_template_id}},
-        headers={"If-Match": finding.headers["etag"]},
-    )
-    assert refused.status_code == 400 and "read-only" in refused.text
+    for field, value in (
+        ("default_environment_template_id", service.skill_template_id),
+        ("lazy_environment", "warmup"),
+        ("default_session_configuration", {"working_directory": "/project"}),
+    ):
+        refused = await service.client.post(
+            f"{path}/revisions",
+            json={"config": {**original["config"], field: value}},
+            headers={"If-Match": finding.headers["etag"]},
+        )
+        assert refused.status_code == 400 and "read-only" in refused.text
 
 
 async def test_waiting_resume_uses_current_official_guidance_and_frozen_supplement(
