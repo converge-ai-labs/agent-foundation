@@ -184,7 +184,7 @@ def test_tooling_suites_keep_one_ci_owner_and_release_manifest_inputs() -> None:
             workflow = yaml.safe_load((WORKFLOWS / name).read_text())
             for job in workflow["jobs"].values():
                 for step in job["steps"]:
-                    if f"scripts/tests/{test}" in step.get("run", ""):
+                    if f"scripts/tests/{test}" in step.get("run", "").split():
                         executions.append(name)
         assert executions == [owner]
     automation = yaml.safe_load((WORKFLOWS / "ci-automation.yml").read_text())
@@ -198,6 +198,8 @@ def test_tooling_suites_keep_one_ci_owner_and_release_manifest_inputs() -> None:
             ROOT / "Cargo.lock",
             ROOT / "crates/a13n-envd/Cargo.toml",
             ROOT / "scripts/tests/test_prepare_release_version.py",
+            ROOT / "examples/agent-app/pyproject.toml",
+            ROOT / "examples/plugins/pyproject.toml",
         ):
             assert any(path.relative_to(ROOT).full_match(pattern) for pattern in automation[True][event]["paths"])
     for workflow_name in (
@@ -222,7 +224,11 @@ def test_tooling_suites_keep_one_ci_owner_and_release_manifest_inputs() -> None:
 @pytest.mark.parametrize(
     "path,selected",
     [
-        ("Makefile", False),
+        ("Makefile", True),
+        ("packages/a13n-service/a13n_service/app.py", True),
+        ("packages/a13n-stream-protocol/a13n_stream_protocol/frames.py", True),
+        ("packages/a13n-logging/a13n_logging/__init__.py", True),
+        ("packages/a13n-envd-client/a13n_envd_client/requester.py", True),
         ("examples/mcp-apps/package-lock.json", True),
         ("examples/mcp-apps/app.js", True),
     ],
@@ -233,10 +239,141 @@ def test_examples_ci_selects_build_inputs_and_prepares_node(path: str, selected:
         assert any(Path(path).full_match(pattern) for pattern in workflow[True][event]["paths"]) == selected
     steps = workflow["jobs"]["examples"]["steps"]
     node = next(step for step in steps if step.get("uses", "").startswith("actions/setup-node@"))
-    gate = next(step for step in steps if step.get("run") == "make examples-check-all")
+    gate = next(step for step in steps if step.get("run") == "make -j4 --output-sync=target examples-check-all")
     assert node["with"]["node-version"] == "24"
     assert node["with"]["cache-dependency-path"] == "examples/mcp-apps/package-lock.json"
     assert steps.index(node) < steps.index(gate)
+
+
+def test_automation_selects_the_sandbox_and_impact_test_inputs() -> None:
+    workflow = yaml.safe_load((WORKFLOWS / "ci-automation.yml").read_text())
+    for event in ("pull_request", "push"):
+        patterns = workflow[True][event]["paths"]
+        for path in (
+            "deploy/docker/images/sandbox/entrypoint.sh",
+            "deploy/docker/images/sandbox/init-skills.sh",
+            "scripts/sandbox_smoke.py",
+            "scripts/tests/test_sandbox_init.py",
+            "scripts/tests/test_ci_inputs.py",
+        ):
+            assert any(Path(path).full_match(pattern) for pattern in patterns), path
+        for path in (
+            "scripts/tests/test_envd_ci_workflow.py",
+            "scripts/tests/test_install_envd.py",
+            "scripts/tests/test_image_workflows.py",
+        ):
+            assert not any(Path(path).full_match(pattern) for pattern in patterns), path
+    steps = workflow["jobs"]["release-tooling"]["steps"]
+    tests = next(step for step in steps if step.get("name") == "Test release tooling")
+    assert "scripts.run_python_tests --workers 3" in tests["run"]
+    assert "--junitxml=test-results/automation.xml --durations=20" == tests["env"]["PYTEST_ADDOPTS"]
+    upload = next(step for step in steps if step.get("name") == "Retain automation test reports")
+    assert upload["if"] == "always()"
+    assert upload["with"]["path"] == "test-results/"
+    smoke = next(step for step in steps if step.get("name") == "Smoke-test consumers with the published Harness pins")
+    assert "uv venv --python 3.13" in smoke["run"]
+    assert "uv pip install --no-sources" in smoke["run"]
+    assert '"$env_path/bin/$component" --help' in smoke["run"]
+    assert "import a13n_harness_ui.webui" in smoke["run"]
+
+
+@pytest.fixture(scope="module")
+def hygiene_checkout(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    repo = tmp_path_factory.mktemp("hygiene-checkout")
+
+    def git(*args: str) -> None:
+        subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
+
+    git("init", "--initial-branch=main")
+    git("config", "user.name", "Tests")
+    git("config", "user.email", "tests@example.com")
+    (repo / "uv.lock").write_text("base lock\n")
+    git("add", "uv.lock")
+    git("commit", "-m", "base")
+    return repo
+
+
+@pytest.mark.parametrize(
+    ("event", "path", "history", "full"),
+    [
+        ("pull_request", "docs/something.md", "complete", False),
+        ("pull_request", ".github/workflows/ci.yml", "complete", True),
+        ("pull_request", ".github/scripts/pr-change-rules.cjs", "complete", True),
+        ("pull_request", "uv.lock", "complete", True),
+        ("pull_request", "uv.lock", "renamed-lock", True),
+        ("pull_request", "examples/plugins/pyproject.toml", "complete", True),
+        ("pull_request", "packages/a13n-harness/a13n_harness/tools/new.py", "complete", True),
+        ("pull_request", "packages/a13n-service/tests/test_new.py", "complete", True),
+        ("pull_request", "docs/something.md", "head-only", True),
+        ("pull_request", "docs/something.md", "shallow", True),
+        ("pull_request", "docs/something.md", "wrong-parent", True),
+        ("pull_request", "docs/something.md", "missing-base", True),
+        ("push", "docs/something.md", "complete", True),
+        ("schedule", "docs/something.md", "complete", True),
+        ("workflow_dispatch", "docs/something.md", "complete", True),
+    ],
+)
+def test_repository_hygiene_full_gate_selection(
+    hygiene_checkout: Path, tmp_path: Path, event: str, path: str, history: str, full: bool
+) -> None:
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "clone", "-q", str(hygiene_checkout), repo], check=True)
+
+    def git(*args: str) -> str:
+        return subprocess.check_output(["git", *args], cwd=repo, text=True).strip()
+
+    git("config", "user.name", "Tests")
+    git("config", "user.email", "tests@example.com")
+    base = git("rev-parse", "HEAD")
+    git("switch", "-c", "pr")
+    if history == "renamed-lock":
+        git("mv", path, "unrelated.txt")
+    else:
+        target = repo / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("PR content\n")
+        git("add", "--", path)
+    git("commit", "-m", "pr")
+    head = git("rev-parse", "HEAD")
+    if history != "head-only":
+        git("switch", "main")
+        git("merge", "--no-ff", "pr", "-m", "PR merge")
+    if history == "shallow":
+        clone = tmp_path / "shallow"
+        subprocess.run(["git", "clone", "-q", "--depth=1", repo.as_uri(), clone], check=True)
+        repo = clone
+    if history == "wrong-parent":
+        head = base
+    if history == "missing-base":
+        base = ""
+
+    workflow = yaml.safe_load((WORKFLOWS / "ci.yml").read_text())
+    assert workflow[True]["schedule"]
+    steps = workflow["jobs"]["hygiene"]["steps"]
+    select = next(step for step in steps if step.get("id") == "validation")
+    output = tmp_path / "output"
+    subprocess.run(
+        ["bash", "-e", "-c", select["run"]],
+        cwd=repo,
+        env={**os.environ, "EVENT_NAME": event, "BASE_SHA": base, "HEAD_SHA": head, "GITHUB_OUTPUT": str(output)},
+        check=True,
+    )
+    assert output.read_text() == f"full={str(full).lower()}\n"
+
+
+def test_repository_hygiene_keeps_failure_reports_in_both_tiers() -> None:
+    workflow = yaml.safe_load((WORKFLOWS / "ci.yml").read_text())
+    steps = {step["name"]: step for step in workflow["jobs"]["hygiene"]["steps"]}
+    for lint, test, gate in (
+        ("make lint", "Test CI routing and failure propagation", "steps.validation.outputs.full != 'false'"),
+        ("make lint-hygiene", "Test failure propagation", "steps.validation.outputs.full == 'false'"),
+    ):
+        assert next(step for step in steps.values() if step.get("run") == lint)["if"] == gate
+        assert steps[test]["if"] == gate
+        assert "--junitxml=test-results/workflows.xml" in steps[test]["run"]
+    assert steps["Run repository hygiene checks"]["env"]["LINT_BASE"] == "${{ github.event.pull_request.base.sha }}"
+    assert "test_failure_report_contains_fixture_phase_and_captured_output" in steps["Test failure propagation"]["run"]
+    assert steps["Retain workflow test reports"]["if"] == "always()"
 
 
 def test_sandbox_dockerfile_keeps_container_ci_ownership() -> None:
