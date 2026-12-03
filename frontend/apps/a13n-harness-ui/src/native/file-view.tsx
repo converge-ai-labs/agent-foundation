@@ -3,6 +3,7 @@ import {
   useContext,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -72,6 +73,19 @@ export function FileView(props: FileViewProps) {
     </div>
   );
 }
+// Git counts LF boundaries; CodeMirror also splits standalone CRs.
+function editorLineForGitLine(text: string, target: number) {
+  let gitLine = 1;
+  let editorLine = 1;
+  for (let i = 0; i < text.length && gitLine < target; i++) {
+    if (text[i] === "\n") {
+      gitLine++;
+      editorLine++;
+    } else if (text[i] === "\r" && text[i + 1] !== "\n") editorLine++;
+  }
+  return editorLine;
+}
+
 function FileContent({
   toolbarHost,
   path,
@@ -134,6 +148,15 @@ function FileContent({
     refetchOnMount: "always",
   });
   const buffer = buffers.get(path);
+  const text = buffer?.observed.text;
+  const editorJump = useMemo(
+    () =>
+      lineJump &&
+      (text == null
+        ? lineJump
+        : { line: editorLineForGitLine(text, lineJump.line) }),
+    [lineJump, text],
+  );
   const hasContent = !!buffer;
   const editorReady = cursor !== undefined;
   useLayoutEffect(() => {
@@ -352,7 +375,7 @@ function FileContent({
                 value={buffer.observed.text ?? ""}
                 language="plain"
                 filename={path}
-                lineJump={lineJump}
+                lineJump={editorJump}
                 wrap={wrap}
                 position={buffer.position}
                 onPosition={(position) => {

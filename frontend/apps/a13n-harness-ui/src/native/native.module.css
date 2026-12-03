@@ -1236,26 +1236,249 @@
   color: light-dark(#b04444, #f1a3a3);
 }
 .patchEditor {
-  --diff-added: light-dark(#e8f3e9, #183629);
-  --diff-deleted: light-dark(#fbe9e9, #402525);
-  --diff-hunk: light-dark(#edf2f8, #232f40);
+  --diff-added: light-dark(#ebf5ec, #1d3429);
+  --diff-deleted: light-dark(#fbedee, #392628);
+  --diff-added-word: light-dark(#cce8d1, #294c39);
+  --diff-deleted-word: light-dark(#f2ced1, #533336);
+  --diff-hunk: light-dark(#edf2f8, #253040);
+  --diff-empty: color-mix(in srgb, var(--a13n-secondary) 8%, transparent);
   min-width: 0;
   background: var(--a13n-surface);
+  color: var(--a13n-text);
 }
-.patchEditor > p {
-  margin: 0;
-  padding: 8px 12px;
+.diffModeToggle [data-slot="toggle-group-item"] {
+  white-space: nowrap;
+}
+@media (pointer: coarse) {
+  .diffModeToggle [data-slot="toggle-group-item"] {
+    min-height: 44px;
+  }
+}
+.patchMetadata {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 16px;
+  padding: 4px 12px;
+  border-bottom: 1px solid var(--a13n-border-soft);
+  overflow-wrap: anywhere;
   color: var(--a13n-secondary);
+  font-size: var(--a13n-text-body);
 }
-.patchEditor :global(.cm-editor) {
-  height: auto;
+.diffColumns {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  font-family: var(--a13n-mono);
+  font-size: var(--harness-code-size, 12px);
+  line-height: var(--patch-row-height);
 }
-.patchEditor :global(.cm-editor) :global(.cm-scroller) {
-  /* The stream owns vertical scrolling; the patch owns horizontal scrolling. */
+.diffColumns[data-mode="split"] {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.diffColumn {
+  min-width: 0;
   overflow-x: auto;
   overflow-y: hidden;
   overscroll-behavior-x: contain;
-  overscroll-behavior-y: auto;
+  container-type: inline-size;
+}
+.diffColumn + .diffColumn {
+  border-left: 1px solid var(--a13n-border);
+}
+.diffColumn[data-locked],
+.diffGutter {
+  user-select: none;
+}
+.diffRows {
+  width: max-content;
+  min-width: max(100%, calc(var(--patch-line-width, 0ch) + 14ch));
+  isolation: isolate;
+}
+.diffRow,
+.diffEmptySide {
+  box-sizing: border-box;
+  height: var(--patch-row-height);
+}
+.diffRow {
+  --row-fill: var(--a13n-surface);
+  display: flex;
+  background: var(--row-fill);
+  white-space: pre;
+}
+.diffRow[data-kind="addition"],
+.diffRow[data-kind="deletion"] {
+  --syntax-text: light-dark(#1f2328, #e6e8ee);
+  --syntax-comment: light-dark(#485267, #b9bfd5);
+  --syntax-punctuation: light-dark(#4f5565, #c2c7d2);
+  --syntax-keyword: light-dark(#9c1450, #ff95be);
+  --syntax-call: light-dark(#6230c5, #d4adff);
+  --syntax-type: light-dark(#086456, #7be6d6);
+  --syntax-key: light-dark(#a3222d, #ffafb2);
+  --syntax-string: light-dark(#076034, #92e8ae);
+  --syntax-literal: light-dark(#945114, #ffc180);
+}
+.diffRow[data-kind="addition"] {
+  --row-fill: var(--diff-added);
+  --word-fill: var(--diff-added-word);
+}
+.diffRow[data-kind="deletion"] {
+  --row-fill: var(--diff-deleted);
+  --word-fill: var(--diff-deleted-word);
+}
+.diffRow[data-kind="hunk"] {
+  --row-fill: var(--diff-hunk);
+  border-block-start: 1px solid var(--a13n-border-soft);
+}
+.diffRow[data-kind="marker"] {
+  --row-fill: var(--diff-hunk);
+}
+.diffRow[data-selected] {
+  --row-fill: color-mix(in srgb, var(--a13n-signal) 19%, var(--a13n-surface));
+}
+.diffGutter {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  border: 0;
+  border-right: 1px solid var(--a13n-border-soft);
+  margin: 0;
+  padding: 0 0 0 0.5ch;
+  background: var(--row-fill);
+  color: var(--a13n-secondary);
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+}
+.diffGutter:focus-visible {
+  outline: 1px solid var(--a13n-signal);
+  outline-offset: -1px;
+}
+.diffGutter:hover {
+  color: var(--a13n-text);
+}
+.diffGutter > span {
+  min-width: 4.5ch;
+  text-align: end;
+  padding-inline-end: 0.75ch;
+}
+.diffGutter > .diffSign {
+  min-width: 1.75ch;
+  text-align: center;
+  padding: 0;
+}
+.diffCode {
+  display: block;
+  flex: 1;
+  padding-inline: 1ch;
+  font: inherit;
+  tab-size: 4;
+  cursor: text;
+}
+.diffCode [data-emphasis] {
+  background: var(--word-fill);
+  border-radius: 2px;
+}
+.diffCode [data-syntax="text"] {
+  color: var(--syntax-text);
+}
+.diffCode [data-syntax="comment"] {
+  color: var(--syntax-comment);
+}
+.diffCode [data-syntax="punctuation"] {
+  color: var(--syntax-punctuation);
+}
+.diffCode [data-syntax="keyword"] {
+  color: var(--syntax-keyword);
+}
+.diffCode [data-syntax="call"] {
+  color: var(--syntax-call);
+}
+.diffCode [data-syntax="type"] {
+  color: var(--syntax-type);
+}
+.diffCode [data-syntax="key"] {
+  color: var(--syntax-key);
+}
+.diffCode [data-syntax="string"] {
+  color: var(--syntax-string);
+}
+.diffCode [data-syntax="literal"] {
+  color: var(--syntax-literal);
+}
+.diffHunk,
+.diffMarker {
+  position: sticky;
+  left: 0;
+  max-width: 100cqw;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding-inline: 1ch;
+  color: var(--a13n-secondary);
+  background: var(--row-fill);
+}
+.diffHunk {
+  padding-inline: 12px;
+}
+.diffHunk > span {
+  color: var(--a13n-text);
+  font-weight: 500;
+}
+.diffEmptySide {
+  background: repeating-linear-gradient(
+    135deg,
+    transparent 0 5px,
+    var(--diff-empty) 5px 6px
+  );
+}
+@media (forced-colors: active) {
+  .diffCode [data-emphasis] {
+    text-decoration: underline;
+  }
+  .diffRow[data-selected] {
+    outline: 1px solid Highlight;
+    outline-offset: -1px;
+  }
+}
+.patchFind {
+  position: absolute;
+  inset-block-start: 100%;
+  inset-inline-end: 8px;
+  z-index: 2;
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  width: max-content;
+  max-width: calc(100% - 16px);
+  padding: 4px;
+  border: 1px solid var(--a13n-border);
+  border-radius: 8px;
+  background: var(--a13n-elevated);
+  box-shadow: var(--a13n-shadow-floating);
+}
+.patchFind > [data-slot="input-control"] {
+  width: 18ch;
+  min-width: 10ch;
+  flex: 1 1 auto;
+}
+.patchFind > button,
+.patchFind > [role="status"] {
+  flex-shrink: 0;
+}
+.patchFind > [role="status"] {
+  padding-inline: 4px;
+  color: var(--a13n-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.diffRow[data-find-match] {
+  box-shadow: inset 0 0 0 1px var(--a13n-signal);
+}
+@media (forced-colors: active) {
+  .diffRow[data-find-match] {
+    outline: 1px solid Highlight;
+    outline-offset: -1px;
+  }
 }
 .diffCaptureAction {
   display: inline-flex;
@@ -1268,14 +1491,15 @@
   color: var(--a13n-secondary);
   overflow-wrap: anywhere;
 }
-.patchEditor :global(.cm-tooltip).diffSelectionTooltip {
-  z-index: 2;
-  display: inline-flex;
+.diffSelectionTooltip {
+  position: fixed;
+  z-index: 5;
+  display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 4px;
   width: max-content;
-  max-width: min(320px, calc(100vw - 16px));
+  max-width: min(300px, calc(100vw - 16px));
   padding: 4px;
   border: 1px solid var(--a13n-border);
   border-radius: 8px;
@@ -1283,12 +1507,10 @@
   color: var(--a13n-text);
   box-shadow: var(--a13n-shadow-floating);
 }
-.diffSelectionTooltip > div {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 4px;
-  min-width: 0;
+.diffSelectionTooltip small {
+  flex-basis: 100%;
+  padding-inline: 6px;
+  color: var(--a13n-secondary);
 }
 
 .patchEditor,

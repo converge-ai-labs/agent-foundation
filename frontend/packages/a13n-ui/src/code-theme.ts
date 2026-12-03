@@ -68,8 +68,8 @@ function codeTheme(name: string, type: "light" | "dark", palette: Palette) {
   };
 }
 
-export const codeThemes = {
-  light: codeTheme("a13n-light", "light", {
+const palettes = {
+  light: {
     text: "#1f2328",
     comment: "#8b8fa3",
     punctuation: "#6b7080",
@@ -79,8 +79,8 @@ export const codeThemes = {
     key: "#e5484d",
     string: "#10994c",
     literal: "#e8590c",
-  }),
-  dark: codeTheme("a13n-dark", "dark", {
+  },
+  dark: {
     text: "#e6e8ee",
     comment: "#6f7488",
     punctuation: "#9aa0ad",
@@ -90,8 +90,36 @@ export const codeThemes = {
     key: "#ff7a7f",
     string: "#4ade80",
     literal: "#ff9f43",
-  }),
+  },
+} satisfies Record<"light" | "dark", Palette>;
+
+export const codeThemes = {
+  light: codeTheme("a13n-light", "light", palettes.light),
+  dark: codeTheme("a13n-dark", "dark", palettes.dark),
 };
+
+export const codeTokenRoles = [
+  "text",
+  "comment",
+  "punctuation",
+  "keyword",
+  "call",
+  "type",
+  "key",
+  "string",
+  "literal",
+] as const satisfies readonly (keyof Palette)[];
+
+export const codeTokenColors = codeTokenRoles.map(
+  (role) => [palettes.light[role], palettes.dark[role]] as const,
+);
+
+export const codeTokenVariables = Object.fromEntries(
+  codeTokenRoles.map((role, i) => {
+    const [light, dark] = codeTokenColors[i]!;
+    return [`--syntax-${role}`, `light-dark(${light}, ${dark})`];
+  }),
+);
 
 // Labels for untitled fences; plain text and output keep a bare frame.
 export const languageTitles: Record<string, string> = {

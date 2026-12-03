@@ -6,60 +6,68 @@ import {
   type ViewUpdate,
 } from "@codemirror/view";
 import { StateEffect } from "@codemirror/state";
+import { codeTokenRoles, codeTokenVariables } from "a13n-ui/code-theme";
 import { fileLanguage } from "./file-language";
-import type { TokenRange } from "./file-highlight.worker";
+import { highlightService } from "./highlight-service";
+
 const painted = StateEffect.define<DecorationSet>();
-// Keep CodeMirror's selection, search and viewport. Paint the reviewed source
-// with the same TextMate grammars and shared themes as documentation fences.
+const syntaxTheme = EditorView.baseTheme({
+  "&": codeTokenVariables,
+  ...Object.fromEntries(
+    codeTokenRoles.map((role) => [
+      `.syntax-${role}`,
+      { color: `var(--syntax-${role})` },
+    ]),
+  ),
+});
+
+// CodeMirror owns file editing and selection. The shared worker only paints text.
 export function fileHighlighting(path: string) {
-  return ViewPlugin.fromClass(
-    class {
-      decorations = Decoration.none;
-      worker?: Worker;
-      request = 0;
-      constructor(readonly view: EditorView) {
-        this.highlight();
-      }
-      highlight() {
-        const doc = this.view.state.doc,
-          language = fileLanguage(path, doc.line(1).text);
-        if (!language || typeof Worker === "undefined") return;
-        this.worker ??= new Worker(
-          new URL("./file-highlight.worker.ts", import.meta.url),
-          { type: "module" },
-        );
-        this.worker.onmessage = ({
-          data,
-        }: {
-          data: { id: number; tokens: TokenRange[] };
-        }) => {
-          if (data.id !== this.request || this.view.state.doc !== doc) return;
-          const marks = data.tokens.map(([from, to, light, dark]) =>
-            Decoration.mark({
-              attributes: { style: `color:light-dark(${light},${dark})` },
-            }).range(from, to),
-          );
-          this.view.dispatch({ effects: painted.of(Decoration.set(marks)) });
-        };
-        this.worker.postMessage({
-          id: ++this.request,
-          language,
-          code: doc.toString(),
-        });
-      }
-      update(update: ViewUpdate) {
-        if (update.docChanged) {
-          this.decorations = Decoration.none;
+  return [
+    syntaxTheme,
+    ViewPlugin.fromClass(
+      class {
+        decorations = Decoration.none;
+        cancel?: () => void;
+        timer?: ReturnType<typeof setTimeout>;
+        constructor(readonly view: EditorView) {
           this.highlight();
         }
-        for (const tr of update.transactions)
-          for (const e of tr.effects)
-            if (e.is(painted)) this.decorations = e.value;
-      }
-      destroy() {
-        this.worker?.terminate();
-      }
-    },
-    { decorations: (v) => v.decorations },
-  );
+        highlight() {
+          const doc = this.view.state.doc;
+          const language = fileLanguage(path, doc.line(1).text);
+          if (!language || typeof Worker === "undefined") return;
+          this.cancel = highlightService.request(
+            { language, code: doc.toString(), priority: 3 },
+            (tokens) => {
+              if (this.view.state.doc !== doc) return;
+              const marks = tokens.map(([from, to, role]) =>
+                Decoration.mark({
+                  class: `syntax-${codeTokenRoles[role]}`,
+                }).range(from, to),
+              );
+              this.view.dispatch({
+                effects: painted.of(Decoration.set(marks)),
+              });
+            },
+          );
+        }
+        update(update: ViewUpdate) {
+          if (update.docChanged) {
+            this.decorations = Decoration.none;
+            this.destroy();
+            this.timer = setTimeout(() => this.highlight(), 90);
+          }
+          for (const tr of update.transactions)
+            for (const effect of tr.effects)
+              if (effect.is(painted)) this.decorations = effect.value;
+        }
+        destroy() {
+          clearTimeout(this.timer);
+          this.cancel?.();
+        }
+      },
+      { decorations: (view) => view.decorations },
+    ),
+  ];
 }
