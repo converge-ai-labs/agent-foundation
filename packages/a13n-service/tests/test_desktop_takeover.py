@@ -15,8 +15,11 @@ from a13n_service.runs.environments.desktop.tables import DesktopBlockedRow
 from sqlalchemy import select
 
 from . import environments_support as support
+
+# These tests drive attempts and handback delivery themselves; reuse the desktop app without control sweeps.
 from .test_desktop_control import begin
 from .test_desktop_control import desktop as desktop
+from .test_desktop_control import service as service
 
 pytestmark = pytest.mark.anyio
 
