@@ -9,7 +9,7 @@ import {
 } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Button } from "a13n-ui";
-import { Check } from "@phosphor-icons/react";
+import { ChatCircleText, Check } from "@phosphor-icons/react";
 import { ComposerDrafts } from "../conversations/composer";
 import { attachmentSelections } from "../conversations/inline-attachments";
 import { result, type Schema, type Transport } from "../transport/client";
@@ -162,6 +162,7 @@ type DiffCaptureProps = {
   range?: LineRange;
   selectionKey?: string;
   title?: string;
+  iconOnly?: boolean;
   onError?: (error: unknown) => void;
   onAdded?: () => void;
 };
@@ -189,6 +190,7 @@ function DiffCaptureButton({
   disabled,
   range,
   title,
+  iconOnly = false,
   onError,
   onAdded,
 }: DiffCaptureProps) {
@@ -209,20 +211,30 @@ function DiffCaptureButton({
   return (
     <div className={styles.diffCaptureAction}>
       <Button
-        size="sm"
+        size={iconOnly ? "icon-sm" : "sm"}
         variant="ghost"
-        title={title}
+        aria-label={iconOnly ? t("Add to chat") : undefined}
+        title={title ?? (iconOnly ? t("Add to chat") : undefined)}
         disabled={disabled || pending}
         loading={pending}
         onClick={() => void handleCapture()}
       >
-        {added ? (
+        {iconOnly ? (
+          added ? (
+            <Check aria-hidden />
+          ) : (
+            <ChatCircleText aria-hidden />
+          )
+        ) : added ? (
           <>
             <Check aria-hidden />
             {t("Added")}
           </>
         ) : (
-          t("Add to chat")
+          <>
+            <ChatCircleText aria-hidden />
+            {t("Add to chat")}
+          </>
         )}
       </Button>
       <span role="status" className={styles.srOnly}>
@@ -269,6 +281,7 @@ export function CaptureContext({
         onClick={() => void capture(range)}
         loading={pending}
       >
+        {added ? <Check aria-hidden /> : <ChatCircleText aria-hidden />}
         {t("Add to chat")}
       </Button>
       {added && <small role="status">{t("Added to chat.")}</small>}

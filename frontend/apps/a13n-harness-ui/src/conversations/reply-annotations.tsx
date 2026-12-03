@@ -11,7 +11,7 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { Check, Trash } from "@phosphor-icons/react";
+import { ChatCircleText, Check, Trash } from "@phosphor-icons/react";
 import { Button, Popover, PopoverPopup } from "a13n-ui";
 import { useTranslation } from "../i18n";
 import type { ThreadDraft } from "./draft";
@@ -316,6 +316,7 @@ function SelectionPopup({
             onMouseDown={(e) => e.preventDefault()}
             onClick={onStart}
           >
+            <ChatCircleText aria-hidden />
             {t("Add to chat")}
           </Button>
         ) : (

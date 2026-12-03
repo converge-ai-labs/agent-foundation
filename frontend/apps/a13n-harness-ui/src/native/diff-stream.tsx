@@ -743,6 +743,7 @@ function DiffCard({
               source={{ diff: value }}
               threadId={threadId}
               disabled={disabled}
+              iconOnly
               title={t("Add full diff to chat")}
               onError={setCaptureError}
             />
