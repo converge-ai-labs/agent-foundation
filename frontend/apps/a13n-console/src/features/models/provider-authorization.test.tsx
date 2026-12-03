@@ -32,10 +32,12 @@ vi.mock("react-i18next", () => ({
 const provider = {
   id: "mprov_test",
   workspace_id: "ws_test",
+  type: "openai_chatgpt",
 } as Schema["Provider"];
 function mount(
   onSave = vi.fn(),
   method: Schema["AuthorizationStart"]["method"] = "manual_callback",
+  type = provider.type,
 ) {
   state.GET.mockResolvedValue({
     data: { state: "disconnected", provider_id: provider.id },
@@ -68,7 +70,7 @@ function mount(
           onSave();
         }}
       >
-        <ProviderAuthorization provider={provider} />
+        <ProviderAuthorization provider={{ ...provider, type }} />
       </form>
     </QueryClientProvider>,
   );
@@ -174,4 +176,37 @@ it("leaves authorization metadata readable but refuses viewer actions", async ()
   });
   expect((button as HTMLButtonElement).disabled).toBe(true);
   expect(state.POST).not.toHaveBeenCalled();
+});
+
+it("uses provider-neutral authorization copy for Google AI Plan", async () => {
+  mount(vi.fn(), "manual_callback", "google_ai_plan");
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Authorize" }));
+  const callback = await screen.findByLabelText("Complete callback URL");
+  expect(callback.getAttribute("placeholder")).toBeNull();
+  expect(screen.queryByText(/ChatGPT/)).toBeNull();
+});
+
+it("clears the consumed Google callback and offers fresh consent after a partial grant", async () => {
+  mount(vi.fn(), "manual_callback", "google_ai_plan");
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Authorize" }));
+  const callback = await screen.findByLabelText("Complete callback URL");
+  const status = {
+    state: "reauthentication_required",
+    message:
+      "Google did not grant full access. Sign in again and approve the Gemini permission.",
+  };
+  state.POST.mockResolvedValueOnce({ data: status });
+  state.GET.mockResolvedValue({ data: status });
+  fireEvent.change(callback, {
+    target: {
+      value: "http://127.0.0.1:1457/oauth2callback?code=used&state=first",
+    },
+  });
+  await user.click(screen.getByRole("button", { name: "Complete sign-in" }));
+  expect(await screen.findByText(status.message)).toBeTruthy();
+  expect(screen.queryByLabelText("Complete callback URL")).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Sign in again" }));
+  expect(state.POST.mock.calls[2][0]).toMatch(/\/authorize$/);
 });

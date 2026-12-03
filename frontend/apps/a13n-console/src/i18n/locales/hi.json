@@ -955,7 +955,7 @@
   "Choose a model available to this provider, or enter a model ID.": "इस प्रदाता के पास उपलब्ध कोई मॉडल चुनें, या मॉडल ID दर्ज करें।",
   "Use another ChatGPT account": "दूसरे ChatGPT खाते का उपयोग करें",
   "Local tokens were cleared. Manage remote access in ChatGPT settings.": "लोकल टोकन हटा दिए गए। रिमोट एक्सेस को ChatGPT सेटिंग्स में प्रबंधित करें।",
-  "Create a workspace-shared provider, then sign in with ChatGPT.": "वर्कस्पेस में साझा होने वाला प्रदाता बनाएँ, फिर ChatGPT से लॉग इन करें।",
+  "Create a workspace-shared provider, then authorize {{provider}}.": "वर्कस्पेस में साझा होने वाला प्रदाता बनाएँ, फिर {{provider}} को अधिकृत करें।",
   "Provider default": "प्रदाता डिफ़ॉल्ट",
   "Default (off)": "डिफ़ॉल्ट (बंद)",
   "Reasoning summary": "रीज़निंग सारांश",
@@ -5027,5 +5027,17 @@
   "Continue in the full conversation": "पूरी बातचीत में जारी रखें",
   "Reference sent with your message": "आपके संदेश के साथ भेजा जाने वाला संदर्भ",
   "Remove reference": "संदर्भ हटाएँ",
-  "Reference current page": "मौजूदा पेज का संदर्भ दें"
+  "Reference current page": "मौजूदा पेज का संदर्भ दें",
+  "Google OAuth client": "Google OAuth क्लाइंट",
+  "Client ID and secret": "क्लाइंट ID और सीक्रेट",
+  "Use an OAuth client approved by Google for AI Ultra. Clearing this pair restores the deployment default, if configured.": "AI Ultra के लिए Google से स्वीकृत OAuth क्लाइंट का उपयोग करें। इस जोड़ी को हटाने पर, कॉन्फ़िगर किया गया डिप्लॉयमेंट डिफ़ॉल्ट फिर से लागू होगा।",
+  "Use an OAuth client approved by Google for AI Ultra. Leave both fields blank to use the deployment default, if configured.": "AI Ultra के लिए Google से स्वीकृत OAuth क्लाइंट का उपयोग करें। कॉन्फ़िगर किया गया डिप्लॉयमेंट डिफ़ॉल्ट इस्तेमाल करने के लिए दोनों फ़ील्ड खाली छोड़ें।",
+  "Google AI Plan authorization": "Google AI Plan प्राधिकरण",
+  "Your Google AI Ultra sign-in expired. Sign in again.": "आपका Google AI Ultra साइन-इन समाप्त हो गया है। फिर से साइन इन करें।",
+  "Google did not grant full access. Sign in again and approve the Gemini permission.": "Google ने पूरी पहुँच नहीं दी। फिर से साइन इन करें और Gemini की अनुमति दें।",
+  "Sign in again to restore Google AI Plan access.": "Google AI Plan की पहुँच बहाल करने के लिए फिर से साइन इन करें।",
+  "Sign in again": "फिर से साइन इन करें",
+  "Sign-in required": "साइन-इन ज़रूरी है",
+  "An active Google AI Ultra subscription is required. Requests use its shared quota and never fall back to a paid Gemini API key.": "सक्रिय Google AI Ultra सदस्यता ज़रूरी है। अनुरोध साझा कोटे का उपयोग करते हैं; सशुल्क Gemini API कुंजी पर अपने-आप नहीं जाते।",
+  "Google’s Unpaid Services terms": "Google की निःशुल्क सेवाओं की शर्तें"
 }

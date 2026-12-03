@@ -27,6 +27,7 @@ from a13n_harness_ui.model_authoring import account_connection
 from a13n_harness_ui.model_providers.catalog import Registration
 from a13n_harness_ui.model_providers.credentials import PluginAccountStore
 from a13n_harness_ui.model_providers.oauth import authorize_plugin
+from a13n_harness_ui.model_providers.sdk import OAuthReauthenticationRequired
 
 from .callback import receive_callback
 from .codex import CodexAccountStore, CodexLoginRequest
@@ -322,6 +323,7 @@ class LoginSessions:
                             observed.digest,
                             authorized,
                             allow_account_switch=request.allow_account_switch,
+                            plugin=registration.plugin,
                         )
                     elif (
                         request.account_id is not None
@@ -369,6 +371,8 @@ class LoginSessions:
         except Exception as exc:
             if session.status.error_code is not None:
                 return
+            if isinstance(exc, OAuthReauthenticationRequired):
+                exc = HarnessUiError(str(exc), code="oauth_reauthentication_required")
             code = exc.code if isinstance(exc, HarnessUiError | AccountStoreError) else "oauth_login_failed"
             session.status = session.status.model_copy(
                 update={

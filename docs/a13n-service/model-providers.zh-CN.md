@@ -96,3 +96,9 @@ export A13N_PROVIDERS__CHATGPT_CLIENT_ID="issued-public-client"
 从机密 client 或 HTTPS 托管回调升级时，清除旧凭据，配置公共 client 回环流程，再重新授权。不支持 client secret 或旧托管回调路由。已有公共 client token 仍可读取；升级后重新开始待完成登录。修改 client ID 后不会复用另一 client 的账号提示。
 
 官方 provider 负责到期刷新和 401 刷新。Service 保存完整的替换凭据，并拒绝断开或替换授权后的过期保存。多个 Worker 仍可能竞争使用同一个 refresh token：并发使用订阅时关注刷新失败，必要时重新授权。本地断开后，活动 provider 可能仍持有缓存 token。推理、刷新和发现使用 Service 的模型传输限制；授权码交换使用官方固定端点客户端。[模型认证](../a13n-harness/model-authentication.md)介绍共享集成机制。
+
+## Google AI Plan 订阅 provider
+
+创建 `google_ai_plan` 模型 provider，在 **Google OAuth 客户端** 中输入获批的客户端 ID 和密钥；两项都留空则使用部署默认值。Google 的 `generative-language.peruserquota` 权限仅对获批的客户端开放。Service 加密保存 provider 自带的客户端，并优先于 `providers.google_ai_plan_client_id` 和 `providers.google_ai_plan_client_secret`，或全局默认环境变量 `A13N_GOOGLE_AI_PLAN_CLIENT_ID` 和 `A13N_GOOGLE_AI_PLAN_CLIENT_SECRET`。
+
+保存 provider 后，使用 Google AI Ultra 订阅仍有效的账号授权，并粘贴浏览器地址栏中的完整回环 URL。授权过期或权限不完整时，选择 **重新登录**。替换或清除已保存的客户端会断开当前授权。模型通过 `google.interactions` 使用订阅共享额度，不会自动改用付费 Gemini API 密钥。发送敏感数据前请阅读 [Google 非付费服务条款](https://aistudio.google.com/docs/terms#unpaid-services)。

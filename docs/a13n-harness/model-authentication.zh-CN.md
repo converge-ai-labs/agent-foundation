@@ -52,6 +52,14 @@ async def run_codex(prompt: str, *, model_name: str, source) -> str:
 | `DeviceAuthorizationError`   | 设备码流程终止（`expired`、`denied`、`unsupported`） |
 | `CredentialPersistenceError` | 轮换后的凭据在使用前持久化失败                       |
 
+## Google AI Plan 订阅
+
+用 `GoogleAIPlanClient.configured(client_id, client_secret)` 提供注册信息，或设置 `A13N_GOOGLE_AI_PLAN_CLIENT_ID` 和 `A13N_GOOGLE_AI_PLAN_CLIENT_SECRET` 后调用 `GoogleAIPlanClient.from_environment()`。Google 的 `generative-language.peruserquota` 权限仅对获批的 OAuth 客户端开放。Host 提供自己的获批客户端和 `GoogleAIPlanCredentialSource`，将授权绑定到已验证的账号，并在私有存储中保存授权凭据与 DPoP 密钥。授权过期或 Google 未授予额度权限时，重新发起登录。
+
+此路由要求有效的 Google AI Ultra 订阅，不会自动回退到付费 Gemini API 密钥。发送敏感数据前请阅读 Google 的[非付费服务条款](https://aistudio.google.com/docs/terms#unpaid-services)；Ultra 订阅额度不自动适用付费 API 的数据条款。
+
+上游实现参考：[OpenClaw #208947](https://github.com/openclaw/openclaw/pull/208947)、[OpenClaw v2026.12.1 OAuth 实现](https://github.com/openclaw/openclaw/blob/v2026.12.1/extensions/google/plan-oauth.ts)和 [Pi #12614](https://github.com/earendil-works/pi/pull/12614)（[客户端选择](https://github.com/earendil-works/pi/blob/421e93626f1a02d482a2f31ec7db8d9a10675c93/packages/coding-agent/src/core/client-identity.ts)、[OAuth 实现](https://github.com/earendil-works/pi/blob/421e93626f1a02d482a2f31ec7db8d9a10675c93/packages/ai/src/auth/oauth/google-ai-ultra.ts)）。
+
 ## 管理模型 HTTP 客户端与重试层级
 
 使用 `create_model_http_client()` 创建带超时和传输重试（`429, 502, 503, 504`）的 `httpx2.AsyncClient`：

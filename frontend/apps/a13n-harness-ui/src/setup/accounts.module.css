@@ -43,6 +43,13 @@
   padding-inline-start: 12px;
   border-inline-start: 2px solid var(--a13n-warning);
 }
+.googleClient {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  padding-block-end: 12px;
+  border-bottom: 1px solid var(--a13n-input-border);
+}
 .advanced {
   composes: details from "../shell/workbench.module.css";
   font-size: var(--a13n-text-body);

@@ -5443,6 +5443,66 @@
         }
       }
     },
+    "/api/auth/google-ai-plan/client": {
+      "get": {
+        "summary": "Google Ai Plan Client",
+        "operationId": "google_ai_plan_client_api_auth_google_ai_plan_client_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GoogleAIPlanClientStatus"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "summary": "Put Google Ai Plan Client",
+        "operationId": "put_google_ai_plan_client_api_auth_google_ai_plan_client_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GoogleAIPlanClient"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GoogleAIPlanClientStatus"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Delete Google Ai Plan Client",
+        "operationId": "delete_google_ai_plan_client_api_auth_google_ai_plan_client_delete",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GoogleAIPlanClientStatus"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/auth/keys": {
       "get": {
         "summary": "Api Keys",
@@ -20292,6 +20352,35 @@
         "title": "GoalView",
         "type": "object"
       },
+      "GoogleAIPlanClientStatus": {
+        "properties": {
+          "source": {
+            "type": "string",
+            "enum": [
+              "stored",
+              "deployment",
+              "unconfigured"
+            ],
+            "title": "Source"
+          },
+          "client_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Client Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "source"
+        ],
+        "title": "GoogleAIPlanClientStatus"
+      },
       "GrantAccess": {
         "enum": [
           "read_only",
@@ -34942,6 +35031,31 @@
         ],
         "title": "ResetRequest",
         "type": "object"
+      },
+      "GoogleAIPlanClient": {
+        "properties": {
+          "client_id": {
+            "type": "string",
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Client ID"
+          },
+          "client_secret": {
+            "type": "string",
+            "maxLength": 1024,
+            "minLength": 1,
+            "format": "password",
+            "title": "Client secret",
+            "writeOnly": true
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "client_id",
+          "client_secret"
+        ],
+        "title": "GoogleAIPlanClient"
       },
       "ApiKeyInput": {
         "properties": {

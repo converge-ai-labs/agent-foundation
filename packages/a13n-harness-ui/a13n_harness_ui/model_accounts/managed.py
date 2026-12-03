@@ -13,7 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from a13n_harness_ui.configuration.models import SubscriptionGroupMember, SubscriptionGroupResource
 from a13n_harness_ui.model_providers.credentials import PluginAccountStore
-from a13n_harness_ui.model_providers.sdk import AuthorizedAccount
+from a13n_harness_ui.model_providers.sdk import AuthorizedAccount, ModelProviderPlugin
 
 from ._common import JsonSnapshot, read_json_snapshot, write_json_if_unchanged
 from .codex import CodexAccountStore, CodexLoginCallback, CodexLoginRequest, resolve_codex_policy
@@ -148,6 +148,7 @@ class SubscriptionAccounts:
         authorization: AuthorizedAccount,
         *,
         allow_account_switch: bool,
+        plugin: ModelProviderPlugin | None = None,
     ) -> None:
         async with store_lock(self.path):
             _, index = await self._read()
@@ -177,7 +178,11 @@ class SubscriptionAccounts:
                         code="oauth_account_switch",
                         provider=before.provider,
                     )
-                await store.write(authorization, observed_digest)
+                if plugin is None:
+                    await store.write(authorization, observed_digest)
+                else:
+                    async with plugin.publish_grant(authorization, new_login=True):
+                        await store.write(authorization, observed_digest)
 
     async def update(
         self, account_id: str, *, name: str | None = None, enabled: bool | None = None

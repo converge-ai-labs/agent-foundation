@@ -52,6 +52,14 @@ Pass the raw `thread_id` (Harness derives [UUID v5 session affinity](models.md#m
 | `DeviceAuthorizationError`   | Device flow ended as `expired`, `denied`, or `unsupported` |
 | `CredentialPersistenceError` | Rotated credentials failed to persist before use           |
 
+## Google AI Plan subscription
+
+Use `GoogleAIPlanClient.configured(client_id, client_secret)` or `GoogleAIPlanClient.from_environment()` with `A13N_GOOGLE_AI_PLAN_CLIENT_ID` and `A13N_GOOGLE_AI_PLAN_CLIENT_SECRET`. Google restricts `generative-language.peruserquota` to allowlisted OAuth clients. Your Host supplies its own approved client pair and a `GoogleAIPlanCredentialSource`. Bind the source to a verified account and persist the grant and DPoP key in private storage. When the grant expires or Google omits the quota permission, start a fresh sign-in.
+
+This route requires an active Google AI Ultra subscription and does not fall back to a paid Gemini API key. Review Google's [Unpaid Services terms](https://aistudio.google.com/docs/terms#unpaid-services) before sending sensitive data; Ultra quota does not imply paid API data terms.
+
+Upstream implementation references: [OpenClaw #208947](https://github.com/openclaw/openclaw/pull/208947), [OpenClaw v2026.12.1 OAuth implementation](https://github.com/openclaw/openclaw/blob/v2026.12.1/extensions/google/plan-oauth.ts), and [Pi #12614](https://github.com/earendil-works/pi/pull/12614) ([client selection](https://github.com/earendil-works/pi/blob/421e93626f1a02d482a2f31ec7db8d9a10675c93/packages/coding-agent/src/core/client-identity.ts), [OAuth implementation](https://github.com/earendil-works/pi/blob/421e93626f1a02d482a2f31ec7db8d9a10675c93/packages/ai/src/auth/oauth/google-ai-ultra.ts)).
+
 ## Manage a Model HTTP client and retry layers
 
 Use `create_model_http_client()` to own an `httpx2.AsyncClient` with bounded timeouts and transport retries (`429, 502, 503, 504`):

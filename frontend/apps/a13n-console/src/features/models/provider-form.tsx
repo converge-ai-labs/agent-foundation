@@ -41,7 +41,10 @@ export function ProviderForm({
   const { t } = useTranslation();
   const draft = useProviderDraft({ resource, definitions, close });
   const { original, type, definition, save } = draft;
-  const credentialLabel = t(draft.credentialField.label);
+  const google = definition?.oauth_scheme === "google-ai-plan";
+  const credentialLabel = google
+    ? t("Client ID and secret")
+    : t(draft.credentialField.label);
   const keyLink = providerKeyLink(definition);
   const configuration = definition && (
     <SchemaFields
@@ -61,7 +64,7 @@ export function ProviderForm({
     >
       {draft.section.mode !== "forbidden" && (
         <SchemaFields
-          secret
+          secret={!google}
           autoFocus
           labelAction={keyLink && <ProviderKeyLink {...keyLink} />}
           schema={draft.section.schema}
@@ -80,6 +83,16 @@ export function ProviderForm({
       }}
     >
       <ProviderName value={draft.name} onChange={draft.setName} />
+      {google && credential && (
+        <FormSection
+          title={t("Google OAuth client")}
+          description={t(
+            "Use an OAuth client approved by Google for AI Ultra. Clearing this pair restores the deployment default, if configured.",
+          )}
+        >
+          {credential}
+        </FormSection>
+      )}
       {!definition?.oauth_scheme && credential && (
         <ProviderGroup title="Credentials">{credential}</ProviderGroup>
       )}
@@ -102,7 +115,7 @@ export function ProviderForm({
             onOpenChange={draft.setAdvancedOpen}
           >
             {configuration}
-            {credential}
+            {!google && credential}
           </DisclosureSection>
         </FormSection>
       )}

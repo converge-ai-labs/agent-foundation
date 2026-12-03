@@ -127,6 +127,12 @@ auto_prompt_cache:
 
 运行 `a13n-harness-ui login copilot`，打开终端打印的 GitHub 验证链接并输入设备码，无需自行注册 OAuth App。模型配置使用 `route: github-copilot:<model-id>` 与 `authentication: {kind: copilot_subscription}`。
 
+### Google AI Plan 订阅
+
+在 **设置 → 账号与 API 密钥 → 订阅账号** 中打开 Google AI Plan 设置，添加经 Google 批准的 OAuth 客户端 ID 和密钥，然后连接 Google AI Ultra 订阅仍有效的账号。Host 在远程时，选择手动回调，粘贴浏览器地址栏中的完整回环 URL。已保存的客户端优先于 Host 的 `A13N_GOOGLE_AI_PLAN_CLIENT_ID` 和 `A13N_GOOGLE_AI_PLAN_CLIENT_SECRET`；选择 **清除已保存的客户端** 后，便会重新使用已配置的 Host 默认值。
+
+如果 Google 未授予完整权限，或登录已过期，请重新登录并授予 Gemini 权限。两个 Flash-Lite 模型名称共用同一额度池。此连接不会自动改用付费 Gemini API 密钥。发送敏感数据前请阅读 [Google 非付费服务条款](https://aistudio.google.com/docs/terms#unpaid-services)。
+
 ### 账号存储位置
 
 凭据与订阅组（`subscription_groups/*.yaml`）均存放在 Harness UI 状态目录（默认 `~/.a13n-harness-ui/`）中并受仅属主可读权限保护。切勿将原始 API 密钥或 OAuth Token 写入 YAML。
