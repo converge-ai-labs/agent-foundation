@@ -1,7 +1,11 @@
 """Source-marked background input shared by Host delivery and presentation."""
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from typing import TYPE_CHECKING, Literal
+
+from pydantic import JsonValue
+
+from a13n_harness_ui.question_receipts import QUESTION_RECEIPTS_KEY
 
 if TYPE_CHECKING:
     from a13n_harness.content import ContentItem
@@ -26,19 +30,16 @@ def background_input(
     *,
     source: Literal["async_subagent", "tool_execution"],
     private: bool = False,
+    question_receipts: Sequence[dict[str, JsonValue]] = (),
 ) -> tuple["ContentItem", ...]:
     from a13n_harness.content import ContentItem, ContentMetadata
 
-    return (
-        ContentItem(
-            prompt,
-            ContentMetadata.model_validate(
-                {
-                    "source_id": TOOL_COMPLETION_SOURCE if source == "tool_execution" else "a13n.async_subagent",
-                    "execution_ids": list(execution_ids),
-                    "display": not private,
-                    "a13n.steering-source": source,
-                }
-            ),
-        ),
-    )
+    payload: dict[str, object] = {
+        "source_id": TOOL_COMPLETION_SOURCE if source == "tool_execution" else "a13n.async_subagent",
+        "execution_ids": list(execution_ids),
+        "display": not private,
+        "a13n.steering-source": source,
+    }
+    if question_receipts:
+        payload["harness_ui"] = {QUESTION_RECEIPTS_KEY: list(question_receipts)}
+    return (ContentItem(prompt, ContentMetadata.model_validate(payload)),)

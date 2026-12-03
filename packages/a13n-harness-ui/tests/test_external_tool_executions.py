@@ -16,6 +16,7 @@ from a13n_harness_ui.app import open_harness_ui_app
 from a13n_harness_ui.errors import ThreadError
 from a13n_harness_ui.live import RootStreamEvent
 from a13n_harness_ui.model_runtime import HarnessUiModelResolver
+from a13n_harness_ui.question_receipts import question_receipts_from_metadata
 from a13n_harness_ui.share_models import ShareCreate
 from a13n_harness_ui.sharing import GuestToolEvents, guest_transcript
 from a13n_harness_ui.storage.database import short_session, transaction
@@ -242,6 +243,18 @@ async def test_external_response_wakes_idle_thread_and_delivers_once(tmp_path, m
         assert await app.active_root_operation(thread_id) is None
         assert "<external_tool_completion>" in seen[-1] and "Private answer" in seen[-1]
         assert (await app._store.tool_executions.get(thread_id, record.execution_id)).record.delivery_acknowledged
+        page = await app.get_thread_transcript(thread_id=thread_id)
+        receipts = [
+            item
+            for entry in page.entries
+            for part in entry.parts
+            for item in question_receipts_from_metadata(part.metadata)
+        ]
+        assert [item.execution_id for item in receipts] == [record.execution_id]
+        assert receipts[0].questions[0].answers[0].label == "Private answer"
+        assert "Private answer" not in guest_transcript(page).model_dump_json()
+        assert len(page.turns) == 1
+        assert page.turns[0].steering_count == 0
         await answer(app, thread_id, record.execution_id)
         assert len(seen) == 2
         receipt = await app.submit_thread(thread_id=thread_id, prompt="Continue")
@@ -382,6 +395,13 @@ async def test_acp_external_answer_delivery(tmp_path, monkeypatch, mode):
         if mode in {"queued_stop", "idle_unoffered"}:
             assert await state(record.execution_id) == ("pending", False)
             assert "Private answer" not in journal.read_text()
+            page = await app.get_thread_transcript(thread_id=thread_id)
+            assert not [
+                item
+                for entry in page.entries
+                for part in entry.parts
+                for item in question_receipts_from_metadata(part.metadata)
+            ]
             return
         if mode == "queued_rejected":
             # The peer reported rejection before any progress; only the successful retry consumes it.
@@ -403,10 +423,20 @@ async def test_acp_external_answer_delivery(tmp_path, monkeypatch, mode):
             assert await state(regular_id) == ("consumed", True)
         page = await app.get_thread_transcript(thread_id=thread_id)
         assert "Private answer" not in guest_transcript(page).model_dump_json()
+        receipts = [
+            item
+            for entry in page.entries
+            for part in entry.parts
+            for item in question_receipts_from_metadata(part.metadata)
+        ]
+        assert [item.execution_id for item in receipts] == ([] if unknown else [record.execution_id])
+        assert len(page.turns) == 1
+        assert page.turns[0].steering_count == 0
         thread = await app._store.threads.get(thread_id)
         saved = await app._store.read_continuation(thread_id, thread.continuation)
         history = saved.harness_state.message_history
-        assert str(history).count("Private answer") == int(not unknown)
+        prompt_text = "\n".join(str(part.content) for message in history for part in message.parts)
+        assert prompt_text.count("Private answer") == int(not unknown)
         assert "Private answer" not in str(_prior_conversation(history, AcpSessionState(digest="fresh")))
         app._tool_executions.run_settled(thread_id)
         receipt = await app.submit_thread(thread_id=thread_id, prompt="Continue")
@@ -560,6 +590,17 @@ async def test_external_answer_is_delivered_to_the_active_run(tmp_path, monkeypa
         assert not await app._store.tool_executions.pending(thread_id)
         assert len(seen) == 2
         assert "Private answer" in seen[1]
+        page = await app.get_thread_transcript(thread_id=thread_id)
+        receipts = [
+            item
+            for entry in page.entries
+            for part in entry.parts
+            for item in question_receipts_from_metadata(part.metadata)
+        ]
+        assert [item.execution_id for item in receipts] == [record.execution_id]
+        assert "Private answer" not in guest_transcript(page).model_dump_json()
+        assert len(page.turns) == 1
+        assert page.turns[0].steering_count == 0
 
 
 @pytest.mark.parametrize("grouped", [False, True])
@@ -868,3 +909,218 @@ async def test_stop_holds_preexisting_answers_but_allows_a_new_answer_to_wake(tm
 
         assert await wait_until(both_delivered)
         assert prior.execution_id in seen[-1] and next_question.execution_id in seen[-1]
+
+
+async def test_acp_non_progress_update_before_reject_emits_no_ghost_receipt(tmp_path, monkeypatch):
+    gate = tmp_path / "settle"
+    journal = tmp_path / "prompts.jsonl"
+    config = _ui_peer_config(tmp_path, f"steer-journal={journal}", f"steer-gate={gate}", "no-steering")
+    original_prompt = AcpSessionRuntime.prompt
+    reject_once = True
+    usage_injected = False
+
+    async def prompt(self, content, *, binding, context=()):
+        nonlocal reject_once, usage_injected
+        if "<external_tool_completion>" in str(content) and reject_once:
+            reject_once = False
+            channel = self._wire.channel
+            original_receive = channel.receive
+
+            async def receive_with_usage():
+                nonlocal usage_injected
+                if not usage_injected:
+                    usage_injected = True
+                    return {
+                        "jsonrpc": "2.0",
+                        "method": "session/update",
+                        "params": {
+                            "sessionId": self._wire.session_id,
+                            "update": {"sessionUpdate": "usage_update", "used": 10, "size": 100},
+                        },
+                    }
+                return await original_receive()
+
+            with monkeypatch.context() as patch:
+                patch.setattr(channel, "receive", receive_with_usage)
+                return await original_prompt(
+                    self,
+                    [*content, schema.TextContentBlock(text="fail-steering-prompt")],
+                    binding=binding,
+                    context=context,
+                )
+        if "<external_tool_completion>" in str(content):
+            content = [*content, schema.TextContentBlock(text="Received completion")]
+        return await original_prompt(self, content, binding=binding, context=context)
+
+    monkeypatch.setattr(AcpSessionRuntime, "prompt", prompt)
+    async with open_harness_ui_app(settings(tmp_path), configuration_path=config, host_mode="webui") as app:
+        thread_id = (await app.create_thread()).thread_id
+        offers = []
+        allow_retry = Event()
+        original_deliver = app._tool_executions.deliver
+
+        async def deliver(*args):
+            if len(offers) == 1:
+                await allow_retry.wait()
+            outcome = await original_deliver(*args)
+            offers.append((args[2], outcome))
+            return outcome
+
+        app._tool_executions.deliver = deliver
+        receipt = await app.submit_thread(thread_id=thread_id, prompt="wait-steer")
+
+        async def waiting():
+            return journal.exists() and "wait-steer" in journal.read_text()
+
+        await wait_until(waiting)
+
+        record = await admit(app, thread_id)
+        await answer(app, thread_id, record.execution_id)
+
+        async def offered_once():
+            return len(offers) == 1
+
+        await wait_until(offered_once)
+        gate.touch()
+
+        result = await app.wait_root_operation(receipt.receipt_id)
+        assert result.status is RootOperationStatus.failed
+        assert usage_injected is True
+
+        # Non-progress usage_update before rejection must not emit a ghost receipt.
+        page_before_retry = await app.get_thread_transcript(thread_id=thread_id)
+        assert not [
+            item
+            for entry in page_before_retry.entries
+            for part in entry.parts
+            for item in question_receipts_from_metadata(part.metadata)
+        ]
+
+        allow_retry.set()
+
+        async def retry_settled():
+            return (
+                len(offers) == 2
+                and not await app._store.tool_executions.pending(thread_id)
+                and await app.active_root_operation(thread_id) is None
+            )
+
+        await wait_until(retry_settled)
+        page = await app.get_thread_transcript(thread_id=thread_id)
+        receipts = [
+            item
+            for entry in page.entries
+            for part in entry.parts
+            for item in question_receipts_from_metadata(part.metadata)
+        ]
+        assert [item.execution_id for item in receipts] == [record.execution_id]
+
+
+@pytest.mark.parametrize("reject", [False, True])
+async def test_acp_queued_mixed_completion_and_human_steer_preserves_order(tmp_path, monkeypatch, reject):
+    gate = tmp_path / "settle"
+    journal = tmp_path / "prompts.jsonl"
+    config = _ui_peer_config(tmp_path, f"steer-journal={journal}", f"steer-gate={gate}", "no-steering")
+    original_prompt = AcpSessionRuntime.prompt
+    reject_once = reject
+
+    async def prompt(self, content, *, binding, context=()):
+        nonlocal reject_once
+        if "<external_tool_completion>" in str(content):
+            if reject_once:
+                reject_once = False
+                content = [*content, schema.TextContentBlock(text="fail-steering-prompt")]
+            else:
+                content = [*content, schema.TextContentBlock(text="Received mixed")]
+        return await original_prompt(self, content, binding=binding, context=context)
+
+    monkeypatch.setattr(AcpSessionRuntime, "prompt", prompt)
+    async with open_harness_ui_app(settings(tmp_path), configuration_path=config, host_mode="webui") as app:
+        thread_id = (await app.create_thread()).thread_id
+        offers = []
+        allow_retry = Event()
+        original_deliver = app._tool_executions.deliver
+
+        async def deliver(*args):
+            if reject and len(offers) == 1:
+                await allow_retry.wait()
+            outcome = await original_deliver(*args)
+            offers.append((args[2], outcome))
+            return outcome
+
+        app._tool_executions.deliver = deliver
+        receipt = await app.submit_thread(thread_id=thread_id, prompt="wait-steer")
+
+        async def waiting():
+            return journal.exists() and "wait-steer" in journal.read_text()
+
+        await wait_until(waiting)
+
+        # Queue the completion FIRST, then a human steer AFTER it on the same active ACP run.
+        record = await admit(app, thread_id)
+        await answer(app, thread_id, record.execution_id)
+
+        async def offered_once():
+            return len(offers) == 1
+
+        await wait_until(offered_once)
+        steered = await app.steer_root_operation(receipt_id=receipt.receipt_id, message="Follow-up human note")
+        assert steered.accepted
+        gate.touch()
+
+        result = await app.wait_root_operation(receipt.receipt_id)
+        assert result.status is (RootOperationStatus.failed if reject else RootOperationStatus.completed)
+
+        if reject:
+            # Rejected attempt keeps the human steer visible without a ghost receipt.
+            rejected_page = await app.get_thread_transcript(thread_id=thread_id)
+            assert any(
+                part.kind == "user" and part.text == "Follow-up human note"
+                for entry in rejected_page.entries
+                for part in entry.parts
+            )
+            assert not [
+                item
+                for entry in rejected_page.entries
+                for part in entry.parts
+                for item in question_receipts_from_metadata(part.metadata)
+            ]
+            allow_retry.set()
+
+            async def retry_done():
+                return (
+                    len(offers) == 2
+                    and not await app._store.tool_executions.pending(thread_id)
+                    and await app.active_root_operation(thread_id) is None
+                )
+
+            await wait_until(retry_done)
+            final_page = await app.get_thread_transcript(thread_id=thread_id)
+            receipts = [
+                item
+                for entry in final_page.entries
+                for part in entry.parts
+                for item in question_receipts_from_metadata(part.metadata)
+            ]
+            assert [item.execution_id for item in receipts] == [record.execution_id]
+            return
+
+        # Confirmed mixed batch preserves exact source order: receipt before trailing human steer.
+        page = await app.get_thread_transcript(thread_id=thread_id)
+        receipt_positions = [
+            entry.position
+            for entry in page.entries
+            for part in entry.parts
+            if question_receipts_from_metadata(part.metadata)
+        ]
+        human_steer_positions = [
+            entry.position
+            for entry in page.entries
+            for part in entry.parts
+            if part.kind == "user" and part.text == "Follow-up human note"
+        ]
+        assert len(receipt_positions) == 1
+        assert len(human_steer_positions) == 1
+        assert receipt_positions[0] < human_steer_positions[0]
+        assert len(page.turns) == 1
+        assert page.turns[0].steering_count == 1

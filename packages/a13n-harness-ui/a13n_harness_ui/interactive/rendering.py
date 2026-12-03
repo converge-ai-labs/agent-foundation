@@ -11,6 +11,11 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 from a13n_harness_ui.background_input import ACTIVITY_SOURCES
+from a13n_harness_ui.question_receipts import (
+    AsyncQuestionReceipt,
+    format_tui_question_receipt,
+    question_receipts_from_metadata,
+)
 from a13n_harness_ui.skill_input import retained_skill_spans
 
 from .citations import cited_text
@@ -372,6 +377,7 @@ class StreamRenderer:
         # Root deferred call IDs survive a fresh response Run. Other tools and
         # child executions keep their ordinary Run-local correlation.
         self._questions: dict[str, _QuestionReceipt] = {}
+        self._async_receipts: dict[str, int] = {}
 
     @property
     def gap(self) -> bool:
@@ -510,6 +516,25 @@ class StreamRenderer:
         self.transcript.blocks[block_id].concise_hidden = False
         if not already_seen:
             self.finish()
+            self.append(brief + "\n", display=False)
+
+    def render_async_question_receipts(self, receipts: Sequence[AsyncQuestionReceipt]) -> None:
+        """Render owner-only async question Q&A receipts once per execution ID."""
+        for receipt in receipts:
+            existing = self._async_receipts.get(receipt.execution_id)
+            if existing is not None and existing in self.transcript.blocks:
+                continue
+            concise, detail = format_tui_question_receipt(receipt)
+            brief = terminal_text(concise)
+            body = terminal_text(detail)
+            self._activity = None
+            self.finish()
+            block_id = self.transcript.append(body, kind="question_receipt")
+            self.transcript.preview(block_id, brief, 64, limit=self.transcript.block_bytes)
+            self.transcript.blocks[block_id].concise_hidden = False
+            self._async_receipts[receipt.execution_id] = block_id
+            while len(self._async_receipts) > 128:
+                self._async_receipts.pop(next(iter(self._async_receipts)))
             self.append(brief + "\n", display=False)
 
     def _shell_observation(self, run_id: str, process_id: str) -> _ShellObservation:
@@ -753,6 +778,9 @@ class StreamRenderer:
             child = isinstance(scope, str)
             identity = scope if child else run_id
             metadata = content.get("metadata")
+            if not child and (receipts := question_receipts_from_metadata(metadata)):
+                self.render_async_question_receipts(receipts)
+                continue
             if isinstance(metadata, dict) and metadata.get("display") is False:
                 continue
             if child and self.status.mode != "detailed":
@@ -968,6 +996,9 @@ class StreamRenderer:
             else payload.get("role")
         )
         metadata = ContentMetadata.from_native(payload.get("metadata"))
+        if not child and (receipts := question_receipts_from_metadata(metadata)):
+            self.render_async_question_receipts(receipts)
+            return
         if not metadata.display:
             return
         piece = composer_piece(metadata)

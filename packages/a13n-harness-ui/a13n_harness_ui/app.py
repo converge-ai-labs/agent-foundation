@@ -256,6 +256,7 @@ from a13n_harness_ui.model_accounts import (
     Provider,
 )
 from a13n_harness_ui.model_accounts.api_keys import ApiKeyInput, ApiKeyStatus, ApiKeyStore
+from a13n_harness_ui.question_receipts import bound_question_receipts
 from a13n_harness_ui.shutdown import Shutdown
 from a13n_harness_ui.web_providers import WebProviderCatalogView, describe_web_providers
 
@@ -3736,11 +3737,16 @@ class HarnessUiApp:
             return False
 
         external_completions: list[datetime] = []
+        question_executions = []
         if source == "tool_execution":
             for execution_id in execution_ids:
                 record = await self._tool_executions.runtime.info(thread_id, execution_id)
                 if record is not None and record.external_kind is not None and record.completed_at is not None:
                     external_completions.append(record.completed_at)
+                    if record.external_kind == "ask_user_question" and record.status == "succeeded":
+                        execution = await self._tool_executions.runtime.result(thread_id, execution_id)
+                        if execution is not None:
+                            question_executions.append(execution)
 
         async def require_pending_external() -> None:
             if external_completions:
@@ -3780,7 +3786,14 @@ class HarnessUiApp:
 
         # Lifecycle hints are model context, not human-authored messages. Keep
         # the annotation through active steering and idle continuation alike.
-        content = background_input(prompt, execution_ids, source=source, private=bool(external_completions))
+        question_receipts = bound_question_receipts(question_executions) if question_executions else ()
+        content = background_input(
+            prompt,
+            execution_ids,
+            source=source,
+            private=bool(external_completions),
+            question_receipts=question_receipts,
+        )
         if detail.thread.parent_thread_id is not None:
             return await self._subagent_operator.deliver_tool_completion(
                 thread_id, content, before_accept=before_accept

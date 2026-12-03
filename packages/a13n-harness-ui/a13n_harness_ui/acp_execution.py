@@ -1128,14 +1128,45 @@ class AcpTurn(AbstractHarnessPlugin):
                 binding.host_tools = scope
                 compacted = False
                 input_display: Event | None = None
+                deferred_display: list[tuple[RunInputValue, Literal["user", "steering"], str, bool]] = []
+                deferred_display_done: Event | None = None
 
                 async def wait_for_input_display() -> None:
                     while input_display is not None and not input_display.is_set():
                         await input_display.wait()
 
+                async def wait_for_deferred_display() -> None:
+                    while deferred_display_done is not None and not deferred_display_done.is_set():
+                        await deferred_display_done.wait()
+
+                async def flush_deferred_display(*, include_completions: bool) -> None:
+                    nonlocal deferred_display_done
+                    await wait_for_deferred_display()
+                    if not deferred_display:
+                        return
+                    queued = deferred_display[:]
+                    deferred_display.clear()
+                    done = deferred_display_done = Event()
+                    try:
+                        for value, source, input_id, is_completion in queued:
+                            if is_completion and not include_completions:
+                                continue
+                            for event in input_events(value, source=source, input_id=input_id):
+                                await context.events.emit(event)
+                    finally:
+                        done.set()
+
                 async def observe(update: AcpUpdate) -> None:
                     nonlocal compacted, active
                     await wait_for_input_display()
+                    if (
+                        runtime.prompt_offered
+                        and runtime.prompt_showed_progress
+                        and not runtime.prompt_rejected_before_progress
+                    ):
+                        await flush_deferred_display(include_completions=True)
+                    else:
+                        await wait_for_deferred_display()
                     if self.silent_exit and isinstance(update, schema.AgentMessageChunk):
                         return
                     if isinstance(update, schema.ToolCallStart):
@@ -1171,7 +1202,7 @@ class AcpTurn(AbstractHarnessPlugin):
                     await publish()
 
                 binding.on_update = observe
-                if exchange.input.value is not None:
+                if exchange.input.value is not None and not completion_input:
                     for event in input_events(exchange.input.value, source="user", input_id=context.run_id):
                         await context.events.emit(event)
                 transcript.start()
@@ -1265,14 +1296,29 @@ class AcpTurn(AbstractHarnessPlugin):
                             transcript.reset_reply()
                         if automatic_input:
                             completion_requests.append((len(messages), retained_user_items))
+                        leading_steers: list[_AcpSteer] = []
+                        tail_display: list[tuple[RunInputValue, Literal["user", "steering"], str, bool]] = []
+                        hold_display = automatic_input and exchange.input.value is not None
+                        if hold_display and exchange.input.value is not None:
+                            tail_display.append((exchange.input.value, "user", context.run_id, True))
                         if steers:
                             self._pending_steers = []
                             blocks = [block for steer in steers for block in steer.blocks]
                             for steer in steers:
-                                if any(item.metadata.source_id == TOOL_COMPLETION_SOURCE for item in steer.retained):
+                                is_completion = any(
+                                    item.metadata.source_id == TOOL_COMPLETION_SOURCE for item in steer.retained
+                                )
+                                if is_completion:
                                     completion_requests.append((len(messages), steer.retained))
+                                    hold_display = True
                                 else:
                                     retain_steer(steer)
+                                if hold_display:
+                                    tail_display.append(
+                                        (steer.value, "steering", f"input_{uuid4().hex}", is_completion)
+                                    )
+                                else:
+                                    leading_steers.append(steer)
                         ids = completion_input_ids(item for _, items in completion_requests for item in items)
                         try:
                             if ids and self.mark_completion_uncertain is not None:
@@ -1281,9 +1327,11 @@ class AcpTurn(AbstractHarnessPlugin):
                                     await self.mark_completion_uncertain(ids)
                                 if self._stop_requested or pause_before_prompt(None):
                                     return schema.PromptResponse(stop_reason="cancelled")
-                            if steers:
+                            if tail_display:
+                                deferred_display.extend(tail_display)
+                            if leading_steers:
                                 input_display = Event()
-                                group.start_soon(publish_batch, steers, input_display)
+                                group.start_soon(publish_batch, leading_steers, input_display)
                             if not continuing:
                                 self._accepting_steer = True
                                 if self.on_ready is not None:
@@ -1310,6 +1358,8 @@ class AcpTurn(AbstractHarnessPlugin):
                                     await self.restore_completion_unoffered(ids)
                             await wait_for_input_display()
                             input_display = None
+                            with CancelScope(shield=True):
+                                await flush_deferred_display(include_completions=incorporated)
 
                     while True:
                         recovery_prompt = (
