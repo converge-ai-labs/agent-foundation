@@ -86,6 +86,12 @@
   padding: 12px;
   padding-bottom: max(12px, env(safe-area-inset-bottom));
 }
+.footer[data-answering="true"] {
+  max-height: 60dvh;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  border-top: 1px solid var(--a13n-border-soft);
+}
 .references {
   display: flex;
   align-items: center;

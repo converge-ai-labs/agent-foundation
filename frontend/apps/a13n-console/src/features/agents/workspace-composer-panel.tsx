@@ -27,7 +27,7 @@ import {
 import { Composer } from "../conversations/composer/composer";
 import { withComposerReference } from "./composer-reference";
 import { SessionAuthorsProvider } from "../conversations/message-authors";
-import { useRun } from "../conversations/queries";
+import { RunFeedback } from "../conversations/transcript/pending-request";
 import {
   SessionStreamProvider,
   useSessionStream,
@@ -61,7 +61,7 @@ export default function WorkspaceComposerPanel({
   onNew: () => void;
 }) {
   const { t } = useTranslation();
-  const { workspace, basePath } = useWorkspace();
+  const { workspace, basePath, can } = useWorkspace();
   const client = useClient(),
     cache = useQueryClient(),
     navigate = useNavigate();
@@ -91,9 +91,47 @@ export default function WorkspaceComposerPanel({
   });
   const thread = threadQuery.data;
   const runId = thread?.current_run_id ?? thread?.last_run_id;
-  const run = useRun(open ? runId : undefined);
-  const waiting = run.data?.status === "waiting";
+  const run = useQuery({
+    ...conversationQueries(client, workspace.id).run(runId ?? ""),
+    enabled: open && !!runId,
+  });
+  const waiting = run.data?.status === "waiting" ? run.data : null;
   const active = isActiveRun(run.data?.status) || !!thread?.current_run_id;
+  const pending =
+    thread && !thread.current_run_id && !thread.archived_at && can("run")
+      ? waiting?.pending
+      : null;
+  const feedback =
+    waiting && pending && (pending.approvals.length || pending.calls.length) ? (
+      <RunFeedback
+        key={waiting.id}
+        run={waiting}
+        pending={pending}
+        accepted={resume}
+      />
+    ) : null;
+
+  function resume(next: Schema["RunView"] | null) {
+    if (!thread || !runId) return;
+    const keys = conversationKeys(workspace.id);
+    if (next) {
+      cache.setQueryData<Schema["RunView"]>(keys.run(next.id), (previous) =>
+        previous && previous.version > next.version ? previous : next,
+      );
+      cache.setQueryData<Schema["ThreadView"]>(
+        keys.thread(thread.id),
+        (previous) =>
+          previous?.last_run_id === runId && !previous.current_run_id
+            ? { ...previous, current_run_id: next.id }
+            : previous,
+      );
+    }
+    void invalidateConversation(cache, workspace.id, {
+      threadId: thread.id,
+      sessionId: thread.session_id,
+      runId: next?.id ?? runId,
+    });
+  }
   function expand() {
     if (!thread) return;
     onClose();
@@ -112,7 +150,12 @@ export default function WorkspaceComposerPanel({
     );
   }
   useEffect(() => {
-    if (open) footer.current?.querySelector("textarea")?.focus();
+    if (!open || !footer.current) return;
+    const selector =
+      footer.current.dataset.answering === "true"
+        ? "form :is(input, textarea, button):not(:disabled)"
+        : "textarea";
+    footer.current.querySelector<HTMLElement>(selector)?.focus();
   }, [open]);
   async function submit(payload: Schema["MessagePayload"]) {
     setSending(true);
@@ -207,73 +250,78 @@ export default function WorkspaceComposerPanel({
           <p>{t("Ask about this page or make a change in your workspace.")}</p>
         </div>
       )}
-      <div className={styles.footer} ref={footer}>
+      <div className={styles.footer} ref={footer} data-answering={!!feedback}>
         <ErrorNotice error={threadQuery.error ?? run.error} />
-        {waiting && (
+        {feedback}
+        {waiting && !feedback && (
           <Button className="mb-2" variant="outline" size="sm" onClick={expand}>
             {t("Continue in the full conversation")}
           </Button>
         )}
-        <Composer
-          initial={
-            initial ? { content: [{ type: "text", text: initial }] } : undefined
-          }
-          agentName="Composer"
-          submit={submit}
-          submitDisabled={
-            active ||
-            waiting ||
-            !!thread?.archived_at ||
-            (!!threadId && !run.data)
-          }
-          reference={
-            <div className={styles.references}>
-              {selectedReference && (
-                <AttachmentChip
-                  label={selectedReference.label}
-                  previewLabel={t("Preview {{name}}", {
-                    name: selectedReference.label,
-                  })}
-                  previewContent={
-                    <>
-                      <PopoverTitle className="text-sm">
-                        {t("Reference sent with your message")}
-                      </PopoverTitle>
-                      <pre className="mt-2 max-h-[min(45dvh,20rem)] overflow-auto whitespace-pre-wrap text-xs leading-relaxed [overflow-wrap:anywhere]">
-                        {JSON.stringify(selectedReference, null, 2)}
-                      </pre>
-                    </>
-                  }
-                  icon={<LinkSimpleIcon size={13} />}
-                  actions={
+        <div hidden={!!feedback}>
+          <Composer
+            initial={
+              initial
+                ? { content: [{ type: "text", text: initial }] }
+                : undefined
+            }
+            agentName="Composer"
+            submit={submit}
+            submitDisabled={
+              active ||
+              !!waiting ||
+              !!thread?.archived_at ||
+              (!!threadId && !run.data)
+            }
+            reference={
+              <div className={styles.references}>
+                {selectedReference && (
+                  <AttachmentChip
+                    label={selectedReference.label}
+                    previewLabel={t("Preview {{name}}", {
+                      name: selectedReference.label,
+                    })}
+                    previewContent={
+                      <>
+                        <PopoverTitle className="text-sm">
+                          {t("Reference sent with your message")}
+                        </PopoverTitle>
+                        <pre className="mt-2 max-h-[min(45dvh,20rem)] overflow-auto whitespace-pre-wrap text-xs leading-relaxed [overflow-wrap:anywhere]">
+                          {JSON.stringify(selectedReference, null, 2)}
+                        </pre>
+                      </>
+                    }
+                    icon={<LinkSimpleIcon size={13} />}
+                    actions={
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-xs"
+                        aria-label={t("Remove reference")}
+                        onClick={() => setReference(undefined)}
+                      >
+                        <XIcon />
+                      </Button>
+                    }
+                  />
+                )}
+                {current &&
+                  JSON.stringify(current.value) !==
+                    JSON.stringify(reference?.value) && (
                     <Button
                       type="button"
                       variant="ghost"
-                      size="icon-xs"
-                      aria-label={t("Remove reference")}
-                      onClick={() => setReference(undefined)}
+                      size="xs"
+                      onClick={() => setReference(current)}
                     >
-                      <XIcon />
+                      <LinkSimpleIcon />
+                      {t("Reference current page")}
                     </Button>
-                  }
-                />
-              )}
-              {current &&
-                JSON.stringify(current.value) !==
-                  JSON.stringify(reference?.value) && (
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="xs"
-                    onClick={() => setReference(current)}
-                  >
-                    <LinkSimpleIcon />
-                    {t("Reference current page")}
-                  </Button>
-                )}
-            </div>
-          }
-        />
+                  )}
+              </div>
+            }
+          />
+        </div>
       </div>
     </>
   );
