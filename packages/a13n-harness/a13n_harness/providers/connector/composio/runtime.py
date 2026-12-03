@@ -96,9 +96,8 @@ class ComposioProvider:
                 expires_at=_link_expiry(response),
                 redirect_url=_authorization_url(response.get("redirect_url")),
                 expected_metadata={"auth_config_id": auth_config.id, "auth_scheme": auth_config.scheme},
-                completion_method=SetupCompletionMethod.oauth_verifier
-                if auth_config.scheme == "OAUTH2"
-                else SetupCompletionMethod.browser_confirmation,
+                # The per-link callback confirms a hosted setup; the verifier URL is a separate project setting.
+                completion_method=SetupCompletionMethod.browser_confirmation,
             )
         except ValueError as error:
             raise ConnectorProviderError("invalid_provider_response", outcome_unknown=True) from error

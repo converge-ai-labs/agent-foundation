@@ -1298,7 +1298,10 @@ class Composio:
     Each hosted setup links a new connected account: `ca_1`, `ca_2` and so on.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, toolkit: str = "github") -> None:
+        self.toolkit = toolkit
+        self.auth_config_id = f"ac_{toolkit}"
+        self.account_status = "ACTIVE"
         self.url = ""
         self.user_id = ""
         self.callback_url = ""
@@ -1307,7 +1310,7 @@ class Composio:
         self.revoked: list[str] = []
         self.listed = 0
         self.scheme = "OAUTH2"
-        self.account_auth: dict = {"id": "ac_github", "auth_scheme": self.scheme}
+        self.account_auth: dict = {"id": self.auth_config_id, "auth_scheme": self.scheme}
         self.auth_config_reads = 0
         self.has_auth_config = True
         self.completions = 0
@@ -1315,7 +1318,7 @@ class Composio:
         app = FastAPI()
         app.middleware("http")(self._authenticate)
         app.get("/api/v3.1/toolkits")(self._toolkits)
-        app.get("/api/v3.1/toolkits/github")(self._toolkit)
+        app.get(f"/api/v3.1/toolkits/{toolkit}")(self._toolkit)
         app.get("/api/v3.1/auth_configs")(self._auth_configs)
         app.post("/api/v3.1/auth_configs")(self._create_auth_config)
         app.get("/api/v3.1/tools")(self._tools)
@@ -1346,8 +1349,8 @@ class Composio:
 
     def _toolkit(self) -> dict:
         return {
-            "slug": "github",
-            "name": "GitHub",
+            "slug": self.toolkit,
+            "name": "GitHub" if self.toolkit == "github" else self.toolkit.title(),
             "meta": {"version": VERSION, "description": "Code hosting"},
             "auth_schemes": [self.scheme],
             "composio_managed_auth_schemes": [self.scheme],
@@ -1355,19 +1358,24 @@ class Composio:
 
     def _auth_configs(self) -> dict:
         self.auth_config_reads += 1
-        config = {"id": "ac_github", "toolkit": {"slug": "github"}, "status": "ENABLED", "auth_scheme": self.scheme}
+        config = {
+            "id": self.auth_config_id,
+            "toolkit": {"slug": self.toolkit},
+            "status": "ENABLED",
+            "auth_scheme": self.scheme,
+        }
         return {"items": [{**config, "is_composio_managed": True}] if self.has_auth_config else []}
 
     async def _create_auth_config(self, request: Request) -> dict:
         body = await request.json()
         assert body["auth_config"]["type"] == "use_composio_managed_auth"
         self.has_auth_config = True
-        return {"toolkit": {"slug": "github"}, "auth_config": self._auth_configs()["items"][0]}
+        return {"toolkit": {"slug": self.toolkit}, "auth_config": self._auth_configs()["items"][0]}
 
     def _tools(self) -> dict:
         tool = {
             "slug": "GITHUB_CREATE",
-            "toolkit": {"slug": "github"},
+            "toolkit": {"slug": self.toolkit},
             "version": VERSION,
             "description": "Create an issue",
             "input_parameters": {"type": "object", "properties": {"title": {"type": "string"}}},
@@ -1377,7 +1385,7 @@ class Composio:
 
     async def _link(self, request: Request) -> dict:
         body = await request.json()
-        assert body["auth_config_id"] == "ac_github"
+        assert body["auth_config_id"] == self.auth_config_id
         self.user_id, self.callback_url = body["user_id"], body["callback_url"]
         self.accounts.append(f"ca_{len(self.accounts) + 1}")
         expires = "2099-01-01T00:00:00Z"
@@ -1387,15 +1395,16 @@ class Composio:
         self.completions += 1
         body = await request.json()
         assert body == {"session_uri": "verifier-session", "user_id": self.user_id}
-        return {"connected_account_id": self.accounts[-1], "toolkit_slug": "github"}
+        return {"connected_account_id": self.accounts[-1], "toolkit_slug": self.toolkit}
 
     def _account(self, account: str) -> dict:
         self.inspections += 1
+        assert account in self.accounts
         return {
             "id": account,
-            "toolkit": {"slug": "github"},
+            "toolkit": {"slug": self.toolkit},
             "user_id": self.user_id,
-            "status": "ACTIVE",
+            "status": self.account_status,
             "auth_config": self.account_auth,
         }
 
@@ -1413,16 +1422,17 @@ async def composio_connection(  # type: ignore[no-untyped-def]
     service,
     monkeypatch: pytest.MonkeyPatch,
     *,
+    toolkit: str = "github",
     scheme: str = "OAUTH2",
     selector: str = "ac_github",
     actions: tuple[str, ...] = ("GITHUB_CREATE",),
 ) -> AsyncGenerator[tuple[Composio, dict]]:
     from a13n_harness.providers.connector.composio import catalog, runtime
 
-    composio = Composio()
+    composio = Composio(toolkit)
     composio.scheme = scheme
     composio.has_auth_config = not selector.startswith("create:")
-    composio.account_auth = {"id": "ac_github", "auth_scheme": scheme}
+    composio.account_auth = {"id": composio.auth_config_id, "auth_scheme": scheme}
     async with serve(composio.app) as url:
         composio.url = url
         monkeypatch.setattr(runtime, "COMPOSIO_ENDPOINT", url)
@@ -1438,11 +1448,11 @@ async def composio_connection(  # type: ignore[no-untyped-def]
             "/connections",
             {
                 "type": "composio",
-                "name": "GitHub",
+                "name": toolkit,
                 "connector_provider_id": response.json()["id"],
                 "auth": "account",
                 "config": {
-                    "app": "github",
+                    "app": toolkit,
                     "actions": actions,
                     "setup": {"auth_config_id": selector, "toolkit_version": VERSION},
                 },
@@ -1452,11 +1462,37 @@ async def composio_connection(  # type: ignore[no-untyped-def]
         yield composio, created
 
 
-async def complete_account(service, composio: Composio) -> dict:  # type: ignore[no-untyped-def]
+async def complete_account(  # type: ignore[no-untyped-def]
+    service, composio: Composio, *, callback_account: str | None = None
+) -> dict:
     state = parse_qs(urlsplit(composio.callback_url).query)["state"][0]
-    callback = await service.client.get(CALLBACK_PATH, params={"state": state, "session_uri": "verifier-session"})
+    callback = await service.client.get(
+        CALLBACK_PATH,
+        params={"state": state, "status": "success", "connected_account_id": callback_account or composio.accounts[-1]},
+    )
     assert callback.status_code == 200, callback.text
     return callback.json()
+
+
+@pytest.mark.parametrize(("account_status", "error"), [("ACTIVE", None), ("INITIATED", "account_not_ready")])
+async def test_figma_oauth_callback_without_session_uri(  # type: ignore[no-untyped-def]
+    connection_http, monkeypatch: pytest.MonkeyPatch, account_status: str, error: str | None
+) -> None:
+    async with composio_connection(connection_http, monkeypatch, toolkit="figma", selector="ac_figma", actions=()) as (
+        composio,
+        created,
+    ):
+        await post(connection_http, f"/connections/{created['id']}/authorize", {}, **{"If-Match": etag(created)})
+        composio.account_status = account_status
+        callback = await complete_account(connection_http, composio, callback_account="ca_from_browser")
+        assert callback == {
+            "connection_id": created["id"],
+            "status": "ready" if error is None else "pending",
+            "error": error,
+        }
+        assert composio.inspections == 1 and composio.completions == 0
+        stored = await row(connection_http, created["id"])
+        assert (stored.credential is not None) == (error is None)
 
 
 # Each selector completes a valid account and refuses a changed one; each way of changing the account's
@@ -1506,7 +1542,7 @@ async def test_account_completion_checks_setup_identity(  # type: ignore[no-unty
         valid = change == "valid"
         assert result["error"] == (None if valid else "account_metadata_mismatch")
         assert composio.auth_config_reads == reads
-        assert composio.completions == (1 if scheme == "OAUTH2" else 0)
+        assert composio.completions == 0
         assert composio.inspections == 1
         stored = await row(connection_http, created["id"])
         assert (stored.credential is not None) is valid
@@ -1625,12 +1661,8 @@ async def test_composio_account_is_set_up_through_hosted_flow_and_runs_its_pinne
         async def link(connection: dict) -> dict:
             redirect = await post(service, item + "/authorize", {}, **{"If-Match": etag(connection)})
             assert redirect["redirect_url"] == f"{url}/link/1" and composio.user_id == created["id"]
-            state = parse_qs(urlsplit(composio.callback_url).query)["state"][0]
-            callback = await service.client.get(
-                CALLBACK_PATH, params={"state": state, "session_uri": "verifier-session"}
-            )
-            assert callback.status_code == 200, callback.text
-            assert callback.json() == {"connection_id": created["id"], "status": "ready", "error": None}
+            callback = await complete_account(service, composio)
+            assert callback == {"connection_id": created["id"], "status": "ready", "error": None}
             return await view(service, created["id"])
 
         # The hosted setup is a browser flow: an API key never starts one.

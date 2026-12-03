@@ -101,6 +101,8 @@ Connector definitions can declare optional `verify_event` and expose `HasEvents.
 
 `SetupStarted.expected_metadata` is a required `dict[str, str]` of provider-resolved identity predicates captured when setup starts. A Provider explicitly returns `{}` when no additional metadata predicates apply. Hosts retain this snapshot with the pending setup and require every key to have the same value in the ready account's `ConnectionInspection.safe_metadata` before granting account authority. Missing or null inspection values do not satisfy a string predicate; extra display metadata is ignored. This check supplements the Provider's account, application, and user identity checks.
 
+Composio Connect Links use `browser_confirmation` for the per-link callback, including OAuth2. The host inspects the account reference returned when the link was created. A `session_uri` belongs to Composio's separate project-level verifier callback.
+
 Composio captures the actual authentication configuration ID and scheme selected by setup, including the concrete configuration resolved from `create:SCHEME`. Account inspection exposes these bounded values in safe metadata and maps a disabled authentication configuration to disabled account status. Hosts compare against the captured values, not a later catalogue lookup or the unresolved setup selector. Account state, credentials, and provider parameters are not safe metadata.
 
 ## Catalogs
