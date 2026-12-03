@@ -125,17 +125,19 @@ it("parses and deduplicates async question receipts from metadata", () => {
   ).toEqual([]);
 });
 
-it("renders a collapsed card by default and expands to show full Q&A", async () => {
+it("renders a collapsed summary bubble by default and expands to show full Q&A", async () => {
   const user = userEvent.setup();
   render(<AsyncQuestionReceiptCard receipt={SINGLE_RECEIPT} />);
 
   const toggle = screen.getByRole("button", { name: "Answered question" });
   expect(toggle.getAttribute("aria-expanded")).toBe("false");
   expect(toggle.getAttribute("aria-controls")).toBeNull();
-  expect(screen.queryByText("OAuth 2.0")).toBeNull();
+  expect(screen.getByText("Auth")).toBeTruthy();
+  expect(screen.getByText("OAuth 2.0")).toBeTruthy();
   expect(
     screen.queryByText("Which authentication flow should we use?"),
   ).toBeNull();
+  expect(screen.queryByText("Standard delegated browser sign-in")).toBeNull();
 
   await user.click(toggle);
   expect(toggle.getAttribute("aria-expanded")).toBe("true");
@@ -152,14 +154,23 @@ it("renders a collapsed card by default and expands to show full Q&A", async () 
   await user.click(toggle);
   expect(toggle.getAttribute("aria-expanded")).toBe("false");
   expect(toggle.getAttribute("aria-controls")).toBeNull();
-  expect(screen.queryByText("OAuth 2.0")).toBeNull();
+  expect(screen.getByText("OAuth 2.0")).toBeTruthy();
+  expect(
+    screen.queryByText("Which authentication flow should we use?"),
+  ).toBeNull();
 });
 
-it("shows plural heading, general response, and truncation notice for multi-question receipts", async () => {
+it("shows plural heading, collapsed decision summary, general response, and truncation notice for multi-question receipts", async () => {
   const user = userEvent.setup();
   render(<AsyncQuestionReceiptCard receipt={MULTI_RECEIPT} />);
 
   const toggle = screen.getByRole("button", { name: "Answered 2 questions" });
+  expect(screen.getByText("Rollout")).toBeTruthy();
+  expect(screen.getByText("Staged")).toBeTruthy();
+  expect(screen.getByText("Metrics")).toBeTruthy();
+  expect(screen.getByText("Latency, Custom audit trail")).toBeTruthy();
+  expect(screen.queryByText("Weekly cohorts")).toBeNull();
+
   await user.click(toggle);
 
   expect(screen.getByText("Rollout")).toBeTruthy();
@@ -427,6 +438,9 @@ it("renders async question receipt inline outside execution stretches and dedupl
   expect(
     screen.getAllByRole("button", { name: "Answered question" }),
   ).toHaveLength(1);
+  expect(
+    screen.getByText("Which authentication flow should we use?"),
+  ).toBeTruthy();
   expect(screen.getByText("OAuth 2.0")).toBeTruthy();
   expect(screen.getByText("Using OAuth 2.0.")).toBeTruthy();
 });
