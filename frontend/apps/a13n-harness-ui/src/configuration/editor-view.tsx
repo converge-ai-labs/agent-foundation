@@ -117,7 +117,7 @@ export function SourceEditor({
   extensions?: Extension;
   wrap?: boolean;
   filename?: string;
-  lineJump?: { line: number };
+  lineJump?: { line: number; topMargin?: number };
   position?: EditorPosition;
   onPosition?: (position: EditorPosition) => void;
   onSave?: () => void;
@@ -422,7 +422,12 @@ export function SourceEditor({
     ).from;
     view.dispatch({
       selection: { anchor: target },
-      effects: EditorView.scrollIntoView(target, { y: "center" }),
+      effects: EditorView.scrollIntoView(
+        target,
+        lineJump.topMargin === undefined
+          ? { y: "center" }
+          : { y: "start", yMargin: lineJump.topMargin },
+      ),
     });
   }, [lineJump]);
   useEffect(() => {

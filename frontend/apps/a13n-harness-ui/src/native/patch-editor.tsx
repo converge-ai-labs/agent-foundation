@@ -1,13 +1,22 @@
-import { useTranslation } from "../i18n";
 import { useMemo, useState } from "react";
-import { Decoration, EditorView, GutterMarker, gutter } from "@codemirror/view";
-import { EditorState } from "@codemirror/state";
+import { createPortal } from "react-dom";
+import {
+  Decoration,
+  EditorView,
+  GutterMarker,
+  gutter,
+  showTooltip,
+  tooltips,
+  type Tooltip,
+  type TooltipView,
+} from "@codemirror/view";
+import { EditorState, StateField } from "@codemirror/state";
 import { Button } from "a13n-ui";
-import { ArrowUp, ArrowDown } from "@phosphor-icons/react";
+import { useTranslation } from "../i18n";
 import type { Schema } from "../transport/client";
 import { SourceEditor } from "../configuration/editor";
-import { CaptureContext } from "./capture";
-import type { LineRange } from "./buffer";
+import { canCaptureThread, DiffCaptureAction } from "./capture";
+import { supportsLineRanges, type LineRange } from "./buffer";
 import { patchLines, type PatchLine } from "./patch";
 import styles from "./native.module.css";
 
@@ -32,32 +41,142 @@ class FileLines extends GutterMarker {
   }
 }
 
-export function PatchEditor({
-  value,
-  threadId,
-  disabled,
-  openLine,
-}: {
+type PatchTooltip = Tooltip & {
+  end: number;
+  range: LineRange;
+  newLine?: number;
+};
+
+type SelectionPopup = { dom: HTMLElement; tooltip: PatchTooltip };
+
+function selectionTooltip(
+  publish: (popup: SelectionPopup | null) => void,
+  lines: readonly PatchLine[],
+  canCapture: boolean,
+  canOpen: boolean,
+) {
+  // A stable constructor lets CodeMirror move the same tooltip DOM while
+  // React replaces the action state only when the selection changes.
+  const create = (view: EditorView): TooltipView => {
+    const dom = view.dom.ownerDocument.createElement("div");
+    dom.className = styles.diffSelectionTooltip;
+    const report = () => {
+      const tooltip = view.state.field(field);
+      if (tooltip) publish({ dom, tooltip });
+    };
+    return {
+      dom,
+      offset: { x: 0, y: 6 },
+      mount: report,
+      update(update) {
+        if (update.selectionSet || update.docChanged) report();
+      },
+      destroy() {
+        publish(null);
+      },
+    };
+  };
+  const tooltip = (state: EditorState): PatchTooltip | null => {
+    const { empty, from, to } = state.selection.main;
+    if (empty) return null;
+    const startLine = state.doc.lineAt(from).number;
+    const newLine = canOpen ? lines[startLine - 1]?.newLine : undefined;
+    if (!canCapture && newLine == null) return null;
+    return {
+      pos: from,
+      end: to,
+      above: true,
+      create,
+      range: {
+        start_line: startLine,
+        end_line: state.doc.lineAt(to - 1).number,
+      },
+      newLine,
+    };
+  };
+  const field = StateField.define<PatchTooltip | null>({
+    create: tooltip,
+    update(current, transaction) {
+      return transaction.selection || transaction.docChanged
+        ? tooltip(transaction.state)
+        : current;
+    },
+    provide: (field) => showTooltip.from(field),
+  });
+  return field;
+}
+
+function selectionTooltipSpace(view: EditorView) {
+  const page = view.dom.ownerDocument.documentElement;
+  const stream = view.dom.closest<HTMLElement>(`.${styles.diffScroll}`);
+  if (!stream)
+    return {
+      top: 0,
+      left: 0,
+      bottom: page.clientHeight,
+      right: page.clientWidth,
+    };
+  const { top, left } = stream.getBoundingClientRect();
+  const header = view.dom
+    .closest(`.${styles.diffCard}`)
+    ?.querySelector<HTMLElement>(`.${styles.diffHeader}`);
+  // A fixed tooltip should stay inside the visible stream, including when
+  // its editor is taller than the pane or the file header is sticky.
+  return {
+    top: Math.max(0, top + (header?.offsetHeight ?? 0)),
+    left: Math.max(0, left + stream.clientLeft),
+    bottom: Math.min(page.clientHeight, top + stream.clientHeight),
+    right: Math.min(
+      page.clientWidth,
+      left + stream.clientLeft + stream.clientWidth,
+    ),
+  };
+}
+
+type PatchEditorProps = {
   value: Schema<"GitDiff">;
   threadId?: string;
   disabled: boolean;
   openLine?: (line: number) => void;
-}) {
+  lines?: readonly PatchLine[];
+  lineJump?: { line: number; topMargin: number };
+};
+
+export function PatchEditor(props: PatchEditorProps) {
+  // Equal patch text can have a different revision. Never carry selection or
+  // capture feedback into that replacement document.
+  return <PatchDocument key={props.value.revision} {...props} />;
+}
+
+function PatchDocument({
+  value,
+  threadId,
+  disabled,
+  openLine,
+  lines: parsedLines,
+  lineJump,
+}: PatchEditorProps) {
   const { t } = useTranslation();
   const text = value.text ?? "";
-  const [range, setRange] = useState<LineRange>();
-  const lines = useMemo(() => patchLines(text), [text]);
-  const hunks = useMemo(
-    () =>
-      lines.flatMap((line, index) =>
-        line.kind === "hunk" ? [{ line: index + 1 }] : [],
-      ),
-    [lines],
+  const [popup, setPopup] = useState<SelectionPopup | null>(null);
+  const lines = useMemo(
+    () => parsedLines ?? patchLines(text),
+    [parsedLines, text],
   );
-  const [hunk, setHunk] = useState(-1);
+  const canCapture =
+    value.presentation === "text" &&
+    canCaptureThread(threadId) &&
+    supportsLineRanges(text);
+  const canOpen = Boolean(openLine);
   const extensions = useMemo(() => {
     const doc = EditorState.create({ doc: text }).doc;
     return [
+      canCapture || canOpen
+        ? [
+            selectionTooltip(setPopup, lines, canCapture, canOpen),
+            tooltips({ tooltipSpace: selectionTooltipSpace }),
+          ]
+        : [],
       gutter({
         class: "cm-diffLineNumbers",
         lineMarker: (view, line) =>
@@ -81,6 +200,14 @@ export function PatchEditor({
           fontFamily: "var(--a13n-mono)",
           lineHeight: "1.65",
         },
+        ".cm-content": { minHeight: "0" },
+        "&:has(.cm-content:focus-visible)": {
+          outline: "1px solid var(--a13n-signal)",
+          outlineOffset: "-1px",
+        },
+        // Opaque diff line fills would cover CodeMirror's default selection
+        // layer. Draw the translucent selection above the text and fills.
+        ".cm-selectionLayer": { zIndex: "1 !important", pointerEvents: "none" },
         ".cm-line": { paddingInline: "12px" },
         ".cm-diffLineNumbers .cm-gutterElement > span": { display: "flex" },
         ".cm-diffLineNumbers .cm-gutterElement > span > span": {
@@ -104,87 +231,45 @@ export function PatchEditor({
         },
       }),
     ];
-  }, [lines, text]);
+  }, [canCapture, canOpen, lines, text]);
+  const selectedNewLine = popup?.tooltip.newLine;
   return (
-    <>
-      <div className={styles.diffSummary}>
-        <span title={t("Unified diff")}>
-          {value.comparison === "staged"
-            ? t("HEAD → index")
-            : value.comparison === "unstaged"
-              ? t("Index → worktree")
-              : value.comparison === "branch"
-                ? value.base_ref
-                  ? t("{{base}} → HEAD", { base: value.base_ref })
-                  : t("Branch → HEAD")
-                : t("New file")}
-        </span>
-        <span className={styles.addedCount}>
-          +{lines.filter((line) => line.kind === "addition").length}
-        </span>
-        <span className={styles.deletedCount}>
-          −{lines.filter((line) => line.kind === "deletion").length}
-        </span>
-        <nav aria-label={t("Review changed lines")}>
-          <Button
-            size="icon-sm"
-            variant="ghost"
-            aria-label={t("Previous change")}
-            title={t("Previous change")}
-            disabled={hunk <= 0}
-            onClick={() => setHunk(hunk - 1)}
-          >
-            <ArrowUp />
-          </Button>
-          <Button
-            size="icon-sm"
-            variant="ghost"
-            aria-label={t("Next change")}
-            title={t("Next change")}
-            disabled={hunk >= hunks.length - 1}
-            onClick={() => setHunk(hunk + 1)}
-          >
-            <ArrowDown />
-          </Button>
-        </nav>
-        {range && openLine && lines[range.start_line - 1]?.newLine != null && (
-          <Button
-            size="sm"
-            variant="ghost"
-            disabled={disabled}
-            onClick={() => openLine(lines[range.start_line - 1]!.newLine!)}
-          >
-            {t("Open selected line")}
-          </Button>
-        )}
-      </div>
-      <div className={`${styles.editor} ${styles.patchEditor}`}>
-        <SourceEditor
-          value={text}
-          lineJump={hunks[hunk]}
-          language="plain"
-          fill
-          readOnly
-          wrap={false}
-          extensions={extensions}
-          label={t("Git patch with old and new file line numbers")}
-          onSelection={setRange}
-        />
-      </div>
-      {range && (
-        <small className={styles.path}>
-          {t("Selected patch lines {{start}}–{{end}} (including headers)", {
-            start: range.start_line,
-            end: range.end_line,
-          })}
-        </small>
-      )}
-      <CaptureContext
-        source={{ diff: value }}
-        threadId={threadId}
-        selection={range}
-        disabled={disabled}
+    <div className={styles.patchEditor}>
+      <SourceEditor
+        value={text}
+        lineJump={lineJump}
+        language="plain"
+        fill
+        readOnly
+        wrap={false}
+        extensions={extensions}
+        label={t("Git patch with old and new file line numbers")}
       />
-    </>
+      {popup &&
+        createPortal(
+          <div onMouseDown={(event) => event.preventDefault()}>
+            {canCapture && (
+              <DiffCaptureAction
+                key={`${popup.tooltip.pos}:${popup.tooltip.end}`}
+                source={{ diff: value }}
+                threadId={threadId}
+                range={popup.tooltip.range}
+                disabled={disabled}
+              />
+            )}
+            {openLine && selectedNewLine != null && (
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={disabled}
+                onClick={() => openLine(selectedNewLine)}
+              >
+                {t("Open selected line")}
+              </Button>
+            )}
+          </div>,
+          popup.dom,
+        )}
+    </div>
   );
 }

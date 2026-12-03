@@ -97,13 +97,36 @@ vi.mock("./changes", () => ({
     selection,
     openFile,
     showFilePicker,
+    onVisibleChange,
+    navigationRequest,
   }: {
     selection: { path: string };
     openFile: (path: string) => void;
     showFilePicker?: boolean;
+    onVisibleChange?: (selection: {
+      repository_path: string;
+      path: string;
+      comparison: "unstaged";
+    }) => void;
+    navigationRequest?: number;
   }) => (
-    <div data-testid="mock-diff-view" data-picker={String(!!showFilePicker)}>
+    <div
+      data-testid="mock-diff-view"
+      data-picker={String(!!showFilePicker)}
+      data-navigation-request={navigationRequest}
+    >
       <p>Patch {selection.path}</p>
+      <button
+        onClick={() =>
+          onVisibleChange?.({
+            repository_path: "/native",
+            path: "first.txt",
+            comparison: "unstaged",
+          })
+        }
+      >
+        Scroll to first diff
+      </button>
       <button onClick={() => openFile("/native/deleted.txt")}>
         Open diff file
       </button>
@@ -2531,12 +2554,33 @@ it("keeps the selected diff across the Changes split breakpoint and retains the 
       screen.queryByRole("button", { name: "Back to changes" }),
     ).toBeNull();
 
-    // Clicking another change updates DiffView in place.
+    // Clicking another change updates DiffView in place and requests a jump.
+    const initialRequest = diff.getAttribute("data-navigation-request");
     fireEvent.click(screen.getByRole("button", { name: "Select staged diff" }));
     expect(await screen.findByText("Patch second.txt")).toBeTruthy();
     expect(
       screen.getByText("Repository /native - Diff second.txt"),
     ).toBeTruthy();
+
+    expect(screen.getByTestId("mock-diff-view")).toBe(diff);
+    const explicitRequest = diff.getAttribute("data-navigation-request");
+    expect(explicitRequest).not.toBe(initialRequest);
+
+    // A scroll-spy update changes the sidebar and presence without requesting a jump.
+    fireEvent.click(
+      screen.getByRole("button", { name: "Scroll to first diff" }),
+    );
+    expect(
+      screen.getByText("Repository /native - Diff first.txt"),
+    ).toBeTruthy();
+    expect(screen.getByTestId("mock-diff-view")).toBe(diff);
+    expect(diff.getAttribute("data-navigation-request")).toBe(explicitRequest);
+    expect(focus).toHaveBeenLastCalledWith({
+      kind: "changes",
+      repository_root: "/native",
+      path: "first.txt",
+      comparison: "unstaged",
+    });
 
     // Collapsing the tree sidebar hides it and enables DiffView's quick file picker.
     const hideTree = screen.getByRole("button", { name: "Hide changed files" });

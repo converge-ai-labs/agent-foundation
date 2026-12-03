@@ -6,6 +6,7 @@ import {
   type ReactNode,
   useEffect,
   useLayoutEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -37,6 +38,11 @@ import {
   DotsThree,
   ArrowLeft,
   ArrowRight,
+  ArrowDown,
+  ArrowUp,
+  ArrowSquareOut,
+  CaretDoubleDown,
+  CaretDoubleUp,
 } from "@phosphor-icons/react";
 import { result, type Schema } from "../transport/client";
 import { useStatus, useTransport } from "../transport/context";
@@ -44,6 +50,8 @@ import { ErrorNotice, SearchField } from "../shell/ui";
 import { DebugOnly } from "../shell/debug";
 import { readPreference, writePreference } from "../shell/preferences";
 import { PatchEditor } from "./patch-editor";
+import { DiffCaptureAction } from "./capture";
+import { patchLines } from "./patch";
 import { gitPath } from "./buffer";
 import {
   ancestorDirectoryPaths,
@@ -269,7 +277,11 @@ function publishChangeView(mode: ChangeViewMode) {
 }
 
 function selectionKey(selection: DiffSelection) {
-  return `${selection.repository_path}:${selection.comparison}:${selection.path}`;
+  return JSON.stringify([
+    selection.repository_path,
+    selection.comparison,
+    selection.path,
+  ]);
 }
 
 function scrollSelectedRow(row: HTMLButtonElement | null) {
@@ -869,24 +881,408 @@ function DiffFileIdentity({ path }: { path: string }) {
   );
 }
 
+const noDiffChoices: DiffSelection[] = [];
+const diffWindowSize = 32;
+const diffWindowStep = 12;
+const diffWindowMargin = 480;
+
+function diffWindowStart(index: number) {
+  return Math.max(0, index - 8);
+}
+
 export function DiffView({
   selection,
   threadId,
   openFile,
-  choices = [],
+  choices = noDiffChoices,
   navigate,
+  onVisibleChange,
+  navigationRequest,
   showFilePicker = true,
+  visible = true,
 }: {
   selection: DiffSelection;
   threadId?: string;
   openFile: (path: string, line?: number) => void;
   choices?: DiffSelection[];
   navigate?: (selection: DiffSelection) => void;
+  onVisibleChange?: (selection: DiffSelection) => void;
+  navigationRequest?: number;
   showFilePicker?: boolean;
+  visible?: boolean;
+}) {
+  const { t } = useTranslation();
+  const id = useId();
+  const scroll = useRef<HTMLDivElement>(null);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
+  const [nearViewport, setNearViewport] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const bodyHeights = useMemo(() => new Map<string, number>(), []);
+  const keys = useMemo(() => choices.map(selectionKey), [choices]);
+  const selectedKey = selectionKey(selection);
+  const choiceIndex = keys.indexOf(selectedKey);
+  const index = choiceIndex < 0 ? keys.length : choiceIndex;
+  // A deep link or picker can select a file outside the main Changes filter.
+  const extra = choiceIndex < 0 ? selection : null;
+  const entries = useMemo(
+    () => (extra ? [...choices, extra] : choices),
+    [choices, extra],
+  );
+  const entryKeys = useMemo(
+    () => (extra ? [...keys, selectionKey(extra)] : keys),
+    [keys, extra],
+  );
+  const [windowStart, setWindowStart] = useState(() => diffWindowStart(index));
+  const windowEnd = Math.min(entries.length, windowStart + diffWindowSize);
+  const pendingAnchor = useRef<{ key: string; offset: number }>(undefined);
+  const lastEntryKeys = useRef(entryKeys);
+  const request = navigationRequest ?? selectedKey;
+  const handledNavigation = useRef<{
+    request: typeof request;
+    selection: string;
+    awaitingChoices: boolean;
+  }>(undefined);
+  const programmaticTop = useRef<number>(undefined);
+  const lastScrollTop = useRef(0);
+  const canPick = !!navigate && showFilePicker;
+  const allCollapsed = entryKeys.every((key) => collapsed.has(key));
+
+  useEffect(() => {
+    if (!canPick || !visible) setPickerOpen(false);
+  }, [canPick, visible]);
+
+  useLayoutEffect(() => {
+    const root = scroll.current;
+    if (!visible || !root) return;
+    const targetInWindow = index >= windowStart && index < windowEnd;
+    if (lastEntryKeys.current !== entryKeys && !targetInWindow)
+      handledNavigation.current = undefined;
+    lastEntryKeys.current = entryKeys;
+    const previous = handledNavigation.current;
+    const choicesArrived = previous?.awaitingChoices && choices.length > 0;
+    const navigateToFile =
+      previous?.request !== request ||
+      (choicesArrived && previous.selection === selectedKey);
+    const align = (element: Element, offset = 0) => {
+      root.scrollTop +=
+        element.getBoundingClientRect().top -
+        root.getBoundingClientRect().top -
+        offset;
+      // The resulting scroll event may report a subpixel-adjusted position.
+      programmaticTop.current = lastScrollTop.current = root.scrollTop;
+    };
+    if (navigateToFile) {
+      pendingAnchor.current = undefined;
+      const atEdge =
+        (windowStart > 0 && index - windowStart < 3) ||
+        (windowEnd < entries.length && windowEnd - index <= 4);
+      const centered = diffWindowStart(index);
+      if ((!targetInWindow || atEdge) && windowStart !== centered) {
+        setWindowStart(centered);
+        return;
+      }
+      const target = root.children[index - windowStart];
+      if (!target) return;
+      handledNavigation.current = {
+        request,
+        selection: selectedKey,
+        awaitingChoices: choices.length === 0,
+      };
+      setCollapsed((previous) => {
+        if (!previous.has(selectedKey)) return previous;
+        const next = new Set(previous);
+        next.delete(selectedKey);
+        return next;
+      });
+      align(target);
+    } else if (pendingAnchor.current) {
+      // Prepending and trimming change scrollTop's coordinate space. Keep the
+      // same visible card at the same pixel offset, including within tall diffs.
+      const { key, offset } = pendingAnchor.current;
+      pendingAnchor.current = undefined;
+      const anchor = Array.from(root.children).find(
+        (card) => (card as HTMLElement).dataset.diffKey === key,
+      );
+      if (anchor) align(anchor, offset);
+    }
+  }, [
+    choices.length,
+    entries.length,
+    entryKeys,
+    index,
+    request,
+    selectedKey,
+    visible,
+    windowEnd,
+    windowStart,
+  ]);
+
+  useEffect(() => {
+    const root = scroll.current;
+    if (!visible || !root || typeof IntersectionObserver === "undefined")
+      return;
+    const observer = new IntersectionObserver(
+      (observations) => {
+        setNearViewport((previous) => {
+          const next = new Set(previous);
+          for (const observation of observations) {
+            const key = (observation.target as HTMLElement).dataset.diffKey;
+            if (!key) continue;
+            if (observation.isIntersecting && observation.intersectionRatio > 0)
+              next.add(key);
+            else next.delete(key);
+          }
+          return next.size === previous.size &&
+            [...next].every((key) => previous.has(key))
+            ? previous
+            : next;
+        });
+      },
+      // Do not expand placeholders above a freshly aligned file. Files below
+      // get a head start; earlier files are requested once they enter view.
+      { root, rootMargin: "0px 0px 600px 0px", threshold: 0.001 },
+    );
+    for (let position = windowStart; position < windowEnd; position++) {
+      const card = root.children[position - windowStart];
+      if (card) observer.observe(card);
+    }
+    return () => observer.disconnect();
+  }, [entryKeys, visible, windowEnd, windowStart]);
+
+  useLayoutEffect(() => {
+    // Keep intersection state bounded to mounted cards. Measurements survive
+    // window shifts so returning to an unloaded card preserves its space.
+    const mounted = new Set(entryKeys.slice(windowStart, windowEnd));
+    setNearViewport((previous) =>
+      [...previous].every((key) => mounted.has(key))
+        ? previous
+        : new Set([...previous].filter((key) => mounted.has(key))),
+    );
+  }, [entryKeys, windowEnd, windowStart]);
+
+  const syncScroll = () => {
+    const root = scroll.current;
+    if (!visible || !root?.children.length) return;
+    const scrollTop = root.scrollTop;
+    const direction = scrollTop - lastScrollTop.current;
+    const expected = programmaticTop.current;
+    programmaticTop.current = undefined;
+    lastScrollTop.current = scrollTop;
+    if (expected !== undefined && Math.abs(scrollTop - expected) <= 1) return;
+    if (handledNavigation.current)
+      handledNavigation.current.awaitingChoices = false;
+    const top = root.getBoundingClientRect().top;
+    // Find the last card whose start has passed the reading edge. The card
+    // supplies the coordinates, since its header may be sticky.
+    let low = 0;
+    let high = root.children.length;
+    while (low < high) {
+      const middle = Math.floor((low + high) / 2);
+      if (root.children[middle]!.getBoundingClientRect().top <= top + 1)
+        low = middle + 1;
+      else high = middle;
+    }
+    const relative = Math.max(0, low - 1);
+    const next = windowStart + relative;
+    let nextStart = windowStart;
+    if (direction < 0 && windowStart > 0 && scrollTop < diffWindowMargin) {
+      // Prepend without dropping the active card from the bounded window.
+      nextStart = Math.max(
+        0,
+        windowStart - diffWindowStep,
+        next - diffWindowSize + 1,
+      );
+    } else if (
+      direction > 0 &&
+      windowEnd < entries.length &&
+      scrollTop + root.clientHeight >= root.scrollHeight - diffWindowMargin
+    ) {
+      // Append without dropping the active card from the bounded window.
+      nextStart = Math.min(
+        windowStart + diffWindowStep,
+        entries.length - diffWindowSize,
+        next,
+      );
+    }
+    if (nextStart !== windowStart) {
+      pendingAnchor.current = {
+        key: entryKeys[next]!,
+        offset: root.children[relative]!.getBoundingClientRect().top - top,
+      };
+      setWindowStart(nextStart);
+    }
+    if (next !== index) onVisibleChange?.(entries[next]!);
+  };
+
+  return (
+    <section className={styles.diffStream} aria-label={t("Reviewed Git diff")}>
+      {(canPick || choices.length > 1) && (
+        <div className={styles.diffToolbar}>
+          {canPick && (
+            <div className={styles.diffPickerSlot}>
+              <Popover open={pickerOpen} onOpenChange={setPickerOpen}>
+                <PopoverTrigger
+                  render={
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className={styles.diffPickerTrigger}
+                      aria-label={t("Switch changed file")}
+                      title={selection.path}
+                    />
+                  }
+                >
+                  <DiffFileIdentity path={selection.path} />
+                  <CaretDown size={12} aria-hidden />
+                </PopoverTrigger>
+                <PopoverPopup
+                  align="start"
+                  className={styles.changePickerPopup}
+                >
+                  {pickerOpen && (
+                    <div
+                      className={`${styles.changePickerBody} a13n-scrollbar`}
+                    >
+                      <Changes
+                        variant="picker"
+                        path={selection.repository_path}
+                        selected={selection}
+                        select={(next) => {
+                          if (!next) return;
+                          navigate(next);
+                          setPickerOpen(false);
+                        }}
+                        openFile={(target) => {
+                          setPickerOpen(false);
+                          openFile(target);
+                        }}
+                      />
+                    </div>
+                  )}
+                </PopoverPopup>
+              </Popover>
+            </div>
+          )}
+          {choices.length > 1 && (
+            <div className={styles.diffHeaderActions}>
+              <Button
+                size="icon-sm"
+                variant="ghost"
+                aria-label={allCollapsed ? t("Expand all") : t("Collapse all")}
+                title={allCollapsed ? t("Expand all") : t("Collapse all")}
+                onClick={() =>
+                  setCollapsed(new Set(allCollapsed ? [] : entryKeys))
+                }
+              >
+                {allCollapsed ? <CaretDoubleDown /> : <CaretDoubleUp />}
+              </Button>
+              {navigate && (
+                <nav
+                  className={styles.changeNavigation}
+                  aria-label={t("Review changed files")}
+                >
+                  <Button
+                    size="icon-sm"
+                    variant="ghost"
+                    aria-label={t("Previous file")}
+                    title={t("Previous file")}
+                    disabled={index <= 0}
+                    onClick={() => navigate(entries[index - 1]!)}
+                  >
+                    <ArrowLeft />
+                  </Button>
+                  <span>
+                    {index + 1} / {entries.length}
+                  </span>
+                  <Button
+                    size="icon-sm"
+                    variant="ghost"
+                    aria-label={t("Next file")}
+                    title={t("Next file")}
+                    disabled={index >= entries.length - 1}
+                    onClick={() => navigate(entries[index + 1]!)}
+                  >
+                    <ArrowRight />
+                  </Button>
+                </nav>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+      <div
+        className={`${styles.diffScroll} a13n-scrollbar`}
+        ref={scroll}
+        onScroll={syncScroll}
+      >
+        {entries.slice(windowStart, windowEnd).map((entry, offset) => {
+          const position = windowStart + offset;
+          const key = entryKeys[position]!;
+          return (
+            <DiffCard
+              key={key}
+              entryKey={key}
+              bodyId={`${id}-${encodeURIComponent(key)}`}
+              selection={entry}
+              nearby={
+                visible &&
+                (position === index ||
+                  position === index + 1 ||
+                  nearViewport.has(key))
+              }
+              bodyHeights={bodyHeights}
+              collapsed={collapsed.has(key)}
+              onToggle={() =>
+                setCollapsed((previous) => {
+                  const next = new Set(previous);
+                  if (!next.delete(key)) next.add(key);
+                  return next;
+                })
+              }
+              threadId={threadId}
+              openFile={openFile}
+            />
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
+function DiffCard({
+  selection,
+  entryKey,
+  bodyId,
+  nearby,
+  bodyHeights,
+  collapsed,
+  onToggle,
+  threadId,
+  openFile,
+}: {
+  selection: DiffSelection;
+  entryKey: string;
+  bodyId: string;
+  nearby: boolean;
+  bodyHeights: Map<string, number>;
+  collapsed: boolean;
+  onToggle: () => void;
+  threadId?: string;
+  openFile: (path: string, line?: number) => void;
 }) {
   const { t } = useTranslation();
   const { client } = useTransport();
-  const [pickerOpen, setPickerOpen] = useState(false);
+  const header = useRef<HTMLDivElement>(null);
+  const body = useRef<HTMLDivElement>(null);
+  const active = nearby && !collapsed;
+  const [hunk, setHunk] = useState<{
+    revision: string;
+    index: number;
+    line: number;
+    topMargin: number;
+  }>();
   const diff = useQuery({
     queryKey: ["native", "diff", selection],
     queryFn: ({ signal }) =>
@@ -896,173 +1292,235 @@ export function DiffView({
           signal,
         }),
       ),
-    refetchOnMount: "always",
+    enabled: active,
+    gcTime: 0,
+    refetchOnWindowFocus: false,
   });
-  const value = diff.data;
-  const index = choices.findIndex(
-    (item) =>
-      item.repository_path === selection.repository_path &&
-      item.path === selection.path &&
-      item.comparison === selection.comparison,
-  );
-  const canPick = !!navigate && choices.length > 0 && showFilePicker;
-  useEffect(() => {
-    if (!canPick) setPickerOpen(false);
-  }, [canPick]);
+  const value = active ? diff.data : undefined;
+  useLayoutEffect(() => {
+    const element = body.current;
+    if (!value || !element) return;
+    const measure = () => {
+      const height = element.getBoundingClientRect().height;
+      if (height > 0) bodyHeights.set(entryKey, height);
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [bodyHeights, entryKey, value]);
+  const text = value?.presentation === "text" ? value.text : null;
+  const patch = useMemo(() => {
+    if (text == null) return null;
+    const lines = patchLines(text);
+    const hunks: number[] = [];
+    let added = 0;
+    let deleted = 0;
+    for (const [index, line] of lines.entries()) {
+      if (line.kind === "hunk") hunks.push(index + 1);
+      if (line.kind === "addition") added++;
+      if (line.kind === "deletion") deleted++;
+    }
+    return { lines, hunks, added, deleted };
+  }, [text]);
+  const disabled = diff.isFetching || !!diff.error;
+  const currentHunk =
+    hunk && hunk.revision === value?.revision ? hunk : undefined;
+  const hunkIndex = currentHunk?.index ?? -1;
+  const label =
+    selection.comparison === "staged"
+      ? t("HEAD → index")
+      : selection.comparison === "unstaged"
+        ? t("Index → worktree")
+        : selection.comparison === "branch"
+          ? value?.base_ref
+            ? t("{{base}} → HEAD", { base: value.base_ref })
+            : t("Branch → HEAD")
+          : t("New file");
+  const filePath = gitPath(selection.repository_path, selection.path);
+  const jump = (index: number) => {
+    const line = patch?.hunks[index];
+    if (value && line !== undefined)
+      setHunk({
+        revision: value.revision,
+        index,
+        line,
+        topMargin: (header.current?.offsetHeight ?? 0) + 4,
+      });
+  };
+  const toggleLabel = collapsed ? t("Expand diff") : t("Collapse diff");
+
   return (
-    <section className={styles.file} aria-label={t("Reviewed Git diff")}>
-      <div className={styles.diffHeader}>
-        {canPick ? (
-          <div className={styles.diffPickerSlot}>
-            <Popover open={pickerOpen} onOpenChange={setPickerOpen}>
-              <PopoverTrigger
-                render={
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    className={styles.diffPickerTrigger}
-                    aria-label={t("Switch changed file")}
-                    title={selection.path}
-                  />
-                }
-              >
-                <DiffFileIdentity path={selection.path} />
-                <CaretDown size={12} aria-hidden />
-              </PopoverTrigger>
-              <PopoverPopup align="start" className={styles.changePickerPopup}>
-                {pickerOpen && (
-                  <div className={`${styles.changePickerBody} a13n-scrollbar`}>
-                    <Changes
-                      variant="picker"
-                      path={selection.repository_path}
-                      selected={selection}
-                      select={(next) => {
-                        if (!next) return;
-                        navigate(next);
-                        setPickerOpen(false);
-                      }}
-                      openFile={(target) => {
-                        setPickerOpen(false);
-                        openFile(target);
-                      }}
-                    />
-                  </div>
-                )}
-              </PopoverPopup>
-            </Popover>
-          </div>
-        ) : (
-          <div className={styles.diffFileLabel} title={selection.path}>
-            <DiffFileIdentity path={selection.path} />
-          </div>
-        )}
+    <article
+      className={styles.diffCard}
+      data-diff-key={entryKey}
+      aria-label={`${selection.path} · ${label}`}
+    >
+      <div className={styles.diffHeader} ref={header}>
+        <Button
+          size="icon-sm"
+          variant="ghost"
+          aria-label={toggleLabel}
+          title={toggleLabel}
+          aria-expanded={!collapsed}
+          aria-controls={bodyId}
+          onClick={onToggle}
+        >
+          {collapsed ? <CaretRight /> : <CaretDown />}
+        </Button>
+        <div className={styles.diffFileLabel} title={selection.path}>
+          <DiffFileIdentity path={selection.path} />
+        </div>
+        <span className={styles.diffSummary} title={t("Unified diff")}>
+          <span>{label}</span>
+          {patch && (
+            <>
+              <span className={styles.addedCount}>+{patch.added}</span>
+              <span className={styles.deletedCount}>−{patch.deleted}</span>
+            </>
+          )}
+        </span>
         <div className={styles.diffHeaderActions}>
-          {navigate && choices.length > 1 && (
+          {!collapsed && !!patch?.hunks.length && (
             <nav
               className={styles.changeNavigation}
-              aria-label={t("Review changed files")}
+              aria-label={t("Review changed lines")}
             >
               <Button
                 size="icon-sm"
                 variant="ghost"
-                aria-label={t("Previous file")}
-                title={t("Previous file")}
-                disabled={index <= 0}
-                onClick={() => navigate(choices[index - 1]!)}
+                aria-label={t("Previous change")}
+                title={t("Previous change")}
+                disabled={hunkIndex <= 0}
+                onClick={() => jump(hunkIndex - 1)}
               >
-                <ArrowLeft />
+                <ArrowUp />
               </Button>
-              <span>
-                {index >= 0 ? `${index + 1} / ${choices.length}` : "—"}
-              </span>
               <Button
                 size="icon-sm"
                 variant="ghost"
-                aria-label={t("Next file")}
-                title={t("Next file")}
-                disabled={index < 0 || index >= choices.length - 1}
-                onClick={() => navigate(choices[index + 1]!)}
+                aria-label={t("Next change")}
+                title={t("Next change")}
+                disabled={hunkIndex >= patch.hunks.length - 1}
+                onClick={() => jump(hunkIndex + 1)}
               >
-                <ArrowRight />
+                <ArrowDown />
               </Button>
             </nav>
           )}
+          {value && patch && (
+            <DiffCaptureAction
+              source={{ diff: value }}
+              threadId={threadId}
+              disabled={disabled}
+            />
+          )}
           <Button
             variant="ghost"
-            size="sm"
-            onClick={() =>
-              openFile(gitPath(selection.repository_path, selection.path))
-            }
+            size="icon-sm"
+            aria-label={t("Open in Files")}
+            title={t("Open in Files")}
+            onClick={() => openFile(filePath)}
           >
-            {t("Open in Files")}
+            <ArrowSquareOut />
           </Button>
         </div>
       </div>
-      <ErrorNotice error={diff.error} retry={() => void diff.refetch()} />
-      {diff.isFetching && <p role="status">{t("Reading comparison…")}</p>}
-      {value && (
-        <>
-          {value.original_path && (
-            <p>
-              {t("Rename: {{from}} → {{to}}", {
-                from: value.original_path,
-                to: value.path,
-              })}
-            </p>
-          )}
-          {value.presentation === "text" && value.text != null ? (
-            <PatchEditor
-              key={value.revision}
-              value={value}
-              threadId={threadId}
-              disabled={diff.isFetching || !!diff.error}
-              openLine={
-                selection.comparison === "unstaged" ||
-                selection.comparison === "untracked"
-                  ? (line) =>
-                      openFile(
-                        gitPath(selection.repository_path, selection.path),
-                        line,
-                      )
-                  : undefined
-              }
-            />
-          ) : (
-            <p>
-              {value.presentation === "binary"
-                ? t(
-                    "This isn't UTF-8 text. Open it in Files to attach the file instead.",
-                  )
-                : t("No changes on this comparison axis.")}
-            </p>
-          )}
-          <DebugOnly>
-            <details className={styles.metadata}>
-              <summary>{t("Comparison version")}</summary>
-              <p>
-                {t("Repository: {{path}}", { path: value.repository.root })}
-              </p>
-              <p>
-                {t("HEAD: {{head}}", {
-                  head:
-                    value.repository.head_oid ?? t("Empty tree (unborn HEAD)"),
-                })}
-              </p>
-              <p>
-                {t("Index: {{revision}}", { revision: value.index_revision })}
-              </p>
-              <p>
-                {t("Diff revision: {{revision}}", { revision: value.revision })}
-              </p>
-              <p>
-                {t("Git directory: {{path}}", {
-                  path: value.repository.git_dir,
-                })}
-              </p>
-            </details>
-          </DebugOnly>
-        </>
-      )}
-    </section>
+      <div
+        className={styles.diffBody}
+        id={bodyId}
+        hidden={collapsed}
+        ref={body}
+      >
+        {!collapsed && (
+          <>
+            {active && (
+              <ErrorNotice
+                error={diff.error}
+                retry={() => void diff.refetch()}
+              />
+            )}
+            {!value && (!active || !diff.error) && (
+              <div
+                className={styles.diffPlaceholder}
+                style={{ minHeight: bodyHeights.get(entryKey) }}
+              >
+                {active && diff.isFetching && (
+                  <span role="status">{t("Reading comparison…")}</span>
+                )}
+              </div>
+            )}
+            {value && (
+              <>
+                {value.original_path && (
+                  <p>
+                    {t("Rename: {{from}} → {{to}}", {
+                      from: value.original_path,
+                      to: value.path,
+                    })}
+                  </p>
+                )}
+                {patch ? (
+                  <PatchEditor
+                    value={value}
+                    threadId={threadId}
+                    disabled={disabled}
+                    lines={patch.lines}
+                    lineJump={currentHunk}
+                    openLine={
+                      selection.comparison === "unstaged" ||
+                      selection.comparison === "untracked"
+                        ? (line) => openFile(filePath, line)
+                        : undefined
+                    }
+                  />
+                ) : (
+                  <p>
+                    {value.presentation === "binary"
+                      ? t(
+                          "This isn't UTF-8 text. Open it in Files to attach the file instead.",
+                        )
+                      : t("No changes on this comparison axis.")}
+                  </p>
+                )}
+                <DebugOnly>
+                  <details className={styles.metadata}>
+                    <summary>{t("Comparison version")}</summary>
+                    <p>
+                      {t("Repository: {{path}}", {
+                        path: value.repository.root,
+                      })}
+                    </p>
+                    <p>
+                      {t("HEAD: {{head}}", {
+                        head:
+                          value.repository.head_oid ??
+                          t("Empty tree (unborn HEAD)"),
+                      })}
+                    </p>
+                    <p>
+                      {t("Index: {{revision}}", {
+                        revision: value.index_revision,
+                      })}
+                    </p>
+                    <p>
+                      {t("Diff revision: {{revision}}", {
+                        revision: value.revision,
+                      })}
+                    </p>
+                    <p>
+                      {t("Git directory: {{path}}", {
+                        path: value.repository.git_dir,
+                      })}
+                    </p>
+                  </details>
+                </DebugOnly>
+              </>
+            )}
+          </>
+        )}
+      </div>
+    </article>
   );
 }

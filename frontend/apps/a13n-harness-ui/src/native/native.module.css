@@ -787,6 +787,32 @@
   margin-left: auto;
   flex-shrink: 0;
 }
+.diffStream {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+}
+.diffScroll {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+.diffCard {
+  position: relative;
+}
+.diffCard + .diffCard {
+  border-top: 1px solid var(--a13n-border);
+}
+.diffCard:last-child {
+  /* Even a short last diff can align its header with the reading edge. */
+  min-height: 100%;
+}
+.diffToolbar,
 .diffHeader {
   display: flex;
   align-items: center;
@@ -796,6 +822,34 @@
   flex-wrap: wrap;
   font-size: var(--a13n-text-body);
 }
+.diffToolbar {
+  flex-shrink: 0;
+  border-bottom: 1px solid var(--a13n-border);
+  padding: 4px 12px;
+}
+.diffHeader {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  gap: 4px 8px;
+  border-bottom: 1px solid var(--a13n-border-soft);
+  background: var(--a13n-surface);
+  padding: 4px 12px;
+}
+.diffBody {
+  min-width: 0;
+  margin-bottom: 8px;
+}
+.diffBody > p,
+.diffBody > details,
+.diffPlaceholder {
+  padding: 8px 12px;
+  margin: 0;
+}
+.diffPlaceholder {
+  min-height: 96px;
+  color: var(--a13n-secondary);
+}
 .diffFileLabel,
 .diffPickerSlot {
   display: flex;
@@ -804,6 +858,7 @@
   flex: 1 1 140px;
 }
 .diffFileLabel {
+  flex-basis: 180px;
   gap: 6px;
   color: var(--a13n-text);
   font-weight: 500;
@@ -845,9 +900,10 @@
 .diffHeaderActions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
+  min-width: 0;
   gap: 4px;
-  margin-left: auto;
-  flex-shrink: 0;
+  margin-inline-start: auto;
 }
 .changePickerPopup {
   width: min(320px, calc(100vw - 24px));
@@ -888,8 +944,9 @@
 .changesSidebar[hidden] {
   display: none;
 }
-.changesDiffPane {
-  padding: 12px 16px 16px;
+.pane .changesDiffPane {
+  padding: 0;
+  overflow: hidden;
 }
 .changesPicker {
   padding-top: 0;
@@ -980,10 +1037,6 @@
   color: var(--a13n-secondary);
   padding: 4px 0;
 }
-.capture {
-  display: grid;
-  gap: 12px;
-}
 .compactCapture {
   display: flex;
   align-items: center;
@@ -992,14 +1045,6 @@
 }
 .compactCapture small {
   color: var(--a13n-secondary);
-}
-.range {
-  display: flex;
-  gap: 12px;
-}
-.range > * {
-  flex: 1;
-  min-width: 0;
 }
 .empty {
   padding: 16px 4px;
@@ -1145,15 +1190,9 @@
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px;
-  font-size: var(--a13n-text-body);
+  gap: 6px;
   color: var(--a13n-secondary);
-}
-.diffSummary > nav {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  margin-left: auto;
+  font-variant-numeric: tabular-nums;
 }
 .addedCount {
   color: light-dark(#217346, #8ed6a1);
@@ -1165,9 +1204,51 @@
   --diff-added: light-dark(#e8f3e9, #183629);
   --diff-deleted: light-dark(#fbe9e9, #402525);
   --diff-hunk: light-dark(#edf2f8, #232f40);
+  min-width: 0;
+  background: var(--a13n-surface);
+}
+.patchEditor :global(.cm-editor) {
+  height: auto;
+}
+.patchEditor :global(.cm-editor) :global(.cm-scroller) {
+  /* The stream owns vertical scrolling; the patch owns horizontal scrolling. */
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  overscroll-behavior-y: auto;
+}
+.diffCaptureAction {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+}
+.diffCaptureFeedback {
+  color: var(--a13n-secondary);
+  overflow-wrap: anywhere;
+}
+.patchEditor :global(.cm-tooltip).diffSelectionTooltip {
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  width: max-content;
+  max-width: min(320px, calc(100vw - 16px));
+  padding: 4px;
   border: 1px solid var(--a13n-border);
-  border-radius: 6px;
-  min-height: 220px;
+  border-radius: 8px;
+  background: var(--a13n-elevated);
+  color: var(--a13n-text);
+  box-shadow: var(--a13n-shadow-floating);
+}
+.diffSelectionTooltip > div {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
 }
 
 .patchEditor,
