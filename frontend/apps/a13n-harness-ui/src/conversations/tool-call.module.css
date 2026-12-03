@@ -543,23 +543,35 @@
 .asyncQuestionReceipt {
   display: block;
   min-width: 0;
-  margin: 8px 0;
-  border: 1px solid var(--a13n-border-soft, var(--border));
-  border-radius: 8px;
-  background: var(--a13n-surface);
+  width: fit-content;
+  max-width: min(85%, 520px);
+  margin: 8px 0 16px auto;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--a13n-surface) 98%, var(--a13n-text));
   overflow: hidden;
+  transition:
+    border-color 120ms ease,
+    background-color 120ms ease;
+}
+.asyncQuestionReceipt:hover {
+  border-color: var(--a13n-border-soft, var(--border));
+}
+.asyncQuestionReceipt[data-open="true"] {
+  width: min(85%, 520px);
+  border-color: var(--a13n-border-soft, var(--border));
 }
 .asyncQuestionReceiptToggle {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 10px;
   width: 100%;
   min-height: 36px;
-  padding: 6px 14px;
+  padding: 8px 12px;
   border: 0;
   background: transparent;
-  color: var(--a13n-secondary, var(--muted-foreground));
+  color: var(--a13n-text, var(--foreground));
   font-family: inherit;
   font-size: var(--a13n-text-body);
   font-weight: 500;
@@ -573,11 +585,20 @@
 .asyncQuestionReceiptToggle:hover,
 .asyncQuestionReceiptToggle:focus-visible {
   background: var(--a13n-hover);
-  color: var(--a13n-text, var(--foreground));
 }
 .asyncQuestionReceiptToggle:focus-visible {
   outline: 2px solid var(--ring);
   outline-offset: -2px;
+}
+.asyncQuestionReceiptTitle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.asyncQuestionReceiptIcon {
+  flex: none;
+  color: var(--a13n-secondary, var(--muted-foreground));
 }
 .asyncQuestionReceiptLabel {
   min-width: 0;
@@ -585,9 +606,8 @@
 }
 .asyncQuestionReceiptCaret {
   flex: none;
-  width: 12px;
-  height: 12px;
-  opacity: 0;
+  color: var(--a13n-secondary, var(--muted-foreground));
+  opacity: 0.72;
   transition:
     opacity 120ms ease,
     transform 120ms ease;
@@ -597,10 +617,10 @@
   opacity: 1;
 }
 .asyncQuestionReceiptToggle[aria-expanded="true"] .asyncQuestionReceiptCaret {
-  transform: rotate(90deg);
+  transform: rotate(180deg);
 }
 .asyncQuestionReceiptBody {
-  padding: 12px 14px;
+  padding: 12px 14px 14px;
   border-top: 1px solid var(--a13n-border-soft, var(--border));
   overflow-wrap: anywhere;
 }
@@ -610,43 +630,71 @@
   margin: 0;
   padding: 0;
 }
-.asyncQuestionReceiptList > div + div {
+.asyncQuestionReceiptItem + .asyncQuestionReceiptItem {
   padding-top: 12px;
   border-top: 1px solid var(--a13n-border-soft, var(--border));
 }
-.asyncQuestionReceiptList dt {
+.asyncQuestionReceiptQuestion {
   display: grid;
   gap: 2px;
 }
-.asyncQuestionReceiptList .questionHeader,
-.asyncQuestionReceiptList .answerDescription {
+.asyncQuestionReceiptHeader {
+  font-size: var(--a13n-text-xs);
+  font-weight: 500;
+  line-height: 1.35;
   color: var(--a13n-secondary, var(--muted-foreground));
 }
-.asyncQuestionReceiptList .questionText,
-.asyncQuestionReceiptList .answerLabel {
-  color: var(--a13n-text, var(--foreground));
+.asyncQuestionReceiptPrompt {
+  margin: 0;
+  font-size: var(--a13n-text-body);
+  line-height: 1.45;
+  color: var(--a13n-secondary, var(--muted-foreground));
+  white-space: pre-wrap;
 }
-.asyncQuestionReceiptList dd {
+.asyncQuestionReceiptAnswers {
   display: grid;
   gap: 6px;
-  margin: 6px 0 0;
-  padding-left: 10px;
-  border-left: 2px solid var(--a13n-border-soft, var(--border));
-  font-size: var(--a13n-text-body);
-  line-height: 1.6;
+  margin: 8px 0 0;
 }
-.asyncQuestionReceiptList p {
+.asyncQuestionReceiptAnswer {
+  padding: 7px 10px;
+  border: 1px solid var(--a13n-border-soft, var(--border));
+  border-radius: 8px;
+  background: var(--background);
+}
+.asyncQuestionReceiptAnswerLabel {
   margin: 0;
+  font-size: var(--a13n-text-body);
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--a13n-text, var(--foreground));
+  white-space: pre-wrap;
+}
+.asyncQuestionReceiptAnswerDescription {
+  margin: 2px 0 0;
+  font-size: var(--a13n-text-xs);
+  line-height: 1.45;
+  color: var(--a13n-secondary, var(--muted-foreground));
+  white-space: pre-wrap;
+}
+.asyncQuestionReceiptResponse {
+  margin: 0;
+  font-size: var(--a13n-text-body);
+  line-height: 1.5;
+  color: var(--a13n-text, var(--foreground));
   white-space: pre-wrap;
 }
 .asyncQuestionReceiptNote {
-  margin: 8px 0 0;
-  font-size: var(--a13n-text-body);
+  margin: 10px 0 0;
+  font-size: var(--a13n-text-xs);
   color: var(--a13n-secondary, var(--muted-foreground));
 }
-@media (hover: none), (pointer: coarse) {
-  .asyncQuestionReceiptCaret {
-    opacity: 1;
+@container conversation-page (max-width: 600px) {
+  .asyncQuestionReceipt {
+    max-width: 90%;
+  }
+  .asyncQuestionReceipt[data-open="true"] {
+    width: 90%;
   }
 }
 @media (pointer: coarse) {
@@ -655,6 +703,7 @@
   }
 }
 @media (prefers-reduced-motion: reduce) {
+  .asyncQuestionReceipt,
   .asyncQuestionReceiptToggle,
   .asyncQuestionReceiptCaret {
     transition: none;

@@ -1,4 +1,4 @@
-import { CaretRight } from "@phosphor-icons/react";
+import { CaretDown, CheckCircle } from "@phosphor-icons/react";
 import { memo, useId, useState } from "react";
 import { useTranslation } from "../i18n";
 import { DebugId } from "../shell/debug";
@@ -108,6 +108,7 @@ export const AsyncQuestionReceiptCard = memo(function AsyncQuestionReceiptCard({
     <section
       className={styles.asyncQuestionReceipt}
       data-question-receipt-id={receipt.execution_id}
+      data-open={open ? "true" : "false"}
       aria-label={heading}
     >
       <button
@@ -117,9 +118,16 @@ export const AsyncQuestionReceiptCard = memo(function AsyncQuestionReceiptCard({
         aria-controls={open ? panelId : undefined}
         onClick={() => setOpen((current) => !current)}
       >
-        <span className={styles.asyncQuestionReceiptLabel}>{heading}</span>
-        <CaretRight
-          size={12}
+        <span className={styles.asyncQuestionReceiptTitle}>
+          <CheckCircle
+            size={15}
+            aria-hidden="true"
+            className={styles.asyncQuestionReceiptIcon}
+          />
+          <span className={styles.asyncQuestionReceiptLabel}>{heading}</span>
+        </span>
+        <CaretDown
+          size={13}
           aria-hidden="true"
           className={styles.asyncQuestionReceiptCaret}
         />
@@ -130,38 +138,56 @@ export const AsyncQuestionReceiptCard = memo(function AsyncQuestionReceiptCard({
           {(receipt.questions.length > 0 || receipt.response) && (
             <dl className={styles.asyncQuestionReceiptList}>
               {receipt.questions.map((item, index) => (
-                <div key={`${item.header}:${index}`}>
-                  <dt>
-                    <span className={styles.questionHeader}>{item.header}</span>
+                <div
+                  key={`${item.header}:${index}`}
+                  className={styles.asyncQuestionReceiptItem}
+                >
+                  <dt className={styles.asyncQuestionReceiptQuestion}>
+                    <span className={styles.asyncQuestionReceiptHeader}>
+                      {item.header}
+                    </span>
                     {item.question && item.question !== item.header && (
-                      <p className={styles.questionText}>{item.question}</p>
+                      <p className={styles.asyncQuestionReceiptPrompt}>
+                        {item.question}
+                      </p>
                     )}
                   </dt>
-                  <dd>
-                    {item.answers.map((answer, answerIndex) => (
-                      <div key={answerIndex}>
-                        <p className={styles.answerLabel}>{answer.label}</p>
-                        {answer.description && (
-                          <p className={styles.answerDescription}>
-                            {answer.description}
+                  {item.answers.length > 0 && (
+                    <dd className={styles.asyncQuestionReceiptAnswers}>
+                      {item.answers.map((answer, answerIndex) => (
+                        <div
+                          key={answerIndex}
+                          className={styles.asyncQuestionReceiptAnswer}
+                        >
+                          <p className={styles.asyncQuestionReceiptAnswerLabel}>
+                            {answer.label}
                           </p>
-                        )}
-                      </div>
-                    ))}
-                  </dd>
+                          {answer.description && (
+                            <p
+                              className={
+                                styles.asyncQuestionReceiptAnswerDescription
+                              }
+                            >
+                              {answer.description}
+                            </p>
+                          )}
+                        </div>
+                      ))}
+                    </dd>
+                  )}
                 </div>
               ))}
               {receipt.response && (
-                <div>
-                  <dt>
-                    <span className={styles.questionHeader}>
+                <div className={styles.asyncQuestionReceiptItem}>
+                  <dt className={styles.asyncQuestionReceiptQuestion}>
+                    <span className={styles.asyncQuestionReceiptHeader}>
                       {t("Response")}
                     </span>
                   </dt>
-                  <dd>
-                    <div>
-                      <p className={styles.answerLabel}>{receipt.response}</p>
-                    </div>
+                  <dd className={styles.asyncQuestionReceiptAnswers}>
+                    <p className={styles.asyncQuestionReceiptResponse}>
+                      {receipt.response}
+                    </p>
                   </dd>
                 </div>
               )}

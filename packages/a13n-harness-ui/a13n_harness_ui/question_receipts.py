@@ -2,16 +2,14 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterable, Mapping, Sequence
+from typing import TYPE_CHECKING
 
-from a13n_harness._json import dump_json_bytes
-from a13n_harness.tool_execution import StoredToolExecution
-from a13n_harness.toolsets.interaction import (
-    ASK_USER_QUESTION_KIND,
-    AskUserQuestionRequest,
-    UserQuestionAnswers,
-)
 from pydantic import BaseModel, ConfigDict, JsonValue, ValidationError
+
+if TYPE_CHECKING:
+    from a13n_harness.tool_execution import StoredToolExecution
 
 QUESTION_RECEIPTS_KEY = "question_receipts"
 _COMPLETION_SOURCE_ID = "tool_execution.completion"
@@ -82,9 +80,13 @@ def _serialize_receipt(receipt: AsyncQuestionReceipt) -> dict[str, JsonValue]:
     return payload
 
 
+def _json_byte_size(value: object) -> int:
+    return len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+
+
 def _shrink_receipt(receipt: AsyncQuestionReceipt, budget: int) -> dict[str, JsonValue]:
     payload = _serialize_receipt(receipt)
-    if len(dump_json_bytes(payload)) <= budget:
+    if _json_byte_size(payload) <= budget:
         return payload
 
     # Drop optional option descriptions first to preserve full questions and answers.
@@ -102,7 +104,7 @@ def _shrink_receipt(receipt: AsyncQuestionReceipt, budget: int) -> dict[str, Jso
         truncated=True,
     )
     payload = _serialize_receipt(stripped)
-    if len(dump_json_bytes(payload)) <= budget:
+    if _json_byte_size(payload) <= budget:
         return payload
 
     # Progressively tighten field lengths until the serialized receipt fits cleanly.
@@ -129,7 +131,7 @@ def _shrink_receipt(receipt: AsyncQuestionReceipt, budget: int) -> dict[str, Jso
                 truncated=True,
             )
         )
-        if len(dump_json_bytes(candidate)) <= budget:
+        if _json_byte_size(candidate) <= budget:
             return candidate
 
     return {
@@ -143,6 +145,12 @@ def build_question_receipt(
     execution: StoredToolExecution, *, max_bytes: int = MAX_RECEIPT_BYTES
 ) -> dict[str, JsonValue] | None:
     """Build a bounded structured receipt from a succeeded async question execution."""
+    from a13n_harness.toolsets.interaction import (
+        ASK_USER_QUESTION_KIND,
+        AskUserQuestionRequest,
+        UserQuestionAnswers,
+    )
+
     record, external = execution.record, execution.external
     if external is None or record.external_kind != ASK_USER_QUESTION_KIND or record.status != "succeeded":
         return None
@@ -201,6 +209,8 @@ def bound_question_receipts(
     executions: Iterable[StoredToolExecution], *, max_total_bytes: int = MAX_TOTAL_RECEIPTS_BYTES
 ) -> tuple[dict[str, JsonValue], ...]:
     """Collect bounded receipts for one coalesced completion batch."""
+    from a13n_harness.toolsets.interaction import ASK_USER_QUESTION_KIND
+
     eligible = [
         execution
         for execution in executions
@@ -220,7 +230,7 @@ def bound_question_receipts(
         receipt = build_question_receipt(execution, max_bytes=min(per_receipt, remaining))
         if receipt is None:
             continue
-        size = len(dump_json_bytes(receipt)) + (1 if receipts else 0)
+        size = _json_byte_size(receipt) + (1 if receipts else 0)
         if used + size > max_total_bytes:
             continue
         used += size
