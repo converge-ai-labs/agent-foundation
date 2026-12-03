@@ -156,7 +156,9 @@ async def test_guest_cannot_read_other_threads_or_call_owner_apis(tmp_path):
             "/api/presence",
         ):
             assert (await client.get(path, headers=headers)).status_code == 401
+        assert (await client.post(prefix + "/update-notices/check", headers=headers)).status_code in {404, 405}
         for method, path in (
+            ("POST", "/api/update-notices/check"),
             ("POST", "/api/threads/read"),
             ("POST", f"/api/threads/{thread.thread_id}/unread"),
             ("GET", "/api/browser"),

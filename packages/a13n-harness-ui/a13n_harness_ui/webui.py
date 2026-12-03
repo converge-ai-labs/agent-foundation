@@ -644,15 +644,16 @@ def create_webui(
                 )
             )
             checker = UpdateChecker(
-                opened.data_root, __version__, install_method="uv_tool" if updater.update_command() else "other"
+                opened.data_root,
+                __version__,
+                install_method="uv_tool" if updater.update_command() else "other",
+                enabled=not no_update_check and (source is None or source.document.process.update_check),
             )
-            check_updates = not no_update_check and (source is None or source.document.process.update_check)
-            if check_updates:
-                await checker.load()
+            await checker.load()
             owner = opened
             try:
                 async with mcp_app.lifespan(mcp_app), create_task_group() as tasks:
-                    if check_updates:
+                    if checker.enabled:
                         tasks.start_soon(checker.run)
                     try:
                         yield
@@ -835,7 +836,13 @@ def create_webui(
             status = 403
         elif code == "device_pairing_capacity":
             status = 429
-        elif code in {"app_not_ready", "app_stopping", "host_git_unavailable", "host_terminal_unavailable"}:
+        elif code in {
+            "app_not_ready",
+            "app_stopping",
+            "host_git_unavailable",
+            "host_terminal_unavailable",
+            "update_check_failed",
+        }:
             status = 503
         elif code in {"model_provider_unavailable", "external_response_invalid"}:
             status = 422
@@ -946,11 +953,23 @@ def create_webui(
         )
 
     @server.get("/api/update-notices", response_model=UpdateNotices)
-    async def update_notices(response: Response) -> UpdateNotices:
+    async def update_notices() -> UpdateNotices:
         if checker is None:
             raise HarnessUiError("The WebUI server is not ready.", code="app_not_ready")
-        response.headers["Cache-Control"] = "no-store"
         return checker.snapshot
+
+    @server.post(
+        "/api/update-notices/check",
+        response_model=UpdateNotices,
+        responses={503: {"model": ErrorEnvelope, "description": "Release check unavailable"}},
+    )
+    async def check_update_notices() -> UpdateNotices:
+        current_checker = checker
+        if current_checker is None:
+            raise HarnessUiError("The WebUI server is not ready.", code="app_not_ready")
+        if not await current_checker.check_now():
+            raise HarnessUiError("Could not check for updates.", code="update_check_failed")
+        return current_checker.snapshot
 
     @server.get("/api/presence", response_model=PresenceFrame)
     async def presence(participant_id: Annotated[str | None, Query(max_length=80)] = None) -> PresenceFrame:

@@ -1,5 +1,5 @@
 import { createContext, useContext } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { result, type Transport, type Schema } from "./client";
 
 export const GuestAccessContext = createContext<Schema<"ShareAccess"> | null>(
@@ -33,15 +33,29 @@ export function useStatus(refetchInterval?: number) {
     queryFn: ({ signal }) => result(client.GET("/api/status", { signal })),
   });
 }
+const updateNoticesKey = ["update-notices"];
+
 export function useUpdateNotices() {
   const { client, shareId } = useTransport();
   return useQuery({
-    queryKey: ["update-notices"],
+    queryKey: updateNoticesKey,
     enabled: !shareId,
-    staleTime: 10 * 60 * 1000,
-    refetchInterval: 60 * 60 * 1000,
+    staleTime: 60 * 1000,
+    refetchInterval: 5 * 60 * 1000,
     queryFn: ({ signal }) =>
       result(client.GET("/api/update-notices", { signal })),
+  });
+}
+
+export function useCheckUpdateNotices() {
+  const { client } = useTransport();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: () => result(client.POST("/api/update-notices/check")),
+    onSuccess: async (snapshot) => {
+      await queryClient.cancelQueries({ queryKey: updateNoticesKey });
+      queryClient.setQueryData(updateNoticesKey, snapshot);
+    },
   });
 }
 export function useSources(enabled = true) {
