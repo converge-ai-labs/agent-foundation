@@ -6,6 +6,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ComponentProps } from "react";
@@ -155,6 +156,59 @@ it("uploads pasted images in order and retries only the unfinished files", async
     { type: "asset", asset_id: "first.png" },
     { type: "asset", asset_id: "second.png" },
   ]);
+});
+
+it("previews a pasted image on hover and opens it from the keyboard without sending", async () => {
+  const file = new File(["image"], "chart.png", { type: "image/png" });
+  const create = vi.fn(() => "blob:chart");
+  const revoke = vi.fn();
+  vi.stubGlobal(
+    "URL",
+    class extends URL {
+      static createObjectURL = create;
+      static revokeObjectURL = revoke;
+    },
+  );
+  try {
+    ticketRequest
+      .mockResolvedValueOnce({
+        data: { upload_id: "upload", filename: file.name },
+      })
+      .mockResolvedValueOnce({ data: { id: "asset", name: file.name } });
+    const submit = vi.fn();
+    const input = mount(submit);
+    fireEvent.paste(input, {
+      clipboardData: { files: [file], getData: () => "" },
+    });
+    const chip = await screen.findByRole("button", {
+      name: "Preview {{name}}",
+    });
+    expect(create).not.toHaveBeenCalled();
+    const user = userEvent.setup();
+    await user.hover(chip);
+    const thumbnail = await screen.findByRole("img", { name: file.name });
+    expect(thumbnail.getAttribute("src")).toBe("blob:chart");
+    await user.unhover(chip);
+    await waitFor(() =>
+      expect(screen.queryByRole("img", { name: file.name })).toBeNull(),
+    );
+    chip.focus();
+    await user.keyboard("{Enter}");
+    const dialog = await screen.findByRole("dialog", { name: file.name });
+    expect(
+      within(dialog).getByRole("img", { name: file.name }).getAttribute("src"),
+    ).toBe("blob:chart");
+    await user.keyboard("{Escape}");
+    await user.click(screen.getByRole("button", { name: "Remove attachment" }));
+    await waitFor(() =>
+      expect(revoke.mock.calls.length).toBe(create.mock.calls.length),
+    );
+    expect(create).toHaveBeenCalledWith(file);
+    expect(submit).not.toHaveBeenCalled();
+  } finally {
+    cleanup();
+    vi.unstubAllGlobals();
+  }
 });
 
 it("checks pasted images against the model's count, type and size before uploading", () => {

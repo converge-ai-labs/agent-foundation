@@ -11,6 +11,7 @@ import {
   type Schema,
 } from "../../../shared/api";
 import { ErrorNotice } from "../../../shared/feedback";
+import { previewFormat } from "../files/preview-data";
 import { AttachmentChip } from "../transcript/attachment";
 import { AttachDialog } from "./attach-dialog";
 import styles from "./composer.module.css";
@@ -19,6 +20,7 @@ import styles from "./composer.module.css";
 interface Attachment {
   part: Schema["AssetPart"] | Schema["UrlPart"];
   label: string;
+  image?: File;
 }
 
 type UploadSelection = { file: File; key: string };
@@ -154,6 +156,11 @@ export function Composer({
         attach({
           part: { type: "asset", asset_id: asset.id },
           label: asset.name,
+          image:
+            previewFormat({ name: file.name, content_type: file.type })
+              ?.kind === "image"
+              ? file
+              : undefined,
         });
       }
       setPendingUploads([]);
@@ -306,8 +313,13 @@ export function Composer({
           <div className={styles.attachments}>
             {attachments.map((attachment, index) => (
               <AttachmentChip
-                key={index}
+                key={
+                  attachment.image && attachment.part.type === "asset"
+                    ? attachment.part.asset_id
+                    : index
+                }
                 label={attachment.label}
+                image={attachment.image}
                 actions={
                   <Button
                     type="button"

@@ -15,12 +15,14 @@ import {
 } from "../files/assets";
 import { FileTypeIcon } from "../files/file-type-icon";
 import { PreviewFileContext } from "../files/selection";
+import { ImageAttachmentPreview } from "./image-attachment-preview";
 import styles from "./transcript.module.css";
 
 /** One chip presents every attachment, in the composer and in the transcript. */
 export function AttachmentChip({
   label,
   secondary,
+  image,
   icon,
   actions,
   onPreview,
@@ -29,24 +31,42 @@ export function AttachmentChip({
 }: {
   label: string;
   secondary?: string;
+  image?: File;
   icon?: ReactNode;
   actions?: ReactNode;
   onPreview?: () => void;
   previewLabel?: string;
   previewContent?: ReactNode;
 }) {
+  const { t } = useTranslation();
   const content = (
     <>
       {icon ?? <PaperclipIcon size={13} aria-hidden="true" />}
       <span className={styles.attachmentCopy}>
-        <strong title={previewContent ? undefined : label}>{label}</strong>
+        <strong title={previewContent || image ? undefined : label}>
+          {label}
+        </strong>
         {secondary && <small>{secondary}</small>}
       </span>
     </>
   );
   return (
     <span className={styles.attachment}>
-      {previewContent ? (
+      {image ? (
+        <ImageAttachmentPreview
+          file={image}
+          label={label}
+          trigger={
+            <button
+              type="button"
+              className={styles.attachmentPreview}
+              aria-label={t("Preview {{name}}", { name: label })}
+            >
+              {content}
+            </button>
+          }
+        />
+      ) : previewContent ? (
         <Popover>
           <PopoverTrigger
             type="button"
