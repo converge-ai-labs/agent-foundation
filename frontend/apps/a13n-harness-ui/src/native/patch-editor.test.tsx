@@ -7,6 +7,7 @@ import {
   render,
   screen,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { EditorView, showTooltip } from "@codemirror/view";
 import { TransportContext } from "../transport/context";
@@ -188,6 +189,54 @@ it("shows a localized draft failure beside the action and replaces feedback when
   expect(screen.queryByRole("alert")).toBeNull();
   select(editor, to, to);
   expect(screen.queryByRole("button", { name: "Add to chat" })).toBeNull();
+});
+
+it("dismisses the selection tooltip on Escape from the editor or its action", async () => {
+  const { tree } = fixture();
+  const user = userEvent.setup();
+  render(tree());
+  const editor = await editorView();
+  const { from, to } = editor.state.doc.line(6);
+  act(() => editor.focus());
+  select(editor, from, to);
+  await user.keyboard("{Escape}");
+  expect(screen.queryByRole("button", { name: "Add to chat" })).toBeNull();
+  expect(editor.state.selection.main).toMatchObject({ from, to });
+
+  select(editor, from + 1, to);
+  const action = screen.getByRole("button", { name: "Add to chat" });
+  await user.tab();
+  expect(document.activeElement).toBe(action);
+  await user.keyboard("{Escape}");
+  expect(screen.queryByRole("button", { name: "Add to chat" })).toBeNull();
+  expect(document.activeElement).toBe(editor.contentDOM);
+});
+
+it("keeps the selection tooltip open while tabbing inside it and hides it on focus out", async () => {
+  const { tree } = fixture();
+  const user = userEvent.setup();
+  render(
+    <>
+      {tree()}
+      <button>Composer</button>
+    </>,
+  );
+  const editor = await editorView();
+  const { from, to } = editor.state.doc.line(6);
+  act(() => editor.focus());
+  select(editor, from, to);
+  const action = screen.getByRole("button", { name: "Add to chat" });
+  await user.tab();
+  expect(document.activeElement).toBe(action);
+  await user.tab();
+  expect(document.activeElement).toBe(
+    screen.getByRole("button", { name: "Composer" }),
+  );
+  expect(screen.queryByRole("button", { name: "Add to chat" })).toBeNull();
+  expect(editor.state.selection.main).toMatchObject({ from, to });
+
+  act(() => editor.focus());
+  expect(screen.getByRole("button", { name: "Add to chat" })).toBeTruthy();
 });
 
 it.each(["no chat", "Bot", "nonstandard line separators"])(

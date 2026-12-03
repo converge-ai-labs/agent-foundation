@@ -937,6 +937,7 @@ export function DiffView({
   const [windowStart, setWindowStart] = useState(() => diffWindowStart(index));
   const windowEnd = Math.min(entries.length, windowStart + diffWindowSize);
   const pendingAnchor = useRef<{ key: string; offset: number }>(undefined);
+  const wasVisible = useRef(false);
   const lastEntryKeys = useRef(entryKeys);
   const request = navigationRequest ?? selectedKey;
   const handledNavigation = useRef<{
@@ -955,6 +956,8 @@ export function DiffView({
 
   useLayoutEffect(() => {
     const root = scroll.current;
+    const becameVisible = visible && !wasVisible.current;
+    wasVisible.current = visible;
     if (!visible || !root) return;
     const targetInWindow = index >= windowStart && index < windowEnd;
     if (lastEntryKeys.current !== entryKeys && !targetInWindow)
@@ -966,12 +969,15 @@ export function DiffView({
       previous?.request !== request ||
       (choicesArrived && previous.selection === selectedKey);
     const align = (element: Element, offset = 0) => {
-      root.scrollTop +=
+      const targetTop =
+        root.scrollTop +
         element.getBoundingClientRect().top -
         root.getBoundingClientRect().top -
         offset;
+      root.scrollTop = targetTop;
       // The resulting scroll event may report a subpixel-adjusted position.
       programmaticTop.current = lastScrollTop.current = root.scrollTop;
+      return targetTop - root.scrollTop;
     };
     if (navigateToFile) {
       pendingAnchor.current = undefined;
@@ -997,18 +1003,34 @@ export function DiffView({
         return next;
       });
       align(target);
-    } else if (pendingAnchor.current) {
-      // Prepending and trimming change scrollTop's coordinate space. Keep the
-      // same visible card at the same pixel offset, including within tall diffs.
-      const { key, offset } = pendingAnchor.current;
+    } else {
+      // Window shifts and bulk toggles change the active card's position.
+      const anchor = becameVisible
+        ? { key: selectedKey, offset: 0 }
+        : pendingAnchor.current;
       pendingAnchor.current = undefined;
-      const anchor = Array.from(root.children).find(
-        (card) => (card as HTMLElement).dataset.diffKey === key,
-      );
-      if (anchor) align(anchor, offset);
+      if (!anchor) return;
+      const position = entryKeys.indexOf(anchor.key);
+      const card = root.children[position - windowStart];
+      if (!card) return;
+      const remaining = align(card, anchor.offset);
+      if (anchor.offset === 0 && remaining > 1 && windowEnd < entries.length) {
+        // Short cards near the window boundary can leave too little room to
+        // align. Bring more of the stream into the window and retry.
+        const nextStart = Math.min(
+          windowStart + diffWindowStep,
+          entries.length - diffWindowSize,
+          position,
+        );
+        if (nextStart > windowStart) {
+          pendingAnchor.current = anchor;
+          setWindowStart(nextStart);
+        }
+      }
     }
   }, [
     choices.length,
+    collapsed,
     entries.length,
     entryKeys,
     index,
@@ -1118,7 +1140,7 @@ export function DiffView({
 
   return (
     <section className={styles.diffStream} aria-label={t("Reviewed Git diff")}>
-      {(canPick || choices.length > 1) && (
+      {(canPick || entries.length > 1) && (
         <div className={styles.diffToolbar}>
           {canPick && (
             <div className={styles.diffPickerSlot}>
@@ -1165,16 +1187,17 @@ export function DiffView({
               </Popover>
             </div>
           )}
-          {choices.length > 1 && (
+          {entries.length > 1 && (
             <div className={styles.diffHeaderActions}>
               <Button
                 size="icon-sm"
                 variant="ghost"
                 aria-label={allCollapsed ? t("Expand all") : t("Collapse all")}
                 title={allCollapsed ? t("Expand all") : t("Collapse all")}
-                onClick={() =>
-                  setCollapsed(new Set(allCollapsed ? [] : entryKeys))
-                }
+                onClick={() => {
+                  pendingAnchor.current = { key: selectedKey, offset: 0 };
+                  setCollapsed(new Set(allCollapsed ? [] : entryKeys));
+                }}
               >
                 {allCollapsed ? <CaretDoubleDown /> : <CaretDoubleUp />}
               </Button>
@@ -1224,6 +1247,7 @@ export function DiffView({
             <DiffCard
               key={key}
               entryKey={key}
+              last={position === entries.length - 1}
               bodyId={`${id}-${encodeURIComponent(key)}`}
               selection={entry}
               nearby={
@@ -1254,6 +1278,7 @@ export function DiffView({
 function DiffCard({
   selection,
   entryKey,
+  last,
   bodyId,
   nearby,
   bodyHeights,
@@ -1264,6 +1289,7 @@ function DiffCard({
 }: {
   selection: DiffSelection;
   entryKey: string;
+  last: boolean;
   bodyId: string;
   nearby: boolean;
   bodyHeights: Map<string, number>;
@@ -1283,6 +1309,9 @@ function DiffCard({
     line: number;
     topMargin: number;
   }>();
+  useLayoutEffect(() => {
+    if (!active) setHunk(undefined);
+  }, [active]);
   const diff = useQuery({
     queryKey: ["native", "diff", selection],
     queryFn: ({ signal }) =>
@@ -1355,6 +1384,7 @@ function DiffCard({
     <article
       className={styles.diffCard}
       data-diff-key={entryKey}
+      data-last-diff={last || undefined}
       aria-label={`${selection.path} · ${label}`}
     >
       <div className={styles.diffHeader} ref={header}>

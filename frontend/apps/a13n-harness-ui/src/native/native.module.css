@@ -808,7 +808,7 @@
 .diffCard + .diffCard {
   border-top: 1px solid var(--a13n-border);
 }
-.diffCard:last-child {
+.diffCard[data-last-diff] {
   /* Even a short last diff can align its header with the reading edge. */
   min-height: 100%;
 }

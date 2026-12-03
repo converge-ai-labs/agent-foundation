@@ -4,13 +4,14 @@ import {
   Decoration,
   EditorView,
   GutterMarker,
+  ViewPlugin,
   gutter,
   showTooltip,
   tooltips,
   type Tooltip,
   type TooltipView,
 } from "@codemirror/view";
-import { EditorState, StateField } from "@codemirror/state";
+import { EditorState, StateEffect, StateField } from "@codemirror/state";
 import { Button } from "a13n-ui";
 import { useTranslation } from "../i18n";
 import type { Schema } from "../transport/client";
@@ -94,16 +95,55 @@ function selectionTooltip(
       newLine,
     };
   };
+  const setVisible = StateEffect.define<boolean>();
   const field = StateField.define<PatchTooltip | null>({
     create: tooltip,
     update(current, transaction) {
+      for (const effect of transaction.effects) {
+        if (effect.is(setVisible))
+          return effect.value ? tooltip(transaction.state) : null;
+      }
       return transaction.selection || transaction.docChanged
         ? tooltip(transaction.state)
         : current;
     },
     provide: (field) => showTooltip.from(field),
   });
-  return field;
+  // The tooltip buttons live inside the view but outside its content DOM.
+  const dismiss = ViewPlugin.define((view) => {
+    const isInside = (target: EventTarget | null) =>
+      target instanceof Node && view.dom.contains(target);
+    const onFocusIn = (event: FocusEvent) => {
+      if (
+        !isInside(event.relatedTarget) &&
+        !view.state.field(field) &&
+        !view.state.selection.main.empty
+      )
+        view.dispatch({ effects: setVisible.of(true) });
+    };
+    const onFocusOut = (event: FocusEvent) => {
+      if (!isInside(event.relatedTarget) && view.state.field(field))
+        view.dispatch({ effects: setVisible.of(false) });
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || !view.state.field(field)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (!view.hasFocus) view.focus();
+      view.dispatch({ effects: setVisible.of(false) });
+    };
+    view.dom.addEventListener("focusin", onFocusIn);
+    view.dom.addEventListener("focusout", onFocusOut);
+    view.dom.addEventListener("keydown", onKeyDown, true);
+    return {
+      destroy() {
+        view.dom.removeEventListener("focusin", onFocusIn);
+        view.dom.removeEventListener("focusout", onFocusOut);
+        view.dom.removeEventListener("keydown", onKeyDown, true);
+      },
+    };
+  });
+  return [field, dismiss];
 }
 
 function selectionTooltipSpace(view: EditorView) {
