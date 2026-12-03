@@ -1,32 +1,41 @@
 .panel {
   display: grid;
-  gap: 12px;
+  gap: 16px;
+  padding-block: 2px;
 }
 .panel p {
   margin: 0;
 }
 .linkOptions {
   display: grid;
-  gap: 4px;
+  gap: 8px;
 }
 .linkOption {
   display: grid;
-  grid-template-columns: 14px minmax(0, 1fr) auto;
-  align-items: center;
+  grid-template-columns: 16px minmax(0, 1fr) minmax(0, 1fr);
+  align-items: baseline;
   gap: 4px 12px;
-  min-height: 36px;
-  font-size: var(--a13n-text-body);
-  line-height: 20px;
+  min-height: var(--harness-control-height);
 }
 .linkOption > svg {
-  width: 14px;
-  height: 14px;
+  width: 16px;
+  height: 16px;
   color: var(--a13n-secondary);
+  align-self: start;
+  margin-block-start: calc((var(--harness-control-height) - 16px) / 2);
 }
-.linkChoice {
+.optionLabel {
+  padding-block-start: calc((var(--harness-control-height) - 20px) / 2);
+  line-height: 20px;
+  overflow-wrap: anywhere;
+}
+.optionLabel > .hint {
+  margin-block-start: 4px;
+}
+.linkChoice,
+.staticValue {
   min-width: 0;
-  width: auto;
-  max-width: 200px;
+  justify-self: end;
 }
 .linkChoice [data-slot="select-trigger"] {
   width: auto;
@@ -41,7 +50,7 @@
   font-weight: 400;
 }
 .linkChoice [data-slot="select-value"] {
-  text-align: right;
+  text-align: end;
 }
 .linkChoice [data-slot="select-trigger"]:hover {
   background: var(--a13n-hover);
@@ -49,41 +58,93 @@
 .linkChoice [data-slot="select-trigger"]:focus-visible {
   box-shadow: 0 0 0 2px var(--ring);
 }
-.linkChoice [data-slot="read-only-value"],
-.expiration {
-  text-align: right;
+.staticValue {
+  text-align: end;
   padding-inline: 8px;
   color: var(--a13n-secondary);
-}
-.linkChoice [data-slot="read-only-value"] > span {
-  justify-content: flex-end;
+  overflow-wrap: anywhere;
 }
 .optionHint {
   grid-column: 2 / -1;
-  padding-block: 4px 8px;
+  padding-block-end: 4px;
+}
+.hint,
+.optionHint,
+.grantNotice {
   color: var(--a13n-secondary);
   font-size: var(--a13n-text-body);
-  line-height: 20px;
+  line-height: 1.45;
 }
-.linkFooter {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
+.linkResult,
+.notice {
+  display: grid;
   gap: 8px;
-  padding-top: 12px;
-  border-top: 1px solid var(--a13n-border);
+  min-width: 0;
 }
-.linkFooter > button:last-child {
-  margin-left: auto;
-  box-shadow: none;
+.linkResult h2 {
+  margin: 0;
+  font-size: calc(var(--a13n-text-body) * 16 / 14);
+  font-weight: 500;
+  line-height: 1.25;
+}
+.linkBar {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+}
+.linkBar > * {
+  min-width: 0;
+}
+.linkBar input[readonly]:not(:focus) {
+  text-overflow: ellipsis;
+}
+.copyLabel {
+  display: grid;
+}
+.copyLabel > span {
+  grid-area: 1 / 1;
+}
+.reserve {
+  visibility: hidden;
+}
+.previewLink {
+  justify-self: start;
+  padding-inline: 6px;
+  /* Offset both 6px padding and the 1px button border. */
+  margin-inline-start: -7px;
+}
+.summary {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+}
+.summary > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+  gap: 4px 12px;
+  overflow-wrap: anywhere;
+}
+.summary dt {
+  color: var(--a13n-secondary);
+}
+.summary dd {
+  margin: 0;
+}
+.summary dd > p {
+  margin-block-start: 4px;
+}
+.manage {
+  border-block-start: 1px solid var(--a13n-border-soft);
+  padding-block-start: 8px;
 }
 .manageButton {
-  gap: 4px;
-  margin-left: -8px;
+  width: calc(100% + 16px);
+  margin-inline: -8px;
+  padding-inline: 8px;
   color: var(--a13n-secondary);
-  font-size: var(--a13n-text-body);
-  font-weight: 400;
+  justify-content: space-between;
+  text-align: start;
 }
 .manageButton > svg {
   transition: transform 150ms ease;
@@ -91,57 +152,124 @@
 .manageButton[aria-expanded="true"] > svg {
   transform: rotate(180deg);
 }
-.hint {
+.managedContents:not([hidden]) {
+  display: grid;
+  gap: 8px;
+  padding-block: 8px;
+}
+.grantList {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.grant {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px 12px;
+  padding-block: 8px;
+}
+.grant + .grant {
+  border-block-start: 1px solid var(--a13n-border-soft);
+}
+.grantTitle {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0 6px;
+}
+.grant strong {
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+.grantIdentity > p {
+  margin-block-start: 2px;
+}
+.grantCode {
+  font-family: var(--a13n-mono);
+  font-size: calc(var(--a13n-text-body) * 12 / 14);
+  white-space: nowrap;
+}
+.justCreated {
+  font-size: calc(var(--a13n-text-body) * 12 / 14);
+  line-height: 18px;
+  padding: 1px 6px;
+  border-radius: var(--harness-radius-control);
   color: var(--a13n-secondary);
-  font-size: var(--a13n-text-body);
-  line-height: 1.6;
+  background: var(--a13n-surface);
+}
+.grantActions,
+.confirmActions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.grantActions {
+  max-width: 256px;
+  justify-content: end;
 }
 .permissionControl {
   width: auto;
   min-width: 0;
-  flex-shrink: 0;
 }
-.authority {
+.permissionControl [data-slot="select-trigger"] {
+  min-width: 0;
+}
+.revokeButton {
   color: var(--a13n-secondary);
-  font-size: var(--a13n-text-body);
-  line-height: 1.6;
 }
-.linkResult {
+.confirmation,
+.grantNotice {
+  grid-column: 1 / -1;
+}
+.confirmation {
   display: grid;
   gap: 8px;
 }
-.secondaryActions {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
+.confirmation p {
+  margin-block-start: 4px;
 }
-.textAction {
-  composes: textAction from "./shell/workbench.module.css";
+.confirmActions {
+  justify-content: end;
 }
-.manage {
-  border-top: 1px solid var(--a13n-border);
-  padding-top: 12px;
+@media (prefers-reduced-motion: reduce) {
+  .manageButton > svg {
+    transition: none;
+  }
 }
-.grant {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  align-items: center;
-  padding: 12px 0;
+@media (min-width: 481px) {
+  .revokeButton {
+    padding-inline: 8px;
+    margin-inline-end: -8px;
+  }
 }
-.grant > div:first-child {
-  flex: 1;
-  min-width: 180px;
+@media (max-width: 480px) {
+  .linkOption {
+    grid-template-columns: 16px minmax(0, 1fr) minmax(0, 1fr);
+    column-gap: 8px;
+  }
+  .linkChoice [data-slot="select-value"] {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .summary > div,
+  .grant {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .grantActions {
+    max-width: none;
+    justify-content: start;
+  }
+  .revokeButton {
+    margin-inline-start: auto;
+  }
 }
-.grant strong {
-  font-weight: 500;
-  font-size: var(--a13n-text-body);
-}
-.grant p {
-  color: var(--a13n-secondary);
-  font-size: var(--a13n-text-body);
-  margin-top: 4px;
+@media (max-width: 390px) {
+  .linkBar {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 .guest {
   height: 100dvh;
@@ -410,28 +538,5 @@
     display: inline-flex;
     vertical-align: text-bottom;
     margin-inline-end: 4px;
-  }
-  .secondaryActions {
-    flex-wrap: wrap;
-  }
-}
-
-@media (max-width: 480px) {
-  .linkOption {
-    grid-template-columns: 16px minmax(0, 1fr) auto;
-    column-gap: 8px;
-    min-height: var(--harness-control-height);
-  }
-  .linkChoice {
-    max-width: 160px;
-  }
-  .linkChoice [data-slot="select-trigger"] {
-    min-height: var(--harness-control-height);
-  }
-  .linkFooter > button {
-    min-height: var(--harness-control-height);
-  }
-  .permissionControl button {
-    min-width: 0;
   }
 }

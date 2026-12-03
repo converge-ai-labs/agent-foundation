@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
+import { useState } from "react";
 import {
   act,
   cleanup,
@@ -30,13 +31,21 @@ afterEach(async () => {
 function renderSharing({
   failCreate = false,
   failList = false,
+  failRevoke = false,
   holdMethod,
+  initialGrants = [],
+  threadId = "thread-one",
+  projectId = "project-one",
   projectName = "Design studio",
   role = "ordinary",
 }: {
   failCreate?: boolean;
   failList?: boolean;
-  holdMethod?: "POST" | "PATCH" | "DELETE";
+  failRevoke?: boolean;
+  holdMethod?: "POST" | "PATCH" | "DELETE" | "thread";
+  initialGrants?: string[];
+  threadId?: string | null;
+  projectId?: string | null;
   projectName?: string;
   role?: "ordinary" | "coordinator" | "worker";
 } = {}) {
@@ -60,7 +69,7 @@ function renderSharing({
     value: { writeText: clipboard },
   });
   const writes: { method: string; body?: unknown }[] = [];
-  let grant = {
+  const template = {
     share_id: "share-test",
     scope: "thread",
     target_id: "thread-one",
@@ -68,7 +77,11 @@ function renderSharing({
     created_at: "2026-10-19T12:00:00Z",
     expires_at: "2026-10-20T12:00:00Z",
   };
-  let active = false;
+  const grants = new Map(
+    initialGrants.map((share_id) => [share_id, { ...template, share_id }]),
+  );
+  let postCount = 0;
+  let revokeFailed = false;
   vi.stubGlobal(
     "fetch",
     vi.fn(async (request: Request) => {
@@ -86,29 +99,49 @@ function renderSharing({
               : await request.clone().json(),
         });
       if (request.method === holdMethod) await pending;
-      if (path === "/api/threads/thread-one")
+      if (path === "/api/threads/thread-one") {
+        if (holdMethod === "thread") await pending;
         return json({ thread: { thread_id: "thread-one", role } });
+      }
       if (path === "/api/setup") return json({});
       if (path === "/api/projects")
         return json([{ project_id: "project-one", name: projectName }]);
       if (request.method === "POST") {
         if (failCreate) throw new TypeError("Connection interrupted");
         const body = await request.json();
-        grant = {
-          ...grant,
+        postCount++;
+        const grant = {
+          ...template,
+          share_id:
+            postCount === 1 ? template.share_id : `share-test-${postCount}`,
           scope: body.scope,
           target_id: body.target_id,
           permission: body.permission,
         };
-        active = true;
+        grants.set(grant.share_id, grant);
         return json({ grant, key: "test-link-key" });
       }
+      const id = path.split("/").at(-1)!;
       if (request.method === "PATCH") {
-        grant = { ...grant, permission: (await request.json()).permission };
+        const grant = {
+          ...grants.get(id)!,
+          permission: (await request.json()).permission,
+        };
+        grants.set(id, grant);
         return json(grant);
       }
       if (request.method === "DELETE") {
-        active = false;
+        if (failRevoke && !revokeFailed) {
+          revokeFailed = true;
+          return new Response(
+            JSON.stringify({ error: { message: "Could not revoke" } }),
+            {
+              status: 400,
+              headers: { "Content-Type": "application/json" },
+            },
+          );
+        }
+        grants.delete(id);
         return new Response(null, { status: 204 });
       }
       if (path === "/api/shares") {
@@ -117,7 +150,14 @@ function renderSharing({
             status: 400,
             headers: { "Content-Type": "application/json" },
           });
-        return json(active ? [grant] : []);
+        const query = new URL(request.url).searchParams;
+        return json(
+          [...grants.values()].filter(
+            (grant) =>
+              grant.scope === query.get("scope") &&
+              grant.target_id === query.get("target_id"),
+          ),
+        );
       }
       throw new Error(path);
     }),
@@ -130,15 +170,26 @@ function renderSharing({
     transport.close();
     queries.clear();
   });
+  function ShareHarness() {
+    const [open, setOpen] = useState(true);
+    return (
+      <>
+        <button type="button" onClick={() => setOpen(true)}>
+          Open dialog
+        </button>
+        <SharePanel
+          open={open}
+          onClose={() => setOpen(false)}
+          threadId={threadId ?? undefined}
+          projectId={projectId}
+        />
+      </>
+    );
+  }
   render(
     <QueryClientProvider client={queries}>
       <TransportContext value={transport}>
-        <SharePanel
-          open
-          onClose={() => {}}
-          threadId="thread-one"
-          projectId="project-one"
-        />
+        <ShareHarness />
       </TransportContext>
     </QueryClientProvider>,
   );
@@ -149,6 +200,12 @@ it("creates only on request, copies the issued link, saves permission and revoke
   const { writes, clipboard, user } = renderSharing();
   await screen.findByText("Manage links - 0");
   expect(writes).toEqual([]);
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "Create link" })).toHaveProperty(
+      "disabled",
+      false,
+    ),
+  );
   fireEvent.click(screen.getByRole("button", { name: "Create link" }));
   const link = await screen.findByRole("textbox", { name: "Sharing link" });
   expect((link as HTMLInputElement).value).toContain(
@@ -189,7 +246,15 @@ it("creates only on request, copies the issued link, saves permission and revoke
     method: "PATCH",
     body: { permission: "prompt" },
   });
-  fireEvent.click(screen.getByRole("button", { name: "Revoke" }));
+  await user.click(screen.getByRole("button", { name: "Revoke" }));
+  const confirm = await screen.findByText("Revoke this link?");
+  expect(writes).toHaveLength(2);
+  expect(screen.getByRole("button", { name: "Cancel" })).toBe(
+    document.activeElement,
+  );
+  await user.click(
+    within(confirm.closest("li")!).getByRole("button", { name: "Revoke" }),
+  );
   await screen.findByText("Manage links - 0");
   expect(screen.queryByRole("textbox", { name: "Sharing link" })).toBeNull();
   expect(writes[2].method).toBe("DELETE");
@@ -397,6 +462,10 @@ it.each(["PATCH", "DELETE"] as const)(
         await screen.findByRole("option", { name: "Send messages" }),
       );
     }
+    if (method === "DELETE") {
+      await user.click(screen.getByRole("button", { name: "Revoke" }));
+      await screen.findByText("Revoke this link?");
+    }
     await user.click(
       screen.getByRole("button", {
         name: method === "PATCH" ? "Save" : "Revoke",
@@ -473,4 +542,203 @@ it("explains Coordinator scope and prompt authority without changing the grant s
       },
     },
   ]);
+});
+
+it("waits for the chat role and exposes the prompt warning as a field description", async () => {
+  const { user, writes, release } = renderSharing({
+    role: "coordinator",
+    holdMethod: "thread",
+    projectId: null,
+  });
+  await screen.findByText("Manage links - 0");
+  expect(screen.queryByRole("combobox", { name: "Include" })).toBeNull();
+  await user.click(screen.getByRole("combobox", { name: "Link access" }));
+  await user.click(
+    await screen.findByRole("option", { name: "Send messages" }),
+  );
+  const create = screen.getByRole("button", { name: "Create link" });
+  expect((create as HTMLButtonElement).disabled).toBe(true);
+  await user.click(create);
+  expect(writes).toEqual([]);
+  await act(async () => release());
+  expect(await screen.findByText("This chat & its workers")).toBeTruthy();
+  expect(
+    screen.getByRole("combobox", {
+      name: "Link access",
+      description: /Coordinator and its workers/,
+    }),
+  ).toBeTruthy();
+  await user.click(create);
+  const copy = await screen.findByRole("button", { name: "Copy link" });
+  expect(document.activeElement).toBe(copy);
+  const url = screen.getByRole<HTMLInputElement>("textbox", {
+    name: "Sharing link",
+  }).value;
+  const preview = screen.getByRole<HTMLAnchorElement>("link", {
+    name: "Open shared view",
+  });
+  expect(preview.href).toBe(url);
+  expect(preview.target).toBe("_blank");
+  expect(url.endsWith("#key=test-link-key")).toBe(true);
+  await user.click(screen.getByRole("button", { name: "New link" }));
+  const access = await screen.findByRole("combobox", { name: "Link access" });
+  expect(document.activeElement).toBe(access);
+  expect(access.textContent).toContain("Send messages");
+  expect(writes).toHaveLength(1);
+});
+
+it("never displays a late creation result after closing and reopening the dialog", async () => {
+  const { user, writes, release } = renderSharing({ holdMethod: "POST" });
+  const create = screen.getByRole<HTMLButtonElement>("button", {
+    name: "Create link",
+  });
+  await waitFor(() => expect(create.disabled).toBe(false));
+  await user.click(create);
+  await waitFor(() => expect(writes).toHaveLength(1));
+  await user.click(screen.getByRole("button", { name: "Cancel" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  await user.click(screen.getByRole("button", { name: "Open dialog" }));
+  await screen.findByRole("button", { name: "Create link" });
+  await act(async () => release());
+  const manage = await screen.findByRole("button", {
+    name: "Manage links - 1",
+  });
+  await user.click(manage);
+  expect(screen.queryByRole("textbox", { name: "Sharing link" })).toBeNull();
+  expect(screen.queryByText("Just created")).toBeNull();
+  expect(writes).toHaveLength(1);
+});
+
+it("keeps unsaved permissions and distinguishes links created in the same minute", async () => {
+  const { user, writes } = renderSharing({
+    initialGrants: ["share-first001", "share-second02"],
+    failRevoke: true,
+  });
+  const create = screen.getByRole<HTMLButtonElement>("button", {
+    name: "Create link",
+  });
+  await waitFor(() => expect(create.disabled).toBe(false));
+  await user.click(create);
+  await screen.findByRole("heading", { name: "Link created" });
+  const manage = await screen.findByRole("button", {
+    name: "Manage links - 3",
+  });
+  await user.click(manage);
+  const region = document.getElementById(
+    manage.getAttribute("aria-controls")!,
+  )!;
+  expect(manage.getAttribute("aria-expanded")).toBe("true");
+  expect(manage.nextElementSibling).toBe(region);
+  const [first, second, justCreated] = within(region).getAllByRole("listitem");
+  expect(first.textContent).toContain("first001");
+  expect(second.textContent).toContain("second02");
+  expect(within(justCreated).getByText("Just created")).toBeTruthy();
+  const permission = within(first).getByRole("combobox");
+  await user.click(permission);
+  await user.click(
+    await screen.findByRole("option", { name: "Send messages" }),
+  );
+  expect(
+    within(first).getByRole("combobox", {
+      description: /Share only with people you trust/,
+    }),
+  ).toBe(permission);
+  await user.click(within(first).getByRole("button", { name: "Revoke" }));
+  expect(document.activeElement).toBe(
+    within(first).getByRole("button", { name: "Cancel" }),
+  );
+  await user.click(within(second).getByRole("button", { name: "Revoke" }));
+  expect(within(first).queryByText("Revoke this link?")).toBeNull();
+  expect(within(first).getByRole("button", { name: "Save" })).toBeTruthy();
+  await user.click(manage);
+  await user.click(manage);
+  expect(within(region).queryByText("Revoke this link?")).toBeNull();
+  expect(within(first).getByRole("button", { name: "Save" })).toBeTruthy();
+  expect(writes).toHaveLength(1);
+  await user.click(within(second).getByRole("button", { name: "Revoke" }));
+  await user.click(within(second).getByRole("button", { name: "Cancel" }));
+  expect(document.activeElement).toBe(
+    within(second).getByRole("button", { name: "Revoke" }),
+  );
+  await user.click(within(second).getByRole("button", { name: "Revoke" }));
+  await user.click(
+    within(second).getByRole("button", {
+      name: "Revoke",
+      description: /lose access/,
+    }),
+  );
+  expect(await within(second).findByRole("alert")).toBeTruthy();
+  await user.click(
+    within(second).getByRole("button", {
+      name: "Revoke",
+      description: /lose access/,
+    }),
+  );
+  await screen.findByRole("button", { name: "Manage links - 2" });
+  await waitFor(() =>
+    expect(document.activeElement).toBe(
+      within(justCreated).getByRole("combobox"),
+    ),
+  );
+  expect(screen.getByRole("textbox", { name: "Sharing link" })).toBeTruthy();
+  expect(writes.map((write) => write.method)).toEqual([
+    "POST",
+    "DELETE",
+    "DELETE",
+  ]);
+});
+
+it("does not clear a newer link when an earlier link's revocation completes", async () => {
+  const { user, release, writes } = renderSharing({ holdMethod: "DELETE" });
+  const create = screen.getByRole<HTMLButtonElement>("button", {
+    name: "Create link",
+  });
+  await waitFor(() => expect(create.disabled).toBe(false));
+  await user.click(create);
+  await user.click(
+    await screen.findByRole("button", { name: "Manage links - 1" }),
+  );
+  await user.click(screen.getByRole("button", { name: "Revoke" }));
+  await user.click(
+    screen.getByRole("button", { name: "Revoke", description: /lose access/ }),
+  );
+  await waitFor(() => expect(writes).toHaveLength(2));
+  await user.click(screen.getByRole("button", { name: "New link" }));
+  await user.click(screen.getByRole("button", { name: "Create link" }));
+  const newLink = await screen.findByRole<HTMLInputElement>("textbox", {
+    name: "Sharing link",
+  });
+  expect(newLink.value).toContain("/share/share-test-2#key=");
+  await screen.findByRole("button", { name: "Manage links - 2" });
+  await act(async () => release());
+  await screen.findByRole("button", { name: "Manage links - 1" });
+  expect(screen.getByRole("textbox", { name: "Sharing link" })).toBe(newLink);
+  expect(writes.map((write) => write.method)).toEqual([
+    "POST",
+    "DELETE",
+    "POST",
+  ]);
+});
+
+it("keeps the keyboard on a management action if creation finishes in the background", async () => {
+  const { user, release, writes } = renderSharing({
+    holdMethod: "POST",
+    initialGrants: ["share-older"],
+  });
+  const create = screen.getByRole<HTMLButtonElement>("button", {
+    name: "Create link",
+  });
+  await waitFor(() => expect(create.disabled).toBe(false));
+  await user.click(create);
+  await user.click(
+    await screen.findByRole("button", { name: "Manage links - 1" }),
+  );
+  await user.click(screen.getByRole("button", { name: "Revoke" }));
+  const confirm = (await screen.findByText("Revoke this link?")).closest("li")!;
+  const cancel = within(confirm).getByRole("button", { name: "Cancel" });
+  expect(document.activeElement).toBe(cancel);
+  await act(async () => release());
+  await screen.findByRole("heading", { name: "Link created" });
+  expect(document.activeElement).toBe(cancel);
+  expect(writes).toHaveLength(1);
 });
