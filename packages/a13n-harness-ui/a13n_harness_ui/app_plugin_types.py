@@ -2,6 +2,7 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from ntpath import isreserved
 from typing import Annotated, Literal
 
 from a13n_harness.plugin_factories import HarnessPluginFactory
@@ -65,9 +66,11 @@ class AppPluginDefinition(_Value):
 
     @field_validator("app_id")
     @classmethod
-    def _not_core(cls, value: str) -> str:
+    def _portable_app_id(cls, value: str) -> str:
         if value == "core":
             raise ValueError("The core App ID is reserved by the host")
+        if isreserved(value):
+            raise ValueError("The App ID is reserved on Windows")
         return value
 
 

@@ -16,6 +16,7 @@ import { GuestAccessContext, TransportContext } from "../transport/context";
 import { ConversationTranscript } from "../conversations/transcript";
 import type { DisplayBlock } from "../conversations/stream";
 import { createPortal } from "react-dom";
+import { HostIcon, hostIconNames } from "./bridge";
 import { AppComposerActions } from "./composer-actions";
 import type {
   AppContribution,
@@ -29,6 +30,7 @@ import {
   AppPluginsProvider,
   createPeer,
   useAppRegistry,
+  validateContribution,
   type InventoryEntry,
 } from "./registry";
 import {
@@ -267,6 +269,122 @@ it("mounts a healthy App without waiting on a sibling and isolates failing CSS",
     unblock({});
   });
   expect(await screen.findByText(/slow:ready/)).toBeTruthy();
+});
+
+it.each([
+  "pages",
+  "sidebarItems",
+  "settings",
+  "workbenchTabs",
+  "composerActions",
+] as const)(
+  "admits host and custom icons and rejects unknown icon names in %s",
+  (slot) => {
+    const component = () => null;
+    const view = { id: "fixture", label: "Fixture", component };
+    for (const icon of ["checklist", component]) {
+      expect(
+        validateContribution({
+          pages: [view],
+          [slot]: [
+            { ...view, pageId: view.id, kind: "button", run() {}, icon },
+          ],
+        })[slot]?.[0],
+      ).toMatchObject({ icon });
+    }
+    for (const icon of ["not-an-icon", "constructor", {}]) {
+      expect(() =>
+        validateContribution({
+          pages: [view],
+          [slot]: [
+            { ...view, pageId: view.id, kind: "button", run() {}, icon },
+          ],
+        }),
+      ).toThrow("Invalid App contribution slot.");
+    }
+  },
+);
+
+it("uses page, sidebar, settings and composer icons without changing accessible labels", async () => {
+  const { wrap } = harness({
+    modules: {
+      fixture: {
+        pages: [
+          {
+            id: "inherit",
+            label: "Page icon",
+            component: () => null,
+            icon: "book",
+          },
+          {
+            id: "override",
+            label: "Sidebar override",
+            component: () => null,
+            icon: "book",
+          },
+        ],
+        sidebarItems: [
+          { pageId: "inherit" },
+          {
+            pageId: "override",
+            icon: () => <img src="/custom-mark.svg" alt="" />,
+          },
+        ],
+        settings: [
+          {
+            id: "preferences",
+            label: "Preferences",
+            component: () => null,
+            icon: "gear",
+          },
+        ],
+        composerActions: [
+          {
+            id: "start",
+            label: "Start",
+            kind: "button",
+            run() {},
+            icon: "play",
+          },
+        ],
+      },
+    },
+  });
+  expect(hostIconNames).toEqual(
+    expect.arrayContaining(["book", "gear", "play"]),
+  );
+  render(
+    wrap(
+      <>
+        <AppSidebarItems />
+        <AppSettingsLinks />
+        <AppComposerActions
+          disabled={false}
+          composer={{ getText: () => "", replaceText() {}, insertText() {} }}
+        />
+        <HostIcon name="book" data-testid="book" />
+        <HostIcon name="gear" data-testid="gear" size={24} />
+        <HostIcon name="play" data-testid="play" />
+      </>,
+    ),
+  );
+  for (const [role, label, icon] of [
+    ["link", "Page icon", "book"],
+    ["link", "Preferences", "gear"],
+    ["button", "Start", "play"],
+  ]) {
+    expect(
+      (await screen.findByRole(role!, { name: label })).querySelector("svg")
+        ?.innerHTML,
+    ).toBe(screen.getByTestId(icon!).innerHTML);
+  }
+  expect(screen.getByTestId("gear").getAttribute("width")).toBe("24");
+  expect(
+    screen
+      .getByRole("link", { name: "Sidebar override" })
+      .querySelector("img")
+      ?.getAttribute("src"),
+  ).toBe("/custom-mark.svg");
 });
 
 it("provides the five owner slots, route views, reactive sidebar badges and workbench context", async () => {

@@ -39,6 +39,7 @@ export type TabAction =
   | { type: "open"; tab: WorkspaceTab; replace: boolean }
   | { type: "select"; id: string }
   | { type: "update"; id: string; content: TabContent }
+  | { type: "set-title"; id: string; title: string }
   | { type: "navigate"; content: TabContent }
   | { type: "close"; id: string; emptyId: string }
   | { type: "restore"; state: WorkspaceTabs };
@@ -90,6 +91,17 @@ export function workspaceTabs(
       return state.items.some((tab) => tab.id === action.id)
         ? { ...state, active: action.id }
         : state;
+    case "set-title": {
+      const title = action.title.trim().slice(0, 160) || undefined;
+      const tab = state.items.find(({ id }) => id === action.id);
+      if (tab?.kind !== "app" || tab.title === title) return state;
+      return {
+        ...state,
+        items: state.items.map((item) =>
+          item === tab ? { ...tab, title } : item,
+        ),
+      };
+    }
     case "navigate":
     case "update": {
       const id = action.type === "navigate" ? state.active : action.id;
@@ -203,6 +215,18 @@ export function readAppTab(search: string): AppTabTarget | undefined {
 }
 export function appTabSearch(search: string, target?: AppTabTarget): string {
   const params = new URLSearchParams(search);
+  // Switching App tabs replaces the supporting pane's previous deep link.
+  if (target || params.has("appTab")) {
+    for (const key of [
+      "native",
+      "native_path",
+      "line",
+      "diff_path",
+      "comparison",
+      "terminal",
+    ])
+      params.delete(key);
+  }
   if (target)
     params.set(
       "appTab",

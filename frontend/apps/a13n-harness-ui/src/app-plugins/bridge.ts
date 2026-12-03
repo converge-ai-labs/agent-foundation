@@ -90,6 +90,12 @@ export {
 export { PageHeader, ErrorNotice } from "../shell/ui";
 export { SettingsSection, SettingsRow } from "../shell/settings";
 export { appText, defineApp } from "./contract";
+export {
+  HostIcon,
+  hostIconNames,
+  type AppIcon,
+  type AppIconName,
+} from "./icons";
 export type {
   AppCard,
   AppComposerAction,

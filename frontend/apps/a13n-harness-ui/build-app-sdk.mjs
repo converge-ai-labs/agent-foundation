@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { rollup } from "rollup";
 import { dts } from "rollup-plugin-dts";
 import ts from "typescript";
@@ -42,7 +42,7 @@ try {
     ),
     external: (id) =>
       id.endsWith(".css") ||
-      (!id.startsWith(".") && !id.startsWith("/") && id !== "a13n-ui"),
+      (!id.startsWith(".") && !isAbsolute(id) && id !== "a13n-ui"),
     plugins: [
       {
         name: "workspace-ui-declarations",

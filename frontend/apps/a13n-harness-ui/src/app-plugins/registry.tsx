@@ -13,6 +13,7 @@ import { result, type Schema, type Transport } from "../transport/client";
 import { useTransport } from "../transport/context";
 import { BrowserAppContext } from "./context";
 import type { AppContext, AppContribution, Json, PeerResult } from "./contract";
+import { isAppIconName } from "./icons";
 
 export const inventoryKey = ["app-plugins"] as const;
 export type InventoryEntry = Schema<"AppInventoryEntry">;
@@ -61,6 +62,8 @@ const isId = (value: unknown): value is string =>
   typeof value === "string" && value.length <= 64 && identifier.test(value);
 const positive = (value: unknown): value is number =>
   typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+const icon = (value: unknown): boolean =>
+  value === undefined || isAppIconName(value) || component(value);
 const label = (item: Record<string, unknown>) => text(item.label);
 const view = (item: Record<string, unknown>) =>
   label(item) && component(item.component);
@@ -102,11 +105,11 @@ export function validateContribution(input: unknown): AppContribution {
       (item) =>
         isId(item.id) &&
         view(item) &&
+        (key === "headerActions" || icon(item.icon)) &&
         (key !== "workbenchTabs" ||
           ((item.singleton === undefined ||
             typeof item.singleton === "boolean") &&
-            (item.description === undefined || text(item.description)) &&
-            (item.icon === undefined || component(item.icon)))),
+            (item.description === undefined || text(item.description)))),
     );
   }
   const pages = new Set(
@@ -119,7 +122,7 @@ export function validateContribution(input: unknown): AppContribution {
       isId(item.pageId) &&
       pages.has(item.pageId) &&
       (item.label === undefined || text(item.label)) &&
-      (item.icon === undefined || component(item.icon)) &&
+      icon(item.icon) &&
       (item.badge === undefined || component(item.badge)),
   );
   list("overlays", named, (item) => isId(item.id) && component(item.component));
@@ -129,7 +132,7 @@ export function validateContribution(input: unknown): AppContribution {
     (item) =>
       isId(item.id) &&
       label(item) &&
-      (item.icon === undefined || component(item.icon)) &&
+      icon(item.icon) &&
       (item.kind === "popover"
         ? component(item.component)
         : (item.kind === "toggle" || item.kind === "button") &&

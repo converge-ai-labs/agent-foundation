@@ -493,6 +493,22 @@ it("switches from an App deep link to a native tab in single-view layout", async
   expect(screen.getByTestId("chat").dataset.location).toBe("/threads/current");
 });
 
+it("does not replay a native deep link when switching away from an App tab", async () => {
+  const tab = appTabSearch("", { appId: "fixture", tabId: "panel-2" });
+  const { nativeActions } = setup(
+    `/threads/current${tab}&native=changes&native_path=%2Fnative`,
+  );
+  await screen.findByRole("tab", { name: "App tab" });
+  act(() => nativeActions!.openNativeTab("browser"));
+  expect(
+    await screen.findByRole("tab", { name: "Browser", selected: true }),
+  ).toBeTruthy();
+  expect(
+    screen.queryByRole("tab", { name: "Changes", selected: true }),
+  ).toBeNull();
+  expect(screen.getByTestId("chat").dataset.location).toBe("/threads/current");
+});
+
 it("shows every linked resource and closes Activity when opening a split-panel tab", async () => {
   const url = "https://github.com/example/repo/pull/42";
   const worktreePath = "/tmp/wt-feature-3";

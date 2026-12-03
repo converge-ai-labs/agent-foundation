@@ -1,10 +1,11 @@
-import { PuzzlePiece } from "@phosphor-icons/react";
 import { appText, type AppTabTarget } from "../app-plugins/contract";
 import {
   RegisterNativeAppActions,
   type NativeAppActions,
 } from "../app-plugins/host-scope";
-import { AppSlot, useAppRegistry } from "../app-plugins/registry";
+import { HostIcon } from "../app-plugins/icons";
+import { useAppRegistry } from "../app-plugins/registry";
+import { AppSlotIcon } from "../app-plugins/slot-icon";
 import { AppWorkbenchPanel } from "../app-plugins/workbench-tab";
 import { ShareButton } from "../sharing";
 import { BackgroundScope } from "../conversations/background-context";
@@ -26,6 +27,7 @@ import { ViewLink } from "./view-link";
 import {
   useContext,
   useId,
+  useCallback,
   useEffect,
   useRef,
   useState,
@@ -350,6 +352,12 @@ export function NativeWorkspace({
   const nextTabId = () => `view-${++tabSequence.current}`;
   const [tabs, dispatchTabs] = useReducer(workspaceTabs, emptyTabs("new-0"));
   const activeTab = tabs.items.find((tab) => tab.id === tabs.active)!;
+  const activeTabId = activeTab.id;
+  const setAppTabTitle = useCallback(
+    (title: string) =>
+      dispatchTabs({ type: "set-title", id: activeTabId, title }),
+    [activeTabId],
+  );
   const terminalVisible =
     isWorkspace &&
     pane === "terminal" &&
@@ -1245,68 +1253,77 @@ export function NativeWorkspace({
           {
             key: "conversation",
             label: t("Chat"),
-            icon: ChatCircle,
+            icon: <ChatCircle />,
             tab: null,
           },
         ]
       : []),
-    ...tabs.items.map((tab) => ({
-      key: tab.id,
-      label:
+    ...tabs.items.map((tab) => {
+      if (tab.kind === "app") {
+        const definition = appTabs.find(
+          ({ app, view }) =>
+            app.entry.app_id === tab.appId && view.id === tab.tabId,
+        );
+        return {
+          key: tab.id,
+          label:
+            tab.title ??
+            (definition
+              ? appText(definition.view.label, i18n.resolvedLanguage ?? "en")
+              : t("App tab")),
+          icon: definition ? (
+            <AppSlotIcon
+              app={definition.app}
+              slot={`tab:${tab.tabId}`}
+              icon={definition.view.icon}
+            />
+          ) : (
+            <HostIcon name="puzzle" />
+          ),
+          tab,
+        };
+      }
+      const label =
         tab.kind === "background"
           ? targetSection(tab.target)
             ? t(SECTION_LABELS[targetSection(tab.target)!])
             : tab.target.title
-          : tab.kind === "app"
-            ? (tab.title ??
-              (() => {
-                const definition = appTabs.find(
-                  ({ app, view }) =>
-                    app.entry.app_id === tab.appId && view.id === tab.tabId,
-                );
-                return definition
-                  ? appText(
-                      definition.view.label,
-                      i18n.resolvedLanguage ?? "en",
+          : tab.kind === "new"
+            ? t("New tab")
+            : tab.kind === "file"
+              ? buffers.get(tab.path)?.dirty
+                ? t("{{path}} - Unsaved", {
+                    path: tabs.items.some(
+                      (other) =>
+                        other.kind === "file" &&
+                        other.path !== tab.path &&
+                        basename(other.path) === basename(tab.path),
                     )
-                  : t("App tab");
-              })())
-            : tab.kind === "new"
-              ? t("New tab")
-              : tab.kind === "file"
-                ? buffers.get(tab.path)?.dirty
-                  ? t("{{path}} - Unsaved", {
-                      path: tabs.items.some(
-                        (other) =>
-                          other.kind === "file" &&
-                          other.path !== tab.path &&
-                          basename(other.path) === basename(tab.path),
-                      )
-                        ? tab.path
-                        : basename(tab.path),
-                    })
-                  : tabs.items.some(
-                        (other) =>
-                          other.kind === "file" &&
-                          other.path !== tab.path &&
-                          basename(other.path) === basename(tab.path),
-                      )
-                    ? tab.path
-                    : basename(tab.path)
-                : tab.kind === "changes" && tab.selection
-                  ? t("{{path}} - Changes", {
-                      path: basename(tab.selection.path),
-                    })
-                  : tab.kind === "files"
-                    ? t("Files")
-                    : tab.kind === "changes"
-                      ? t("Changes")
-                      : tab.kind === "terminal"
-                        ? t("Terminal")
-                        : tab.kind === "work-notes"
-                          ? t("Work notes")
-                          : t("Browser"),
-      icon:
+                      ? tab.path
+                      : basename(tab.path),
+                  })
+                : tabs.items.some(
+                      (other) =>
+                        other.kind === "file" &&
+                        other.path !== tab.path &&
+                        basename(other.path) === basename(tab.path),
+                    )
+                  ? tab.path
+                  : basename(tab.path)
+              : tab.kind === "changes" && tab.selection
+                ? t("{{path}} - Changes", {
+                    path: basename(tab.selection.path),
+                  })
+                : tab.kind === "files"
+                  ? t("Files")
+                  : tab.kind === "changes"
+                    ? t("Changes")
+                    : tab.kind === "terminal"
+                      ? t("Terminal")
+                      : tab.kind === "work-notes"
+                        ? t("Work notes")
+                        : t("Browser");
+      const Icon =
         tab.kind === "background"
           ? tab.target.kind === "tasks"
             ? ListChecks
@@ -1322,23 +1339,21 @@ export function NativeWorkspace({
                     : tab.target.kind === "tool" || tab.target.kind === "tools"
                       ? Wrench
                       : CirclesThree
-          : tab.kind === "app"
-            ? PuzzlePiece
-            : tab.kind === "new"
-              ? Plus
-              : tab.kind === "file"
-                ? FileText
-                : tab.kind === "files"
-                  ? Folder
-                  : tab.kind === "changes"
-                    ? GitDiff
-                    : tab.kind === "terminal"
-                      ? TerminalWindow
-                      : tab.kind === "work-notes"
-                        ? Notebook
-                        : Globe,
-      tab,
-    })),
+          : tab.kind === "new"
+            ? Plus
+            : tab.kind === "file"
+              ? FileText
+              : tab.kind === "files"
+                ? Folder
+                : tab.kind === "changes"
+                  ? GitDiff
+                  : tab.kind === "terminal"
+                    ? TerminalWindow
+                    : tab.kind === "work-notes"
+                      ? Notebook
+                      : Globe;
+      return { key: tab.id, label, icon: <Icon />, tab };
+    }),
   ];
   const activeView = nativeActive || !singleView ? tabs.active : "conversation";
   const splitLayout =
@@ -1672,7 +1687,7 @@ export function NativeWorkspace({
                     tabs[next].focus();
                   }}
                 >
-                  {workspaceViews.map(({ key, label, icon: Icon, tab }) => (
+                  {workspaceViews.map(({ key, label, icon, tab }) => (
                     <span
                       className={styles.workspaceTab}
                       key={key}
@@ -1702,7 +1717,7 @@ export function NativeWorkspace({
                         tab.target.kind === "child" ? (
                           <SubagentGlyph id={tab.target.id} />
                         ) : (
-                          <Icon />
+                          icon
                         )}{" "}
                         <span>{label}</span>
                       </Button>
@@ -1794,7 +1809,6 @@ export function NativeWorkspace({
                   {appTabs.map(({ app, view }) => {
                     const language = i18n.resolvedLanguage ?? "en";
                     const label = appText(view.label, language);
-                    const Icon = view.icon ?? PuzzlePiece;
                     return (
                       <Button
                         key={`${app.entry.app_id}/${view.id}`}
@@ -1808,13 +1822,11 @@ export function NativeWorkspace({
                           })
                         }
                       >
-                        <AppSlot
+                        <AppSlotIcon
                           app={app}
                           slot={`launcher:${view.id}`}
-                          fallback={<PuzzlePiece />}
-                        >
-                          <Icon />
-                        </AppSlot>
+                          icon={view.icon}
+                        />
                         <span>
                           <strong>{label}</strong>
                           <small>
@@ -1927,16 +1939,7 @@ export function NativeWorkspace({
                     key={activeTab.id}
                     tab={activeTab}
                     close={() => closeTab(activeTab.id)}
-                    setTitle={(title) =>
-                      dispatchTabs({
-                        type: "update",
-                        id: activeTab.id,
-                        content: {
-                          ...activeTab,
-                          title: title.trim().slice(0, 160) || undefined,
-                        },
-                      })
-                    }
+                    setTitle={setAppTabTitle}
                   />
                 )}
               </aside>

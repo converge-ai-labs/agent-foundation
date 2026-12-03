@@ -1,4 +1,4 @@
-import { useState, type ComponentType } from "react";
+import { useState } from "react";
 import { Button, Popover, PopoverTrigger, PopoverPopup } from "a13n-ui";
 import { useTranslation } from "../i18n";
 import {
@@ -6,7 +6,8 @@ import {
   type AppComposerAction,
   type AppComposerContext,
 } from "./contract";
-import { AppSlot, useAppRegistry } from "./registry";
+import { AppSlot, useAppRegistry, type LoadedApp } from "./registry";
+import { AppSlotIcon } from "./slot-icon";
 
 export function AppComposerActions({
   composer,
@@ -24,6 +25,7 @@ export function AppComposerActions({
         slot={`composer:${action.id}`}
       >
         <Action
+          app={app}
           action={action}
           disabled={disabled}
           composer={composer}
@@ -36,11 +38,13 @@ export function AppComposerActions({
   );
 }
 function Action({
+  app,
   action,
   disabled,
   composer,
   failed,
 }: {
+  app: LoadedApp;
   composer: AppComposerContext;
   action: AppComposerAction;
   disabled: boolean;
@@ -48,17 +52,19 @@ function Action({
 }) {
   const { i18n } = useTranslation();
   const label = appText(action.label, i18n.resolvedLanguage ?? "en");
-  const Icon: ComponentType | undefined = action.icon;
   const [pressed, setPressed] = useState(false);
   const [pending, setPending] = useState(false);
   const [broken, setBroken] = useState(false);
   if (broken) return null;
-  const content = Icon ? (
-    <span aria-hidden="true">
-      <Icon />
-    </span>
-  ) : (
-    label
+  const content = (
+    <>
+      <AppSlotIcon
+        app={app}
+        slot={`composer:${action.id}`}
+        icon={action.icon}
+      />
+      {!action.icon && label}
+    </>
   );
   if (action.kind === "popover")
     return (

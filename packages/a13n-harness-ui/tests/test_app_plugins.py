@@ -77,6 +77,8 @@ _seen: list[AttachTarget] = []
 
 def _filter(target: AttachTarget) -> bool:
     _seen.append(target)
+    if target.source_id == "broken-filter":
+        raise RuntimeError("fixture filter failure")
     return target.source_id != "not-this-one"
 
 
@@ -242,7 +244,9 @@ def _manifest(
     return app
 
 
-def test_discovery_selectors_and_fail_soft(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_discovery_selectors_and_fail_soft(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
     monkeypatch.setitem(sys.modules, "app_plugin_fixture", sys.modules[__name__])
     monkeypatch.setattr(
         app_plugins,
@@ -306,6 +310,20 @@ def test_discovery_selectors_and_fail_soft(tmp_path: Path, monkeypatch: pytest.M
     assert len(_seen) == 24
     assert not catalog.select(AttachTarget(**cast(dict, {**base, "source_id": "not-this-one"})))
     assert len(_seen) == 26
+    assert not catalog.select(AttachTarget(**cast(dict, {**base, "source_id": "broken-filter"})))
+    assert {
+        (vars(record).get("app_id"), vars(record).get("layer"), vars(record).get("code"))
+        for record in caplog.records
+        if record.exc_info
+    } >= {
+        ("broken-entry", "discovery", "entry_point_invalid"),
+        ("bad-manifest", "discovery", "manifest_invalid"),
+        ("bad-import", "harness", "runtime_invalid"),
+        ("bad-config", "harness", "attachment_invalid"),
+        ("installed", "harness", "filter_failed"),
+    }
+    assert "fixture filter failure" in caplog.text
+    assert all("fixture filter failure" not in item.message for item in catalog.diagnostics)
 
 
 def test_terminal_does_not_import_web_contribution(tmp_path: Path) -> None:
@@ -344,7 +362,7 @@ asyncio.run(main())
     assert completed.returncode == 0, completed.stderr
 
 
-def test_owner_web_runtime_routes_peer_assets_and_degradation(tmp_path: Path) -> None:
+def test_owner_web_runtime_routes_peer_assets_and_degradation(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
     config = _write_configuration(tmp_path)
     app = _manifest(tmp_path, "example", web=f"{__name__}:backend", assets=True, claims=("home",))
     _manifest(tmp_path, "other", web=f"{__name__}:backend", assets=True, claims=("home", "notification_presenter"))
@@ -352,9 +370,6 @@ def test_owner_web_runtime_routes_peer_assets_and_degradation(tmp_path: Path) ->
     _manifest(tmp_path, "bad-life", web=f"{__name__}:broken_lifespan")
     _manifest(tmp_path, "bad-router", web=f"{__name__}:broken_router")
     _manifest(tmp_path, "bad-backend", web="absent_app_module:backend")
-    outside = tmp_path / "outside.js"
-    outside.write_text("forbidden")
-    (app / "web" / "outside.js").symlink_to(outside)
     static = tmp_path / "static"
     static.mkdir()
     (static / "index.html").write_text("<!doctype html><head></head><div id='root'></div>")
@@ -438,7 +453,6 @@ def test_owner_web_runtime_routes_peer_assets_and_degradation(tmp_path: Path) ->
         assert client.get(asset).text == "export const ok = true;"
         assert client.head(asset).headers["cache-control"] == "private, no-store"
         assert client.get(asset).headers["x-content-type-options"] == "nosniff"
-        assert client.get(asset.replace("index.js", "outside.js")).status_code == 404
         assert client.get(asset.replace("index.js", "%2e%2e/app.toml")).status_code == 404
         assert (
             client.get(
@@ -486,6 +500,39 @@ def test_owner_web_runtime_routes_peer_assets_and_degradation(tmp_path: Path) ->
         assert client.get("/api/apps/other/hello", headers=_OWNER).status_code == 200
     assert (tmp_path / "data/app-plugins/other/closed").read_text() == "other"
     assert (tmp_path / "data/app-plugins/example/closed").read_text() == "example"
+    assert {
+        (vars(record).get("app_id"), vars(record).get("layer"), vars(record).get("code"))
+        for record in caplog.records
+        if record.exc_info
+    } >= {
+        ("bad-backend", "backend", "backend_invalid"),
+        ("bad-life", "backend", "lifespan_failed"),
+        ("example", "backend", "background_failed"),
+        ("other", "backend", "peer_failed"),
+    }
+    assert "fixture lifespan failure" in caplog.text
+    assert "fixture lifespan failure" not in json.dumps(updated["diagnostics"])
+
+
+@pytest.mark.anyio
+async def test_app_asset_rejects_symlink_outside_root(tmp_path: Path) -> None:
+    from .app_test_support import asgi_app
+
+    config = _write_configuration(tmp_path)
+    app = _manifest(tmp_path, "example", assets=True)
+    outside = tmp_path / "outside.js"
+    outside.write_text("forbidden")
+    try:
+        (app / "web" / "outside.js").symlink_to(outside)
+    except OSError:
+        if sys.platform == "win32":
+            pytest.skip("Creating a symlink on this Windows host requires additional privileges")
+        raise
+    async with asgi_app(tmp_path, configuration_path=config) as (client, _):
+        assert (await client.get("/api/app-plugins/")).status_code == 200
+        base = "/api/app-plugins/example/assets/1/"
+        assert (await client.get(base + "index.js")).status_code == 200
+        assert (await client.get(base + "outside.js")).status_code == 404
 
 
 @pytest.mark.anyio
@@ -538,6 +585,57 @@ async def test_run_composition_captures_native_and_child_attachment(tmp_path: Pa
         with pytest.raises(CompositionError) as deferred:
             retain_deferred_app_attachments(disabled, normal, normal)
         assert deferred.value.code == "deferred_surface_mismatch"
+
+
+@pytest.mark.anyio
+async def test_broken_app_factory_is_skipped_only_for_fresh_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from a13n_harness.errors import PluginError
+    from a13n_harness_ui.composition.app_attachments import reconstruct_app_attachments
+    from a13n_harness_ui.model_runtime import HarnessUiModelResolver
+    from a13n_harness_ui.surfaces import RootOperationStatus
+    from pydantic_ai.models.function import FunctionModel
+
+    async def stream(*_args, **_kwargs):
+        yield "The conversation still works."
+
+    async def resolve(*_args, **_kwargs):
+        return FunctionModel(stream_function=stream)
+
+    original = MarkerFactory.create_plugin
+    fail = False
+
+    def create_plugin(self, context):
+        if fail and context.extensions["app_id"] == "broken":
+            raise RuntimeError("fixture factory failure")
+        return original(self, context)
+
+    monkeypatch.setattr(MarkerFactory, "create_plugin", create_plugin)
+    monkeypatch.setattr(HarnessUiModelResolver, "__call__", resolve)
+    config = _write_configuration(tmp_path)
+    for name in ("healthy", "broken"):
+        _manifest(tmp_path, name, native=f"{__name__}:runtime")
+    settings = HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data"), pricing_auto_update=False)
+    async with open_harness_ui_app(settings, configuration_path=config, instrumentation=None) as app:
+        thread = await app.create_thread()
+        executor = app._root_runs._executor
+        earlier = (await executor.capture(thread_id=thread.thread_id, prompt="Before the failure")).published.value
+        fail = True
+        sources = reconstruct_app_attachments(app.app_plugins, earlier)
+        with pytest.raises(PluginError, match="Harness plugin factory failed"):
+            next(source for source in sources if source.plugin_id == "app.broken.normal").factory()
+
+        capture = (await executor.capture(thread_id=thread.thread_id, prompt="After the failure")).published.value
+        assert [recipe.plugin_id for recipe in capture.require_native_root().harness_plugins] == ["app.healthy.normal"]
+        assert [item.key for item in capture.dependencies if item.kind == "app_attachment"] == ["app.healthy.normal"]
+        receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="Continue with the healthy App")
+        settled = await app.wait_root_operation(receipt.receipt_id)
+        assert settled.status is RootOperationStatus.completed, settled.failure
+        (issue,) = app.app_plugins.diagnostics
+        assert (issue.app_id, issue.layer, issue.code) == ("broken", "harness", "attachment_failed")
+        assert "fixture factory failure" not in issue.message
+        assert "fixture factory failure" in caplog.text
 
 
 @pytest.mark.anyio
@@ -669,12 +767,19 @@ async def test_memory_organization_opens_only_explicit_native_attachment(
 
 
 @pytest.mark.anyio
-async def test_pending_native_app_tool_blocks_guest_and_reports_cold_disable(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("change", ["disable-app", "switch-to-acp"])
+async def test_pending_native_app_tool_blocks_guest_and_retains_its_surface(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
 ) -> None:
+    from a13n_harness_ui.configuration.models import AcpAgentResource
     from a13n_harness_ui.errors import HarnessUiError
     from a13n_harness_ui.model_runtime import HarnessUiModelResolver
-    from a13n_harness_ui.surfaces import DecisionResponseBatch, RootOperationStatus
+    from a13n_harness_ui.surfaces import (
+        DecisionResponseBatch,
+        RootOperationStatus,
+        ThreadConfigurationMutationInput,
+        ThreadConfigurationPatch,
+    )
     from pydantic_ai import Tool
     from pydantic_ai.capabilities import Capability
     from pydantic_ai.models.function import DeltaToolCall, FunctionModel
@@ -710,20 +815,41 @@ async def test_pending_native_app_tool_blocks_guest_and_reports_cold_disable(
             await app.submit_thread(thread_id=thread.thread_id, prompt="Guest", ingress="guest_prompt")
         assert guest.value.code == "thread_deferred_pending"
         assert (await app.get_thread(thread.thread_id)).continuation_id == detail.continuation_id
-    with config.open("a") as document:
-        document.write("app_plugins: {apps: {native: {harness_plugin: false}}}\n")
+    if change == "disable-app":
+        with config.open("a") as document:
+            document.write("app_plugins: {apps: {native: {harness_plugin: false}}}\n")
+    else:
+        acp = AcpAgentResource(
+            schema_version="1", kind="acp_agent", id="acp-fixture", name="Fixture", command=sys.executable
+        )
+        resources = tmp_path / "acp_agents"
+        resources.mkdir()
+        (resources / "fixture.yaml").write_text(acp.model_dump_json(exclude_none=True))
     async with open_harness_ui_app(settings, configuration_path=config, host_mode="webui", instrumentation=None) as app:
+        if change == "switch-to-acp":
+            switched = await app.patch_thread_configuration(
+                thread_id=thread.thread_id,
+                mutation=ThreadConfigurationMutationInput(
+                    expected_version=detail.thread.configuration.version,
+                    patch=ThreadConfigurationPatch(agent_id="acp-fixture"),
+                ),
+            )
+            assert switched.configuration.agent_source.kind == "acp_agent"
         with pytest.raises(HarnessUiError) as blocked:
             await app.respond_decisions(
                 thread_id=thread.thread_id,
                 response=DecisionResponseBatch(expected_continuation_id=detail.continuation_id, responses=()),
             )
         assert blocked.value.code == "deferred_surface_mismatch"
-        assert (await app.get_thread(thread.thread_id)).continuation_id == detail.continuation_id
+        preserved = await app.get_thread(thread.thread_id)
+        assert preserved.continuation_id == detail.continuation_id
+        assert preserved.deferred_requests == detail.deferred_requests
     assert not effects
 
 
-@pytest.mark.parametrize("app_id", ["2-a", "a_", "a--b", "UPPER", "core", "a" * 65])
+@pytest.mark.parametrize(
+    "app_id", ["2-a", "a_", "a--b", "UPPER", "core", "con", "aux", "nul", "prn", "com1", "lpt9", "a" * 65]
+)
 def test_app_id_segments_and_reserved_name(app_id: str) -> None:
     assert AppPluginDefinition(app_id="a9-2_22", name="Valid", version="1").app_id == "a9-2_22"
     with pytest.raises(ValidationError):
@@ -785,6 +911,11 @@ def test_built_app_bridge_csp_and_owner_asset_tree(tmp_path: Path) -> None:
     static = Path(__file__).resolve().parents[3] / "frontend" / "apps" / "a13n-harness-ui" / "dist"
     if not (static / "app-importmap.json").is_file():
         pytest.skip("Build a13n-harness-ui-webui first to exercise its built static root")
+    declarations = (static / "app-sdk-v1.d.ts").read_text(encoding="utf-8")
+    assert 'type AppIconName = "puzzle"' in declarations
+    assert "type AppIcon = AppIconName | ComponentType" in declarations
+    assert "declare function HostIcon(" in declarations
+    assert "declare const hostIconNames:" in declarations
     config = _write_configuration(tmp_path)
     installation = _manifest(tmp_path, "fixture", assets=True)
     (installation / "app.toml").write_text((installation / "app.toml").read_text() + 'styles = ["screen.css"]\n')

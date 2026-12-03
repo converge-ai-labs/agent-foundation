@@ -14,6 +14,7 @@ from a13n_harness.plugin_factories import (
     HarnessPluginFactoryCatalog,
     HarnessPluginFactoryRegistration,
 )
+from a13n_logging import get_logger
 from pydantic import JsonValue, TypeAdapter
 
 from a13n_harness_ui.app_plugin_types import (
@@ -80,7 +81,14 @@ class AppPluginCatalog:
     def attention_count(self) -> int:
         return len({item.app_id for item in self._diagnostics.values()})
 
-    def diagnose(self, diagnostic: AppPluginDiagnostic) -> None:
+    def diagnose(self, diagnostic: AppPluginDiagnostic, *, exc_info: bool | BaseException = False) -> None:
+        if exc_info:
+            get_logger(__name__).warning(
+                "%s",
+                diagnostic.message,
+                extra={"app_id": diagnostic.app_id, "layer": diagnostic.layer, "code": diagnostic.code},
+                exc_info=exc_info,
+            )
         key = (diagnostic.app_id, diagnostic.origin, diagnostic.layer, diagnostic.code)
         self._diagnostics[key] = diagnostic
 
@@ -109,7 +117,8 @@ class AppPluginCatalog:
                         layer="discovery",
                         code="entry_point_invalid",
                         message="Cannot load the installed App manifest.",
-                    )
+                    ),
+                    exc_info=True,
                 )
         for path in result._manifest_paths(configuration_root):
             app_id = path.parent.name
@@ -130,7 +139,8 @@ class AppPluginCatalog:
                         layer="discovery",
                         code="manifest_invalid",
                         message="Cannot read or validate the local App manifest.",
-                    )
+                    ),
+                    exc_info=True,
                 )
         for app in sorted(installed, key=lambda item: item.definition.app_id):
             app_id = app.definition.app_id
@@ -192,7 +202,8 @@ class AppPluginCatalog:
                         layer="discovery",
                         code="path_unavailable",
                         message="Cannot read App manifest directory.",
-                    )
+                    ),
+                    exc_info=True,
                 )
         return tuple(sorted(found))
 
@@ -209,7 +220,9 @@ class AppPluginCatalog:
             if len({item.attachment_id for item in rules}) != len(rules):
                 raise ValueError("Duplicate App attachment ID")
         except Exception:
-            self._native_diagnostic(app, "runtime_invalid", "Cannot load the App's native attachment rules.")
+            self._native_diagnostic(
+                app, "runtime_invalid", "Cannot load the App's native attachment rules.", exc_info=True
+            )
             return
         for rule in rules:
             try:
@@ -235,9 +248,12 @@ class AppPluginCatalog:
                     app,
                     "attachment_invalid",
                     "An App attachment factory or its configuration is invalid.",
+                    exc_info=True,
                 )
 
-    def _native_diagnostic(self, app: AppInstallation, code: str, message: str) -> None:
+    def _native_diagnostic(
+        self, app: AppInstallation, code: str, message: str, *, exc_info: bool | BaseException = False
+    ) -> None:
         self.diagnose(
             AppPluginDiagnostic(
                 app_id=app.definition.app_id,
@@ -245,7 +261,8 @@ class AppPluginCatalog:
                 layer="harness",
                 code=code,
                 message=message,
-            )
+            ),
+            exc_info=exc_info,
         )
 
     def select(self, target: AttachTarget) -> tuple[NativeAttachment, ...]:
@@ -256,12 +273,19 @@ class AppPluginCatalog:
                 if rule.selector.matches(target) and (rule.filter is None or rule.filter(target) is True):
                     selected.append(attachment)
             except Exception:
-                self._native_diagnostic(attachment.app, "filter_failed", "An App attachment filter failed.")
+                self._native_diagnostic(
+                    attachment.app, "filter_failed", "An App attachment filter failed.", exc_info=True
+                )
         return tuple(selected)
 
     def report_attachment_unavailable(self, attachment: NativeAttachment) -> None:
         self._native_diagnostic(
             attachment.app, "attachment_unavailable", "An App attachment conflicts with the admitted plugin graph."
+        )
+
+    def report_attachment_failed(self, attachment: NativeAttachment, error: BaseException) -> None:
+        self._native_diagnostic(
+            attachment.app, "attachment_failed", "An App attachment could not be created.", exc_info=error
         )
 
     def inventory(self) -> dict[str, object]:

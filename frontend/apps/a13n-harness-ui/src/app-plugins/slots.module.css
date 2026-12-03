@@ -11,14 +11,17 @@
 .sidebarChildren {
   margin-inline-start: 16px;
 }
-.navIcon {
-  flex: 0 0 16px;
+.slotIcon {
+  flex: none;
   display: inline-grid;
   place-items: center;
+  inline-size: 16px;
+  block-size: 16px;
 }
-.navIcon > svg {
-  width: 16px;
-  height: 16px;
+.slotIcon > :is(svg, img) {
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: contain;
 }
 .navLabel {
   flex: 1;

@@ -217,7 +217,7 @@
   padding: 12px;
   text-align: left;
 }
-.newTabChoices > button > svg {
+.newTabChoices > button > :is(svg, span:first-child) {
   width: 22px;
   height: 22px;
   flex-shrink: 0;
@@ -320,7 +320,7 @@
   padding-inline: 8px 4px;
   background: transparent;
 }
-.workspaceTab > [role="tab"] > span {
+.workspaceTab > [role="tab"] > span:last-child {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

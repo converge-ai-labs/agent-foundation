@@ -572,6 +572,38 @@ jobs:
             test "${!result}" = "$expected" || exit 1
           done
 
+  windows-webui-build:
+    name: UI WebUI build (Windows)
+    needs: changes
+    if: >-
+      github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' && needs.changes.outputs.distribution == 'true')
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          package_json_file: frontend/package.json
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+
+      - name: Install WebUI dependencies
+        run: pnpm --dir frontend install --frozen-lockfile
+
+      - name: Build the WebUI bridge and App SDK
+        run: pnpm --dir frontend --filter a13n-harness-ui-webui run build
+
   windows:
     name: UI Windows (${{ matrix.shard }})
     needs: changes
@@ -623,6 +655,8 @@ jobs:
           packages/a13n-harness-ui/tests/test_acp_transport.py::test_windows_stdio_pipe_transport
           packages/a13n-harness-ui/tests/test_acp_execution.py::test_acp_host_inputs_and_inbox_links[files]
           packages/a13n-harness-ui/tests/test_acp_execution.py::test_acp_attachments_embedded_context_image_fallback_and_multimodal_steering
+          packages/a13n-harness-ui/tests/test_app_plugins.py::test_app_asset_rejects_symlink_outside_root
+          packages/a13n-harness-ui/tests/test_app_plugins.py::test_app_id_segments_and_reserved_name
           packages/a13n-harness-ui/tests/test_chat_titles.py::test_async_first_title_and_explicit_regeneration
           packages/a13n-harness-ui/tests/test_chat_titles.py::test_chat_title_instructions_yaml_serialization
           packages/a13n-harness-ui/tests/test_external_editor.py

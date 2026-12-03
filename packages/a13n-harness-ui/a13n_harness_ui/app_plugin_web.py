@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal, cast
 from urllib.parse import quote
 
+from a13n_logging import get_logger
 from anyio import TASK_STATUS_IGNORED, CancelScope, Event, create_task_group, current_time, move_on_after, to_thread
 from anyio.abc import TaskStatus
 from fastapi import APIRouter, FastAPI, Request, WebSocket
@@ -153,6 +154,11 @@ class AppPeer:
             result = _JSON.validate_json(_JSON.dump_json(result))
             return AppPeerResult(status="ok", value=result)
         except Exception:
+            get_logger(__name__).warning(
+                "An App peer call failed.",
+                extra={"app_id": app_id, "layer": "backend", "code": "peer_failed"},
+                exc_info=True,
+            )
             return AppPeerResult(status="failed")
         finally:
             _PEER_PATH.reset(token)
@@ -416,7 +422,7 @@ class AppWebRuntime:
             app.entry_url = prefix + quote(frontend.entry, safe="/")
             app.styles = tuple(prefix + quote(item, safe="/") for item in frontend.styles)
         except Exception:
-            self._diagnose(app, "frontend", "assets_invalid", "Cannot load the App's frontend assets.")
+            self._diagnose(app, "frontend", "assets_invalid", "Cannot load the App's frontend assets.", exc_info=True)
 
     async def _serve(self, app: _App, *, task_status: TaskStatus[None] = TASK_STATUS_IGNORED) -> None:
         app.status = "starting"
@@ -466,7 +472,11 @@ class AppWebRuntime:
         except Exception:
             app.status = "failed"
             self._diagnose(
-                app, "backend", phase, "The App backend is unavailable. Inspect its implementation and restart WebUI."
+                app,
+                "backend",
+                phase,
+                "The App backend is unavailable. Inspect its implementation and restart WebUI.",
+                exc_info=True,
             )
         finally:
             app.closed.set()
@@ -476,9 +486,23 @@ class AppWebRuntime:
     def background_failed(self, app: _App) -> None:
         if app.status in {"starting", "ready"}:
             app.status = "degraded"
-        self._diagnose(app, "backend", "background_failed", "A managed App task failed; the backend is still running.")
+        self._diagnose(
+            app,
+            "backend",
+            "background_failed",
+            "A managed App task failed; the backend is still running.",
+            exc_info=True,
+        )
 
-    def _diagnose(self, app: _App, layer: Literal["backend", "frontend", "surface"], code: str, message: str) -> None:
+    def _diagnose(
+        self,
+        app: _App,
+        layer: Literal["backend", "frontend", "surface"],
+        code: str,
+        message: str,
+        *,
+        exc_info: bool = False,
+    ) -> None:
         self.host.app_plugins.diagnose(
             AppPluginDiagnostic(
                 app_id=app.installation.definition.app_id,
@@ -486,7 +510,8 @@ class AppWebRuntime:
                 layer=layer,
                 code=code,
                 message=message,
-            )
+            ),
+            exc_info=exc_info,
         )
 
     async def inventory(self) -> AppInventory:

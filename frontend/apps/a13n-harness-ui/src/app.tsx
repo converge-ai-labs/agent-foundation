@@ -234,26 +234,29 @@ function OwnerApp() {
     revokingAppSession.current = true;
     setLoggingOut(true);
     setPushWarning("");
-    // Stop cookie renewal before revocation, while retaining the owner transport.
-    await queries.cancelQueries({ queryKey: inventoryKey });
-    await Promise.all([
-      disablePush(transport).catch(() => setPushWarning(PUSH_CLEANUP_WARNING)),
-      clearAppSession(transport).catch(() => {
-        /* Cookie authorization expires independently. */
-      }),
-    ]);
-    transport.close();
-    hadAccess.current = false;
-    retainKey("");
-    setInput("");
-    setKey("");
-    setAccess("login");
-    queries.clear();
-    setStatus(null);
-    setAttempt((value) => value + 1);
-    if (appModuleLoaded.current) {
-      window.location.reload();
-    } else {
+    try {
+      // Stop cookie renewal before revocation, while retaining the owner transport.
+      await queries.cancelQueries({ queryKey: inventoryKey });
+      await Promise.all([
+        disablePush(transport).catch(() =>
+          setPushWarning(PUSH_CLEANUP_WARNING),
+        ),
+        clearAppSession(transport).catch(() => {
+          /* Cookie authorization expires independently. */
+        }),
+      ]);
+      transport.close();
+      hadAccess.current = false;
+      retainKey("");
+      setInput("");
+      setKey("");
+      setAccess("login");
+      queries.clear();
+      setStatus(null);
+      setAttempt((value) => value + 1);
+      if (appModuleLoaded.current) window.location.reload();
+    } finally {
+      // The browser can leave this page open after a canceled beforeunload prompt.
       revokingAppSession.current = false;
       setLoggingOut(false);
     }

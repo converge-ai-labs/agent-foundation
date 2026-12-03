@@ -1,5 +1,6 @@
 """Capture App rules at admission and reconstruct only the captured identities."""
 
+from a13n_harness.errors import PluginError
 from a13n_harness.plugin_factories import HarnessPluginFactoryContext
 from a13n_harness.plugins import PluginSource
 
@@ -80,14 +81,20 @@ def capture_app_attachments(
         if attachment.plugin_id in plugin_ids or len(recipes) >= 128:
             catalog.report_attachment_unavailable(attachment)
             continue
-        recipes.append(
-            ResolvedPluginRecipe(
-                plugin_id=attachment.plugin_id,
-                plugin_key=attachment.registration.plugin_key,
-                app_id=attachment.app.definition.app_id,
-                configuration=dict(attachment.configuration),
-            )
+        recipe = ResolvedPluginRecipe(
+            plugin_id=attachment.plugin_id,
+            plugin_key=attachment.registration.plugin_key,
+            app_id=attachment.app.definition.app_id,
+            configuration=dict(attachment.configuration),
         )
+        try:
+            _plugin_source(attachment, recipe, host=catalog.host, ingress=ingress).factory()
+        except Exception as exc:
+            # Harness sanitizes factory errors for callers; retain the original traceback in process logs.
+            cause = exc.__context__ if isinstance(exc, PluginError) and exc.__suppress_context__ else None
+            catalog.report_attachment_failed(attachment, cause or exc)
+            continue
+        recipes.append(recipe)
         dependencies.append(_provenance(attachment))
     return composition.model_copy(
         update={
@@ -97,6 +104,23 @@ def capture_app_attachments(
             "app_ingress": ingress,
             "app_coordinator_thread_id": coordinator_id,
         }
+    )
+
+
+def _plugin_source(
+    attachment: NativeAttachment,
+    recipe: ResolvedPluginRecipe,
+    *,
+    host: AppHost | None,
+    ingress: AppIngress | None,
+) -> PluginSource:
+    return attachment.factory.plugin_source(
+        HarnessPluginFactoryContext(
+            plugin_key=recipe.plugin_key,
+            plugin_id=recipe.plugin_id,
+            configuration=recipe.configuration,
+            extensions={"app_id": recipe.app_id, "host": host, "ingress": ingress},
+        )
     )
 
 
@@ -122,20 +146,7 @@ def reconstruct_app_attachments(
                 code="app_attachment_incompatible",
                 details={"app_id": recipe.app_id, "plugin_id": recipe.plugin_id},
             )
-        result.append(
-            attachment.factory.plugin_source(
-                HarnessPluginFactoryContext(
-                    plugin_key=recipe.plugin_key,
-                    plugin_id=recipe.plugin_id,
-                    configuration=recipe.configuration,
-                    extensions={
-                        "app_id": recipe.app_id,
-                        "host": composition.app_host,
-                        "ingress": composition.app_ingress,
-                    },
-                )
-            )
-        )
+        result.append(_plugin_source(attachment, recipe, host=composition.app_host, ingress=composition.app_ingress))
     return tuple(result)
 
 
@@ -144,11 +155,19 @@ def retain_deferred_app_attachments(
     composition: ResolvedRunComposition,
     previous: ResolvedRunComposition,
 ) -> ResolvedRunComposition:
-    if not isinstance(composition.root, ResolvedAgentNode) or not isinstance(previous.root, ResolvedAgentNode):
+    if not isinstance(previous.root, ResolvedAgentNode):
         return composition
     recipes = tuple(item for item in previous.root.harness_plugins if item.app_id is not None)
     root = composition.root
     try:
+        if not isinstance(root, ResolvedAgentNode):
+            if not recipes:
+                return composition
+            raise CompositionError(
+                "The current Agent cannot restore the captured App attachments.",
+                code="app_attachment_incompatible",
+                details={"app_id": recipes[0].app_id, "plugin_id": recipes[0].plugin_id},
+            )
         reconstruct_app_attachments(catalog, previous)
         if {item.plugin_id for item in recipes} & {item.plugin_id for item in root.harness_plugins} or len(
             root.harness_plugins

@@ -1,12 +1,13 @@
 import tailwindcss from "@tailwindcss/vite";
 import { cossLicense, mermaidFrame } from "a13n-ui/vite";
-import { defineConfig, type Plugin } from "vite";
+import { defineConfig, normalizePath, type Plugin } from "vite";
 import { resolve } from "node:path";
 import { novncLicense } from "./novnc-license";
 
 import { pdfResources } from "./pdf-resources";
 
 const bridgeEntry = resolve(import.meta.dirname, "src/app-plugins/bridge.ts");
+const bridgeModuleId = normalizePath(bridgeEntry);
 const importMap = (path: string) =>
   JSON.stringify({ imports: { "@a13n/harness-ui": path } });
 function appBridge(): Plugin[] {
@@ -34,7 +35,8 @@ function appBridge(): Plugin[] {
           (output) =>
             output.type === "chunk" &&
             output.isEntry &&
-            output.facadeModuleId === bridgeEntry,
+            output.facadeModuleId !== null &&
+            normalizePath(output.facadeModuleId) === bridgeModuleId,
         );
         if (!bridge)
           this.error("Harness UI build did not emit its App bridge.");

@@ -9,6 +9,7 @@ import row from "../shell/navigation-row.module.css";
 import shell from "../shell/workbench.module.css";
 import { appText, type AppCard } from "./contract";
 import { AppSlot, useAppRegistry } from "./registry";
+import { AppSlotIcon } from "./slot-icon";
 import styles from "./slots.module.css";
 
 export function AppSidebarItems() {
@@ -17,7 +18,7 @@ export function AppSidebarItems() {
   const language = i18n.resolvedLanguage ?? "en";
   return apps.map((app) => {
     const links = (app.contribution.sidebarItems ?? []).map(
-      ({ pageId, label, icon: Icon, badge: Badge }) => {
+      ({ pageId, label, icon, badge: Badge }) => {
         const page = app.contribution.pages!.find(({ id }) => id === pageId)!;
         return (
           <AppSlot key={pageId} app={app} slot={`sidebar:${pageId}`}>
@@ -25,9 +26,11 @@ export function AppSidebarItems() {
               to={`/apps/${app.entry.app_id}/${pageId}`}
               className={`${row.row} ${styles.sidebarLink}`}
             >
-              <span className={styles.navIcon} aria-hidden="true">
-                {Icon ? <Icon /> : <PuzzlePiece size={16} />}
-              </span>
+              <AppSlotIcon
+                app={app}
+                slot={`sidebar:${pageId}`}
+                icon={icon ?? page.icon}
+              />
               <span className={styles.navLabel}>
                 {appText(label ?? page.label, language)}
               </span>
@@ -116,7 +119,11 @@ export function AppSettingsLinks() {
           }
           to={`/settings/apps/${app.entry.app_id}/${section.id}`}
         >
-          <PuzzlePiece size={16} aria-hidden="true" />
+          <AppSlotIcon
+            app={app}
+            slot={`settings:${section.id}`}
+            icon={section.icon}
+          />
           {appText(section.label, i18n.resolvedLanguage ?? "en")}
         </NavLink>
       </AppSlot>

@@ -1,5 +1,6 @@
 import type { ComponentType, ReactNode } from "react";
 import type { components } from "../api.generated";
+import type { AppIcon } from "./icons";
 
 export type Json =
   null | boolean | number | string | Json[] | { [key: string]: Json };
@@ -88,17 +89,21 @@ export type AppContext = {
   };
 };
 export type PeerHandlerContext = { peer: AppContext["peer"] };
-type View = { id: string; label: AppText; component: ComponentType };
+type View = {
+  id: string;
+  label: AppText;
+  component: ComponentType;
+  icon?: AppIcon;
+};
 export type SidebarItem = {
   pageId: string;
   label?: AppText;
-  icon?: ComponentType;
+  icon?: AppIcon;
   badge?: ComponentType;
 };
 export type AppWorkbenchTab = View & {
   singleton?: boolean;
   description?: AppText;
-  icon?: ComponentType;
 };
 export type AppComposerContext = {
   getText(): string;
@@ -108,7 +113,7 @@ export type AppComposerContext = {
 export type AppComposerAction = {
   id: string;
   label: AppText;
-  icon?: ComponentType;
+  icon?: AppIcon;
 } & (
   | {
       kind: "button" | "toggle";

@@ -8,7 +8,9 @@ import {
 } from "../app-plugins/slots";
 import { AppPluginsSettings } from "../app-plugins/settings-page";
 import { WorkbenchAppScope } from "../app-plugins/host-scope";
-import { BotComposerProvider, BotNavigation, BotPage } from "../bot";
+import { useAppRegistry } from "../app-plugins/registry";
+import { BotComposerProvider, BotNavigation, BotPage, useBot } from "../bot";
+import { BOT_THREAD_ID } from "../bot-identity";
 import { useTranslation } from "../i18n";
 import { UsagePage } from "../usage/page";
 import { InboxPage } from "../inbox";
@@ -201,8 +203,13 @@ function WorkbenchContent({
   const navigate = useNavigate();
   const settingsMode = /^\/(settings|setup)(\/|$)/.test(location.pathname);
   const lastChat = useRef("/");
-  const selectedThreadId = useMatch("/threads/:threadId")?.params.threadId;
-  const selectedThread = useThread(selectedThreadId ?? "");
+  const matchedThreadId = useMatch("/threads/:threadId")?.params.threadId;
+  const botMode = location.pathname === "/bot";
+  const bot = useBot(botMode);
+  const selectedThreadId = botMode ? BOT_THREAD_ID : matchedThreadId;
+  const selectedThread = useThread(
+    botMode && !bot.data?.thread ? "" : (selectedThreadId ?? ""),
+  );
   const memoryMode =
     location.pathname === "/memory" ||
     !!selectedThread.data?.thread.memory_scope;
@@ -217,16 +224,36 @@ function WorkbenchContent({
     lastChat.current = `${location.pathname}${location.search}`;
   }
   const memoryEnabled = !!status.app?.memory_organization?.memory_enabled;
-  // Decide first-use routing before exposing either Home surface.
-  const firstUseEntry = location.pathname === "/" && !location.search;
+  // Supporting workbench tabs do not change the route in the center pane.
+  const centerQuery = new URLSearchParams(location.search);
+  const homeEntry =
+    location.pathname === "/" &&
+    !["project", "coordinator", "coordinatorMode", "compose"].some((key) =>
+      centerQuery.has(key),
+    );
   // A retry can be pending after the core composer observed the first failure.
   // Keep that composer mounted while recovering the setup query.
-  const checkingSetup = firstUseEntry && setup.isPending && !setup.isFetched;
+  const checkingSetup = homeEntry && setup.isPending && !setup.isFetched;
   const enterSetup =
-    firstUseEntry &&
+    homeEntry &&
     setup.data?.fresh &&
     setup.data.draft_scope &&
     !wizardDismissed(setup.data.draft_scope);
+  const { inventory } = useAppRegistry();
+  // A failed background refresh does not invalidate a successful setup read.
+  const eligibleAppHome = homeEntry && !!setup.data;
+  const appHomeConfigured =
+    !!inventory?.surfaces.home && inventory.surfaces.home !== "core";
+  // Keep the draft visible while resolving Home, without committing it to a Project URL yet.
+  const preserveHomeUrl = homeEntry && (appHomeConfigured || !inventory);
+  const homeDraft = (
+    <NewConversationPage
+      preserveHomeUrl={preserveHomeUrl}
+      coordinatorByDefault={status.app?.coordinator_by_default}
+      profile={profile}
+      unauthorized={unauthorized}
+    />
+  );
   useEffect(() => {
     setMenu(false);
   }, [location.key]);
@@ -558,25 +585,10 @@ function WorkbenchContent({
                         <p role="status">{t("Checking setup\u2026")}</p>
                       ) : enterSetup ? (
                         <Navigate to="/setup" replace />
-                      ) : firstUseEntry ? (
-                        <AppHome>
-                          <NewConversationPage
-                            preserveHomeUrl
-                            coordinatorByDefault={
-                              status.app?.coordinator_by_default
-                            }
-                            profile={profile}
-                            unauthorized={unauthorized}
-                          />
-                        </AppHome>
+                      ) : eligibleAppHome ? (
+                        <AppHome>{homeDraft}</AppHome>
                       ) : (
-                        <NewConversationPage
-                          coordinatorByDefault={
-                            status.app?.coordinator_by_default
-                          }
-                          profile={profile}
-                          unauthorized={unauthorized}
-                        />
+                        homeDraft
                       )
                     }
                   />
