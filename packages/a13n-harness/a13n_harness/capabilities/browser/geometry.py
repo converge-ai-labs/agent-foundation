@@ -25,6 +25,11 @@ class DisplaySize(ViewportSize):
     height: int = Field(strict=True, ge=320, le=2160, multiple_of=2)
 
 
+def display_bounds(width: int, height: int) -> DisplaySize:
+    """Fit native window bounds with a pixel of headroom and even display dimensions."""
+    return DisplaySize(width=max(320, (width + 2) & ~1), height=max(320, (height + 2) & ~1))
+
+
 class BrowserResizeResult(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 

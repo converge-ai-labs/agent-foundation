@@ -2917,55 +2917,6 @@
         }
       }
     },
-    "/api/threads/{thread_id}/browser/viewport": {
-      "post": {
-        "summary": "Resize Browser",
-        "operationId": "resize_browser_api_threads__thread_id__browser_viewport_post",
-        "parameters": [
-          {
-            "name": "thread_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "title": "Thread Id"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/BrowserState"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
-              }
-            }
-          }
-        },
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/BrowserViewportRequest"
-              }
-            }
-          }
-        }
-      }
-    },
     "/api/threads/{thread_id}/browser/geometry": {
       "post": {
         "summary": "Change Browser Geometry",
@@ -14131,18 +14082,6 @@
         ],
         "type": "string"
       },
-      "BrowserPreset": {
-        "enum": [
-          "desktop",
-          "laptop",
-          "wide",
-          "tablet",
-          "tablet-landscape",
-          "phone",
-          "phone-landscape"
-        ],
-        "type": "string"
-      },
       "BrowserRequirement": {
         "properties": {
           "name": {
@@ -14466,61 +14405,6 @@
             "default": null,
             "title": "Error"
           },
-          "viewport": {
-            "$ref": "#/components/schemas/BrowserPreset",
-            "default": "desktop"
-          },
-          "viewports": {
-            "default": [
-              {
-                "preset": "desktop",
-                "label": "Desktop",
-                "width": 1280,
-                "height": 800
-              },
-              {
-                "preset": "laptop",
-                "label": "Laptop",
-                "width": 1366,
-                "height": 768
-              },
-              {
-                "preset": "wide",
-                "label": "Desktop HD",
-                "width": 1920,
-                "height": 1080
-              },
-              {
-                "preset": "tablet",
-                "label": "Tablet",
-                "width": 768,
-                "height": 1024
-              },
-              {
-                "preset": "tablet-landscape",
-                "label": "Tablet landscape",
-                "width": 1024,
-                "height": 768
-              },
-              {
-                "preset": "phone",
-                "label": "Phone",
-                "width": 390,
-                "height": 844
-              },
-              {
-                "preset": "phone-landscape",
-                "label": "Phone landscape",
-                "width": 844,
-                "height": 390
-              }
-            ],
-            "items": {
-              "$ref": "#/components/schemas/BrowserViewport"
-            },
-            "title": "Viewports",
-            "type": "array"
-          },
           "resize_available": {
             "default": true,
             "title": "Resize Available",
@@ -14565,34 +14449,6 @@
           }
         },
         "title": "BrowserState",
-        "type": "object"
-      },
-      "BrowserViewport": {
-        "additionalProperties": false,
-        "properties": {
-          "preset": {
-            "$ref": "#/components/schemas/BrowserPreset"
-          },
-          "label": {
-            "title": "Label",
-            "type": "string"
-          },
-          "width": {
-            "title": "Width",
-            "type": "integer"
-          },
-          "height": {
-            "title": "Height",
-            "type": "integer"
-          }
-        },
-        "required": [
-          "preset",
-          "label",
-          "width",
-          "height"
-        ],
-        "title": "BrowserViewport",
         "type": "object"
       },
       "CapabilitySelection": {
@@ -34355,32 +34211,6 @@
           "session_id"
         ],
         "title": "BrowserCommand",
-        "type": "object"
-      },
-      "BrowserViewportRequest": {
-        "additionalProperties": false,
-        "properties": {
-          "session_id": {
-            "maxLength": 80,
-            "minLength": 1,
-            "title": "Session Id",
-            "type": "string"
-          },
-          "control_token": {
-            "default": "",
-            "maxLength": 80,
-            "title": "Control Token",
-            "type": "string"
-          },
-          "preset": {
-            "$ref": "#/components/schemas/BrowserPreset"
-          }
-        },
-        "required": [
-          "session_id",
-          "preset"
-        ],
-        "title": "BrowserViewportRequest",
         "type": "object"
       },
       "ViewportHeight": {

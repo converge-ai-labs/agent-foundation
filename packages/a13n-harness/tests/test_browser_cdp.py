@@ -9,6 +9,7 @@ from a13n_harness.capabilities import BrowserUseCapability
 from a13n_harness.capabilities.browser import BrowserError
 from a13n_harness.capabilities.browser.actions import Click, Press, Ref
 from a13n_harness.capabilities.browser.cdp import Chromium, Page, websocket_url
+from a13n_harness.capabilities.browser.geometry import BrowserSize
 from a13n_harness.capabilities.browser.interaction import interact
 from a13n_harness.capabilities.browser.scope import CdpBrowserBackend
 
@@ -648,15 +649,15 @@ async def test_resize_corrects_delayed_window_manager_decorations(browser):
 
     browser.window = AsyncMock(side_effect=lambda page: {"windowId": 1, "bounds": dict(bounds)})
     browser.window_bounds = AsyncMock(side_effect=set_bounds)
-    browser.evaluate = AsyncMock(
-        side_effect=lambda page, expression: {
-            "width": bounds["width"] - decoration["width"],
-            "height": bounds["height"] - decoration["height"],
-        }
+    browser.viewport = AsyncMock(
+        side_effect=lambda page: BrowserSize(
+            width=bounds["width"] - decoration["width"],
+            height=bounds["height"] - decoration["height"],
+        )
     )
     await browser.resize_window(page, 768, 1024)
     assert sizes == [(768, 1104), (776, 1108)]
-    assert await browser.evaluate(page, "size") == {"width": 768, "height": 1024}
+    assert await browser.viewport(page) == BrowserSize(width=768, height=1024)
 
 
 async def test_resize_prepares_screen_before_setting_window_bounds(browser):
@@ -675,39 +676,22 @@ async def test_resize_prepares_screen_before_setting_window_bounds(browser):
 
     browser.window = AsyncMock(side_effect=lambda page: {"windowId": 1, "bounds": dict(bounds)})
     browser.window_bounds = AsyncMock(side_effect=set_bounds)
-    browser.evaluate = AsyncMock(
-        side_effect=lambda page, expression: {"width": bounds["width"] - 8, "height": bounds["height"] - 91}
+    browser.viewport = AsyncMock(
+        side_effect=lambda page: BrowserSize(width=bounds["width"] - 8, height=bounds["height"] - 91)
     )
     await browser.resize_window(page, 768, 1024, prepare_bounds=prepare)
-    assert await browser.evaluate(page, "size") == {"width": 768, "height": 1024}
+    assert await browser.viewport(page) == BrowserSize(width=768, height=1024)
 
 
-@pytest.mark.parametrize("actual_width,accepted", [(500, True), (389, False)])
-async def test_resize_accepts_native_minimum_but_not_undersized_content(browser, actual_width, accepted, monkeypatch):
+@pytest.mark.parametrize("actual_width", [500, 389])
+async def test_resize_reports_settled_native_clamp(browser, actual_width):
     page = Page("page", "session")
     browser.window = AsyncMock(return_value={"windowId": 1, "bounds": {"width": actual_width + 8, "height": 935}})
     browser.window_bounds = AsyncMock()
-    browser.evaluate = AsyncMock(return_value={"width": actual_width, "height": 844})
-    from types import SimpleNamespace
-
-    from a13n_harness.capabilities.browser import cdp
-
-    ticks = 0
-
-    async def tick(delay):
-        nonlocal ticks
-        assert delay == 0.05
-        ticks += 1
-        if ticks == 5:
-            raise TimeoutError
-
-    monkeypatch.setattr(cdp, "asyncio", SimpleNamespace(sleep=tick, timeout=asyncio.timeout, wait_for=asyncio.wait_for))
-    if accepted:
-        await browser.resize_window(page, 390, 844, allow_minimum=True)
-        assert browser.window_bounds.await_count >= 4
-    else:
-        with pytest.raises(BrowserError, match="did not resize"):
-            await browser.resize_window(page, 390, 844, allow_minimum=True)
+    actual = BrowserSize(width=actual_width, height=844)
+    browser.viewport = AsyncMock(return_value=actual)
+    assert await browser.resize_window(page, 390, 844) == actual
+    assert browser.window_bounds.await_count >= 4
 
 
 @pytest.mark.parametrize("state", ["maximized", "fullscreen"])
@@ -734,12 +718,12 @@ async def test_resize_restores_window_after_screen_change(browser, state):
 
     browser.window = AsyncMock(side_effect=lambda page: {"windowId": 1, "bounds": dict(bounds)})
     browser.window_bounds = AsyncMock(side_effect=set_bounds)
-    browser.evaluate = AsyncMock(
-        side_effect=lambda page, expression: {"width": bounds["width"] - 8, "height": bounds["height"] - 91}
+    browser.viewport = AsyncMock(
+        side_effect=lambda page: BrowserSize(width=bounds["width"] - 8, height=bounds["height"] - 91)
     )
     await browser.resize_window(page, 768, 1024, prepare_bounds=prepare)
     assert restores >= 2
-    assert await browser.evaluate(page, "size") == {"width": 768, "height": 1024}
+    assert await browser.viewport(page) == BrowserSize(width=768, height=1024)
 
 
 @pytest.mark.parametrize("code", [-32601, -32602])

@@ -379,7 +379,7 @@ async def inspect_browser(
                 name="Desktop resizing",
                 installed=resizing is not None,
                 required=False,
-                purpose="xrandr enables Viewport size switching. Without it, browsing and local Zoom still work.",
+                purpose="xrandr enables resizing the TigerVNC virtual desktop. Page viewport resizing stays within a fixed desktop without it.",
                 detail=resizing or "Install xrandr and make it available on PATH to enable resizing.",
             )
         )
@@ -414,7 +414,7 @@ async def inspect_browser(
         if vnc.kind == "tigervnc" and not resizing:
             steps.append(
                 BrowserInstallStep(
-                    title="Optional: enable viewport resizing",
+                    title="Optional: enable desktop resizing",
                     command="sudo apt-get install --no-install-recommends x11-xserver-utils",
                 )
             )

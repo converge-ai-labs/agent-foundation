@@ -5046,5 +5046,6 @@
   "Does not fit the available desktop": "उपलब्ध डेस्कटॉप में फ़िट नहीं होता",
   "Resizing is unavailable on this Host": "इस होस्ट पर आकार बदलना उपलब्ध नहीं है",
   "Take control to resize the page": "पेज का आकार बदलने के लिए नियंत्रण लें",
-  "Could not resize the browser": "ब्राउज़र का आकार नहीं बदला जा सका"
+  "Could not resize the browser": "ब्राउज़र का आकार नहीं बदला जा सका",
+  "Open or select a page tab to resize its viewport": "पेज व्यूपोर्ट का आकार बदलने के लिए कोई टैब खोलें या चुनें"
 }

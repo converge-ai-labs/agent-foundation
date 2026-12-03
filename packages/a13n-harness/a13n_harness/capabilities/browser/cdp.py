@@ -526,8 +526,6 @@ class Chromium:
         height: int,
         *,
         prepare_bounds: Callable[[int, int], Awaitable[None]] | None = None,
-        allow_minimum: bool = False,
-        report_clamp: bool = False,
         place: Callable[[int, int], Awaitable[None]] | None = None,
         authorize_write: Callable[[], None] | None = None,
     ) -> BrowserSize:
@@ -555,40 +553,25 @@ class Chromium:
                         matched, previous, clamped = False, None, 0
                         await asyncio.sleep(0.05)
                         continue
-                    measured = (
-                        await self.viewport(page)
-                        if report_clamp
-                        else BrowserSize.model_validate(
-                            await self.evaluate(page, "({width:innerWidth,height:innerHeight})")
-                        )
-                    )
-                    content = measured.model_dump()
-                    correct = (
-                        bounds.get("windowState", "normal") == "normal"
-                        and content["width"] == width
-                        and content["height"] == height
-                    )
+                    measured = await self.viewport(page)
+                    correct = (measured.width, measured.height) == (width, height)
                     if correct and matched:
                         return measured
                     matched = correct
-                    if not correct and bounds.get("windowState", "normal") == "normal":
-                        geometry = (bounds["width"], bounds["height"], content["width"], content["height"])
-                        # Repeated smaller requests can settle at Chromium's
-                        # native minimum. Never accept an undersized viewport.
+                    if not correct:
+                        geometry = (bounds["width"], bounds["height"], measured.width, measured.height)
+                        # A settled native minimum or work-area limit is a valid measured result.
                         clamped = clamped + 1 if geometry == previous else 0
-                        if clamped >= 3 and (
-                            report_clamp
-                            or (allow_minimum and content["width"] >= width and content["height"] >= height)
-                        ):
+                        if clamped >= 3:
                             return measured
                         previous = geometry
-                        outer_width = max(200, width + bounds["width"] - content["width"])
-                        outer_height = max(200, height + bounds["height"] - content["height"])
+                        outer_width = max(200, width + bounds["width"] - measured.width)
+                        outer_height = max(200, height + bounds["height"] - measured.height)
                         if prepare_bounds is not None:
                             await prepare_bounds(outer_width, outer_height)
-                        if authorize_write is not None:
-                            authorize_write()
                         if place is None:
+                            if authorize_write is not None:
+                                authorize_write()
                             await self.window_bounds(
                                 identity,
                                 {"left": 0, "top": 0, "width": outer_width, "height": outer_height},
@@ -621,7 +604,6 @@ class Chromium:
                 size.width,
                 size.height,
                 prepare_bounds=prepare_bounds,
-                report_clamp=True,
                 place=place,
                 authorize_write=authorize_write,
             )

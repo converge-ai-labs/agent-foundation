@@ -327,6 +327,8 @@ async def reconcile(
             phases.update(("ready", "stopped"))
         if row.status not in phases or (row.claim_until is not None and row.claim_until > current):
             return
+        if row.status == "ready" and row.control != "automation" and row.claim_id is not None:
+            return  # Control owns recovery of its expired claims.
         selected = await target(session, runtime, row)
         phase, create = row.status, row.status == "creating" and not row.create_dispatched
         start = phase == "starting" and not row.start_dispatched
@@ -427,10 +429,11 @@ async def reconcile(
             row.runtime_id = live.runtime_id
             row.expires_at = live.expires_at
             row.status = live.status
-            if live.status == "ready" and row.display_size is None and live.display_size is not None:
-                row.display_size = live.display_size.model_dump()
-                row.desktop_resize_available = live.desktop_resize_available
-                row.geometry_revision += 1
+            if live.status == "ready" and row.display_size is None:
+                if live.display_size is not None or row.desktop_resize_available != live.desktop_resize_available:
+                    row.display_size = live.display_size.model_dump() if live.display_size is not None else None
+                    row.desktop_resize_available = live.desktop_resize_available
+                    row.geometry_revision += 1
             if phase in {"creating", "starting"} and failure is None:
                 row.last_used_at = await now(session)
             await expire(session, row)

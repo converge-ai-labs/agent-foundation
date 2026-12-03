@@ -387,7 +387,8 @@ it("keeps local zoom available without control and exposes scoped lifecycle butt
     await screen.findByText("Take control to resize the page"),
   ).toBeTruthy();
   expect(screen.queryByRole("button", { name: /Phone/ })).toBeNull();
-  await user.selectOptions(screen.getByLabelText("Viewer zoom"), "150");
+  await user.click(screen.getByLabelText("Viewer zoom"));
+  await user.click(await screen.findByRole("option", { name: "150%" }));
   expect(screen.getByTestId("stream").getAttribute("data-scale")).toBe("150");
   expect(client.POST).not.toHaveBeenCalled();
 });
@@ -407,7 +408,13 @@ it("binds native viewport changes to a painted controller and shows the real cla
   expect(
     await screen.findByText("Limited by the native browser · 500 × 844"),
   ).toBeTruthy();
-  expect(screen.getByText("500 × 844 CSS px")).toBeTruthy();
+  expect(
+    screen.getByText(
+      (_content, node) =>
+        node?.tagName === "DD" &&
+        node.textContent?.trim() === "500 × 844 CSS px",
+    ),
+  ).toBeTruthy();
   expect(client.POST).toHaveBeenLastCalledWith(
     "/api/threads/{thread_id}/browser/geometry",
     {
@@ -435,7 +442,8 @@ it("keeps zoom usable after takeover when the Host cannot resize", async () => {
   expect(
     await screen.findByText("Resizing is unavailable on this Host"),
   ).toBeTruthy();
-  await user.selectOptions(screen.getByLabelText("Viewer zoom"), "75");
+  await user.click(screen.getByLabelText("Viewer zoom"));
+  await user.click(await screen.findByRole("option", { name: "75%" }));
   expect(screen.getByTestId("stream").getAttribute("data-scale")).toBe("75");
   expect(client.POST).toHaveBeenCalledTimes(1);
 });
@@ -444,14 +452,24 @@ it("updates observing geometry from the subscribed browser stream without pollin
   const { client, push, realtime } = show();
   const user = userEvent.setup();
   await user.click(await screen.findByRole("button", { name: "Display" }));
-  expect(screen.getByText("1280 × 800 px")).toBeTruthy();
+  expect(
+    screen.getByText(
+      (_content, node) =>
+        node?.tagName === "DD" && node.textContent?.trim() === "1280 × 800 px",
+    ),
+  ).toBeTruthy();
   expect(realtime.subscribe).toHaveBeenCalledWith(
     expect.objectContaining({ stream: "browser", root: "thread-a" }),
   );
   act(() =>
     push({ geometry_revision: 2, display_size: { width: 900, height: 700 } }),
   );
-  expect(await screen.findByText("900 × 700 px")).toBeTruthy();
+  expect(
+    await screen.findByText(
+      (_content, node) =>
+        node?.tagName === "DD" && node.textContent?.trim() === "900 × 700 px",
+    ),
+  ).toBeTruthy();
   expect(client.GET).toHaveBeenCalledTimes(1);
   expect(client.POST).not.toHaveBeenCalled();
 });
@@ -477,15 +495,15 @@ it("auto-fits only after opt-in and stops when the controlling episode changes",
   });
   fireEvent.click(screen.getByRole("button", { name: "Take control" }));
   fireEvent.click(await screen.findByRole("button", { name: "Display" }));
-  const auto = await screen.findByRole<HTMLButtonElement>("button", {
+  const auto = await screen.findByRole("switch", {
     name: "Auto-fit",
   });
-  expect(auto.disabled).toBe(true);
+  expect(auto.getAttribute("aria-disabled")).toBe("true");
   fireEvent(document, new Event("test:paint-control"));
-  expect(auto.disabled).toBe(false);
+  expect(auto.getAttribute("aria-disabled")).not.toBe("true");
   expect(client.POST).toHaveBeenCalledTimes(1);
   await userEvent.click(auto);
-  await waitFor(() => expect(auto.getAttribute("aria-pressed")).toBe("true"));
+  await waitFor(() => expect(auto.getAttribute("aria-checked")).toBe("true"));
   await waitFor(() => expect(client.POST).toHaveBeenCalledTimes(2));
   expect(client.POST).toHaveBeenLastCalledWith(
     expect.stringMatching(/geometry$/),
@@ -496,7 +514,7 @@ it("auto-fits only after opt-in and stops when the controlling episode changes",
       }),
     }),
   );
-  expect(auto.getAttribute("aria-pressed")).toBe("true");
+  expect(auto.getAttribute("aria-checked")).toBe("true");
   Object.defineProperty(stream, "clientWidth", { value: 999 });
   act(() => {
     observe([], {} as ResizeObserver);

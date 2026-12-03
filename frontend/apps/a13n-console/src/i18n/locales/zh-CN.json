@@ -5046,5 +5046,6 @@
   "Does not fit the available desktop": "超出可用桌面范围",
   "Resizing is unavailable on this Host": "当前 Host 不支持调整尺寸",
   "Take control to resize the page": "接管后可调整页面尺寸",
-  "Could not resize the browser": "无法调整浏览器尺寸"
+  "Could not resize the browser": "无法调整浏览器尺寸",
+  "Open or select a page tab to resize its viewport": "打开或选中页面标签页后再调整视口尺寸"
 }

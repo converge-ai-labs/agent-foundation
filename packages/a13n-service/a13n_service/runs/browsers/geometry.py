@@ -6,7 +6,13 @@ from datetime import UTC, datetime, timedelta
 import anyio
 from a13n_harness.capabilities.browser import BrowserError
 from a13n_harness.capabilities.browser.cdp import Chromium, Page
-from a13n_harness.capabilities.browser.geometry import BrowserResizeResult, BrowserSize, DisplaySize, ViewportSize
+from a13n_harness.capabilities.browser.geometry import (
+    BrowserResizeResult,
+    BrowserSize,
+    DisplaySize,
+    ViewportSize,
+    display_bounds,
+)
 from pydantic import ValidationError
 
 from a13n_service.infra.db import now, transaction
@@ -24,8 +30,6 @@ from a13n_service.runs.runtime import Runtime
 from a13n_service.tenancy.access import workspace_scope
 from a13n_service.tenancy.authorize import Principal
 
-CLAIM_PREFIX = "bgeom_"
-
 
 def record(row: BrowserRow, display: BrowserSize | None, resize: bool, *, changed: bool = False) -> None:
     size = display.model_dump() if display is not None else None
@@ -41,7 +45,7 @@ class CannotFit(BrowserError):
 
 def display_for(width: int, height: int) -> DisplaySize:
     try:
-        return DisplaySize(width=max(320, (width + 2) & ~1), height=max(320, (height + 2) & ~1))
+        return display_bounds(width, height)
     except ValueError as error:
         raise CannotFit("The native window exceeds the supported desktop.") from error
 
@@ -120,7 +124,7 @@ async def human_geometry(
         except ValidationError as error:
             raise invalid("size", "desktop width and height must be even and in range") from error
 
-    claim = new_object_id("bgeom")
+    claim = new_object_id("bclaim")
     async with transaction(runtime.storage) as session:
         scope = await workspace_scope(session, actor, workspace_id, "run")
         row = await lifecycle.find(session, workspace_id, browser_id, lock=True)
@@ -167,15 +171,15 @@ async def human_geometry(
     # Native work and connection cleanup are bounded and outside the DB. Request
     # cancellation does not release a claim before the native outcome is accounted for.
     result: BrowserResizeResult | None = None
-    mutated = False
+    writes = 0
     missing_selection = False
     uncertain = False
 
     def write() -> None:
-        nonlocal mutated
+        nonlocal writes
         if datetime.now(UTC) >= authority.expires_at:
             raise BrowserError("Human control has expired.")
-        mutated = True
+        writes += 1
 
     with anyio.CancelScope(shield=True):
         try:
@@ -187,8 +191,16 @@ async def human_geometry(
                         display, resize_available = await provider.display_geometry(state)
 
                         async def set_display(requested: DisplaySize) -> BrowserSize:
+                            nonlocal writes
                             write()
-                            actual, supported = await provider.display_geometry(state, requested, controller=authority)
+                            try:
+                                actual, supported = await provider.display_geometry(
+                                    state, requested, controller=authority
+                                )
+                            except BrowserProviderError as error:
+                                if error.certainty != "unknown":
+                                    writes -= 1  # An explicit refusal leaves only earlier writes to account for.
+                                raise
                             if not supported or actual is None:
                                 raise BrowserError("The display resize outcome is unknown.", dispatch="unknown")
                             return actual
@@ -238,35 +250,46 @@ async def human_geometry(
                                 if browser is not None:
                                     with anyio.move_on_after(5, shield=True):
                                         await browser.close()
-            uncertain = False
         except BrowserProviderError as error:
-            uncertain = mutated and error.certainty == "unknown"
+            uncertain = writes > 0 and error.certainty == "unknown"
+            result = None
         except BrowserError as error:
-            uncertain = mutated and (error.dispatch == "unknown" or result is None)
+            uncertain = writes > 0 and error.dispatch == "unknown"
+            result = None
         except Exception:
-            uncertain = mutated
+            uncertain = writes > 0
+            result = None
         async with transaction(runtime.storage) as session:
             row = await lifecycle.find(session, workspace_id, browser_id, lock=True)
-            if row.claim_id == claim and row.generation == body.generation and row.episode == body.episode:
+            current = await now(session)
+            owns_claim = (
+                row.claim_id == claim
+                and row.claim_until is not None
+                and row.claim_until > current
+                and row.generation == body.generation
+                and row.episode == body.episode
+            )
+            if owns_claim:
                 row.claim_id = row.claim_until = None
-                if uncertain:
-                    await control.fail_geometry(session, row)
+                if result is None and writes:
+                    record(row, None, resize_available)
+                    row.observation_epoch += 1
                 elif result is not None:
                     record(row, result.display, resize_available, changed=result.reobserve)
-                    if result.reobserve:
-                        row.observation_epoch += 1
+                if result is not None and result.reobserve:
+                    row.observation_epoch += 1
             await session.flush()
             metadata = Browser.model_validate(row)
 
     if uncertain:
         with anyio.move_on_after(10, shield=True):
             await control.reconcile(runtime, workspace_id, browser_id)
+    if not owns_claim or metadata.control != "human":
+        raise conflict("browser", browser_id, "browser_control_changed")
     if missing_selection:
         raise conflict("browser", browser_id, "browser_selection_missing")
     if result is None:
         raise conflict(
             "browser", browser_id, "browser_geometry_unconfirmed" if uncertain else "browser_geometry_refused"
         )
-    if metadata.control != "human" or metadata.generation != body.generation or metadata.episode != body.episode:
-        raise conflict("browser", browser_id, "browser_control_changed")
     return GeometryResult(browser=metadata, result=result)

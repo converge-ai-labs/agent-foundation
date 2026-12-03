@@ -23,7 +23,13 @@ from a13n_harness.capabilities.browser import (
 )
 from a13n_harness.capabilities.browser.actions import Action, Clip, Condition
 from a13n_harness.capabilities.browser.cdp import Chromium, Page
-from a13n_harness.capabilities.browser.geometry import BrowserResizeResult, BrowserSize, DisplaySize, ViewportSize
+from a13n_harness.capabilities.browser.geometry import (
+    BrowserResizeResult,
+    BrowserSize,
+    DisplaySize,
+    ViewportSize,
+    display_bounds,
+)
 from a13n_harness.capabilities.browser.scope import CdpBrowserBackend
 from pydantic import Field, JsonValue
 
@@ -37,26 +43,6 @@ from a13n_harness_ui.configuration.models import BrowserConfiguration
 from a13n_harness_ui.errors import HarnessUiError
 from a13n_harness_ui.surfaces import SurfaceModel
 
-type BrowserPreset = Literal["desktop", "laptop", "wide", "tablet", "tablet-landscape", "phone", "phone-landscape"]
-
-
-class BrowserViewport(SurfaceModel):
-    preset: BrowserPreset
-    label: str
-    width: int
-    height: int
-
-
-VIEWPORTS = (
-    BrowserViewport(preset="desktop", label="Desktop", width=1280, height=800),
-    BrowserViewport(preset="laptop", label="Laptop", width=1366, height=768),
-    BrowserViewport(preset="wide", label="Desktop HD", width=1920, height=1080),
-    BrowserViewport(preset="tablet", label="Tablet", width=768, height=1024),
-    BrowserViewport(preset="tablet-landscape", label="Tablet landscape", width=1024, height=768),
-    BrowserViewport(preset="phone", label="Phone", width=390, height=844),
-    BrowserViewport(preset="phone-landscape", label="Phone landscape", width=844, height=390),
-)
-VIEWPORT_BY_PRESET = {viewport.preset: viewport for viewport in VIEWPORTS}
 CONTROL_LEASE_SECONDS = 300
 
 
@@ -70,8 +56,6 @@ class BrowserState(SurfaceModel):
     control_remaining_seconds: float | None = None
     url: str = ""
     error: str | None = None
-    viewport: BrowserPreset = "desktop"
-    viewports: tuple[BrowserViewport, ...] = VIEWPORTS
     resize_available: bool = True
     viewport_resize_available: bool = False
     display_size: BrowserSize | None = None
@@ -98,11 +82,6 @@ class BrowserHandbackRequest(BrowserCommand):
 
 class BrowserAccessRequest(BrowserCommand):
     control_token: str = Field(default="", max_length=80, repr=False)
-
-
-class BrowserViewportRequest(BrowserCommand):
-    control_token: str = Field(default="", max_length=80, repr=False)
-    preset: BrowserPreset
 
 
 class BrowserGeometryRequest(BrowserAccessRequest):
@@ -160,7 +139,6 @@ class Binding:
     status: Literal["enabled", "ready", "stopped", "failed"] = "enabled"
     scope: CdpBrowserBackend | None = None
     preview_window: int | None = None
-    viewport: BrowserPreset = "desktop"
     closed: asyncio.Event = field(default_factory=asyncio.Event)
     retiring: bool = False
     error: str | None = None
@@ -220,6 +198,7 @@ class HostBrowsers:
         self.geometry_revision = 0
         self.geometry_changed = asyncio.Event()
         self.measured_viewports: dict[str, BrowserSize] = {}
+        self.display_unconfirmed = False
         self.geometry_changing = False
 
     def publish_geometry(self, *, changed: bool = False) -> None:
@@ -229,7 +208,7 @@ class HostBrowsers:
         previous.set()
 
     def display_size(self) -> BrowserSize | None:
-        if isinstance(self.desktop, VncDesktop):
+        if not self.runtime_failed and not self.display_unconfirmed and isinstance(self.desktop, VncDesktop):
             return BrowserSize(width=self.desktop.size[0], height=self.desktop.size[1])
         return None
 
@@ -281,9 +260,8 @@ class HostBrowsers:
             ),
             url=item.page.url if item.page else "",
             error=item.error,
-            viewport=item.viewport,
             resize_available=bool(self.desktop and self.desktop.resize_available),
-            viewport_resize_available=self.desktop is not None,
+            viewport_resize_available=self.desktop is not None and item.status == "ready" and item.page is not None,
             display_size=self.display_size(),
             page_viewport=self.measured_viewports.get(item.page.target) if item.page else None,
             geometry_revision=self.geometry_revision,
@@ -459,6 +437,7 @@ class HostBrowsers:
         try:
             await self.desktop.start()
             self.runtime_generation = secrets.token_hex(12)
+            self.display_unconfirmed = False
             self.measured_viewports.clear()
             self.publish_geometry()
         except BaseException:
@@ -657,36 +636,16 @@ class HostBrowsers:
         if self.desktop.wayland:
             await sway_command(self.desktop.env, await self.native_window(page), "focus")
 
-    async def fit_desktop(self, width: int, height: int) -> None:
+    async def layout(self, page: Page) -> None:
         assert self.runtime and self.desktop
-        for target in self.owners:
-            if candidate := self.runtime.pages.get(target):
-                bounds = (await self.runtime.window(candidate))["bounds"]
-                # Maximized/fullscreen windows follow the desktop; including
-                # them would feed the screen size back into its own growth.
-                if bounds.get("windowState", "normal") == "normal":
-                    width, height = max(width, bounds["width"]), max(height, bounds["height"])
-        # X11 constrains normal windows strictly below the screen dimensions.
-        assert isinstance(self.desktop, VncDesktop)
-        await self.desktop.resize(width + 1, height + 1)
-
-    async def layout(self, page: Page, item: Binding, *, preset: BrowserPreset | None = None) -> None:
-        assert self.runtime and self.desktop
-        viewport = preset or item.viewport
-        if self.desktop.resize_available and viewport != "desktop":
-            size = VIEWPORT_BY_PRESET[viewport]
-            await self.runtime.resize_window(
-                page, size.width, size.height, prepare_bounds=self.fit_desktop, allow_minimum=True
-            )
+        identity = (await self.runtime.window(page))["windowId"]
+        if isinstance(self.desktop, MacDesktop):
+            await self.runtime.window_bounds(identity, {"windowState": "maximized"})
         else:
-            identity = (await self.runtime.window(page))["windowId"]
+            width, height = self.desktop.size
             await self.runtime.window_bounds(identity, {"windowState": "normal"})
-            width, height = self.desktop.size if isinstance(self.desktop, VncDesktop) else FIXED_DESKTOP
-            if isinstance(self.desktop, MacDesktop):
-                await self.runtime.window_bounds(identity, {"windowState": "maximized"})
-            elif self.desktop.wayland:
-                # Wayland leaves window placement to the compositor; Chromium's
-                # CDP bounds do not move a native Wayland window.
+            if self.desktop.wayland:
+                # Native Wayland placement belongs to the compositor.
                 await sway_command(
                     self.desktop.env,
                     await self.native_window(page),
@@ -694,9 +653,8 @@ class HostBrowsers:
                 )
             else:
                 await self.runtime.window_bounds(identity, {"left": 0, "top": 0, "width": width, "height": height})
-        if viewport == "desktop" and self.desktop.window_manager:
-            identity = (await self.runtime.window(page))["windowId"]
-            await self.runtime.window_bounds(identity, {"windowState": "maximized"})
+            if self.desktop.window_manager:
+                await self.runtime.window_bounds(identity, {"windowState": "maximized"})
         await self.measure_viewport(page)
 
     def opened(self, info: dict) -> None:
@@ -715,6 +673,7 @@ class HostBrowsers:
         self.measured_viewports.pop(target, None)
         # Closing a tab changes membership, not the binding or input authority.
         # Empty scopes remain usable until explicit Stop/Reset or runtime failure.
+        self.publish_geometry()
 
     async def start(self, thread_id: str, binding: str, *, explicit: bool = False) -> BrowserState:
         await self.authorize(thread_id)
@@ -732,7 +691,7 @@ class HostBrowsers:
                     await self.close_runtime()
                 elif item.scope:
                     await item.scope.close()
-                item = self.bindings[thread_id] = Binding(viewport=item.viewport)
+                item = self.bindings[thread_id] = Binding()
             if self.human_thread:
                 raise failure("Hand back browser control before opening a page.", "human_control")
             try:
@@ -749,14 +708,13 @@ class HostBrowsers:
                         item.scope = CdpBrowserBackend(self.runtime, page, check_access=check_access)
                     else:
                         await item.scope.attach(page.target)
-                    if self.desktop and not self.desktop.resize_available:
-                        item.viewport = "desktop"
-                    await self.layout(page, item)
+                    await self.layout(page)
                     await self.focus(page)
                     await self.bind_preview(item, before)
                 item.status = "ready"
             except Exception as exc:
                 item.status, item.error = "failed", str(exc)
+                self.publish_geometry()
                 raise failure(f"Chromium startup failed: {exc}", "runtime_unavailable") from exc
             self.publish_geometry()
             return self.state(thread_id)
@@ -773,7 +731,7 @@ class HostBrowsers:
             item.status = "stopped"
             if item.scope:
                 await item.scope.close()
-            self.bindings[thread_id] = Binding(status="stopped", viewport=item.viewport)
+            self.bindings[thread_id] = Binding(status="stopped")
             self.publish_geometry()
             return self.state(thread_id)
 
@@ -794,6 +752,7 @@ class HostBrowsers:
 
                 item.scope = CdpBrowserBackend(self.runtime, new_window=True, check_access=check_access)
                 item.preview_window = None
+            self.publish_geometry()
             return self.state(thread_id)
 
     async def reset(self, thread_id: str, binding: str) -> BrowserState:
@@ -802,44 +761,37 @@ class HostBrowsers:
         stopped = await self.stop(thread_id, binding)
         return await self.start(thread_id, stopped.session_id, explicit=True)
 
-    async def resize(self, thread_id: str, request: BrowserViewportRequest) -> BrowserState:
-        preset = VIEWPORT_BY_PRESET[request.preset]
-        change = await self.change_geometry(
-            thread_id,
-            BrowserGeometryRequest(
-                session_id=request.session_id,
-                control_token=request.control_token,
-                control_episode=self.control_episode,
-                runtime_generation=self.runtime_generation or "inactive",
-                mode="desktop" if request.preset == "desktop" else "viewport",
-                size=ViewportSize(width=preset.width, height=preset.height),
-            ),
-            preset=request.preset,
-        )
-        return change.state
-
     @staticmethod
     def display_bounds(width: int, height: int) -> DisplaySize:
         # Keep native chrome inside the display, with one pixel of headroom for
         # WMs that constrain normal windows strictly below the framebuffer.
         try:
-            return DisplaySize(width=max(320, (width + 2) & ~1), height=max(320, (height + 2) & ~1))
+            return display_bounds(width, height)
         except ValueError as exc:
             raise CannotFitViewport("The native window exceeds the supported display size.") from exc
 
-    async def settle_geometry(self, operation: Awaitable[BrowserResizeResult]) -> BrowserResizeResult:
+    async def settle_geometry(self, page: Page, operation: Awaitable[BrowserResizeResult]) -> BrowserResizeResult:
         """Keep the Host barrier held until admitted native work settles."""
 
         async def run() -> BrowserResizeResult:
             try:
                 return await operation
-            except (TimeoutError, OSError, RuntimeError):
-                self.failed("Browser resize could not be verified. Restart the browser before continuing.")
-                raise failure("Browser resize could not be verified.", "geometry_unconfirmed") from None
-            except BrowserError as error:
-                if error.dispatch == "unknown":
-                    self.failed("Browser resize could not be verified. Restart the browser before continuing.")
-                raise
+            except (BrowserError, TimeoutError, OSError, RuntimeError) as error:
+                if self.runtime is not None and not self.runtime_failed:
+                    self.runtime.invalidate_display()
+                    self.measured_viewports.clear()
+                    if isinstance(self.desktop, VncDesktop):
+                        self.display_unconfirmed = True
+                        with suppress(TimeoutError, OSError, RuntimeError), anyio.fail_after(2):
+                            self.desktop.size = await self.desktop.measure()
+                            self.display_unconfirmed = False
+                    await self.measure_viewport(page)
+                    self.publish_geometry(changed=True)
+                if isinstance(error, HarnessUiError):
+                    raise
+                if isinstance(error, BrowserError) and error.dispatch != "unknown":
+                    raise failure(str(error), "geometry_refused") from error
+                raise failure("Browser resize could not be verified.", "geometry_unconfirmed") from error
 
         task = asyncio.create_task(run())
         try:
@@ -862,31 +814,33 @@ class HostBrowsers:
             nonlocal display_changed
             if not isinstance(desktop, VncDesktop):
                 return  # The native macOS window manager enforces its work area.
+            if self.display_unconfirmed:
+                desktop.size = await desktop.measure()
+                self.display_unconfirmed = False
             current = desktop.size
             if width < current[0] and height < current[1]:
                 return
             if not desktop.resize_available:
                 raise CannotFitViewport("The native window exceeds the fixed desktop.")
             dimensions = self.display_bounds(max(width, current[0] - 1), max(height, current[1] - 1))
-            if authorize_write is not None:
-                authorize_write()
             display_changed = True
             await desktop.resize(dimensions.width, dimensions.height, authorize_write=authorize_write)
 
         async def place(width: int, height: int) -> None:
             identity = await self.native_window(page)
-            if authorize_write is not None:
-                authorize_write()
-            await sway_command(desktop.env, identity, f"resize set {width} px {height} px, move position 0 px 0 px")
+            await sway_command(
+                desktop.env,
+                identity,
+                f"resize set {width} px {height} px, move position 0 px 0 px",
+                authorize_write=authorize_write,
+            )
 
         try:
             if desktop.wayland:
                 current = await runtime.viewport(page)
                 if (current.width, current.height) != (size.width, size.height):
                     identity = await self.native_window(page)
-                    if authorize_write is not None:
-                        authorize_write()
-                    await sway_command(desktop.env, identity, "fullscreen disable")
+                    await sway_command(desktop.env, identity, "fullscreen disable", authorize_write=authorize_write)
             result = await runtime.resize_viewport(
                 page,
                 size,
@@ -898,10 +852,9 @@ class HostBrowsers:
                 bounds = (await runtime.window(page))["bounds"]
                 dimensions = self.display_bounds(bounds["width"], bounds["height"])
                 if desktop.size != (dimensions.width, dimensions.height):
-                    if authorize_write is not None:
-                        authorize_write()
                     display_changed = True
                     await desktop.resize(dimensions.width, dimensions.height, authorize_write=authorize_write)
+                    self.display_unconfirmed = False
                     actual = await runtime.viewport(page)
                     result = BrowserResizeResult(
                         status="ok" if actual.width == size.width and actual.height == size.height else "clamped",
@@ -917,22 +870,16 @@ class HostBrowsers:
             if display_changed:
                 runtime.invalidate_display()
                 self.measured_viewports.clear()
-                assert isinstance(desktop, VncDesktop)
-                desktop.size = await desktop.measure()
-                if before != self.display_size():
-                    self.publish_geometry(changed=True)
             else:
                 self.measured_viewports.pop(page.target, None)
         if result.actual is not None:
             self.measured_viewports[page.target] = result.actual
-        self.publish_geometry(changed=result.reobserve and before == self.display_size())
+        self.publish_geometry(changed=result.reobserve or before != self.display_size())
         return result.model_copy(
             update={"display": self.display_size(), "reobserve": result.reobserve or before != self.display_size()}
         )
 
-    async def change_geometry(
-        self, thread_id: str, request: BrowserGeometryRequest, *, preset: BrowserPreset | None = None
-    ) -> BrowserGeometryChange:
+    async def change_geometry(self, thread_id: str, request: BrowserGeometryRequest) -> BrowserGeometryChange:
         await self.authorize(thread_id)
         async with self.control_lock, self.lifecycle:
             item = self.require_control(thread_id, request.session_id, request.control_token)
@@ -943,19 +890,18 @@ class HostBrowsers:
             if item.page is None or self.runtime is None or self.desktop is None:
                 raise failure("Open a tab before resizing the browser.", "not_ready")
             page, runtime, desktop = item.page, self.runtime, self.desktop
-            if preset is not None and not desktop.resize_available:
-                raise failure("Desktop resizing is unavailable on this Host.", "resize_unavailable")
 
             def authorize_write() -> None:
-                self.require_control(thread_id, request.session_id, request.control_token)
-                if item.page is not page or self.runtime is not runtime:
+                if self.control_expired():
+                    raise failure("Human control has expired.", "control_conflict")
+                if self.runtime_failed or item.page is not page or self.runtime is not runtime:
                     raise failure("The selected page changed before resize.", "session_conflict")
 
             async with page.lock:
                 authorize_write()
                 if request.mode == "viewport":
                     result = await self.settle_geometry(
-                        self.resize_page(page, request.size, tight=True, authorize_write=authorize_write)
+                        page, self.resize_page(page, request.size, tight=True, authorize_write=authorize_write)
                     )
                 elif not isinstance(desktop, VncDesktop) or not desktop.resize_available:
                     result = BrowserResizeResult(
@@ -967,11 +913,9 @@ class HostBrowsers:
                     except ValueError as exc:
                         raise failure("Desktop width and height must be even and in range.", "invalid_size") from exc
                     result = await self.settle_geometry(
-                        self.resize_desktop(page, target, runtime, desktop, authorize_write)
+                        page, self.resize_desktop(page, target, runtime, desktop, authorize_write)
                     )
 
-                if preset is not None and result.status in {"ok", "clamped"}:
-                    item.viewport = preset
             return BrowserGeometryChange(result=result, state=self.state(thread_id))
 
     async def resize_desktop(
@@ -983,12 +927,11 @@ class HostBrowsers:
         authorize_write: Callable[[], None],
     ) -> BrowserResizeResult:
         try:
-            authorize_write()
             await desktop.resize(target.width, target.height, authorize_write=authorize_write)
+            self.display_unconfirmed = False
             if desktop.wayland:
                 identity = await self.native_window(page)
-                authorize_write()
-                await sway_command(desktop.env, identity, "fullscreen enable")
+                await sway_command(desktop.env, identity, "fullscreen enable", authorize_write=authorize_write)
             else:
                 window = (await runtime.window(page))["windowId"]
                 authorize_write()
@@ -1000,13 +943,11 @@ class HostBrowsers:
                     await runtime.window_bounds(
                         window, {"left": 0, "top": 0, "width": target.width, "height": target.height}
                     )
-            desktop.size = await desktop.measure()
         finally:
             runtime.invalidate_display()
             self.measured_viewports.clear()
-            self.publish_geometry(changed=True)
         await self.measure_viewport(page)
-        self.publish_geometry()
+        self.publish_geometry(changed=True)
         display = BrowserSize(width=desktop.size[0], height=desktop.size[1])
         return BrowserResizeResult(
             status="ok" if desktop.size == (target.width, target.height) else "clamped",
@@ -1032,8 +973,9 @@ class HostBrowsers:
                 item = self.checked(thread_id, binding)
                 if item.page is None:
                     raise failure("The selected page is no longer available.", "not_ready")
-                async with item.page.lock:
-                    return await self.settle_geometry(self.resize_page(item.page, size, tight=False))
+                page = item.page
+                async with page.lock:
+                    return await self.settle_geometry(page, self.resize_page(page, size, tight=False))
             finally:
                 self.geometry_changing = False
 
@@ -1147,6 +1089,7 @@ class HostBrowsers:
                 if isinstance(self.desktop, VncDesktop):
                     with suppress(RuntimeError, TimeoutError, OSError):
                         self.desktop.size = await self.desktop.measure()
+                        self.display_unconfirmed = False
                 await asyncio.gather(
                     *(self.measure_viewport(item.page) for item in self.bindings.values() if item.page is not None)
                 )
@@ -1425,7 +1368,20 @@ class HostBrowserBackend:
 
     async def observe(self, query: BrowserQuery | None = None) -> BrowserObservation:
         async with self.operation() as scope:
-            return await scope.observe(query)
+            item = self.browsers.checked(self.thread_id, self.binding)
+            observation = await scope.observe(query)
+            page = item.page
+            if (
+                page is not None
+                and not item.retiring
+                and not self.browsers.runtime_failed
+                and page.revision == observation.revision
+                and observation.viewport is not None
+                and self.browsers.measured_viewports.get(page.target) != observation.viewport
+            ):
+                self.browsers.measured_viewports[page.target] = observation.viewport
+                self.browsers.publish_geometry(changed=True)
+            return observation
 
     async def read(
         self,
@@ -1503,7 +1459,7 @@ class HostBrowserBackend:
                     if page.target not in scope.targets:
                         raise BrowserError("New tab closed before layout. List tabs before continuing.")
                     async with page.lock:
-                        await self.browsers.layout(page, item)
+                        await self.browsers.layout(page)
                         await self.browsers.bind_preview(item, before)
         if action != "list":
             self.browsers.publish_geometry()

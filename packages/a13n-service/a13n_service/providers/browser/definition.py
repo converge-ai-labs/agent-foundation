@@ -72,7 +72,7 @@ class ResizableBrowserProvider(Protocol):
 
 def display_description(value: dict) -> tuple[BrowserSize | None, bool]:
     size = BrowserSize.model_validate(value["display_size"]) if value.get("display_size") is not None else None
-    return size, size is not None and value.get("desktop_resize_available") is True
+    return size, value.get("desktop_resize_available") is True
 
 
 @dataclass(frozen=True, slots=True)

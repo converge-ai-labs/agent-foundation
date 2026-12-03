@@ -1,6 +1,7 @@
 from unittest.mock import AsyncMock
 
 import pytest
+from a13n_harness.capabilities.browser.geometry import BrowserSize
 from a13n_service.providers.browser import kubernetes as k8s
 from a13n_service.providers.browser.definition import BrowserCheckpoint, BrowserProviderError
 from kubernetes_asyncio.config.config_exception import ConfigException
@@ -111,3 +112,24 @@ async def test_old_pod_identity_cannot_connect_or_grant_viewer(provider):
     assert stale.value.code == "kubernetes_browser_changed"
     assert await provider.viewer_operation(state, "grant_old", 1) is None
     assert [call.args[:2] for call in provider.call.await_args_list] == [("pods", "GET")] * 2
+
+
+async def test_geometry_reads_live_size_from_retained_browser_runtime(provider, monkeypatch):
+    state = k8s.State(allocation_id="browser_test", uid="first", pod_uid="pod", runtime_id="runtime")
+    monkeypatch.setattr(provider, "current_pod", AsyncMock(return_value={"status": {"podIP": "127.0.0.1"}}))
+    monkeypatch.setattr(provider, "credential", AsyncMock(return_value="credential"))
+    describe = {
+        "runtime_id": "runtime",
+        "viewer_generation": "viewer",
+        "display_size": {"width": 1280, "height": 800},
+        "desktop_resize_available": True,
+    }
+    control = AsyncMock(side_effect=[describe, {"result": {"display_size": {"width": 800, "height": 600}}}])
+    monkeypatch.setattr(provider, "control", control)
+    assert await provider.display_geometry(state.model_dump()) == (BrowserSize(width=800, height=600), True)
+    assert control.await_args.args[2] == {
+        "protocol_version": 2,
+        "generation": "viewer",
+        "runtime_id": "runtime",
+        "operation": "geometry",
+    }

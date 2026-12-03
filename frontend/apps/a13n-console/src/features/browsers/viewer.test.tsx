@@ -9,6 +9,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { i18n } from "../../i18n";
+import { ApiError } from "../../service-client";
 import { BrowserViewer } from "./viewer";
 
 const { post, client, viewers } = vi.hoisted(() => {
@@ -277,4 +278,49 @@ it("changes viewer language and dates without replaying grants or disconnecting"
   });
   expect(screen.getByText("Browser connection was refused.")).toBeTruthy();
   expect(post).toHaveBeenCalledTimes(1);
+});
+
+it("explains missing page selection when viewport resize returns browser_selection_missing", async () => {
+  post
+    .mockResolvedValueOnce(reply(grant()))
+    .mockRejectedValueOnce(
+      new ApiError(
+        409,
+        "conflict",
+        "No page is selected",
+        { reason: "browser_selection_missing" },
+        "req_1",
+      ),
+    );
+  const cache = new QueryClient();
+  const { container } = render(
+    <QueryClientProvider client={cache}>
+      <BrowserViewer
+        id="br"
+        generation={2}
+        episode={3}
+        controlExpiresAt={new Date(Date.now() + 60000).toISOString()}
+        desktopSize={{ width: 1280, height: 800 }}
+        canResizeDesktop
+      />
+    </QueryClientProvider>,
+  );
+  await waitFor(() => expect(viewers).toHaveLength(1));
+  const viewer = viewers[0];
+  const host = container.querySelector('[aria-label="Browser viewer"]');
+  const canvas = document.createElement("canvas");
+  canvas.width = 1280;
+  canvas.height = 800;
+  vi.spyOn(canvas, "getContext").mockReturnValue({
+    getImageData: () => ({ data: new Uint8ClampedArray([0, 0, 0, 255]) }),
+  } as unknown as CanvasRenderingContext2D);
+  host?.appendChild(canvas);
+  act(() => viewer.dispatchEvent(new Event("connect")));
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "Display" })).toBeTruthy(),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Display" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Page viewport" }));
+  fireEvent.click(screen.getByRole("button", { name: /Phone 390 × 844/ }));
+  await screen.findByText("Open or select a page tab to resize its viewport");
 });

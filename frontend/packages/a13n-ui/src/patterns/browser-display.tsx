@@ -1,12 +1,29 @@
-import { ArrowsClockwise, Monitor } from "@phosphor-icons/react";
-import { useEffect, useRef, useState } from "react";
-import { Button } from "../components/button";
 import {
-  Popover,
-  PopoverPopup,
-  PopoverTitle,
-  PopoverTrigger,
-} from "../components/popover";
+  ArrowsClockwise,
+  CaretDown,
+  Check,
+  CornersOut,
+  Desktop,
+  DeviceMobile,
+  DeviceTablet,
+  LockSimple,
+  Monitor,
+} from "@phosphor-icons/react";
+import { useEffect, useId, useRef, useState } from "react";
+import { Button } from "../components/button";
+import { Input } from "../components/input";
+import { Popover, PopoverPopup, PopoverTrigger } from "../components/popover";
+import {
+  Select,
+  SelectItem,
+  SelectPopup,
+  SelectTrigger,
+  SelectValue,
+} from "../components/select";
+import { Spinner } from "../components/spinner";
+import { Switch } from "../components/switch";
+import { cn } from "../lib/utils";
+import { SegmentedControl } from "./segmented-control";
 
 export type DisplaySize = { width: number; height: number };
 export type ResizeMode = "desktop" | "viewport";
@@ -25,12 +42,13 @@ export const displayScales: readonly DisplayScale[] = [
   "150",
   "200",
 ];
+
 const presets = [
-  { label: "Desktop", width: 1280, height: 800 },
-  { label: "Desktop HD", width: 1920, height: 1080 },
-  { label: "Tablet", width: 768, height: 1024 },
-  { label: "Phone", width: 390, height: 844 },
-];
+  { label: "Desktop", width: 1280, height: 800, icon: Desktop },
+  { label: "Desktop HD", width: 1920, height: 1080, icon: Monitor },
+  { label: "Tablet", width: 768, height: 1024, icon: DeviceTablet },
+  { label: "Phone", width: 390, height: 844, icon: DeviceMobile },
+] as const;
 
 export function validDisplaySize(mode: ResizeMode, size: DisplaySize) {
   return (
@@ -58,6 +76,18 @@ function dimensions(size: DisplaySize) {
   return `${size.width} × ${size.height}`;
 }
 
+function sameSize(
+  left: DisplaySize | null | undefined,
+  right: DisplaySize | null | undefined,
+) {
+  return (
+    !!left &&
+    !!right &&
+    left.width === right.width &&
+    left.height === right.height
+  );
+}
+
 export function BrowserDisplay({
   t,
   panel,
@@ -71,6 +101,7 @@ export function BrowserDisplay({
   onScale,
   onResize,
   describeError,
+  triggerVariant = "ghost",
 }: {
   t: (key: string) => string;
   panel: { current: HTMLElement | null };
@@ -84,18 +115,30 @@ export function BrowserDisplay({
   onScale: (scale: DisplayScale) => void;
   onResize: (mode: ResizeMode, size: DisplaySize) => Promise<ResizeOutcome>;
   describeError: (error: unknown) => string;
+  triggerVariant?: "ghost" | "outline";
 }) {
-  const [mode, setMode] = useState<ResizeMode>("viewport");
+  const autoFitId = useId();
+  const [mode, setMode] = useState<ResizeMode>(() =>
+    canResizeViewport && (viewport != null || !canResizeDesktop)
+      ? "viewport"
+      : "desktop",
+  );
   const [draft, setDraft] = useState({ width: "", height: "" });
   const [rotated, setRotated] = useState(false);
   const [autoEpisode, setAutoEpisode] = useState<string>();
-  const [panelFits, setPanelFits] = useState(false);
+  const [panelSize, setPanelSize] = useState<DisplaySize>();
   const [pending, setPending] = useState(false);
   const [outcome, setOutcome] = useState<ResizeOutcome>();
   const [error, setError] = useState<string>();
   const supported = canResizeDesktop || canResizeViewport;
+  const effectiveMode: ResizeMode =
+    mode === "desktop" && !canResizeDesktop && canResizeViewport
+      ? "viewport"
+      : mode === "viewport" && !canResizeViewport && canResizeDesktop
+        ? "desktop"
+        : mode;
   const modeSupported =
-    mode === "desktop" ? canResizeDesktop : canResizeViewport;
+    effectiveMode === "desktop" ? canResizeDesktop : canResizeViewport;
   const active = !!episode && painted && canResizeDesktop;
   const auto = active && autoEpisode === episode;
   const latest = useRef({
@@ -161,7 +204,10 @@ export function BrowserDisplay({
     if (!active || !element || !episode) return;
     let timer: ReturnType<typeof setTimeout>;
     const schedule = () => {
-      setPanelFits(!!panelDisplaySize(element));
+      const measured = panelDisplaySize(element);
+      setPanelSize((current) =>
+        sameSize(current, measured) ? current : measured,
+      );
       clearTimeout(timer);
       if (!auto) return;
       timer = setTimeout(() => {
@@ -195,7 +241,12 @@ export function BrowserDisplay({
     if (episode) void apply.current(kind, next, episode);
   };
   const custom = { width: Number(draft.width), height: Number(draft.height) };
-  const modeValue = mode === "desktop" ? desktop : viewport;
+  const customValid =
+    draft.width !== "" &&
+    draft.height !== "" &&
+    validDisplaySize(effectiveMode, custom);
+  const modeValue = effectiveMode === "desktop" ? desktop : viewport;
+  const triggerSize = viewport ?? desktop;
   const label =
     outcome &&
     (
@@ -207,199 +258,347 @@ export function BrowserDisplay({
       } as const
     )[outcome.status];
   const disabled = !episode || !painted || pending;
+  const scaleLabel = scale === "fit" ? t("Fit to panel") : `${scale}%`;
   return (
     <Popover>
-      <PopoverTrigger render={<Button size="sm" variant="ghost" />}>
-        <Monitor /> {t("Display")}
-        {auto && <span className="text-primary">{t("Auto-fit")}</span>}
+      <PopoverTrigger
+        render={
+          <Button
+            size="sm"
+            variant={triggerVariant}
+            aria-label={t("Display")}
+            tooltip={false}
+            className="gap-1.5 font-normal"
+          />
+        }
+      >
+        <Monitor className="size-3.5 text-muted-foreground" />
+        <span className="tabular-nums text-xs font-medium text-foreground">
+          {triggerSize ? dimensions(triggerSize) : t("Display")}
+        </span>
+        {auto && (
+          <span
+            aria-hidden="true"
+            className="size-1.5 shrink-0 rounded-full bg-emerald-500"
+          />
+        )}
+        <CaretDown className="size-3 text-muted-foreground" />
       </PopoverTrigger>
-      <PopoverPopup align="end" className="w-80 max-w-[calc(100vw-2rem)]">
+      <PopoverPopup
+        align="end"
+        aria-label={t("Display")}
+        className="w-[308px] max-w-[calc(100vw-2rem)]"
+      >
         <div className="flex flex-col gap-3 text-xs">
-          <div className="space-y-1">
-            <PopoverTitle>{t("Display")}</PopoverTitle>
-            <dl className="grid grid-cols-2 gap-x-2 gap-y-0.5 text-muted-foreground tabular-nums">
+          {(desktop || viewport) && (
+            <dl className="space-y-1.5 rounded-lg bg-muted/70 px-3 py-2 tabular-nums">
               {desktop && (
-                <>
-                  <dt>{t("Desktop")}</dt>
-                  <dd>{dimensions(desktop)} px</dd>
-                </>
+                <div className="flex items-center justify-between gap-4">
+                  <dt className="text-muted-foreground">{t("Desktop")}</dt>
+                  <dd className="font-medium text-foreground">
+                    {dimensions(desktop)}{" "}
+                    <span className="font-normal text-muted-foreground">
+                      px
+                    </span>
+                  </dd>
+                </div>
               )}
               {viewport && (
-                <>
-                  <dt>{t("Page viewport")}</dt>
-                  <dd>{dimensions(viewport)} CSS px</dd>
-                </>
+                <div className="flex items-center justify-between gap-4">
+                  <dt className="text-muted-foreground">
+                    {t("Page viewport")}
+                  </dt>
+                  <dd className="font-medium text-foreground">
+                    {dimensions(viewport)}{" "}
+                    <span className="font-normal text-muted-foreground">
+                      CSS px
+                    </span>
+                  </dd>
+                </div>
               )}
             </dl>
-          </div>
-          <label className="flex items-center justify-between gap-3">
-            {t("Viewer zoom")}
-            <select
-              className="min-w-24 rounded-md border bg-background px-2 py-1 text-foreground"
-              value={scale}
-              onChange={(event) => onScale(event.target.value as DisplayScale)}
-            >
-              {displayScales.map((choice) => (
-                <option key={choice} value={choice}>
-                  {choice === "fit" ? t("Fit to panel") : `${choice}%`}
-                </option>
-              ))}
-            </select>
-          </label>
-          <div className="space-y-2 border-t pt-3">
-            {!supported ? (
-              <p className="text-muted-foreground">
-                {t("Resizing is unavailable on this Host")}
-              </p>
-            ) : !episode ? (
-              <p className="text-muted-foreground">
-                {t("Take control to resize the page")}
-              </p>
-            ) : (
-              <>
-                <div className="flex items-center justify-between gap-2">
-                  <label className="flex items-center gap-2">
-                    {t("Resize")}
-                    <select
-                      className="rounded-md border bg-background px-2 py-1 text-foreground"
-                      value={mode}
-                      onChange={(event) => {
-                        setMode(event.target.value as ResizeMode);
-                        setAutoEpisode(undefined);
-                      }}
-                    >
-                      <option value="viewport">{t("Page viewport")}</option>
-                      <option value="desktop">{t("Desktop")}</option>
-                    </select>
-                  </label>
-                  <Button
-                    variant="ghost"
-                    size="icon-sm"
-                    aria-label={t("Rotate presets")}
-                    title={t("Rotate presets")}
-                    aria-pressed={rotated}
-                    onClick={() => {
-                      setRotated(!rotated);
-                      setAutoEpisode(undefined);
-                    }}
-                  >
-                    <ArrowsClockwise />
-                  </Button>
-                </div>
-                {!modeSupported && (
-                  <p className="text-muted-foreground">
-                    {t("This mode is unavailable on this Host")}
-                  </p>
-                )}
-                <div className="grid grid-cols-2 gap-1.5">
-                  {presets.map(({ label, width, height }) => {
+          )}
+
+          {!supported ? (
+            <p className="text-muted-foreground">
+              {t("Resizing is unavailable on this Host")}
+            </p>
+          ) : !episode ? (
+            <div className="flex items-center gap-2 rounded-lg bg-muted/50 px-2.5 py-2 text-muted-foreground">
+              <LockSimple className="size-3.5 shrink-0" />
+              <span>{t("Take control to resize the page")}</span>
+            </div>
+          ) : (
+            <div className="flex flex-col gap-2.5">
+              <div className="flex items-center gap-1.5">
+                <SegmentedControl
+                  label={t("Resize")}
+                  size="sm"
+                  className="grid flex-1 grid-cols-2 [&_button]:text-xs"
+                  value={effectiveMode}
+                  onValueChange={(next) => {
+                    setMode(next as ResizeMode);
+                    setAutoEpisode(undefined);
+                  }}
+                  options={[
+                    {
+                      value: "viewport",
+                      label: t("Page viewport"),
+                      disabled: !canResizeViewport,
+                    },
+                    {
+                      value: "desktop",
+                      label: t("Desktop"),
+                      disabled: !canResizeDesktop,
+                    },
+                  ]}
+                />
+                <Button
+                  variant={rotated ? "secondary" : "ghost"}
+                  size="icon-sm"
+                  aria-label={t("Rotate presets")}
+                  title={t("Rotate presets")}
+                  aria-pressed={rotated}
+                  onClick={() => {
+                    setRotated(!rotated);
+                    setAutoEpisode(undefined);
+                  }}
+                >
+                  <ArrowsClockwise className="size-3.5" />
+                </Button>
+              </div>
+
+              {!modeSupported && (
+                <p className="text-muted-foreground">
+                  {t("This mode is unavailable on this Host")}
+                </p>
+              )}
+
+              <div className="grid grid-cols-2 gap-1.5">
+                {presets.map(
+                  ({ label: presetLabel, width, height, icon: Icon }) => {
                     const size = rotated
                       ? { width: height, height: width }
                       : { width, height };
-                    return (
-                      <Button
-                        key={label}
-                        size="sm"
-                        variant="outline"
-                        className="min-h-11 min-w-0 flex-col items-start justify-center gap-0.5 py-1.5 leading-tight"
-                        disabled={
-                          disabled ||
-                          !modeSupported ||
-                          !validDisplaySize(mode, size)
-                        }
-                        onClick={() => manual(mode, size)}
-                      >
-                        {t(label)}{" "}
-                        <span className="text-muted-foreground tabular-nums">
-                          {dimensions(size)}
-                        </span>
-                      </Button>
-                    );
-                  })}
-                </div>
-                <form
-                  className="flex items-end gap-1.5"
-                  onSubmit={(event) => {
-                    event.preventDefault();
-                    manual(mode, custom);
-                  }}
-                >
-                  {(["width", "height"] as const).map((field) => (
-                    <label className="min-w-0 flex-1 space-y-1" key={field}>
-                      <span>{t(field === "width" ? "Width" : "Height")}</span>
-                      <input
-                        className="w-full rounded-md border bg-background px-2 py-1 text-foreground tabular-nums"
-                        type="number"
-                        min={320}
-                        max={field === "width" ? 3840 : 2160}
-                        step={mode === "desktop" ? 2 : 1}
-                        placeholder={modeValue?.[field]?.toString()}
-                        value={draft[field]}
-                        onChange={(event) => {
-                          setDraft({ ...draft, [field]: event.target.value });
-                          setAutoEpisode(undefined);
-                        }}
-                      />
-                    </label>
-                  ))}
-                  <Button
-                    size="sm"
-                    type="submit"
-                    disabled={
+                    const isActive = sameSize(modeValue, size);
+                    const presetDisabled =
                       disabled ||
                       !modeSupported ||
-                      !validDisplaySize(mode, custom)
-                    }
+                      !validDisplaySize(effectiveMode, size);
+                    return (
+                      <button
+                        key={presetLabel}
+                        type="button"
+                        disabled={presetDisabled}
+                        onClick={() => manual(effectiveMode, size)}
+                        className={cn(
+                          "group relative flex min-w-0 cursor-pointer flex-col gap-0.5 rounded-lg border px-2.5 py-2 text-left transition-colors outline-none focus-visible:border-ring focus-visible:ring-1 focus-visible:ring-ring/80 disabled:pointer-events-none disabled:opacity-50",
+                          isActive
+                            ? "border-foreground/25 bg-accent/80"
+                            : "border-border bg-transparent hover:bg-accent",
+                        )}
+                      >
+                        <span className="flex items-center justify-between gap-1.5">
+                          <span className="flex min-w-0 items-center gap-1.5 font-medium text-foreground">
+                            <Icon className="size-3.5 shrink-0 text-muted-foreground" />
+                            <span className="truncate">{t(presetLabel)}</span>
+                          </span>
+                          {isActive && (
+                            <Check className="size-3 shrink-0 text-foreground" />
+                          )}
+                        </span>{" "}
+                        <span className="ps-5 text-[11px] text-muted-foreground tabular-nums">
+                          {dimensions(size)}
+                        </span>
+                      </button>
+                    );
+                  },
+                )}
+              </div>
+
+              <form
+                className="flex items-center gap-1.5"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  manual(effectiveMode, custom);
+                }}
+              >
+                <div className="relative min-w-0 flex-1">
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute start-2.5 top-1/2 z-10 -translate-y-1/2 text-[11px] font-medium text-muted-foreground"
                   >
-                    {t("Apply")}
-                  </Button>
-                </form>
-                {canResizeDesktop && (
-                  <div className="flex flex-wrap gap-1.5">
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={disabled || !panelFits}
-                      onClick={() => {
-                        const size = panelDisplaySize(panel.current);
-                        if (size) manual("desktop", size);
-                      }}
-                    >
+                    W
+                  </span>
+                  <Input
+                    size="sm"
+                    type="number"
+                    aria-label={t("Width")}
+                    min={320}
+                    max={3840}
+                    step={effectiveMode === "desktop" ? 2 : 1}
+                    placeholder={modeValue?.width?.toString() ?? "1280"}
+                    value={draft.width}
+                    className="[&_input]:ps-6.5 [&_input]:pe-2 [&_input]:text-xs [&_input]:tabular-nums"
+                    onChange={(event) => {
+                      setDraft({ ...draft, width: event.target.value });
+                      setAutoEpisode(undefined);
+                    }}
+                  />
+                </div>
+                <span
+                  aria-hidden="true"
+                  className="shrink-0 select-none text-muted-foreground"
+                >
+                  ×
+                </span>
+                <div className="relative min-w-0 flex-1">
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute start-2.5 top-1/2 z-10 -translate-y-1/2 text-[11px] font-medium text-muted-foreground"
+                  >
+                    H
+                  </span>
+                  <Input
+                    size="sm"
+                    type="number"
+                    aria-label={t("Height")}
+                    min={320}
+                    max={2160}
+                    step={effectiveMode === "desktop" ? 2 : 1}
+                    placeholder={modeValue?.height?.toString() ?? "800"}
+                    value={draft.height}
+                    className="[&_input]:ps-6.5 [&_input]:pe-2 [&_input]:text-xs [&_input]:tabular-nums"
+                    onChange={(event) => {
+                      setDraft({ ...draft, height: event.target.value });
+                      setAutoEpisode(undefined);
+                    }}
+                  />
+                </div>
+                <Button
+                  size="sm"
+                  variant={customValid ? "default" : "outline"}
+                  type="submit"
+                  className="text-xs sm:text-xs"
+                  disabled={disabled || !modeSupported || !customValid}
+                >
+                  {t("Apply")}
+                </Button>
+              </form>
+
+              {canResizeDesktop && (
+                <div className="flex flex-col gap-2 pt-0.5">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="w-full justify-between font-normal text-xs sm:text-xs"
+                    disabled={disabled || !panelSize}
+                    onClick={() => {
+                      const size = panelDisplaySize(panel.current);
+                      if (size) manual("desktop", size);
+                    }}
+                  >
+                    <span className="flex items-center gap-1.5 font-medium text-foreground">
+                      <CornersOut className="size-3.5 text-muted-foreground" />
                       {t("Match panel")}
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant={auto ? "default" : "outline"}
-                      disabled={(!auto && disabled) || !active}
-                      aria-pressed={auto}
-                      onClick={() => {
-                        attempted.current = undefined;
-                        setAutoEpisode(auto ? undefined : episode);
-                      }}
+                    </span>{" "}
+                    {panelSize && (
+                      <span className="text-[11px] text-muted-foreground tabular-nums">
+                        {dimensions(panelSize)}
+                      </span>
+                    )}
+                  </Button>
+                  <div className="flex items-center justify-between gap-3 px-0.5">
+                    <label
+                      htmlFor={autoFitId}
+                      className="cursor-pointer select-none font-medium text-foreground"
                     >
                       {t("Auto-fit")}
-                    </Button>
+                    </label>
+                    <Switch
+                      id={autoFitId}
+                      checked={auto}
+                      disabled={(!auto && disabled) || !active}
+                      onCheckedChange={(checked) => {
+                        attempted.current = undefined;
+                        setAutoEpisode(checked ? episode : undefined);
+                      }}
+                    />
                   </div>
-                )}
-              </>
-            )}
-            <div
-              role="status"
-              aria-live="polite"
-              className="text-muted-foreground"
-            >
-              {pending
-                ? t("Resizing…")
-                : error ||
-                  (label && (
+                </div>
+              )}
+
+              {(pending || error || label) && (
+                <div
+                  role="status"
+                  aria-live="polite"
+                  className={cn(
+                    "flex items-center gap-1.5 rounded-md px-2.5 py-1.5",
+                    pending
+                      ? "bg-muted/70 text-muted-foreground"
+                      : error
+                        ? "bg-destructive/8 text-destructive-foreground"
+                        : outcome?.status === "ok"
+                          ? "bg-emerald-500/8 text-[var(--success-foreground)]"
+                          : "bg-amber-500/10 text-[var(--warning-foreground)]",
+                  )}
+                >
+                  {pending ? (
                     <>
-                      {t(label)}
-                      {outcome?.actual
-                        ? ` · ${dimensions(outcome.actual)}`
-                        : ""}
+                      <Spinner className="size-3 shrink-0" />
+                      <span>{t("Resizing…")}</span>
                     </>
-                  ))}
+                  ) : error ? (
+                    <span>{error}</span>
+                  ) : (
+                    label && (
+                      <>
+                        {outcome?.status === "ok" && (
+                          <Check className="size-3.5 shrink-0" />
+                        )}
+                        <span className="tabular-nums">
+                          {t(label)}
+                          {outcome?.actual
+                            ? ` · ${dimensions(outcome.actual)}`
+                            : ""}
+                        </span>
+                      </>
+                    )
+                  )}
+                </div>
+              )}
             </div>
+          )}
+
+          <div className="flex items-center justify-between gap-3 border-t border-border pt-3">
+            <span className="font-medium text-muted-foreground">
+              {t("Viewer zoom")}
+            </span>
+            <Select
+              value={scale}
+              onValueChange={(next) => {
+                if (next) onScale(next as DisplayScale);
+              }}
+            >
+              <SelectTrigger
+                size="sm"
+                aria-label={t("Viewer zoom")}
+                className="w-32 min-w-0 text-xs sm:text-xs"
+              >
+                <SelectValue>{scaleLabel}</SelectValue>
+              </SelectTrigger>
+              <SelectPopup align="end">
+                {displayScales.map((choice) => (
+                  <SelectItem
+                    key={choice}
+                    value={choice}
+                    className="text-xs sm:text-xs"
+                  >
+                    {choice === "fit" ? t("Fit to panel") : `${choice}%`}
+                  </SelectItem>
+                ))}
+              </SelectPopup>
+            </Select>
           </div>
         </div>
       </PopoverPopup>

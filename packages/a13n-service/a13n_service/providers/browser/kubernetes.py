@@ -340,6 +340,20 @@ class Kubernetes:
             await socket.send(json.dumps(payload))
             result = json.loads(await socket.recv())
         if not isinstance(result, dict) or "error" in result or result.get("ok") is False:
+            if (
+                payload["operation"] == "geometry"
+                and isinstance(result, dict)
+                and result.get("error")
+                in (
+                    "grant_not_active",
+                    "invalid_display_size",
+                    "stale_generation",
+                    "controller_exists",
+                    "invalid_operation_or_runtime",
+                    "unsupported_operation",
+                )
+            ):
+                raise BrowserProviderError("kubernetes_browser_control_failed", certainty="rejected")
             raise BrowserProviderError("kubernetes_browser_control_failed")
         return result
 
@@ -539,7 +553,10 @@ class Kubernetes:
             payload["size"] = size.model_dump()
             if controller is not None:
                 payload.update(controller.request())
-        return display_description((await self.control(host, token, payload))["result"])
+        display, resize = display_description((await self.control(host, token, payload))["result"])
+        # Retained images report bootstrap dimensions in describe. The guest
+        # measures the live display and can transiently miss a measurement.
+        return display, True if size is None else resize
 
     async def ensure_viewer(self, state: dict, grant_id: str, *, episode: int, expires_at: datetime) -> ViewerGrant:
         granted = await self.viewer_operation(State.model_validate(state), grant_id, episode, expires_at=expires_at)

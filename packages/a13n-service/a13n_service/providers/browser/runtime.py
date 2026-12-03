@@ -140,6 +140,28 @@ class Runtime:
             if upstream is not None:
                 upstream.close()
 
+    async def describe(self, info: dict) -> dict:
+        generation = info["viewer_generation"]
+        can_resize = info["desktop_resize_available"]
+        size = info.get("display_size")
+        if can_resize:
+            size = None
+            try:
+                async with asyncio.timeout(2):
+                    reply = await self.guest.call(
+                        self.root / "desktop",
+                        {"protocol_version": 2, "generation": generation, "operation": "geometry"},
+                    )
+                    size = reply.get("result", {}).get("display_size")
+            except (OSError, TimeoutError, ValueError):
+                pass  # Geometry is optional; retain runtime identity and capability.
+        return {
+            "runtime_id": self.nonce,
+            "viewer_generation": generation,
+            "display_size": size,
+            "desktop_resize_available": can_resize,
+        }
+
     @asynccontextmanager
     async def gateway(self, port: int, info: dict):
         if self.args.credential_file is None:
@@ -177,12 +199,7 @@ class Runtime:
                 try:
                     request = json.loads(await asyncio.wait_for(connection.recv(), 5))
                     if request == {"operation": "describe"}:
-                        result = {
-                            "runtime_id": self.nonce,
-                            "viewer_generation": info["viewer_generation"],
-                            "display_size": info.get("display_size"),
-                            "desktop_resize_available": info.get("desktop_resize_available", False),
-                        }
+                        result = await self.describe(info)
                     elif (
                         isinstance(request, dict)
                         and request.pop("runtime_id", None) == self.nonce
@@ -382,7 +399,9 @@ class Runtime:
         port, path, description = await self.wait_ready(endpoint, critical)
         info["viewer_generation"] = description["result"]["generation"]
         info["display_size"] = description["result"].get("display_size")
-        info["desktop_resize_available"] = description["result"].get("desktop_resize_available", False)
+        # runtime.json identifies this process and boot geometry. Capability is
+        # set by the launched adapter and survives a failed initial measurement.
+        info["desktop_resize_available"] = tiger is not None
         async with self.gateway(int(port), info) as cdp_port:
             info.update(
                 ready=True,

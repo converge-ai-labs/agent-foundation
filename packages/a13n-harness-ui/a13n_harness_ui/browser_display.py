@@ -151,13 +151,17 @@ async def settle_wayvnc(socket_path: Path) -> None:
             await asyncio.sleep(0.025)
 
 
-async def sway_request(env: dict[str, str], kind: int, payload: bytes = b"") -> object:
+async def sway_request(
+    env: dict[str, str], kind: int, payload: bytes = b"", *, authorize_write: Callable[[], None] | None = None
+) -> object:
     """Use Sway's native i3 IPC without requiring a swaymsg executable."""
     import struct
 
     async with asyncio.timeout(5):
         reader, writer = await asyncio.open_unix_connection(env["SWAYSOCK"])
         try:
+            if authorize_write is not None:
+                authorize_write()
             writer.write(b"i3-ipc" + struct.pack("<II", len(payload), kind) + payload)
             await writer.drain()
             header = await reader.readexactly(14)
@@ -184,10 +188,12 @@ async def sway_windows(env: dict[str, str]) -> dict[int, str]:
     return collect(await sway_request(env, 4))
 
 
-async def sway_command(env: dict[str, str], identity: int, command: str) -> None:
+async def sway_command(
+    env: dict[str, str], identity: int, command: str, *, authorize_write: Callable[[], None] | None = None
+) -> None:
     # The only interpolated identity is an integer supplied by the private
     # compositor, never a website title or other executable command fragment.
-    response = await sway_request(env, 0, f"[con_id={identity}] {command}".encode())
+    response = await sway_request(env, 0, f"[con_id={identity}] {command}".encode(), authorize_write=authorize_write)
     if (
         not isinstance(response, list)
         or not response
@@ -412,10 +418,11 @@ class VncDesktop:
             raise RuntimeError("Unsupported desktop size.")
         if self.wayland_output:
             if await self.measure() != (width, height):
-                if authorize_write is not None:
-                    authorize_write()
                 response = await sway_request(
-                    self.env, 0, f"output {self.wayland_output} mode --custom {width}x{height}".encode()
+                    self.env,
+                    0,
+                    f"output {self.wayland_output} mode --custom {width}x{height}".encode(),
+                    authorize_write=authorize_write,
                 )
                 if (
                     not isinstance(response, list)

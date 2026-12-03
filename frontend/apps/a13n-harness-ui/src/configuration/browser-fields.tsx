@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   Button,
+  Input,
   Tooltip,
   TooltipPopup,
   TooltipTrigger,
@@ -188,10 +189,10 @@ export function BrowserFields({
                   {t(notice)}
                 </p>
               )}
-              {setup?.vnc && setup.vnc.kind !== "tigervnc" && (
+              {setup?.vnc && setup.vnc.kind === "x11vnc" && (
                 <p className="text-xs text-muted-foreground">
                   {t(
-                    "This VNC adapter uses a fixed desktop size. Zoom is available; Viewport size switching is unavailable.",
+                    "This VNC adapter uses a fixed desktop size. Page viewport resizing stays within it.",
                   )}
                 </p>
               )}
@@ -290,12 +291,29 @@ function StartupDisplaySize({
       setDraft({ width: String(width ?? ""), height: String(height ?? "") }),
     [width, height],
   );
-  const next = { width: Number(draft.width), height: Number(draft.height) };
-  const valid = validDisplaySize("desktop", next);
-  const save = (value: typeof next | null) =>
+  const save = (value: { width: number; height: number } | null) =>
     onChange(
       updateDocument(source, ["browser", "default_display_size"], value),
     );
+  const update = (field: "width" | "height", value: string) => {
+    const nextDraft = { ...draft, [field]: value };
+    setDraft(nextDraft);
+    if (nextDraft.width === "" && nextDraft.height === "") {
+      if (size != null) save(null);
+      return;
+    }
+    const parsed = {
+      width: Number(nextDraft.width),
+      height: Number(nextDraft.height),
+    };
+    if (
+      nextDraft.width !== "" &&
+      nextDraft.height !== "" &&
+      validDisplaySize("desktop", parsed)
+    ) {
+      save(parsed);
+    }
+  };
   return (
     <SettingsRow
       label={t("Startup display size")}
@@ -303,32 +321,54 @@ function StartupDisplaySize({
         "Sets the initial Linux virtual desktop size. Save and restart to apply.",
       )}
     >
-      <div className="flex flex-wrap items-end gap-1.5">
-        {(["width", "height"] as const).map((field) => (
-          <label className="space-y-1 text-xs" key={field}>
-            <span>{t(field === "width" ? "Width" : "Height")}</span>
-            <input
-              type="number"
-              min={320}
-              max={field === "width" ? 3840 : 2160}
-              step={2}
-              value={draft[field]}
-              className="block w-20 rounded-md border bg-background px-2 py-1 tabular-nums"
-              placeholder={field === "width" ? "1366" : "1024"}
-              onChange={(event) =>
-                setDraft({ ...draft, [field]: event.target.value })
-              }
-            />
-          </label>
-        ))}
-        <Button
-          size="sm"
-          variant="outline"
-          disabled={!valid || (next.width === width && next.height === height)}
-          onClick={() => save(next)}
+      <div className="flex flex-wrap items-center gap-1.5">
+        <div className="relative w-22">
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute start-2.5 top-1/2 z-10 -translate-y-1/2 text-[11px] font-medium text-muted-foreground"
+          >
+            W
+          </span>
+          <Input
+            size="sm"
+            type="number"
+            aria-label={t("Width")}
+            min={320}
+            max={3840}
+            step={2}
+            value={draft.width}
+            placeholder="1366"
+            className="[&_input]:ps-6.5 [&_input]:pe-2 [&_input]:text-xs [&_input]:tabular-nums"
+            onChange={(event) => update("width", event.target.value)}
+          />
+        </div>
+        <span
+          aria-hidden="true"
+          className="select-none text-xs text-muted-foreground"
         >
-          {t("Apply")}
-        </Button>
+          ×
+        </span>
+        <div className="relative w-22">
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute start-2.5 top-1/2 z-10 -translate-y-1/2 text-[11px] font-medium text-muted-foreground"
+          >
+            H
+          </span>
+          <Input
+            size="sm"
+            type="number"
+            aria-label={t("Height")}
+            min={320}
+            max={2160}
+            step={2}
+            value={draft.height}
+            placeholder="1024"
+            className="[&_input]:ps-6.5 [&_input]:pe-2 [&_input]:text-xs [&_input]:tabular-nums"
+            onChange={(event) => update("height", event.target.value)}
+          />
+        </div>
+        <span className="text-xs text-muted-foreground">px</span>
         {size != null && (
           <Button size="sm" variant="ghost" onClick={() => save(null)}>
             {t("Reset to default")}

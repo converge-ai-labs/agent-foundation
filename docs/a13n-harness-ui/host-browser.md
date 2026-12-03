@@ -89,7 +89,7 @@ During Linux human control, focused desktop text clipboards synchronize up to 65
 
 After taking control, open **Display**. Choose **Page viewport**, then select, rotate, or enter a size in CSS pixels to check a responsive layout. Chromium can have a wider minimum than a phone preset; the viewer reports the actual size. Resizing preserves the page and login, without emulating a phone, user agent, or touch device.
 
-Choose **Desktop** to change the virtual display. **Match panel** uses the viewer area once. **Auto-fit** follows that area after you explicitly enable it during the current control session, without extending the lease. Use **Viewer zoom** to scale only your view, including when watching. The browser settings can set the initial Linux desktop size; in `config.yaml`, set `browser.default_display_size: {width: 1280, height: 800}` and restart after saving.
+On a resizable Linux display, choose **Desktop** to change the virtual framebuffer. With x11vnc/Xvfb, the framebuffer stays fixed and page viewport adjustments fit within it. **Match panel** uses the viewer area once. **Auto-fit** follows that area after you explicitly enable it during the current control session, without extending the lease. Use **Viewer zoom** to scale only your view, including when watching. The browser settings can set the initial Linux desktop size; in `config.yaml`, set `browser.default_display_size: {width: 1280, height: 800}` and restart after saving.
 
 | Action                                           | What remains                                                                 |
 | ------------------------------------------------ | ---------------------------------------------------------------------------- |

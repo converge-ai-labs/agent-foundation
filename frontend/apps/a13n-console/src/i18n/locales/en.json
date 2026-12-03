@@ -5046,5 +5046,6 @@
   "Does not fit the available desktop": "Does not fit the available desktop",
   "Resizing is unavailable on this Host": "Resizing is unavailable on this Host",
   "Take control to resize the page": "Take control to resize the page",
-  "Could not resize the browser": "Could not resize the browser"
+  "Could not resize the browser": "Could not resize the browser",
+  "Open or select a page tab to resize its viewport": "Open or select a page tab to resize its viewport"
 }

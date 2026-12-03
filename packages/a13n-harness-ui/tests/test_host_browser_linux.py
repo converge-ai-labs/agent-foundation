@@ -17,8 +17,8 @@ from unittest.mock import AsyncMock
 import pytest
 from a13n_harness.capabilities.browser import BrowserError
 from a13n_harness.capabilities.browser.actions import Click, Fill, Ref, TextCondition
-from a13n_harness.capabilities.browser.geometry import BrowserSize, ViewportSize
-from a13n_harness_ui.browser import BrowserAccessRequest, BrowserGeometryRequest, BrowserViewportRequest, HostBrowsers
+from a13n_harness.capabilities.browser.geometry import BrowserSize, DisplaySize, ViewportSize
+from a13n_harness_ui.browser import BrowserAccessRequest, BrowserGeometryRequest, HostBrowsers
 from a13n_harness_ui.configuration.models import BrowserConfiguration
 from a13n_harness_ui.errors import HarnessUiError
 
@@ -301,26 +301,21 @@ async def test_native_viewing_control_lifecycle_and_profile(tmp_path, site, brow
         assert browsers.bindings["thread-b"].page is second
         assert await runtime.evaluate(second, "document.title") == "Native VNC fixture"
         control = await browsers.control("thread-a", reset.session_id, human=True)
-        if browsers.state("thread-a").resize_available:
-            sized = await browsers.resize(
-                "thread-a",
-                BrowserViewportRequest(
-                    session_id=reset.session_id,
-                    control_token=control.control_token,
-                    preset="tablet",
-                ),
-            )
-            assert sized.viewport == "tablet"
+        requested = BrowserGeometryRequest(
+            session_id=reset.session_id,
+            control_token=control.control_token,
+            control_episode=control.state.control_episode,
+            runtime_generation=reset.runtime_generation,
+            mode="viewport",
+            size=ViewportSize(width=768, height=1024),
+        )
+        sized = await browsers.change_geometry("thread-a", requested)
+        if reset.resize_available:
+            assert sized.result.actual == BrowserSize(width=768, height=1024)
             await wait_value(runtime, browsers.bindings["thread-a"].page, "[innerWidth,innerHeight]", [768, 1024])
         else:
-            with pytest.raises(HarnessUiError, match="resizing is unavailable"):
-                await browsers.resize(
-                    "thread-a",
-                    BrowserViewportRequest(
-                        session_id=reset.session_id, control_token=control.control_token, preset="tablet"
-                    ),
-                )
-            assert browsers.state("thread-a").viewport == "desktop"
+            assert sized.result.status in {"cannot_fit", "clamped"}
+            assert sized.state.display_size == reset.display_size
         await browsers.control("thread-a", reset.session_id, human=False)
         stopped = await browsers.stop("thread-a", reset.session_id)
         assert stopped.status == "stopped" and browsers.runtime is runtime
@@ -468,56 +463,34 @@ async def test_thread_tabs_concurrent_actions_and_human_selection(
         await browsers.close()
 
 
-@pytest.mark.parametrize("preset,minimum", [("tablet", (768, 1024)), ("phone", (390, 844))])
-async def test_saved_viewport_survives_window_lifecycle(tmp_path, browser_configuration, request, preset, minimum):
+async def test_initial_desktop_applies_to_new_and_recreated_windows(tmp_path, browser_configuration, request):
+    dimensions = DisplaySize(width=1200, height=900)
     host = HostBrowsers(
         root=tmp_path / "browser",
         available=True,
         authorize=AsyncMock(),
-        configuration=browser_configuration,
+        configuration=browser_configuration.model_copy(update={"default_display_size": dimensions}),
         no_sandbox=request.config.getoption("--browser-no-sandbox"),
     )
     try:
         state = await host.enable("a")
+        changed = host.geometry_changed
         state = await host.start("a", state.session_id)
-        if not state.resize_available:
-            pytest.skip("Viewport presets require RandR")
-        second = await host.enable("b")
-        await host.start("b", second.session_id)
-        control = await host.control("a", state.session_id, human=True)
-        await host.resize(
-            "a",
-            BrowserViewportRequest(
-                session_id=state.session_id,
-                control_token=control.control_token,
-                preset=preset,
-            ),
-        )
-        await host.control("a", state.session_id, human=False)
-        runtime = host.runtime
-        other = host.bindings["b"].page
-        assert runtime and other
-
-        async def check():
-            page = host.bindings["a"].page
-            assert page and host.state("a").viewport == preset
-            width, height = await runtime.evaluate(page, "[innerWidth,innerHeight]")
-            assert width >= minimum[0] and height == minimum[1]
-            if preset == "tablet":
-                assert width == minimum[0]
-            assert other.target in runtime.pages
-
-        await check()
-        state = await host.reset("a", state.session_id)
-        await check()
-        state = await host.stop("a", state.session_id)
-        state = await host.start("a", state.session_id, explicit=True)
-        await check()
+        assert changed.is_set() and state.display_size == BrowserSize(width=dimensions.width, height=dimensions.height)
+        assert state.page_viewport is not None
+        assert state.page_viewport.width <= dimensions.width and state.page_viewport.height <= dimensions.height
         backend = host.backend("a", state.session_id)
-        for tab in await backend.tabs("list"):
-            await backend.tabs("close", target=tab.target)
+        changed = host.geometry_changed
+        await host.close_pages("a", state.session_id)
+        assert changed.is_set() and not host.state("a").viewport_resize_available
+        changed = host.geometry_changed
         await backend.tabs("new")
-        await check()
+        state = host.state("a")
+        assert (
+            changed.is_set()
+            and state.display_size == BrowserSize(width=dimensions.width, height=dimensions.height)
+            and state.page_viewport is not None
+        )
     finally:
         await host.close()
 
@@ -577,7 +550,7 @@ async def test_native_resize_measures_clamps_and_shrinks_shared_desktop(tmp_path
         await host.close()
 
 
-async def test_repeated_presets_with_another_maximized_thread(tmp_path, browser_configuration, request):
+async def test_repeated_geometry_with_another_maximized_thread(tmp_path, browser_configuration, request):
     host = HostBrowsers(
         root=tmp_path / "browser",
         available=True,
@@ -590,7 +563,7 @@ async def test_repeated_presets_with_another_maximized_thread(tmp_path, browser_
         state = await host.start("a", state.session_id)
         assert host.desktop
         if not state.resize_available or not host.desktop.desktop.window_manager:
-            pytest.skip("Repeated native presets require RandR and a window manager")
+            pytest.skip("Repeated native geometry requires RandR and a window manager")
         second = await host.enable("b")
         await host.start("b", second.session_id)
         runtime = host.runtime
@@ -605,12 +578,24 @@ async def test_repeated_presets_with_another_maximized_thread(tmp_path, browser_
                 await asyncio.sleep(0.025)
         control = await host.control("a", state.session_id, human=True)
         screens = {}
+        geometries = {
+            "desktop": ("desktop", (1280, 800)),
+            "tablet": ("viewport", (768, 1024)),
+            "phone": ("viewport", (390, 844)),
+            "laptop": ("viewport", (1366, 768)),
+        }
         for cycle in range(6):
             for preset in ("desktop", "desktop", "tablet", "desktop", "phone", "laptop"):
-                await host.resize(
+                mode, (width, height) = geometries[preset]
+                await host.change_geometry(
                     "a",
-                    BrowserViewportRequest(
-                        session_id=state.session_id, control_token=control.control_token, preset=preset
+                    BrowserGeometryRequest(
+                        session_id=state.session_id,
+                        control_token=control.control_token,
+                        control_episode=control.state.control_episode,
+                        runtime_generation=state.runtime_generation,
+                        mode=mode,
+                        size=ViewportSize(width=width, height=height),
                     ),
                 )
                 # Read the X server's geometry, not renderer-cached screen.width.

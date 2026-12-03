@@ -11,6 +11,7 @@ import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useClient } from "../../auth/context";
 import { useWorkspace } from "../../layout/workspace";
+import { ApiError } from "../../service-client";
 import { data, type Schema } from "../../shared/api";
 import { ErrorNotice } from "../../shared/feedback";
 
@@ -257,49 +258,61 @@ export function BrowserViewer({
         </p>
       )}
       {!error && connected && (
-        <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-          {deadline && (
-            <span>
-              {t("Control expires: {{time}}", {
-                time: new Date(deadline).toLocaleString(i18n.resolvedLanguage),
-              })}
-            </span>
-          )}
-          {grantDeadline &&
-            deadline &&
-            Date.parse(grantDeadline) < Date.parse(deadline) && (
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 tabular-nums">
+            {deadline && (
               <span>
-                {t("Viewer access expires: {{time}}", {
-                  time: new Date(grantDeadline).toLocaleString(
+                {t("Control expires: {{time}}", {
+                  time: new Date(deadline).toLocaleString(
                     i18n.resolvedLanguage,
                   ),
                 })}
               </span>
             )}
-          {vnc && (
-            <BrowserDisplay
-              t={t}
-              panel={panel}
-              episode={painted ? `${generation}:${episode}` : undefined}
-              painted={painted}
-              desktop={dimensions}
-              viewport={pageSize}
-              canResizeDesktop={canResizeDesktop}
-              canResizeViewport={!!desktopSize}
-              scale={scale}
-              onScale={setScale}
-              onResize={changeGeometry}
-              describeError={() => t("Could not resize the browser")}
-            />
-          )}
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={renewing}
-            onClick={() => renewRef.current()}
-          >
-            {t("Renew control")}
-          </Button>
+            {grantDeadline &&
+              deadline &&
+              Date.parse(grantDeadline) < Date.parse(deadline) && (
+                <span>
+                  {t("Viewer access expires: {{time}}", {
+                    time: new Date(grantDeadline).toLocaleString(
+                      i18n.resolvedLanguage,
+                    ),
+                  })}
+                </span>
+              )}
+          </div>
+          <div className="flex items-center gap-1.5">
+            {vnc && (
+              <BrowserDisplay
+                t={t}
+                panel={panel}
+                episode={painted ? `${generation}:${episode}` : undefined}
+                painted={painted}
+                desktop={dimensions}
+                viewport={pageSize}
+                canResizeDesktop={canResizeDesktop}
+                canResizeViewport={!!desktopSize}
+                scale={scale}
+                onScale={setScale}
+                onResize={changeGeometry}
+                describeError={(cause) =>
+                  cause instanceof ApiError &&
+                  cause.details.reason === "browser_selection_missing"
+                    ? t("Open or select a page tab to resize its viewport")
+                    : t("Could not resize the browser")
+                }
+                triggerVariant="outline"
+              />
+            )}
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={renewing}
+              onClick={() => renewRef.current()}
+            >
+              {t("Renew control")}
+            </Button>
+          </div>
         </div>
       )}
       {!error &&

@@ -10,11 +10,14 @@ import pytest
 from a13n_harness.capabilities.browser import BrowserError, BrowserHumanControl
 from a13n_harness.capabilities.browser.actions import TextCondition
 from a13n_harness.capabilities.browser.cdp import Chromium
+from a13n_harness.capabilities.browser.geometry import BrowserSize
 from a13n_service.distribution import OSS
 from a13n_service.infra import outbox
 from a13n_service.infra.db import now, transaction
+from a13n_service.infra.ids import new_object_id
 from a13n_service.providers.browser.definition import (
     BrowserProviderDefinition,
+    BrowserProviderError,
     LiveBrowser,
     ViewerGrant,
 )
@@ -278,6 +281,108 @@ async def test_uncertain_create_inspects_original_without_reallocation(service, 
     await lifecycle.prepare(service.runtime, browser["workspace_id"], browser["id"])
     assert supplier.creates == 1
     assert (await service.client.get(f"{service.api}/browsers/{browser['id']}")).json()["status"] == "ready"
+
+
+@pytest.mark.parametrize("certainty", ["unknown", "rejected"])
+async def test_human_geometry_failure_preserves_grant_and_allocation(service, runs_kit, scripted_model, certainty):
+    supplier, browser = await setup(service, runs_kit)
+    lease, _ = await bound_run(service, runs_kit, scripted_model, browser)
+    current = await command(service, runs_kit, browser["id"], "takeover", thread_id=lease.thread_id)
+    (grant,) = supplier.grants
+    async with transaction(service.runtime.storage) as session:
+        row = await session.get_one(BrowserRow, browser["id"])
+        epoch = row.observation_epoch
+        row.display_size = {"width": 1280, "height": 800}
+        row.desktop_resize_available = True
+    path = f"{service.api}/browsers/{browser['id']}/geometry"
+    body = {"generation": current["generation"], "episode": current["episode"], "size": {"width": 800, "height": 600}}
+    no_tab = await service.client.post(path, json={**body, "mode": "viewport"})
+    assert no_tab.status_code == 409 and "browser_selection_missing" in no_tab.text
+
+    async def display_geometry(state, size=None, *, controller=None):
+        if size is None:
+            return BrowserSize(width=1280, height=800), True
+        assert controller.grant_id == grant and controller.episode == current["episode"]
+        raise BrowserProviderError("test_failure", certainty=certainty)
+
+    supplier.display_geometry = display_geometry
+    failure = await service.client.post(path, json={**body, "mode": "desktop"})
+    reason = "browser_geometry_unconfirmed" if certainty == "unknown" else "browser_geometry_refused"
+    assert failure.status_code == 409 and reason in failure.text
+    assert supplier.grants == {grant}
+    async with transaction(service.runtime.storage) as session:
+        row = await session.get_one(BrowserRow, browser["id"])
+        assert row.status == "ready" and row.control == "human"
+        assert row.claim_id is None and row.claim_until is None
+        assert row.observation_epoch == epoch + (certainty == "unknown")
+        assert (row.display_size is None) == (certainty == "unknown")
+    supplier.display_geometry = AsyncMock(return_value=(BrowserSize(width=800, height=600), True))
+    resized = await service.client.post(path, json={**body, "mode": "desktop"})
+    assert resized.status_code == 200 and resized.json()["result"]["status"] == "ok"
+    handed_back = await command(service, runs_kit, browser["id"], "handback")
+    assert handed_back["control"] == "automation" and grant in supplier.revoked
+
+
+@pytest.mark.parametrize("completion", ["expired", "handback"])
+async def test_human_geometry_fences_late_completion(service, runs_kit, scripted_model, completion):
+    supplier, browser = await setup(service, runs_kit)
+    lease, _ = await bound_run(service, runs_kit, scripted_model, browser)
+    control_state = await command(service, runs_kit, browser["id"], "takeover", thread_id=lease.thread_id)
+    original = BrowserSize(width=1280, height=800)
+    measured = BrowserSize(width=800, height=600)
+
+    async def display_geometry(state, size=None, *, controller=None):
+        if size is None:
+            return original, True
+        if completion == "expired":
+            async with transaction(service.runtime.storage) as session:
+                row = await session.get_one(BrowserRow, browser["id"])
+                row.claim_until = (await now(session)) - timedelta(seconds=1)
+            await control.reconcile(service.runtime, browser["workspace_id"], browser["id"])
+        else:
+            handed_back = await command(service, runs_kit, browser["id"], "handback")
+            assert handed_back["control"] == "returning"
+        return measured, True
+
+    supplier.display_geometry = display_geometry
+    response = await service.client.post(
+        f"{service.api}/browsers/{browser['id']}/geometry",
+        json={
+            "mode": "desktop",
+            "size": measured.model_dump(),
+            "generation": control_state["generation"],
+            "episode": control_state["episode"],
+        },
+    )
+    assert response.status_code == 409 and "browser_control_changed" in response.text
+    if completion == "handback":
+        supplier.display_geometry = AsyncMock(side_effect=TimeoutError)
+        await control.reconcile(service.runtime, browser["workspace_id"], browser["id"])
+    async with transaction(service.runtime.storage) as session:
+        row = await session.get_one(BrowserRow, browser["id"])
+        assert row.display_size == (None if completion == "expired" else measured.model_dump())
+        assert row.control == ("human" if completion == "expired" else "automation")
+
+
+async def test_lifecycle_inspect_does_not_erase_expired_controller_claim(service, runs_kit, scripted_model):
+    supplier, browser = await setup(service, runs_kit)
+    lease, _ = await bound_run(service, runs_kit, scripted_model, browser)
+    await command(service, runs_kit, browser["id"], "takeover", thread_id=lease.thread_id)
+    token = new_object_id("bclaim")
+    async with transaction(service.runtime.storage) as session:
+        row = await session.get_one(BrowserRow, browser["id"])
+        row.claim_id, row.claim_until = token, (await now(session)) - timedelta(seconds=1)
+        epoch = row.observation_epoch
+    await lifecycle.reconcile(service.runtime, browser["workspace_id"], browser["id"], inspect_ready=True)
+    async with transaction(service.runtime.storage) as session:
+        row = await session.get_one(BrowserRow, browser["id"])
+        assert row.claim_id == token and row.observation_epoch == epoch
+    await control.reconcile(service.runtime, browser["workspace_id"], browser["id"])
+    async with transaction(service.runtime.storage) as session:
+        row = await session.get_one(BrowserRow, browser["id"])
+        assert row.claim_id is None and row.claim_until is None
+        assert row.status == "ready" and row.control == "human" and row.observation_epoch == epoch + 1
+    assert supplier.grants
 
 
 async def test_takeover_drains_and_coalesces_only_blocked_calls(service, runs_kit, scripted_model):

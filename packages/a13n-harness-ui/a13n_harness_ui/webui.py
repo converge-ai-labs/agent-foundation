@@ -71,7 +71,6 @@ from a13n_harness_ui.browser import (
     BrowserHandbackRequest,
     BrowserRuntimeState,
     BrowserState,
-    BrowserViewportRequest,
 )
 from a13n_harness_ui.browser_capture import WindowPreview
 from a13n_harness_ui.browser_setup import BrowserScan, BrowserSetup
@@ -1411,14 +1410,6 @@ def create_webui(
     )
     async def reset_browser(thread_id: str, request: Request) -> BrowserState:
         return await app().reset_browser(thread_id, await _document(request, BrowserCommand))
-
-    @server.post(
-        "/api/threads/{thread_id}/browser/viewport",
-        response_model=BrowserState,
-        openapi_extra=_body(BrowserViewportRequest),
-    )
-    async def resize_browser(thread_id: str, request: Request) -> BrowserState:
-        return await app().resize_browser(thread_id, await _document(request, BrowserViewportRequest))
 
     @server.post(
         "/api/threads/{thread_id}/browser/geometry",
