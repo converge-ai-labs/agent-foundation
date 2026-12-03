@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import os
 import subprocess
 import sys
@@ -377,7 +378,8 @@ async def test_transfer_http_scope_ranges_cas_and_capture(tmp_path: Path) -> Non
     issue = "/api/host/files/transfers"
     async with asgi_app(tmp_path, configuration_path=configuration, sharing=True) as (api, _):
         features = (await api.get("/api/status")).json()["features"]
-        assert features["host_files"] and features["host_git"] and features["host_terminal"]
+        assert features["host_files"] and features["host_git"]
+        assert features["host_terminal"] is (os.name == "posix")
         thread = await api.post("/api/threads", json={})
         assert thread.status_code == 200, thread.text
         prefix = f"/api/threads/{thread.json()['thread_id']}"
@@ -544,10 +546,23 @@ async def test_transfer_listener_closes_open_file_on_real_client_disconnect(
                 },
             )
             assert access.status_code == 200, access.text
-            with fail_after(10):
-                async with api.stream("GET", access.json()["url"]) as response:
-                    assert response.status_code == 200
-                    assert (await anext(response.aiter_bytes()))[:1] == b"a"
-                    await reading_next.wait()
+        endpoint = urlsplit(origin)
+        assert endpoint.hostname is not None and endpoint.port is not None
+        with fail_after(10):
+            reader, writer = await asyncio.open_connection(endpoint.hostname, endpoint.port)
+            try:
+                writer.write(f"GET {access.json()['url']} HTTP/1.1\r\nHost: {endpoint.netloc}\r\n\r\n".encode("ascii"))
+                await writer.drain()
+                headers = await reader.readuntil(b"\r\n\r\n")
+                assert headers.startswith(b"HTTP/1.1 200 ")
+                assert await reader.readexactly(FILE_CHUNK_BYTES) == b"a" * FILE_CHUNK_BYTES
+                await reading_next.wait()
+                # Send FIN while the response is still incomplete. Closing a socket
+                # with unread response bytes can cause an abortive reset on Windows.
+                writer.write_eof()
+                assert await reader.read() == b""
                 await closed.wait()
-            assert isinstance(interrupted, FileStream) and interrupted.stream.closed
+            finally:
+                writer.close()
+                await writer.wait_closed()
+        assert isinstance(interrupted, FileStream) and interrupted.stream.closed
