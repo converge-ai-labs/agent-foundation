@@ -1,4 +1,5 @@
 import json
+from math import inf
 from pathlib import Path
 
 import anyio
@@ -130,6 +131,8 @@ async def test_unavailable_account_has_structured_error(tmp_path: Path, monkeypa
 
 
 async def test_workspace_uses_only_selected_project_or_saved_thread_scope(tmp_path, monkeypatch):
+    # Exercise scope selection independently of the best-effort lookup deadline.
+    monkeypatch.setattr("a13n_harness_ui.app._DICTATION_REFERENCE_SECONDS", inf)
     config = _write_configuration(tmp_path)
     with config.open("a") as stream:
         stream.write("dictation: {backend: codex}\n")
@@ -146,7 +149,8 @@ async def test_workspace_uses_only_selected_project_or_saved_thread_scope(tmp_pa
     captured = []
 
     async def transcribe(request, *args, reference, **kwargs):
-        captured.append(json.loads(await reference())["workspace_context"])
+        with anyio.fail_after(10):
+            captured.append(json.loads(await reference())["workspace_context"])
         return DictationResult(text="ok")
 
     monkeypatch.setattr("a13n_harness_ui.app.transcribe_subscription", transcribe)

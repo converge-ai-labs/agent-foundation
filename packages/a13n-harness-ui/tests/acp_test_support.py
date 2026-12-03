@@ -153,9 +153,18 @@ class Rpc:
         await self.send_bytes(json.dumps(msg).encode() + b"\n")
 
     async def receive(self):
-        line = await asyncio.wait_for(self.reader.readline(), 45)
-        assert line, "Unexpected EOF on the ACP pipe"
-        return json.loads(line)
+        # The reader's backpressure limit can be smaller than one ACP frame.
+        frame = bytearray()
+        async with asyncio.timeout(45):
+            while True:
+                try:
+                    frame.extend(await self.reader.readuntil(b"\n"))
+                except asyncio.LimitOverrunError as error:
+                    frame.extend(await self.reader.readexactly(error.consumed))
+                except asyncio.IncompleteReadError as error:
+                    raise AssertionError("Unexpected EOF on the ACP pipe") from error
+                else:
+                    return json.loads(frame)
 
     async def response(self, id):
         frames = []

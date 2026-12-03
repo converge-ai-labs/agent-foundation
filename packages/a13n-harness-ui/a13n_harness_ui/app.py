@@ -460,6 +460,8 @@ from a13n_harness_ui.tool_executions import ToolExecutions, execution_view
 from a13n_harness_ui.voice import VoiceController
 from a13n_harness_ui.web_push import WebPush
 
+_DICTATION_REFERENCE_SECONDS = 0.1
+
 
 @dataclass(frozen=True, slots=True)
 class HarnessUiIntegrations:
@@ -779,7 +781,7 @@ class HarnessUiApp:
         directories: list[str] = []
         try:
             # A single budget covers the optional scope lookup and the local filesystem.
-            with move_on_after(0.1):
+            with move_on_after(_DICTATION_REFERENCE_SECONDS):
                 default_environment = None
                 if request.thread_id is not None:
                     thread = await self._dictation_thread(request.thread_id)

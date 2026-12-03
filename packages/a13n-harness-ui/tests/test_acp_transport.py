@@ -329,35 +329,34 @@ from pydantic_ai.models.wrapper import WrapperModel
 
 acp_server.CodexRequestModel = FunctionModel
 original = RootCheckpointCapability._checkpoint
+reported = set()
+
+def report(event):
+    if event in reported:
+        return
+    reported.add(event)
+    barrier.sendall(event + b'\\n')
+    if len(reported) == 2:
+        barrier.shutdown(socket.SHUT_WR)
+        barrier.close()
 
 async def checkpoint(self, ctx, state):
     await original(self, ctx, state)
-    barrier.sendall(b'checkpoint-emitted\\n')
+    report(b'checkpoint-emitted')
 
 async def thinking(messages, info):
     yield {0: DeltaThinkingPart(content='public summary' + 'x' * (256 * 1024), signature='private signature')}
     yield 'final answer'
-    barrier.sendall(b'model-finished\\n')
+    report(b'model-finished')
 
 RootCheckpointCapability._checkpoint = checkpoint
 codex.SubscriptionCodexModel = lambda *a, **kw: WrapperModel(WrapperModel(FunctionModel(stream_function=thinking)))
 """
-    checkpoint_emitted, model_finished = asyncio.Event(), asyncio.Event()
-
-    async def observe(reader, writer):
-        try:
-            while line := await reader.readline():
-                if line == b"checkpoint-emitted\n":
-                    checkpoint_emitted.set()
-                elif line == b"model-finished\n":
-                    model_finished.set()
-        finally:
-            writer.close()
-            await writer.wait_closed()
-
     # A separate loopback channel also works on Windows, where the child does not inherit pass_fds.
-    async with await asyncio.start_server(observe, "127.0.0.1", 0) as barrier:
-        (listener,) = barrier.sockets
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        listener.setblocking(False)
         bootstrap = f"import socket\nbarrier = socket.create_connection({listener.getsockname()!r})\n"
         async with _agent(path, tmp_path, hooks=bootstrap + hooks, discard_stdout=True) as rpc:
             await rpc.send("session/new", id=2, cwd=str(tmp_path), mcpServers=[])
@@ -369,9 +368,19 @@ codex.SubscriptionCodexModel = lambda *a, **kw: WrapperModel(WrapperModel(Functi
                 prompt=[{"type": "text", "text": "think"}],
                 _meta={PROFILE: {"inputIds": ["initial"]}},
             )
+            # Observe both milestones and EOF before allowing the child to exit.
             async with asyncio.timeout(20):
-                await checkpoint_emitted.wait()
-                await model_finished.wait()
+                peer, _ = await asyncio.get_running_loop().sock_accept(listener)
+                with peer:
+                    reader, writer = await asyncio.open_connection(sock=peer)
+                    try:
+                        assert sorted((await reader.read()).splitlines()) == [b"checkpoint-emitted", b"model-finished"]
+                    finally:
+                        writer.close()
+                        await writer.wait_closed()
+            # Release stdout backpressure and finish the prompt before closing stdin.
+            reply, _ = await rpc.response(3)
+            assert reply["result"]["stopReason"] == "end_turn", reply
 
 
 @pytest.mark.anyio
