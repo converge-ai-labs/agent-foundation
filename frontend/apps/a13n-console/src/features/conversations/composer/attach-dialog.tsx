@@ -57,6 +57,7 @@ export function AttachDialog({
           variant="ghost"
           size="icon-sm"
           disabled={disabled}
+          loading={uploading}
           aria-label={imageTypes ? t("Attach image") : t("Attach file or URL")}
         >
           {imageTypes ? (

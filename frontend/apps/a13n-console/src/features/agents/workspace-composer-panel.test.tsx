@@ -1,5 +1,6 @@
 import {
   cleanup,
+  fireEvent,
   render,
   screen,
   waitFor,
@@ -61,6 +62,10 @@ it("keeps drafts and retries the first submission in place, then continues and e
   let first = true;
   api.POST.mockImplementation(async (path: string) => {
     if (path.endsWith("agent-composer")) return { data: { id: "ap_composer" } };
+    if (path.endsWith("/uploads"))
+      return { data: { upload_id: "upload_1", filename: "schedule.png" } };
+    if (path.endsWith("/assets"))
+      return { data: { id: "asset_1", name: "schedule.png" } };
     if (first) {
       first = false;
       throw new Error("Connection lost");
@@ -120,6 +125,16 @@ it("keeps drafts and retries the first submission in place, then continues and e
   });
   await user.keyboard("{Escape}");
   await user.type(input, "When did this schedule run?");
+  const image = new File(["screenshot"], "schedule.png", { type: "image/png" });
+  const nativePaste = fireEvent.paste(input, {
+    clipboardData: {
+      files: [],
+      getData: () => "Accompanying text",
+      items: [{ kind: "file", type: image.type, getAsFile: () => image }],
+    },
+  });
+  expect(nativePaste).toBe(true);
+  await panel.findByText("schedule.png");
   await user.click(panel.getByRole("button", { name: "Close" }));
   await user.click(open);
   expect((input as HTMLTextAreaElement).value).toBe(
@@ -139,6 +154,10 @@ it("keeps drafts and retries the first submission in place, then continues and e
     "When did this schedule run?\n\nConsole reference: " +
       JSON.stringify(reference),
   );
+  expect(starts[0]![1].body.input.content[1]).toEqual({
+    type: "asset",
+    asset_id: "asset_1",
+  });
   await user.click(panel.getByRole("button", { name: "Remove reference" }));
   await user.type(input, "Continue");
   await user.click(send);
