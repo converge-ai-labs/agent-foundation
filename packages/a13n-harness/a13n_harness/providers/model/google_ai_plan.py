@@ -8,6 +8,7 @@ from pydantic import Field, model_validator
 
 from ..authentication import Authentication, CredentialMode
 from .definition import GoogleAIPlanModelOAuth, ModelProviderDefinition
+from .oauth.google_ai_plan import GoogleAIPlanClient
 from .types import ProviderConfiguration
 
 if TYPE_CHECKING:
@@ -24,6 +25,7 @@ MODEL_SUGGESTIONS = (
     ("gemini-4-neon", "Gemini 4 Neon"),
     ("gemini-4-carbon", "Gemini 4 Carbon"),
     ("gemini-3.5-flash-lite", "Gemini 3.5 Flash-Lite"),
+    ("gemini-flash-lite-latest", "Gemini Flash-Lite Latest"),
 )
 
 
@@ -50,8 +52,8 @@ DEFINITION = ModelProviderDefinition(
     type="google_ai_plan",
     display_name="Google AI Plan",
     configuration_model=Config,
-    credential_model=None,
-    authentication=Authentication(mode=CredentialMode.forbidden),
+    credential_model=GoogleAIPlanClient,
+    authentication=Authentication(mode=CredentialMode.optional),
     supported_model_apis=("google.interactions",),
     oauth=GoogleAIPlanModelOAuth(build_provider=_provider),
     endpoint=BASE_URL,

@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import os
 import re
 import secrets
 from collections.abc import Mapping
@@ -17,7 +18,7 @@ from urllib.parse import parse_qsl, urlsplit
 import httpx2
 import jwt
 from cryptography.hazmat.primitives.asymmetric import ec
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, SecretStr, ValidationError
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, SecretStr, ValidationError, field_validator
 
 from .flow import OAuthFlow, append_query, expiry, no_auth, positive_integer, required_string
 from .models import CredentialRefreshError, ModelAuthenticationError
@@ -90,14 +91,53 @@ class DPoPKey(BaseModel):
 class GoogleAIPlanClient(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
-    client_id: str = Field(min_length=1, max_length=256)
-    client_secret: SecretStr = Field(repr=False)
+    client_id: str = Field(min_length=1, max_length=256, title="Client ID")
+    client_secret: SecretStr = Field(min_length=1, max_length=1024, repr=False, title="Client secret")
+
+    @field_validator("client_id")
+    @classmethod
+    def _validate_client_id(cls, value: str) -> str:
+        if not _registration_value(value, limit=256):
+            raise ValueError("Enter a valid OAuth client ID without spaces.")
+        return value
+
+    @field_validator("client_secret")
+    @classmethod
+    def _validate_client_secret(cls, value: SecretStr) -> SecretStr:
+        if not _registration_value(value.get_secret_value(), limit=1024):
+            raise ValueError("Enter a valid OAuth client secret without spaces.")
+        return value
+
+    @property
+    def binding(self) -> str:
+        """Identify the full registration within the private OAuth store."""
+        return _sha256(json.dumps([self.client_id, self.client_secret.get_secret_value()]))
 
     @classmethod
     def configured(cls, client_id: str | None, client_secret: str | None) -> Self:
-        if not client_id or not client_secret or not client_id.strip() or not client_secret.strip():
+        if not _registration_value(client_id, limit=256) or not _registration_value(client_secret, limit=1024):
             raise ModelAuthenticationError(SCHEME, "Configure an approved Google AI Plan OAuth client ID and secret.")
+        assert client_id is not None and client_secret is not None
         return cls(client_id=client_id, client_secret=SecretStr(client_secret))
+
+    @classmethod
+    def from_environment(cls) -> Self:
+        return cls.configured(
+            os.environ.get("A13N_GOOGLE_AI_PLAN_CLIENT_ID"), os.environ.get("A13N_GOOGLE_AI_PLAN_CLIENT_SECRET")
+        )
+
+
+def _registration_value(value: str | None, *, limit: int) -> bool:
+    return bool(
+        value and len(value) <= limit and value.isascii() and value.isprintable() and not any(map(str.isspace, value))
+    )
+
+
+class GoogleAIPlanConsentRequired(ModelAuthenticationError):
+    """The next authorization attempt must open Google's consent screen."""
+
+    def __init__(self) -> None:
+        super().__init__(SCHEME, "Google did not grant full access. Sign in again and approve the Gemini permission.")
 
 
 class GoogleAIPlanCredentials(BaseModel):
@@ -110,8 +150,22 @@ class GoogleAIPlanCredentials(BaseModel):
     access_token: str = Field(min_length=1, repr=False)
     refresh_token: str = Field(min_length=1, repr=False)
     expires_at: AwareDatetime
+    refresh_token_expires_at: AwareDatetime | None = None
     dpop_jwk: DPoPKey = Field(repr=False)
     dpop_nonce: str | None = Field(default=None, repr=False)
+
+    registration_binding: str | None = Field(default=None, repr=False)
+
+    @property
+    def grant_expired(self) -> bool:
+        return self.refresh_token_expires_at is not None and self.refresh_token_expires_at <= datetime.now(UTC)
+
+    def require_active_grant(self) -> None:
+        if self.grant_expired:
+            raise CredentialRefreshError(SCHEME, "Your Google AI Ultra sign-in expired. Sign in again.")
+
+    def matches_registration(self, registration: GoogleAIPlanClient) -> bool:
+        return self.client_id == registration.client_id and self.registration_binding == registration.binding
 
 
 @runtime_checkable
@@ -174,8 +228,10 @@ class GoogleAIPlanFlow(OAuthFlow[GoogleAIPlanCredentials]):
         state: str | None = None,
         code_verifier: str | None = None,
         nonce: str | None = None,
+        request_consent: bool = False,
     ) -> None:
         super().__init__(redirect_uri=validate_redirect_uri(redirect_uri), state=state)
+        self.request_consent = request_consent
         if code_verifier is not None:
             self.code_verifier = code_verifier
         self.nonce = nonce or secrets.token_urlsafe(32)
@@ -196,6 +252,7 @@ class GoogleAIPlanFlow(OAuthFlow[GoogleAIPlanCredentials]):
                 "nonce": self.nonce,
                 "code_challenge": self.code_challenge,
                 "code_challenge_method": "S256",
+                **({"prompt": "consent"} if self.request_consent else {}),
             },
         )
 
@@ -228,9 +285,13 @@ class GoogleAIPlanFlow(OAuthFlow[GoogleAIPlanCredentials]):
             code=code,
         )
         _check_success(response, document)
-        granted = required_string(document, "scope", SCHEME)
-        if QUOTA_SCOPE not in granted.split():
-            raise ModelAuthenticationError(SCHEME, "Google did not grant the AI Plan scope.")
+        refresh_token = document.get("refresh_token")
+        if (
+            not _has_quota_scope(document.get("scope"))
+            or not isinstance(refresh_token, str)
+            or not refresh_token.strip()
+        ):
+            raise GoogleAIPlanConsentRequired()
         subject = await _verified_subject(
             self.http_client, required_string(document, "id_token", SCHEME), self.registration.client_id, self.nonce
         )
@@ -238,10 +299,12 @@ class GoogleAIPlanFlow(OAuthFlow[GoogleAIPlanCredentials]):
             account_id=subject,
             client_id=self.registration.client_id,
             access_token=required_string(document, "access_token", SCHEME),
-            refresh_token=required_string(document, "refresh_token", SCHEME),
+            refresh_token=refresh_token,
             expires_at=_access_expiry(document),
+            refresh_token_expires_at=_refresh_expiry(document),
             dpop_jwk=key,
             dpop_nonce=response.headers.get("DPoP-Nonce"),
+            registration_binding=self.registration.binding,
         )
 
 
@@ -360,6 +423,21 @@ def _check_success(response: httpx2.Response, document: dict[str, object]) -> No
     raise CredentialRefreshError(SCHEME, message)
 
 
+def _has_quota_scope(value: object) -> bool:
+    return isinstance(value, str) and QUOTA_SCOPE in value.split()
+
+
+def _refresh_expiry(document: Mapping[str, object], previous: datetime | None = None) -> datetime | None:
+    if "refresh_token_expires_in" not in document:
+        return previous
+    seconds = document["refresh_token_expires_in"]
+    if (type(seconds) is int and seconds == 0) or seconds == "0":
+        return datetime.now(UTC)
+    return expiry(
+        datetime.now(UTC), positive_integer(seconds, "refresh_token_expires_in", provider=SCHEME), provider=SCHEME
+    )
+
+
 def _date(value: str | None) -> int | None:
     if not value:
         return None
@@ -373,7 +451,8 @@ def _date(value: str | None) -> int | None:
 async def refresh_google_ai_plan(
     registration: GoogleAIPlanClient, http_client: httpx2.AsyncClient, current: GoogleAIPlanCredentials
 ) -> GoogleAIPlanCredentials:
-    if current.client_id != registration.client_id:
+    current.require_active_grant()
+    if not current.matches_registration(registration):
         raise CredentialRefreshError(SCHEME, "The Google client registration changed. Sign in again.")
     nonce, server_time = current.dpop_nonce, None
     for attempt in range(3):
@@ -398,6 +477,8 @@ async def refresh_google_ai_plan(
                 if server_time is not None:
                     continue
         _check_success(response, document)
+        if "scope" in document and not _has_quota_scope(document["scope"]):
+            raise GoogleAIPlanConsentRequired()
         replacement = document.get("refresh_token", current.refresh_token)
         if not isinstance(replacement, str) or not replacement:
             raise CredentialRefreshError(SCHEME, "Google returned an invalid refresh token.")
@@ -408,8 +489,10 @@ async def refresh_google_ai_plan(
                 access_token=required_string(document, "access_token", SCHEME),
                 refresh_token=replacement,
                 expires_at=_access_expiry(document),
+                refresh_token_expires_at=_refresh_expiry(document, current.refresh_token_expires_at),
                 dpop_jwk=current.dpop_jwk,
                 dpop_nonce=new_nonce or nonce,
+                registration_binding=registration.binding,
             )
         except ValidationError:
             raise CredentialRefreshError(SCHEME, "Google returned an invalid refresh token.") from None

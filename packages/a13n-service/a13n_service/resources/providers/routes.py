@@ -163,7 +163,9 @@ async def list_provider_types(kind: ProviderKind, actor: Actor, runtime: Current
 async def model_authorization(
     workspace_id: WorkspaceId, provider_id: str, actor: Actor, runtime: CurrentRuntime
 ) -> AuthorizationStatus:
-    return await oauth.status(runtime.storage, actor, workspace_id, provider_id, keys=runtime.keys)
+    return await oauth.status(
+        runtime.storage, actor, workspace_id, provider_id, keys=runtime.keys, settings=runtime.settings.providers
+    )
 
 
 @router.post("/model-providers/{provider_id}/authorize", response_model=AuthorizationStart)

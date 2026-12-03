@@ -2171,6 +2171,25 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/auth/google-ai-plan/client": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Google Ai Plan Client */
+        get: operations["google_ai_plan_client_api_auth_google_ai_plan_client_get"];
+        /** Put Google Ai Plan Client */
+        put: operations["put_google_ai_plan_client_api_auth_google_ai_plan_client_put"];
+        post?: never;
+        /** Delete Google Ai Plan Client */
+        delete: operations["delete_google_ai_plan_client_api_auth_google_ai_plan_client_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/auth/keys": {
         parameters: {
             query?: never;
@@ -7200,6 +7219,16 @@ export interface components {
              * @default 0
              */
             usage_output_base?: number;
+        };
+        /** GoogleAIPlanClientStatus */
+        GoogleAIPlanClientStatus: {
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "stored" | "deployment" | "unconfigured";
+            /** Client Id */
+            client_id?: string | null;
         };
         /**
          * GrantAccess
@@ -12929,6 +12958,16 @@ export interface components {
              */
             redeem_request_id: string;
         };
+        /** GoogleAIPlanClient */
+        GoogleAIPlanClient: {
+            /** Client ID */
+            client_id: string;
+            /**
+             * Client secret
+             * Format: password
+             */
+            client_secret: string;
+        };
         /** ApiKeyInput */
         ApiKeyInput: {
             credential_ref: components["schemas"]["ResourceId"];
@@ -17436,6 +17475,70 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    google_ai_plan_client_api_auth_google_ai_plan_client_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GoogleAIPlanClientStatus"];
+                };
+            };
+        };
+    };
+    put_google_ai_plan_client_api_auth_google_ai_plan_client_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GoogleAIPlanClient"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GoogleAIPlanClientStatus"];
+                };
+            };
+        };
+    };
+    delete_google_ai_plan_client_api_auth_google_ai_plan_client_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GoogleAIPlanClientStatus"];
                 };
             };
         };

@@ -48,10 +48,11 @@ _SKIP_SIGNATURE = "skip_thought_signature_validator"
 _ERROR_BYTES = 64 * 1024
 _EVENT_BYTES = 4 * 1024 * 1024
 _THINKING_LEVELS = {
-    "gemini-4-hydrogen": ("low", "medium", "high", "xhigh"),
-    "gemini-4-neon": ("low", "medium", "high", "xhigh"),
+    "gemini-4-hydrogen": ("low", "medium", "high"),
+    "gemini-4-neon": ("low", "medium", "high"),
     "gemini-4-carbon": ("low", "medium", "high"),
     "gemini-3.5-flash-lite": ("minimal", "low", "medium", "high"),
+    "gemini-flash-lite-latest": ("minimal", "low", "medium", "high"),
 }
 
 
@@ -98,11 +99,16 @@ class GoogleAIPlanError(ModelAPIError):
 
     def __init__(self, model_name: str, status: int, reason: str, *, retryable: bool = False) -> None:
         hint = {
-            "daily_limit": "Daily Google AI Plan quota reached; switch models or wait for quota reset.",
+            "daily_limit": (
+                "Daily Google AI Ultra quota reached for the shared Gemini Flash-Lite pool. "
+                "Switch to a different model family or wait for quota reset."
+                if model_name in {"gemini-3.5-flash-lite", "gemini-flash-lite-latest"}
+                else "Daily Google AI Ultra quota reached; switch models or wait for quota reset."
+            ),
             "model_not_on_plan": "This model is not available on the Google AI Plan.",
             "sign_in": "Google AI Plan authorization is no longer valid. Sign in again.",
             "disabled": "Google AI Plan is unavailable for this application.",
-            "ineligible": "This Google account is not eligible for Google AI Plan access.",
+            "ineligible": "Using the subscription in this app requires an active Google AI Ultra plan.",
             "rate_limit": "Google AI Plan temporarily rate limited this request.",
             "unexpected_response": "Google AI Plan returned an unexpected response.",
         }.get(reason, "Google AI Plan rejected this request.")
@@ -276,6 +282,8 @@ def _payload(
     if level is None and params.thinking:
         level = "medium" if params.thinking is True else params.thinking
     if level is not None:
+        if level == "xhigh":
+            level = "high"
         levels = _THINKING_LEVELS.get(model_name)
         if levels is not None and level not in levels:
             level = levels[0] if level == "minimal" else levels[-1]

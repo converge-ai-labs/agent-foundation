@@ -99,7 +99,7 @@ async def connect(service, monkeypatch, no_task_connection, *, legacy_host=False
         no_task_connection()
         async with short_session(service.runtime.storage) as session:
             row = await session.get(ModelProviderOAuthRow, provider["id"])
-            assert row.pending is None and row.login_claim == start["attempt_id"]
+            assert row.pending_id is None and row.login_claim == start["attempt_id"]
         calls.append(callback)
         return grant(self.ext_agent_host_id)
 
@@ -139,7 +139,12 @@ async def test_provider_login_is_shared_encrypted_and_does_not_change_resource_v
     viewer = principal(service, (service.tenant.workspace_id, "viewer"))
     assert (
         await oauth.status(
-            service.runtime.storage, viewer, service.tenant.workspace_id, provider["id"], keys=service.runtime.keys
+            service.runtime.storage,
+            viewer,
+            service.tenant.workspace_id,
+            provider["id"],
+            keys=service.runtime.keys,
+            settings=service.runtime.settings.providers,
         )
     ).state == "connected"
     with pytest.raises(ServiceError):
@@ -536,7 +541,13 @@ async def test_google_ai_plan_workspace_login_refresh_and_model(service, monkeyp
     from contextlib import asynccontextmanager
 
     from a13n_harness.models.google_ai_plan import GoogleAIPlanModel
-    from a13n_harness.providers.model.oauth.google_ai_plan import DPoPKey, GoogleAIPlanCredentials, GoogleAIPlanFlow
+    from a13n_harness.providers.model.oauth.google_ai_plan import (
+        DPoPKey,
+        GoogleAIPlanClient,
+        GoogleAIPlanConsentRequired,
+        GoogleAIPlanCredentials,
+        GoogleAIPlanFlow,
+    )
     from a13n_service.resources.models import runtime as models_runtime
     from a13n_service.resources.models.service import resolve_model
     from a13n_service.tenancy.authorize import WorkspaceScope
@@ -559,8 +570,8 @@ async def test_google_ai_plan_workspace_login_refresh_and_model(service, monkeyp
     assert missing.status_code == 503 and "approved Google AI Plan OAuth client" in missing.text
     settings = settings.model_copy(
         update={
-            "google_ai_plan_client_id": "fixture-client",
-            "google_ai_plan_client_secret": SecretStr("fixture-secret"),
+            "google_ai_plan_client_id": "deployment-client",
+            "google_ai_plan_client_secret": SecretStr("deployment-secret"),
         }
     )
     monkeypatch.setattr(
@@ -568,11 +579,22 @@ async def test_google_ai_plan_workspace_login_refresh_and_model(service, monkeyp
         "runtime",
         replace(service.runtime, settings=original.model_copy(update={"providers": settings})),
     )
+    registration = GoogleAIPlanClient.configured("fixture-client", "fixture-secret")
+    credential = {"client_id": registration.client_id, "client_secret": "fixture-secret"}
+    provider_etag = (await service.client.get(path)).headers["etag"]
+    bad_pair = await service.client.patch(
+        path, json={"credential": {**credential, "client_id": " "}}, headers={"if-match": provider_etag}
+    )
+    assert bad_pair.status_code == 400 and "fixture-secret" not in bad_pair.text
+    saved = await service.client.patch(path, json={"credential": credential}, headers={"if-match": provider_etag})
+    assert saved.status_code == 200 and saved.json()["credential_configured"]
+    assert "fixture-secret" not in saved.text
     started = await service.client.post(path + "/authorize", json={})
     assert started.status_code == 200, started.text
     start = started.json()
     query = parse_qs(urlsplit(start["authorization_url"]).query)
     assert query["code_challenge_method"] == ["S256"]
+    assert query["client_id"] == [registration.client_id] and "prompt" not in query
     async with short_session(service.runtime.storage) as session:
         row = await session.get(ModelProviderOAuthRow, provider["id"])
         assert row.pending and query["state"][0] not in json.dumps(row.pending)
@@ -582,7 +604,8 @@ async def test_google_ai_plan_workspace_login_refresh_and_model(service, monkeyp
 
     initial = GoogleAIPlanCredentials(
         account_id="fixture-verified-subject",
-        client_id="fixture-client",
+        client_id=registration.client_id,
+        registration_binding=registration.binding,
         access_token="fixture-initial-access",
         refresh_token="fixture-initial-refresh",
         expires_at=datetime.now(UTC),
@@ -593,11 +616,13 @@ async def test_google_ai_plan_workspace_login_refresh_and_model(service, monkeyp
 
     async def exchange(flow, code):
         no_task_connection()
-        assert flow.registration.client_id == initial.client_id
+        assert flow.registration == registration
         async with short_session(service.runtime.storage) as session:
             row = await session.get(ModelProviderOAuthRow, provider["id"])
-            assert row.pending is None and row.login_claim == start["attempt_id"]
+            assert row.pending_id is None and row.login_claim == start["attempt_id"]
         exchanges.append(code)
+        if len(exchanges) == 1:
+            raise GoogleAIPlanConsentRequired()
         return initial
 
     monkeypatch.setattr(GoogleAIPlanFlow, "exchange_code", exchange)
@@ -608,10 +633,29 @@ async def test_google_ai_plan_workspace_login_refresh_and_model(service, monkeyp
     )
     assert bad.status_code == 400 and "fixture-code" not in bad.text
     completed = await service.client.post(path + "/authorization/callback", json=body)
+    assert completed.status_code == 200 and completed.json()["state"] == "reauthentication_required"
+    assert not completed.json()["pending"]
+    assert (await service.client.post(path + "/authorization/callback", json=body)).status_code == 409
+    started = await service.client.post(path + "/authorize", json={})
+    assert started.status_code == 200
+    start = started.json()
+    query = parse_qs(urlsplit(start["authorization_url"]).query)
+    assert query["prompt"] == ["consent"] and "access_type" not in query
+    # Restarting a prompted attempt must retain the consent requirement.
+    restarted = await service.client.post(path + "/authorize", json={})
+    assert restarted.status_code == 200
+    start = restarted.json()
+    query = parse_qs(urlsplit(start["authorization_url"]).query)
+    assert query["prompt"] == ["consent"]
+    body = {
+        "attempt_id": start["attempt_id"],
+        "callback_url": query["redirect_uri"][0] + "?" + urlencode({"code": "fresh-code", "state": query["state"][0]}),
+    }
+    completed = await service.client.post(path + "/authorization/callback", json=body)
     assert completed.status_code == 200, completed.text
     assert completed.json()["subject"] == initial.account_id and "fixture-initial" not in completed.text
     replay = await service.client.post(path + "/authorization/callback", json=body)
-    assert replay.status_code == 409 and exchanges == ["fixture-code"]
+    assert replay.status_code == 409 and exchanges == ["fixture-code", "fresh-code"]
     async with short_session(service.runtime.storage) as session:
         row = await session.get(ModelProviderOAuthRow, provider["id"])
         assert row.tokens and "fixture-initial" not in json.dumps(row.tokens)
@@ -647,6 +691,7 @@ async def test_google_ai_plan_workspace_login_refresh_and_model(service, monkeyp
                 service.tenant.organization_id,
                 settings=settings,
                 client=client,
+                credential=credential,
             )
             for _ in range(2)
         ]
@@ -705,3 +750,45 @@ async def test_google_ai_plan_workspace_login_refresh_and_model(service, monkeyp
         result = await model.request([ModelRequest(parts=[UserPromptPart("Hello")])], None, ModelRequestParameters())
     assert result.usage.input_tokens == 7
     assert responses == [initial]
+
+    async with transaction(service.runtime.storage) as session:
+        row = await session.get(ModelProviderOAuthRow, provider["id"], with_for_update=True)
+        row.tokens = oauth._protect(
+            row,
+            service.runtime.keys,
+            "tokens",
+            rotated.model_copy(update={"refresh_token_expires_at": datetime.now(UTC) - timedelta(seconds=1)}),
+        )
+    expired = await service.client.get(path + "/authorization")
+    assert expired.json()["state"] == "reauthentication_required" and "expired" in expired.json()["message"]
+
+    async def reject_scope(registration, client, current):
+        no_task_connection()
+        raise GoogleAIPlanConsentRequired()
+
+    async with transaction(service.runtime.storage) as session:
+        row = await session.get(ModelProviderOAuthRow, provider["id"], with_for_update=True)
+        row.tokens = oauth._protect(row, service.runtime.keys, "tokens", initial)
+    monkeypatch.setattr(oauth, "refresh_google_ai_plan", reject_scope)
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(lambda _: pytest.fail("Unexpected HTTP"))) as client:
+        source = oauth.GoogleAIPlanCredentialSource(
+            service.runtime.storage,
+            service.runtime.keys,
+            provider["id"],
+            service.tenant.organization_id,
+            registration,
+            client,
+        )
+        with pytest.raises(GoogleAIPlanConsentRequired):
+            await source.current()
+    async with short_session(service.runtime.storage) as session:
+        row = await session.get(ModelProviderOAuthRow, provider["id"])
+        assert row.refresh_blocked and oauth._google_credentials(row, service.runtime.keys) == initial
+    denied = await service.client.get(path + "/authorization")
+    assert denied.json()["state"] == "reauthentication_required" and not denied.json()["pending"]
+
+    cleared = await service.client.patch(path, json={"credential": None}, headers={"if-match": saved.headers["etag"]})
+    assert cleared.status_code == 200 and not cleared.json()["credential_configured"]
+    assert (await service.client.get(path + "/authorization")).json()["state"] == "disconnected"
+    deployment = await service.client.post(path + "/authorize", json={})
+    assert parse_qs(urlsplit(deployment.json()["authorization_url"]).query)["client_id"] == ["deployment-client"]

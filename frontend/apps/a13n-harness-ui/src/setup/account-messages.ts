@@ -10,6 +10,9 @@ const accountMessages = new Set([
   "Imported the existing login. Its refresh grant is still shared with the original CLI; sign in again here if that grant is rejected.",
   "This login was imported from the CLI and its shared refresh grant was rejected. Sign in here to create an independent Harness UI session without affecting the CLI.",
   "The Codex authorization is no longer valid. Sign in again.",
+  "Your Google AI Ultra sign-in expired. Sign in again.",
+  "The Google OAuth client changed. Sign in again.",
+  "The Model Provider requires a new sign-in. Approve all permissions.",
 ]);
 
 export function accountMessage(message: string, t: TFunction): string {
@@ -44,6 +47,18 @@ export function loginMessage(
   }
   if (status.state === "failed" || status.state === "expired") {
     switch (status.error_code) {
+      case "oauth_reauthentication_required":
+        if (status.provider === "google-ai-plan") {
+          if (
+            status.message ===
+            "The Google OAuth client changed. Start a new sign-in."
+          )
+            return t("The Google OAuth client changed. Sign in again.");
+          return t(
+            "Google did not grant full access. Sign in again and approve the Gemini permission.",
+          );
+        }
+        break;
       case "device_authorization_expired":
         return t("Device authorization expired. No fallback was started.");
       case "device_authorization_denied":

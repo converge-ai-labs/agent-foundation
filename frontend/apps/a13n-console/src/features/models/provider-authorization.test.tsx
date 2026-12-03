@@ -186,3 +186,27 @@ it("uses provider-neutral authorization copy for Google AI Plan", async () => {
   expect(callback.getAttribute("placeholder")).toBeNull();
   expect(screen.queryByText(/ChatGPT/)).toBeNull();
 });
+
+it("clears the consumed Google callback and offers fresh consent after a partial grant", async () => {
+  mount(vi.fn(), "manual_callback", "google_ai_plan");
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Authorize" }));
+  const callback = await screen.findByLabelText("Complete callback URL");
+  const status = {
+    state: "reauthentication_required",
+    message:
+      "Google did not grant full access. Sign in again and approve the Gemini permission.",
+  };
+  state.POST.mockResolvedValueOnce({ data: status });
+  state.GET.mockResolvedValue({ data: status });
+  fireEvent.change(callback, {
+    target: {
+      value: "http://127.0.0.1:1457/oauth2callback?code=used&state=first",
+    },
+  });
+  await user.click(screen.getByRole("button", { name: "Complete sign-in" }));
+  expect(await screen.findByText(status.message)).toBeTruthy();
+  expect(screen.queryByLabelText("Complete callback URL")).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Sign in again" }));
+  expect(state.POST.mock.calls[2][0]).toMatch(/\/authorize$/);
+});

@@ -68,6 +68,7 @@ async def open_model(
                 model.provider.location.organization_id,
                 settings=settings,
                 client=client,
+                credential=credential,
             )
         native = await definition.build(
             model.config.model_name,

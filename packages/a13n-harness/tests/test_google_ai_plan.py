@@ -23,6 +23,7 @@ from a13n_harness.providers.model.oauth.google_ai_plan import (
     TOKEN_URL,
     DPoPKey,
     GoogleAIPlanClient,
+    GoogleAIPlanConsentRequired,
     GoogleAIPlanCredentials,
     GoogleAIPlanFlow,
     callback_code,
@@ -101,6 +102,7 @@ async def test_google_login_pkce_oauth_proof_and_verified_subject(bad_subject):
                 "refresh_token": "fixture-refresh",
                 "id_token": id_token,
                 "expires_in": 3600,
+                "refresh_token_expires_in": 1800,
                 "scope": QUOTA_SCOPE,
             },
             headers={"DPoP-Nonce": "initial-server-nonce"},
@@ -118,6 +120,7 @@ async def test_google_login_pkce_oauth_proof_and_verified_subject(bad_subject):
         params = parse_qs(urlsplit(flow.authorization_url()).query)
         assert params["code_challenge"] == [expected_challenge] and params["code_challenge_method"] == ["S256"]
         assert QUOTA_SCOPE in params["scope"][0].split()
+        assert "prompt" not in params and "access_type" not in params
         callback = f"{REDIRECT}?{urlencode({'state': 'fixture-state', 'code': 'fixture-code'})}"
         if bad_subject:
             with pytest.raises(ModelAuthenticationError, match="unverifiable"):
@@ -126,6 +129,13 @@ async def test_google_login_pkce_oauth_proof_and_verified_subject(bad_subject):
             credentials = await flow.exchange_callback(callback)
             assert credentials.account_id == "fixture-subject" and credentials.dpop_nonce == "initial-server-nonce"
             assert "fixture-refresh" not in repr(credentials) and credentials.dpop_jwk.d not in repr(credentials)
+            assert credentials.matches_registration(registration)
+            assert credentials.refresh_token_expires_at is not None
+            assert (
+                timedelta(minutes=29)
+                < credentials.refresh_token_expires_at - datetime.now(UTC)
+                <= timedelta(minutes=30)
+            )
 
 
 @pytest.mark.parametrize(
@@ -154,6 +164,8 @@ async def test_google_refresh_challenge_and_clock_skew_replace_the_entire_grant(
         access_token="old-access",
         refresh_token="old-refresh",
         expires_at=datetime.now(UTC),
+        refresh_token_expires_at=datetime.now(UTC) + timedelta(hours=2),
+        registration_binding=registration.binding,
         dpop_jwk=key,
     )
     attempts = []
@@ -179,6 +191,53 @@ async def test_google_refresh_challenge_and_clock_skew_replace_the_entire_grant(
     assert updated.dpop_jwk == key and updated.account_id == old.account_id
     assert updated.refresh_token == "new-refresh" and updated.dpop_nonce == "latest"
     assert updated.expires_at > datetime.now(UTC) + timedelta(minutes=30)
+    assert updated.refresh_token_expires_at == old.refresh_token_expires_at
+
+
+@pytest.mark.parametrize("incomplete", [{"scope": "openid"}, {"refresh_token": None}])
+async def test_google_incomplete_grant_requires_fresh_consent(incomplete):
+    registration = GoogleAIPlanClient.configured("fixture-client", "fixture-secret")
+    calls = []
+
+    def server(request):
+        calls.append(request)
+        return httpx2.Response(200, json={"scope": QUOTA_SCOPE, "refresh_token": "fixture-refresh", **incomplete})
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(server)) as client:
+        initial = GoogleAIPlanFlow(registration, client, redirect_uri=REDIRECT)
+        with pytest.raises(GoogleAIPlanConsentRequired):
+            await initial.exchange_code("fixture-code")
+        fresh = GoogleAIPlanFlow(registration, client, redirect_uri=REDIRECT, request_consent=True)
+        fields = parse_qs(urlsplit(fresh.authorization_url()).query)
+        assert fields["prompt"] == ["consent"] and "access_type" not in fields and fresh.state != initial.state
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("failure", ["expiry", "scope", "changed-secret"])
+async def test_google_refresh_refuses_expiry_scope_downgrade_and_registration_change(failure):
+    current_client = GoogleAIPlanClient.configured("fixture-client", "fixture-secret")
+    current = GoogleAIPlanCredentials(
+        account_id="fixture-account",
+        client_id=current_client.client_id,
+        registration_binding=current_client.binding,
+        access_token="fixture-access",
+        refresh_token="fixture-refresh",
+        expires_at=datetime.now(UTC) + timedelta(hours=1),
+        refresh_token_expires_at=datetime.now(UTC) + timedelta(seconds=-10 if failure == "expiry" else 10),
+        dpop_jwk=DPoPKey.generate(),
+    )
+    if failure == "changed-secret":
+        current_client = GoogleAIPlanClient.configured(current_client.client_id, "rotated-secret")
+    calls = []
+
+    def server(request):
+        calls.append(request)
+        return httpx2.Response(200, json={"scope": "openid email", "access_token": "downgraded-token"})
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(server)) as client:
+        with pytest.raises(GoogleAIPlanConsentRequired if failure == "scope" else ModelAuthenticationError):
+            await refresh_google_ai_plan(current_client, client, current)
+    assert len(calls) == (1 if failure == "scope" else 0)
 
 
 def _frame(kind: str, **fields) -> str:
@@ -238,7 +297,7 @@ async def test_google_stream_multimodal_thinking_usage_and_signed_tool_replay():
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(server)) as client:
         model = GoogleAIPlanModel(MODEL, provider=GoogleAIPlanProvider(client, auth=auth))
         with override_allow_model_requests(True):
-            response = await model.request([prompt], {"thinking": "high"}, parameters)
+            response = await model.request([prompt], {"thinking": "xhigh"}, parameters)
             assert response.finish_reason == "tool_call" and response.provider_response_id == "response"
             assert response.usage.input_tokens == 20 and response.usage.output_tokens == 7
             assert response.usage.cache_read_tokens == 3
@@ -352,3 +411,31 @@ async def test_google_does_not_retry_truncated_model_stream():
         with override_allow_model_requests(True), pytest.raises(ModelAPIError, match=r"before interaction\.completed"):
             await model.request([ModelRequest(parts=[UserPromptPart("Hello")])], None, ModelRequestParameters())
     assert attempts == 1
+
+
+async def test_flash_lite_alias_maps_thinking_and_reports_shared_pool():
+    from a13n_harness.providers.model.google_ai_plan import MODEL_SUGGESTIONS
+
+    models = ("gemini-3.5-flash-lite", "gemini-flash-lite-latest")
+    assert tuple(key for key, _ in MODEL_SUGGESTIONS)[-2:] == models
+    calls = []
+
+    def server(request):
+        payload = json.loads(request.content)
+        assert payload["generation_config"]["thinking_level"] == "high"
+        calls.append(payload["model"])
+        return httpx2.Response(429, json={"error": {"message": "rate limit exceeded (limit: 8 requests per day)"}})
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(server)) as client:
+        for key in models:
+            model = GoogleAIPlanModel(
+                key, provider=GoogleAIPlanProvider(client, auth=httpx2.BasicAuth("fixture", "fixture"))
+            )
+            with (
+                override_allow_model_requests(True),
+                pytest.raises(GoogleAIPlanError, match="shared Gemini Flash-Lite pool"),
+            ):
+                await model.request(
+                    [ModelRequest(parts=[UserPromptPart("hello")])], {"thinking": "xhigh"}, ModelRequestParameters()
+                )
+    assert calls == list(models)
