@@ -467,7 +467,7 @@ def test_builtin_guidance_dependencies_are_tool_names() -> None:
         WorkingStateCapability,
         WorkingStateConfiguration,
     )
-    from a13n_harness.capabilities.browser import _BROWSER_GUIDANCE, BrowserBackend, BrowserUseCapability
+    from a13n_harness.capabilities.browser import BrowserBackend, BrowserUseCapability
     from a13n_harness.context import AgentContext
     from a13n_harness.environment import EnvironmentAction
     from a13n_harness.toolsets.computer import _COMPUTER_GUIDANCE, ComputerToolset
@@ -483,9 +483,10 @@ def test_builtin_guidance_dependencies_are_tool_names() -> None:
     from .memory_helpers import FakeFileStore, FakeRecordStore
 
     all_actions = frozenset(EnvironmentAction)
-    browser = BrowserUseCapability(AsyncMock(spec=BrowserBackend)).get_toolset()
+    browser_capability = BrowserUseCapability(AsyncMock(spec=BrowserBackend))
+    browser = browser_capability.get_toolset()
     assert isinstance(browser, FunctionToolset)
-    assert set(browser.tools).issuperset(_BROWSER_GUIDANCE.referenced_tools)
+    assert set(browser.tools).issuperset(browser_capability._guidance().referenced_tools)
     memory_files = FileMemoryCapability([FileMount("files", FakeFileStore(), "write")]).get_toolset()
     memory_records = RecordMemoryCapability([RecordMount("records", FakeRecordStore(), "write")]).get_toolset()
     configuration = WorkingStateConfiguration()

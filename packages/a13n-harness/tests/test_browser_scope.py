@@ -389,9 +389,10 @@ async def test_shared_page_switch_expires_references_and_requires_own_observatio
     second = await shared.observe()
     assert first.revision != second.revision
     assert "old" not in page.elements and page.visual is None
-    # Another binding's observation cannot authorize untargeted keyboard input.
+    # Observing may read geometry; the rejected input must not send any new CDP commands.
+    observation_calls = list(browser.client.send_raw.await_args_list)
     assert "Observe" in await owner.interact(Press(kind="press", key="Enter"))
-    browser.client.send_raw.assert_not_awaited()
+    assert browser.client.send_raw.await_args_list == observation_calls
     third = await owner.observe()
     assert third.revision != second.revision
     assert not page.requires_observation
