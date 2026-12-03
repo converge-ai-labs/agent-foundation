@@ -1115,6 +1115,8 @@ def load_settings(path: Path | None = None, *, extensions: Mapping[str, type[Sec
     for name, value in os.environ.items():
         if not name.startswith("A13N_") or name in {
             "A13N_SETTINGS_FILE",
+            "A13N_GOOGLE_AI_PLAN_CLIENT_ID",
+            "A13N_GOOGLE_AI_PLAN_CLIENT_SECRET",
             OUTBOUND_TLS_VERIFY_ENV,
             FORWARD_CONTEXT_HEADERS_ENV,
         }:
@@ -1130,6 +1132,13 @@ def load_settings(path: Path | None = None, *, extensions: Mapping[str, type[Sec
             section[parts[1]] = value.strip() == "true"
         else:
             section[parts[1]] = value
+    # Shared Harness defaults only supply a complete deployment registration; do not mix sources.
+    provider_settings = values.get("providers", {})
+    google_fields = ("google_ai_plan_client_id", "google_ai_plan_client_secret")
+    if isinstance(provider_settings, dict) and not any(field in provider_settings for field in google_fields):
+        for field in google_fields:
+            if (value := os.environ.get(f"A13N_{field.upper()}")) is not None:
+                values.setdefault("providers", {})[field] = value
     unknown = set(values) - known - set(extensions)
     if unknown:
         raise ValueError(f"Unknown Service settings sections: {sorted(unknown)}")

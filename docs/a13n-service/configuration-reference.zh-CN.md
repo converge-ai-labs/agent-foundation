@@ -319,6 +319,9 @@ description: Service 设置的每个字段，及其环境变量、类型、范�
 | `providers.response_bytes`                | `A13N_PROVIDERS__RESPONSE_BYTES`                             | 整数                                                   | minimum=65536; maximum=268435456; default=16777216            |
 | `providers.chatgpt_client_id`             | `A13N_PROVIDERS__CHATGPT_CLIENT_ID`                          | 字符串或 null                                          | minLength=1; maxLength=256; default=null                      |
 | `providers.chatgpt_redirect_uri`          | `A13N_PROVIDERS__CHATGPT_REDIRECT_URI`                       | 字符串                                                 | maxLength=2048; default="http://127.0.0.1:1456/auth/callback" |
+| `providers.google_ai_plan_client_id`      | `A13N_PROVIDERS__GOOGLE_AI_PLAN_CLIENT_ID`                   | 字符串或 null                                          | minLength=1; maxLength=256; default=null                      |
+| `providers.google_ai_plan_client_secret`  | `A13N_PROVIDERS__GOOGLE_AI_PLAN_CLIENT_SECRET`               | 字符串或 null                                          | format="password"; default=null                               |
+| `providers.google_ai_plan_redirect_uri`   | `A13N_PROVIDERS__GOOGLE_AI_PLAN_REDIRECT_URI`                | 字符串                                                 | default="http://127.0.0.1:1457/oauth2callback"                |
 
 ## `connector_events`
 

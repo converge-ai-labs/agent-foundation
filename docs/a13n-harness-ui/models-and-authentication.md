@@ -127,6 +127,12 @@ Harness UI skips accounts that require reauthentication when routing requests. I
 
 Run `a13n-harness-ui login copilot`, open the printed GitHub verification URL, and enter the device code. No custom OAuth App registration is required. Use `route: github-copilot:<model-id>` with `authentication: {kind: copilot_subscription}`.
 
+### Google AI Plan subscription
+
+In **Settings → Accounts & API keys → Subscription accounts**, open the Google AI Plan setup, add your Google-approved OAuth client ID and secret, then connect an account with an active Google AI Ultra subscription. For a remote Host, choose manual callback and paste the full loopback URL from the browser. The stored pair takes priority over the Host defaults `A13N_GOOGLE_AI_PLAN_CLIENT_ID` and `A13N_GOOGLE_AI_PLAN_CLIENT_SECRET`; **Clear saved client** restores those defaults if they are set.
+
+If Google reports incomplete consent or your sign-in expires, start a new sign-in and approve the Gemini permission. The Flash-Lite aliases share a quota pool. The connection never falls back to a paid Gemini API key. Review the [Unpaid Services terms](https://aistudio.google.com/docs/terms#unpaid-services) before sending sensitive data.
+
 ### Account store locations
 
 Credentials and subscription groups (`subscription_groups/*.yaml`) live under your Harness UI state directory (`~/.a13n-harness-ui/` by default) with owner-only file permissions. Never put raw API keys or OAuth tokens into YAML files.

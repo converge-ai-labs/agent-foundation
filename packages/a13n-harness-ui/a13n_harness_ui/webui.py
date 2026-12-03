@@ -179,6 +179,7 @@ from a13n_harness_ui.model_authoring import (
 )
 from a13n_harness_ui.model_catalog import ModelCatalogSnapshot
 from a13n_harness_ui.model_controls import ModelControlSelection
+from a13n_harness_ui.model_providers.google_ai_plan import GoogleAIPlanClient, GoogleAIPlanClientStatus
 from a13n_harness_ui.notification_origin import browser_submission
 from a13n_harness_ui.page_presence import (
     PRESENCE_REFRESH_SECONDS,
@@ -2022,6 +2023,22 @@ def create_webui(
     @server.get("/api/agents/{agent_id}/tool-search", response_model=AgentToolSearchView)
     async def agent_tool_search(agent_id: str) -> AgentToolSearchView:
         return await app().inspect_agent_tool_search(agent_id)
+
+    @server.get("/api/auth/google-ai-plan/client", response_model=GoogleAIPlanClientStatus)
+    async def google_ai_plan_client() -> GoogleAIPlanClientStatus:
+        return await app().google_ai_plan_client_status()
+
+    @server.put(
+        "/api/auth/google-ai-plan/client",
+        response_model=GoogleAIPlanClientStatus,
+        openapi_extra=_body(GoogleAIPlanClient),
+    )
+    async def put_google_ai_plan_client(request: Request) -> GoogleAIPlanClientStatus:
+        return await app().update_google_ai_plan_client(await _document(request, GoogleAIPlanClient))
+
+    @server.delete("/api/auth/google-ai-plan/client", response_model=GoogleAIPlanClientStatus)
+    async def delete_google_ai_plan_client() -> GoogleAIPlanClientStatus:
+        return await app().update_google_ai_plan_client(None)
 
     @server.get("/api/auth/keys", response_model=tuple[ApiKeyStatus, ...])
     async def api_keys() -> tuple[ApiKeyStatus, ...]:

@@ -21,6 +21,7 @@ from a13n_harness.providers.model.oauth.chatgpt import (
 from a13n_harness.providers.model.oauth.google_ai_plan import (
     LOGIN_TIMEOUT,
     GoogleAIPlanClient,
+    GoogleAIPlanConsentRequired,
     GoogleAIPlanCredentials,
     GoogleAIPlanFlow,
     callback_code,
@@ -32,7 +33,7 @@ from a13n_harness.providers.model.oauth.google_ai_plan import (
 from a13n_harness.providers.model.oauth.models import ModelAuthenticationError
 from a13n_harness.providers.model.openai_chatgpt import Config
 from anyio import CancelScope, fail_after, sleep
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, TypeAdapter
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, SecretStr, TypeAdapter
 from pydantic_ai.exceptions import UserError
 from pydantic_ai.providers.openai_chatgpt import OpenAIChatGPTCredentials, OpenAIChatGPTCredentialSource
 from sqlalchemy import select
@@ -68,21 +69,25 @@ class GoogleAuthorization(BaseModel):
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
     client_id: str
+    registration_binding: str | None = Field(default=None, repr=False)
     redirect_uri: str
     state: str = Field(repr=False)
     code_verifier: str = Field(repr=False)
     nonce: str = Field(repr=False)
     expires_at: datetime
+    request_consent: bool = False
 
     @classmethod
     def capture(cls, flow: GoogleAIPlanFlow, flow_seconds: int) -> GoogleAuthorization:
         return cls(
             client_id=flow.registration.client_id,
+            registration_binding=flow.registration.binding,
             redirect_uri=flow.redirect_uri,
             state=flow.state,
             code_verifier=flow.code_verifier,
             nonce=flow.nonce,
             expires_at=datetime.now(UTC) + timedelta(seconds=min(LOGIN_TIMEOUT, flow_seconds)),
+            request_consent=flow.request_consent,
         )
 
     def flow(self, registration: GoogleAIPlanClient, client: httpx2.AsyncClient) -> GoogleAIPlanFlow:
@@ -96,7 +101,9 @@ class GoogleAuthorization(BaseModel):
         )
 
 
-def _google_registration(settings: Providers) -> GoogleAIPlanClient:
+def _google_registration(settings: Providers, credential: JsonValue = None) -> GoogleAIPlanClient:
+    if credential is not None:
+        return GoogleAIPlanClient.model_validate(credential)
     secret = settings.google_ai_plan_client_secret
     try:
         return GoogleAIPlanClient.configured(
@@ -108,6 +115,27 @@ def _google_registration(settings: Providers) -> GoogleAIPlanClient:
             "Configure an approved Google AI Plan OAuth client ID and secret.",
             {"dependency": "model_oauth"},
         ) from None
+
+
+def _provider_google_registration(provider: ModelProviderRow, keys: KeyRing, settings: Providers) -> GoogleAIPlanClient:
+    if provider.credential is None:
+        return _google_registration(settings)
+    location = SecretLocation(provider.organization_id, provider.__tablename__, "credential", provider.id)
+    return GoogleAIPlanClient.model_validate_json(keys.reveal(Envelope.model_validate(provider.credential), location))
+
+
+def _consent_required(row: ModelProviderOAuthRow) -> bool:
+    # A marker has no attempt ID and cannot be completed as a callback.
+    return row.pending is not None and row.pending_id is None
+
+
+def _record_consent_required(row: ModelProviderOAuthRow, keys: KeyRing) -> None:
+    if row.pending_id is not None and row.pending is not None:
+        payload = keys.reveal(Envelope.model_validate(row.pending), _location(row, "pending"))
+        previous = GoogleAuthorization.model_validate_json(payload)
+        row.pending = _protect(row, keys, "pending", previous.model_copy(update={"request_consent": True}))
+    else:
+        row.pending = keys.protect(b'{"consent_required":true}', _location(row, "pending")).model_dump(mode="json")
 
 
 def _refresh_stale(row: ModelProviderOAuthRow) -> bool:
@@ -194,12 +222,24 @@ def _view(
         return AuthorizationStatus(provider_id=provider_id, state="disconnected")
     state: Literal["disconnected", "connected", "reauthentication_required"] = "disconnected"
     provider = "Google AI Plan" if scheme == GOOGLE_SCHEME else "ChatGPT"
-    if row.tokens is not None:
+    message = None
+    if scheme == GOOGLE_SCHEME and _consent_required(row):
+        state = "reauthentication_required"
+        message = "Google did not grant full access. Sign in again and approve the Gemini permission."
+    elif row.tokens is not None:
         if scheme == GOOGLE_SCHEME:
-            granted = not row.refresh_blocked and not _refresh_stale(row)
+            credentials = _google_credentials(row, keys)
+            granted = not credentials.grant_expired and not row.refresh_blocked and not _refresh_stale(row)
+            if credentials.grant_expired:
+                message = "Your Google AI Ultra sign-in expired. Sign in again."
         else:
             granted = _credentials(row, keys).plan_usage_granted
         state = "connected" if granted else "reauthentication_required"
+    if message is None:
+        if state == "reauthentication_required":
+            message = f"Sign in again and approve {provider} plan usage."
+        elif row.login_claim is not None:
+            message = f"{provider} sign-in is completing. Restart authorization if it does not finish."
     return AuthorizationStatus(
         provider_id=provider_id,
         state=state,
@@ -207,12 +247,8 @@ def _view(
         client_id=row.client_id,
         email=row.email,
         expires_at=row.expires_at,
-        pending=row.pending is not None or row.login_claim is not None,
-        message=f"Sign in again and approve {provider} plan usage."
-        if state == "reauthentication_required"
-        else f"{provider} sign-in is completing. Restart authorization if it does not finish."
-        if row.login_claim is not None
-        else None,
+        pending=row.pending_id is not None or row.login_claim is not None,
+        message=message,
     )
 
 
@@ -228,12 +264,22 @@ async def authorized_provider(
 
 
 async def status(
-    storage: Storage, actor: Principal, workspace_id: str, provider_id: str, *, keys: KeyRing
+    storage: Storage, actor: Principal, workspace_id: str, provider_id: str, *, keys: KeyRing, settings: Providers
 ) -> AuthorizationStatus:
     async with short_session(storage) as session:
-        _, scheme = await authorized_provider(session, actor, workspace_id, provider_id, "read")
+        provider, scheme = await authorized_provider(session, actor, workspace_id, provider_id, "read")
         row = await session.get(ModelProviderOAuthRow, provider_id)
-        return _view(row, provider_id, keys, scheme)
+        view = _view(row, provider_id, keys, scheme)
+        if scheme == GOOGLE_SCHEME and view.state == "connected" and row is not None:
+            try:
+                registration = _provider_google_registration(provider, keys, settings)
+                matched = _google_credentials(row, keys).matches_registration(registration)
+            except ServiceError:
+                matched = False
+            if not matched:
+                view.state = "reauthentication_required"
+                view.message = "The Google OAuth client changed. Sign in again."
+        return view
 
 
 async def authorize(
@@ -259,8 +305,14 @@ async def authorize(
             )
             session.add(row)
         if scheme == GOOGLE_SCHEME:
+            registration = _provider_google_registration(provider, keys, settings)
+            request_consent = _consent_required(row)
+            if row.pending is not None and row.pending_id is not None:
+                payload = keys.reveal(Envelope.model_validate(row.pending), _location(row, "pending"))
+                previous = GoogleAuthorization.model_validate_json(payload)
+                request_consent = previous.request_consent and previous.registration_binding == registration.binding
             flow = GoogleAIPlanFlow(
-                _google_registration(settings), None, redirect_uri=settings.google_ai_plan_redirect_uri
+                registration, None, redirect_uri=settings.google_ai_plan_redirect_uri, request_consent=request_consent
             )
             pending = GoogleAuthorization.capture(flow, settings.flow_seconds)
             authorization_url = flow.authorization_url()
@@ -315,10 +367,10 @@ async def complete(
         try:
             if scheme == GOOGLE_SCHEME:
                 pending = GoogleAuthorization.model_validate_json(payload)
-                registration = _google_registration(settings or Providers())
+                registration = _provider_google_registration(provider, keys, settings or Providers())
                 if (
                     pending.expires_at <= datetime.now(UTC)
-                    or pending.client_id != registration.client_id
+                    or pending.registration_binding != registration.binding
                     or settings is None
                     or pending.redirect_uri != settings.google_ai_plan_redirect_uri
                 ):
@@ -334,8 +386,11 @@ async def complete(
         organization_id = provider.organization_id
         row.pending = None
         row.pending_id = None
+        if isinstance(pending, GoogleAuthorization) and pending.request_consent:
+            _record_consent_required(row, keys)
         row.login_claim = body.attempt_id
     # The claim commits before opening a connection to an upstream authorization server.
+    credentials = None
     try:
         if isinstance(pending, GoogleAuthorization):
             assert registration is not None and settings is not None and code is not None
@@ -346,6 +401,8 @@ async def complete(
                     credentials = await pending.flow(registration, client).exchange_code(code)
         else:
             credentials = await pending.exchange_callback(callback_url)
+    except GoogleAIPlanConsentRequired:
+        pass  # Arbitrate the re-consent marker against cancellation/replacement below.
     except Exception:
         name = "Google AI Plan" if scheme == GOOGLE_SCHEME else "ChatGPT"
         raise ServiceError(
@@ -366,13 +423,20 @@ async def complete(
                 or row.login_claim != body.attempt_id
             ):
                 raise conflict("model_provider", provider_id, "authorization_replaced")
+            row.login_claim = None
+            if credentials is None:
+                _record_consent_required(row, keys)
+                row.refresh_claim = None
+                row.refresh_started_at = None
+                row.refresh_blocked = True
+                return _view(row, provider_id, keys, scheme)
+            row.pending = None
             row.tokens = _protect(row, keys, "tokens", credentials)
             row.client_id = credentials.client_id
             if isinstance(credentials, GoogleAIPlanCredentials):
                 row.subject, row.email, row.expires_at = credentials.account_id, None, credentials.expires_at
             else:
                 row.subject, row.email, row.expires_at = credential_metadata(credentials)
-            row.login_claim = None
             row.refresh_claim = None
             row.refresh_started_at = None
             row.refresh_blocked = False
@@ -475,7 +539,8 @@ class GoogleAIPlanCredentialSource:
 
     def _bound(self, row: ModelProviderOAuthRow) -> GoogleAIPlanCredentials:
         current = _google_credentials(row, self.keys)
-        if current.client_id != self.registration.client_id or (
+        current.require_active_grant()
+        if not current.matches_registration(self.registration) or (
             self._initial is not None
             and (self._initial.account_id != current.account_id or self._initial.dpop_jwk != current.dpop_jwk)
         ):
@@ -515,9 +580,13 @@ class GoogleAIPlanCredentialSource:
         except TimeoutError:
             raise ModelAuthenticationError(GOOGLE_SCHEME, "Google AI Plan refresh is still in progress.") from None
         updated = None
+        needs_consent = False
         try:
             with fail_after(_REFRESH_SECONDS - 1):
                 updated = await refresh_google_ai_plan(self.registration, self.client, expected)
+        except GoogleAIPlanConsentRequired:
+            needs_consent = True
+            raise
         except TimeoutError:
             raise ModelAuthenticationError(GOOGLE_SCHEME, "Google AI Plan refresh timed out. Sign in again.") from None
         finally:
@@ -528,6 +597,8 @@ class GoogleAIPlanCredentialSource:
                         row.refresh_claim = None
                         row.refresh_started_at = None
                         row.refresh_blocked = updated is None
+                        if needs_consent:
+                            _record_consent_required(row, self.keys)
                         if updated is not None:
                             row.tokens = _protect(row, self.keys, "tokens", updated)
                             row.expires_at = updated.expires_at
@@ -536,6 +607,7 @@ class GoogleAIPlanCredentialSource:
                             GOOGLE_SCHEME, "Google AI Plan authorization changed during refresh."
                         )
         assert updated is not None
+        updated.require_active_grant()
         return updated
 
 
@@ -548,9 +620,10 @@ def model_credential_source(
     *,
     settings: Providers,
     client: httpx2.AsyncClient,
+    credential: JsonValue = None,
 ) -> ModelOAuthCredentialSource:
     if scheme == GOOGLE_SCHEME:
         return GoogleAIPlanCredentialSource(
-            storage, keys, provider_id, organization_id, _google_registration(settings), client
+            storage, keys, provider_id, organization_id, _google_registration(settings, credential), client
         )
     return ChatGPTCredentialSource(storage, keys, provider_id, organization_id)

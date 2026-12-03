@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, ClassVar, Literal
@@ -122,6 +123,10 @@ class OAuthClientUnconfigured(Exception):
     """The Host has not provisioned this OAuth application's registration."""
 
 
+class OAuthReauthenticationRequired(Exception):
+    """A bounded user-facing reason why a new sign-in is required."""
+
+
 class CallbackChallenge(_Contract):
     authorization_url: str = Field(max_length=8192, repr=False)
     expires_in: float = Field(gt=0, allow_inf_nan=False)
@@ -136,6 +141,7 @@ class AuthorizedAccount(_Contract):
     upstream_account_id: str = Field(min_length=1, max_length=512)
     credentials: dict[str, JsonValue] = Field(repr=False)
     expires_at: AwareDatetime | None = None
+    reauthentication_required: bool = False
 
     def expired(self, now: datetime) -> bool:
         return self.expires_at is not None and self.expires_at <= now
@@ -193,6 +199,14 @@ class ModelProviderPlugin(ABC):
         self, ctx: OAuthContext, challenge: CallbackChallenge, callback_params: Mapping[str, str]
     ) -> AuthorizedAccount:
         raise NotImplementedError
+
+    async def check_account(self, current: AuthorizedAccount) -> None:  # noqa: B027 - optional provider hook
+        """Reject a local grant that can no longer be used, without upstream I/O."""
+
+    @asynccontextmanager
+    async def publish_grant(self, account: AuthorizedAccount, *, new_login: bool = False) -> AsyncIterator[None]:
+        """Hold any provider-local registration fence during the Host's private store write."""
+        yield
 
     @abstractmethod
     async def refresh_credentials(self, ctx: OAuthContext, current: AuthorizedAccount) -> AuthorizedAccount: ...

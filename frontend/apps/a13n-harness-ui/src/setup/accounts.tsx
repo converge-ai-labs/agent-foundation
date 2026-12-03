@@ -22,6 +22,7 @@ import styles from "../shell/workbench.module.css";
 import accountStyles from "./accounts.module.css";
 import { SubscriptionAccounts, AccountGroups } from "./subscriptions";
 import { CredentialKeys } from "./credential-keys";
+import { GoogleAIPlanClientSettings } from "./google-ai-plan-client";
 import { ChatGPTAllowance, CopilotAllowance } from "./provider-usage";
 import { copyText } from "../platform";
 import { accountMessage, loginMessage } from "./account-messages";
@@ -319,6 +320,7 @@ export function ProviderAccount({
       />
       {!active && (
         <>
+          {provider === "google-ai-plan" && <GoogleAIPlanClientSettings />}
           <div className={accountStyles.accountHeader}>
             <div className={accountStyles.identity}>
               <p

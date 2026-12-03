@@ -119,10 +119,30 @@ export function ProviderAuthorization({
   const writable = can("write") && !configurationDirty,
     busy = start.isPending || complete.isPending || disconnect.isPending,
     connected = status.data?.state === "connected",
-    chatgpt = provider.type === "openai_chatgpt";
+    reauthenticate = status.data?.state === "reauthentication_required",
+    chatgpt = provider.type === "openai_chatgpt",
+    google = provider.type === "google_ai_plan";
+  const message = status.data?.message;
+  const guidance =
+    google && reauthenticate
+      ? message === "Your Google AI Ultra sign-in expired. Sign in again."
+        ? t("Your Google AI Ultra sign-in expired. Sign in again.")
+        : message ===
+            "Google did not grant full access. Sign in again and approve the Gemini permission."
+          ? t(
+              "Google did not grant full access. Sign in again and approve the Gemini permission.",
+            )
+          : t("Sign in again to restore Google AI Plan access.")
+      : message;
   return (
     <FormSection
-      title={chatgpt ? t("ChatGPT authorization") : t("Authorization")}
+      title={
+        chatgpt
+          ? t("ChatGPT authorization")
+          : google
+            ? t("Google AI Plan authorization")
+            : t("Authorization")
+      }
       description={t("Shared by this workspace, not a personal connection.")}
     >
       {configurationDirty && (
@@ -138,11 +158,32 @@ export function ProviderAuthorization({
           : status.isPending
             ? t("Checking authorization…")
             : (status.data?.email ??
-              t(connected ? "Connected" : "Not connected"))}
+              t(
+                connected
+                  ? "Connected"
+                  : reauthenticate
+                    ? "Sign-in required"
+                    : "Not connected",
+              ))}
       </p>
-      {status.data?.message && (
+      {guidance && (
         <p className="text-xs leading-relaxed text-muted-foreground">
-          {status.data.message}
+          {guidance}
+        </p>
+      )}
+      {google && !connected && !attempt && !reauthenticate && (
+        <p className="text-xs leading-relaxed text-muted-foreground">
+          {t(
+            "An active Google AI Ultra subscription is required. Requests use its shared quota and never fall back to a paid Gemini API key.",
+          )}{" "}
+          <a
+            className="underline"
+            href="https://aistudio.google.com/docs/terms#unpaid-services"
+            target="_blank"
+            rel="noreferrer"
+          >
+            {t("Google’s Unpaid Services terms")}
+          </a>
         </p>
       )}
       {attempt && (
@@ -204,9 +245,11 @@ export function ProviderAuthorization({
           {t(
             connected || attempt
               ? "Restart authorization"
-              : chatgpt
-                ? "Continue with ChatGPT"
-                : "Authorize",
+              : reauthenticate && google
+                ? "Sign in again"
+                : chatgpt
+                  ? "Continue with ChatGPT"
+                  : "Authorize",
           )}
         </Button>
         {chatgpt && status.data?.client_id && (

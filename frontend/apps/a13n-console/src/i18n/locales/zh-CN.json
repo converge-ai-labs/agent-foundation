@@ -5027,5 +5027,17 @@
   "Continue in the full conversation": "在完整会话中继续",
   "Reference sent with your message": "随消息发送的引用",
   "Remove reference": "移除引用",
-  "Reference current page": "引用当前页面"
+  "Reference current page": "引用当前页面",
+  "Google OAuth client": "Google OAuth 客户端",
+  "Client ID and secret": "客户端 ID 与密钥",
+  "Use an OAuth client approved by Google for AI Ultra. Clearing this pair restores the deployment default, if configured.": "使用经 Google 批准用于 AI Ultra 的 OAuth 客户端。清除后将恢复部署默认值（如已配置）。",
+  "Use an OAuth client approved by Google for AI Ultra. Leave both fields blank to use the deployment default, if configured.": "使用经 Google 批准用于 AI Ultra 的 OAuth 客户端。两项都留空将使用部署默认值（如已配置）。",
+  "Google AI Plan authorization": "Google AI Plan 授权",
+  "Your Google AI Ultra sign-in expired. Sign in again.": "你的 Google AI Ultra 登录已过期，请重新登录。",
+  "Google did not grant full access. Sign in again and approve the Gemini permission.": "Google 未授予完整权限。请重新登录并授予 Gemini 权限。",
+  "Sign in again to restore Google AI Plan access.": "重新登录以恢复 Google AI Plan 访问。",
+  "Sign in again": "重新登录",
+  "Sign-in required": "需要登录",
+  "An active Google AI Ultra subscription is required. Requests use its shared quota and never fall back to a paid Gemini API key.": "需要有效的 Google AI Ultra 订阅。请求使用订阅共享额度，不会自动改用付费 Gemini API 密钥。",
+  "Google’s Unpaid Services terms": "Google 非付费服务条款"
 }

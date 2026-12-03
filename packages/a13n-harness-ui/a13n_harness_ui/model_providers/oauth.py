@@ -26,6 +26,7 @@ from .sdk import (
     LoginMethod,
     OAuthClientUnconfigured,
     OAuthContext,
+    OAuthReauthenticationRequired,
     PkceChallenge,
     https_url,
     origin,
@@ -88,6 +89,8 @@ async def _provider_call[T](operation: Awaitable[T]) -> T:
         raise HarnessUiError(
             "Configure an approved Model Provider OAuth client before signing in.", code="oauth_client_unconfigured"
         ) from None
+    except OAuthReauthenticationRequired as error:
+        raise HarnessUiError(str(error), code="oauth_reauthentication_required") from None
     except Exception:
         raise HarnessUiError("Model Provider authorization failed.", code="oauth_login_failed") from None
 

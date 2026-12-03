@@ -17,6 +17,7 @@ from a13n_harness.providers.connector.events import HasEvents
 from a13n_harness.providers.endpoint_policy import EndpointPolicy
 from a13n_harness.providers.model.apis import MODEL_APIS
 from a13n_harness.providers.model.definition import ModelProviderDefinition
+from a13n_harness.providers.model.oauth.google_ai_plan import SCHEME as GOOGLE_SCHEME
 from a13n_harness.providers.model.types import ProviderConfiguration
 from a13n_harness.providers.web.definition import WebProviderDefinition
 from pydantic import JsonValue, ValidationError
@@ -298,11 +299,18 @@ async def update_provider[R: ProviderRow](
         ):
             oauth_row = await session.get(ModelProviderOAuthRow, row.id, with_for_update=True)
             if oauth_row is not None:
-                # A changed registration supersedes both unconsumed and in-flight sign-ins.
-                # Existing grants retain their own client authentication for renewal.
+                # Supersede unconsumed and in-flight sign-ins. Google grants also depend on the stored client secret.
                 oauth_row.pending = None
                 oauth_row.pending_id = None
                 oauth_row.login_claim = None
+                oauth = registry.get("model", row.type).oauth
+                if "credential" in changed and oauth is not None and oauth.scheme == GOOGLE_SCHEME:
+                    oauth_row.tokens = None
+                    oauth_row.subject = oauth_row.email = oauth_row.client_id = None
+                    oauth_row.expires_at = None
+                    oauth_row.refresh_claim = None
+                    oauth_row.refresh_started_at = None
+                    oauth_row.refresh_blocked = False
         changed += assign(row, {"extra_headers": headers, **given(body, "name", "enabled")})
         if record_update(session, actor, row, changed):
             await session.flush()

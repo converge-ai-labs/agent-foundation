@@ -5027,5 +5027,17 @@
   "Continue in the full conversation": "Continue in the full conversation",
   "Reference sent with your message": "Reference sent with your message",
   "Remove reference": "Remove reference",
-  "Reference current page": "Reference current page"
+  "Reference current page": "Reference current page",
+  "Google OAuth client": "Google OAuth client",
+  "Client ID and secret": "Client ID and secret",
+  "Use an OAuth client approved by Google for AI Ultra. Clearing this pair restores the deployment default, if configured.": "Use an OAuth client approved by Google for AI Ultra. Clearing this pair restores the deployment default, if configured.",
+  "Use an OAuth client approved by Google for AI Ultra. Leave both fields blank to use the deployment default, if configured.": "Use an OAuth client approved by Google for AI Ultra. Leave both fields blank to use the deployment default, if configured.",
+  "Google AI Plan authorization": "Google AI Plan authorization",
+  "Your Google AI Ultra sign-in expired. Sign in again.": "Your Google AI Ultra sign-in expired. Sign in again.",
+  "Google did not grant full access. Sign in again and approve the Gemini permission.": "Google did not grant full access. Sign in again and approve the Gemini permission.",
+  "Sign in again to restore Google AI Plan access.": "Sign in again to restore Google AI Plan access.",
+  "Sign in again": "Sign in again",
+  "Sign-in required": "Sign-in required",
+  "An active Google AI Ultra subscription is required. Requests use its shared quota and never fall back to a paid Gemini API key.": "An active Google AI Ultra subscription is required. Requests use its shared quota and never fall back to a paid Gemini API key.",
+  "Google’s Unpaid Services terms": "Google’s Unpaid Services terms"
 }

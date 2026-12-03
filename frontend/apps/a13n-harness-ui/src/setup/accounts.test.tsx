@@ -342,3 +342,53 @@ it.each(["browser", "manual_callback"] as const)(
     expect(vi.mocked(fetch).mock.calls).toHaveLength(requests);
   },
 );
+
+it("adds, replaces and clears a Google OAuth client without reading back its secret", async () => {
+  const writes: unknown[] = [];
+  let client = { source: "deployment", client_id: "fixture-deployment" };
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (request: Request) => {
+      const path = new URL(request.url).pathname;
+      if (path === "/api/auth/google-ai-plan/client") {
+        if (request.method === "PUT") {
+          const body = await request.json();
+          writes.push(body);
+          client = { source: "stored", client_id: body.client_id };
+        } else if (request.method === "DELETE") {
+          client = { source: "deployment", client_id: "fixture-deployment" };
+        }
+        return json(client);
+      }
+      if (path === "/api/auth/logins") return json(null);
+      if (path.startsWith("/api/subscriptions/accounts/"))
+        return json({ usable: false, required_action: "login" });
+      throw new Error(`Unexpected request: ${path}`);
+    }),
+  );
+  mount({
+    provider: "google-ai-plan",
+    label: "Google AI Plan",
+    managed_accounts: true,
+    login_methods: ["manual_callback"],
+  });
+  fireEvent.click(await screen.findByRole("button", { name: "Add client" }));
+  const id = screen.getByLabelText("Client ID") as HTMLInputElement;
+  const secret = screen.getByLabelText("Client secret") as HTMLInputElement;
+  expect(secret.type).toBe("password");
+  fireEvent.change(id, { target: { value: "fixture-stored" } });
+  fireEvent.change(secret, { target: { value: "fixture-write-only" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save client" }));
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Replace client" }),
+  );
+  expect(
+    (screen.getByLabelText("Client secret") as HTMLInputElement).value,
+  ).toBe("");
+  expect(writes).toEqual([
+    { client_id: "fixture-stored", client_secret: "fixture-write-only" },
+  ]);
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  fireEvent.click(screen.getByRole("button", { name: "Clear saved client" }));
+  expect(await screen.findByText("Using the deployment client")).toBeTruthy();
+});
