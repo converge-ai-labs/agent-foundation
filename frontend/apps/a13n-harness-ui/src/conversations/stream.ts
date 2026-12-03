@@ -15,6 +15,7 @@ import {
 } from "a13n-ui/display";
 import type { Schema, Transport } from "../transport/client";
 import { botInputId } from "../bot-identity";
+import { asyncQuestionReceipts } from "./async-question-receipt";
 import type { ThreadRefresh } from "./refresh";
 import { ProcessObservations } from "./process-observations";
 import {
@@ -48,7 +49,14 @@ export type DisplayBlock = {
   inputGroup?: string;
   toolCallId?: string;
   kind:
-    "assistant" | "user" | "thinking" | "tool" | "activity" | "media" | "task";
+    | "assistant"
+    | "user"
+    | "thinking"
+    | "tool"
+    | "activity"
+    | "media"
+    | "task"
+    | "question_receipt";
   text: string;
   name?: string;
   result?: string;
@@ -494,6 +502,12 @@ export class FocusDisplay {
       !(
         type === "CUSTOM" &&
         !payload.subagentRunId &&
+        string(payload.name).startsWith("a13n.input.") &&
+        asyncQuestionReceipts(payload.metadata).length > 0
+      ) &&
+      !(
+        type === "CUSTOM" &&
+        !payload.subagentRunId &&
         ["a13n.input.user", "a13n.input.steering"].includes(
           string(payload.name),
         ) &&
@@ -688,6 +702,11 @@ export class FocusDisplay {
           event.metadata.display === false &&
           !(
             !event.subagentRunId &&
+            string(event.name).startsWith("a13n.input.") &&
+            asyncQuestionReceipts(event.metadata).length > 0
+          ) &&
+          !(
+            !event.subagentRunId &&
             ["a13n.input.user", "a13n.input.steering"].includes(
               string(event.name),
             ) &&
@@ -717,6 +736,28 @@ export class FocusDisplay {
   private displayItem(item: DisplayItem) {
     const content = item.content;
     const metadata = object(content.metadata) ? content.metadata : undefined;
+    const sequence = Number(item.last_stream_id.split("-")[1]);
+    if (!content.subagentRunId) {
+      const receipts = asyncQuestionReceipts(metadata);
+      if (receipts.length) {
+        for (const receipt of receipts) {
+          const key = `question-receipt:${receipt.execution_id}`;
+          this.blocks.set(key, {
+            id: key,
+            kind: "question_receipt",
+            timestamp: item.started_at,
+            text: "",
+            done: true,
+            metadata: {
+              source_id: "tool_execution.completion",
+              harness_ui: { question_receipts: [receipt] },
+            },
+          });
+          this.savedBlocks.set(key, sequence);
+        }
+        return;
+      }
+    }
     // Bot's hidden input marker joins its publication to native input. Retain
     // the marker for transcript correlation; the transcript still hides it.
     if (
@@ -729,7 +770,6 @@ export class FocusDisplay {
       )
     )
       return;
-    const sequence = Number(item.last_stream_id.split("-")[1]);
     if (item.kind === "observation") {
       const previous = new Map(this.blocks);
       if (content.name === "a13n.harness_ui.checkpoint") {
@@ -1239,6 +1279,31 @@ export class FocusDisplay {
               ? sourceText(part.content) || "Tool input validation failed."
               : undefined,
         });
+        return;
+      }
+    }
+    if (
+      !event.subagentRunId &&
+      name.startsWith("a13n.input.") &&
+      object(event.metadata)
+    ) {
+      const receipts = asyncQuestionReceipts(event.metadata);
+      if (receipts.length) {
+        for (const receipt of receipts) {
+          const key = `question-receipt:${receipt.execution_id}`;
+          setBlock(key, {
+            id: key,
+            kind: "question_receipt",
+            timestamp:
+              typeof event.timestamp === "number" ? event.timestamp : undefined,
+            text: "",
+            done: true,
+            metadata: {
+              source_id: "tool_execution.completion",
+              harness_ui: { question_receipts: [receipt] },
+            },
+          });
+        }
         return;
       }
     }

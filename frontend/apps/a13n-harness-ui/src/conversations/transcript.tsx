@@ -45,6 +45,11 @@ import {
 import { executionTime } from "./execution-time";
 import { ExecutionDetails } from "./execution-details";
 import { AppCard } from "../mcp-apps/app-card";
+import {
+  AsyncQuestionReceiptCard,
+  asyncQuestionReceipts,
+  type AsyncQuestionReceipt,
+} from "./async-question-receipt";
 import { QuestionInteraction, ToolActivity } from "./tool-call";
 import {
   toolLabel,
@@ -221,6 +226,7 @@ type Row = {
   | { kind: "origin"; childId: string }
   | { kind: "app"; reference: Schema<"AppReference">; live?: boolean }
   | { kind: "question"; tool?: ToolView; content?: ReactNode }
+  | { kind: "question_receipt"; receipt: AsyncQuestionReceipt }
   | { kind: "inbox"; tool: ToolView }
   | {
       kind: "assistant";
@@ -355,6 +361,7 @@ function savedRows(
   threadId?: string,
 ): Row[] {
   const rows: Row[] = [];
+  const seenReceipts = new Set<string>();
   for (const entry of entries) {
     const identity = savedEntryIdentity(entry);
     const botInput =
@@ -363,6 +370,20 @@ function savedRows(
         : undefined;
     const start = rows.length;
     entry.parts.forEach((part, index) => {
+      const receipts = asyncQuestionReceipts(part.metadata);
+      if (receipts.length) {
+        for (const receipt of receipts) {
+          const receiptId = `question-receipt:${receipt.execution_id}`;
+          if (seenReceipts.has(receiptId)) continue;
+          seenReceipts.add(receiptId);
+          rows.push({
+            id: receiptId,
+            kind: "question_receipt",
+            receipt,
+          });
+        }
+        return;
+      }
       if (
         part.metadata?.display === false ||
         part.kind === "system" ||
@@ -491,6 +512,7 @@ function liveRows(
   threadId?: string,
 ): Row[] {
   const rows: Row[] = [];
+  const seenReceipts = new Set<string>();
   let previousChild: string | undefined;
   const botInputs = new Map(
     blocks.flatMap((block) => {
@@ -500,6 +522,20 @@ function liveRows(
     }),
   );
   for (const block of blocks) {
+    if (block.kind === "question_receipt" && !block.subagentRunId) {
+      for (const receipt of asyncQuestionReceipts(block.metadata)) {
+        const receiptId = `question-receipt:${receipt.execution_id}`;
+        if (seenReceipts.has(receiptId)) continue;
+        seenReceipts.add(receiptId);
+        rows.push({
+          id: receiptId,
+          kind: "question_receipt",
+          receipt,
+          timestamp: timestampMilliseconds(block.timestamp),
+        });
+      }
+      continue;
+    }
     if (
       block.diagnostic ||
       block.kind === "task" ||
@@ -971,6 +1007,8 @@ function Rows({
         />
       ) : row.kind === "question" ? (
         (row.content ?? (row.tool && <QuestionInteraction tool={row.tool} />))
+      ) : row.kind === "question_receipt" ? (
+        <AsyncQuestionReceiptCard receipt={row.receipt} />
       ) : row.kind === "inbox" ? (
         <InboxPost tool={row.tool} />
       ) : row.kind === "app" ? (
@@ -1244,7 +1282,9 @@ export function ConversationTranscript({
   );
   const live = liveRows(blocks, running, threadId);
   const savedIds = new Set(
-    saved.filter((row) => row.kind === "input").map((row) => row.id),
+    saved
+      .filter((row) => row.kind === "input" || row.kind === "question_receipt")
+      .map((row) => row.id),
   );
   const local = new Map(
     localInputs.map((input) => [`input:${input.id}`, input]),
@@ -1253,7 +1293,11 @@ export function ConversationTranscript({
   const rows = [
     ...saved,
     ...live
-      .filter((row) => row.kind !== "input" || !savedIds.has(row.id))
+      .filter(
+        (row) =>
+          (row.kind !== "input" && row.kind !== "question_receipt") ||
+          !savedIds.has(row.id),
+      )
       .map((row): Row => {
         if (row.kind !== "input") return row;
         observed.add(row.id);
@@ -1566,7 +1610,9 @@ function TurnHistory({
     [loaded, continuation, currentFailureRunId, props.threadId],
   );
   const savedInputs = new Set(
-    saved.filter((row) => row.kind === "input").map((row) => row.id),
+    saved
+      .filter((row) => row.kind === "input" || row.kind === "question_receipt")
+      .map((row) => row.id),
   );
   const merged = [
     ...saved,
@@ -1754,7 +1800,10 @@ function TurnSegments({
   };
   // Interactive cards start their own visible segment.
   const standalone = (row?: Row) =>
-    row?.kind === "question" || row?.kind === "app" || row?.kind === "inbox";
+    row?.kind === "question" ||
+    row?.kind === "question_receipt" ||
+    row?.kind === "app" ||
+    row?.kind === "inbox";
   for (const row of rows) {
     appendGap(row.position ?? turn?.end_position ?? previousPosition);
     const kind =

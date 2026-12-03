@@ -7,6 +7,7 @@ from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING
 
 from a13n_harness_ui.background_input import ACTIVITY_SOURCES
+from a13n_harness_ui.question_receipts import format_tui_question_receipt, question_receipts_from_metadata
 from a13n_harness_ui.surfaces import TranscriptFailure
 
 from .citations import cited_text
@@ -26,17 +27,37 @@ _PART_BYTES = 32 * 1024
 
 def restore_transcript(renderer: StreamRenderer, page: TranscriptPage) -> None:
     """Append a recent visible tail with independent byte/part and per-part bounds."""
-    selected: list[tuple[TranscriptPart | TranscriptFailure, str]] = []
+    from a13n_harness_ui.question_receipts import AsyncQuestionReceipt
+
+    selected: list[tuple[TranscriptPart | TranscriptFailure | AsyncQuestionReceipt, str]] = []
     size = 0
     omitted = page.next_cursor is not None
     parts = (
         part for entry in reversed(page.entries) for part in reversed((*composer_history(entry.parts), *entry.failures))
     )
     for part in parts:
-        if not isinstance(part, TranscriptFailure):
+        receipts = () if isinstance(part, TranscriptFailure) else question_receipts_from_metadata(part.metadata)
+        if not isinstance(part, TranscriptFailure) and not receipts:
             recovery_warning = (part.metadata.model_extra or {}).get("a13n.recovery") == "context_recovery"
             if not part.metadata.display or part.kind == "system" or (part.kind == "other" and not recovery_warning):
                 continue
+        if receipts:
+            budget_exhausted = False
+            for receipt in reversed(receipts):
+                if len(selected) >= _HISTORY_PARTS or _HISTORY_BYTES - size < 128:
+                    omitted = True
+                    budget_exhausted = True
+                    break
+                receipt_bytes = len(terminal_text(format_tui_question_receipt(receipt)[1]).encode("utf-8"))
+                if size + receipt_bytes > _HISTORY_BYTES:
+                    omitted = True
+                    budget_exhausted = True
+                    break
+                size += receipt_bytes
+                selected.append((receipt, ""))
+            if budget_exhausted:
+                break
+            continue
         if len(selected) >= _HISTORY_PARTS or _HISTORY_BYTES - size < 128:
             omitted = True
             break
@@ -69,7 +90,9 @@ def restore_transcript(renderer: StreamRenderer, page: TranscriptPage) -> None:
             kind="notice",
         )
     for part, text in reversed(selected):
-        if isinstance(part, TranscriptFailure):
+        if isinstance(part, AsyncQuestionReceipt):
+            renderer.render_async_question_receipts((part,))
+        elif isinstance(part, TranscriptFailure):
             renderer.append(f"Error: {text}\n", kind="notice")
         elif part.kind == "other":
             renderer.append(f"Warning: {text}\n", kind="notice")

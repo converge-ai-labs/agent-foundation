@@ -540,6 +540,127 @@
   white-space: pre-wrap;
 }
 
+.asyncQuestionReceipt {
+  display: block;
+  min-width: 0;
+  margin: 8px 0;
+  border: 1px solid var(--a13n-border-soft, var(--border));
+  border-radius: 8px;
+  background: var(--a13n-surface);
+  overflow: hidden;
+}
+.asyncQuestionReceiptToggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-height: 36px;
+  padding: 6px 14px;
+  border: 0;
+  background: transparent;
+  color: var(--a13n-secondary, var(--muted-foreground));
+  font-family: inherit;
+  font-size: var(--a13n-text-body);
+  font-weight: 500;
+  line-height: 1.4;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+.asyncQuestionReceiptToggle:hover,
+.asyncQuestionReceiptToggle:focus-visible {
+  background: var(--a13n-hover);
+  color: var(--a13n-text, var(--foreground));
+}
+.asyncQuestionReceiptToggle:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+.asyncQuestionReceiptLabel {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.asyncQuestionReceiptCaret {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  opacity: 0;
+  transition:
+    opacity 120ms ease,
+    transform 120ms ease;
+}
+.asyncQuestionReceiptToggle:is(:hover, :focus-visible, [aria-expanded="true"])
+  .asyncQuestionReceiptCaret {
+  opacity: 1;
+}
+.asyncQuestionReceiptToggle[aria-expanded="true"] .asyncQuestionReceiptCaret {
+  transform: rotate(90deg);
+}
+.asyncQuestionReceiptBody {
+  padding: 12px 14px;
+  border-top: 1px solid var(--a13n-border-soft, var(--border));
+  overflow-wrap: anywhere;
+}
+.asyncQuestionReceiptList {
+  display: grid;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+}
+.asyncQuestionReceiptList > div + div {
+  padding-top: 12px;
+  border-top: 1px solid var(--a13n-border-soft, var(--border));
+}
+.asyncQuestionReceiptList dt {
+  display: grid;
+  gap: 2px;
+}
+.asyncQuestionReceiptList .questionHeader,
+.asyncQuestionReceiptList .answerDescription {
+  color: var(--a13n-secondary, var(--muted-foreground));
+}
+.asyncQuestionReceiptList .questionText,
+.asyncQuestionReceiptList .answerLabel {
+  color: var(--a13n-text, var(--foreground));
+}
+.asyncQuestionReceiptList dd {
+  display: grid;
+  gap: 6px;
+  margin: 6px 0 0;
+  padding-left: 10px;
+  border-left: 2px solid var(--a13n-border-soft, var(--border));
+  font-size: var(--a13n-text-body);
+  line-height: 1.6;
+}
+.asyncQuestionReceiptList p {
+  margin: 0;
+  white-space: pre-wrap;
+}
+.asyncQuestionReceiptNote {
+  margin: 8px 0 0;
+  font-size: var(--a13n-text-body);
+  color: var(--a13n-secondary, var(--muted-foreground));
+}
+@media (hover: none), (pointer: coarse) {
+  .asyncQuestionReceiptCaret {
+    opacity: 1;
+  }
+}
+@media (pointer: coarse) {
+  .asyncQuestionReceiptToggle {
+    min-height: 44px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .asyncQuestionReceiptToggle,
+  .asyncQuestionReceiptCaret {
+    transition: none;
+  }
+}
+
 .screenshot {
   display: grid;
   gap: 0.5rem;

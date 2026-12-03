@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from a13n_harness_ui.question_receipts import question_receipts_from_metadata
 from a13n_harness_ui.skill_input import retained_skill_spans
 from a13n_harness_ui.thread_files import composer_attachment_label
 
@@ -38,6 +39,9 @@ def composer_history(parts: tuple[TranscriptPart, ...]) -> list[TranscriptPart]:
     seen: set[int] = set()
     for part in parts:
         if not part.metadata.display:
+            if question_receipts_from_metadata(part.metadata):
+                source_id = None
+                result.append(part)
             continue
         piece = composer_piece(part.metadata) if part.kind in {"user", "media"} else None
         if piece is None:

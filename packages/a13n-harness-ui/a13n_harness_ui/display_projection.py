@@ -11,6 +11,7 @@ from typing import Any, Literal, cast
 from a13n_stream_protocol.citations import project_citations
 from a13n_stream_protocol.display import Item
 
+from a13n_harness_ui.background_input import TOOL_COMPLETION_SOURCE
 from a13n_harness_ui.conversation import (
     TRANSCRIPT_PREFIX_LIMIT,
     TRANSCRIPT_TEXT_LIMIT,
@@ -18,6 +19,7 @@ from a13n_harness_ui.conversation import (
     excerpt_text,
 )
 from a13n_harness_ui.display_history import DisplayHistory, ordinary_input
+from a13n_harness_ui.question_receipts import question_receipts_from_metadata
 from a13n_harness_ui.storage import Thread
 from a13n_harness_ui.surfaces import TranscriptEntry, TranscriptFailure, TranscriptPart, TranscriptTurn
 
@@ -118,6 +120,12 @@ def _parts(item: Item) -> list[dict[str, Any]]:
             }
         ]
     event = value.get("event") if isinstance(value, dict) else None
+    if isinstance(name, str) and name.startswith("a13n.input."):
+        if isinstance(event, dict):
+            return [{"kind": "user", "text": str(event.get("content", "")), "metadata": metadata}]
+        if question_receipts_from_metadata(metadata):
+            return [{"kind": "user", "text": "", "metadata": metadata}]
+        return []
     if not isinstance(event, dict):
         return []
     if name in {"a13n.context.handoff_summary", "a13n.context.compaction_summary"}:
@@ -141,8 +149,6 @@ def _parts(item: Item) -> list[dict[str, Any]]:
                     "metadata": {"a13n.recovery": "context_recovery"},
                 }
             ]
-    if isinstance(name, str) and name.startswith("a13n.input."):
-        return [{"kind": "user", "text": str(event.get("content", "")), "metadata": metadata}]
     return []
 
 
@@ -288,7 +294,11 @@ def display_turns(display: DisplayHistory) -> tuple[TranscriptTurn, ...]:
             (
                 position
                 for position in range(end - 1, start, -1)
-                if not all((part.get("metadata") or {}).get("a13n.acp.observation") for part in rows[position].parts)
+                if not all(
+                    (part.get("metadata") or {}).get("a13n.acp.observation")
+                    or (part.get("metadata") or {}).get("source_id") == TOOL_COMPLETION_SOURCE
+                    for part in rows[position].parts
+                )
             ),
             start,
         )
@@ -354,6 +364,10 @@ def display_turns(display: DisplayHistory) -> tuple[TranscriptTurn, ...]:
                         for row in section
                         for item in row.items
                         if item.content.get("input_source") == "steering"
+                        and not (
+                            isinstance(meta := item.content.get("metadata"), dict)
+                            and (meta.get("source_id") == TOOL_COMPLETION_SOURCE or meta.get("display") is False)
+                        )
                     }
                 ),
                 app_positions=tuple(

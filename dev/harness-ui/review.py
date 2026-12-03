@@ -18,6 +18,7 @@ import uvicorn
 import yaml
 from a13n_harness.content import project_input_content, request_input_content
 from a13n_harness.execution_identity import format_execution_header
+from a13n_harness.tool_execution import ExternalExecutionState
 from a13n_harness.toolsets import CodeActPolicyToolset, CodeActToolPolicy
 from a13n_harness_ui import model_catalog
 from a13n_harness_ui.app import open_harness_ui_app
@@ -28,7 +29,7 @@ from a13n_harness_ui.connectors.models import SetupOffer
 from a13n_harness_ui.dictation import DictationResult
 from a13n_harness_ui.model_runtime import HarnessUiModelResolver
 from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
-from a13n_harness_ui.surfaces import NewThreadDefaults, SkillReference
+from a13n_harness_ui.surfaces import NewThreadDefaults, SkillReference, ToolExecutionResponse
 from a13n_harness_ui.webui import create_webui
 from pydantic_ai import RunContext
 from pydantic_ai.capabilities import Capability
@@ -585,6 +586,15 @@ async def model(messages, info) -> AsyncIterator[str | dict[int, DeltaToolCall] 
             return
         yield closing
         return
+    if "[async-question]" in prompt:
+        yield "I've sent a quick question above the composer. I'll continue as soon as you pick an option."
+        return
+    if "<external_tool_completion>" in prompt:
+        if "Staged" in prompt:
+            yield "Got it—I'll plan a staged weekly rollout and track P95 latency alongside failed checkout attempts."
+        else:
+            yield "Understood. I'll keep OAuth 2.0 as the primary sign-in path and document the fallback."
+        return
     if "[failure]" in prompt:
         yield "I'm checking the deployment configuration.\n\n"
         raise UsageLimitExceeded("The review model reached its request limit. Your chat and input are saved.")
@@ -1080,6 +1090,91 @@ async def serve(root: Path, port: int):
             if operation.status != "suspended":
                 raise RuntimeError(f"Question fixture ended with {operation.status}, expected suspended")
             print(f"  Choose the review scope: /threads/{question.thread_id}", flush=True)
+            async_thread = await app.create_thread(
+                title="Async question receipts", defaults=NewThreadDefaults(project_id="project-research")
+            )
+            async_receipt = await app.submit_thread(
+                thread_id=async_thread.thread_id,
+                prompt="[async-question] Help me decide the authentication flow and rollout plan.",
+            )
+            if (await app.wait_root_operation(async_receipt.receipt_id, timeout_seconds=30)).status != "completed":
+                raise RuntimeError("Async question fixture did not finish")
+            for call_id, questions, answers in (
+                (
+                    "review-async-q1",
+                    [
+                        {
+                            "header": "Auth",
+                            "question": "Which authentication flow should we use for workspace sign-in?",
+                            "multiSelect": False,
+                            "options": [
+                                {"label": "OAuth 2.0", "description": "Standard delegated browser sign-in"},
+                                {"label": "API token", "description": "Static bearer token for scripts"},
+                            ],
+                        }
+                    ],
+                    {
+                        "answers": {
+                            "Which authentication flow should we use for workspace sign-in?": "OAuth 2.0",
+                        }
+                    },
+                ),
+                (
+                    "review-async-q2",
+                    [
+                        {
+                            "header": "Rollout",
+                            "question": "Which rollout pace fits the release?",
+                            "multiSelect": False,
+                            "options": [
+                                {"label": "Small pilot", "description": "Three workspaces first"},
+                                {"label": "Staged", "description": "Weekly cohorts with health checks"},
+                            ],
+                        },
+                        {
+                            "header": "Metrics",
+                            "question": "Which signals should we monitor during rollout?",
+                            "multiSelect": True,
+                            "options": [
+                                {"label": "P95 latency", "description": "Checkout submit latency"},
+                                {"label": "Failed attempts", "description": "Retryable and terminal failures"},
+                            ],
+                        },
+                    ],
+                    {
+                        "answers": {
+                            "Which rollout pace fits the release?": "Staged",
+                            "Which signals should we monitor during rollout?": ["P95 latency", "Failed attempts"],
+                        },
+                        "response": "Start with staging before production.",
+                    },
+                ),
+            ):
+                admitted = await app._tool_executions.runtime.admit_external(
+                    ExternalExecutionState(
+                        kind="ask_user_question",
+                        tool_identity="interaction.ask_user_question_async",
+                        arguments={"questions": questions},
+                    ),
+                    thread_id=async_thread.thread_id,
+                    run_id=async_receipt.receipt_id,
+                    tool_call_id=call_id,
+                    tool_name="ask_user_question_async",
+                    tool_call_id_verified=True,
+                    tool_call_scope=f"review:{call_id}",
+                )
+                await app.respond_tool_execution(
+                    async_thread.thread_id,
+                    admitted.execution_id,
+                    ToolExecutionResponse.model_validate({"status": "succeeded", "value": answers}),
+                )
+                for _ in range(100):
+                    pending = await app._store.tool_executions.pending(async_thread.thread_id)
+                    active = await app.active_root_operation(async_thread.thread_id)
+                    if not pending and active is None:
+                        break
+                    await asyncio.sleep(0.05)
+            print(f"  Async question receipts: /threads/{async_thread.thread_id}", flush=True)
 
     await seed_history()
     server = create_webui(app_context, api_key="test-only-key")
