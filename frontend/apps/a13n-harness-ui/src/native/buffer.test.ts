@@ -4,7 +4,6 @@ import {
   breadcrumbs,
   FileBuffer,
   joinPath,
-  lineRange,
   parentPath,
 } from "./buffer";
 import { changeAxes } from "./changes";
@@ -73,17 +72,6 @@ it("native paths retain POSIX backslashes, Windows drive roots and UNC shares", 
   expect(parentPath("\\\\server\\share\\")).toBe("\\\\server\\share\\");
   expect(joinPath("C:\\", "file.txt")).toBe("C:\\file.txt");
   expect(breadcrumbs("/one/two")).toEqual(["/", "/one", "/one/two"]);
-});
-it("range capture requires paired inclusive integer endpoints", () => {
-  expect(() => lineRange("", "")).toThrow();
-  expect(lineRange("2", "3")).toEqual({ start_line: 2, end_line: 3 });
-  for (const [a, b] of [
-    ["1", ""],
-    ["0", "2"],
-    ["3", "2"],
-    ["1.5", "3"],
-  ])
-    expect(() => lineRange(a, b)).toThrow();
 });
 it("a tracked file can appear on both axes; ignored and untracked are not tracked diffs", () => {
   const change: Schema<"GitChange"> = {

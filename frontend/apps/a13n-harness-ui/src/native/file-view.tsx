@@ -418,7 +418,6 @@ function FileContent({
           }}
           threadId={threadId}
           selection={mode === "text" ? selection : undefined}
-          compact
           disabled={
             read.isFetching ||
             !!read.error ||

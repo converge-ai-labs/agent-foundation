@@ -76,7 +76,8 @@ import {
 import { Files } from "./files";
 import { EnvironmentMonitor } from "./environment-monitor";
 import { FileView } from "./file-view";
-import { Changes, DiffView, type DiffSelection } from "./changes";
+import { Changes, type DiffSelection } from "./changes";
+import { DiffView } from "./diff-stream";
 import styles from "./native.module.css";
 import { TerminalPanel, type TerminalRequest } from "./terminal";
 import { terminalShortcut } from "./terminal-shortcuts";
@@ -301,6 +302,9 @@ export function NativeWorkspace({
   const [fileActionsHost, setFileActionsHost] = useState<HTMLDivElement | null>(
     null,
   );
+  const [diffActionsHost, setDiffActionsHost] = useState<HTMLDivElement | null>(
+    null,
+  );
   const editorElement = useRef<HTMLDivElement>(null);
   const folderTrail = useRef<HTMLElement>(null);
   const [pane, setPane] = useState<
@@ -377,6 +381,7 @@ export function NativeWorkspace({
   const [selected, setSelected] = useState<DiffSelection | null>(null);
   const [lastSelected, setLastSelected] = useState<DiffSelection | null>(null);
   const [changesReturnRequest, setChangesReturnRequest] = useState(0);
+  const [diffNavigation, requestDiffNavigation] = useState(0);
   const [diffChoices, setDiffChoices] = useState<DiffSelection[]>([]);
   const [explorerPane, setExplorerPane] = useState<HTMLElement | null>(null);
   const [wideChanges, setWideChanges] = useState(false);
@@ -515,6 +520,7 @@ export function NativeWorkspace({
       setRoot(tab.root);
       setDirectory(tab.root);
       setSelected(tab.selection);
+      if (tab.selection) requestDiffNavigation((request) => request + 1);
       setLastSelected(tab.lastSelection ?? tab.selection);
       setDiffChoices(tab.choices);
       setView(tab.selection ? "diff" : "page");
@@ -613,6 +619,7 @@ export function NativeWorkspace({
       diffChoices[0];
     if (target) {
       select(target, diffChoices);
+      requestDiffNavigation((request) => request + 1);
       setView("diff");
     }
   }, [pane, changesSplit, selected, diffChoices, lastSelected]);
@@ -1290,6 +1297,7 @@ export function NativeWorkspace({
     cancelOpening();
     select(next, choices ?? diffChoices);
     if (next) {
+      requestDiffNavigation((request) => request + 1);
       setView("diff");
       setFocusedArea("native");
     }
@@ -1807,6 +1815,12 @@ export function NativeWorkspace({
                       }
                     >
                       {view === "file" && <div ref={setFileActionsHost} />}
+                      {pane === "changes" && view === "diff" && (
+                        <div
+                          ref={setDiffActionsHost}
+                          className={styles.diffHeaderHost}
+                        />
+                      )}
                       <ViewLink
                         getLink={() => {
                           const target = nativeTarget();
@@ -2000,15 +2014,19 @@ export function NativeWorkspace({
                         <div
                           ref={editorElement}
                           tabIndex={-1}
-                          className={`${styles.editorPage} ${changesHasSplitContent ? styles.changesDiffPane : ""} a13n-scrollbar`}
+                          className={`${styles.editorPage} ${styles.changesDiffPane}`}
                           onFocusCapture={() => setFocusedArea("native")}
                           onPointerDown={() => setFocusedArea("native")}
                         >
                           <DiffView
-                            key={`${selected.repository_path}:${selected.path}:${selected.comparison}`}
+                            key={JSON.stringify([tabs.active, root])}
                             selection={selected}
                             choices={diffChoices}
-                            navigate={select}
+                            navigate={selectChange}
+                            onVisibleChange={select}
+                            navigationRequest={diffNavigation}
+                            visible={supportingExpanded}
+                            toolbarHost={diffActionsHost}
                             showFilePicker={
                               !changesHasSplitContent || !changesTreeOpen
                             }

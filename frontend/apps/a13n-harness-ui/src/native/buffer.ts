@@ -102,20 +102,6 @@ export function mixedLineEndings(text: string) {
   return new Set(text.match(/\r\n|\r|\n/g)).size > 1;
 }
 export type LineRange = { start_line: number; end_line: number };
-export function lineRange(start: string, end: string): LineRange {
-  const first = Number(start),
-    last = Number(end);
-  if (
-    !Number.isSafeInteger(first) ||
-    !Number.isSafeInteger(last) ||
-    first < 1 ||
-    last < first
-  )
-    throw new Error(
-      "Enter start and end line numbers, starting at 1. The end can't come before the start.",
-    );
-  return { start_line: first, end_line: last };
-}
 
 export function gitPath(root: string, relative: string) {
   return relative.split("/").reduce(joinPath, root);

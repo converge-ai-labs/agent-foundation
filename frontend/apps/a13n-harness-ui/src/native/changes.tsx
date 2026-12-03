@@ -25,25 +25,18 @@ import {
   MenuRadioGroup,
   MenuRadioItem,
   MenuSeparator,
-  Popover,
-  PopoverTrigger,
-  PopoverPopup,
 } from "a13n-ui";
 import {
-  CaretDown,
   CaretRight,
   Folder,
   GitBranch,
   DotsThree,
-  ArrowLeft,
-  ArrowRight,
 } from "@phosphor-icons/react";
 import { result, type Schema } from "../transport/client";
 import { useStatus, useTransport } from "../transport/context";
 import { ErrorNotice, SearchField } from "../shell/ui";
 import { DebugOnly } from "../shell/debug";
 import { readPreference, writePreference } from "../shell/preferences";
-import { PatchEditor } from "./patch-editor";
 import { gitPath } from "./buffer";
 import {
   ancestorDirectoryPaths,
@@ -268,8 +261,12 @@ function publishChangeView(mode: ChangeViewMode) {
   for (const listener of changeViewListeners) listener(mode);
 }
 
-function selectionKey(selection: DiffSelection) {
-  return `${selection.repository_path}:${selection.comparison}:${selection.path}`;
+export function selectionKey(selection: DiffSelection) {
+  return JSON.stringify([
+    selection.repository_path,
+    selection.comparison,
+    selection.path,
+  ]);
 }
 
 function scrollSelectedRow(row: HTMLButtonElement | null) {
@@ -852,7 +849,7 @@ export const Changes = memo(function Changes({
   );
 });
 
-function DiffFileIdentity({ path }: { path: string }) {
+export function DiffFileIdentity({ path }: { path: string }) {
   const { dir, name } = splitGitPath(path);
   return (
     <>
@@ -866,203 +863,5 @@ function DiffFileIdentity({ path }: { path: string }) {
         )}
       </span>
     </>
-  );
-}
-
-export function DiffView({
-  selection,
-  threadId,
-  openFile,
-  choices = [],
-  navigate,
-  showFilePicker = true,
-}: {
-  selection: DiffSelection;
-  threadId?: string;
-  openFile: (path: string, line?: number) => void;
-  choices?: DiffSelection[];
-  navigate?: (selection: DiffSelection) => void;
-  showFilePicker?: boolean;
-}) {
-  const { t } = useTranslation();
-  const { client } = useTransport();
-  const [pickerOpen, setPickerOpen] = useState(false);
-  const diff = useQuery({
-    queryKey: ["native", "diff", selection],
-    queryFn: ({ signal }) =>
-      result(
-        client.GET("/api/host/git/diff", {
-          params: { query: selection },
-          signal,
-        }),
-      ),
-    refetchOnMount: "always",
-  });
-  const value = diff.data;
-  const index = choices.findIndex(
-    (item) =>
-      item.repository_path === selection.repository_path &&
-      item.path === selection.path &&
-      item.comparison === selection.comparison,
-  );
-  const canPick = !!navigate && choices.length > 0 && showFilePicker;
-  useEffect(() => {
-    if (!canPick) setPickerOpen(false);
-  }, [canPick]);
-  return (
-    <section className={styles.file} aria-label={t("Reviewed Git diff")}>
-      <div className={styles.diffHeader}>
-        {canPick ? (
-          <div className={styles.diffPickerSlot}>
-            <Popover open={pickerOpen} onOpenChange={setPickerOpen}>
-              <PopoverTrigger
-                render={
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    className={styles.diffPickerTrigger}
-                    aria-label={t("Switch changed file")}
-                    title={selection.path}
-                  />
-                }
-              >
-                <DiffFileIdentity path={selection.path} />
-                <CaretDown size={12} aria-hidden />
-              </PopoverTrigger>
-              <PopoverPopup align="start" className={styles.changePickerPopup}>
-                {pickerOpen && (
-                  <div className={`${styles.changePickerBody} a13n-scrollbar`}>
-                    <Changes
-                      variant="picker"
-                      path={selection.repository_path}
-                      selected={selection}
-                      select={(next) => {
-                        if (!next) return;
-                        navigate(next);
-                        setPickerOpen(false);
-                      }}
-                      openFile={(target) => {
-                        setPickerOpen(false);
-                        openFile(target);
-                      }}
-                    />
-                  </div>
-                )}
-              </PopoverPopup>
-            </Popover>
-          </div>
-        ) : (
-          <div className={styles.diffFileLabel} title={selection.path}>
-            <DiffFileIdentity path={selection.path} />
-          </div>
-        )}
-        <div className={styles.diffHeaderActions}>
-          {navigate && choices.length > 1 && (
-            <nav
-              className={styles.changeNavigation}
-              aria-label={t("Review changed files")}
-            >
-              <Button
-                size="icon-sm"
-                variant="ghost"
-                aria-label={t("Previous file")}
-                title={t("Previous file")}
-                disabled={index <= 0}
-                onClick={() => navigate(choices[index - 1]!)}
-              >
-                <ArrowLeft />
-              </Button>
-              <span>
-                {index >= 0 ? `${index + 1} / ${choices.length}` : "—"}
-              </span>
-              <Button
-                size="icon-sm"
-                variant="ghost"
-                aria-label={t("Next file")}
-                title={t("Next file")}
-                disabled={index < 0 || index >= choices.length - 1}
-                onClick={() => navigate(choices[index + 1]!)}
-              >
-                <ArrowRight />
-              </Button>
-            </nav>
-          )}
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() =>
-              openFile(gitPath(selection.repository_path, selection.path))
-            }
-          >
-            {t("Open in Files")}
-          </Button>
-        </div>
-      </div>
-      <ErrorNotice error={diff.error} retry={() => void diff.refetch()} />
-      {diff.isFetching && <p role="status">{t("Reading comparison…")}</p>}
-      {value && (
-        <>
-          {value.original_path && (
-            <p>
-              {t("Rename: {{from}} → {{to}}", {
-                from: value.original_path,
-                to: value.path,
-              })}
-            </p>
-          )}
-          {value.presentation === "text" && value.text != null ? (
-            <PatchEditor
-              key={value.revision}
-              value={value}
-              threadId={threadId}
-              disabled={diff.isFetching || !!diff.error}
-              openLine={
-                selection.comparison === "unstaged" ||
-                selection.comparison === "untracked"
-                  ? (line) =>
-                      openFile(
-                        gitPath(selection.repository_path, selection.path),
-                        line,
-                      )
-                  : undefined
-              }
-            />
-          ) : (
-            <p>
-              {value.presentation === "binary"
-                ? t(
-                    "This isn't UTF-8 text. Open it in Files to attach the file instead.",
-                  )
-                : t("No changes on this comparison axis.")}
-            </p>
-          )}
-          <DebugOnly>
-            <details className={styles.metadata}>
-              <summary>{t("Comparison version")}</summary>
-              <p>
-                {t("Repository: {{path}}", { path: value.repository.root })}
-              </p>
-              <p>
-                {t("HEAD: {{head}}", {
-                  head:
-                    value.repository.head_oid ?? t("Empty tree (unborn HEAD)"),
-                })}
-              </p>
-              <p>
-                {t("Index: {{revision}}", { revision: value.index_revision })}
-              </p>
-              <p>
-                {t("Diff revision: {{revision}}", { revision: value.revision })}
-              </p>
-              <p>
-                {t("Git directory: {{path}}", {
-                  path: value.repository.git_dir,
-                })}
-              </p>
-            </details>
-          </DebugOnly>
-        </>
-      )}
-    </section>
   );
 }

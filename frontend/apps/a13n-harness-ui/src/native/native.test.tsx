@@ -22,7 +22,8 @@ import { i18n } from "../i18n";
 import { FileBuffers, FileBuffer } from "./buffer";
 import { FileView } from "./file-view";
 import { NativeWorkspace } from "./workspace";
-import { Changes, DiffView, type DiffSelection } from "./changes";
+import { Changes, type DiffSelection } from "./changes";
+import { DiffView } from "./diff-stream";
 import { FileOperation, Files } from "./files";
 
 vi.mock("../configuration/editor", () => ({
@@ -174,7 +175,7 @@ it("adds only acknowledged attachment metadata to the original destination when 
     <CaptureContext source={{ file }} threadId="thread-a" />,
     { wrapper: f.Wrapper },
   );
-  fireEvent.click(screen.getByText("Add to message"));
+  fireEvent.click(screen.getByText("Add to chat"));
   expect(values(f.a.doc).attachment_ids).toEqual([]);
   view.rerender(<CaptureContext source={{ file }} threadId="thread-b" />);
   acknowledge({
@@ -199,45 +200,16 @@ it("a stale capture or replaced draft never silently selects context", async () 
   render(<CaptureContext source={{ file }} threadId="thread-a" />, {
     wrapper: f.Wrapper,
   });
-  fireEvent.click(screen.getByText("Add to message"));
+  fireEvent.click(screen.getByText("Add to chat"));
   await screen.findByText("Source changed; refresh.");
   expect(values(f.a.doc).attachment_ids).toEqual([]);
   f.post.mockImplementation(async () => {
     f.a.draftId = "replacement";
     return { data: { attachment } };
   });
-  fireEvent.click(screen.getByText("Add to message"));
+  fireEvent.click(screen.getByText("Add to chat"));
   await screen.findByText(/shared draft changed/);
   expect(values(f.a.doc).attachment_ids).toEqual([]);
-});
-it("range inputs validate before HTTP and preserve exact one-based endpoints", async () => {
-  const f = fixture();
-  f.post.mockResolvedValue({ data: { attachment } });
-  render(<CaptureContext source={{ file }} threadId="thread-a" />, {
-    wrapper: f.Wrapper,
-  });
-  fireEvent.click(screen.getByLabelText("Choose line range"));
-  fireEvent.click(screen.getByText("Attach selection"));
-  await screen.findByText(/Enter start and end line numbers/);
-  expect(f.post).not.toHaveBeenCalled();
-  fireEvent.change(screen.getByLabelText("First line"), {
-    target: { value: "2" },
-  });
-  fireEvent.click(screen.getByText("Attach selection"));
-  await screen.findByText(/Enter start and end line numbers/);
-  expect(f.post).not.toHaveBeenCalled();
-  fireEvent.change(screen.getByLabelText("Last line (inclusive)"), {
-    target: { value: "3" },
-  });
-  fireEvent.click(screen.getByText("Attach selection"));
-  await waitFor(() =>
-    expect(f.post).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.objectContaining({
-        body: expect.objectContaining({ start_line: 2, end_line: 3 }),
-      }),
-    ),
-  );
 });
 it("shows read-only disk text and refreshes without submitting edits", async () => {
   const f = fixture();
@@ -503,6 +475,577 @@ it("filters and navigates committed changes from a clean linked worktree", async
   expect(screen.getByText("2 / 2")).toBeTruthy();
   await user.click(screen.getByRole("button", { name: "Previous file" }));
   expect(screen.getByText("1 / 2")).toBeTruthy();
+});
+
+it("renders ordered comparison cards and requests only nearby or explicitly navigated diffs", async () => {
+  const f = fixture();
+  const repository = {
+    root: "/code",
+    git_dir: "/code/.git",
+    common_dir: "/code/.git",
+    head_oid: "head",
+    branch: "main",
+  };
+  const choices: DiffSelection[] = [
+    { repository_path: "/code", path: "same.txt", comparison: "staged" },
+    { repository_path: "/code", path: "same.txt", comparison: "unstaged" },
+    { repository_path: "/code", path: "notes.txt", comparison: "untracked" },
+    { repository_path: "/code", path: "first.txt", comparison: "branch" },
+    { repository_path: "/code", path: "last.txt", comparison: "branch" },
+    { repository_path: "/code", path: "final.txt", comparison: "branch" },
+  ];
+  f.get.mockImplementation(async (_path, options) => {
+    const { query } = (options as { params: { query: DiffSelection } }).params;
+    return { data: { repository, ...query, presentation: "binary" } };
+  });
+  const requested = () =>
+    f.get.mock.calls
+      .filter(([path]) => path === "/api/host/git/diff")
+      .map(
+        ([, options]) =>
+          (options as { params: { query: DiffSelection } }).params.query,
+      );
+  let enter!: (
+    entries: Pick<
+      IntersectionObserverEntry,
+      "target" | "isIntersecting" | "intersectionRatio"
+    >[],
+  ) => void;
+  const observe = vi.fn();
+  const observerOptions = vi.fn();
+  vi.stubGlobal(
+    "IntersectionObserver",
+    class {
+      constructor(callback: typeof enter, options: IntersectionObserverInit) {
+        enter = callback;
+        observerOptions(options);
+      }
+      observe = observe;
+      disconnect() {}
+      unobserve() {}
+    },
+  );
+  function Review() {
+    const [selection, setSelection] = useState(choices[0]!);
+    const [request, setRequest] = useState(0);
+    return (
+      <DiffView
+        selection={selection}
+        choices={choices}
+        openFile={() => {}}
+        navigate={(next) => {
+          setSelection(next);
+          setRequest((value) => value + 1);
+        }}
+        navigationRequest={request}
+        onVisibleChange={setSelection}
+      />
+    );
+  }
+  render(<Review />, { wrapper: f.Wrapper });
+  const cards = screen.getAllByRole("article");
+  expect(cards.map((card) => card.getAttribute("aria-label"))).toEqual([
+    "same.txt · HEAD → index",
+    "same.txt · Index → worktree",
+    "notes.txt · New file",
+    "first.txt · Branch → HEAD",
+    "last.txt · Branch → HEAD",
+    "final.txt · Branch → HEAD",
+  ]);
+  const root = cards[0]!.parentElement!;
+  expect(observerOptions).toHaveBeenCalledWith({
+    root,
+    rootMargin: "320px 0px 600px 0px",
+    threshold: 0.001,
+  });
+  expect(observe).toHaveBeenCalledWith(cards[5]);
+  const distant = cards[4]!;
+  const body = distant.lastElementChild!;
+  vi.spyOn(body, "getBoundingClientRect").mockReturnValue(
+    new DOMRect(0, 0, 500, 450),
+  );
+  expect(requested()).toEqual(choices.slice(0, 2));
+  // Merely touching the reading edge from above must not expand a patch.
+  act(() =>
+    enter([{ target: cards[4]!, isIntersecting: true, intersectionRatio: 0 }]),
+  );
+  expect(requested()).toHaveLength(2);
+  act(() =>
+    enter([
+      { target: cards[4]!, isIntersecting: true, intersectionRatio: 0.5 },
+    ]),
+  );
+  await waitFor(() => expect(requested()).toContainEqual(choices[4]));
+  expect(requested()).toHaveLength(3);
+  await within(distant).findByText(/isn't UTF-8 text/);
+  act(() =>
+    enter([{ target: distant, isIntersecting: false, intersectionRatio: 0 }]),
+  );
+  expect(within(distant).queryByText(/isn't UTF-8 text/)).toBeNull();
+  expect((body.firstElementChild as HTMLElement).style.minHeight).toBe("450px");
+  expect(requested()).toHaveLength(3);
+  // Scrolling back to a recently read card reuses its cache without refetching.
+  act(() =>
+    enter([{ target: distant, isIntersecting: true, intersectionRatio: 0.5 }]),
+  );
+  await within(distant).findByText(/isn't UTF-8 text/);
+  expect(requested()).toHaveLength(3);
+  act(() =>
+    enter([{ target: distant, isIntersecting: false, intersectionRatio: 0 }]),
+  );
+  const top = 15;
+  vi.spyOn(root, "getBoundingClientRect").mockReturnValue(new DOMRect(0, top));
+  cards.forEach((card, i) =>
+    vi
+      .spyOn(card, "getBoundingClientRect")
+      .mockImplementation(() => new DOMRect(0, top + 300 * i - root.scrollTop)),
+  );
+
+  fireEvent.click(screen.getByRole("button", { name: "Collapse all" }));
+  expect(screen.getAllByRole("button", { name: "Expand diff" })).toHaveLength(
+    6,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Next file" }));
+  expect(root.scrollTop).toBe(300);
+  expect(
+    within(cards[1]!).getByRole("button", { name: "Collapse diff" }),
+  ).toBeTruthy();
+  expect(screen.getByText("2 / 6")).toBeTruthy();
+  fireEvent.scroll(root);
+  expect(screen.getByText("2 / 6")).toBeTruthy();
+  expect(screen.getAllByRole("article")[0]).toBe(cards[0]);
+  expect(f.queries.getQueryData(["native", "diff", choices[1]])).toBeTruthy();
+  expect(requested()).not.toContainEqual(choices[2]);
+  const requestsBeforeScroll = requested().length;
+
+  // A partial manual scroll updates the picker without snapping to the active header.
+  root.scrollTop = 950;
+  fireEvent.scroll(root);
+  expect(
+    screen.getByRole("button", { name: "Switch changed file" }).title,
+  ).toBe("first.txt");
+  expect(screen.getByText("4 / 6")).toBeTruthy();
+  expect(root.scrollTop).toBe(950);
+  expect(
+    within(cards[3]!).getByRole("button", { name: "Expand diff" }),
+  ).toBeTruthy();
+  expect(requested()).toHaveLength(requestsBeforeScroll);
+});
+
+it("keeps a bounded diff window and preserves the reading position through distant jumps and window shifts", async () => {
+  const f = fixture();
+  const choices: DiffSelection[] = Array.from({ length: 200 }, (_, i) => ({
+    repository_path: "/code",
+    path: `file-${i + 1}.txt`,
+    comparison: "branch",
+  }));
+  f.get.mockImplementation(async (_path, options) => {
+    const { query } = (options as { params: { query: DiffSelection } }).params;
+    return {
+      data: { repository: { root: "/code" }, ...query, presentation: "binary" },
+    };
+  });
+  const observedSelection = vi.fn();
+  function Review() {
+    const [selection, setSelection] = useState(choices[0]!);
+    const [request, setRequest] = useState(0);
+    const navigate = (next: DiffSelection) => {
+      setSelection(next);
+      setRequest((value) => value + 1);
+    };
+    return (
+      <>
+        <button onClick={() => navigate(choices[149]!)}>
+          Jump to file 150
+        </button>
+        <button onClick={() => navigate(choices[199]!)}>
+          Jump to file 200
+        </button>
+        <DiffView
+          selection={selection}
+          choices={choices}
+          openFile={() => {}}
+          navigationRequest={request}
+          navigate={navigate}
+          onVisibleChange={(next) => {
+            observedSelection(next);
+            setSelection(next);
+          }}
+        />
+      </>
+    );
+  }
+  render(<Review />, { wrapper: f.Wrapper });
+  const card = (number: number) =>
+    screen.queryByRole("article", {
+      name: new RegExp(`^file-${number}\\.txt`),
+    });
+  const root = card(1)!.parentElement!;
+  const height = 120;
+  const top = 15;
+  const viewportHeight = 360;
+  const childHeight = (el: Element) => {
+    if (el.tagName === "ARTICLE") return height;
+    const inline = Number.parseFloat((el as HTMLElement).style.height || "");
+    if (Number.isFinite(inline) && inline > 0) return inline;
+    return viewportHeight - 48;
+  };
+  const sumHeight = (children: Element[]) =>
+    children.reduce((total, el) => total + childHeight(el), 0);
+  const bounded = () =>
+    expect(screen.getAllByRole("article").length).toBeLessThanOrEqual(32);
+  Object.defineProperties(root, {
+    clientHeight: { get: () => viewportHeight },
+    scrollHeight: { get: () => sumHeight(Array.from(root.children)) },
+  });
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
+    function (this: HTMLElement) {
+      if (this.parentElement === root) {
+        const children = Array.from(root.children);
+        const idx = children.indexOf(this);
+        const h = childHeight(this);
+        return new DOMRect(
+          0,
+          top + sumHeight(children.slice(0, idx)) - root.scrollTop,
+          500,
+          h,
+        );
+      }
+      return new DOMRect(0, top, 500, viewportHeight);
+    },
+  );
+  bounded();
+  expect(card(150)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Jump to file 150" }));
+  bounded();
+  expect(card(1)).toBeNull();
+  expect(card(150)!.getBoundingClientRect().top).toBe(top);
+  expect(screen.getByText("150 / 200")).toBeTruthy();
+  await waitFor(() =>
+    expect(within(card(150)!).getByText(/isn't UTF-8 text/)).toBeTruthy(),
+  );
+  expect(
+    f.get.mock.calls.map(
+      ([, options]) =>
+        (options as { params: { query: DiffSelection } }).params.query.path,
+    ),
+  ).toEqual(["file-1.txt", "file-2.txt", "file-150.txt", "file-151.txt"]);
+
+  // A fractional scroll event from navigation is not a user scroll. The next
+  // real scroll is processed once, even when the window must prepend cards.
+  root.scrollTop -= 0.5;
+  fireEvent.scroll(root);
+  expect(observedSelection).not.toHaveBeenCalled();
+  expect(card(130)).toBeNull();
+  const topSpacerBeforePrepend = childHeight(root.firstElementChild!);
+  root.scrollTop = topSpacerBeforePrepend + 2 * height + 60;
+  fireEvent.scroll(root);
+  bounded();
+  expect(card(130)).not.toBeNull();
+  expect(card(144)!.getBoundingClientRect().top).toBe(top - 60);
+  expect(screen.getByText("144 / 200")).toBeTruthy();
+
+  const articlesBeforeAppend = screen.getAllByRole("article");
+  const firstArticle = articlesBeforeAppend[0];
+  const oldLastArticle = articlesBeforeAppend[articlesBeforeAppend.length - 1];
+  const beforeEnd = articlesBeforeAppend[articlesBeforeAppend.length - 3]!;
+  const beforeEndOffset =
+    sumHeight(
+      Array.from(root.children).slice(
+        0,
+        Array.from(root.children).indexOf(beforeEnd),
+      ),
+    ) + 30;
+  root.scrollTop = beforeEndOffset;
+  fireEvent.scroll(root);
+  bounded();
+  const articlesAfterAppend = screen.getAllByRole("article");
+  expect(articlesAfterAppend[0]).not.toBe(firstArticle);
+  expect(articlesAfterAppend[articlesAfterAppend.length - 1]).not.toBe(
+    oldLastArticle,
+  );
+  expect(beforeEnd.getBoundingClientRect().top).toBe(top - 30);
+
+  // Direct scrollbar jump to a distant offset repositions the window immediately.
+  root.scrollTop = 10 * 180 + 10;
+  fireEvent.scroll(root);
+  bounded();
+  expect(card(11)).not.toBeNull();
+
+  fireEvent.click(screen.getByRole("button", { name: "Jump to file 200" }));
+  expect(card(200)!.getBoundingClientRect().top).toBe(top);
+  expect(screen.getByText("200 / 200")).toBeTruthy();
+});
+
+it("shows hunk navigation only for multi-hunk diffs and anchors a sticky card when collapsed", async () => {
+  const f = fixture();
+  const choices: DiffSelection[] = ["single.txt", "multi.txt", "third.txt"].map(
+    (path) => ({
+      repository_path: "/code",
+      path,
+      comparison: "staged",
+    }),
+  );
+  f.get.mockImplementation(async (_path, options) => {
+    const { query } = (options as { params: { query: DiffSelection } }).params;
+    return {
+      data: {
+        repository: { root: "/code" },
+        ...query,
+        revision: "reviewed",
+        presentation: "text",
+        text:
+          query.path === "multi.txt"
+            ? "@@ -1 +1 @@\n-a\n+b\n@@ -20 +20 @@\n-c\n+d\n"
+            : "@@ -1 +1 @@\n-old\n+new\n",
+      },
+    };
+  });
+  render(
+    <DiffView selection={choices[0]!} choices={choices} openFile={vi.fn()} />,
+    { wrapper: f.Wrapper },
+  );
+  const single = screen.getByRole("article", { name: /^single\.txt/ });
+  const multi = screen.getByRole("article", { name: /^multi\.txt/ });
+  await within(single).findByRole("textbox");
+  await within(multi).findByRole("textbox");
+  expect(
+    within(single).queryByRole("button", { name: "Next change" }),
+  ).toBeNull();
+  expect(
+    within(multi).getByRole("button", { name: "Next change" }),
+  ).toBeTruthy();
+  expect(
+    within(multi).getByRole("button", { name: "Previous change" }),
+  ).toBeTruthy();
+
+  // Collapsing a card whose header is sticky (scrolled past top) aligns it back to top.
+  const root = single.parentElement!;
+  vi.spyOn(root, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0));
+  vi.spyOn(single, "getBoundingClientRect").mockImplementation(
+    () => new DOMRect(0, -root.scrollTop),
+  );
+  root.scrollTop = 260;
+  fireEvent.click(
+    within(single).getByRole("button", { name: "Collapse diff" }),
+  );
+  expect(root.scrollTop).toBe(0);
+});
+
+it("realigns the selected card when the pane reopens with the same navigation request", () => {
+  const f = fixture();
+  f.get.mockResolvedValue({ data: { presentation: "binary" } });
+  const choices: DiffSelection[] = ["first", "second"].map((path) => ({
+    repository_path: "/code",
+    path,
+    comparison: "staged",
+  }));
+  const pane = (visible: boolean) => (
+    <aside hidden={!visible}>
+      <DiffView
+        selection={choices[1]!}
+        choices={choices}
+        navigationRequest={1}
+        openFile={vi.fn()}
+        visible={visible}
+      />
+    </aside>
+  );
+  const view = render(pane(true), { wrapper: f.Wrapper });
+  const target = screen.getByRole("article", { name: /^second/ });
+  const root = target.parentElement!;
+  vi.spyOn(target, "getBoundingClientRect").mockImplementation(
+    () => new DOMRect(0, 350 - root.scrollTop),
+  );
+  root.scrollTop = 350;
+  view.rerender(pane(false));
+  root.scrollTop = 0;
+  fireEvent.scroll(root);
+  view.rerender(pane(true));
+  expect(root.scrollTop).toBe(350);
+});
+
+it("keeps the active card aligned when collapsing and expanding all diffs", () => {
+  const f = fixture();
+  f.get.mockResolvedValue({ data: { presentation: "binary" } });
+  const choices: DiffSelection[] = Array.from({ length: 40 }, (_, i) => ({
+    repository_path: "/code",
+    path: `file-${i + 1}.txt`,
+    comparison: "staged",
+  }));
+  function Review() {
+    const [selection, setSelection] = useState(choices[0]!);
+    return (
+      <DiffView
+        selection={selection}
+        choices={choices}
+        navigationRequest={1}
+        openFile={vi.fn()}
+        navigate={setSelection}
+        onVisibleChange={setSelection}
+      />
+    );
+  }
+  render(<Review />, { wrapper: f.Wrapper });
+  const target = screen.getByRole("article", { name: /^file-27\.txt/ });
+  const root = target.parentElement!;
+  const viewportHeight = 700;
+  const cardHeight = (el: Element) => {
+    if (el.tagName !== "ARTICLE") {
+      const inline = Number.parseFloat((el as HTMLElement).style.height || "");
+      return Number.isFinite(inline) && inline > 0 ? inline : viewportHeight;
+    }
+    const collapsed = el.querySelector('[aria-expanded="false"]');
+    return collapsed ? 40 : 300;
+  };
+  const height = (cards: Element[]) =>
+    cards.reduce((total, card) => total + cardHeight(card), 0);
+  // A short window tail cannot align file 27 after collapsing. Model the
+  // browser clamp and the room supplied by the true last card.
+  let scrollTop = 0;
+  Object.defineProperties(root, {
+    clientHeight: { value: viewportHeight },
+    scrollHeight: { get: () => height(Array.from(root.children)) },
+    scrollTop: {
+      get: () =>
+        Math.max(0, Math.min(scrollTop, root.scrollHeight - viewportHeight)),
+      set: (top: number) => {
+        scrollTop = top;
+      },
+    },
+  });
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
+    function (this: HTMLElement) {
+      if (this.parentElement !== root) return new DOMRect();
+      const cards = Array.from(root.children);
+      return new DOMRect(
+        0,
+        height(cards.slice(0, cards.indexOf(this))) - root.scrollTop,
+      );
+    },
+  );
+  root.scrollTop = 26 * 300 + 50;
+  fireEvent.scroll(root);
+  expect(screen.getByText("27 / 40")).toBeTruthy();
+  for (const action of ["Collapse all", "Expand all"]) {
+    fireEvent.click(screen.getByRole("button", { name: action }));
+    expect(target.getBoundingClientRect().top).toBe(0);
+    fireEvent.scroll(root);
+    expect(screen.getByText("27 / 40")).toBeTruthy();
+  }
+});
+
+it("keeps a filtered-out selection and captures its reviewed whole patch from the header", async () => {
+  const f = fixture();
+  const repository = { root: "/code", git_dir: "/code/.git", head_oid: "head" };
+  const selection: DiffSelection = {
+    repository_path: repository.root,
+    path: "hidden.txt",
+    comparison: "staged",
+  };
+  f.get.mockImplementation(async (_path, options) => ({
+    data: {
+      repository,
+      ...(options as { params: { query: DiffSelection } }).params.query,
+      revision: "reviewed-revision",
+      presentation: "text",
+      text: "@@ -1 +1 @@\n-old\n+new\n",
+    },
+  }));
+  f.post.mockResolvedValue({ data: { attachment } });
+  const choices: DiffSelection[] = [{ ...selection, path: "shown.txt" }];
+  const navigate = vi.fn();
+  const diffView = (threadId: string, choices?: DiffSelection[]) => (
+    <DiffView
+      selection={selection}
+      choices={choices}
+      threadId={threadId}
+      navigationRequest={1}
+      openFile={() => {}}
+      showFilePicker={false}
+      navigate={navigate}
+    />
+  );
+  const view = render(diffView("thread-a"), { wrapper: f.Wrapper });
+  const hidden = screen.getByRole("article", { name: /hidden\.txt/ });
+  const capture = await within(hidden).findByRole("button", {
+    name: "Add to chat",
+  });
+  expect(within(hidden).getByText("+1")).toBeTruthy();
+  expect(within(hidden).getByText("−1")).toBeTruthy();
+  fireEvent.click(capture);
+  expect(await within(hidden).findByText("Added to chat.")).toBeTruthy();
+  expect(f.post).toHaveBeenCalledWith(
+    "/api/threads/{thread_id}/host-git-captures",
+    {
+      params: { path: { thread_id: "thread-a" } },
+      body: { ...selection, expected_revision: "reviewed-revision" },
+    },
+  );
+  const root = hidden.parentElement!;
+  vi.spyOn(hidden, "getBoundingClientRect").mockImplementation(
+    () => new DOMRect(0, 350 - root.scrollTop),
+  );
+  view.rerender(diffView("thread_bot", choices));
+  expect(root.scrollTop).toBe(350);
+  expect(screen.getAllByRole("article")).toEqual([
+    screen.getByRole("article", { name: /shown\.txt/ }),
+    hidden,
+  ]);
+  expect(screen.getByText("2 / 2")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Collapse all" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Previous file" }));
+  expect(navigate).toHaveBeenCalledExactlyOnceWith(choices[0]);
+  expect(screen.queryByRole("button", { name: "Add to chat" })).toBeNull();
+});
+
+it("portals stream controls into the pane header host when the sidebar is visible and keeps header capture errors outside the sticky bar", async () => {
+  const f = fixture();
+  const choices: DiffSelection[] = ["a.txt", "b.txt"].map((path) => ({
+    repository_path: "/code",
+    path,
+    comparison: "unstaged",
+  }));
+  f.get.mockImplementation(async (_path, options) => ({
+    data: {
+      repository: { root: "/code", git_dir: "/code/.git", head_oid: "head" },
+      ...(options as { params: { query: DiffSelection } }).params.query,
+      revision: "rev-1",
+      presentation: "text",
+      text: "@@ -1 +1 @@\n-old\n+new\n",
+    },
+  }));
+  vi.spyOn(f.a, "synchronized", "get").mockReturnValue(false);
+  function Review() {
+    const [host, setHost] = useState<HTMLElement | null>(null);
+    return (
+      <>
+        <header data-testid="pane-header-host" ref={setHost} />
+        <DiffView
+          selection={choices[0]!}
+          choices={choices}
+          threadId="thread-a"
+          openFile={() => {}}
+          navigate={vi.fn()}
+          showFilePicker={false}
+          toolbarHost={host}
+        />
+      </>
+    );
+  }
+  render(<Review />, { wrapper: f.Wrapper });
+  const host = screen.getByTestId("pane-header-host");
+  expect(
+    within(host).getByRole("button", { name: "Collapse all" }),
+  ).toBeTruthy();
+  expect(within(host).getByText("1 / 2")).toBeTruthy();
+  const card = screen.getByRole("article", { name: /^a\.txt/ });
+  const add = await within(card).findByRole("button", { name: "Add to chat" });
+  fireEvent.click(add);
+  const alert = await within(card).findByRole("alert");
+  expect(alert.textContent).toContain("Reconnect the chat's shared input");
+  // Error renders in its own row below the sticky header, not inside the header flex line.
+  expect(add.closest("div")?.contains(alert)).toBe(false);
 });
 
 it("shows a bounded branch error without losing working-tree changes or claiming the worktree is clean", async () => {
@@ -962,10 +1505,10 @@ it("keeps the review sequence when filtering the picker and restores focus in a 
   );
 });
 
-it("nonstandard source separators offer only explicit whole-source capture, for Files and Changes", async () => {
+it("captures the whole file when editor line numbers cannot represent its separators", async () => {
   const f = fixture();
   f.post.mockResolvedValue({ data: { attachment } });
-  const view = render(
+  render(
     <CaptureContext
       source={{ file: { ...file, text: "first\fcontinued\nsecond\n" } }}
       threadId="thread-a"
@@ -973,36 +1516,12 @@ it("nonstandard source separators offer only explicit whole-source capture, for 
     />,
     { wrapper: f.Wrapper },
   );
-  expect(screen.queryByLabelText("Choose line range")).toBeNull();
-  expect(screen.queryByText("Attach selection")).toBeNull();
-  expect(screen.getByText(/unusual line breaks/)).toBeTruthy();
-  fireEvent.click(screen.getByText("Add to message"));
+  fireEvent.click(screen.getByRole("button", { name: "Add to chat" }));
   await waitFor(() => expect(f.post).toHaveBeenCalled());
-  expect(f.post.mock.calls[0][1].body.start_line).toBeUndefined();
-  const diff: Schema<"GitDiff"> = {
-    repository: {
-      root: "/code",
-      git_dir: "/code/.git",
-      common_dir: "/code/.git",
-      head_oid: "head",
-      branch: "main",
-    },
-    path: "file.txt",
-    comparison: "unstaged",
-    index_revision: "index",
-    revision: "diff",
-    presentation: "text",
-    text: "@@ -1 +1 @@\n+a\u2028b\n",
-  };
-  view.rerender(
-    <CaptureContext
-      source={{ diff }}
-      threadId="thread-a"
-      selection={{ start_line: 2, end_line: 2 }}
-    />,
-  );
-  expect(screen.queryByLabelText("Choose line range")).toBeNull();
-  expect(screen.queryByText("Attach selection")).toBeNull();
+  expect(f.post.mock.calls[0][1].body).toEqual({
+    path: "/code/file.txt",
+    expected_revision: "first",
+  });
 });
 
 it.each(["/code", "C:\\code"])(
@@ -1092,7 +1611,7 @@ it("adds the exact editor selection in one deliberate action without sending a m
     { wrapper: f.Wrapper },
   );
   expect(f.post).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: "Attach selection" }));
+  fireEvent.click(screen.getByRole("button", { name: "Add to chat" }));
   await waitFor(() =>
     expect(values(f.a.doc).attachment_ids).toEqual([attachment.attachment_id]),
   );
@@ -1110,26 +1629,6 @@ it("adds the exact editor selection in one deliberate action without sending a m
       },
     ],
   ]);
-});
-
-it("keeps capture range and local error while switching languages", async () => {
-  const f = fixture();
-  await i18n.changeLanguage("en");
-  render(<CaptureContext source={{ file }} threadId="thread-a" />, {
-    wrapper: f.Wrapper,
-  });
-  fireEvent.click(screen.getByLabelText("Choose line range"));
-  fireEvent.change(screen.getByLabelText("First line"), {
-    target: { value: "2" },
-  });
-  fireEvent.click(screen.getByText("Attach selection"));
-  await screen.findByText(/Enter start and end line numbers/);
-  await act(() => i18n.changeLanguage("zh-CN"));
-  expect(screen.getByText(/请输入从 1 开始的起止行号/)).toBeTruthy();
-  expect((screen.getByLabelText("首行") as HTMLInputElement).value).toBe("2");
-  expect(f.post).not.toHaveBeenCalled();
-  await act(() => i18n.changeLanguage("en"));
-  expect(screen.getByText(/Enter start and end line numbers/)).toBeTruthy();
 });
 
 it("switches file-operation language without losing the destination or changing request paths", async () => {

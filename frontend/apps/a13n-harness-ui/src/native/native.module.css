@@ -787,21 +787,86 @@
   margin-left: auto;
   flex-shrink: 0;
 }
+.diffStream {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+}
+.diffScroll {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+.diffCard {
+  position: relative;
+  border-bottom: 1px solid var(--a13n-border);
+}
+.diffSpacer {
+  flex-shrink: 0;
+  pointer-events: none;
+}
+.diffTail {
+  /* Allows short trailing cards to align at the reading edge without stretching them. */
+  min-height: calc(100% - 48px);
+  pointer-events: none;
+}
+.diffHeaderHost {
+  display: inline-flex;
+  align-items: center;
+}
+.diffToolbar,
 .diffHeader {
   display: flex;
   align-items: center;
   gap: 8px;
   min-width: 0;
-  min-height: 32px;
-  flex-wrap: wrap;
+  min-height: 36px;
+  flex-wrap: nowrap;
   font-size: var(--a13n-text-body);
+}
+.diffToolbar {
+  flex-shrink: 0;
+  border-bottom: 1px solid var(--a13n-border);
+  padding: 4px 12px;
+}
+.diffHeader {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  gap: 6px;
+  border-bottom: 1px solid var(--a13n-border-soft);
+  background: var(--a13n-surface);
+  padding: 4px 10px 4px 8px;
+}
+.diffCaptureError {
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--a13n-border-soft);
+  background: var(--a13n-surface);
+}
+.diffBody {
+  min-width: 0;
+}
+.diffBody > p,
+.diffBody > details,
+.diffPlaceholder {
+  padding: 8px 12px;
+  margin: 0;
+}
+.diffPlaceholder {
+  min-height: 140px;
+  color: var(--a13n-secondary);
 }
 .diffFileLabel,
 .diffPickerSlot {
   display: flex;
   align-items: center;
   min-width: 0;
-  flex: 1 1 140px;
+  flex: 1 1 0;
 }
 .diffFileLabel {
   gap: 6px;
@@ -845,9 +910,10 @@
 .diffHeaderActions {
   display: flex;
   align-items: center;
-  gap: 4px;
-  margin-left: auto;
+  flex-wrap: nowrap;
   flex-shrink: 0;
+  gap: 2px;
+  margin-inline-start: auto;
 }
 .changePickerPopup {
   width: min(320px, calc(100vw - 24px));
@@ -888,8 +954,9 @@
 .changesSidebar[hidden] {
   display: none;
 }
-.changesDiffPane {
-  padding: 12px 16px 16px;
+.pane .changesDiffPane {
+  padding: 0;
+  overflow: hidden;
 }
 .changesPicker {
   padding-top: 0;
@@ -980,10 +1047,6 @@
   color: var(--a13n-secondary);
   padding: 4px 0;
 }
-.capture {
-  display: grid;
-  gap: 12px;
-}
 .compactCapture {
   display: flex;
   align-items: center;
@@ -992,14 +1055,6 @@
 }
 .compactCapture small {
   color: var(--a13n-secondary);
-}
-.range {
-  display: flex;
-  gap: 12px;
-}
-.range > * {
-  flex: 1;
-  min-width: 0;
 }
 .empty {
   padding: 16px 4px;
@@ -1142,18 +1197,37 @@
 }
 
 .diffSummary {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-  font-size: var(--a13n-text-body);
+  flex-wrap: nowrap;
+  flex-shrink: 0;
+  gap: 6px;
+  white-space: nowrap;
   color: var(--a13n-secondary);
+  font-size: calc(var(--a13n-text-body) * 12 / 14);
+  font-variant-numeric: tabular-nums;
 }
-.diffSummary > nav {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  margin-left: auto;
+.diffAxisBadge {
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@media (max-width: 480px) {
+  .diffAxisBadge {
+    display: none;
+  }
+}
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
 }
 .addedCount {
   color: light-dark(#217346, #8ed6a1);
@@ -1165,9 +1239,56 @@
   --diff-added: light-dark(#e8f3e9, #183629);
   --diff-deleted: light-dark(#fbe9e9, #402525);
   --diff-hunk: light-dark(#edf2f8, #232f40);
+  min-width: 0;
+  background: var(--a13n-surface);
+}
+.patchEditor > p {
+  margin: 0;
+  padding: 8px 12px;
+  color: var(--a13n-secondary);
+}
+.patchEditor :global(.cm-editor) {
+  height: auto;
+}
+.patchEditor :global(.cm-editor) :global(.cm-scroller) {
+  /* The stream owns vertical scrolling; the patch owns horizontal scrolling. */
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  overscroll-behavior-y: auto;
+}
+.diffCaptureAction {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+}
+.diffCaptureFeedback {
+  color: var(--a13n-secondary);
+  overflow-wrap: anywhere;
+}
+.patchEditor :global(.cm-tooltip).diffSelectionTooltip {
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  width: max-content;
+  max-width: min(320px, calc(100vw - 16px));
+  padding: 4px;
   border: 1px solid var(--a13n-border);
-  border-radius: 6px;
-  min-height: 220px;
+  border-radius: 8px;
+  background: var(--a13n-elevated);
+  color: var(--a13n-text);
+  box-shadow: var(--a13n-shadow-floating);
+}
+.diffSelectionTooltip > div {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
 }
 
 .patchEditor,
