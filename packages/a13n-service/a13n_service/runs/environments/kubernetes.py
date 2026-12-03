@@ -1,6 +1,6 @@
 """Authorized Kubernetes instance observations without touching its idle clock."""
 
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 import anyio
@@ -31,7 +31,7 @@ async def observation(
     actor: Principal,
     workspace_id: str,
     environment_id: str,
-) -> AsyncGenerator[tuple[EnvironmentView, KubernetesObserver, Target]]:
+) -> AsyncIterator[tuple[EnvironmentView, KubernetesObserver, Target]]:
     async with short_session(runtime.storage) as session:
         # Native status and logs can contain guest content, not only resource metadata.
         scope = await workspace_scope(session, actor, workspace_id, "run")

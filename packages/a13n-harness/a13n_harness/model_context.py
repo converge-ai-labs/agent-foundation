@@ -18,7 +18,7 @@ from pydantic_ai.messages import (
     ModelRequest,
     ModelResponse,
     RetryFeedbackPart,
-    RetryPromptPart,  # ty: ignore[deprecated]  # Preserve stored retry compatibility.
+    RetryPromptPart,
     SystemPromptPart,
     TextContent,
     ToolAvailabilityDeltaPart,
@@ -401,7 +401,7 @@ def _classify_request(
         return None
     final = messages[-1]
     if any(
-        isinstance(part, RetryFeedbackPart | RetryPromptPart)  # ty: ignore[deprecated]  # Preserve stored retry compatibility.
+        isinstance(part, RetryFeedbackPart | RetryPromptPart)
         or (isinstance(part, ToolReturnPart) and part.outcome == "retried")
         for part in final.parts
     ):
@@ -577,9 +577,7 @@ def _is_deferred_result_boundary(ctx: RunContext[AgentContext], messages: list[M
         return False
     expected = {part.model_call.tool_call_id for part in (*resume.requests.calls, *resume.requests.approvals)}
     integrated = {
-        part.tool_call_id
-        for part in messages[-1].parts
-        if isinstance(part, BaseToolReturnPart | RetryPromptPart)  # ty: ignore[deprecated]  # Preserve stored retry compatibility.
+        part.tool_call_id for part in messages[-1].parts if isinstance(part, BaseToolReturnPart | RetryPromptPart)
     }
     return bool(expected) and expected <= integrated
 
@@ -595,7 +593,7 @@ def _requires_exact_history(messages: list[ModelMessage]) -> bool:
             previous_response_calls = {part.tool_call_id for part in message.parts if isinstance(part, ToolCallPart)}
         else:
             if any(
-                isinstance(part, RetryFeedbackPart) or (isinstance(part, RetryPromptPart) and part.tool_name is None)  # ty: ignore[deprecated]  # Preserve stored retry compatibility.
+                isinstance(part, RetryFeedbackPart) or (isinstance(part, RetryPromptPart) and part.tool_name is None)
                 for part in message.parts
             ):
                 # A model-level retry rejects the preceding response before function-tool dispatch.
@@ -605,9 +603,7 @@ def _requires_exact_history(messages: list[ModelMessage]) -> bool:
             previous_response_calls.clear()
         # Provider-executed native tools return inside ModelResponse, not ModelRequest.
         pending.difference_update(
-            part.tool_call_id
-            for part in message.parts
-            if isinstance(part, BaseToolReturnPart | RetryPromptPart)  # ty: ignore[deprecated]  # Preserve stored retry compatibility.
+            part.tool_call_id for part in message.parts if isinstance(part, BaseToolReturnPart | RetryPromptPart)
         )
     return bool(pending)
 

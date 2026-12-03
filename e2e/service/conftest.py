@@ -160,7 +160,7 @@ class Service:
 @contextmanager
 def running_service(
     stores: Stores, directory: Path, *, worker_slots: int = 4, start_workers: int = 2, host: str = "127.0.0.1"
-) -> Generator[Service]:
+) -> Iterator[Service]:
     with ExitStack() as cleanup:
         database = cleanup.enter_context(cloned_database(stores))
         config = write_config(

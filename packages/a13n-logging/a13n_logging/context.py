@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Generator, Mapping
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from types import MappingProxyType
@@ -12,7 +12,7 @@ _FIELDS: ContextVar[Mapping[str, object]] = ContextVar("a13n_logging_fields", de
 
 
 @contextmanager
-def log_context(**fields: object) -> Generator[None]:
+def log_context(**fields: object) -> Iterator[None]:
     """Add `fields` to every record logged in this context until the block exits.
 
     Tasks started inside the block inherit the fields; concurrent tasks never see each other's. An inner block

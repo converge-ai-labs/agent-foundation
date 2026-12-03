@@ -1,7 +1,7 @@
 """Short durable claims around bounded supplier calls, shared by prepare and lazy use."""
 
 import json
-from collections.abc import AsyncGenerator, Iterable
+from collections.abc import AsyncIterator, Iterable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import timedelta
@@ -93,7 +93,7 @@ def identity(runtime: Runtime, account: ResolvedProvider) -> dict:
 
 
 @asynccontextmanager
-async def open_provider(runtime: Runtime, account: ResolvedProvider) -> AsyncGenerator[BrowserProvider]:
+async def open_provider(runtime: Runtime, account: ResolvedProvider) -> AsyncIterator[BrowserProvider]:
     definition = runtime.registry.get("browser", account.type)
     with fail_after(runtime.settings.browsers.operation_seconds):
         provider = await definition.open_provider(

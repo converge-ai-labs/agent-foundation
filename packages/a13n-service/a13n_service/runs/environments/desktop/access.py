@@ -1,6 +1,6 @@
 """Bounded provider access for Computer control; never starts or allocates a guest."""
 
-from collections.abc import AsyncGenerator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 
 import anyio
@@ -64,7 +64,7 @@ async def target(
 @asynccontextmanager
 async def connection(
     runtime: Runtime, selected: Target, operation_id: str
-) -> AsyncGenerator[Callable[[wire.Request], Awaitable[wire.Reply]]]:
+) -> AsyncIterator[Callable[[wire.Request], Awaitable[wire.Reply]]]:
     provider = None
     try:
         with anyio.fail_after(IO_SECONDS):

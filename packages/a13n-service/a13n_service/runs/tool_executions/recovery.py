@@ -9,7 +9,7 @@ from pydantic_ai.messages import (
     ModelRequest,
     ModelRequestPart,
     ModelResponse,
-    RetryPromptPart,  # ty: ignore[deprecated]  # Preserve stored retry compatibility.
+    RetryPromptPart,
     ToolCallPart,
     ToolReturnPart,
     UserPromptPart,
@@ -33,7 +33,7 @@ async def acknowledge(session: AsyncSession, run: RunRow, state: HarnessState, *
         for message in state.message_history
         if isinstance(message, ModelRequest)
         for part in message.parts
-        if isinstance(part, ToolReturnPart | RetryPromptPart)  # ty: ignore[deprecated]  # Preserve stored retry compatibility.
+        if isinstance(part, ToolReturnPart | RetryPromptPart)
     }
     if not answered:
         return
@@ -131,7 +131,7 @@ async def restore(runtime: Runtime, state: HarnessState, *, thread_id: str, orig
         for message in history[index + 1 :]
         if isinstance(message, ModelRequest)
         for part in message.parts
-        if isinstance(part, ToolReturnPart | RetryPromptPart)  # ty: ignore[deprecated]  # Preserve stored retry compatibility.
+        if isinstance(part, ToolReturnPart | RetryPromptPart)
     }
     pending = {
         part.tool_call_id: part

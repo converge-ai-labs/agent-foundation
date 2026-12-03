@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import secrets
 import time
-from collections.abc import AsyncGenerator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -1089,7 +1089,7 @@ class HostBrowserBackend:
             raise failure("Browser session changed. Refresh before acting.", "session_conflict")
 
     @asynccontextmanager
-    async def operation(self) -> AsyncGenerator[CdpBrowserBackend]:
+    async def operation(self) -> AsyncIterator[CdpBrowserBackend]:
         await self.browsers.authorize(self.thread_id)
         item = self.browsers.checked(self.thread_id, self.binding)
         if self.browsers.human_thread:

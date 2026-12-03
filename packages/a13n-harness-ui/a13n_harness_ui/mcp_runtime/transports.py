@@ -50,7 +50,7 @@ class ObservedTransport(ClientTransport):
                 finally:
                     on_closed()
 
-        class ObservedSession(options.session_class):  # ty: ignore[unsupported-base]  # Preserve the transport-provided session class.
+        class ObservedSession(options.session_class):
             def __init__(self, read_stream: Any, write_stream: Any, **kwargs: Any) -> None:
                 super().__init__(dispatcher=ObservedDispatcher(read_stream, write_stream), **kwargs)
 

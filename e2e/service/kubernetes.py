@@ -1,7 +1,7 @@
 """Explicit Kubernetes inputs and native resource verification for Service journeys."""
 
 import os
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -18,7 +18,7 @@ def profile() -> ClusterProfile | None:
 
 
 @asynccontextmanager
-async def runtime() -> AsyncGenerator[KubernetesRuntime]:
+async def runtime() -> AsyncIterator[KubernetesRuntime]:
     selected = profile()
     assert selected is not None, "E2E_KUBERNETES_PROFILE is required"
     connection = KubernetesConnectionConfiguration(cluster="e2e", namespace=selected.namespaces[0])

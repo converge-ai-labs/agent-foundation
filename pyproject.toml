@@ -100,6 +100,16 @@ include = [
 ]
 exclude = ["**/tests", "**/node_modules", "**/__pycache__", "**/.*", ".venv"]
 
+# Keep a moderate profile focused on actionable type errors.
+# Upstream deprecations and legacy context-manager annotations do not block CI.
+# Pydantic narrows mutable extras, and subclass hooks can make conditions appear redundant.
+# Intentional dynamic bases are supported at runtime; invalid-base still catches invalid classes.
+[tool.ty.rules]
+deprecated = "ignore"
+incompatible-mutable-override = "ignore"
+redundant-condition = "ignore"
+unsupported-base = "ignore"
+
 # PyObjC resolves these framework imports dynamically and only on macOS.
 [[tool.ty.overrides]]
 include = [

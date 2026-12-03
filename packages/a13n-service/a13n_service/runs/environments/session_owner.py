@@ -1,7 +1,7 @@
 """One worker-owned Session with versioned borrowers and durable retirement."""
 
 import asyncio
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -253,7 +253,7 @@ class SessionOwner:
         expected_device_id: str,
         required_methods: frozenset[str],
         expected_boundary: EnvdBoundaryRequirement | None,
-    ) -> AsyncGenerator[EIPSession]:
+    ) -> AsyncIterator[EIPSession]:
         lifetime = AsyncExitStack()
         async with self._lock:
             head = await self._read(mount)

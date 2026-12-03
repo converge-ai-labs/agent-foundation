@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Awaitable, Callable, Collection, Generator, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import replace
 from typing import TYPE_CHECKING, Annotated, Literal
@@ -416,7 +416,7 @@ def _unmet(code: str, message: str, current: FileText | None, fmt: FileFormat) -
 
 
 @contextmanager
-def _store_failures(fmt: FileFormat) -> Generator[None]:
+def _store_failures(fmt: FileFormat) -> Iterator[None]:
     """Report a store's refusal to the model, with the file it names when there is one."""
     try:
         yield

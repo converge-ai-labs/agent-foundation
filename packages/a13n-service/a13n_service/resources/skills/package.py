@@ -11,7 +11,7 @@ import re
 import stat
 import zipfile
 import zlib
-from collections.abc import Generator, Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 
@@ -77,7 +77,7 @@ def extract(archive: bytes, root: str, paths: Iterable[str]) -> dict[str, bytes]
 
 
 @contextmanager
-def _open(archive: bytes) -> Generator[zipfile.ZipFile]:
+def _open(archive: bytes) -> Iterator[zipfile.ZipFile]:
     try:
         with zipfile.ZipFile(io.BytesIO(archive)) as source:
             yield source

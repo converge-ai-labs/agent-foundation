@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import weakref
-from collections.abc import AsyncGenerator, Awaitable, Callable, Generator, Mapping, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Iterator, Mapping, Sequence
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -71,7 +71,7 @@ class _CodexRequestHeaders:
         )
 
     @contextmanager
-    def scope(self, run_context: RunContext[Any] | None) -> Generator[None]:
+    def scope(self, run_context: RunContext[Any] | None) -> Iterator[None]:
         token = self._active_request.set(_CodexRequestScope(turn_state=self._state_for_run(run_context)))
         try:
             yield

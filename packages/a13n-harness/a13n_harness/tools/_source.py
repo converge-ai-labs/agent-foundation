@@ -1,6 +1,6 @@
 """Response provenance for direct calls and nested local tool dispatch."""
 
-from collections.abc import Generator
+from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 
@@ -38,7 +38,7 @@ def tool_call_source(ctx: RunContext[AgentContext]) -> ToolCallSource | None:
 
 
 @contextmanager
-def tool_call_source_scope(ctx: RunContext[AgentContext]) -> Generator[None]:
+def tool_call_source_scope(ctx: RunContext[AgentContext]) -> Iterator[None]:
     token = _SOURCE.set((ctx.deps, tool_call_source(ctx)))
     try:
         yield

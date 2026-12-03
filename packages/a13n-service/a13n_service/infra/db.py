@@ -1,7 +1,7 @@
 """One engine/session owner, short SQL transaction scopes and the database rules tables declare."""
 
 import hashlib
-from collections.abc import AsyncGenerator, Awaitable, Callable, Generator, Iterable, Mapping, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import asynccontextmanager, contextmanager
 from datetime import datetime
 from typing import Any, ClassVar
@@ -223,7 +223,7 @@ def violated_constraint(error: IntegrityError) -> str | None:
 
 
 @contextmanager
-def unique_key(kind: str, constraint: str, key: str) -> Generator[None]:
+def unique_key(kind: str, constraint: str, key: str) -> Iterator[None]:
     """A write the database refuses under the unique `constraint` is `already_exists`: another `kind` holds
     `key`."""
     try:

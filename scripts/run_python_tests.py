@@ -9,7 +9,7 @@ import os
 import subprocess
 import sys
 import tempfile
-from collections.abc import Generator
+from collections.abc import Iterator
 from pathlib import Path
 from statistics import median
 
@@ -51,7 +51,7 @@ def balanced_shards(files: list[str], count: int, durations: dict[str, float]) -
 
 
 @contextlib.contextmanager
-def full_run_lock(enabled: bool) -> Generator[None]:
+def full_run_lock(enabled: bool) -> Iterator[None]:
     """Serialize whole-workspace runs on one machine so concurrent checkouts do not starve each other."""
     if not enabled or os.name == "nt":
         yield

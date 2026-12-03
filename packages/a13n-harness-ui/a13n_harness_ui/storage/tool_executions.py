@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Generator, Sequence
+from collections.abc import Callable, Generator, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import replace
@@ -50,7 +50,7 @@ _COMPOSITION: ContextVar[ObjectRef | None] = ContextVar("ui_tool_execution_compo
 
 
 @contextmanager
-def execution_composition(reference: ObjectRef) -> Generator[None]:
+def execution_composition(reference: ObjectRef) -> Iterator[None]:
     """Capture the original Run selection in every admitted tool task."""
     token = _COMPOSITION.set(reference)
     try:

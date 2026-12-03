@@ -1,7 +1,7 @@
 """Thread / Device admission and retirement around the shared Harness Session owner."""
 
 import asyncio
-from collections.abc import AsyncGenerator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 
@@ -48,7 +48,7 @@ class SessionBinding:
         self._recovery = EnvdSessionRecovery(checkpoint=self._checkpoint)
 
     @asynccontextmanager
-    async def _ownership(self) -> AsyncGenerator[None]:
+    async def _ownership(self) -> AsyncIterator[None]:
         # Called under _lock. Live borrowers already hold this binding's OS lock.
         acquired = self._users == 0
         if acquired:
@@ -66,7 +66,7 @@ class SessionBinding:
     @asynccontextmanager
     async def selection(
         self, digest: str | None
-    ) -> AsyncGenerator[tuple[SessionBindingHead | None, SessionBindingHead]]:
+    ) -> AsyncIterator[tuple[SessionBindingHead | None, SessionBindingHead]]:
         """Hold admission stable until the caller commits every selected Device together."""
         async with self._lock, self._ownership():
             previous = self._head
@@ -140,7 +140,7 @@ class SessionBinding:
         configuration: SessionConfigurationSource,
         required_methods: frozenset[str],
         expected_boundary: EnvdBoundaryRequirement | None,
-    ) -> AsyncGenerator[EIPSession]:
+    ) -> AsyncIterator[EIPSession]:
         scope = AsyncExitStack()
         async with self._lock, self._ownership():
             head = self._validate(version)

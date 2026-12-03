@@ -19,7 +19,7 @@ from pydantic_ai.messages import (
     ModelMessage,
     ModelRequest,
     ModelRequestPart,
-    RetryPromptPart,  # ty: ignore[deprecated]  # Preserve stored retry compatibility.
+    RetryPromptPart,
     TextContent,
     ToolReturnPart,
     UploadedFile,
@@ -179,7 +179,7 @@ def merge_request_history(messages: Sequence[ModelMessage]) -> tuple[ModelMessag
             and (not previous.instructions or not message.instructions or previous.instructions == message.instructions)
         ):
             parts = request_parts(previous) + request_parts(message)
-            parts.sort(key=lambda item: 0 if isinstance(item[0], ToolReturnPart | RetryPromptPart) else 1)  # ty: ignore[deprecated]  # Preserve stored retry compatibility.
+            parts.sort(key=lambda item: 0 if isinstance(item[0], ToolReturnPart | RetryPromptPart) else 1)
             metadata = {**(previous.metadata or {}), **(message.metadata or {})}
             for key in ("a13n.steering-input", "a13n.notification-input"):
                 input_ids = [

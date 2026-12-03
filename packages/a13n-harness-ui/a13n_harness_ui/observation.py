@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import os
-from collections.abc import AsyncGenerator, Collection, Generator, Sequence
+from collections.abc import AsyncGenerator, Collection, Iterator, Sequence
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
@@ -73,7 +73,7 @@ class UiObservation:
         subagent_role: str | None = None,
         segment_index: int | None = None,
         resumed_from_execution_id: str | None = None,
-    ) -> Generator[Span]:
+    ) -> Iterator[Span]:
         provider = self.instrumentation.tracer_provider if self.instrumentation is not None else None
         if provider is None or isinstance(provider, (NoOpTracerProvider, ProxyTracerProvider)):
             with _operation_scope(None):
@@ -128,7 +128,7 @@ class UiObservation:
 
 
 @contextmanager
-def _operation_scope(span: _OperationObservation | None) -> Generator[None]:
+def _operation_scope(span: _OperationObservation | None) -> Iterator[None]:
     token = _current_operation.set(span)
     try:
         yield
@@ -173,7 +173,7 @@ def _active_operation() -> _OperationObservation | None:
 
 
 @contextmanager
-def phase(kind: Literal["prepare", "finalize"]) -> Generator[Span]:
+def phase(kind: Literal["prepare", "finalize"]) -> Iterator[Span]:
     operation = _active_operation()
     if operation is None:
         yield INVALID_SPAN

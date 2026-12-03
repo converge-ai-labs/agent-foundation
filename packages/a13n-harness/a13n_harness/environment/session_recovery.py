@@ -2,7 +2,7 @@
 
 import asyncio
 import hashlib
-from collections.abc import AsyncGenerator, Awaitable, Callable, Generator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -24,7 +24,7 @@ _SESSION_REPLACEMENT_NOTIFIER: ContextVar[SessionReplacementNotifier | None] = C
 
 
 @contextmanager
-def envd_session_notifications(notify: SessionReplacementNotifier) -> Generator[None]:
+def envd_session_notifications(notify: SessionReplacementNotifier) -> Iterator[None]:
     """Bind notices to the originating Run or invocation, including retained tasks."""
     token = _SESSION_REPLACEMENT_NOTIFIER.set(notify)
     try:
@@ -129,7 +129,7 @@ class EnvdSessionRecovery:
         expected_boundary: EnvdBoundaryRequirement | None,
         original_session_id: str | None = None,
         configuration_identity: str | None = None,
-    ) -> AsyncGenerator[EIPSession]:
+    ) -> AsyncIterator[EIPSession]:
         replacement = None
         async with self._lock:
             if device.descriptor.device_id != expected_device_id:

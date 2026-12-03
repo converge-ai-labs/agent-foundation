@@ -2,7 +2,7 @@
 
 import asyncio
 import json
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 
 from pydantic import SecretStr
@@ -34,7 +34,7 @@ class HttpReference(SpritesReference):
 
 
 @asynccontextmanager
-async def private_tunnel(reference: SpritesReference) -> AsyncGenerator[str]:
+async def private_tunnel(reference: SpritesReference) -> AsyncIterator[str]:
     """One attachment owns its listener, sockets and pumps. No cross-account cache."""
     await reference.backend._endpoint_policy.validate("https://api.sprites.dev")
     tasks: set[asyncio.Task[None]] = set()
@@ -103,7 +103,7 @@ async def private_tunnel(reference: SpritesReference) -> AsyncGenerator[str]:
 @asynccontextmanager
 async def http_session(
     reference: SpritesReference, *, session_recovery: EnvdSessionBorrower | None = None
-) -> AsyncGenerator[EIPSessionBinding]:
+) -> AsyncIterator[EIPSessionBinding]:
     try:
         reference.require_target()
         await reference.backend._endpoint_policy.validate("https://api.sprites.dev")

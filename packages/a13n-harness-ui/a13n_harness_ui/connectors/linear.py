@@ -1,6 +1,6 @@
 """Linear's official Remote MCP with selectable read/write or read-only access."""
 
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Literal
 
@@ -37,7 +37,7 @@ class Linear(Definition):
         )
 
     @asynccontextmanager
-    async def open(self, context: Context) -> AsyncGenerator[Controller]:
+    async def open(self, context: Context) -> AsyncIterator[Controller]:
         yield LinearController(context)
 
 

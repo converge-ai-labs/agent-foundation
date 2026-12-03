@@ -21,7 +21,7 @@ from pydantic_ai.messages import (
     ModelMessage,
     ModelResponse,
     OutputToolResultEvent,
-    RetryPromptPart,  # ty: ignore[deprecated]  # Preserve stored retry compatibility.
+    RetryPromptPart,
     ToolCallPart,
     ToolReturnPart,
 )
@@ -365,9 +365,7 @@ def open_tool_calls(messages: Sequence[ModelMessage]) -> frozenset[str]:
             calls = (part.tool_call_id for part in message.parts if isinstance(part, ToolCallPart))
             return frozenset(call for call in calls if call not in answered)
         answered.update(
-            part.tool_call_id
-            for part in message.parts
-            if isinstance(part, ToolReturnPart | RetryPromptPart)  # ty: ignore[deprecated]  # Preserve stored retry compatibility.
+            part.tool_call_id for part in message.parts if isinstance(part, ToolReturnPart | RetryPromptPart)
         )
     return frozenset()
 

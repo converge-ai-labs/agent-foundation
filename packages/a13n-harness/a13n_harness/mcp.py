@@ -6,7 +6,7 @@ import asyncio
 import inspect
 import json
 import math
-from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Mapping
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -461,7 +461,7 @@ _active_progress: ContextVar[_ToolProgress | None] = ContextVar("mcp_tool_progre
 
 
 @asynccontextmanager
-async def tool_progress(ctx: RunContext[AgentContext]) -> AsyncGenerator[None]:
+async def tool_progress(ctx: RunContext[AgentContext]) -> AsyncIterator[None]:
     """Bind progress to a model tool invocation; SDK callbacks may run on another task."""
     progress = _ToolProgress(ctx.deps, ctx.tool_call_id) if ctx.tool_call_id else None
     token = _active_progress.set(progress)

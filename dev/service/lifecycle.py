@@ -9,7 +9,7 @@ import signal
 import socket
 import subprocess
 import time
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -76,7 +76,7 @@ def claim(fd: int, command: str) -> None:
 
 
 @contextmanager
-def owning(root: Path, command: str) -> Generator[int]:
+def owning(root: Path, command: str) -> Iterator[int]:
     """Hold the checkout's lifecycle lock: one setup, reset, down or application run at a time."""
     path = _lock_file(root)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -191,7 +191,7 @@ def _group_exists(process: subprocess.Popen[bytes]) -> bool:
 
 
 @contextmanager
-def running(root: Path, applications: tuple[Application, ...], logs: Path) -> Generator[None]:
+def running(root: Path, applications: tuple[Application, ...], logs: Path) -> Iterator[None]:
     """Applications serving for the duration of the block, such as seeding."""
     group = Applications(root, applications, logs)
     try:

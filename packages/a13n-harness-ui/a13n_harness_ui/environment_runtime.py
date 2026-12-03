@@ -7,7 +7,7 @@ import hashlib
 import inspect
 import os
 import stat
-from collections.abc import AsyncGenerator, Awaitable, Callable, Iterable, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -417,7 +417,7 @@ class EnvironmentRunService:
     @asynccontextmanager
     async def preview(
         self, composition: ResolvedRunComposition
-    ) -> AsyncGenerator[tuple[BoundEnvironment, EnvironmentPathLayout]]:
+    ) -> AsyncIterator[tuple[BoundEnvironment, EnvironmentPathLayout]]:
         """Bind an ephemeral Environment without admitting or publishing a Run."""
         with TemporaryDirectory(prefix="a13n-skill-preview-") as directory:
             thread_root = Path(directory)

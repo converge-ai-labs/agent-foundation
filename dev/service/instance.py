@@ -10,7 +10,7 @@ import hashlib
 import json
 import os
 import socket
-from collections.abc import Generator
+from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
@@ -109,7 +109,7 @@ def save_registry(records: dict[str, Instance]) -> None:
 
 
 @contextmanager
-def machine_lock() -> Generator[None]:
+def machine_lock() -> Iterator[None]:
     """Serialize port reservations across every checkout on this machine."""
     directory = machine_directory()
     directory.mkdir(parents=True, exist_ok=True)

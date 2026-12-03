@@ -5,7 +5,7 @@ import hashlib
 import hmac
 import json
 import re
-from collections.abc import Generator
+from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -176,7 +176,7 @@ def log_failure(provider_id: str | None, stage: Stage, error: Exception) -> None
 
 
 @contextmanager
-def _upstream(stage: Stage) -> Generator[None]:
+def _upstream(stage: Stage) -> Iterator[None]:
     try:
         yield
     except httpx2.HTTPStatusError as error:

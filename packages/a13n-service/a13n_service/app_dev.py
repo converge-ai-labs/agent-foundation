@@ -5,7 +5,7 @@ import signal
 import socket
 import subprocess
 import sys
-from collections.abc import Generator
+from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 from time import monotonic, sleep
@@ -51,7 +51,7 @@ def require_local(settings: Settings) -> None:
 
 
 @contextmanager
-def _process(command: list[str], timeout: int = 5) -> Generator[subprocess.Popen[bytes]]:
+def _process(command: list[str], timeout: int = 5) -> Iterator[subprocess.Popen[bytes]]:
     # The terminal signals the supervisor. Signal the whole child group, including pnpm's watch process.
     with subprocess.Popen(command, start_new_session=True) as child:
         try:

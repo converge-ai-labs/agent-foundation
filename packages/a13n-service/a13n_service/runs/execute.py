@@ -14,7 +14,7 @@ run persistence, and no database session survives an external call.
 
 import asyncio
 import time
-from collections.abc import AsyncGenerator, AsyncIterator, Callable, Iterable, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Iterable, Mapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from dataclasses import dataclass, replace
 from functools import partial
@@ -797,7 +797,7 @@ class _Attempt:
                 await self._seal_interrupted(outcome)
 
     @asynccontextmanager
-    async def _open_models(self) -> AsyncGenerator[dict[str, Model]]:
+    async def _open_models(self) -> AsyncIterator[dict[str, Model]]:
         async with AsyncExitStack() as stack:
             yield await agent.open_models(
                 stack,
@@ -812,7 +812,7 @@ class _Attempt:
         self,
         models: Mapping[str, Model],
         model_scope: RetainedScope[dict[str, Model]],
-    ) -> AsyncGenerator[Host]:
+    ) -> AsyncIterator[Host]:
         runtime, lease = self.runtime, self.lease
         skill_cache = Cache()
         async with AsyncExitStack() as stack:

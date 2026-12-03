@@ -7,7 +7,7 @@ import logging
 import os
 import shlex
 import subprocess
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
@@ -18,7 +18,7 @@ from a13n_harness_ui.cli import CliRequest
 
 
 @contextmanager
-def terminal_logging(root: Path, level: str, emit: Callable[[str], None]) -> Generator[Path]:
+def terminal_logging(root: Path, level: str, emit: Callable[[str], None]) -> Iterator[Path]:
     """Keep library logs off both terminal screens; restore embedding host state."""
     path = root / "logs" / "terminal.log"
     path.parent.mkdir(parents=True, exist_ok=True)

@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-from collections.abc import AsyncGenerator, Mapping
+from collections.abc import AsyncIterator, Mapping
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -123,7 +123,7 @@ class LocalStdioTransport:
     inherit_environment: bool = False
 
     @asynccontextmanager
-    async def open(self) -> AsyncGenerator[AcpChannel]:
+    async def open(self) -> AsyncIterator[AcpChannel]:
         from a13n_harness.providers.environment.direct_local.processes import NativeProcessTrees
 
         environment = dict(os.environ) if self.inherit_environment else {}
@@ -138,7 +138,7 @@ class LocalStdioTransport:
 
 
 @asynccontextmanager
-async def _stream_channel(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> AsyncGenerator[StreamChannel]:
+async def _stream_channel(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> AsyncIterator[StreamChannel]:
     channel = StreamChannel(reader, writer)
     try:
         yield channel

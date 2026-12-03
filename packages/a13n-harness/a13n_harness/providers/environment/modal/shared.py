@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import sys
-from collections.abc import Generator
+from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from importlib import import_module
@@ -180,7 +180,7 @@ def _load_sdk() -> ModuleType:
 
 
 @contextmanager
-def sdk_errors(*, mutation: bool = False) -> Generator[None]:
+def sdk_errors(*, mutation: bool = False) -> Iterator[None]:
     sdk = _load_sdk()
 
     try:

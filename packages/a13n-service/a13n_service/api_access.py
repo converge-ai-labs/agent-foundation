@@ -1,7 +1,7 @@
 """HTTP operation admission and audit context from the request's authenticated credential."""
 
 import re
-from collections.abc import Generator
+from collections.abc import Iterator
 from contextlib import contextmanager
 
 from a13n_logging import log_context
@@ -16,7 +16,7 @@ from a13n_service.tenancy.requests import current_credential, current_runtime
 
 
 @contextmanager
-def credential_context(credential: Authenticated, scope: Scope) -> Generator[None]:
+def credential_context(credential: Authenticated, scope: Scope) -> Iterator[None]:
     """Keep execution origin through HTTP handling and MCP forwarding without inspecting token formats."""
     if credential.platform is None:
         yield

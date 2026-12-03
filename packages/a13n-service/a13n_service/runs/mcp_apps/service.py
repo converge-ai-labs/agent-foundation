@@ -2,7 +2,7 @@
 
 import base64
 import json
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 
@@ -123,7 +123,7 @@ async def _resolve(
 
 
 @asynccontextmanager
-async def _toolset(runtime: Runtime, resolved: _Connection) -> AsyncGenerator[MCPToolset[AgentContext]]:
+async def _toolset(runtime: Runtime, resolved: _Connection) -> AsyncIterator[MCPToolset[AgentContext]]:
     settings = runtime.settings.providers
     with anyio.fail_after(settings.tool_call_seconds):
         async with open_mcp_client(

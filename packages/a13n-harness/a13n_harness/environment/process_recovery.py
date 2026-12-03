@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Generator
+from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Protocol, runtime_checkable
@@ -45,7 +45,7 @@ _CHECKPOINT: ContextVar[ProcessCheckpoint | None] = ContextVar("envd_process_che
 
 
 @contextmanager
-def process_checkpoint(callback: ProcessCheckpoint) -> Generator[None]:
+def process_checkpoint(callback: ProcessCheckpoint) -> Iterator[None]:
     token = _CHECKPOINT.set(callback)
     try:
         yield

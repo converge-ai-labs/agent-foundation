@@ -1,7 +1,7 @@
 """Independent App histories over the Service database, with retained namespace ownership."""
 
 import asyncio
-from collections.abc import Generator, Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from importlib.resources import as_file, files
 from pathlib import Path
@@ -25,7 +25,7 @@ _ENV = Path(__file__).with_name("app_env")
 
 
 @contextmanager
-def configuration(database: AppDatabase) -> Generator[Config]:
+def configuration(database: AppDatabase) -> Iterator[Config]:
     database.validate()
     package, _, directory = database.migrations.partition(":")
     resource = files(package).joinpath(directory)
@@ -117,7 +117,7 @@ def _occupied(connection: Connection, database: AppDatabase) -> bool:
 
 
 @contextmanager
-def migration_connection(settings: Database, distribution: Distribution, database: AppDatabase) -> Generator[Config]:
+def migration_connection(settings: Database, distribution: Distribution, database: AppDatabase) -> Iterator[Config]:
     with configuration(database) as config, runner.locked_connection(settings) as connection:
         _require_core(connection, distribution)
         connection.commit()

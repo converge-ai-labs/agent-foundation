@@ -2,7 +2,7 @@
 
 import json
 import tomllib
-from collections.abc import Generator
+from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -18,7 +18,7 @@ from a13n_service.settings import Database
 
 
 @contextmanager
-def migration_errors() -> Generator[None]:
+def migration_errors() -> Iterator[None]:
     try:
         yield
     except (ValueError, RuntimeError, CommandError) as error:

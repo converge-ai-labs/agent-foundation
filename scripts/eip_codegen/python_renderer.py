@@ -462,6 +462,7 @@ def render_models(index: SchemaIndex, options: OptionReader) -> str:
                     "",
                     f"class {message.name}(RootModel[{annotation}]):",
                     "    model_config = ConfigDict(frozen=True)",
+                    f"    root: {annotation}",
                 ]
             )
             continue

@@ -13,7 +13,7 @@ skill content, asset publishing, the async subagent operator and the run binding
 worker for them once per agent of the inline graph.
 """
 
-from collections.abc import AsyncGenerator, Callable, Iterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Iterator, Mapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from functools import partial
@@ -277,7 +277,7 @@ async def open_realtime(
     model_settings: RealtimeModelSettings | None = None,
     usage_limits: UsageLimits | None = None,
     webrtc: LiveWebRTC | None = None,
-) -> AsyncGenerator[HarnessLiveStream]:
+) -> AsyncIterator[HarnessLiveStream]:
     """Open the Agent's primary model for a caller that owns admission and continuation."""
     async with open_realtime_model(
         agent.model,

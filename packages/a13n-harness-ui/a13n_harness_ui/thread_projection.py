@@ -35,7 +35,7 @@ from pydantic_ai.messages import (
     NativeToolCallPart,
     NativeToolReturnPart,
     RetryFeedbackPart,
-    RetryPromptPart,  # ty: ignore[deprecated]  # Preserve stored retry compatibility.
+    RetryPromptPart,
     SystemPromptPart,
     TextPart,
     ThinkingPart,
@@ -1448,7 +1448,7 @@ def _request_parts(part: object, content_items: list[ContentItem] | None = None)
         return (
             TranscriptPart(kind="retry", text=_bounded_text(text), text_truncated=len(text) > TRANSCRIPT_TEXT_LIMIT),
         )
-    if isinstance(part, RetryPromptPart):  # ty: ignore[deprecated]  # Preserve stored retry compatibility.
+    if isinstance(part, RetryPromptPart):
         text = part.content if isinstance(part.content, str) else "Tool input validation failed."
         return (
             TranscriptPart(

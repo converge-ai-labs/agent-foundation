@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import struct
 from collections import deque
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
 from typing import TYPE_CHECKING, Literal, cast
 from uuid import uuid4
@@ -154,7 +154,7 @@ class Pipe:
         return f"{self.control_id}/{self.attempt_id}".encode()
 
     @asynccontextmanager
-    async def handshake(self) -> AsyncGenerator[None]:
+    async def handshake(self) -> AsyncIterator[None]:
         try:
             async with asyncio.timeout_at(self.attach_deadline):
                 yield
@@ -178,7 +178,7 @@ class Pipe:
         return offer
 
     @asynccontextmanager
-    async def subscribe(self) -> AsyncGenerator[None]:
+    async def subscribe(self) -> AsyncIterator[None]:
         await self.bridge.start()
         address = self.inbox.encode()
         self.bridge.calls[address] = self

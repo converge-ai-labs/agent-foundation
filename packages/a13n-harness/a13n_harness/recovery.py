@@ -41,7 +41,7 @@ from pydantic_ai.messages import (
     PartDeltaEvent,
     PartEndEvent,
     PartStartEvent,
-    RetryPromptPart,  # ty: ignore[deprecated]  # Preserve stored retry compatibility.
+    RetryPromptPart,
     TextPart,
     TextPartDelta,
     ThinkingPart,
@@ -515,7 +515,7 @@ def _missing_tool_calls(
     answered = {
         part.tool_call_id
         for part in result_parts
-        if isinstance(part, ToolReturnPart | RetryPromptPart) and part.tool_call_id is not None  # ty: ignore[deprecated]  # Preserve stored retry compatibility.
+        if isinstance(part, ToolReturnPart | RetryPromptPart) and part.tool_call_id is not None
     }
     return [part for part in response.parts if isinstance(part, ToolCallPart) and part.tool_call_id not in answered]
 

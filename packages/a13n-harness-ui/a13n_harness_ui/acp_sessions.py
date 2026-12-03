@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import os
 import shutil
-from collections.abc import AsyncGenerator, Callable, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -371,7 +371,7 @@ class _PreviewSession:
     users: int = 0
 
     @asynccontextmanager
-    async def use(self) -> AsyncGenerator[None]:
+    async def use(self) -> AsyncIterator[None]:
         # A queued request still owns a place when the lock hands off its holder.
         self.users += 1
         try:
@@ -576,7 +576,7 @@ class AcpSessions:
         saved_session_id: str | None,
         channel: AcpChannel | None = None,
         interactive: bool = False,
-    ) -> AsyncGenerator[_Resident]:
+    ) -> AsyncIterator[_Resident]:
         if self._closed:
             raise AcpError("acp_sessions_closed", "The ACP session owner is closed.")
         entry = self._threads.setdefault(thread_id, _ThreadSession())

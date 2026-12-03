@@ -24,7 +24,7 @@ from pydantic_ai.messages import (
     ModelMessage,
     ModelRequest,
     RetryFeedbackPart,
-    RetryPromptPart,  # ty: ignore[deprecated]  # Preserve stored retry compatibility.
+    RetryPromptPart,
     SpeechPart,
     SystemPromptPart,
     TextContent,
@@ -300,9 +300,9 @@ def measure_context(
                 totals["system"] += len(part.content)
             elif isinstance(part, InstructionDeltaPart):
                 instruction(part.id, part.content or "")
-            elif isinstance(part, RetryPromptPart) and part.tool_name:  # ty: ignore[deprecated]  # Preserve stored retry compatibility.
+            elif isinstance(part, RetryPromptPart) and part.tool_name:
                 results[part.tool_name] += len(part.model_response())
-            elif isinstance(part, (RetryFeedbackPart, RetryPromptPart)):  # ty: ignore[deprecated]  # Preserve stored retry compatibility.
+            elif isinstance(part, (RetryFeedbackPart, RetryPromptPart)):
                 totals["other"] += len(part.model_response())
             elif isinstance(part, SpeechPart):
                 if part.transcript:

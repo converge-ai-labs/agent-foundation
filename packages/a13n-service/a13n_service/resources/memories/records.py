@@ -7,7 +7,7 @@ deleting need `run`, as anyone who may run an agent can make it write through th
 audited by record ID, never by text.
 """
 
-from collections.abc import AsyncGenerator, Generator
+from collections.abc import AsyncGenerator, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -90,7 +90,7 @@ async def open_record_store(
 
 
 @contextmanager
-def backend(*, write: bool = False) -> Generator[None]:
+def backend(*, write: bool = False) -> Iterator[None]:
     """A backend failure the store leaves unclassified: the transport's, the endpoint policy's, or an answer over
     `providers.response_bytes`. A write it interrupts may have happened."""
     try:
@@ -102,7 +102,7 @@ def backend(*, write: bool = False) -> Generator[None]:
 
 
 @contextmanager
-def refusals(memory: RecordMemory, record_id: str | None = None, *, write: bool = False) -> Generator[None]:
+def refusals(memory: RecordMemory, record_id: str | None = None, *, write: bool = False) -> Iterator[None]:
     """A store refusal as the API reports it."""
     try:
         with backend(write=write):

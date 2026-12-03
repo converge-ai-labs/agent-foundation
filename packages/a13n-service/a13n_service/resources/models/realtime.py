@@ -1,6 +1,6 @@
 """Open a realtime adapter for the model selected by an Agent."""
 
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from urllib.parse import urlsplit
 
@@ -26,7 +26,7 @@ from a13n_service.settings import Providers
 @asynccontextmanager
 async def open_realtime_model(
     model: ResolvedModel, *, registry: Registry, keys: KeyRing, policy: EndpointPolicy, settings: Providers
-) -> AsyncGenerator[RealtimeModel]:
+) -> AsyncIterator[RealtimeModel]:
     """Resolve the adapter from the selected Model's API and use its Provider credential."""
     api = model.config.model_api
     protocol = PROTOCOLS.get(api)

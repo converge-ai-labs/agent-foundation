@@ -11,7 +11,7 @@ import os
 import subprocess
 import sys
 import time
-from collections.abc import Generator, Sequence
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from ctypes import wintypes
 
@@ -34,7 +34,7 @@ def _kernel32():
 
 
 @contextmanager
-def process_handles(pids: Sequence[int]) -> Generator[list[int]]:
+def process_handles(pids: Sequence[int]) -> Iterator[list[int]]:
     """Capture process identity before handoff; inherit only these wait handles."""
     assert sys.platform == "win32"
     kernel = _kernel32()

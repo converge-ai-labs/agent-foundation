@@ -6,7 +6,7 @@ import json
 import re
 import secrets
 from abc import ABC, abstractmethod
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -49,7 +49,7 @@ class SelfHosted(ABC):
         self.root, self.backend = root, backend
 
     @asynccontextmanager
-    async def allocation(self, identity: str) -> AsyncGenerator[Allocation]:
+    async def allocation(self, identity: str) -> AsyncIterator[Allocation]:
         if not re.fullmatch(r"browser_[a-zA-Z0-9_]+", identity):
             raise BrowserProviderError("invalid_allocation", certainty="not_dispatched")
         root = self.root / identity
@@ -147,7 +147,7 @@ class SelfHosted(ABC):
             await self.destroy(allocation)
 
     @asynccontextmanager
-    async def running(self, state: dict[str, JsonValue]) -> AsyncGenerator[tuple[Allocation, LiveBrowser]]:
+    async def running(self, state: dict[str, JsonValue]) -> AsyncIterator[tuple[Allocation, LiveBrowser]]:
         async with self.allocation(str(state["allocation_id"])) as allocation:
             self.available(allocation)
             current = await self.observe(allocation)

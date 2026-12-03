@@ -1,6 +1,6 @@
 """Fixed-target Envd execution through a Cloudflare environment gateway."""
 
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Literal
@@ -74,7 +74,7 @@ class Gateway:
         environment_id: str,
         *,
         session_recovery: EnvdSessionBorrower | None = None,
-    ) -> AsyncGenerator[EIPSessionBinding]:
+    ) -> AsyncIterator[EIPSessionBinding]:
         async def credential() -> HttpEnvdCredential:
             return HttpEnvdCredential(token=self.secret, headers={ROUTE_HEADER: SecretStr(environment_id)})
 

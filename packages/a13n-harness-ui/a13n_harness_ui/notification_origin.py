@@ -1,6 +1,6 @@
 """Browser attribution for notification delivery through a submitted operation."""
 
-from collections.abc import AsyncIterator, Generator
+from collections.abc import AsyncIterator, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Annotated
@@ -13,7 +13,7 @@ origin_browser: ContextVar[str | None] = ContextVar("origin_browser", default=No
 
 
 @contextmanager
-def notification_origin(browser_id: str | None) -> Generator[None]:
+def notification_origin(browser_id: str | None) -> Iterator[None]:
     token = origin_browser.set(browser_id)
     try:
         yield

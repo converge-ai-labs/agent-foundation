@@ -16,7 +16,7 @@ from a13n_service.infra.objects.diagnostics import CURRENT, Diagnostics, Observe
 from a13n_service.infra.objects.interface import ObjectRef, reference, validate_key
 
 if TYPE_CHECKING:
-    from collections.abc import Generator
+    from collections.abc import Iterator
 
     from types_aiobotocore_s3.client import S3Client
 
@@ -43,7 +43,7 @@ class S3Objects:
         return self.prefix + validate_key(key)
 
     @contextmanager
-    def _deadline(self, operation: str) -> "Generator[Operation]":
+    def _deadline(self, operation: str) -> "Iterator[Operation]":
         observation = Operation()
         token = CURRENT.set(observation)
         outcome = "success"

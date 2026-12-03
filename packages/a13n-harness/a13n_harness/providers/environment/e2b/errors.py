@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Generator
+from collections.abc import Iterator
 from contextlib import contextmanager
 
 from a13n_harness.environment.errors import EnvironmentProviderError
@@ -27,7 +27,7 @@ def provider_error(code: str, category: Category, *, uncertain: bool = False) ->
 
 
 @contextmanager
-def sdk_errors(*, mutation: bool = False) -> Generator[None]:
+def sdk_errors(*, mutation: bool = False) -> Iterator[None]:
     from e2b.exceptions import AuthenticationException, InvalidArgumentException, RateLimitException, TemplateException
 
     try:

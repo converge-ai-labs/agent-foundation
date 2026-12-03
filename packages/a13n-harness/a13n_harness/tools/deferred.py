@@ -12,7 +12,7 @@ from pydantic_ai.messages import (
     ModelMessage,
     ModelRequest,
     ModelResponse,
-    RetryPromptPart,  # ty: ignore[deprecated]  # Preserve stored retry compatibility.
+    RetryPromptPart,
     ToolCallPart,
     ToolReturnPart,
 )
@@ -121,7 +121,7 @@ class DeferredToolResume:
             for message in messages[response_index + 1 :]
             if isinstance(message, ModelRequest)
             for part in message.parts
-            if isinstance(part, ToolReturnPart | RetryPromptPart)  # ty: ignore[deprecated]  # Preserve stored retry compatibility.
+            if isinstance(part, ToolReturnPart | RetryPromptPart)
         }
         calls = [call for call in self.requests.calls if call.model_call.tool_call_id in ids - completed]
         approvals = [call for call in self.requests.approvals if call.model_call.tool_call_id in ids - completed]
@@ -295,7 +295,7 @@ def preflight_deferred_resume(
             completed.clear()
         elif isinstance(message, ModelRequest):
             for part in message.parts:
-                if isinstance(part, ToolReturnPart | RetryPromptPart):  # ty: ignore[deprecated]  # Preserve stored retry compatibility.
+                if isinstance(part, ToolReturnPart | RetryPromptPart):
                     completed.add(part.tool_call_id)
     if last_response is None:
         raise RunError(

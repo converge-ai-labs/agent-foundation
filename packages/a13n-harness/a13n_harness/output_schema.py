@@ -34,7 +34,7 @@ def structured_output_type(
     # Preserve native model-like metadata and the output tool's object argument shape.
     base = StructuredDict(schema, name=name, description=description)
 
-    class ValidatedOutput(base):  # ty: ignore[unsupported-base]  # Preserve the schema-generated Pydantic class.
+    class ValidatedOutput(base):
         @classmethod
         def __get_pydantic_core_schema__(
             cls, source_type: Any, handler: GetCoreSchemaHandler

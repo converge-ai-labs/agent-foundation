@@ -1,6 +1,6 @@
 """One composed graph and dedicated, bounded migration connection."""
 
-from collections.abc import Generator
+from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -39,7 +39,7 @@ def heads(distribution: Distribution) -> tuple[str, ...]:
 
 
 @contextmanager
-def locked_connection(settings: Database) -> Generator[Connection]:
+def locked_connection(settings: Database) -> Iterator[Connection]:
     """One bounded connection and advisory lock, shared by Core and independent App runners."""
     engine = create_engine(
         settings.url.get_secret_value(), poolclass=NullPool, connect_args={"connect_timeout": settings.connect_timeout}
@@ -64,7 +64,7 @@ def locked_connection(settings: Database) -> Generator[Connection]:
 
 
 @contextmanager
-def migration_connection(settings: Database, distribution: Distribution) -> Generator[Config]:
+def migration_connection(settings: Database, distribution: Distribution) -> Iterator[Config]:
     # Validate and execute the same composition without copying every table twice.
     config = configuration(distribution)
     _heads(config)

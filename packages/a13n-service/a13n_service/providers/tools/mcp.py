@@ -5,7 +5,7 @@ connection's authentication; this module only speaks MCP over it.
 """
 
 import re
-from collections.abc import AsyncGenerator, Awaitable, Callable, Generator
+from collections.abc import AsyncGenerator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import replace
@@ -193,7 +193,7 @@ class DispatchTransport(ClientTransport):
         options = transport_options or TransportOptions()
         connection_id = self.connection_id
 
-        class DispatchSession(options.session_class):  # ty: ignore[unsupported-base]  # Preserve the transport-provided session class.
+        class DispatchSession(options.session_class):
             async def send_request(self, request: Any, *args: Any, **kwargs: Any) -> Any:
                 if isinstance(request, (CallToolRequest, GetTask, UpdateTask, CancelTask)):
                     current = _dispatch.get()
@@ -256,7 +256,7 @@ class DispatchToolset(CheckedToolset):
 
 
 @contextmanager
-def task_dispatch(dispatch: ToolDispatch, check: DispatchCheck) -> Generator[None]:
+def task_dispatch(dispatch: ToolDispatch, check: DispatchCheck) -> Iterator[None]:
     token = _dispatch.set((dispatch, check))
     try:
         yield

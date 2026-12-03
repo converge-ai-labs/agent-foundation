@@ -10,7 +10,7 @@ import math
 import os
 import signal as os_signal
 import subprocess
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -246,7 +246,7 @@ class NativeProcessTrees:
     @asynccontextmanager
     async def open_pipes(
         self, argv: tuple[str, ...], cwd: Path, environment: dict[str, str]
-    ) -> AsyncGenerator[asyncio.subprocess.Process]:
+    ) -> AsyncIterator[asyncio.subprocess.Process]:
         start = asyncio.create_task(self._spawn(argv, cwd, environment))
         process, cancellation = await _settle_task(start)
         stdin, stdout, stderr = process.stdin, process.stdout, process.stderr

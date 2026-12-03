@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
-from collections.abc import Awaitable, Callable, Generator
+from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
@@ -387,7 +387,7 @@ _EXECUTION_CLEANUP: contextvars.ContextVar[bool] = contextvars.ContextVar("a13n_
 
 
 @contextmanager
-def execution_cleanup() -> Generator[None]:
+def execution_cleanup() -> Iterator[None]:
     """Mark original-resource teardown for Host cleanup-only fencing, never new effects."""
     token = _EXECUTION_CLEANUP.set(True)
     try:
