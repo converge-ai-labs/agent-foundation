@@ -1358,6 +1358,34 @@
         }
       }
     },
+    "/api/update-notices/check": {
+      "post": {
+        "summary": "Check Update Notices",
+        "operationId": "check_update_notices_api_update_notices_check_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpdateNotices"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Release check unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/presence": {
       "get": {
         "summary": "Presence",
@@ -18862,6 +18890,38 @@
         ],
         "title": "EnvironmentVariableSource"
       },
+      "ErrorBody": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message"
+        ],
+        "title": "ErrorBody",
+        "type": "object"
+      },
+      "ErrorEnvelope": {
+        "additionalProperties": false,
+        "properties": {
+          "error": {
+            "$ref": "#/components/schemas/ErrorBody"
+          }
+        },
+        "required": [
+          "error"
+        ],
+        "title": "ErrorEnvelope",
+        "type": "object"
+      },
       "EventDeclaration": {
         "properties": {
           "key": {
@@ -30362,6 +30422,22 @@
               "other"
             ],
             "title": "Install Method"
+          },
+          "checked_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Checked At"
+          },
+          "check_enabled": {
+            "type": "boolean",
+            "title": "Check Enabled",
+            "default": true
           }
         },
         "type": "object",
@@ -33446,38 +33522,6 @@
           }
         },
         "title": "PointerFrame",
-        "type": "object"
-      },
-      "ErrorBody": {
-        "additionalProperties": false,
-        "properties": {
-          "code": {
-            "title": "Code",
-            "type": "string"
-          },
-          "message": {
-            "title": "Message",
-            "type": "string"
-          }
-        },
-        "required": [
-          "code",
-          "message"
-        ],
-        "title": "ErrorBody",
-        "type": "object"
-      },
-      "ErrorEnvelope": {
-        "additionalProperties": false,
-        "properties": {
-          "error": {
-            "$ref": "#/components/schemas/ErrorBody"
-          }
-        },
-        "required": [
-          "error"
-        ],
-        "title": "ErrorEnvelope",
         "type": "object"
       },
       "Save": {

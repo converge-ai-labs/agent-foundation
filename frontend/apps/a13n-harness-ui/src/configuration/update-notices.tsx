@@ -14,13 +14,17 @@ import {
   PopoverTitle,
   PopoverTrigger,
 } from "a13n-ui";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useTranslation } from "../i18n";
 import { copyText } from "../platform";
-import { readPreference, writePreference } from "../shell/preferences";
+import {
+  preferenceStorageKey,
+  readPreference,
+  writePreference,
+} from "../shell/preferences";
 import { SettingsRow, SettingsSection } from "../shell/settings";
 import type { Schema } from "../transport/client";
-import { useUpdateNotices } from "../transport/context";
+import { useCheckUpdateNotices, useUpdateNotices } from "../transport/context";
 import styles from "./update-notices.module.css";
 
 const upgradeCommand = "a13n-harness-ui update";
@@ -29,10 +33,28 @@ const updateBadgeKey = "dismissed-update-version";
 export function useUpdateNoticeState() {
   const { t } = useTranslation();
   const { data } = useUpdateNotices();
-  const [dismissedVersion, setDismissedVersion] = useState(() =>
-    readPreference(updateBadgeKey, ""),
-  );
   const [hidden, setHidden] = useState<Record<string, string>>({});
+  useEffect(() => {
+    const prefix = preferenceStorageKey("");
+    function onStorage(event: StorageEvent) {
+      if (event.storageArea && event.storageArea !== window.localStorage)
+        return;
+      if (event.key === null) {
+        setHidden({});
+        return;
+      }
+      if (!event.key.startsWith(prefix)) return;
+      const key = event.key.slice(prefix.length);
+      if (key === updateBadgeKey || key.startsWith("advisory.")) {
+        const value = event.newValue ?? "";
+        setHidden((current) => ({ ...current, [key]: value }));
+      }
+    }
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, []);
+  const dismissedVersion =
+    hidden[updateBadgeKey] ?? readPreference(updateBadgeKey, "");
   const latest = data?.latest_stable?.is_newer ? data.latest_stable : null;
   const hasUnreadUpdate =
     latest !== null && dismissedVersion !== latest.version;
@@ -48,9 +70,16 @@ export function useUpdateNoticeState() {
       ? []
       : [{ advisory, key, revision }];
   });
+  function dismiss(key: string, value: string) {
+    writePreference(key, value);
+    setHidden((current) => ({ ...current, [key]: value }));
+  }
   return {
     currentVersion: data?.current_version,
     installMethod: data?.install_method,
+    checkEnabled: data?.check_enabled,
+    checkedAt: data?.checked_at,
+    isUpToDate: data?.latest_stable?.is_newer === false,
     latest,
     hasUnreadUpdate,
     visibleAdvisories,
@@ -67,19 +96,13 @@ export function useUpdateNoticeState() {
         : null,
     toggleUpdateBadge() {
       if (!latest) return;
-      const value = hasUnreadUpdate ? latest.version : "";
-      writePreference(updateBadgeKey, value);
-      setDismissedVersion(value);
+      dismiss(updateBadgeKey, hasUnreadUpdate ? latest.version : "");
     },
     dismissUpdate() {
       if (!latest || !hasUnreadUpdate) return;
-      writePreference(updateBadgeKey, latest.version);
-      setDismissedVersion(latest.version);
+      dismiss(updateBadgeKey, latest.version);
     },
-    dismissAdvisory(key: string, revision: string) {
-      writePreference(key, revision);
-      setHidden((current) => ({ ...current, [key]: revision }));
-    },
+    dismissAdvisory: dismiss,
   };
 }
 
@@ -249,6 +272,7 @@ export function UpdateNotices({
               </Button>
             )}
           </SettingsRow>
+          {notices.checkEnabled && <UpdateCheckRow notices={notices} />}
           {latest && (
             <SettingsRow
               label={t("Upgrade")}
@@ -289,9 +313,64 @@ export function UpdateNotices({
   );
 }
 
+function UpdateCheckRow({ notices }: { notices: UpdateNoticeState }) {
+  const { t, i18n } = useTranslation();
+  const check = useCheckUpdateNotices();
+  const { checkedAt, isUpToDate } = notices;
+  return (
+    <SettingsRow
+      label={t("Updates")}
+      description={
+        <span role="status">
+          {check.isError ? (
+            t("Could not check for updates. Try again.")
+          ) : checkedAt ? (
+            <>
+              {isUpToDate && (
+                <>
+                  {t("Up to date")}
+                  {" · "}
+                </>
+              )}
+              {t("Last checked: {{time}}", {
+                time: new Date(checkedAt).toLocaleString(
+                  i18n.resolvedLanguage,
+                  {
+                    dateStyle: "medium",
+                    timeStyle: "short",
+                  },
+                ),
+              })}
+            </>
+          ) : (
+            t("No completed checks yet")
+          )}
+        </span>
+      }
+      stackOnNarrow
+    >
+      <Button
+        variant="outline"
+        size="sm"
+        loading={check.isPending}
+        onClick={() => check.mutate()}
+      >
+        {t("Check for updates")}
+      </Button>
+    </SettingsRow>
+  );
+}
+
 function UpgradeCommand() {
   const { t } = useTranslation();
-  const [feedback, setFeedback] = useState<"copied" | "error" | null>(null);
+  const [feedback, setFeedback] = useState<{
+    status: "copied" | "error";
+  } | null>(null);
+  useEffect(() => {
+    if (feedback?.status !== "copied") return;
+    const timer = window.setTimeout(() => setFeedback(null), 2000);
+    return () => window.clearTimeout(timer);
+  }, [feedback]);
   return (
     <div className={styles.commandGroup}>
       <div className={styles.command}>
@@ -303,18 +382,18 @@ function UpgradeCommand() {
           onClick={async () => {
             try {
               await copyText(upgradeCommand);
-              setFeedback("copied");
+              setFeedback({ status: "copied" });
             } catch {
-              setFeedback("error");
+              setFeedback({ status: "error" });
             }
           }}
         >
           <span aria-live="polite">
-            {feedback === "copied" ? t("Copied") : t("Copy")}
+            {feedback?.status === "copied" ? t("Copied") : t("Copy")}
           </span>
         </Button>
       </div>
-      {feedback === "error" && (
+      {feedback?.status === "error" && (
         <p role="status">
           {t("Could not copy. Try again or select the text to copy manually.")}
         </p>

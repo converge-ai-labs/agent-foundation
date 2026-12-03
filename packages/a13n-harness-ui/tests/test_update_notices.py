@@ -4,7 +4,9 @@ import asyncio
 import json
 import time
 from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import httpx
@@ -147,8 +149,8 @@ async def test_cache_survives_restart_and_rechecks_advisories_on_version_change(
     restarted = update_notices.UpdateChecker(tmp_path, "1.9.0")
     await restarted.load()
     assert restarted.snapshot == checker.snapshot
-    assert 0 < restarted._remaining_delay("latest_stable") <= 86400
-    assert 0 < restarted._remaining_delay("advisories") <= 86400
+    assert 0 < restarted._remaining_delay("latest_stable") <= 120
+    assert 0 < restarted._remaining_delay("advisories") <= 21600
     assert await check_update(tmp_path, current="1.9.0") == AvailableUpdate("1.9.0", "1.10.0")
     assert not requests
 
@@ -187,7 +189,7 @@ async def test_failed_source_retries_without_changing_successful_snapshot(tmp_pa
     checker = update_notices.UpdateChecker(tmp_path, "1.9.0")
     write_cached_release(checker.path, checked_at=time.time() - 86401)
     await checker.load()
-    monkeypatch.setattr(update_notices, "_RETRY_SECONDS", 0.01)
+    monkeypatch.setattr(update_notices, "_RELEASE_RETRY_SECONDS", 0.01)
     monkeypatch.setattr(update_notices.UpdateChecker, "_refresh", refresh)
     upstream(respond)
     task = asyncio.create_task(checker.run())
@@ -199,7 +201,7 @@ async def test_failed_source_retries_without_changing_successful_snapshot(tmp_pa
             version="1.10.0", url=RELEASE_URL, is_newer=True
         )
         assert checker.snapshot.advisories[0].id == ADVISORY_ID
-        assert checker._remaining_delay("latest_stable") == 0
+        assert 0 <= checker._remaining_delay("latest_stable") <= 0.01
         assert checker._remaining_delay("advisories") > 0
     finally:
         task.cancel()
@@ -215,23 +217,25 @@ async def test_release_poll_adopts_shared_success_during_retry(tmp_path, upstrea
     terminal_finished = asyncio.Event()
     adopted_release = asyncio.Event()
     remaining_delay = web._remaining_delay
+    initial_checked_at = web.snapshot.checked_at
 
     async def refresh(source):
         assert source == "latest_stable"
         assert not failing_check.is_set(), "A fresh terminal result should prevent another request"
         failing_check.set()
         await terminal_finished.wait()
+        web._retry_at[source] = time.monotonic() + 0.01
         return False
 
     def delay(source):
         remaining = remaining_delay(source)
-        if remaining > 0:
+        if web.snapshot.checked_at != initial_checked_at:
             adopted_release.set()
         return remaining
 
     monkeypatch.setattr(web, "_refresh", refresh)
     monkeypatch.setattr(web, "_remaining_delay", delay)
-    monkeypatch.setattr(update_notices, "_RETRY_SECONDS", 0.01)
+    monkeypatch.setattr(update_notices, "_RELEASE_RETRY_SECONDS", 0.01)
     upstream(release_response)
     task = asyncio.create_task(web._poll("latest_stable"))
     try:
@@ -259,6 +263,9 @@ async def test_source_and_preview_builds_skip_network(tmp_path, upstream, curren
     checker = update_notices.UpdateChecker(tmp_path, current)
     assert await checker.check_release() is None
     await checker.run()
+    assert await checker.check_now()
+    assert not checker.snapshot.check_enabled
+    assert checker.snapshot.checked_at is None
     assert checker.snapshot.current_version == current
     assert checker.snapshot.latest_stable is None and not checker.snapshot.advisories
 
@@ -284,7 +291,8 @@ def write_cached_release(path: Path, *, checked_at: float) -> None:
 @pytest.mark.parametrize("disabled_by", [None, "configuration", "invocation"])
 async def test_webui_reads_owner_snapshot_without_waiting_for_network(tmp_path, monkeypatch, upstream, disabled_by):
     data = tmp_path / "data"
-    write_cached_release(data / "cache" / "update-notices.json", checked_at=time.time())
+    checked_at = time.time()
+    write_cached_release(data / "cache" / "update-notices.json", checked_at=checked_at)
     config = tmp_path / "a13n-harness-ui.yaml"
     config.write_text(
         json.dumps(
@@ -322,6 +330,7 @@ async def test_webui_reads_owner_snapshot_without_waiting_for_network(tmp_path, 
             await asyncio.wait_for(started.wait(), 2)
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=server), base_url="http://localhost") as client:
             assert (await client.get("/api/update-notices")).status_code == 401
+            assert (await client.post("/api/update-notices/check")).status_code == 401
             response = await client.get("/api/update-notices", headers=AUTH)
             assert response.status_code == 200
             assert response.headers["cache-control"] == "no-store"
@@ -330,9 +339,243 @@ async def test_webui_reads_owner_snapshot_without_waiting_for_network(tmp_path, 
                 "latest_stable": None if disabled_by else {"version": "1.10.0", "url": RELEASE_URL, "is_newer": True},
                 "advisories": [],
                 "install_method": "uv_tool",
+                "checked_at": None
+                if disabled_by
+                else datetime.fromtimestamp(checked_at, UTC).isoformat().replace("+00:00", "Z"),
+                "check_enabled": disabled_by is None,
             }
+            if disabled_by:
+                manual = await client.post("/api/update-notices/check", headers=AUTH)
+                assert manual.status_code == 200
+                assert manual.headers["cache-control"] == "no-store"
+                assert manual.json() == response.json()
         assert requests == ([] if disabled_by else [f"{REPOSITORY_PATH}/security-advisories"])
     assert cancelled.is_set() == (disabled_by is None)
+
+
+async def test_verified_release_skips_github_for_unchanged_highest_candidate(tmp_path, upstream, monkeypatch):
+    now = 1000.0
+    monkeypatch.setattr(update_notices, "time", SimpleNamespace(time=lambda: now, monotonic=lambda: now))
+    etag = '"initial"'
+    requests = []
+
+    def respond(request):
+        requests.append(request.url.host)
+        if request.url.host == "pypi.org":
+            if request.headers.get("if-none-match") == etag:
+                return httpx2.Response(304)
+            return httpx2.Response(
+                200, headers={"etag": etag}, json={"files": [{"filename": "a13n_harness_ui-1.10.0.tar.gz"}]}
+            )
+        return release_response(request)
+
+    upstream(respond)
+    checker = update_notices.UpdateChecker(tmp_path, "1.9.0")
+    release = await checker.check_release()
+    assert release is not None and release.version == "1.10.0"
+    assert requests == ["pypi.org", "api.github.com"]
+    assert checker._remaining_delay("latest_stable") == 900
+
+    for next_etag in (etag, '"same-highest-new-archive"', '"same-highest-new-archive"'):
+        etag = next_etag
+        now += 900
+        requests.clear()
+        previous = checker.snapshot.checked_at
+        assert await checker._refresh("latest_stable")
+        assert requests == ["pypi.org"]
+        snapshot = checker.snapshot
+        assert snapshot.latest_stable is not None and snapshot.latest_stable.version == "1.10.0"
+        assert snapshot.checked_at is not None and previous is not None and snapshot.checked_at > previous
+    assert json.loads(checker.path.read_bytes())["latest_stable"] == {
+        "version": "1.10.0",
+        "checked_at": now,
+        "pypi_etag": etag,
+        "pypi_highest": "1.10.0",
+    }
+
+
+async def test_unchanged_pypi_index_rechecks_pending_releases(tmp_path, upstream, monkeypatch):
+    now = 1000.0
+    monkeypatch.setattr(update_notices, "time", SimpleNamespace(time=lambda: now, monotonic=lambda: now))
+    published = False
+    requests = []
+
+    def respond(request):
+        requests.append((request.url.path, request.headers.get("if-none-match")))
+        if request.url.host == "pypi.org":
+            if request.headers.get("if-none-match") == '"stable-index"':
+                return httpx2.Response(304)
+            response = release_response(request)
+            response.headers["etag"] = '"stable-index"'
+            return response
+        if request.url.path.endswith("v1.10.1") and published:
+            return httpx2.Response(
+                200, json={"tag_name": "release/a13n-harness-ui-v1.10.1", "draft": False, "prerelease": False}
+            )
+        return release_response(request)
+
+    upstream(respond)
+    checker = update_notices.UpdateChecker(tmp_path, "1.9.0")
+    release = await checker.check_release()
+    assert release is not None and release.version == "1.10.0"
+    assert checker._remaining_delay("latest_stable") == 120
+    now += 120
+    published = True
+    requests.clear()
+    release = await checker.check_release()
+    assert release is not None and release.version == "1.10.1"
+    assert [(path, etag) for path, etag in requests if path.startswith("/simple/")] == [
+        ("/simple/a13n-harness-ui/", None)
+    ]
+    assert [path.rsplit("v", 1)[-1] for path, _ in requests if "/releases/tags/" in path] == ["1.10.2", "1.10.1"]
+    assert checker._remaining_delay("latest_stable") == 120
+
+
+async def test_advisory_etag_is_scoped_to_current_version_and_not_reused_for_pagination(
+    tmp_path, upstream, monkeypatch
+):
+    now = 1000.0
+    monkeypatch.setattr(update_notices, "time", SimpleNamespace(time=lambda: now, monotonic=lambda: now))
+    requests = []
+    paginated = False
+    full_first_page = False
+
+    def respond(request):
+        after = request.url.params.get("after")
+        conditional = request.headers.get("if-none-match")
+        requests.append((after, conditional))
+        if conditional:
+            return httpx2.Response(304)
+        headers = {"etag": '"advisories"'}
+        if paginated and not after:
+            headers["link"] = f'<{request.url}&after=second>; rel="next"'
+        return httpx2.Response(200, headers=headers, json=[advisory()] * (100 if full_first_page and not after else 1))
+
+    upstream(respond)
+    checker = update_notices.UpdateChecker(tmp_path, "1.9.0")
+    assert await checker._refresh("advisories")
+    original = checker.snapshot.advisories
+    now += 21600
+    assert await checker._refresh("advisories")
+    assert checker.snapshot.advisories == original
+    assert checker._remaining_delay("advisories") == 21600
+    assert requests == [(None, None), (None, '"advisories"')]
+
+    upgraded = update_notices.UpdateChecker(tmp_path, "1.10.0")
+    await upgraded.load()
+    requests.clear()
+    full_first_page = True
+    assert await upgraded._refresh("advisories")
+    assert requests == [(None, None)]
+    paginated = True
+    for _ in range(2):
+        requests.clear()
+        assert await upgraded._refresh("advisories")
+        assert not upgraded.snapshot.advisories
+        assert requests == [(None, None), ("second", None)]
+
+
+@pytest.mark.parametrize(
+    ("source", "status", "expected"),
+    [
+        ("latest_stable", 503, 300),
+        ("latest_stable", 403, 3600),
+        ("latest_stable", 429, 3600),
+        ("advisories", 503, 3600),
+    ],
+)
+async def test_failed_refresh_uses_source_or_rate_limit_cooldown(
+    tmp_path, upstream, monkeypatch, source, status, expected
+):
+    now = 1000.0
+    monkeypatch.setattr(update_notices, "time", SimpleNamespace(time=lambda: now, monotonic=lambda: now))
+
+    def respond(request):
+        if request.url.host == "pypi.org" and status != 503:
+            return release_response(request)
+        return httpx2.Response(status)
+
+    upstream(respond)
+    checker = update_notices.UpdateChecker(tmp_path, "1.9.0")
+    assert not await checker._refresh(source)
+    assert checker._remaining_delay(source) == expected
+    now += expected
+    assert checker._remaining_delay(source) == 0
+
+
+async def test_owner_manual_check_refreshes_both_sources_with_cooldown_and_preserves_failed_snapshot(
+    tmp_path, upstream, monkeypatch
+):
+    now = 1000.0
+    monkeypatch.setattr(update_notices, "time", SimpleNamespace(time=lambda: now, monotonic=lambda: now))
+    monkeypatch.setattr(webui, "__version__", "1.9.0")
+    monkeypatch.setattr(update_notices.UpdateChecker, "run", AsyncMock())
+    requests = []
+    fail_release = False
+    release_started = asyncio.Event()
+    finish_release = asyncio.Event()
+
+    async def respond(request):
+        path = request.url.path
+        requests.append(path)
+        if request.url.host == "pypi.org":
+            release_started.set()
+            await finish_release.wait()
+            if fail_release:
+                return httpx2.Response(503)
+        if path.endswith("/security-advisories"):
+            return httpx2.Response(200, json=[advisory()])
+        return release_response(request)
+
+    upstream(respond)
+    settings = HarnessUiSettings(storage=StorageSettings(data_root=tmp_path), pricing_auto_update=False)
+    server = webui.create_webui(
+        lambda: open_harness_ui_app(settings, host_mode="webui", instrumentation=None), api_key="owner-test"
+    )
+    async with (
+        server.router.lifespan_context(server),
+        httpx.AsyncClient(transport=httpx.ASGITransport(app=server), base_url="http://localhost") as client,
+    ):
+        async with asyncio.timeout(2), asyncio.TaskGroup() as tasks:
+            first = tasks.create_task(client.post("/api/update-notices/check", headers=AUTH))
+            await release_started.wait()
+            duplicate = tasks.create_task(client.post("/api/update-notices/check", headers=AUTH))
+            finish_release.set()
+        response = first.result()
+        assert response.status_code == duplicate.result().status_code == 200
+        assert response.headers["cache-control"] == "no-store"
+        snapshot = response.json()
+        assert snapshot == duplicate.result().json()
+        assert snapshot["latest_stable"]["version"] == "1.10.0"
+        assert snapshot["advisories"][0]["id"] == ADVISORY_ID
+        assert snapshot["checked_at"] == "1970-01-01T00:16:40Z"
+        assert requests.count("/simple/a13n-harness-ui/") == 1
+        assert requests.count(f"{REPOSITORY_PATH}/security-advisories") == 1
+
+        requests.clear()
+        now += 59
+        assert (await client.post("/api/update-notices/check", headers=AUTH)).json() == snapshot
+        assert not requests
+        now += 1
+        fail_release = True
+        failed = await client.post("/api/update-notices/check", headers=AUTH)
+        assert failed.status_code == 503
+        assert failed.headers["cache-control"] == "no-store"
+        assert failed.json()["error"]["code"] == "update_check_failed"
+        assert requests == ["/simple/a13n-harness-ui/", f"{REPOSITORY_PATH}/security-advisories"]
+        assert (await client.get("/api/update-notices", headers=AUTH)).json() == snapshot
+        requests.clear()
+        fail_release = False
+        retried = await client.post("/api/update-notices/check", headers=AUTH)
+        assert retried.status_code == 200
+        assert retried.json()["latest_stable"] == snapshot["latest_stable"]
+        assert retried.json()["checked_at"] == "1970-01-01T00:17:40Z"
+        assert requests.count("/simple/a13n-harness-ui/") == 1
+        assert requests.count(f"{REPOSITORY_PATH}/security-advisories") == 1
+        requests.clear()
+        cooled = await client.post("/api/update-notices/check", headers=AUTH)
+        assert cooled.status_code == 200 and cooled.json() == retried.json()
+        assert not requests
 
 
 def test_cli_propagates_no_update_check_to_webui(tmp_path, monkeypatch):
@@ -340,4 +583,4 @@ def test_cli_propagates_no_update_check_to_webui(tmp_path, monkeypatch):
     monkeypatch.setattr(webui, "run", run)
     result = CliRunner().invoke(cli, ["--config", str(tmp_path / "settings.yaml"), "--no-update-check", "webui"])
     assert result.exit_code == 0, result.output
-    assert run.await_args.kwargs["no_update_check"] is True
+    assert run.await_args is not None and run.await_args.kwargs["no_update_check"] is True

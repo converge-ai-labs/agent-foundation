@@ -547,6 +547,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/update-notices/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Check Update Notices */
+        post: operations["check_update_notices_api_update_notices_check_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/presence": {
         parameters: {
             query?: never;
@@ -6398,6 +6415,17 @@ export interface components {
             /** Env */
             env: string;
         };
+        /** ErrorBody */
+        ErrorBody: {
+            /** Code */
+            code: string;
+            /** Message */
+            message: string;
+        };
+        /** ErrorEnvelope */
+        ErrorEnvelope: {
+            error: components["schemas"]["ErrorBody"];
+        };
         /** EventDeclaration */
         EventDeclaration: {
             /** Key */
@@ -10582,6 +10610,13 @@ export interface components {
              * @enum {string}
              */
             install_method: "uv_tool" | "other";
+            /** Checked At */
+            checked_at?: string | null;
+            /**
+             * Check Enabled
+             * @default true
+             */
+            check_enabled?: boolean;
         };
         /**
          * UrlInputSupport
@@ -11834,17 +11869,6 @@ export interface components {
             pointers?: {
                 [key: string]: components["schemas"]["PointerPosition"];
             };
-        };
-        /** ErrorBody */
-        ErrorBody: {
-            /** Code */
-            code: string;
-            /** Message */
-            message: string;
-        };
-        /** ErrorEnvelope */
-        ErrorEnvelope: {
-            error: components["schemas"]["ErrorBody"];
         };
         /** Save */
         Save: {
@@ -13823,6 +13847,35 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["UpdateNotices"];
+                };
+            };
+        };
+    };
+    check_update_notices_api_update_notices_check_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdateNotices"];
+                };
+            };
+            /** @description Release check unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
         };
