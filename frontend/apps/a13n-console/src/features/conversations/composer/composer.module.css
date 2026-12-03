@@ -1,5 +1,6 @@
 /* The dock scrolls tall content: keep the boundary and focus ring inside it. */
 .composer {
+  container-type: inline-size;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
@@ -148,7 +149,7 @@ fieldset:disabled .chip {
   flex: none;
   color: var(--a13n-muted);
 }
-@media (max-width: 720px) {
+@container (max-width: 640px) {
   .hint {
     display: none;
   }
