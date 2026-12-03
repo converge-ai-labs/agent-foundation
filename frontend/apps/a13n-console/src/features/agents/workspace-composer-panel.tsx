@@ -24,7 +24,7 @@ import {
   isActiveRun,
   runPath,
 } from "../conversations/api";
-import { Composer } from "../conversations/composer/composer";
+import { Composer, RunOptions, useRunOptions } from "../conversations/composer";
 import { withComposerReference } from "./composer-reference";
 import { SessionAuthorsProvider } from "../conversations/message-authors";
 import { RunFeedback } from "../conversations/transcript/pending-request";
@@ -84,6 +84,7 @@ export default function WorkspaceComposerPanel({
       ? { ...reference, label: `Run #${position.data}` }
       : reference;
   const idempotency = useIdempotency();
+  const options = useRunOptions();
   const footer = useRef<HTMLDivElement>(null);
   const threadQuery = useQuery({
     ...conversationQueries(client, workspace.id).thread(threadId),
@@ -97,6 +98,12 @@ export default function WorkspaceComposerPanel({
   });
   const waiting = run.data?.status === "waiting" ? run.data : null;
   const active = isActiveRun(run.data?.status) || !!thread?.current_run_id;
+  const canStartRun =
+    can("run") &&
+    !active &&
+    !waiting &&
+    !thread?.archived_at &&
+    (!threadId || !!run.data);
   const pending =
     thread && !thread.current_run_id && !thread.archived_at && can("run")
       ? waiting?.pending
@@ -162,12 +169,20 @@ export default function WorkspaceComposerPanel({
     try {
       const input = withComposerReference(payload, selectedReference);
       const api = client.workspace(workspace.id);
-      const message = { agent_id: agentId, input };
+      const { agent_revision_id, options: runOptions } = options.build();
+      const message = {
+        agent_id: agentId,
+        agent_revision_id,
+        options: runOptions,
+        input,
+      };
       const session = {
         labels: CONSOLE_SESSION_LABELS,
         origin: { application: "a13n-console", name: "Console" },
       };
-      const body = threadId ? message : { ...message, session };
+      const body = threadId
+        ? { ...message, delivery: "next_run" as const }
+        : { ...message, session };
       const header = commandHeaders(idempotency.forBody({ threadId, body }));
       const receipt = data(
         threadId
@@ -183,6 +198,7 @@ export default function WorkspaceComposerPanel({
         cache.setQueryData(keys.run(receipt.run.id), receipt.run);
       setThreadId(receipt.thread.id);
       idempotency.reset();
+      options.reset();
       void invalidateConversation(cache, workspace.id, {
         sessionId: receipt.thread.session_id,
         threadId: receipt.thread.id,
@@ -267,12 +283,17 @@ export default function WorkspaceComposerPanel({
             }
             agentName="Composer"
             submit={submit}
-            submitDisabled={
-              active ||
-              !!waiting ||
-              !!thread?.archived_at ||
-              (!!threadId && !run.data)
+            options={
+              canStartRun && (
+                <RunOptions
+                  options={options}
+                  agentId={agentId}
+                  showAgent={false}
+                  newThread={false}
+                />
+              )
             }
+            submitDisabled={!canStartRun}
             reference={
               <div className={styles.references}>
                 {selectedReference && (

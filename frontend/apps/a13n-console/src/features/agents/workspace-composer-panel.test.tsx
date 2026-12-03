@@ -17,7 +17,7 @@ import { WorkspaceComposer, ComposerShortcut } from "./workspace-composer";
 
 const api = vi.hoisted(() => ({ POST: vi.fn(), GET: vi.fn() }));
 vi.mock("../../auth/context", () => ({
-  useClient: () => ({ workspace: () => api }),
+  useClient: () => ({ http: api, workspace: () => api }),
 }));
 vi.mock("../../layout/workspace", () => ({
   useWorkspace: () => ({
@@ -72,14 +72,27 @@ it("keeps drafts and retries the first submission in place, then continues and e
     status: "completed",
   };
   api.GET.mockImplementation(async (path: string) => ({
+    response: new Response(null),
     data:
       path.includes("model-providers") || path.endsWith("/providers")
         ? { items: [{ id: "mp", enabled: true }] }
         : path.endsWith("/models")
-          ? { items: [{ provider_id: "mp", enabled: true }] }
+          ? {
+              items: [
+                {
+                  key: "model-test",
+                  name: "Test model",
+                  provider_id: "mp",
+                  enabled: true,
+                  config: { model_name: "test" },
+                },
+              ],
+            }
           : path.includes("/runs/")
             ? run
-            : thread,
+            : path.includes("/threads/")
+              ? thread
+              : { items: [] },
   }));
   let first = true;
   api.POST.mockImplementation(async (path: string) => {
@@ -128,6 +141,11 @@ it("keeps drafts and retries the first submission in place, then continues and e
     },
   });
   await user.keyboard("{Escape}");
+  const runOptions = panel.getByRole("button", { name: "Run options" });
+  await user.click(runOptions);
+  await user.click(screen.getByRole("combobox", { name: "Model" }));
+  await user.click(await screen.findByRole("option", { name: /Test model/ }));
+  await user.click(screen.getByRole("button", { name: "Apply" }));
   await user.type(input, "When did this schedule run?");
   const image = new File(["screenshot"], "schedule.png", { type: "image/png" });
   const nativePaste = fireEvent.paste(input, {
@@ -154,6 +172,9 @@ it("keeps drafts and retries the first submission in place, then continues and e
   );
   expect(starts).toHaveLength(2);
   expect(starts[0]).toEqual(starts[1]);
+  expect(starts[0]![1].body.options).toEqual({
+    overrides: { model: "model-test" },
+  });
   expect(starts[0]![1].body.input.content[0].text).toBe(
     "When did this schedule run?\n\nConsole reference: " +
       JSON.stringify(reference),
@@ -163,6 +184,16 @@ it("keeps drafts and retries the first submission in place, then continues and e
     asset_id: "asset_1",
   });
   await user.click(panel.getByRole("button", { name: "Remove reference" }));
+  expect(panel.queryByRole("img", { name: "Settings modified" })).toBeNull();
+  await user.click(panel.getByRole("button", { name: "Run options" }));
+  await user.click(
+    screen.getByRole("switch", { name: "Override instructions" }),
+  );
+  await user.type(
+    screen.getByRole("textbox", { name: "Instructions override" }),
+    "Be concise.",
+  );
+  await user.click(screen.getByRole("button", { name: "Apply" }));
   await user.type(input, "Continue");
   await user.click(send);
   await waitFor(() =>
@@ -172,6 +203,8 @@ it("keeps drafts and retries the first submission in place, then continues and e
         params: expect.objectContaining({ path: { thread_id: thread.id } }),
         body: {
           agent_id: "ap_composer",
+          delivery: "next_run",
+          options: { overrides: { instructions: "Be concise." } },
           input: { content: [{ type: "text", text: "Continue" }] },
         },
       }),
