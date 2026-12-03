@@ -22,7 +22,8 @@ import { i18n } from "../i18n";
 import { FileBuffers, FileBuffer } from "./buffer";
 import { FileView } from "./file-view";
 import { NativeWorkspace } from "./workspace";
-import { Changes, DiffView, type DiffSelection } from "./changes";
+import { Changes, type DiffSelection } from "./changes";
+import { DiffView } from "./diff-stream";
 import { FileOperation, Files } from "./files";
 
 vi.mock("../configuration/editor", () => ({
@@ -31,19 +32,16 @@ vi.mock("../configuration/editor", () => ({
     onChange,
     label,
     readOnly,
-    lineJump,
   }: {
     value: string;
     onChange?: (value: string) => void;
     label: string;
     readOnly?: boolean;
-    lineJump?: { line: number };
   }) => (
     <textarea
       aria-label={label}
       value={value}
       readOnly={readOnly}
-      data-jump-line={lineJump?.line}
       onChange={(event) => onChange?.(event.target.value)}
     />
   ),
@@ -557,7 +555,7 @@ it("renders ordered comparison cards and requests only nearby or explicitly navi
   const root = cards[0]!.parentElement!;
   expect(observerOptions).toHaveBeenCalledWith({
     root,
-    rootMargin: "0px 0px 600px 0px",
+    rootMargin: "320px 0px 600px 0px",
     threshold: 0.001,
   });
   expect(observe).toHaveBeenCalledWith(cards[5]);
@@ -586,6 +584,15 @@ it("renders ordered comparison cards and requests only nearby or explicitly navi
   expect(within(distant).queryByText(/isn't UTF-8 text/)).toBeNull();
   expect((body.firstElementChild as HTMLElement).style.minHeight).toBe("450px");
   expect(requested()).toHaveLength(3);
+  // Scrolling back to a recently read card reuses its cache without refetching.
+  act(() =>
+    enter([{ target: distant, isIntersecting: true, intersectionRatio: 0.5 }]),
+  );
+  await within(distant).findByText(/isn't UTF-8 text/);
+  expect(requested()).toHaveLength(3);
+  act(() =>
+    enter([{ target: distant, isIntersecting: false, intersectionRatio: 0 }]),
+  );
   const top = 15;
   vi.spyOn(root, "getBoundingClientRect").mockReturnValue(new DOMRect(0, top));
   cards.forEach((card, i) =>
@@ -676,27 +683,38 @@ it("keeps a bounded diff window and preserves the reading position through dista
   const root = card(1)!.parentElement!;
   const height = 120;
   const top = 15;
-  const bounded = () => expect(root.children.length).toBeLessThanOrEqual(32);
+  const viewportHeight = 360;
+  const childHeight = (el: Element) => {
+    if (el.tagName === "ARTICLE") return height;
+    const inline = Number.parseFloat((el as HTMLElement).style.height || "");
+    if (Number.isFinite(inline) && inline > 0) return inline;
+    return viewportHeight - 48;
+  };
+  const sumHeight = (children: Element[]) =>
+    children.reduce((total, el) => total + childHeight(el), 0);
+  const bounded = () =>
+    expect(screen.getAllByRole("article").length).toBeLessThanOrEqual(32);
   Object.defineProperties(root, {
-    clientHeight: { get: () => 360 },
-    scrollHeight: { get: () => root.children.length * height },
+    clientHeight: { get: () => viewportHeight },
+    scrollHeight: { get: () => sumHeight(Array.from(root.children)) },
   });
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
     function (this: HTMLElement) {
       if (this.parentElement === root) {
-        const relative = Array.from(root.children).indexOf(this);
+        const children = Array.from(root.children);
+        const idx = children.indexOf(this);
+        const h = childHeight(this);
         return new DOMRect(
           0,
-          top + relative * height - root.scrollTop,
+          top + sumHeight(children.slice(0, idx)) - root.scrollTop,
           500,
-          height,
+          h,
         );
       }
-      return new DOMRect(0, top, 500, 360);
+      return new DOMRect(0, top, 500, viewportHeight);
     },
   );
   bounded();
-  expect(root.lastElementChild?.hasAttribute("data-last-diff")).toBe(false);
   expect(card(150)).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Jump to file 150" }));
   bounded();
@@ -719,80 +737,99 @@ it("keeps a bounded diff window and preserves the reading position through dista
   fireEvent.scroll(root);
   expect(observedSelection).not.toHaveBeenCalled();
   expect(card(130)).toBeNull();
-  root.scrollTop = 2 * height + 60;
+  const topSpacerBeforePrepend = childHeight(root.firstElementChild!);
+  root.scrollTop = topSpacerBeforePrepend + 2 * height + 60;
   fireEvent.scroll(root);
   bounded();
   expect(card(130)).not.toBeNull();
   expect(card(144)!.getBoundingClientRect().top).toBe(top - 60);
   expect(screen.getByText("144 / 200")).toBeTruthy();
 
-  const first = root.firstElementChild;
-  const oldLast = root.lastElementChild;
-  const beforeEnd = root.children[root.children.length - 3]!;
-  root.scrollTop = root.scrollHeight - 3 * height + 30;
+  const articlesBeforeAppend = screen.getAllByRole("article");
+  const firstArticle = articlesBeforeAppend[0];
+  const oldLastArticle = articlesBeforeAppend[articlesBeforeAppend.length - 1];
+  const beforeEnd = articlesBeforeAppend[articlesBeforeAppend.length - 3]!;
+  const beforeEndOffset =
+    sumHeight(
+      Array.from(root.children).slice(
+        0,
+        Array.from(root.children).indexOf(beforeEnd),
+      ),
+    ) + 30;
+  root.scrollTop = beforeEndOffset;
   fireEvent.scroll(root);
   bounded();
-  expect(root.firstElementChild).not.toBe(first);
-  expect(root.lastElementChild).not.toBe(oldLast);
+  const articlesAfterAppend = screen.getAllByRole("article");
+  expect(articlesAfterAppend[0]).not.toBe(firstArticle);
+  expect(articlesAfterAppend[articlesAfterAppend.length - 1]).not.toBe(
+    oldLastArticle,
+  );
   expect(beforeEnd.getBoundingClientRect().top).toBe(top - 30);
 
+  // Direct scrollbar jump to a distant offset repositions the window immediately.
+  root.scrollTop = 10 * 180 + 10;
+  fireEvent.scroll(root);
+  bounded();
+  expect(card(11)).not.toBeNull();
+
   fireEvent.click(screen.getByRole("button", { name: "Jump to file 200" }));
-  expect(root.querySelectorAll("[data-last-diff]")).toHaveLength(1);
-  expect(root.querySelector("[data-last-diff]")).toBe(card(200));
+  expect(card(200)!.getBoundingClientRect().top).toBe(top);
+  expect(screen.getByText("200 / 200")).toBeTruthy();
 });
 
-it("drops a hunk jump when its patch leaves the lookahead and remounts", async () => {
+it("shows hunk navigation only for multi-hunk diffs and anchors a sticky card when collapsed", async () => {
   const f = fixture();
-  const choices: DiffSelection[] = ["first", "second", "third"].map((path) => ({
-    repository_path: "/code",
-    path,
-    comparison: "staged",
-  }));
-  f.get.mockResolvedValue({
-    data: {
-      repository: { root: "/code" },
-      revision: "reviewed",
-      presentation: "text",
-      text: "@@ -1 +1 @@\n-old\n+new\n",
-    },
-  });
-  let observe!: (
-    entries: Pick<
-      IntersectionObserverEntry,
-      "target" | "isIntersecting" | "intersectionRatio"
-    >[],
-  ) => void;
-  vi.stubGlobal(
-    "IntersectionObserver",
-    class {
-      constructor(callback: typeof observe) {
-        observe = callback;
-      }
-      observe() {}
-      disconnect() {}
-    },
+  const choices: DiffSelection[] = ["single.txt", "multi.txt", "third.txt"].map(
+    (path) => ({
+      repository_path: "/code",
+      path,
+      comparison: "staged",
+    }),
   );
+  f.get.mockImplementation(async (_path, options) => {
+    const { query } = (options as { params: { query: DiffSelection } }).params;
+    return {
+      data: {
+        repository: { root: "/code" },
+        ...query,
+        revision: "reviewed",
+        presentation: "text",
+        text:
+          query.path === "multi.txt"
+            ? "@@ -1 +1 @@\n-a\n+b\n@@ -20 +20 @@\n-c\n+d\n"
+            : "@@ -1 +1 @@\n-old\n+new\n",
+      },
+    };
+  });
   render(
     <DiffView selection={choices[0]!} choices={choices} openFile={vi.fn()} />,
     { wrapper: f.Wrapper },
   );
-  const target = screen.getByRole("article", { name: /^third/ });
-  const card = within(target);
-  const setIntersecting = (isIntersecting: boolean) =>
-    act(() =>
-      observe([
-        { target, isIntersecting, intersectionRatio: isIntersecting ? 0.5 : 0 },
-      ]),
-    );
-  setIntersecting(true);
-  fireEvent.click(await card.findByRole("button", { name: "Next change" }));
-  expect(card.getByRole("textbox").getAttribute("data-jump-line")).toBe("1");
-  setIntersecting(false);
-  expect(card.queryByRole("textbox")).toBeNull();
-  setIntersecting(true);
+  const single = screen.getByRole("article", { name: /^single\.txt/ });
+  const multi = screen.getByRole("article", { name: /^multi\.txt/ });
+  await within(single).findByRole("textbox");
+  await within(multi).findByRole("textbox");
   expect(
-    (await card.findByRole("textbox")).hasAttribute("data-jump-line"),
-  ).toBe(false);
+    within(single).queryByRole("button", { name: "Next change" }),
+  ).toBeNull();
+  expect(
+    within(multi).getByRole("button", { name: "Next change" }),
+  ).toBeTruthy();
+  expect(
+    within(multi).getByRole("button", { name: "Previous change" }),
+  ).toBeTruthy();
+
+  // Collapsing a card whose header is sticky (scrolled past top) aligns it back to top.
+  const root = single.parentElement!;
+  vi.spyOn(root, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0));
+  vi.spyOn(single, "getBoundingClientRect").mockImplementation(
+    () => new DOMRect(0, -root.scrollTop),
+  );
+  root.scrollTop = 260;
+  fireEvent.click(
+    within(single).getByRole("button", { name: "Collapse diff" }),
+  );
+  expect(root.scrollTop).toBe(0);
 });
 
 it("realigns the selected card when the pane reopens with the same navigation request", () => {
@@ -853,13 +890,13 @@ it("keeps the active card aligned when collapsing and expanding all diffs", () =
   const target = screen.getByRole("article", { name: /^file-27\.txt/ });
   const root = target.parentElement!;
   const viewportHeight = 700;
-  const cardHeight = (card: Element) => {
-    const collapsed = card.querySelector('[aria-expanded="false"]');
-    return card.hasAttribute("data-last-diff")
-      ? viewportHeight
-      : collapsed
-        ? 40
-        : 300;
+  const cardHeight = (el: Element) => {
+    if (el.tagName !== "ARTICLE") {
+      const inline = Number.parseFloat((el as HTMLElement).style.height || "");
+      return Number.isFinite(inline) && inline > 0 ? inline : viewportHeight;
+    }
+    const collapsed = el.querySelector('[aria-expanded="false"]');
+    return collapsed ? 40 : 300;
   };
   const height = (cards: Element[]) =>
     cards.reduce((total, card) => total + cardHeight(card), 0);
@@ -960,6 +997,55 @@ it("keeps a filtered-out selection and captures its reviewed whole patch from th
   fireEvent.click(screen.getByRole("button", { name: "Previous file" }));
   expect(navigate).toHaveBeenCalledExactlyOnceWith(choices[0]);
   expect(screen.queryByRole("button", { name: "Add to chat" })).toBeNull();
+});
+
+it("portals stream controls into the pane header host when the sidebar is visible and keeps header capture errors outside the sticky bar", async () => {
+  const f = fixture();
+  const choices: DiffSelection[] = ["a.txt", "b.txt"].map((path) => ({
+    repository_path: "/code",
+    path,
+    comparison: "unstaged",
+  }));
+  f.get.mockImplementation(async (_path, options) => ({
+    data: {
+      repository: { root: "/code", git_dir: "/code/.git", head_oid: "head" },
+      ...(options as { params: { query: DiffSelection } }).params.query,
+      revision: "rev-1",
+      presentation: "text",
+      text: "@@ -1 +1 @@\n-old\n+new\n",
+    },
+  }));
+  vi.spyOn(f.a, "synchronized", "get").mockReturnValue(false);
+  function Review() {
+    const [host, setHost] = useState<HTMLElement | null>(null);
+    return (
+      <>
+        <header data-testid="pane-header-host" ref={setHost} />
+        <DiffView
+          selection={choices[0]!}
+          choices={choices}
+          threadId="thread-a"
+          openFile={() => {}}
+          navigate={vi.fn()}
+          showFilePicker={false}
+          toolbarHost={host}
+        />
+      </>
+    );
+  }
+  render(<Review />, { wrapper: f.Wrapper });
+  const host = screen.getByTestId("pane-header-host");
+  expect(
+    within(host).getByRole("button", { name: "Collapse all" }),
+  ).toBeTruthy();
+  expect(within(host).getByText("1 / 2")).toBeTruthy();
+  const card = screen.getByRole("article", { name: /^a\.txt/ });
+  const add = await within(card).findByRole("button", { name: "Add to chat" });
+  fireEvent.click(add);
+  const alert = await within(card).findByRole("alert");
+  expect(alert.textContent).toContain("Reconnect the chat's shared input");
+  // Error renders in its own row below the sticky header, not inside the header flex line.
+  expect(add.closest("div")?.contains(alert)).toBe(false);
 });
 
 it("shows a bounded branch error without losing working-tree changes or claiming the worktree is clean", async () => {

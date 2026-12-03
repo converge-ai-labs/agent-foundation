@@ -1,7 +1,15 @@
 import { useTranslation } from "../i18n";
-import { createContext, useContext, useEffect, useRef, useState } from "react";
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Button } from "a13n-ui";
+import { Check } from "@phosphor-icons/react";
 import { ComposerDrafts } from "../conversations/composer";
 import { attachmentSelections } from "../conversations/inline-attachments";
 import { result, type Schema, type Transport } from "../transport/client";
@@ -15,6 +23,8 @@ import {
 import styles from "./native.module.css";
 
 class CaptureError extends Error {}
+
+const ADDED_FEEDBACK_MS = 1600;
 
 // Bot's queue accepts text, not attachment captures.
 export function canCaptureThread(threadId?: string): threadId is string {
@@ -69,11 +79,16 @@ function useCaptureContext(source: CaptureSource, threadId?: string) {
     setAdded(false);
     setError(null);
   }, [threadId]);
+  useEffect(() => {
+    if (!added) return;
+    const timer = window.setTimeout(() => setAdded(false), ADDED_FEEDBACK_MS);
+    return () => window.clearTimeout(timer);
+  }, [added]);
   const available = canCaptureThread(threadId);
   const capture = async (range?: LineRange) => {
-    if (!threadId || !available || pending) return;
+    if (!threadId || !available || pending) return false;
     const draft = drafts.get(threadId);
-    if (!draft) return;
+    if (!draft) return false;
     setPending(true);
     setError(null);
     setAdded(false);
@@ -104,32 +119,39 @@ function useCaptureContext(source: CaptureSource, threadId?: string) {
         attachment,
       );
       draft.addAttachment(attachment.attachment_id);
-      if (currentThread.current === threadId) setAdded(true);
+      if (currentThread.current === threadId) {
+        setAdded(true);
+        return true;
+      }
+      return false;
     } catch (failure) {
       if (currentThread.current === threadId) setError(failure);
+      return false;
     } finally {
       setPending(false);
     }
   };
-  const localErrors: Record<string, string> = {
-    "Reconnect the chat's shared input before capturing context.": t(
-      "Reconnect the chat's shared input before capturing context.",
-    ),
-    "Remove an attachment first (limit: eight).": t(
-      "Remove an attachment first (limit: eight).",
-    ),
-    "The shared draft changed. Rejoin it before attaching this content.": t(
-      "The shared draft changed. Rejoin it before attaching this content.",
-    ),
-    "The draft already has eight attachments. Remove one to add this content.":
-      t(
-        "The draft already has eight attachments. Remove one to add this content.",
+  const displayedError = useMemo(() => {
+    if (!(error instanceof CaptureError)) return error;
+    const localErrors: Record<string, string> = {
+      "Reconnect the chat's shared input before capturing context.": t(
+        "Reconnect the chat's shared input before capturing context.",
       ),
-  };
-  const displayedError =
-    error instanceof CaptureError && localErrors[error.message]
+      "Remove an attachment first (limit: eight).": t(
+        "Remove an attachment first (limit: eight).",
+      ),
+      "The shared draft changed. Rejoin it before attaching this content.": t(
+        "The shared draft changed. Rejoin it before attaching this content.",
+      ),
+      "The draft already has eight attachments. Remove one to add this content.":
+        t(
+          "The draft already has eight attachments. Remove one to add this content.",
+        ),
+    };
+    return localErrors[error.message]
       ? new Error(localErrors[error.message])
       : error;
+  }, [error, t]);
   return { available, pending, added, displayedError, capture };
 }
 
@@ -138,20 +160,23 @@ type DiffCaptureProps = {
   threadId?: string;
   disabled?: boolean;
   range?: LineRange;
+  selectionKey?: string;
+  title?: string;
+  onError?: (error: unknown) => void;
+  onAdded?: () => void;
 };
 
 export function DiffCaptureAction(props: DiffCaptureProps) {
-  const { source, threadId, range } = props;
+  const { source, threadId, range, selectionKey } = props;
   if (!canCaptureThread(threadId) || source.diff.presentation !== "text")
     return null;
-  // Both the toolbar and the selection action belong to one reviewed revision.
+  // Reset feedback when the thread, reviewed revision, or exact selection changes.
   return (
     <DiffCaptureButton
       key={JSON.stringify([
         threadId,
         source.diff.revision,
-        range?.start_line,
-        range?.end_line,
+        selectionKey ?? [range?.start_line, range?.end_line],
       ])}
       {...props}
     />
@@ -163,29 +188,47 @@ function DiffCaptureButton({
   threadId,
   disabled,
   range,
+  title,
+  onError,
+  onAdded,
 }: DiffCaptureProps) {
   const { t } = useTranslation();
   const { pending, added, displayedError, capture } = useCaptureContext(
     source,
     threadId,
   );
+  const errorCallback = useRef(onError);
+  errorCallback.current = onError;
+  useEffect(() => {
+    errorCallback.current?.(displayedError);
+  }, [displayedError]);
+  useEffect(() => () => errorCallback.current?.(null), []);
+  const handleCapture = async () => {
+    if (await capture(range)) onAdded?.();
+  };
   return (
     <div className={styles.diffCaptureAction}>
       <Button
         size="sm"
         variant="ghost"
+        title={title}
         disabled={disabled || pending}
         loading={pending}
-        onClick={() => void capture(range)}
+        onClick={() => void handleCapture()}
       >
-        {t("Add to chat")}
+        {added ? (
+          <>
+            <Check aria-hidden />
+            {t("Added")}
+          </>
+        ) : (
+          t("Add to chat")
+        )}
       </Button>
-      {added && (
-        <small role="status" className={styles.diffCaptureFeedback}>
-          {t("Added to chat.")}
-        </small>
-      )}
-      {displayedError != null && (
+      <span role="status" className={styles.srOnly}>
+        {added ? t("Added to chat.") : ""}
+      </span>
+      {!onError && displayedError != null && (
         <div className={styles.diffCaptureFeedback}>
           <ErrorNotice inline error={displayedError} />
         </div>

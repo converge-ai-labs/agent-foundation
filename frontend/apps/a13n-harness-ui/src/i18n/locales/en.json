@@ -2920,6 +2920,7 @@
   "The App sandbox could not be loaded.": "The App sandbox could not be loaded.",
   "Capture reviewed context": "Capture reviewed context",
   "Add to chat": "Add to chat",
+  "Add full diff to chat": "Add full diff to chat",
   "Attach selection": "Attach selection",
   "Return to chat": "Return to chat",
   "Added to chat.": "Added to chat.",

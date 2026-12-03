@@ -76,7 +76,8 @@ import {
 import { Files } from "./files";
 import { EnvironmentMonitor } from "./environment-monitor";
 import { FileView } from "./file-view";
-import { Changes, DiffView, type DiffSelection } from "./changes";
+import { Changes, type DiffSelection } from "./changes";
+import { DiffView } from "./diff-stream";
 import styles from "./native.module.css";
 import { TerminalPanel, type TerminalRequest } from "./terminal";
 import { terminalShortcut } from "./terminal-shortcuts";
@@ -299,6 +300,9 @@ export function NativeWorkspace({
   const pageElement = useRef<HTMLDivElement>(null);
   const paneElement = useRef<HTMLElement>(null);
   const [fileActionsHost, setFileActionsHost] = useState<HTMLDivElement | null>(
+    null,
+  );
+  const [diffActionsHost, setDiffActionsHost] = useState<HTMLDivElement | null>(
     null,
   );
   const editorElement = useRef<HTMLDivElement>(null);
@@ -1811,6 +1815,12 @@ export function NativeWorkspace({
                       }
                     >
                       {view === "file" && <div ref={setFileActionsHost} />}
+                      {pane === "changes" && view === "diff" && (
+                        <div
+                          ref={setDiffActionsHost}
+                          className={styles.diffHeaderHost}
+                        />
+                      )}
                       <ViewLink
                         getLink={() => {
                           const target = nativeTarget();
@@ -2016,6 +2026,7 @@ export function NativeWorkspace({
                             onVisibleChange={select}
                             navigationRequest={diffNavigation}
                             visible={supportingExpanded}
+                            toolbarHost={diffActionsHost}
                             showFilePicker={
                               !changesHasSplitContent || !changesTreeOpen
                             }

@@ -2903,6 +2903,7 @@
   "The App sandbox could not be loaded.": "无法加载应用沙箱。",
   "Capture reviewed context": "捕获已审阅的上下文",
   "Add to chat": "添加到聊天",
+  "Add full diff to chat": "将完整差异添加到聊天",
   "Attach selection": "附加选中内容",
   "Return to chat": "返回聊天",
   "Added to chat.": "已添加到聊天。",

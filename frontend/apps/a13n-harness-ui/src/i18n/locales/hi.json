@@ -2934,6 +2934,7 @@
   "The App sandbox could not be loaded.": "ऐप सैंडबॉक्स लोड नहीं किया जा सका।",
   "Capture reviewed context": "समीक्षा किया गया संदर्भ कैप्चर करें",
   "Add to chat": "चैट में जोड़ें",
+  "Add full diff to chat": "पूरा अंतर चैट में जोड़ें",
   "Attach selection": "चयन अटैच करें",
   "Return to chat": "चैट पर लौटें",
   "Added to chat.": "चैट में जोड़ा गया।",

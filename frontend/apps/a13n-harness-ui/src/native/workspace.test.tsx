@@ -92,13 +92,14 @@ vi.mock("./file-view", () => ({
     </>
   ),
 }));
-vi.mock("./changes", () => ({
+vi.mock("./diff-stream", () => ({
   DiffView: ({
     selection,
     openFile,
     showFilePicker,
     onVisibleChange,
     navigationRequest,
+    toolbarHost,
   }: {
     selection: { path: string };
     openFile: (path: string) => void;
@@ -109,11 +110,13 @@ vi.mock("./changes", () => ({
       comparison: "unstaged";
     }) => void;
     navigationRequest?: number;
+    toolbarHost?: HTMLElement | null;
   }) => (
     <div
       data-testid="mock-diff-view"
       data-picker={String(!!showFilePicker)}
       data-navigation-request={navigationRequest}
+      data-toolbar-host={String(!!toolbarHost)}
     >
       <p>Patch {selection.path}</p>
       <button
@@ -132,6 +135,8 @@ vi.mock("./changes", () => ({
       </button>
     </div>
   ),
+}));
+vi.mock("./changes", () => ({
   Changes: ({
     path,
     selected,

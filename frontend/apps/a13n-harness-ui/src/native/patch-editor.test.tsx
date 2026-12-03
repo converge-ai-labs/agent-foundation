@@ -15,7 +15,8 @@ import type { Schema, Transport } from "../transport/client";
 import { ComposerDrafts } from "../conversations/composer";
 import { ThreadDraft } from "../conversations/draft";
 import { attachmentSelections } from "../conversations/inline-attachments";
-import { PatchEditor } from "./patch-editor";
+import { createRef } from "react";
+import { PatchEditor, type PatchEditorHandle } from "./patch-editor";
 
 const text =
   "diff --git a/file b/file\n--- a/file\n+++ b/file\n@@ -40 +50 @@\n-old\n+new\n";
@@ -266,34 +267,53 @@ it.each(["no chat", "Bot", "nonstandard line separators"])(
     expect(openLine).toHaveBeenCalledExactlyOnceWith(50);
     expect(post).not.toHaveBeenCalled();
 
+    // Dragging across a deletion and an addition still resolves the first new file line.
     const deleted = editor.state.doc.line(5);
+    select(editor, deleted.from, added.to);
+    expect(
+      screen.getByRole("button", { name: "Open selected line" }),
+    ).toBeTruthy();
+
     select(editor, deleted.from, deleted.to);
     expect(view.container.querySelector(".cm-tooltip")).toBeNull();
   },
 );
 
-it("keeps toolbar focus and honors a repeated hunk jump", async () => {
-  const { tree } = fixture();
-  const withToolbar = (patch: ReturnType<typeof tree>) => (
+it("keeps toolbar focus and jumps between multiple hunks via the editor handle", async () => {
+  const multiHunkText = [
+    "diff --git a/file b/file",
+    "--- a/file",
+    "+++ b/file",
+    "@@ -10 +10 @@",
+    "-old1",
+    "+new1",
+    "@@ -40 +50 @@",
+    "-old2",
+    "+new2",
+    "",
+  ].join("\n");
+  const { value, tree } = fixture();
+  const handle = createRef<PatchEditorHandle>();
+  render(
     <>
-      <button>Next change</button>
-      {patch}
-    </>
+      <button onClick={() => handle.current?.jumpHunk("next", 40)}>
+        Next change
+      </button>
+      <button onClick={() => handle.current?.jumpHunk("prev", 40)}>
+        Previous change
+      </button>
+      {tree({ ref: handle, value: { ...value, text: multiHunkText } })}
+    </>,
   );
-  const view = render(withToolbar(tree()));
   const editor = await editorView();
   const next = screen.getByRole("button", { name: "Next change" });
+  const prev = screen.getByRole("button", { name: "Previous change" });
   next.focus();
-  const jump = () =>
-    withToolbar(tree({ lineJump: { line: 4, topMargin: 64 } }));
-  view.rerender(jump());
+  fireEvent.click(next);
   expect(document.activeElement).toBe(next);
-  const target = editor.state.doc.line(4).from;
-  expect(editor.state.selection.main.head).toBe(target);
-  select(editor, target + 1, target + 2);
-  view.rerender(jump());
-  expect(editor.state.selection.main).toMatchObject({
-    anchor: target,
-    head: target,
-  });
+  expect(editor.state.selection.main.head).toBe(editor.state.doc.line(4).from);
+  fireEvent.click(next);
+  expect(editor.state.selection.main.head).toBe(editor.state.doc.line(7).from);
+  fireEvent.click(prev);
+  expect(editor.state.selection.main.head).toBe(editor.state.doc.line(4).from);
 });
