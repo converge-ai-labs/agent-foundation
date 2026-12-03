@@ -1080,7 +1080,7 @@ export function SetupWizard({
                 disabled={busy}
                 onClick={() => patch({ step: draft.step - 1 })}
               >
-                {t("Back")}
+                {t("Back", { context: "wizard" })}
               </Button>
             )}
             {!draft.pending &&

@@ -53,11 +53,28 @@ it("validates localized catalogs with locale-specific plurals and interpolation"
 }, 15_000);
 
 it("disambiguates context-sensitive Chinese labels without changing English text", async () => {
-  const cases: Array<[string, string, string, string]> = [
+  const cases: Array<[string, string, string, string, string?]> = [
     ["New", "git", "新建", "新增"],
     ["Start", "wizard", "启动", "开始"],
     ["Delete annotation", "reply", "删除标注", "删除批注"],
     ["Group name", "connector", "账号组名称", "分组名称"],
+    [
+      "Host account",
+      "model",
+      "主机账号",
+      "服务器管理的账号",
+      "सर्वर द्वारा प्रबंधित खाता",
+    ],
+    [
+      "Automatic",
+      "cache",
+      "自动选择",
+      "跟随全局设置",
+      "वैश्विक सेटिंग का अनुसरण करें",
+    ],
+    ["Committed", "memory", "已提交", "已提交内存", "कमिट की गई मेमोरी"],
+    ["Next", "question", "下一页", "下一题", "अगला सवाल"],
+    ["Back", "wizard", "返回", "上一步", "पिछला चरण"],
   ];
   try {
     await i18n.changeLanguage("zh-CN");
@@ -70,9 +87,42 @@ it("disambiguates context-sensitive Chinese labels without changing English text
     for (const [key, context] of cases) {
       expect(i18n.t(key, { context })).toBe(i18n.t(key));
     }
+    await i18n.changeLanguage("hi");
+    for (const [key, context, , , contextHi] of cases) {
+      if (contextHi) {
+        expect(i18n.t(key, { context })).toBe(contextHi);
+        expect(i18n.t(key)).not.toBe(contextHi);
+      }
+    }
   } finally {
     await i18n.changeLanguage("en");
   }
+});
+
+it("uses consistent Chinese terminology for sharing scopes and permissions", () => {
+  const t = i18n.getFixedT("zh-CN");
+  expect(t("Share")).toBe("分享");
+  expect(t("This chat")).toBe("当前对话");
+  expect(t("This chat & its workers")).toBe("当前对话及其工作对话");
+  expect(t("All chats in {{name}}", { name: "项目 A" })).toBe(
+    "项目 A 中的所有对话",
+  );
+  expect(
+    t("Shares this Coordinator and its managed workers, including new ones."),
+  ).toBe("分享此协调者及其管理的工作对话，包括后续新建的工作对话。");
+  expect(t("Shares every chat in this project, including new ones.")).toBe(
+    "分享此项目中的所有对话，包括后续新建的对话。",
+  );
+  expect(
+    t(
+      "People can send messages to this Coordinator and its workers using their agents’ tools and access. Share only with people you trust.",
+    ),
+  ).toBe(
+    "访客可以向此协调者及其工作对话发送消息，并使用对应智能体的工具和访问权限。请仅向信任的人分享。",
+  );
+  expect(t("Shared chat")).toBe("共享对话");
+  expect(t("Shared coordinator")).toBe("共享协调者");
+  expect(t("Back to shared chat")).toBe("返回共享对话");
 });
 
 // Scan all production TypeScript sources, rather than a curated surface list.

@@ -205,7 +205,7 @@ it("localizes environment summaries and directory choices without changing paths
     );
     expect(workingDirectories({ local_roots: ["/home/example"] })).toEqual([
       { value: "workspace", label: "本地 - /home/example" },
-      { value: "thread-files", label: "本地 - 聊天文件" },
+      { value: "thread-files", label: "本地 - 对话文件" },
     ]);
   } finally {
     await i18n.changeLanguage("en");

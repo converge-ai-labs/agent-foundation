@@ -147,7 +147,7 @@ it("relocalizes a retained suspended notice without replaying it", async () => {
     expect(screen.getByRole("region", { name: "通知" })).toBeTruthy();
     expect(receive).toBe(before);
     expect(screen.getByText("需要你的输入 - UI polish")).toBe(title);
-    expect(screen.getByRole("button", { name: "打开聊天" })).toBe(action);
+    expect(screen.getByRole("button", { name: "打开对话" })).toBe(action);
     expect(screen.getByText("Which project should I update?")).toBeTruthy();
     fireEvent.click(screen.getByText("Emit"));
     expect(screen.getAllByText("需要你的输入 - UI polish")).toHaveLength(1);

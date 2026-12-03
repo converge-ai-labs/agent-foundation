@@ -433,7 +433,10 @@ function Observation({
               [t("Compressed"), bytes(system?.memory_compressed_bytes)],
               [t("Swap used"), bytes(system?.swap_used_bytes)],
               [t("Swap capacity"), bytes(system?.swap_total_bytes)],
-              [t("Committed"), bytes(system?.commit_total_bytes)],
+              [
+                t("Committed", { context: "memory" }),
+                bytes(system?.commit_total_bytes),
+              ],
               [t("Commit limit"), bytes(system?.commit_limit_bytes)],
               [t("System cache"), bytes(system?.memory_cache_bytes)],
             ].filter(([, value]) => value !== "—")}

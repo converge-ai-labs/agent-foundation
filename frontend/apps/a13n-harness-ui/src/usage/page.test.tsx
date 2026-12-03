@@ -263,7 +263,7 @@ it("switches language without losing filters, details, or provider labels", asyn
     await i18n.changeLanguage("zh-CN");
     await screen.findByRole("heading", { name: "用量" });
     expect(screen.getAllByText("12.34万").length).toBeGreaterThan(0);
-    expect(screen.getByRole("combobox", { name: "聊天" })).toBeTruthy();
+    expect(screen.getByRole("combobox", { name: "对话" })).toBeTruthy();
     expect(screen.getByRole("columnheader", { name: "缓存读取" })).toBeTruthy();
     expect(
       screen.getByRole("button", { name: "Example project" }),

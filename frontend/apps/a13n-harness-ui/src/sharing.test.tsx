@@ -264,7 +264,7 @@ it("keeps grant management available after an unknown creation outcome without r
     screen.getByText("无法连接服务器。请检查网络连接后重试。"),
   ).toBeTruthy();
   await user.click(screen.getByRole("button", { name: "管理链接 - 0" }));
-  expect(screen.getByText("此聊天暂无分享链接。")).toBeTruthy();
+  expect(screen.getByText("此对话暂无分享链接。")).toBeTruthy();
   expect(vi.mocked(fetch).mock.calls).toHaveLength(calls);
   expect(writes).toHaveLength(1);
 });
@@ -289,14 +289,14 @@ it("retains scope, permission, expiry and pending creation across language chang
   const calls = vi.mocked(fetch).mock.calls.length;
   await act(() => i18n.changeLanguage("zh-CN"));
   expect(screen.getByRole("combobox", { name: "分享范围" })).toBe(scope);
-  expect(scope.textContent).toContain("Share & <team>中的所有聊天");
+  expect(scope.textContent).toContain("Share & <team> 中的所有对话");
   expect(
     screen.getByRole("combobox", { name: "链接权限" }).textContent,
   ).toContain("发送消息");
   expect(
     screen.getByRole("combobox", { name: "有效期" }).textContent,
   ).toContain("7 天");
-  expect(screen.getByText(/也可以新建聊天/)).toBeTruthy();
+  expect(screen.getByText(/也可以新建对话/)).toBeTruthy();
   expect(writes).toEqual([]);
   expect(vi.mocked(fetch).mock.calls).toHaveLength(calls);
   await user.click(screen.getByRole("button", { name: "创建链接" }));

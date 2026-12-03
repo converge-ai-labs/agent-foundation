@@ -14,6 +14,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router";
 import { parse } from "yaml";
 import { ResourceFields } from "./fields";
+import { i18n } from "../i18n";
 
 const agentCatalog = vi.hoisted(() => ({ acpOnly: false }));
 
@@ -164,6 +165,21 @@ it("configures server instructions and omits the default in an MCP resource", as
   expect(parse(screen.getByTestId("source").textContent!)).not.toHaveProperty(
     "authority",
   );
+});
+
+it("localizes the complete Live setup instruction with its Models link", async () => {
+  try {
+    await i18n.changeLanguage("zh-CN");
+    renderFields('schema_version: "1"\nlive: {enabled: true}\n', "chats");
+    const link = screen.getByRole("link", { name: "模型" });
+    expect(link.getAttribute("href")).toBe("/settings/models");
+    expect(link.parentElement?.textContent).toBe(
+      "在模型中添加一个 Codex 订阅模型，即可使用实时语音。",
+    );
+  } finally {
+    cleanup();
+    await i18n.changeLanguage("en");
+  }
 });
 
 it("edits and clears title instructions in the Chat titles section", () => {

@@ -286,7 +286,7 @@ it.each([
       );
       await act(() => i18n.changeLanguage("zh-CN"));
       expect(screen.getByRole("alert").textContent).toBe(expected);
-      fireEvent.click(screen.getByRole("link", { name: "打开语音聊天" }));
+      fireEvent.click(screen.getByRole("link", { name: "打开实时语音对话" }));
       expect((await screen.findByRole("alert")).textContent).toBe(expected);
       expect(voice.stop).not.toHaveBeenCalled();
     } finally {
