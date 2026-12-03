@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Annotated, Literal, Self
 
@@ -89,7 +89,7 @@ class BoxdEnvironmentConfiguration(CommandConfiguration):
 
 
 @contextmanager
-def sdk_errors(*, mutation: bool) -> Iterator[None]:
+def sdk_errors(*, mutation: bool) -> Generator[None]:
     """Bounded boxd errors; upstream exception text never becomes a public error."""
     from boxd import errors
 

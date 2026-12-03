@@ -919,7 +919,7 @@ class AcpTurn(AbstractHarnessPlugin):
             # binds Host capabilities and never invokes a native model.
             run_context = RunContext(
                 deps=context,
-                model=None,  # pyright: ignore[reportArgumentType]
+                model=None,  # ty: ignore[invalid-argument-type]
                 usage=RunUsage(),
                 run_id=context.run_id,
                 messages=messages,

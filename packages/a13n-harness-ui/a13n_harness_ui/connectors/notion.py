@@ -1,6 +1,6 @@
 """Notion's official Remote MCP; permissions are selected in upstream consent."""
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
 from pydantic import BaseModel, ConfigDict
@@ -33,7 +33,7 @@ class Notion(Definition):
         )
 
     @asynccontextmanager
-    async def open(self, context: Context) -> AsyncIterator[Controller]:
+    async def open(self, context: Context) -> AsyncGenerator[Controller]:
         yield NotionController(context)
 
 

@@ -122,7 +122,7 @@ Use the Makefile as the stable development interface:
 | `make format`                    | Apply repository formatting hooks                                  |
 | `make lint`                      | Run non-mutating repository lint checks                            |
 | `make deps-check`                | Check each Python package's dependency declarations with deptry    |
-| `make typecheck`                 | Type-check Python package sources with Pyright                     |
+| `make typecheck`                 | Run `ty check` on Python sources and development tooling           |
 | `make docs-serve`                | Serve the documentation site at `/docs` with live reload           |
 | `make docs-build`                | Test localization, build the documentation site, and check links   |
 | `make site-serve`                | Serve the landing page and blog with live reload                   |

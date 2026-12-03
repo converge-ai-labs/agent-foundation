@@ -7,7 +7,7 @@ from collections.abc import AsyncIterable, Callable, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
-from typing import Any, Literal, Self, cast
+from typing import Any, Literal, Self
 
 from a13n_harness import (
     AgentStreamEventProtocol,
@@ -978,7 +978,7 @@ def _validate_nested_source_correlation(original: Event, replacement: Event) -> 
 
 
 def _copy_events(events: Sequence[Event]) -> tuple[Event, ...]:
-    return tuple(cast(Event, event.model_copy(deep=True)) for event in events)
+    return tuple(event.model_copy(deep=True) for event in events)
 
 
 __all__ = ["AguiEventProcessor", "AguiObservationError", "HarnessAguiObserver", "HarnessAguiStreamObserver"]

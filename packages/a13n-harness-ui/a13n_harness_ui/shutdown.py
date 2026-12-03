@@ -1,6 +1,6 @@
 """One App grace deadline, separate from ownership-preserving cleanup."""
 
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from time import monotonic
 
@@ -33,7 +33,7 @@ class Shutdown:
             scope.cancel()
 
     @contextmanager
-    def grace(self) -> Iterator[CancelScope]:
+    def grace(self) -> Generator[CancelScope]:
         with move_on_after(self.remaining, shield=True) as scope:
             self._scopes.add(scope)
             try:

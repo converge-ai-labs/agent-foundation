@@ -18,7 +18,14 @@ from a13n_harness.environment.files import FileOperator
 from a13n_harness.environment.models import EnvironmentError
 from a13n_harness.environment.providers import FileScopeProvider
 from a13n_harness.errors import RunError
-from a13n_harness.tools.metadata import HarnessTool, HarnessToolMetadata, ToolOutputPolicy
+from a13n_harness.tools.metadata import (
+    HarnessTool,
+    HarnessToolMetadata,
+    IdempotencySemantics,
+    ToolEffect,
+    ToolOutputPolicy,
+    ToolResourceResolver,
+)
 from a13n_harness.usage import ProviderUsage
 
 from ._instructions import InstructionFunctionToolset, section, tool_guidance
@@ -136,6 +143,14 @@ class DocumentConverter(Protocol):
     async def convert(self, request: DocumentConversionRequest) -> DocumentConversionResult: ...
 
 
+class _DocumentToolMetadata(TypedDict):
+    effects: frozenset[ToolEffect]
+    credential_audiences: tuple[str, ...]
+    idempotency: IdempotencySemantics
+    output_policy: ToolOutputPolicy
+    resource_resolver: ToolResourceResolver | None
+
+
 class DocumentsConfiguration(BaseModel):
     """Definition-owned source, result, and publication bounds."""
 
@@ -184,7 +199,7 @@ class DocumentsToolset:
         self.configuration = (configuration or DocumentsConfiguration()).model_copy(deep=True)
 
     def get_toolset(self) -> FunctionToolset[AgentContext]:
-        common = {
+        common: _DocumentToolMetadata = {
             "effects": frozenset({"read", "write"}),
             "credential_audiences": (),
             "idempotency": "none",

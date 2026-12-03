@@ -17,7 +17,7 @@ agent-app-example = "a13n_agent_app_example.cli:main"
 
 [dependency-groups]
 dev = [
-    "pyright>=1.1,<2",
+    "ty>=1.0,<1.1",
     "pytest>=9,<10",
     "ruff>=0.16,<0.17",
 ]
@@ -37,10 +37,11 @@ a13n-harness = { path = "../../packages/a13n-harness", editable = true }
 [tool.uv.workspace]
 members = []
 
-[tool.pyright]
+[tool.ty.environment]
+python-version = "3.13"
+
+[tool.ty.src]
 include = ["src", "tests"]
-pythonVersion = "3.13"
-typeCheckingMode = "standard"
 
 [tool.pytest.ini_options]
 addopts = ["--import-mode=importlib"]

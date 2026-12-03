@@ -3,7 +3,7 @@
 import asyncio
 import json
 import os
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -88,7 +88,7 @@ async def guest(
     reverse_url: str | None = None,
     control_port: int | None = None,
     control_certificate: Path | None = None,
-) -> AsyncIterator[Guest]:
+) -> AsyncGenerator[Guest]:
     directory.mkdir()
     (directory / "workspace").mkdir()
     # Keep host-owned signals separate from the workspace reassigned to the guest UID.

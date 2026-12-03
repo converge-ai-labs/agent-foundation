@@ -9,6 +9,7 @@ from dataclasses import fields as dataclass_fields
 from dataclasses import is_dataclass
 from functools import reduce
 from operator import or_
+from types import FunctionType, MethodType
 from typing import Any, cast, get_args, get_origin, get_type_hints
 
 from pydantic import BaseModel, ConfigDict, PydanticSchemaGenerationError, TypeAdapter
@@ -83,7 +84,7 @@ def _prepare_pydantic_output_spec(value: Any) -> Any:
     return value
 
 
-def _prepare_pydantic_output_callable(function: Callable[..., Any]) -> Callable[..., Any]:
+def _prepare_pydantic_output_callable(function: FunctionType | MethodType) -> Callable[..., Any]:
     type_hints = get_type_hints(function, include_extras=True)
     return_type = type_hints.get("return", Any)
     semantic_return_type = _semantic_output_return_type(function, return_type)

@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from copy import copy, deepcopy
 from dataclasses import dataclass, replace
 from types import MethodType
-from typing import Any, Literal, Protocol, overload, runtime_checkable
+from typing import Any, Literal, Protocol, cast, overload, runtime_checkable
 from weakref import WeakKeyDictionary, ref
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -246,7 +246,8 @@ def _normalize_metadata_fields(
     if isinstance(effects, (str, bytes)):
         raise DefinitionError("Managed effects must be a collection.", code="tool_metadata_invalid")
     try:
-        normalized_effects = frozenset(effects)  # type: ignore[arg-type]
+        # Let the constructor accept the Python iteration protocol and classify its TypeError.
+        normalized_effects = frozenset(cast(Iterable[object], effects))
     except TypeError as exc:
         raise DefinitionError("Managed effects must be a collection.", code="tool_metadata_invalid") from exc
     if not normalized_effects or not normalized_effects <= _VALID_EFFECTS:
@@ -255,14 +256,14 @@ def _normalize_metadata_fields(
     if isinstance(credential_audiences, (str, bytes)):
         raise DefinitionError("Credential audiences must be a collection.", code="tool_metadata_invalid")
     try:
-        audiences = tuple(credential_audiences)  # type: ignore[arg-type]
+        audiences = tuple(cast(Iterable[object], credential_audiences))
     except TypeError as exc:
         raise DefinitionError("Credential audiences must be a collection.", code="tool_metadata_invalid") from exc
     if len(audiences) > MAX_CREDENTIAL_AUDIENCES or not all(
         isinstance(item, str) and item.strip() and len(item.strip()) <= 256 for item in audiences
     ):
         raise DefinitionError("Credential audiences are invalid.", code="tool_metadata_invalid")
-    normalized_audiences = tuple(item.strip() for item in audiences)
+    normalized_audiences = tuple(item.strip() for item in cast(tuple[str, ...], audiences))
     if len(set(normalized_audiences)) != len(normalized_audiences):
         raise DefinitionError("Credential audiences are invalid.", code="tool_metadata_invalid")
 
@@ -282,7 +283,7 @@ def _normalize_metadata_fields(
     if isinstance(superseded_by_tool_ids, (str, bytes)):
         raise DefinitionError("Managed supersession targets must be a collection.", code="tool_metadata_invalid")
     try:
-        raw_supersession_targets = tuple(superseded_by_tool_ids)  # type: ignore[arg-type]
+        raw_supersession_targets = tuple(cast(Iterable[object], superseded_by_tool_ids))
     except TypeError as exc:
         raise DefinitionError(
             "Managed supersession targets must be a collection.", code="tool_metadata_invalid"
@@ -292,7 +293,7 @@ def _normalize_metadata_fields(
         for item in raw_supersession_targets
     ):
         raise DefinitionError("Managed supersession targets are invalid.", code="tool_metadata_invalid")
-    normalized_targets = tuple(item.strip() for item in raw_supersession_targets)
+    normalized_targets = tuple(item.strip() for item in cast(tuple[str, ...], raw_supersession_targets))
     if len(set(normalized_targets)) != len(normalized_targets):
         raise DefinitionError("Managed supersession targets are invalid.", code="tool_metadata_invalid")
     normalized_tool_id = tool_id.strip()

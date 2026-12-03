@@ -14,11 +14,11 @@ run persistence, and no database session survives an external call.
 
 import asyncio
 import time
-from collections.abc import AsyncIterator, Callable, Iterable, Mapping, Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Iterable, Mapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from dataclasses import dataclass, replace
 from functools import partial
-from typing import Literal, cast
+from typing import Literal
 from uuid import uuid4
 
 import anyio
@@ -82,7 +82,6 @@ from pydantic_ai.messages import (
     UserContent,
 )
 from pydantic_ai.models import Model, ModelResolutionContext
-from pydantic_ai.realtime import RealtimeModelSettings
 from pydantic_ai.tools import DeferredToolRequests, DeferredToolResults
 from pydantic_ai.usage import UsageLimits
 from sqlalchemy import select
@@ -798,7 +797,7 @@ class _Attempt:
                 await self._seal_interrupted(outcome)
 
     @asynccontextmanager
-    async def _open_models(self) -> AsyncIterator[dict[str, Model]]:
+    async def _open_models(self) -> AsyncGenerator[dict[str, Model]]:
         async with AsyncExitStack() as stack:
             yield await agent.open_models(
                 stack,
@@ -813,7 +812,7 @@ class _Attempt:
         self,
         models: Mapping[str, Model],
         model_scope: RetainedScope[dict[str, Model]],
-    ) -> AsyncIterator[Host]:
+    ) -> AsyncGenerator[Host]:
         runtime, lease = self.runtime, self.lease
         skill_cache = Cache()
         async with AsyncExitStack() as stack:
@@ -1029,12 +1028,7 @@ class _Attempt:
             else None
         )
         settings = (protocol.audio_defaults if channel.audio else protocol.text_defaults).copy()
-        settings.update(
-            cast(
-                RealtimeModelSettings,
-                {**self.plan.agent.model.config.defaults(), **self.plan.agent.config.model_settings},
-            )
-        )
+        settings.update({**self.plan.agent.model.config.defaults(), **self.plan.agent.config.model_settings})
         self.boundaries.before_dispatch = channel.verify_dispatch
         duration = self.runtime.settings.worker.realtime_max_duration_seconds
         duration = min(duration, channel.max_duration_seconds or duration)

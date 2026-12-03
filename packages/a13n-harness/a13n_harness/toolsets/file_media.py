@@ -180,8 +180,10 @@ class AgentMediaUnderstandingProvider:
             settings.update(configured_settings.get(kind, {}))
             selection, capabilities = selected_model(model, model_ids.get(kind))
             if kind == "image" and image_input is not None:
-                capabilities = (*capabilities, ImageFilterCapability(image_input))
-            agent = Agent(
+                # The filter supports auxiliary Agents without Harness deps.
+                image_filter = cast(AbstractCapability[object], ImageFilterCapability(image_input))
+                capabilities = (*capabilities, image_filter)
+            agent: Agent[object, str] = Agent(
                 selection,
                 capabilities=capabilities,
                 output_type=str,

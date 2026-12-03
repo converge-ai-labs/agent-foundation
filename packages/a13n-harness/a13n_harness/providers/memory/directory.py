@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import builtins
 import hashlib
 import ntpath
 import os
 import shutil
 import tempfile
-from collections.abc import Iterator, Mapping
+from collections.abc import Generator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -40,7 +41,7 @@ class DirectoryFileStore:
         self.format = format or FileFormat()
         self._entry_cache: dict[Path, tuple[tuple[int, int, int, int], FileEntry | None]] = {}
 
-    async def list(self) -> list[FileEntry]:
+    async def list(self) -> builtins.list[FileEntry]:
         return await to_thread.run_sync(self._list)
 
     async def read(self, path: str) -> FileText:
@@ -120,7 +121,7 @@ class DirectoryFileStore:
         with self._reading():
             return self._current(path)
 
-    def _list(self) -> list[FileEntry]:
+    def _list(self) -> builtins.list[FileEntry]:
         entries: list[FileEntry] = []
         previous = self._entry_cache
         next_cache: dict[Path, tuple[tuple[int, int, int, int], FileEntry | None]] = {}
@@ -262,7 +263,7 @@ class DirectoryFileStore:
             directory = directory.parent
 
     @contextmanager
-    def _reading(self) -> Iterator[None]:
+    def _reading(self) -> Generator[None]:
         bookkeeping = self.root / _BOOKKEEPING
         # Windows read handles can block replacement. Use the existing writers' lock
         # without initializing bookkeeping in directories opened only for reading.
@@ -273,7 +274,7 @@ class DirectoryFileStore:
             yield
 
     @contextmanager
-    def _locked(self) -> Iterator[None]:
+    def _locked(self) -> Generator[None]:
         bookkeeping = self.root / _BOOKKEEPING
         if _is_link(bookkeeping):
             raise MemoryStoreError("invalid_path", "The memory bookkeeping directory cannot be a link.")
@@ -283,7 +284,7 @@ class DirectoryFileStore:
 
 
 @contextmanager
-def _path_conflicts(path: str, target: Path) -> Iterator[None]:
+def _path_conflicts(path: str, target: Path) -> Generator[None]:
     try:
         yield
     except (FileExistsError, NotADirectoryError, IsADirectoryError, PermissionError) as error:

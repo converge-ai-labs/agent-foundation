@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterator, Sequence
+from collections.abc import Collection, Generator, Sequence
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Annotated, Literal
 
@@ -131,7 +131,7 @@ def record_json(record: MemoryRecord) -> dict[str, JsonValue]:
 
 
 @contextmanager
-def _store_failures() -> Iterator[None]:
+def _store_failures() -> Generator[None]:
     try:
         yield
     except MemoryStoreError as error:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import builtins
 import re
 from typing import Literal, Protocol, runtime_checkable
 
@@ -59,7 +60,7 @@ class ObjectStore(Protocol):
 
     async def store(self, object_id: str) -> ObjectInfo: ...
 
-    async def list(self, *, offset: int = 0, limit: int = 50) -> list[ObjectInfo]: ...
+    async def list(self, *, offset: int = 0, limit: int = 50) -> builtins.list[ObjectInfo]: ...
 
     async def delete(self, object_id: str) -> None: ...
 

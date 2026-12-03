@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
 from typing import Literal
 
@@ -115,7 +115,7 @@ class CdpBrowserBackend:
             raise BrowserHumanControl("Browser scope is paused for human control.")
 
     @asynccontextmanager
-    async def _operation(self) -> AsyncIterator[None]:
+    async def _operation(self) -> AsyncGenerator[None]:
         self._check()
         async with self._lock:
             self._check()
@@ -130,7 +130,7 @@ class CdpBrowserBackend:
         return self.page
 
     @asynccontextmanager
-    async def _page_operation(self, page: Page) -> AsyncIterator[None]:
+    async def _page_operation(self, page: Page) -> AsyncGenerator[None]:
         async with page.lock:
             self._check()
             if self.browser.pages.get(page.target) is not page:
@@ -244,7 +244,7 @@ class CdpBrowserBackend:
 
     @classmethod
     @asynccontextmanager
-    async def connect(cls, cdp_url: str) -> AsyncIterator[CdpBrowserBackend]:
+    async def connect(cls, cdp_url: str) -> AsyncGenerator[CdpBrowserBackend]:
         """Standalone convenience: own a tab scope and client, never the browser process."""
         browser = await Chromium.connect(cdp_url)
         backend = None

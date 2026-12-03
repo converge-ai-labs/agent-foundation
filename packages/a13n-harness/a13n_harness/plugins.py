@@ -5,7 +5,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from typing import Any, Literal, cast
+from typing import Any, Literal
 
 from pydantic import JsonValue
 from pydantic_ai.capabilities import AbstractCapability
@@ -424,4 +424,4 @@ def _order_plugins(plugins: Sequence[AbstractHarnessPlugin]) -> tuple[AbstractHa
                 ready.append(target)
     if len(result) != len(ids):
         raise PluginError("Plugin ordering contains a cycle.", code="plugin_order_cycle")
-    return tuple(cast(AbstractHarnessPlugin, by_id[plugin_id]) for plugin_id in result)
+    return tuple(by_id[plugin_id] for plugin_id in result)

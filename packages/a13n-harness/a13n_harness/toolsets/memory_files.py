@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Awaitable, Callable, Collection, Iterator, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Generator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import replace
 from typing import TYPE_CHECKING, Annotated, Literal
@@ -360,8 +360,10 @@ class MemoryFileToolset:
         if directory and not files and not counts:
             raise failure("not_found", f"{directory} does not exist or holds no files.")
         await reads.observe(mount.key, {entry.path: entry.version for entry in entries if entry.path in files})
-        listed = files | {child: {"path": child, "files": count} for child, count in counts.items()}
-        return {"memory": mount.name, "path": directory, "entries": [listed[path] for path in sorted(listed)]}
+        folders: dict[str, JsonValue] = {child: {"path": child, "files": count} for child, count in counts.items()}
+        listed = files | folders
+        entries_payload: list[JsonValue] = [listed[path] for path in sorted(listed)]
+        return {"memory": mount.name, "path": directory, "entries": entries_payload}
 
 
 async def _read(store: FileStore, path: str) -> FileText | None:
@@ -414,7 +416,7 @@ def _unmet(code: str, message: str, current: FileText | None, fmt: FileFormat) -
 
 
 @contextmanager
-def _store_failures(fmt: FileFormat) -> Iterator[None]:
+def _store_failures(fmt: FileFormat) -> Generator[None]:
     """Report a store's refusal to the model, with the file it names when there is one."""
     try:
         yield

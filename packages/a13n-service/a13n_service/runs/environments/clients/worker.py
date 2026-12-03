@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncGenerator, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -236,7 +236,7 @@ class Client:
         configuration: EnvdSessionConfiguration | None = None,
         expected_boundary: EnvdBoundaryRequirement | None = None,
         session_recovery: EnvdSessionBorrower | None = None,
-    ) -> AsyncIterator[EIPSessionBinding]:
+    ) -> AsyncGenerator[EIPSessionBinding]:
         if expected_device_id != self.target.device_id or working_directory != self.target.directory:
             raise EnvironmentError("Client mount selection changed.", code="environment_stale_mount")
         try:

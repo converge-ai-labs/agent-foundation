@@ -7,11 +7,12 @@ correctly, only slower, when Redis is unavailable or has lost data.
 import asyncio
 import hashlib
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, cast
 
 from a13n_logging import exception_details, get_logger
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
+from redis.typing import EncodableT, FieldT, KeyT, StreamIdT
 
 from a13n_service.infra.errors import ServiceError, rate_limited
 
@@ -84,7 +85,8 @@ async def append(
     try:
         async with asyncio.timeout(timeout), client.pipeline(transaction=False) as pipe:
             for fields in entries:
-                pipe.xadd(key, fields, maxlen=max_length, approximate=True)  # type: ignore[arg-type]
+                # Redis reads the mapping; its invariant dict annotations use all encodable types.
+                pipe.xadd(key, cast(dict[FieldT, EncodableT], fields), maxlen=max_length, approximate=True)
             pipe.expire(key, ttl)
             *ids, _ = await pipe.execute()
         return ids
@@ -130,7 +132,7 @@ async def read_range(client: Redis, key: str, *, after: str, until: str, count: 
 async def read(client: Redis, cursors: dict[str, str], *, count: int, block_ms: int) -> list[StreamEntry]:
     """One blocking read over many stream keys; `unavailable` when Redis cannot answer."""
     try:
-        result: Any = await client.xread(cursors, count=count, block=block_ms)  # type: ignore[arg-type]
+        result: Any = await client.xread(cast(dict[KeyT, StreamIdT], cursors), count=count, block=block_ms)
     except RedisError:
         raise _unavailable() from None
     return [entry for key, entries in result or () for entry in _entries(key, entries)]

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import builtins
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
@@ -102,7 +103,7 @@ class FileStore(Protocol):
     effect. Dependencies belong to this store's namespace.
     """
 
-    async def list(self) -> list[FileEntry]: ...
+    async def list(self) -> builtins.list[FileEntry]: ...
 
     async def read(self, path: str) -> FileText: ...
 

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from urllib.parse import quote, urlsplit, urlunsplit
 
@@ -17,7 +17,7 @@ _JSON_OBJECT = TypeAdapter(JsonObject)
 
 
 @contextmanager
-def provider_response_errors(*, outcome_unknown: bool = False) -> Iterator[None]:
+def provider_response_errors(*, outcome_unknown: bool = False) -> Generator[None]:
     try:
         yield
     except ValueError as error:

@@ -100,7 +100,7 @@ class Checkout:
     def settings(self, telemetry: Section) -> dict[str, Section]:
         """The Service settings of this checkout; `telemetry` selects the trace backend."""
         ports = self.instance.ports
-        settings = {
+        settings: dict[str, Section] = {
             "server": {
                 "host": "127.0.0.1",
                 "port": ports.service,

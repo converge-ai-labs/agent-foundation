@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncGenerator, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from dataclasses import dataclass
 from typing import Any, Literal, cast
@@ -259,7 +259,7 @@ class _SessionWire:
         return message
 
     @asynccontextmanager
-    async def report_errors(self) -> AsyncIterator[None]:
+    async def report_errors(self) -> AsyncGenerator[None]:
         try:
             yield
         except ConnectionError as exc:
@@ -272,7 +272,7 @@ class _SessionWire:
 
 
 @asynccontextmanager
-async def _provided_channel(channel: AcpChannel) -> AsyncIterator[AcpChannel]:
+async def _provided_channel(channel: AcpChannel) -> AsyncGenerator[AcpChannel]:
     try:
         yield channel
     finally:
@@ -316,7 +316,7 @@ class AcpSessionRuntime:
         capabilities: schema.ClientCapabilities | None = None,
         host_tools: AcpHostToolBridge | None = None,
         same_network: bool | None = None,
-    ) -> AsyncIterator[AcpSessionRuntime]:
+    ) -> AsyncGenerator[AcpSessionRuntime]:
         client = client or AcpEnvironmentClient()
         manager = transport.open() if isinstance(transport, AcpTransport) else _provided_channel(transport)
         async with manager as channel:

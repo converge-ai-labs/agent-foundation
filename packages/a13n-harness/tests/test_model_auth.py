@@ -639,7 +639,7 @@ def test_grok_credentials_hide_all_tokens_from_representations() -> None:
 
 
 def test_codex_turn_state_capture_skips_unrelated_repeated_headers() -> None:
-    state = model_auth_runtime._CodexTurnState()  # pyright: ignore[reportPrivateUsage]
+    state = model_auth_runtime._CodexTurnState()
 
     state.capture(_RepeatedValueHeaders())
 

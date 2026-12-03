@@ -350,14 +350,15 @@ class SharedDraft:
                 else:
                     self._presence_updated.pop(participant, None)
             else:
-                if command.update_base64 is None or command.presence is not None:
+                update_base64 = command.update_base64
+                if update_base64 is None or command.presence is not None:
                     raise ValueError("Sync requires a complete document update.")
                 from anyio import to_thread
 
                 current_prediction = self.prediction
 
                 def validate_sync() -> tuple[Doc, Doc, tuple[str, ...]]:
-                    update = base64.b64decode(command.update_base64, validate=True)  # type: ignore[arg-type]
+                    update = base64.b64decode(update_base64, validate=True)
                     if len(update) > MAX_DRAFT_BYTES:
                         raise ValueError("Shared draft exceeds 512 KiB of CRDT state.")
                     candidate = composer_document()
@@ -385,7 +386,7 @@ class SharedDraft:
                         raise ValueError("Shared draft exceeds 512 KiB of CRDT state.")
                     return candidate, options, attachments
 
-                if len(self._update) + len(command.update_base64) > 16384:
+                if len(self._update) + len(update_base64) > 16384:
                     candidate, options, attachments = await to_thread.run_sync(validate_sync)
                 else:
                     candidate, options, attachments = validate_sync()

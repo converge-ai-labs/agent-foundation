@@ -136,9 +136,10 @@ class TemporaryLocalEnvdRuntimeAllocator:
         @asynccontextmanager
         async def allocate() -> AsyncGenerator[Path]:
             directory = await asyncio.to_thread(
-                tempfile.mkdtemp,
-                prefix=self.prefix,
-                dir=str(self.parent) if self.parent is not None else None,
+                lambda: tempfile.mkdtemp(
+                    prefix=self.prefix,
+                    dir=str(self.parent) if self.parent is not None else None,
+                )
             )
             root = Path(directory).resolve()
             try:

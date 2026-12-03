@@ -1,6 +1,6 @@
 """Disposable PostgreSQL databases for App revision generation, parity checks and package tests."""
 
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from uuid import uuid4
 
@@ -13,7 +13,7 @@ from a13n_service.settings import Database
 
 
 @contextmanager
-def scratch_database(settings: Database) -> Iterator[Database]:
+def scratch_database(settings: Database) -> Generator[Database]:
     """Connect only to the server's maintenance database; never mutate the configured business database.
 
     The caller's role needs CREATE DATABASE. Point settings at a disposable/local server for development

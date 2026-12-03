@@ -21,7 +21,7 @@ from pydantic_ai.messages import (
     ModelMessage,
     ModelResponse,
     OutputToolResultEvent,
-    RetryPromptPart,
+    RetryPromptPart,  # ty: ignore[deprecated]  # Preserve stored retry compatibility.
     ToolCallPart,
     ToolReturnPart,
 )
@@ -365,7 +365,9 @@ def open_tool_calls(messages: Sequence[ModelMessage]) -> frozenset[str]:
             calls = (part.tool_call_id for part in message.parts if isinstance(part, ToolCallPart))
             return frozenset(call for call in calls if call not in answered)
         answered.update(
-            part.tool_call_id for part in message.parts if isinstance(part, ToolReturnPart | RetryPromptPart)
+            part.tool_call_id
+            for part in message.parts
+            if isinstance(part, ToolReturnPart | RetryPromptPart)  # ty: ignore[deprecated]  # Preserve stored retry compatibility.
         )
     return frozenset()
 
@@ -825,7 +827,8 @@ class DisplayFold:
         assembled = self.assembler.accept(payload)
         if assembled is None:
             return None
-        value: JsonValue = assembled.get("value")  # type: ignore[assignment]
+        # The assembler preserves a JSON payload or decodes it from validated wire frames.
+        value = cast(JsonValue, assembled.get("value"))
         if assembled.get("name") == "a13n.acp.tool" and isinstance(value, dict):
             key = item_id(self.run_id, "tool_call", str(value.get("toolCallId")))
             self._flush_item(key)
@@ -1080,7 +1083,7 @@ class DisplayFold:
         previous = self._items.get(key)
         if previous is None:
             return None
-        content = {**previous.content, "failure": {"code": "tool_failed", "message": message}}
+        content: dict[str, JsonValue] = {**previous.content, "failure": {"code": "tool_failed", "message": message}}
         return self._put(key, "tool_call", "failed", content, at=at)
 
     def _put(

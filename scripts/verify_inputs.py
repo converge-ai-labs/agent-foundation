@@ -63,7 +63,7 @@ def python_manifest(old: dict, new: dict) -> tuple[bool, set[str]]:
         document = dict(document)
         document["project"] = {k: v for k, v in document.get("project", {}).items() if k not in PYTHON_METADATA}
         tool = dict(document.get("tool", {}))
-        for name in ("ruff", "pyright", "deptry"):
+        for name in ("ruff", "ty", "deptry"):
             if old.get("tool", {}).get(name) != new.get("tool", {}).get(name):
                 checks.add(name)
             tool.pop(name, None)

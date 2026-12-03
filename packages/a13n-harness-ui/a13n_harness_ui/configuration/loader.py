@@ -12,6 +12,8 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+import yaml.constructor
+import yaml.resolver
 from anyio import to_thread
 from pydantic import BaseModel, TypeAdapter, ValidationError
 

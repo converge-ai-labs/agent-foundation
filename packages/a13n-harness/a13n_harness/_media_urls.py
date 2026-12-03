@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
-from typing import cast
 from urllib.parse import urljoin
 
 import httpx2
@@ -20,7 +19,7 @@ def media_kind(media_type: str) -> NativeInputMediaKind:
     kind, separator, subtype = media_type.partition("/")
     if kind not in {"image", "video", "audio"} or not separator or not subtype.strip():
         raise ProviderHttpError("media_mime_invalid")
-    return cast(NativeInputMediaKind, kind)
+    return kind
 
 
 def _infer_media_type(url: str) -> str:

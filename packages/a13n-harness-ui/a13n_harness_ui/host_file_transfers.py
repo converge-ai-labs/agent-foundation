@@ -57,10 +57,8 @@ class FileTransfers:
         )
         inline = request.disposition == "inline" and passive
         claims = _Claims(
-            **{
-                **request.model_dump(),
-                "disposition": "inline" if inline else "attachment",
-            },
+            **request.model_dump(exclude={"disposition"}),
+            disposition="inline" if inline else "attachment",
             expires_at=int(time.time()) + TRANSFER_TTL_SECONDS,
             media_type=media_type if inline else "application/octet-stream",
         )

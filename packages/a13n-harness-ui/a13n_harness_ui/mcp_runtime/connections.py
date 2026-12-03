@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncGenerator, Awaitable, Callable, Iterator, Mapping, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Generator, Mapping, Sequence
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -261,7 +261,7 @@ class Connection:
         return {key: response}
 
     @contextmanager
-    def _request_window(self, request: Any, timeout: float | None) -> Iterator[None]:
+    def _request_window(self, request: Any, timeout: float | None) -> Generator[None]:
         if (
             self._input_handler is None
             or self._active_operation is None

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Generator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -112,7 +112,7 @@ def current_tool_approval(context: AgentContext) -> ToolApprovalContext | None:
 
 
 @contextmanager
-def tool_approval_scope(context: AgentContext, approval: ToolApprovalContext) -> Iterator[None]:
+def tool_approval_scope(context: AgentContext, approval: ToolApprovalContext) -> Generator[None]:
     token = _APPROVAL_CONTEXT.set((context, approval))
     try:
         yield

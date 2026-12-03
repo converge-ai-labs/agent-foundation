@@ -109,7 +109,7 @@ jobs:
 
       - name: Type-check a13n Harness
         if: matrix.name == 'checks'
-        run: uv run --locked --no-sync pyright packages/a13n-harness/a13n_harness
+        run: uv run --locked --no-sync ty check packages/a13n-harness/a13n_harness
 
       - name: Test a13n Harness
         if: matrix.name == 'tests' || matrix.name == 'Windows'

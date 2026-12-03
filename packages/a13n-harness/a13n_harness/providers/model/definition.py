@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, ClassVar, Literal
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, cast
 
 import httpx2
 from anyio import fail_after, move_on_after, to_thread
@@ -133,7 +133,12 @@ class ModelProviderDefinition[C: ProviderConfiguration, K: BaseModel](ProviderDe
         normalized = parsed.model_dump(mode="json", by_alias=True, exclude_none=False, exclude_defaults=True)
         if "forward_context_headers" in parsed.model_fields_set:
             normalized["forward_context_headers"] = parsed.forward_context_headers
-        endpoint = parsed.base_url or (self.endpoint(normalized) if callable(self.endpoint) else self.endpoint)
+        configured_endpoint = self.endpoint
+        endpoint = parsed.base_url or (
+            cast(EndpointResolver, configured_endpoint)(normalized)
+            if callable(configured_endpoint)
+            else configured_endpoint
+        )
         return ValidatedProviderConfiguration(configuration=normalized, endpoint=endpoint)
 
     def bind(

@@ -13,7 +13,7 @@ from pydantic_ai import ToolReturn
 from pydantic_ai.messages import (
     ModelMessage,
     ModelRequest,
-    RetryPromptPart,
+    RetryPromptPart,  # ty: ignore[deprecated]  # Preserve stored retry compatibility.
     ToolCallPart,
     ToolReturnPart,
     UserPromptPart,
@@ -183,7 +183,7 @@ class RunToolExecutions:
             for message in messages
             if isinstance(message, ModelRequest)
             for part in message.parts
-            if isinstance(part, ToolReturnPart | RetryPromptPart)
+            if isinstance(part, ToolReturnPart | RetryPromptPart)  # ty: ignore[deprecated]  # Preserve stored retry compatibility.
         }
         pending = [
             part

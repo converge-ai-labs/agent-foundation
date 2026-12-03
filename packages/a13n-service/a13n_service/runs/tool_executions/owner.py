@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
@@ -45,7 +45,7 @@ _RESOURCES: ContextVar[RetainedScope[Any]] = ContextVar("service_tool_resources"
 @asynccontextmanager
 async def resources[T](
     lease: Lease, manager: AbstractAsyncContextManager[T], *, mounts: tuple[EnvironmentMount, ...] | None = None
-) -> AsyncIterator[T]:
+) -> AsyncGenerator[T]:
     """Keep task-affine clients alive until the last original invocation releases them."""
     origin = ORIGIN.set(lease)
     mount_token = MOUNTS.set(mounts)

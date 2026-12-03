@@ -128,7 +128,7 @@ Run this project's offline checks directly:
 ```bash
 uv run pytest
 uv run ruff check .
-uv run pyright
+uv run ty check
 ```
 
 Or run the repository-wide examples gate:

@@ -7,7 +7,7 @@ import json
 import secrets
 import sys
 from base64 import b64encode
-from collections.abc import AsyncIterator, Callable, Collection, Sequence
+from collections.abc import AsyncGenerator, Callable, Collection, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from inspect import isawaitable, signature
@@ -246,7 +246,7 @@ class AcpHostToolBridge:
         *,
         capabilities: Sequence[AbstractCapability[AgentContext]] = (),
         toolsets: Sequence[AbstractToolset[AgentContext]] = (),
-    ) -> AsyncIterator[AcpHostToolScope]:
+    ) -> AsyncGenerator[AcpHostToolScope]:
         sources = (*self._capabilities, *capabilities)
         toolsets = (*self._toolsets, *toolsets)
         composition = CombinedCapability(sources)
@@ -288,7 +288,7 @@ class AcpHostToolBridge:
             yield AcpHostToolScope(self, context, capability, toolset)
 
     @asynccontextmanager
-    async def _connection(self) -> AsyncIterator[None]:
+    async def _connection(self) -> AsyncGenerator[None]:
         if self._token is not None:
             raise AcpError("acp_mcp_busy", "The host tool bridge already belongs to an ACP connection.")
         self._token = secrets.token_urlsafe(32)
@@ -399,7 +399,7 @@ class AcpHostToolBridge:
         return await self._dispatch(method, params, call_id if isinstance(call_id, str) and call_id else None)
 
     @asynccontextmanager
-    async def _loopback(self, *, http: bool) -> AsyncIterator[schema.HttpMcpServer | schema.McpServerStdio]:
+    async def _loopback(self, *, http: bool) -> AsyncGenerator[schema.HttpMcpServer | schema.McpServerStdio]:
         token = self._token
         assert token is not None
         app = web.Application(client_max_size=16 * 1024 * 1024)

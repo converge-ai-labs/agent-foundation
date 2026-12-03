@@ -10,7 +10,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
-from typing import Any
+from types import TracebackType
+from typing import Any, cast
 
 from rich.logging import RichHandler
 
@@ -52,7 +53,11 @@ class JsonFormatter(logging.Formatter):
         }
         payload.update(_extra_fields(record))
         if record.exc_info is not None:
-            payload["exception"] = self.formatException(record.exc_info)
+            exc_info = cast(
+                tuple[type[BaseException], BaseException, TracebackType | None] | tuple[None, None, None],
+                record.exc_info,
+            )
+            payload["exception"] = self.formatException(exc_info)
         return json.dumps(payload, default=str, ensure_ascii=False, separators=(",", ":"))
 
 

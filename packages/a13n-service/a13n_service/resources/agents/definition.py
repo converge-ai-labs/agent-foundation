@@ -6,7 +6,7 @@ always builds.
 
 from collections.abc import Callable, Mapping
 from copy import deepcopy
-from typing import Any, cast
+from typing import Any
 
 from a13n_harness import AgentContext
 from a13n_harness.capabilities import ToolSearchPlan, ToolSearchSelection
@@ -234,9 +234,7 @@ def tool_search(
             if source.group_name is None:
                 continue
             if source.kind == "capabilities" and source.id in automatic.capabilities:
-                groups[source.group_name] = ToolSearchGroup(
-                    description=source.description, capabilities=(cast(toolsets.BuiltinToolsetKey, source.id),)
-                )
+                groups[source.group_name] = ToolSearchGroup(description=source.description, capabilities=(source.id,))
             elif source.kind == "platform" and not automatic.exclude_platform:
                 groups[source.group_name] = ToolSearchGroup(description=source.description, platform=True)
             elif (

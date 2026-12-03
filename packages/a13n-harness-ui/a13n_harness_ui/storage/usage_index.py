@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncGenerator, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Annotated
@@ -142,7 +142,7 @@ async def backfill_usage_index(sessions: DatabaseSessions) -> None:
 
 
 @asynccontextmanager
-async def indexed_usage_session(sessions: DatabaseSessions) -> AsyncIterator[AsyncSession]:
+async def indexed_usage_session(sessions: DatabaseSessions) -> AsyncGenerator[AsyncSession]:
     # Verify coverage in the same SQLite snapshot used to read the report.
     while True:
         async with short_session(sessions) as session:

@@ -27,7 +27,7 @@ from pydantic_ai.messages import (
     PartStartEvent,
     RealtimeSessionReconnectEvent,
     RealtimeTurnCompleteEvent,
-    RetryPromptPart,
+    RetryPromptPart,  # ty: ignore[deprecated]  # Preserve stored retry compatibility.
     SpeechPart,
     SpeechPartDelta,
     TextContent,
@@ -319,7 +319,7 @@ class _LiveDeferredResults(WrapperCapability[AgentContext]):
                     continue
                 result = results.calls[call.tool_call_id]
                 # Denials and retries are control signals, not successful values.
-                if isinstance(result, (ToolDenied, ModelRetry, RetryPromptPart, ToolFailed)):
+                if isinstance(result, (ToolDenied, ModelRetry, RetryPromptPart, ToolFailed)):  # ty: ignore[deprecated]  # Preserve stored retry compatibility.
                     continue
                 if isinstance(result, ToolReturn):
                     result = _render_tool_return(result)

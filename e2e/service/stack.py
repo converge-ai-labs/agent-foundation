@@ -17,7 +17,7 @@ import ssl
 import subprocess
 import sys
 import time
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -203,7 +203,7 @@ def prepare_template(stores_directory: Path, postgres_url: str, redis_url: str) 
 
 
 @contextmanager
-def cloned_database(stores: Stores) -> Iterator[str]:
+def cloned_database(stores: Stores) -> Generator[str]:
     """A fresh database from the migrated, bootstrapped template, dropped afterwards."""
     name = f"e2e_{uuid4().hex}"
     admin = admin_engine(stores.postgres_url)

@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import math
 import secrets
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager, suppress
 from importlib.metadata import PackageNotFoundError, version
 from types import TracebackType
@@ -419,7 +419,7 @@ class EIPSession:
         self._ready = True
 
     @asynccontextmanager
-    async def use(self) -> AsyncIterator[EIPSession]:
+    async def use(self) -> AsyncGenerator[EIPSession]:
         """Keep the Session live only while a Run or retained execution uses it."""
         self._acquire()
         try:

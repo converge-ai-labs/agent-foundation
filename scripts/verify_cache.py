@@ -13,7 +13,7 @@ import os
 import shutil
 import subprocess
 import sys
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from fnmatch import fnmatchcase
 from pathlib import Path
@@ -22,7 +22,7 @@ from filelock import FileLock, Timeout
 
 
 @contextmanager
-def worktree_lock(path: Path) -> Iterator[None]:
+def worktree_lock(path: Path) -> Generator[None]:
     """Serialize verification from snapshot/cache reads through the last result write."""
     lock = FileLock(path)
     try:

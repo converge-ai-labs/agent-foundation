@@ -10,7 +10,7 @@ import re
 import shutil
 import stat
 import time
-from collections.abc import AsyncGenerator, Iterator
+from collections.abc import AsyncGenerator, Generator
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -133,7 +133,7 @@ class ComposerInput:
 
 
 @contextmanager
-def _directory(root: Path, parts: tuple[str, ...], *, create: bool = False) -> Iterator[tuple[Path, int | None]]:
+def _directory(root: Path, parts: tuple[str, ...], *, create: bool = False) -> Generator[tuple[Path, int | None]]:
     """Anchor POSIX access to directory descriptors, never re-resolved symlinks.
 
     Windows only offers Full Control, not the local sandbox security boundary.
@@ -179,7 +179,7 @@ def _directory(root: Path, parts: tuple[str, ...], *, create: bool = False) -> I
 
 
 @contextmanager
-def _open_file(directory: tuple[Path, int | None], name: str) -> Iterator[BinaryIO]:
+def _open_file(directory: tuple[Path, int | None], name: str) -> Generator[BinaryIO]:
     from a13n_harness.providers.environment.direct_local.protected_files import check_local_file_read
 
     path, descriptor = directory
@@ -341,7 +341,7 @@ class ThreadFiles:
             _write_file(target, "metadata.json", metadata.encode("utf-8"))
 
     @contextmanager
-    def _open_attachment(self, thread_id: str, attachment_id: str) -> Iterator[tuple[ThreadAttachment, BinaryIO]]:
+    def _open_attachment(self, thread_id: str, attachment_id: str) -> Generator[tuple[ThreadAttachment, BinaryIO]]:
         if not _SAFE_ID.fullmatch(attachment_id):
             raise ValueError("Invalid attachment identifier.")
         for parent in (("attachments",), ("tmp", "uploads")):

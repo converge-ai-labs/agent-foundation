@@ -5,7 +5,7 @@ assignment transaction still owns eligibility, authority, ordering and consumpti
 """
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from functools import partial
 
@@ -46,7 +46,7 @@ class Mailbox:
             ready.set()
 
     @asynccontextmanager
-    async def listen(self, thread_id: str, *, realtime: bool = False) -> AsyncIterator[asyncio.Event]:
+    async def listen(self, thread_id: str, *, realtime: bool = False) -> AsyncGenerator[asyncio.Event]:
         ready = asyncio.Event()
         group = self._realtime_listeners if realtime else self._listeners
         group.setdefault(thread_id, set()).add(ready)

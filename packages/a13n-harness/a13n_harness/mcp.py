@@ -6,7 +6,7 @@ import asyncio
 import inspect
 import json
 import math
-from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Mapping
+from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine, Mapping
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -461,7 +461,7 @@ _active_progress: ContextVar[_ToolProgress | None] = ContextVar("mcp_tool_progre
 
 
 @asynccontextmanager
-async def tool_progress(ctx: RunContext[AgentContext]) -> AsyncIterator[None]:
+async def tool_progress(ctx: RunContext[AgentContext]) -> AsyncGenerator[None]:
     """Bind progress to a model tool invocation; SDK callbacks may run on another task."""
     progress = _ToolProgress(ctx.deps, ctx.tool_call_id) if ctx.tool_call_id else None
     token = _active_progress.set(progress)
@@ -577,7 +577,12 @@ class UnavailableMCPToolset(FunctionToolset[AgentContext]):
 
 class _UnavailableMCP(NativeMCP[AgentContext]):
     def __init__(self, server_id: str, selected_tools: tuple[str, ...] | None) -> None:
-        super().__init__(id=server_id, native=False, local=UnavailableMCPToolset(server_id, selected_tools))  # pyright: ignore[reportArgumentType]
+        super().__init__(
+            id=server_id,
+            native=False,
+            # MCP accepts any AbstractToolset at runtime, not just MCPToolset.
+            local=UnavailableMCPToolset(server_id, selected_tools),  # ty: ignore[invalid-argument-type]
+        )
 
     def get_instructions(self) -> str:
         # Capability instructions survive ToolSearch deferral of Toolset guidance.
@@ -639,7 +644,8 @@ class MCPServer(NativeMCP[AgentContext]):
         super().__init__(
             id=id,
             native=False,
-            local=FunctionToolset(id=id),  # pyright: ignore[reportArgumentType]
+            # MCP accepts any AbstractToolset at runtime, not just MCPToolset.
+            local=FunctionToolset(id=id),  # ty: ignore[invalid-argument-type]
             defer_loading=defer_loading,
         )
         self._prepare = prepare
@@ -691,7 +697,8 @@ class MCPServer(NativeMCP[AgentContext]):
                 else NativeMCP[AgentContext](
                     id=self.id,
                     native=False,
-                    local=_ProgressToolset(toolset),  # pyright: ignore[reportArgumentType]
+                    # MCP accepts any AbstractToolset at runtime, not just MCPToolset.
+                    local=_ProgressToolset(toolset),  # ty: ignore[invalid-argument-type]
                     allowed_tools=list(self._selected_tools) if self._selected_tools is not None else None,
                     defer_loading=self.defer_loading,
                 )

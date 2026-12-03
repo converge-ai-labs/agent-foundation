@@ -164,7 +164,7 @@ class LocalRetentionStore:
                 raise EnvironmentError("Retained-output store is closed.", code="environment_closed")
             token = token_hex(16)
             path = self._root / f"candidate-{token}"
-            file = await asyncio.to_thread(path.open, "xb")
+            file = await asyncio.to_thread(lambda: path.open("xb"))
         return LocalRetentionWriter(self, token, path, max_bytes, file)
 
     async def _claim(self, requested: int) -> int:
@@ -350,7 +350,7 @@ async def create_retention_root(*, prefix: str) -> Path:
     import shutil
     import tempfile
 
-    allocation = asyncio.create_task(asyncio.to_thread(tempfile.mkdtemp, prefix=prefix))
+    allocation = asyncio.create_task(asyncio.to_thread(lambda: tempfile.mkdtemp(prefix=prefix)))
     try:
         return Path(await asyncio.shield(allocation))
     except asyncio.CancelledError as cancellation:

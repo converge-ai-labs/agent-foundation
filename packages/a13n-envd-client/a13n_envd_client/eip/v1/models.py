@@ -2008,7 +2008,6 @@ class FileReaderCloseResult(EIPModel):
 
 class FileReaderHandle(RootModel[Identifier]):
     model_config = ConfigDict(frozen=True)
-    root: Identifier
 
 
 class FileReaderOpenParams(EIPModel):
@@ -2108,7 +2107,6 @@ class FileWriterAbortResult(EIPModel):
 
 class FileWriterHandle(RootModel[Identifier]):
     model_config = ConfigDict(frozen=True)
-    root: Identifier
 
 
 class FileWriterOpenParams(EIPModel):
@@ -2230,7 +2228,6 @@ class OperationReceipt(EIPModel):
 
 class OutputReference(RootModel[Identifier]):
     model_config = ConfigDict(frozen=True)
-    root: Identifier
 
 
 class OutputReleaseParams(EIPModel):
@@ -2275,7 +2272,6 @@ class ProcessCloseStdinResult(EIPModel):
 
 class ProcessHandle(RootModel[Identifier]):
     model_config = ConfigDict(frozen=True)
-    root: Identifier
 
 
 class ProcessInspectParams(EIPModel):

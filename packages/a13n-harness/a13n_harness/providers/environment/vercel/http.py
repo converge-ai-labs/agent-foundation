@@ -1,6 +1,6 @@
 """Authenticated EIP attachment to a validated, already-running Vercel session."""
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
 from pydantic import SecretStr
@@ -32,7 +32,7 @@ class HttpReference(VercelReference):
 @asynccontextmanager
 async def http_session(
     reference: VercelReference, *, session_recovery: EnvdSessionBorrower | None = None
-) -> AsyncIterator[EIPSessionBinding]:
+) -> AsyncGenerator[EIPSessionBinding]:
     try:
         session_id = await reference.running_session()
         connection = HttpEnvdConnectionConfiguration(

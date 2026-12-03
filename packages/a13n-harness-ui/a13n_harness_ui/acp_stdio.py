@@ -6,7 +6,7 @@ import asyncio
 import os
 import select
 import sys
-from collections.abc import AsyncIterator, Callable, Coroutine, Iterable
+from collections.abc import AsyncGenerator, Callable, Coroutine, Iterable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, suppress
 from queue import SimpleQueue
 from threading import Thread
@@ -63,7 +63,7 @@ class _StdinReader(asyncio.StreamReader):
 
 
 @asynccontextmanager
-async def _stdio(protocol: IO[str]) -> AsyncIterator[tuple[_StdinReader, asyncio.StreamWriter]]:
+async def _stdio(protocol: IO[str]) -> AsyncGenerator[tuple[_StdinReader, asyncio.StreamWriter]]:
     loop = asyncio.get_running_loop()
     reader = _StdinReader()
     input_pipe, _ = await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), sys.stdin)
@@ -135,7 +135,7 @@ class _WindowsStdout(asyncio.WriteTransport):
 async def _windows_stdio(
     stdin_fd: int,
     stdout_fd: int,
-) -> AsyncIterator[tuple[asyncio.StreamReader, asyncio.StreamWriter, asyncio.Event]]:
+) -> AsyncGenerator[tuple[asyncio.StreamReader, asyncio.StreamWriter, asyncio.Event]]:
     loop = asyncio.get_running_loop()
     reader = asyncio.StreamReader(limit=1024 * 1024)
     disconnected = asyncio.Event()
@@ -186,7 +186,7 @@ async def _listen(connection: AgentSideConnection, wait_disconnected: Coroutine[
 @asynccontextmanager
 async def _stdio_with_disconnect(
     protocol: IO[str],
-) -> AsyncIterator[tuple[asyncio.StreamReader, asyncio.StreamWriter, Callable[[], Coroutine[object, object, object]]]]:
+) -> AsyncGenerator[tuple[asyncio.StreamReader, asyncio.StreamWriter, Callable[[], Coroutine[object, object, object]]]]:
     if sys.platform == "win32":
         stdin_fd = sys.stdin.fileno()
         # A child inheriting the Windows input pipe can block on startup while

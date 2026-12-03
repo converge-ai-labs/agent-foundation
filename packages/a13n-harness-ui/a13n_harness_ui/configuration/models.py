@@ -100,7 +100,7 @@ class ConfigurationModel(StrictModel):
 
     model_config = ConfigDict(extra="allow")
     # Pydantic uses this narrower annotation to validate retained JSON extras.
-    __pydantic_extra__: dict[str, JsonValue] = Field(init=False)  # pyright: ignore[reportIncompatibleVariableOverride]
+    __pydantic_extra__: dict[str, JsonValue] = Field(init=False)  # ty: ignore[incompatible-mutable-override]
 
 
 class BackgroundCompactionConfiguration(BackgroundCompactionPolicy, ConfigurationModel):

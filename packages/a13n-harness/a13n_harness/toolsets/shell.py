@@ -423,7 +423,7 @@ class ShellToolset:
                 ProcessObservationResult,
                 await disclose_text_paths(
                     ctx.deps,
-                    cast(dict[str, JsonValue], result),
+                    result,
                     text_paths=(("stdout", "text"), ("stderr", "text")),
                     content_complete=observation["stdout"]["content_complete"]
                     and observation["stderr"]["content_complete"],

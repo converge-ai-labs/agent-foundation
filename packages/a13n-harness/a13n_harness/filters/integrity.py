@@ -13,7 +13,7 @@ from pydantic_ai.messages import (
     ModelRequestPart,
     ModelResponse,
     RetryFeedbackPart,
-    RetryPromptPart,
+    RetryPromptPart,  # ty: ignore[deprecated]  # Preserve stored retry compatibility.
     ToolCallPart,
     ToolReturnPart,
 )
@@ -58,7 +58,7 @@ class MessageIntegrityFilterCapability(AbstractCapability[AgentContext]):
 def _tool_result_id(part: ModelRequestPart) -> str | None:
     if type(part) is ToolReturnPart:
         return part.tool_call_id
-    if isinstance(part, RetryPromptPart) and part.tool_name is not None:
+    if isinstance(part, RetryPromptPart) and part.tool_name is not None:  # ty: ignore[deprecated]  # Preserve stored retry compatibility.
         return part.tool_call_id
     return None
 
@@ -85,7 +85,7 @@ def _filter_tool_result_pairs(messages: list[ModelMessage]) -> tuple[list[ModelM
             continue
 
         if any(
-            isinstance(part, RetryFeedbackPart) or (isinstance(part, RetryPromptPart) and part.tool_name is None)
+            isinstance(part, RetryFeedbackPart) or (isinstance(part, RetryPromptPart) and part.tool_name is None)  # ty: ignore[deprecated]  # Preserve stored retry compatibility.
             for part in message.parts
         ):
             current_call_ids.clear()

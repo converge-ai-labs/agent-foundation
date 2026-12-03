@@ -578,7 +578,7 @@ async def preview_setup(
         files[path.name] = yaml.safe_dump(root, sort_keys=False, allow_unicode=True)
     candidate = dict(baseline)
     candidate.update({name: text.encode() for name, text in files.items()})
-    staging = Path(await to_thread.run_sync(tempfile.mkdtemp))
+    staging = Path(await to_thread.run_sync(lambda: tempfile.mkdtemp()))
     try:
         await to_thread.run_sync(_write_candidate, staging, candidate)
         loaded = await load_harness_ui_configuration(staging / path.name, content_plugin_root=content_plugin_root)

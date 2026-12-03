@@ -515,11 +515,11 @@ class RootRunExecutor:
                 raise ThreadError("Memory Threads are observation-only.", code="memory_thread_read_only")
             source = organization.source
             published = await self._compositions.publish_memory(source, thread)
-            previous, _, _, _, _, archive = await self._load_run_state(thread)
+            memory_state, _, _, _, _, archive = await self._load_run_state(thread)
 
             def prepare_memory_history() -> HarnessState:
-                saved = archive.tail if archive is not None else saved_display_history(previous)
-                display = DisplayHistoryCollector(previous.message_history, saved).capture()
+                saved = archive.tail if archive is not None else saved_display_history(memory_state)
+                display = DisplayHistoryCollector(memory_state.message_history, saved).capture()
                 return with_display_history(HarnessState.new(thread_id=thread_id), display)
 
             fresh = await to_thread.run_sync(prepare_memory_history)

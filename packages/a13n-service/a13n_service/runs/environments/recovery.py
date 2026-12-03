@@ -1,7 +1,7 @@
 """Reconnect only the frozen target of an admitted Shell, without lifecycle startup."""
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 
@@ -112,7 +112,7 @@ async def prepare(runtime: Runtime, lease: Lease, execution_id: str, mount_name:
     )
 
     @asynccontextmanager
-    async def guard(action: EnvironmentAction) -> AsyncIterator[None]:
+    async def guard(action: EnvironmentAction) -> AsyncGenerator[None]:
         try:
             # Recovery must discover the original process before applying durable cancellation.
             if action == EnvironmentAction.PROCESS_INSPECT or (

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from types import TracebackType
 from typing import TYPE_CHECKING, Annotated, Any
 
 import httpx2
@@ -27,7 +28,9 @@ def _build_provider(
     from pydantic_ai.providers.bedrock_mantle import BedrockMantleProvider
 
     class _BedrockProvider(BedrockProvider):
-        async def __aexit__(self, *_: object) -> None:
+        async def __aexit__(
+            self, exc_type: type[BaseException] | None, exc_val: BaseException | None, exc_tb: TracebackType | None
+        ) -> None:
             with move_on_after(5, shield=True):
                 await to_thread.run_sync(self.client.close, abandon_on_cancel=True)
 

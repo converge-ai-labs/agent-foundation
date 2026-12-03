@@ -69,7 +69,7 @@ def search_text_file(
                 if matched >= skip and len(selected) + len(pending) < limit:
                     context = [text for _, text in before]
                     context.append(rendered)
-                    item = {
+                    item: dict[str, object] = {
                         "line": line_number,
                         "text": line[:max_line_length],
                         "truncated": len(line) > max_line_length,
@@ -81,10 +81,10 @@ def search_text_file(
                         selected.append(
                             (
                                 line_number,
-                                cast(str, item["text"]),
-                                cast(bool, item["truncated"]),
+                                item["text"],
+                                item["truncated"],
                                 "".join(context),
-                                cast(int, item["context_start_line"]),
+                                item["context_start_line"],
                             )
                         )
                     else:

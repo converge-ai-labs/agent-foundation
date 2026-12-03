@@ -15,7 +15,7 @@ or a platform tool selection. Downgrade changes nothing; older builds cannot rea
 
 import hashlib
 import json
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 
 import sqlalchemy as sa
@@ -189,7 +189,7 @@ def _platform_toolsets(selection: dict, *, override: bool) -> dict[str, dict]:
 
 
 @contextmanager
-def _unguarded(table: str) -> Iterator[None]:
+def _unguarded(table: str) -> Generator[None]:
     op.execute(f"ALTER TABLE {table} DISABLE TRIGGER USER")
     yield
     op.execute(f"ALTER TABLE {table} ENABLE TRIGGER USER")

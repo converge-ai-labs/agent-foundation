@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import builtins
 import json
 import time
 from collections.abc import Awaitable, Callable
@@ -125,7 +126,7 @@ class ThreadObjectStore:
     async def store(self, object_id: str) -> ObjectInfo:
         return await to_thread.run_sync(lambda: self._operation("store", object_id=object_id))
 
-    async def list(self, *, offset: int = 0, limit: int = 50) -> list[ObjectInfo]:
+    async def list(self, *, offset: int = 0, limit: int = 50) -> builtins.list[ObjectInfo]:
         return await to_thread.run_sync(
             lambda: self._operation("list", offset=max(offset, 0), limit=min(max(limit, 1), 100))
         )

@@ -1,6 +1,6 @@
 """One detached error contract shared by Service operations and HTTP."""
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Generator, Mapping
 from contextlib import contextmanager
 from typing import Literal
 
@@ -64,7 +64,7 @@ def rate_limited(
 
 
 @contextmanager
-def at_field(path: str) -> Iterator[None]:
+def at_field(path: str) -> Generator[None]:
     """A referenced resource that is missing, disabled or unusable makes the field at `path` invalid.
 
     The details keep the resource's kind and ID, or a model's key; a refused permission stays `forbidden`.

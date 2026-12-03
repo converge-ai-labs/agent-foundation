@@ -6,7 +6,7 @@ Purging a file's history destroys evidence, so it needs `write`.
 """
 
 import difflib
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 
 from a13n_harness.providers.memory import MemoryStoreError, Origin, validate_directory, validate_path
@@ -43,7 +43,7 @@ REVISION_KIND = "memory_revision"
 
 
 @contextmanager
-def refusals(memory_id: str, settings: MemorySettings, *, field: str = "path") -> Iterator[None]:
+def refusals(memory_id: str, settings: MemorySettings, *, field: str = "path") -> Generator[None]:
     """A store refusal as the API reports it; `field` names the request field a path came from."""
     try:
         yield

@@ -43,7 +43,6 @@ venv/
 .hypothesis/
 .mypy_cache/
 .nox/
-.pyright/
 .pytest_cache/
 .ruff_cache/
 .tox/

@@ -90,7 +90,7 @@ async def open_platform_files(registry: Registry, settings: Settings) -> AsyncGe
     }
     catalog_bytes = json.dumps(instance, indent=2).encode()
     skills = await asyncio.to_thread(load_packages, catalog_bytes)
-    directory = await asyncio.to_thread(TemporaryDirectory, prefix="a13n-platform-")
+    directory = await asyncio.to_thread(lambda: TemporaryDirectory(prefix="a13n-platform-"))
     try:
         root = Path(directory.name)
         await asyncio.to_thread((root / "catalog.json").write_bytes, catalog_bytes)

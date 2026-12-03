@@ -224,7 +224,7 @@ jobs:
 
       - name: Type-check UI
         run: >-
-          uv run --locked --no-sync pyright
+          uv run --locked --no-sync ty check
           packages/a13n-harness-ui/a13n_harness_ui
           packages/a13n-harness-ui/build_skills.py
           scripts/check-a13n-harness-ui-distribution.py

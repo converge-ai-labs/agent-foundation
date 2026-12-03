@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections import deque
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from dataclasses import dataclass, field, replace
 from datetime import timedelta
@@ -1294,7 +1294,7 @@ async def relay(
 
 
 @asynccontextmanager
-async def worker_channel(runtime: Runtime, lease: Lease) -> AsyncIterator[Channel]:
+async def worker_channel(runtime: Runtime, lease: Lease) -> AsyncGenerator[Channel]:
     bridge, session_id = runtime.realtime_bridge, lease.run_id
     assert bridge is not None and session_id is not None
     if lease.number != 1:
@@ -1349,7 +1349,7 @@ async def worker_channel(runtime: Runtime, lease: Lease) -> AsyncIterator[Channe
 
 
 @asynccontextmanager
-async def _worker_io(pipe: Pipe, channel: Channel) -> AsyncIterator[None]:
+async def _worker_io(pipe: Pipe, channel: Channel) -> AsyncGenerator[None]:
 
     async def receive() -> None:
         try:

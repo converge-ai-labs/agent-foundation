@@ -4,7 +4,7 @@ import json
 import os
 import stat
 from codecs import getincrementaldecoder
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
 from threading import BoundedSemaphore, Event
@@ -42,7 +42,7 @@ def _without_host_paths(text: str, roots: tuple[str, ...]) -> str:
 
 
 @contextmanager
-def _open_directory(path: str | Path, parent_fd: int | None = None) -> Iterator[int]:
+def _open_directory(path: str | Path, parent_fd: int | None = None) -> Generator[int]:
     fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
     try:
         yield fd

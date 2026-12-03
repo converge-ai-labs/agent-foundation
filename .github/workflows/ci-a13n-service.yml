@@ -231,7 +231,7 @@ jobs:
       - name: Type-check a13n Service Python packages
         if: matrix.task.name == 'checks'
         run: >-
-          uv run --locked --no-sync pyright
+          uv run --locked --no-sync ty check
           packages/a13n-logging/a13n_logging
           packages/a13n-service/a13n_service
 

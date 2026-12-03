@@ -1,6 +1,6 @@
 """GitHub accounts backed by the official Remote MCP server."""
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
@@ -57,7 +57,7 @@ class GitHub(Definition):
         )
 
     @asynccontextmanager
-    async def open(self, context: Context) -> AsyncIterator[Controller]:
+    async def open(self, context: Context) -> AsyncGenerator[Controller]:
         yield GitHubController(context)
 
 

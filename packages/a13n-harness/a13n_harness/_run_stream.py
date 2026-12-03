@@ -1258,7 +1258,8 @@ class HarnessRunStream[OutputT](AsyncIterator[HarnessStreamEvent[OutputT]]):
         plugins = tuple(
             plugin for plugin in self._run_plugins if type(plugin).post_run is not AbstractHarnessPlugin.post_run
         )
-        if not plugins:
+        # Subclasses can override the hook even though ty resolves it to the base definition.
+        if not plugins:  # ty: ignore[redundant-condition]
             return
         executable, context = self._executable, self.context
         self._post_run = PostRunSession(

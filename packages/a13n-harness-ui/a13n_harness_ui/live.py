@@ -9,7 +9,7 @@ from contextlib import asynccontextmanager
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from itertools import chain
-from typing import Literal
+from typing import Literal, cast
 from uuid import uuid4
 
 from a13n_harness.usage import ModelUsageRecord
@@ -1134,7 +1134,8 @@ def _prepare_display_event(
         if isinstance(identity, str) and _small_delta_payload(delta, identity):
             ts = event.get("timestamp")
             if ts is None or isinstance(ts, int):
-                return event_type, False, (dict(event), False)  # type: ignore[arg-type]
+                # The fast path checked every permitted key and value.
+                return event_type, False, (cast(dict[str, JsonValue], dict(event)), False)
     source = _AGUI_ADAPTER.validate_python(event)
     return (
         source.type.value,

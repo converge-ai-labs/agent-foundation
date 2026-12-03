@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Annotated, Literal
@@ -243,7 +243,7 @@ class Routing:
         self._pending_cleanup = 0
 
     @asynccontextmanager
-    async def replies(self, environment_id: str) -> AsyncIterator[Replies]:
+    async def replies(self, environment_id: str) -> AsyncGenerator[Replies]:
         if self._closed:
             raise EnvironmentError(
                 "Client routing is closed.", code="environment_unavailable", details={"dispatch_stage": "pre_dispatch"}

@@ -153,7 +153,7 @@ The root `Makefile` is the stable local entry point. `pre-commit` provides fast 
 - `make install` prepares the locked Python environment and Git hooks;
 - `make format` applies repository formatting hooks;
 - `make lint` runs non-mutating file, Markdown, Ruff, and configuration checks;
-- `make typecheck` runs Pyright over Python package sources;
+- `make typecheck` runs `ty check` over Python packages, local Service and E2E tooling, and selected scripts;
 - `make test` runs the Python workspace test suite;
 - `make examples-check` validates independent example locks, style, and types;
 - `make examples-check-all` additionally runs example tests, offline smoke paths, and builds;

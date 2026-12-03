@@ -9,7 +9,7 @@ external I/O.
 import asyncio
 import random
 import time
-from collections.abc import Awaitable, Callable, Iterator, Sequence
+from collections.abc import Awaitable, Callable, Generator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 
@@ -43,7 +43,7 @@ DEADLINE = Gauge(
 
 
 @contextmanager
-def item(sweep: str) -> Iterator[None]:
+def item(sweep: str) -> Generator[None]:
     """Observe an isolated item call without changing its exception or retry policy."""
     try:
         yield

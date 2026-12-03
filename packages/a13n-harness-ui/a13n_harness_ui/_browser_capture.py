@@ -7,7 +7,6 @@ Stdout carries length-prefixed JPEG frames; pixels are never written to disk.
 from __future__ import annotations
 
 # PyObjC resolves framework symbols dynamically; it ships no framework stubs.
-# pyright: reportAttributeAccessIssue=false, reportMissingImports=false
 import asyncio
 import struct
 import sys
@@ -51,9 +50,9 @@ async def completion(start) -> tuple[Any, ...]:
         return await future
 
 
-class CaptureOutput(  # pyright: ignore[reportGeneralTypeIssues]
+class CaptureOutput(
     Foundation.NSObject,
-    protocols=[objc.protocolNamed("SCStreamOutput"), objc.protocolNamed("SCStreamDelegate")],  # pyright: ignore[reportCallIssue]
+    protocols=[objc.protocolNamed("SCStreamOutput"), objc.protocolNamed("SCStreamDelegate")],
 ):
     def stream_didOutputSampleBuffer_ofType_(self, stream, sample, kind):
         try:

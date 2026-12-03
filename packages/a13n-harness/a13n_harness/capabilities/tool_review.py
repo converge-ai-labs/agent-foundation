@@ -248,7 +248,8 @@ class _ReviewExecution:
                     usage_limits=UsageLimits(request_limit=1),
                     capabilities=(
                         *_auxiliary_agent_capabilities(),
-                        ModelUsageCapability(self._binding),
+                        # ModelUsageCapability supplies its own binding and does not read deps.
+                        cast(AbstractCapability[ToolReviewRequest], ModelUsageCapability(self._binding)),
                     ),
                     event_stream_handler=_drain_review_events,
                 )

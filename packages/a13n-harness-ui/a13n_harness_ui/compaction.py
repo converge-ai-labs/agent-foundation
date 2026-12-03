@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from contextvars import Context
 from datetime import UTC, datetime, timedelta
@@ -61,7 +61,7 @@ class BackgroundCompaction:
         return self._root / "users" / sha256(thread_id.encode()).hexdigest()
 
     @asynccontextmanager
-    async def use(self, thread_id: str) -> AsyncIterator[None]:
+    async def use(self, thread_id: str) -> AsyncGenerator[None]:
         """Protect a consumer lifetime without serializing independent Apps' Runs."""
         directory = self._use_directory(thread_id)
         holder = FileLock(directory / f"{uuid4().hex}.lock", thread_local=False)

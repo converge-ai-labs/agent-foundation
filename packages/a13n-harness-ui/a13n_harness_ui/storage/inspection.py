@@ -156,7 +156,7 @@ def _changed_rows(
         changed_positions.append(position)
         for call_id in tool_call_ids:
             changed_tool_calls.append({"thread_id": thread_id, "tool_call_id": call_id, "position": position})
-    changed_turns = [
+    changed_turns: list[dict[str, object]] = [
         {
             "thread_id": thread_id,
             "position": position,

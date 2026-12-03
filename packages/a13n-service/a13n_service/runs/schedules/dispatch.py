@@ -91,25 +91,20 @@ def log_after_commit(
     session: AsyncSession, row: ScheduleRow, item: OccurrenceRow, *, run_id: str | None = None
 ) -> None:
     delay = ((item.finished_at or item.created_at) - item.scheduled_at).total_seconds() if item.scheduled_at else None
-    after_commit(
-        session,
-        partial(
-            _log,
-            {
-                "schedule_id": row.id,
-                "schedule_type": row.schedule_type,
-                "schedule_state": row.state,
-                "occurrence_id": item.id,
-                "status": item.status,
-                "reason": item.reason,
-                "thread_id": item.thread_id,
-                "entry_id": item.entry_id,
-                "scheduled_at": item.scheduled_at,
-                "run_id": run_id,
-                "delay_seconds": delay,
-            },
-        ),
-    )
+    details: dict[str, object] = {
+        "schedule_id": row.id,
+        "schedule_type": row.schedule_type,
+        "schedule_state": row.state,
+        "occurrence_id": item.id,
+        "status": item.status,
+        "reason": item.reason,
+        "thread_id": item.thread_id,
+        "entry_id": item.entry_id,
+        "scheduled_at": item.scheduled_at,
+        "run_id": run_id,
+        "delay_seconds": delay,
+    }
+    after_commit(session, partial(_log, details))
 
 
 async def process(runtime: Runtime, schedule_id: str) -> None:

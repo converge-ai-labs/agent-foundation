@@ -1,7 +1,7 @@
 """Append-only, bounded audit evidence, written with the owning mutation."""
 
 import json
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime
@@ -24,7 +24,7 @@ _origin: ContextVar[dict[str, JsonValue] | None] = ContextVar("platform_operatio
 
 
 @contextmanager
-def operation_origin(run_id: str, attempt_id: str, request_id: str | None) -> Iterator[None]:
+def operation_origin(run_id: str, attempt_id: str, request_id: str | None) -> Generator[None]:
     marker = _origin.set({"run_id": run_id, "attempt_id": attempt_id, "request_id": request_id})
     try:
         yield

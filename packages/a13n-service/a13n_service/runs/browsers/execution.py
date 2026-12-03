@@ -2,7 +2,7 @@
 
 import asyncio
 import json
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
 from typing import Literal
 
@@ -364,7 +364,7 @@ class Backend:
 @asynccontextmanager
 async def open_backend(
     runtime: Runtime, lease: Lease, binding: BrowserBinding, check: CallCheck, enabled: frozenset[str]
-) -> AsyncIterator[Backend]:
+) -> AsyncGenerator[Backend]:
     async with AsyncExitStack() as stack:
         backend = Backend(runtime, lease, binding, check, stack, enabled)
         if binding.preparation == "run_start":
