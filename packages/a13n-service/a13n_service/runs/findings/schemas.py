@@ -106,7 +106,7 @@ class AnalysisCreate(_Input):
     started_after: AwareDatetime | None = None
     started_before: AwareDatetime | None = None
     presets: list[Preset] = Field(
-        default_factory=lambda: ["execution", "recovery", "answer"], min_length=1, max_length=3
+        default_factory=lambda: list[Preset](("execution", "recovery", "answer")), min_length=1, max_length=3
     )
     max_traces: int = Field(default=10, ge=1, le=20)
 

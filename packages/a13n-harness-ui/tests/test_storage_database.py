@@ -342,7 +342,7 @@ def test_deleted_thread_migration_starts_empty_and_downgrade_only_discards_evide
 def test_populated_session_store_upgrade_fails_before_schema_change(tmp_path: Path) -> None:
     path = tmp_path / "metadata.sqlite3"
     migrator = DatabaseMigrator(path)
-    migrator._run(  # pyright: ignore[reportPrivateUsage]
+    migrator._run(
         lambda config: command.upgrade(config, "41ec8abea31a"),
         write=True,
     )
@@ -378,7 +378,7 @@ def test_populated_session_store_upgrade_fails_before_schema_change(tmp_path: Pa
 def test_thread_metadata_migration_backfills_existing_rows(tmp_path: Path) -> None:
     path = tmp_path / "metadata.sqlite3"
     migrator = DatabaseMigrator(path)
-    migrator._run(  # pyright: ignore[reportPrivateUsage]
+    migrator._run(
         lambda config: command.upgrade(config, "f293cefc6ea1"),
         write=True,
     )
@@ -433,7 +433,7 @@ def test_thread_store_downgrade_is_rejected_before_schema_change(tmp_path: Path)
     migrator.upgrade()
 
     with pytest.raises(RuntimeError, match="restore a pre-upgrade backup"):
-        migrator._run(  # pyright: ignore[reportPrivateUsage]
+        migrator._run(
             lambda config: command.downgrade(config, "41ec8abea31a"),
             write=True,
         )
@@ -635,9 +635,7 @@ async def test_project_model_preferences_are_independent_and_last_write_wins(tmp
 def test_project_model_preference_upgrade_preserves_selection(tmp_path: Path) -> None:
     path = tmp_path / "metadata.sqlite3"
     migrator = DatabaseMigrator(path)
-    migrator._run(  # pyright: ignore[reportPrivateUsage]
-        lambda config: command.upgrade(config, "a65ad8a5330d"), write=True
-    )
+    migrator._run(lambda config: command.upgrade(config, "a65ad8a5330d"), write=True)
     migrator.upgrade()
     engine = create_engine(f"sqlite:///{path}")
     try:

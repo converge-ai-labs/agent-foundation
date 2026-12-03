@@ -14,7 +14,7 @@ MAX_FRAME = 8 * 1024 * 1024
 
 def window_ids(pid: int) -> set[int]:
     # Window metadata does not capture pixels or request Screen Recording permission.
-    import Quartz  # pyright: ignore[reportMissingImports]
+    import Quartz
 
     quartz = cast(Any, Quartz)  # Framework symbols are resolved dynamically by PyObjC.
     return {

@@ -3,6 +3,7 @@
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Any
 
 from anyio import CancelScope, fail_after, sleep, to_thread
 from filelock import FileLock, Timeout
@@ -45,7 +46,7 @@ class RefreshJournal:
 
     async def set_blocked(self, grant: str, blocked: bool) -> None:
         state = await self._read()
-        document = dict(state.document or {"version": 1, "scopes": {}})
+        document: dict[str, Any] = dict(state.document or {"version": 1, "scopes": {}})
         scopes = dict(document["scopes"])
         grants = set(scopes.get(self.scope, []))
         if blocked:

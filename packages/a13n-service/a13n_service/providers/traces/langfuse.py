@@ -198,17 +198,17 @@ class Langfuse:
         # cannot: events_core's map lookup defaults a missing total to zero. Never add root cost again.
         filters: list[dict[str, JsonValue]] = [
             {"type": "stringOptions", "column": "traceId", "operator": "any of", "value": list(ids)},
-            *(
-                {
-                    "type": "stringObject",
-                    "column": "metadata",
-                    "key": f"attributes.{key}",
-                    "operator": "=",
-                    "value": value,
-                }
-                for key, value in correlation.items()
-            ),
         ]
+        filters.extend(
+            {
+                "type": "stringObject",
+                "column": "metadata",
+                "key": f"attributes.{key}",
+                "operator": "=",
+                "value": value,
+            }
+            for key, value in correlation.items()
+        )
         request: dict[str, JsonValue] = {
             "view": "observations",
             "dimensions": [{"field": "traceId"}, {"field": "costType"}],

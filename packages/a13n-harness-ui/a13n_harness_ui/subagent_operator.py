@@ -2034,7 +2034,7 @@ class HarnessUiSubagentOperator(SubagentOperator):
         prepared: _PreparedSegment,
         result: HarnessRunResult[Any],
         display: CompactChildDisplay,
-        status: str,
+        status: Literal["failed", "cancelled"],
         failure: SafeFailure | None,
         expected: ObjectRef | None,
         accepted: DeferredToolResume | None = None,
@@ -2064,7 +2064,7 @@ class HarnessUiSubagentOperator(SubagentOperator):
         )
         await self._store.child_executions.finish(
             execution_id=head.execution_id,
-            status=status,  # type: ignore[arg-type]
+            status=status,
             expected_checkpoint=expected,
             checkpoint=checkpoint,
             child_run_id=result.run_id,

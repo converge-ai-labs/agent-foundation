@@ -18,6 +18,10 @@ from a13n_harness.environment.retention import (
 from a13n_harness.providers.environment._local_retention import LocalRetentionStore
 
 
+def next_frame(iterator: Iterator[tuple[int, bytes]]) -> tuple[int, bytes] | None:
+    return next(iterator, None)
+
+
 def frames(connection: Any) -> Iterator[tuple[int, bytes]]:
     from docker.utils.socket import next_frame_header, read
 
@@ -159,7 +163,7 @@ class ProcessObservation:
     async def consume(self) -> None:
         iterator = frames(self.connection)
         try:
-            while frame := await asyncio.to_thread(next, iterator, None):
+            while frame := await asyncio.to_thread(next_frame, iterator):
                 stream, chunk = frame
                 (self.stdout if stream == 1 else self.stderr).append(chunk)
                 self.changed.set()

@@ -253,7 +253,7 @@ jobs:
           retention-days: 7
 
       - name: Type-check EIP generator
-        run: uv run --locked --no-sync pyright scripts/eip_codegen
+        run: uv run --locked --no-sync ty check scripts/eip_codegen
 
   client:
     name: a13n-envd client (Python ${{ matrix.python-version }})
@@ -289,7 +289,7 @@ jobs:
         run: uv sync --locked --package a13n-envd-client --package a13n-workspace
 
       - name: Type-check a13n-envd client
-        run: uv run --locked --no-sync pyright packages/a13n-envd-client/a13n_envd_client
+        run: uv run --locked --no-sync ty check packages/a13n-envd-client/a13n_envd_client
 
       - name: Test a13n-envd client
         run: uv run --locked --no-sync python -m pytest packages/a13n-envd-client/tests --junitxml=test-results/client.xml --durations=30 -r a

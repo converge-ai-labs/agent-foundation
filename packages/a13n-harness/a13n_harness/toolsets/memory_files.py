@@ -360,8 +360,10 @@ class MemoryFileToolset:
         if directory and not files and not counts:
             raise failure("not_found", f"{directory} does not exist or holds no files.")
         await reads.observe(mount.key, {entry.path: entry.version for entry in entries if entry.path in files})
-        listed = files | {child: {"path": child, "files": count} for child, count in counts.items()}
-        return {"memory": mount.name, "path": directory, "entries": [listed[path] for path in sorted(listed)]}
+        folders: dict[str, JsonValue] = {child: {"path": child, "files": count} for child, count in counts.items()}
+        listed = files | folders
+        entries_payload: list[JsonValue] = [listed[path] for path in sorted(listed)]
+        return {"memory": mount.name, "path": directory, "entries": entries_payload}
 
 
 async def _read(store: FileStore, path: str) -> FileText | None:

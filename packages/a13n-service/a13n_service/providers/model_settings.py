@@ -232,7 +232,9 @@ def settings_schema(model_api: str) -> dict[str, JsonValue]:
             "xai_voice",
             "google_voice",
         }
-        fields = {name: (hint, None) for name, hint in native.__annotations__.items() if name in allowed}
+        fields: dict[str, Any] = {
+            name: (hint, None) for name, hint in native.__annotations__.items() if name in allowed
+        }
         return create_model(
             native.__name__, __module__=native.__module__, __config__=ConfigDict(extra="forbid"), **fields
         ).model_json_schema()

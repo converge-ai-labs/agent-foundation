@@ -198,7 +198,7 @@ class HarnessRunResult[OutputT]:
 
     @property
     def status(self) -> RunStatus:
-        return cast(RunStatus, self._status)
+        return self._status
 
     @property
     def output(self) -> OutputT | None:

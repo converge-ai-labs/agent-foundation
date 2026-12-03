@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from copy import copy, deepcopy
 from dataclasses import replace
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from pydantic_ai import BinaryContent, VideoUrl
 from pydantic_ai.messages import ModelMessage, ModelRequest, ToolReturnPart, UserPromptPart
@@ -102,5 +102,6 @@ def _detach_media_envelopes(messages: list[ModelMessage]) -> list[ModelMessage]:
                 isinstance(item, (BinaryContent, VideoUrl)) for item in content
             ):
                 items = [deepcopy(item) if isinstance(item, (BinaryContent, VideoUrl)) else item for item in content]
-                part.content = tuple(items) if isinstance(content, tuple) else items
+                media_part = cast(UserPromptPart | ToolReturnPart, part)
+                media_part.content = tuple(items) if isinstance(content, tuple) else items
     return detached

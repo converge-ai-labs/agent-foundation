@@ -176,7 +176,7 @@ class CopilotAccountStore:
         return credential, snapshot
 
     async def publish(self, state: JsonSnapshot, credentials: CopilotCredentials) -> None:
-        document = dict(state.document or {"version": 1, "accounts": {}})
+        document: dict[str, Any] = dict(state.document or {"version": 1, "accounts": {}})
         accounts = dict(document["accounts"])
         accounts[credentials.account_id] = _encode(credentials)
         document.update(accounts=accounts, selected=credentials.account_id, source={"kind": "native"})
@@ -341,7 +341,7 @@ class CopilotAccountStore:
     async def select(self, selection: AccountSelection) -> AccountProjection:
         async with self.exclusive():
             snapshot = await self._snapshot()
-            document = dict(snapshot.document or {"version": 1, "accounts": {}})
+            document: dict[str, Any] = dict(snapshot.document or {"version": 1, "accounts": {}})
             if selection.source == "native":
                 value = document["accounts"].get(selection.account_id)
                 if value is None:

@@ -10,7 +10,6 @@ from typing import ClassVar, Protocol
 from pydantic import BaseModel, JsonValue
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import Mapped
 
 from a13n_service.infra.audit import record
 from a13n_service.infra.errors import disabled, not_found
@@ -31,17 +30,17 @@ class Row(Protocol):
     """A row of one workspace."""
 
     KIND: ClassVar[str]
-    id: Mapped[str]
-    organization_id: Mapped[str]
-    workspace_id: Mapped[str]
+    id: str
+    organization_id: str
+    workspace_id: str
 
 
 class EditedRow[T: str | None](Row, Protocol):
-    updated_by_id: Mapped[T]
+    updated_by_id: T
 
 
 class _Switchable(Row, Protocol):
-    enabled: Mapped[bool]
+    enabled: bool
 
 
 async def find_row[R: Row](
@@ -61,7 +60,7 @@ async def find_row[R: Row](
     archived workspace unless `require_active=False` (offboarding): resource rows apply that rule here, as
     `workspace_scope` does for workspace paths.
     """
-    query = select(row_type).where(row_type.id == row_id, row_type.workspace_id == scope.workspace_id)
+    query = select(row_type).filter_by(id=row_id, workspace_id=scope.workspace_id)
     if lock:
         query = query.with_for_update().execution_options(populate_existing=True)
     row = await session.scalar(query)
@@ -85,7 +84,7 @@ async def usable_row[R: _Switchable](
     key_share: bool = False,
 ) -> R:
     """An enabled row of the workspace the actor may `verb`, read in the caller's session."""
-    query = select(row_type).where(row_type.id == row_id, row_type.workspace_id == scope.workspace_id)
+    query = select(row_type).filter_by(id=row_id, workspace_id=scope.workspace_id)
     if key_share:
         query = query.with_for_update(read=True, key_share=True)
     row = await session.scalar(query)

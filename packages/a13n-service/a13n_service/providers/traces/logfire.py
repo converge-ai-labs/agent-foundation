@@ -186,7 +186,7 @@ class Logfire:
         where = " AND ".join(conditions)
         columns = _COLUMNS if query.include_content else _OVERVIEW_COLUMNS
         sql = f"SELECT {columns} FROM records WHERE {where} ORDER BY {_ORDER} LIMIT {limit}"
-        body = {"sql": sql, "min_timestamp": start, "max_timestamp": end, "limit": limit}
+        body: dict[str, JsonValue] = {"sql": sql, "min_timestamp": start, "max_timestamp": end, "limit": limit}
         response = await read_json(
             self.type,
             "POST",

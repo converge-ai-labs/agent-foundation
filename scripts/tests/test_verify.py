@@ -153,7 +153,8 @@ def test_frontend_sources_select_related_files_and_project_inputs_select_full_ru
 def test_python_steps_lint_changed_files_and_run_the_selection(workspace: Path) -> None:
     result = verify.plan(["packages/a13n-core/a13n_core/models.py"], graph=verify.PythonGraph(workspace))
     steps = verify.steps_for(result)
-    assert [step.name for step in steps] == ["ruff check", "ruff format", "pyright", "python tests a13n-core"]
+    assert [step.name for step in steps] == ["ruff check", "ruff format", "ty", "python tests a13n-core"]
+    assert steps[2].command == ["uv", "run", "--locked", "ty", "check", "packages/a13n-core/a13n_core/models.py"]
     assert steps[-1].command[:2] == ["make", "test"]
     assert "-q --tb=short" in steps[-1].env["PYTEST_ADDOPTS"]
 
@@ -163,7 +164,7 @@ def test_build_hooks_are_linted_but_not_type_checked(workspace: Path) -> None:
     hook.write_text("")
     result = verify.plan(["packages/a13n-core/hatch_build.py"], graph=verify.PythonGraph(workspace))
     names = [step.name for step in verify.steps_for(result)]
-    assert names[:2] == ["ruff check", "ruff format"] and "pyright" not in names
+    assert names[:2] == ["ruff check", "ruff format"] and "ty" not in names
 
 
 def test_deleted_source_without_maps_runs_own_suite(workspace: Path) -> None:
@@ -440,6 +441,20 @@ def test_frontend_manifest_metadata_and_exports_are_scoped(workspace: Path, monk
     result = verify.plan([path])
     assert not result.frontend_full
     assert all(files == {"frontend/packages/a13n-ui/vite.ts"} for files in result.frontend_related.values())
+
+
+def test_ty_configuration_change_selects_only_the_typecheck(workspace: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from scripts import verify_inputs
+
+    old = {"tool": {"ty": {"src": {"include": ["old"]}}}}
+    new = {"tool": {"ty": {"src": {"include": ["new"]}}}}
+    monkeypatch.setattr(verify_inputs, "documents", lambda *args: (old, new))
+
+    result = verify.plan(["pyproject.toml"], graph=verify.PythonGraph(workspace))
+
+    (step,) = verify.steps_for(result)
+    assert step.name == "ty configuration"
+    assert step.command == ["make", "typecheck"]
 
 
 def test_python_suites_are_independently_reusable(workspace: Path) -> None:

@@ -62,10 +62,10 @@ class _DeferredDispatch(WrapperCapability["AgentContext"]):
         if state is None:
             return await self.wrapped.handle_deferred_tool_calls(ctx, requests=requests)
 
+        calls = state.calls
+
         def actual(parts: list[ToolCallPart]) -> list[ToolCallPart]:
-            return [
-                call for call in parts if (item := state.calls.get(call.tool_call_id)) is None or not item.forwarded
-            ]
+            return [call for call in parts if (item := calls.get(call.tool_call_id)) is None or not item.forwarded]
 
         remaining = NativeDeferredToolRequests(
             calls=actual(requests.calls), approvals=actual(requests.approvals), metadata=requests.metadata

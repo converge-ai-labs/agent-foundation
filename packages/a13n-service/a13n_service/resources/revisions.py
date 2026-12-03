@@ -25,7 +25,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import Mapped, declared_attr, mapped_column
+from sqlalchemy.orm import Mapped, Mapper, declared_attr, mapped_column
 from sqlalchemy.orm.attributes import flag_modified
 
 from a13n_service.infra import cursors
@@ -47,15 +47,16 @@ Search = Annotated[str, StringConstraints(min_length=1, max_length=256)]
 class HeadRow(Protocol):
     KIND: ClassVar[str]
     __tablename__: str
-    id: Mapped[str]
-    organization_id: Mapped[str]
-    workspace_id: Mapped[str]
-    name: Mapped[str]
-    description: Mapped[str]
-    default_revision_id: Mapped[str | None]
-    archived_at: Mapped[datetime | None]
-    version: Mapped[int]
-    updated_by_id: Mapped[str]
+    __mapper__: ClassVar[Mapper]
+    id: str
+    organization_id: str
+    workspace_id: str
+    name: str
+    description: str
+    default_revision_id: str | None
+    archived_at: datetime | None
+    version: int
+    updated_by_id: str
 
     @property
     def builtin(self) -> bool:
@@ -112,7 +113,7 @@ async def resolve_head[H: HeadRow](
 ) -> H:
     """A head of the workspace by its ID. A locked head also refreshes any stale copy already loaded in this
     session."""
-    query = select(table).where(table.workspace_id == workspace_id, table.id == head_id)
+    query = select(table).filter_by(workspace_id=workspace_id, id=head_id)
     if lock:
         query = query.with_for_update().execution_options(populate_existing=True)
     row = await session.scalar(query)
@@ -124,11 +125,14 @@ async def resolve_head[H: HeadRow](
 def head_filter(table: type[HeadRow], *, q: str | None, archived: bool | None) -> ColumnElement[bool]:
     """The list filters every kind shares: `q` matches the name or the description by case-insensitive substring;
     `archived` keeps only archived heads, or only open ones when False."""
+    columns = table.__mapper__.columns
     conditions = []
     if q is not None:
-        conditions.append(or_(*(column.icontains(q, autoescape=True) for column in (table.name, table.description))))
+        conditions.append(
+            or_(*(column.icontains(q, autoescape=True) for column in (columns["name"], columns["description"])))
+        )
     if archived is not None:
-        conditions.append(table.archived_at.is_not(None) if archived else table.archived_at.is_(None))
+        conditions.append(columns["archived_at"].is_not(None) if archived else columns["archived_at"].is_(None))
     return and_(true(), *conditions)
 
 

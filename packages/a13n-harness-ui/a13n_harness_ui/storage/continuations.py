@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from collections import OrderedDict
-from typing import Annotated, Any, Literal, cast
+from typing import Annotated, Any, Literal
 from uuid import uuid4
 
 from a13n_harness import HarnessState
@@ -42,7 +42,7 @@ class ContinuationState(StoredContract):
         else:
             state_payload = state.model_dump(mode="json", exclude={"message_history", "environment_states"})
             state_payload["message_history"] = json.loads(state.message_history_json)
-            state_payload["environment_states"] = json.loads(cast(bytes, state.environment_states_json))
+            state_payload["environment_states"] = json.loads(state.environment_states_json)
         return {
             **(self.model_extra or {}),
             "schema_version": self.schema_version,

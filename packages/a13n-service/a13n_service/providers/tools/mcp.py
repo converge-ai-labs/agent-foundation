@@ -346,7 +346,8 @@ def mcp_capability(
         references = ObjectRefToolset(listed, object_ref_tools=object_ref_tools or {})
         return AppMCP(
             id=connection_id,
-            local=DispatchToolset(references, connection_id, None, check, max_tools=max_tools),  # pyright: ignore[reportArgumentType]
+            # MCP accepts any AbstractToolset at runtime, not just MCPToolset.
+            local=DispatchToolset(references, connection_id, None, check, max_tools=max_tools),  # ty: ignore[invalid-argument-type]
             defer_loading=False,
         )
 

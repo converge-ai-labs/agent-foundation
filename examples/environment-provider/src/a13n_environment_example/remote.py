@@ -31,7 +31,7 @@ class RemoteExampleResult:
 
 
 async def use_remote[R: HttpEnvdProviderRuntime | WebSocketEnvdProviderRuntime](
-    provider: EnvironmentProviderDefinition[Any, Any, RemoteEnvdEnvironmentConfiguration, R],
+    provider: EnvironmentProviderDefinition[Any, Any, RemoteEnvdEnvironmentConfiguration, R | None],
     runtime: R,
     *,
     device_id: str,

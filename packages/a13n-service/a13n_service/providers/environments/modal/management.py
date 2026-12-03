@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import re
 from datetime import UTC, datetime, timedelta
+from os import PathLike
 from typing import TYPE_CHECKING
 
 from a13n_harness.environment.errors import EnvironmentProviderErrorCategory as Category
@@ -61,7 +62,7 @@ class ModalManagement(ModalReference, NativeManagement[ModalEnvironmentConfigura
                 )
             except modal.exception.NotFoundError:
                 raise failure(self.provider_key, "provider_target_missing", Category.MISSING) from None
-            volumes = {}
+            volumes: dict[str | PathLike[str], modal.Volume | modal.CloudBucketMount] = {}
             for mount in self.config.volumes:
                 volume = modal.Volume.from_name(
                     mount.volume_name, environment_name=self.backend.environment_name, client=client
@@ -358,7 +359,7 @@ class ModalManagement(ModalReference, NativeManagement[ModalEnvironmentConfigura
             await self.validate_snapshot(image)
             with sdk_errors(mutation=True):
                 try:
-                    await modal.experimental.image_delete.aio(image.image_id, client=client)  # pyright: ignore[reportFunctionMemberAccess]
+                    await modal.experimental.image_delete.aio(image.image_id, client=client)
                 except modal.exception.NotFoundError:
                     pass
             assert self.target

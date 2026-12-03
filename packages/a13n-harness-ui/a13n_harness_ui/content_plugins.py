@@ -15,6 +15,8 @@ from typing import Any, Self
 from urllib.parse import urlsplit
 
 import yaml
+import yaml.constructor
+import yaml.resolver
 from a13n_logging import get_logger
 from anyio import to_thread
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator

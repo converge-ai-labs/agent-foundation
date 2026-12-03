@@ -116,7 +116,7 @@ def _input_schema(route: HTTPRoute) -> tuple[dict[str, Any], dict[str, dict[str,
         if mapping["location"] == "body"
         or (mapping["location"] == "header" and mapping["openapi_name"].lower() in CONTEXT_HEADERS)
     }
-    parameters = deepcopy(
+    parameters: dict[str, Any] = deepcopy(
         {
             **route.flat_param_schema,
             "properties": {

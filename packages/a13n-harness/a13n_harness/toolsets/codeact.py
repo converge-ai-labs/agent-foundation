@@ -332,7 +332,7 @@ class CodeActToolset(WrapperToolset[AgentContext]):
     async def get_tools(self, ctx: RunContext[AgentContext]) -> dict[str, ToolsetTool[AgentContext]]:
         if ctx.deps.tool_execution is not None and ctx.deps._tool_executions.enabled and ctx.deps.codeact_state is None:
             raise UserError("Owned CodeAct execution requires RunBindings.codeact_state.")
-        wrapped_tools = cast(dict[str, ToolsetTool[AgentContext]], await self.wrapped.get_tools(ctx))
+        wrapped_tools = await self.wrapped.get_tools(ctx)
         conflicts = _RESERVED_TOOL_NAMES.intersection(wrapped_tools)
         if conflicts:
             raise UserError(f"CodeAct reserved tool name conflict: {', '.join(sorted(conflicts))}")
@@ -378,7 +378,7 @@ class CodeActToolset(WrapperToolset[AgentContext]):
                 )
             )
         own = await FunctionToolset(tools, id="a13n-codeact").get_tools(ctx)
-        return {**wrapped_tools, **cast(dict[str, ToolsetTool[AgentContext]], own)}
+        return {**wrapped_tools, **own}
 
     async def call_tool(
         self,
@@ -461,11 +461,7 @@ class CodeActToolset(WrapperToolset[AgentContext]):
         manager = ctx.tool_manager
         if manager is None or manager.tools is None:
             raise RuntimeError("CodeAct requires an active final ToolManager")
-        active_tools = {
-            name: cast(ToolsetTool[AgentContext], tool)
-            for name, tool in manager.tools.items()
-            if name not in _RESERVED_TOOL_NAMES
-        }
+        active_tools = {name: tool for name, tool in manager.tools.items() if name not in _RESERVED_TOOL_NAMES}
         # A retained runner from a step without output targets can reach this
         # point after Pydantic has prepared new targets for a later step.
         catalog = _build_catalog(
@@ -784,13 +780,11 @@ class CodeActToolset(WrapperToolset[AgentContext]):
             "omitted_call_count": budget.started,
         }
         # Leave room for call identities even when diagnostic text needs JSON escaping.
-        payload = {
-            "codeact": metadata,
-            "error": {
-                "type": _truncate_utf8(type(exc).__name__, 128),
-                "message": _truncate_utf8(message, 256),
-            },
+        error: dict[str, Any] = {
+            "type": _truncate_utf8(type(exc).__name__, 128),
+            "message": _truncate_utf8(message, 256),
         }
+        payload = {"codeact": metadata, "error": error}
         details: dict[str, Any] = {"boundary": boundary}
         if inline_state is not None:
             details["inline_state"] = inline_state
@@ -802,16 +796,16 @@ class CodeActToolset(WrapperToolset[AgentContext]):
                 details["location"] = {"line": frame.line, "column": frame.column}
         encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
         for key, value in details.items():
-            payload["error"][key] = value
+            error[key] = value
             candidate = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
             if len(candidate.encode("utf-8")) > 3072:
-                del payload["error"][key]
+                del error[key]
             else:
                 encoded = candidate
         observed: list[dict[str, Any]] = []
         for item in sorted(budget.nested_errors, key=lambda item: item["ordinal"]):
             observed.append(item)
-            payload["error"]["nested_errors"] = observed
+            error["nested_errors"] = observed
             candidate = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
             if len(candidate.encode("utf-8")) > 3072:
                 observed.pop()

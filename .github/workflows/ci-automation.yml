@@ -165,7 +165,7 @@ jobs:
 
       - name: Type-check release tooling
         run: >-
-          uv run --locked pyright
+          uv run --locked ty check
           scripts/check-release-version.py
           scripts/create-github-release.py
           scripts/prepare-release-version.py

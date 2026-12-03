@@ -71,7 +71,7 @@ a13n-harness-ui = "a13n_harness_ui.cli:main"
 test = [
     # MCP integration fixtures use the full FastMCP distribution.
     "fastmcp>=4.0,<5",
-    "pyright>=1.1,<2",
+    "ty>=1.0,<1.1",
     "pytest>=9,<10",
     "pytest-timeout>=2.4,<3",
     "pytest-xdist>=3.8,<4",

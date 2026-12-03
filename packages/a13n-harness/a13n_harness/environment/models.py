@@ -7,7 +7,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 from types import MappingProxyType
-from typing import Annotated, Literal
+from typing import Annotated, Literal, cast
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_serializer, field_validator, model_validator
 
@@ -295,9 +295,10 @@ def _require_identifier(value: str, name: str) -> str:
 
 def _freeze_json(value: JsonValue) -> JsonValue:
     if isinstance(value, dict):
-        return MappingProxyType({key: _freeze_json(item) for key, item in value.items()})  # type: ignore[return-value]
+        # The public field describes JSON; its stored representation is immutable.
+        return cast(JsonValue, MappingProxyType({key: _freeze_json(item) for key, item in value.items()}))
     if isinstance(value, list):
-        return tuple(_freeze_json(item) for item in value)  # type: ignore[return-value]
+        return cast(JsonValue, tuple(_freeze_json(item) for item in value))
     return value
 
 

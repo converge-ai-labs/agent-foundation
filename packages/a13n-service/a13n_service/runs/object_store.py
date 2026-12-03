@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import builtins
 from datetime import timedelta
 from hashlib import sha256
 from typing import Literal, cast
@@ -171,7 +172,7 @@ class ThreadObjectStore:
             row.retention = "stored"
             return _info(row)
 
-    async def list(self, *, offset: int = 0, limit: int = 50) -> list[ObjectInfo]:
+    async def list(self, *, offset: int = 0, limit: int = 50) -> builtins.list[ObjectInfo]:
         async with transaction(self.runtime.storage) as session:
             await self._authorize(session)
             entries = await session.scalars(

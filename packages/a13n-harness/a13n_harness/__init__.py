@@ -226,4 +226,4 @@ def __getattr__(name: str) -> Any:
 
 __version__ = version("a13n-harness")
 
-__all__ = [*exported_names(_EXPORTS), "__version__"]  # pyright: ignore[reportUnsupportedDunderAll]
+__all__ = [*exported_names(_EXPORTS), "__version__"]

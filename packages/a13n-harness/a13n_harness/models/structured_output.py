@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
-from typing import Any, cast
+from typing import Any
 
 from pydantic_ai import ModelMessage, ModelResponse, ModelSettings, RunContext
 from pydantic_ai.capabilities import AbstractCapability, CapabilityOrdering
@@ -24,7 +24,7 @@ class StructuredOutputAutoToolChoiceModel(WrapperModel):
     def _provider_settings(self, model_settings: ModelSettings | None) -> ModelSettings | None:
         if not self.profile.get("supports_text_output", True):
             return model_settings
-        return cast(ModelSettings, {**(model_settings or {}), "tool_choice": "auto"})
+        return {**(model_settings or {}), "tool_choice": "auto"}
 
     def _provider_parameters(self, parameters: ModelRequestParameters) -> ModelRequestParameters:
         if not self.profile.get("supports_text_output", True):

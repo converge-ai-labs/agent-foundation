@@ -89,7 +89,7 @@ jobs:
 
       - name: Type-check a13n Stream Protocol
         run: >-
-          uv run --locked --no-sync pyright
+          uv run --locked --no-sync ty check
           packages/a13n-stream-protocol/a13n_stream_protocol
           scripts/check-a13n-distributions.py
 

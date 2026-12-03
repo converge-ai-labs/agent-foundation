@@ -11,7 +11,7 @@ dependencies = ["fastmcp>=4.0.3,<5", "mcp>=2.2.0,<3"]
 mcp-apps-example = "mcp_apps_example.server:main"
 
 [dependency-groups]
-dev = ["pyright>=1.1,<2", "pytest>=9,<10", "ruff>=0.16,<0.17"]
+dev = ["ty>=1.0,<1.1", "pytest>=9,<10", "ruff>=0.16,<0.17"]
 
 [build-system]
 requires = ["hatchling"]
@@ -29,10 +29,11 @@ packages = ["src/mcp_apps_example"]
 [tool.uv.workspace]
 members = []
 
-[tool.pyright]
+[tool.ty.environment]
+python-version = "3.13"
+
+[tool.ty.src]
 include = ["src", "tests"]
-pythonVersion = "3.13"
-typeCheckingMode = "standard"
 
 [tool.pytest.ini_options]
 addopts = ["--import-mode=importlib"]

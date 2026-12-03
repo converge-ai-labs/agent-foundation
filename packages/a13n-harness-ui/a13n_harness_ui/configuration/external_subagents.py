@@ -13,6 +13,8 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml
+import yaml.constructor
+import yaml.resolver
 from anyio import to_thread
 from pydantic import ValidationError
 

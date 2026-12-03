@@ -19,6 +19,7 @@ from a13n_harness.model_context import (
 )
 from pydantic import Field
 from pydantic_ai import FunctionToolset, RunContext, Tool
+from pydantic_ai.tools import ToolFuncEither
 
 from a13n_harness_ui.model_thinking import ThinkingSelection
 
@@ -49,7 +50,7 @@ class SubagentTools(AbstractModelContextCapability):
         self.has_children = has_children
 
     def get_toolset(self) -> FunctionToolset[AgentContext]:
-        tools = []
+        tools: list[Tool[AgentContext] | ToolFuncEither[AgentContext, ...]] = []
         instructions = []
         if self.subagent:
             tools.append(self.send_parent_message)

@@ -88,9 +88,10 @@ class _LocalWriter:
             # Keep candidates private while allowing ordinary file creation to
             # apply the Host's umask. mkstemp's fixed 0600 is not a file default.
             name = await asyncio.to_thread(
-                tempfile.mkdtemp,
-                prefix=".a13n-write-",
-                dir=self._native_path.parent,
+                lambda: tempfile.mkdtemp(
+                    prefix=".a13n-write-",
+                    dir=self._native_path.parent,
+                )
             )
             self._temp_path = Path(name) / "content"
             self._file = await asyncio.to_thread(self._temp_path.open, "xb")

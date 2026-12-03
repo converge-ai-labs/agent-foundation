@@ -21,15 +21,16 @@ from a13n_harness.environment.accessibility import (
 )
 from a13n_harness.environment.models import EnvironmentError
 
-_REFERENCE_KINDS = {
+type Reference = (
+    AccessibilityNodeReference | AccessibilityRangeReference | AccessibilityActionReference | AccessibilityCursor
+)
+
+_REFERENCE_KINDS: dict[type[Reference], tuple[str, int]] = {
     AccessibilityNodeReference: ("node", 8192),
     AccessibilityRangeReference: ("range", 1024),
     AccessibilityActionReference: ("action", 1024),
     AccessibilityCursor: ("cursor", 128),
 }
-type Reference = (
-    AccessibilityNodeReference | AccessibilityRangeReference | AccessibilityActionReference | AccessibilityCursor
-)
 
 
 class AccessibilityReferences:

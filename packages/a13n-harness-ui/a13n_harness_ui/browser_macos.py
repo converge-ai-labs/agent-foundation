@@ -12,7 +12,7 @@ def preview_available() -> bool:
     if int(mac_ver()[0].split(".")[0] or 0) < 14:
         return False
     try:
-        import Quartz  # pyright: ignore[reportMissingImports]
+        import Quartz
 
         return bool(cast(Any, Quartz).CGPreflightScreenCaptureAccess())
     except (ImportError, OSError):
@@ -20,7 +20,7 @@ def preview_available() -> bool:
 
 
 def session_available() -> bool:
-    import Quartz  # pyright: ignore[reportMissingImports]
+    import Quartz
 
     quartz = cast(Any, Quartz)
     session = quartz.CGSessionCopyCurrentDictionary()

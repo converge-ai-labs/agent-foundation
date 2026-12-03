@@ -2,6 +2,7 @@
 
 from collections.abc import Sequence
 
+from pydantic import JsonValue
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -129,7 +130,7 @@ def handbacks(runtime: Runtime) -> Handler:
                 if await settle(session, claimed, "delivered", error="continuation_suppressed"):
                     registration.suppressed = True
                 return
-            payload = {
+            payload: dict[str, JsonValue] = {
                 "registration_id": registration.id,
                 "control_id": registration.control_id,
                 "mount": registration.mount,

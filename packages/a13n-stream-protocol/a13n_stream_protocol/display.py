@@ -825,7 +825,8 @@ class DisplayFold:
         assembled = self.assembler.accept(payload)
         if assembled is None:
             return None
-        value: JsonValue = assembled.get("value")  # type: ignore[assignment]
+        # The assembler preserves a JSON payload or decodes it from validated wire frames.
+        value = cast(JsonValue, assembled.get("value"))
         if assembled.get("name") == "a13n.acp.tool" and isinstance(value, dict):
             key = item_id(self.run_id, "tool_call", str(value.get("toolCallId")))
             self._flush_item(key)
@@ -1080,7 +1081,7 @@ class DisplayFold:
         previous = self._items.get(key)
         if previous is None:
             return None
-        content = {**previous.content, "failure": {"code": "tool_failed", "message": message}}
+        content: dict[str, JsonValue] = {**previous.content, "failure": {"code": "tool_failed", "message": message}}
         return self._put(key, "tool_call", "failed", content, at=at)
 
     def _put(

@@ -285,9 +285,9 @@ class NativeProcessTrees:
         job: WindowsJob | None = None
         process: asyncio.subprocess.Process | None = None
         if os.name == "nt":
-            from a13n_harness.providers.environment._windows_job import WindowsJob
+            from a13n_harness.providers.environment._windows_job import WindowsJob as WindowsProcessJob
 
-            job = WindowsJob.create()
+            job = WindowsProcessJob.create()
         try:
             process = await asyncio.create_subprocess_exec(
                 *argv,
@@ -297,7 +297,9 @@ class NativeProcessTrees:
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 start_new_session=job is None,
-                creationflags=(subprocess.CREATE_NEW_PROCESS_GROUP | job.creation_flags) if job is not None else 0,
+                creationflags=(subprocess.CREATE_NEW_PROCESS_GROUP | job.creation_flags)
+                if os.name == "nt" and job is not None
+                else 0,
             )
             if job is not None:
                 job.assign_and_resume(process.pid)

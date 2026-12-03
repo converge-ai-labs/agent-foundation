@@ -68,7 +68,7 @@ class ToolSearchCapability(CombinedCapability[AgentContext]):
                 )
             source = group.source
             if isinstance(source, AbstractToolset):
-                source = Capability(toolsets=[source])
+                source: AbstractCapability[AgentContext] = Capability(toolsets=[source])
             sources.append(_group_source(source, {None: _ToolGroup(name, group.description)}))
         surface = _ToolSearchSurfaceCapability(config, frozenset(groups), id=surface_id)
         super().__init__([surface, *sources])

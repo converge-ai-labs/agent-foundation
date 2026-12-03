@@ -666,7 +666,7 @@ class SkillManager:
                     entries = await source._catalog(files, source_metadata)
                     observed.update(((source.source_id, path), info) for path, info in source_metadata.items())
                 else:
-                    entries = tuple(await cast(SkillSource, source).catalog(files=files))
+                    entries = tuple(await source.catalog(files=files))
             except DefinitionError:
                 raise
             except Exception as exc:

@@ -276,13 +276,16 @@ class EnvdRuntimeManager:
             )
             for runtime in self._runtimes.values()
         )
-        return EnvdStatus(
-            **{**installation.model_dump(), "running_devices": sum(item.running for item in instances)},
-            computer_use=self.computer_use,
-            configured_executable=None if self.settings.executable is None else str(self.settings.executable),
-            preparing=self._preparing,
-            instances=instances,
-            readiness=tuple(self._readiness.values()),
+        return EnvdStatus.model_validate(
+            {
+                **installation.model_dump(),
+                "running_devices": sum(item.running for item in instances),
+                "computer_use": self.computer_use,
+                "configured_executable": None if self.settings.executable is None else str(self.settings.executable),
+                "preparing": self._preparing,
+                "instances": instances,
+                "readiness": tuple(self._readiness.values()),
+            }
         )
 
     def monitoring_sources(self) -> Iterable[MonitoringSource]:

@@ -18,7 +18,7 @@ from a13n_harness.environment.models import EnvironmentError, EnvironmentOperati
 from a13n_harness.providers.environment._guest_commands import file_helper_source
 from a13n_harness.providers.environment.docker.configuration import DockerEnvironmentConfiguration
 from a13n_harness.providers.environment.docker.errors import engine_errors
-from a13n_harness.providers.environment.docker.observation import attach, disconnect, frames
+from a13n_harness.providers.environment.docker.observation import attach, disconnect, frames, next_frame
 from a13n_harness.providers.environment.docker.runtime import DockerSDKEngine
 from a13n_harness.providers.environment.native.transfers import CHUNK_BYTES, remaining_bytes
 
@@ -165,7 +165,7 @@ class DockerCommands:
             digest = hashlib.sha256()
             completion = bytearray()
             while True:
-                pending = asyncio.create_task(asyncio.to_thread(next, iterator, None))
+                pending = asyncio.create_task(asyncio.to_thread(next_frame, iterator))
                 try:
                     frame = await asyncio.shield(pending)
                 except BaseException:

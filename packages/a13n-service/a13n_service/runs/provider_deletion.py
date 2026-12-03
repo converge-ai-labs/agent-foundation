@@ -2,6 +2,7 @@
 
 from sqlalchemy import cast, delete, func, literal, or_, select
 from sqlalchemy.dialects.postgresql import JSONB, JSONPATH
+from sqlalchemy.orm import InstrumentedAttribute
 
 from a13n_service.infra.db import Storage, transaction
 from a13n_service.infra.errors import conflict
@@ -78,12 +79,19 @@ async def delete_provider(
                 if referenced:
                     raise conflict(row.KIND, row.id, "provider_in_use")
         else:
-            owner, foreign_key = {
+            references: dict[
+                type[ProviderRow],
+                tuple[
+                    type[ModelRow | ConnectionRow | MemoryRow | BrowserRow],
+                    InstrumentedAttribute[str] | InstrumentedAttribute[str | None],
+                ],
+            ] = {
                 ModelProviderRow: (ModelRow, ModelRow.provider_id),
                 ConnectorProviderRow: (ConnectionRow, ConnectionRow.connector_provider_id),
                 MemoryProviderRow: (MemoryRow, MemoryRow.provider_id),
                 BrowserProviderRow: (BrowserRow, BrowserRow.provider_id),
-            }[row_type]
+            }
+            owner, foreign_key = references[row_type]
             if await session.scalar(
                 select(owner.id)
                 .where(

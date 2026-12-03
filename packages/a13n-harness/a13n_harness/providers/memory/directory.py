@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import builtins
 import hashlib
 import ntpath
 import os
@@ -40,7 +41,7 @@ class DirectoryFileStore:
         self.format = format or FileFormat()
         self._entry_cache: dict[Path, tuple[tuple[int, int, int, int], FileEntry | None]] = {}
 
-    async def list(self) -> list[FileEntry]:
+    async def list(self) -> builtins.list[FileEntry]:
         return await to_thread.run_sync(self._list)
 
     async def read(self, path: str) -> FileText:
@@ -120,7 +121,7 @@ class DirectoryFileStore:
         with self._reading():
             return self._current(path)
 
-    def _list(self) -> list[FileEntry]:
+    def _list(self) -> builtins.list[FileEntry]:
         entries: list[FileEntry] = []
         previous = self._entry_cache
         next_cache: dict[Path, tuple[tuple[int, int, int, int], FileEntry | None]] = {}

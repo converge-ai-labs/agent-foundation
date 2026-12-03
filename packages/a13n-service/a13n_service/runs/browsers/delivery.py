@@ -1,5 +1,6 @@
 """Typed handback hints through the existing outbox, inbox and acceptance path."""
 
+from pydantic import JsonValue
 from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -98,7 +99,7 @@ def handbacks(runtime: Runtime) -> Handler:
                 if await settle(session, claimed, "delivered", error="continuation_suppressed"):
                     registration.suppressed = True
                 return
-            payload = {
+            payload: dict[str, JsonValue] = {
                 "registration_id": registration.id,
                 "browser_id": registration.browser_id,
                 "generation": registration.generation,

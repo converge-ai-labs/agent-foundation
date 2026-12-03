@@ -11,7 +11,7 @@ dependencies = [
 [dependency-groups]
 dev = [
     "pytest>=9,<10",
-    "pyright>=1.1,<2",
+    "ty>=1.0,<1.1",
     "ruff>=0.16,<0.17",
 ]
 
@@ -34,10 +34,11 @@ a13n-harness = { path = "../../packages/a13n-harness", editable = true }
 a13n-logging = { path = "../../packages/a13n-logging", editable = true }
 a13n-stream-protocol = { path = "../../packages/a13n-stream-protocol", editable = true }
 
-[tool.pyright]
+[tool.ty.environment]
+python-version = "3.13"
+
+[tool.ty.src]
 include = ["src", "tests"]
-pythonVersion = "3.13"
-typeCheckingMode = "standard"
 
 [tool.pytest.ini_options]
 addopts = ["--import-mode=importlib"]

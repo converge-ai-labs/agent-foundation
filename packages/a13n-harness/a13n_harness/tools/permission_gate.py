@@ -48,7 +48,6 @@ from a13n_harness.tools.permissions import (
     ToolPermissionsCapability,
     mcp_annotation_risk,
 )
-from a13n_harness.tools.policy import InvocationDecisionKind
 
 _JSON = TypeAdapter(dict[str, JsonValue])
 
@@ -186,7 +185,7 @@ async def _review(
                 tool_id=approval.tool_id,
                 binding=binding,
                 kind="review",
-                decision=cast(InvocationDecisionKind, decision),
+                decision=decision,
                 reason=reason,
                 approved=approval.approved,
                 target=compact_target(arguments),
@@ -200,7 +199,7 @@ async def _review(
                     tool_call_id=approval.tool_call_id,
                     status="error",
                     error_code=exc.code,
-                    decision=cast(InvocationDecisionKind, decision),
+                    decision=decision,
                     result=None,
                 ).model_dump(mode="json"),
             )

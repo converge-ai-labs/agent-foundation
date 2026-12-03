@@ -81,7 +81,7 @@ $(addsuffix /format-check,$(EXAMPLE_DIRS)): %/format-check: %/sync
 	@(cd "$*" && uv run --no-sync ruff check --no-fix . && uv run --no-sync ruff format --check .)
 
 $(addsuffix /typecheck,$(EXAMPLE_DIRS)): %/typecheck: %/sync
-	@(cd "$*" && uv run --no-sync pyright)
+	@(cd "$*" && uv run --no-sync ty check)
 
 $(addsuffix /test,$(EXAMPLE_DIRS)): %/test: %/sync
 	@(cd "$*" && uv run --no-sync pytest)
@@ -297,8 +297,8 @@ lint-hygiene: $(if $(LINT_BASE),,sync) ## Check repository file hygiene and form
 	@uv run --no-sync ruff format --check packages scripts
 
 .PHONY: typecheck
-typecheck: sync service-boundaries ## Type-check Python package sources
-	@uv run --locked pyright
+typecheck: sync service-boundaries ## Type-check Python sources and development tooling
+	@uv run --locked ty check
 
 .PHONY: docs-serve
 docs-serve: frontend-sync ## Serve the documentation site locally with live reload
@@ -688,7 +688,7 @@ dev-reset: ## Delete this checkout's state and rebuild it (STATE=empty or STATE=
 dev-state-check: sync ## Check the local development tools, including seeding a disposable Service
 	@uv run --locked ruff check --no-fix dev/service
 	@uv run --locked ruff format --check dev/service
-	@uv run --locked pyright dev/service
+	@uv run --locked ty check dev/service
 	@uv run --locked python -m pytest dev/service/tests -q --tb=short
 
 .PHONY: service-e2e-docker
@@ -703,7 +703,7 @@ service-boundaries: sync ## Verify Service import direction
 service-e2e-check: sync ## Check Service E2E code, fixtures and scenario selection without Docker
 	@uv run --locked ruff check --no-fix e2e
 	@uv run --locked ruff format --check e2e
-	@uv run --locked pyright e2e
+	@uv run --locked ty check e2e
 	@uv run --locked python -m pytest scripts/tests/test_service_e2e_tooling.py -q
 
 .PHONY: service-config-check

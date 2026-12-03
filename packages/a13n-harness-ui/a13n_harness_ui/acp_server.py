@@ -8,7 +8,7 @@ from contextlib import suppress
 from dataclasses import dataclass, field
 from importlib.metadata import version
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from a13n_harness.context import AgentContext
 from a13n_harness.events import TaskChangedPayload, UsageReportPayload
@@ -54,7 +54,7 @@ from pydantic_ai.tools import ToolApproved, ToolDenied
 from a13n_harness_ui.app import HarnessUiApp
 from a13n_harness_ui.errors import HarnessUiError, LivePresentationError
 from a13n_harness_ui.live import LiveEvent, LiveSubscription
-from a13n_harness_ui.model_thinking import describe_thinking
+from a13n_harness_ui.model_thinking import ThinkingSelection, describe_thinking
 from a13n_harness_ui.root_inputs import StrictRootInputs
 from a13n_harness_ui.session_mcp import PROFILE, SessionMcpServer, select_session_mcp
 from a13n_harness_ui.surfaces import (
@@ -310,7 +310,7 @@ class AcpAgent:
             if result.status is RootOperationStatus.cancelled:
                 return PromptResponse(stop_reason="cancelled")
             if result.status is not RootOperationStatus.completed or result.outcome is None:
-                failure = result.failure or (result.outcome and result.outcome.execution.failure)
+                failure = result.failure or (result.outcome.execution.failure if result.outcome is not None else None)
                 raise RequestError.internal_error({"code": failure.code if failure else result.status.value})
             run = result.outcome.execution
             final: dict[str, Any] = {"finalOutput": run.output, "finalOutputOmitted": run.output_omitted}
@@ -548,7 +548,8 @@ class AcpAgent:
         if config_id == "model":
             override = RunModelOverrides(model_id=None if value == "default" else value, carry_forward=False)
         else:
-            thinking = {"default": None, "on": True, "off": False}.get(value, value)
+            # The option list above validates the selected thinking command.
+            thinking = {"default": None, "on": True, "off": False}.get(value, cast(ThinkingSelection, value))
             override = RunModelOverrides(model_id=override.model_id, thinking=thinking, carry_forward=False)
         self.model_overrides[session_id] = override
         self.tool_exclusions.pop(session_id, None)

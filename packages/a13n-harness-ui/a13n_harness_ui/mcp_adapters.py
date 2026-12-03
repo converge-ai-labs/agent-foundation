@@ -108,7 +108,8 @@ class HarnessUiMCP(MCPServer):
         return capability(
             id=self._recipe.server_id,
             native=False,
-            local=local,  # pyright: ignore[reportArgumentType]
+            # MCP accepts any AbstractToolset at runtime, not just MCPToolset.
+            local=local,  # ty: ignore[invalid-argument-type]
             allowed_tools=list(self._recipe.tools) if self._recipe.tools is not None else None,
         )
 

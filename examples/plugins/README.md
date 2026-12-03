@@ -465,6 +465,6 @@ For a shorter loop inside this directory:
 ```bash
 uv run --locked ruff check --no-fix .
 uv run --locked ruff format --check .
-uv run --locked pyright
+uv run --locked ty check
 uv run --locked pytest
 ```

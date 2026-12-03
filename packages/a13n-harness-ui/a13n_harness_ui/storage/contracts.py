@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime
-from typing import Annotated, Any, Literal, Self, cast
+from typing import Annotated, Any, Literal, Self
 
 from a13n_harness import DeferredToolRequests, DeferredToolResume, HarnessState, SafeFailure
 from a13n_harness.environment.models import EnvironmentState
@@ -464,7 +464,7 @@ class StoredChildCheckpoint(StoredContract):
         else:
             state_payload = state.model_dump(mode="json", exclude={"message_history", "environment_states"})
             state_payload["message_history"] = json.loads(state.message_history_json)
-            state_payload["environment_states"] = json.loads(cast(bytes, state.environment_states_json))
+            state_payload["environment_states"] = json.loads(state.environment_states_json)
         payload: dict[str, Any] = {
             **(self.model_extra or {}),
             "schema_version": self.schema_version,

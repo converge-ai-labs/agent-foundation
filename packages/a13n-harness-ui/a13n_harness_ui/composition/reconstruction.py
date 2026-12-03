@@ -535,7 +535,7 @@ class AgentReconstructor:
             ),
             api_keys=self._api_keys,
             memory_cursors=cursors,
-            executable=cast(ExecutableAgent[str | None], executable),
+            executable=executable,
             model_resolver=model_resolver,
             compaction=compaction,
             pricing=pricing,

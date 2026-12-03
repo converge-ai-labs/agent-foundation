@@ -675,7 +675,7 @@ def steps_for(result: Plan) -> list[Step]:
     steps: list[Step] = []
     static_commands = {
         "ruff": ["uv", "run", "--locked", "ruff", "check", "--no-fix", "packages", "scripts"],
-        "pyright": ["make", "typecheck"],
+        "ty": ["make", "typecheck"],
         "deptry": ["make", "deps-check"],
     }
     for check in sorted(result.static_checks):
@@ -716,7 +716,7 @@ def steps_for(result: Plan) -> list[Step]:
             if not f.startswith("packages/") or ("/tests/" not in f and not f.endswith("/hatch_build.py"))
         ]
         if typed:
-            steps.append(Step("pyright", ["uv", "run", "--locked", "pyright", *typed]))
+            steps.append(Step("ty", ["uv", "run", "--locked", "ty", "check", *typed]))
     if result.markdown_files:
         steps.append(
             Step(

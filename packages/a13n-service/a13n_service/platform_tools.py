@@ -7,7 +7,8 @@ adds an internal capability. Transport serialization supplies no authorization.
 import inspect
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
-from typing import Annotated, Any, Literal, get_args, get_origin, get_type_hints
+from types import FunctionType
+from typing import Annotated, Any, Literal, cast, get_args, get_origin, get_type_hints
 
 from a13n_harness.tools.diagnostics import INVALID_ARGUMENT, system_error
 from fastapi import FastAPI, Request
@@ -58,6 +59,8 @@ def definition(
     and the distinction between omitted fields and explicit nulls.
     """
     hints = get_type_hints(handler, include_extras=True)
+    # Contributions are named functions; Callable only describes how they are invoked.
+    named_handler = cast(FunctionType, handler)
     fields: dict[str, Any] = {}
     containers = {}
     for name, parameter in inspect.signature(handler).parameters.items():
@@ -69,11 +72,11 @@ def definition(
             containers[name] = underlying
             for field_name, field in underlying.model_fields.items():
                 if field_name in fields:
-                    raise ValueError(f"Conflicting platform input: {handler.__name__}.{field_name}")
+                    raise ValueError(f"Conflicting platform input: {named_handler.__name__}.{field_name}")
                 fields[field_name] = (field.annotation, field)
         else:
             if name in fields:
-                raise ValueError(f"Conflicting platform input: {handler.__name__}.{name}")
+                raise ValueError(f"Conflicting platform input: {named_handler.__name__}.{name}")
             fields[name] = (annotation, ... if parameter.default is inspect.Parameter.empty else parameter.default)
 
     @model_validator(mode="after")
@@ -88,16 +91,16 @@ def definition(
 
     validators: dict[str, Any] = {"require_version": require_version} if version_when is not None else {}
     inputs = create_model(
-        handler.__name__ + "Input",
+        named_handler.__name__ + "Input",
         __config__=ConfigDict(extra="forbid"),
         __validators__=validators,
         **fields,
     )
     return Definition(
-        handler.__name__,
+        named_handler.__name__,
         group,
         effect,
-        inspect.getdoc(handler) or handler.__name__.replace("_", " ").capitalize(),
+        inspect.getdoc(handler) or named_handler.__name__.replace("_", " ").capitalize(),
         inputs,
         handler,
         containers,

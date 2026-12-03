@@ -766,7 +766,7 @@ class ToolExecutionBoundaryToolset(WrapperToolset[AgentContext]):
         if self._scope is None or mode not in {"owned", "owned_auto"}:
             run_inline = partial(runtime.inline, operation, thread_id=ctx.deps.thread_id, sequential=sequential)
             if callable(mode):
-                return await state.wait_or_inspect(run_inline, mode)
+                return await state.wait_or_inspect(run_inline, cast(Callable[[], Awaitable[Any]], mode))
             return await run_inline()
         assert ctx.tool_call_id is not None
         resources = AsyncExitStack()

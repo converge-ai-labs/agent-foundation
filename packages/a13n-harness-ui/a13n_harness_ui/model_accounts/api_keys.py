@@ -25,7 +25,7 @@ class ApiKeyStatus(StrictModel):
 class _Document(StrictModel):
     model_config = ConfigDict(extra="allow", hide_input_in_errors=True)
     # Pydantic uses this narrower annotation to validate retained JSON extras.
-    __pydantic_extra__: dict[str, JsonValue] = Field(init=False)  # pyright: ignore[reportIncompatibleVariableOverride]
+    __pydantic_extra__: dict[str, JsonValue] = Field(init=False)
 
     version: Literal[1] = 1
     keys: dict[ResourceId, SecretStr] = Field(default_factory=dict, repr=False)

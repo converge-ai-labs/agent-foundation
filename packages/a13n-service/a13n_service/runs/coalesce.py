@@ -10,7 +10,7 @@ leaves the display's items as folding its parts would, apart from the stream pos
 import asyncio
 import time
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, cast
 
 from a13n_harness import HarnessStreamEvent
 from a13n_stream_protocol.display import bound_event
@@ -22,6 +22,7 @@ from ag_ui.core import (
     ToolCallArgsEvent,
     ToolCallResultEvent,
 )
+from pydantic import JsonValue
 
 from a13n_service.infra.ids import new_object_id
 from a13n_service.runs import images
@@ -137,7 +138,9 @@ class Coalescer:
             return [*self._release(), event]
         stream, text = continued
         if self.held is not None and self.held_stream == stream and self.held_length + len(text) <= MAX_MERGED_CHARS:
-            extend(self.held.content, fragment(event.content)[1])  # type: ignore[index]
+            # Bounding only shortens the delta; the full event is still a fragment.
+            full = cast(tuple[JsonValue, str], fragment(event.content))
+            extend(self.held.content, full[1])
             if self.held.transport is not self.held.content:
                 extend(self.held.transport, text)
             self.held_length += len(text)
