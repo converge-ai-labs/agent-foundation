@@ -10,7 +10,13 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { useQuery } from "@tanstack/react-query";
-import { Button, Popover, PopoverPopup, PopoverTrigger } from "a13n-ui";
+import {
+  Button,
+  Popover,
+  PopoverPopup,
+  PopoverTrigger,
+  SegmentedControl,
+} from "a13n-ui";
 import {
   ArrowDown,
   ArrowLeft,
@@ -21,8 +27,11 @@ import {
   CaretDoubleUp,
   CaretDown,
   CaretRight,
+  MagnifyingGlass,
 } from "@phosphor-icons/react";
 import { useTranslation } from "../i18n";
+import { useAppearance } from "../appearance/react";
+import { readPreference, writePreference } from "../shell/preferences";
 import { result } from "../transport/client";
 import { useTransport } from "../transport/context";
 import { ErrorNotice } from "../shell/ui";
@@ -38,8 +47,9 @@ import {
   PatchEditor,
   type PatchEditorHandle,
   type TooltipBounds,
+  type ReadingAnchor,
 } from "./patch-editor";
-import { patchLines } from "./patch";
+import { layoutPatch, parsePatch, type DiffMode } from "./patch";
 import { gitPath } from "./buffer";
 import styles from "./native.module.css";
 
@@ -52,6 +62,12 @@ const ESTIMATED_EXPANDED_HEIGHT = 180;
 const ESTIMATED_COLLAPSED_HEIGHT = 40;
 const DIFF_STALE_MS = 60_000;
 const DIFF_GC_MS = 5 * 60_000;
+const SPLIT_MIN_WIDTH = 700;
+
+type CardReader = {
+  read: () => ReadingAnchor | undefined;
+  restore: (anchor: ReadingAnchor) => void;
+};
 
 function diffWindowStart(index: number, total: number) {
   const maxStart = Math.max(0, total - DIFF_WINDOW_SIZE);
@@ -88,14 +104,31 @@ export function DiffView({
   const { t } = useTranslation();
   const scroll = useRef<HTMLDivElement>(null);
   const cardNodes = useRef(new Map<string, HTMLElement>());
+  const cardReaders = useRef(new Map<string, CardReader>());
+  const reading = useRef<{ key: string; anchor: ReadingAnchor }>(undefined);
+  const [preferredMode, setPreferredMode] = useState<DiffMode>(() =>
+    readPreference("changes-diff-mode", "unified") === "split"
+      ? "split"
+      : "unified",
+  );
+  const [wideDiff, setWideDiff] = useState(false);
+  const effectiveMode = wideDiff ? preferredMode : "unified";
+  const { appearance } = useAppearance();
+  const lineHeight = Math.ceil(appearance.sizes.code * 1.65);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
   const [nearViewport, setNearViewport] = useState<Map<string, NearState>>(
     () => new Map(),
   );
   const [scrollingUp, setScrollingUp] = useState(false);
-  const bodyHeights = useMemo(() => new Map<string, number>(), []);
-  const cardHeights = useMemo(() => new Map<string, number>(), []);
+  const bodyHeights = useMemo(
+    () => new Map<string, number>(),
+    [effectiveMode, lineHeight],
+  );
+  const cardHeights = useMemo(
+    () => new Map<string, number>(),
+    [effectiveMode, lineHeight],
+  );
   const keys = useMemo(() => choices.map(selectionKey), [choices]);
   const selectedKey = selectionKey(selection);
   const choiceIndex = keys.indexOf(selectedKey);
@@ -147,6 +180,51 @@ export function DiffView({
   useEffect(() => {
     if (!canPick || !visible) setPickerOpen(false);
   }, [canPick, visible]);
+
+  const rememberReading = (key: string) => {
+    const anchor = cardReaders.current.get(key)?.read();
+    reading.current = anchor && { key, anchor };
+  };
+  const latestSelection = useRef(selectedKey);
+  latestSelection.current = selectedKey;
+  const lastWidth = useRef(0);
+  useLayoutEffect(() => {
+    const root = scroll.current;
+    if (!root || !visible) return;
+    const measure = (width: number) => {
+      if (!width) return;
+      if (lastWidth.current >= SPLIT_MIN_WIDTH !== width >= SPLIT_MIN_WIDTH) {
+        rememberReading(latestSelection.current);
+        setWideDiff(width >= SPLIT_MIN_WIDTH);
+      }
+      lastWidth.current = width;
+    };
+    measure(root.clientWidth || root.getBoundingClientRect().width);
+    const observer =
+      typeof ResizeObserver === "undefined"
+        ? undefined
+        : new ResizeObserver(([entry]) => {
+            if (entry) measure(entry.contentRect.width);
+          });
+    observer?.observe(root);
+    return () => observer?.disconnect();
+  }, [visible]);
+
+  const geometry = useRef({ effectiveMode, lineHeight });
+  useLayoutEffect(() => {
+    const previous = geometry.current;
+    geometry.current = { effectiveMode, lineHeight };
+    if (
+      previous.effectiveMode === effectiveMode &&
+      previous.lineHeight === lineHeight
+    )
+      return;
+    const saved = reading.current;
+    const root = scroll.current;
+    if (!saved || !root || !visible) return;
+    cardReaders.current.get(saved.key)?.restore(saved.anchor);
+    programmaticTop.current = lastScrollTop.current = root.scrollTop;
+  }, [effectiveMode, lineHeight, visible]);
 
   useLayoutEffect(() => {
     const root = scroll.current;
@@ -340,6 +418,7 @@ export function DiffView({
     }
     const active = mountedCards[Math.max(0, low - 1)]!;
     const next = active.position;
+    rememberReading(entryKeys[next]!);
 
     let nextStart = clampedStart;
     if (
@@ -394,56 +473,88 @@ export function DiffView({
     });
   };
 
-  const streamControls =
-    entries.length > 1 ? (
-      <div className={styles.diffHeaderActions}>
-        <Button
-          size="icon-sm"
-          variant="ghost"
-          aria-label={allCollapsed ? t("Expand all") : t("Collapse all")}
-          title={allCollapsed ? t("Expand all") : t("Collapse all")}
-          onClick={() => {
-            pendingAnchor.current = { key: selectedKey, offset: 0 };
-            setCollapsed(new Set(allCollapsed ? [] : entryKeys));
-          }}
-        >
-          {allCollapsed ? <CaretDoubleDown /> : <CaretDoubleUp />}
-        </Button>
-        {navigate && (
-          <nav
-            className={styles.changeNavigation}
-            aria-label={t("Review changed files")}
+  const streamControls = (
+    <div className={styles.diffHeaderActions}>
+      <SegmentedControl
+        label={t("Diff layout")}
+        value={effectiveMode}
+        className={styles.diffModeToggle}
+        onValueChange={(mode) => {
+          if (mode !== "unified" && mode !== "split") return;
+          rememberReading(selectedKey);
+          setPreferredMode(mode);
+          writePreference("changes-diff-mode", mode);
+        }}
+        options={[
+          { value: "unified", label: t("Unified") },
+          {
+            value: "split",
+            disabled: !wideDiff,
+            label: (
+              <span
+                title={
+                  !wideDiff
+                    ? t("Widen the diff pane to use Split view")
+                    : undefined
+                }
+              >
+                {t("Split")}
+              </span>
+            ),
+          },
+        ]}
+      />
+      {entries.length > 1 && (
+        <>
+          <Button
+            size="icon-sm"
+            variant="ghost"
+            aria-label={allCollapsed ? t("Expand all") : t("Collapse all")}
+            title={allCollapsed ? t("Expand all") : t("Collapse all")}
+            onClick={() => {
+              pendingAnchor.current = { key: selectedKey, offset: 0 };
+              setCollapsed(new Set(allCollapsed ? [] : entryKeys));
+            }}
           >
-            <Button
-              size="icon-sm"
-              variant="ghost"
-              aria-label={t("Previous file")}
-              title={t("Previous file")}
-              disabled={index <= 0}
-              onClick={() => navigate(entries[index - 1]!)}
+            {allCollapsed ? <CaretDoubleDown /> : <CaretDoubleUp />}
+          </Button>
+          {navigate && (
+            <nav
+              className={styles.changeNavigation}
+              aria-label={t("Review changed files")}
             >
-              <ArrowLeft />
-            </Button>
-            <span>
-              {index + 1} / {entries.length}
-            </span>
-            <Button
-              size="icon-sm"
-              variant="ghost"
-              aria-label={t("Next file")}
-              title={t("Next file")}
-              disabled={index >= entries.length - 1}
-              onClick={() => navigate(entries[index + 1]!)}
-            >
-              <ArrowRight />
-            </Button>
-          </nav>
-        )}
-      </div>
-    ) : null;
+              <Button
+                size="icon-sm"
+                variant="ghost"
+                aria-label={t("Previous file")}
+                title={t("Previous file")}
+                disabled={index <= 0}
+                onClick={() => navigate(entries[index - 1]!)}
+              >
+                <ArrowLeft />
+              </Button>
+              <span>
+                {index + 1} / {entries.length}
+              </span>
+              <Button
+                size="icon-sm"
+                variant="ghost"
+                aria-label={t("Next file")}
+                title={t("Next file")}
+                disabled={index >= entries.length - 1}
+                onClick={() => navigate(entries[index + 1]!)}
+              >
+                <ArrowRight />
+              </Button>
+            </nav>
+          )}
+        </>
+      )}
+    </div>
+  );
 
   const portalControls = !canPick && Boolean(toolbarHost);
-  const showToolbar = canPick || (!portalControls && entries.length > 1);
+  const showToolbar = !portalControls;
 
   return (
     <section className={styles.diffStream} aria-label={t("Reviewed Git diff")}>
@@ -534,6 +645,9 @@ export function DiffView({
                 visible &&
                 (position === index || position === index + 1 || allowNear)
               }
+              mode={effectiveMode}
+              lineHeight={lineHeight}
+              readers={cardReaders.current}
               bodyHeights={bodyHeights}
               cardHeights={cardHeights}
               collapsed={collapsed.has(key)}
@@ -564,6 +678,9 @@ function DiffCard({
   nearby,
   bodyHeights,
   cardHeights,
+  mode,
+  lineHeight,
+  readers,
   collapsed,
   onToggle,
   threadId,
@@ -576,6 +693,9 @@ function DiffCard({
   nearby: boolean;
   bodyHeights: Map<string, number>;
   cardHeights: Map<string, number>;
+  mode: DiffMode;
+  lineHeight: number;
+  readers: Map<string, CardReader>;
   collapsed: boolean;
   onToggle: () => void;
   threadId?: string;
@@ -622,19 +742,12 @@ function DiffCard({
     return () => observer.disconnect();
   }, [bodyHeights, cardHeights, entryKey, value]);
   const text = value?.presentation === "text" ? value.text : null;
-  const patch = useMemo(() => {
-    if (text == null) return null;
-    const lines = patchLines(text);
-    const hunks: number[] = [];
-    let added = 0;
-    let deleted = 0;
-    for (const [index, line] of lines.entries()) {
-      if (line.kind === "hunk") hunks.push(index + 1);
-      if (line.kind === "addition") added++;
-      if (line.kind === "deletion") deleted++;
-    }
-    return { lines, hunks, added, deleted };
-  }, [text]);
+  const patch = useMemo(
+    () =>
+      text == null ? null : parsePatch(text, value?.path, value?.original_path),
+    [text, value?.path, value?.original_path],
+  );
+  const layouts = useMemo(() => patch && layoutPatch(patch), [patch]);
   const disabled = diff.isFetching || !!diff.error;
   const fullAxisLabel =
     selection.comparison === "staged"
@@ -661,8 +774,13 @@ function DiffCard({
     if (!root) return null;
     const page = root.ownerDocument.documentElement;
     const { top, left } = root.getBoundingClientRect();
+    const sticky = header.current?.getBoundingClientRect();
     return {
-      top: Math.max(0, top + (header.current?.offsetHeight ?? 0)),
+      top: Math.max(
+        0,
+        top,
+        sticky && sticky.top <= top + 1 ? sticky.bottom : top,
+      ),
       left: Math.max(0, left + root.clientLeft),
       bottom: Math.min(page.clientHeight, top + root.clientHeight),
       right: Math.min(
@@ -671,6 +789,19 @@ function DiffCard({
       ),
     };
   };
+  useLayoutEffect(() => {
+    if (!active) return;
+    const edge = () =>
+      (scrollRoot.current?.getBoundingClientRect().top ?? 0) +
+      (header.current?.offsetHeight ?? 0);
+    readers.set(entryKey, {
+      read: () => patchEditor.current?.readAnchor(edge()),
+      restore: (anchor) => patchEditor.current?.restoreAnchor(anchor, edge()),
+    });
+    return () => {
+      readers.delete(entryKey);
+    };
+  }, [active, readers, entryKey, scrollRoot]);
   const jump = (direction: "next" | "prev") => {
     patchEditor.current?.jumpHunk(
       direction,
@@ -738,6 +869,19 @@ function DiffCard({
               </Button>
             </nav>
           )}
+          {!!layouts?.[mode].rows.length && (
+            <Button
+              size="icon-sm"
+              variant="ghost"
+              aria-label={t("Find in patch")}
+              title={t("Find in patch")}
+              onClick={(event) =>
+                patchEditor.current?.find(event.currentTarget)
+              }
+            >
+              <MagnifyingGlass />
+            </Button>
+          )}
           {value && patch && (
             <DiffCaptureAction
               source={{ diff: value }}
@@ -790,23 +934,19 @@ function DiffCard({
             )}
             {value && (
               <>
-                {value.original_path && (
-                  <p>
-                    {t("Rename: {{from}} → {{to}}", {
-                      from: value.original_path,
-                      to: value.path,
-                    })}
-                  </p>
-                )}
-                {patch ? (
+                {patch && layouts ? (
                   <PatchEditor
                     ref={patchEditor}
                     value={value}
                     threadId={threadId}
                     disabled={disabled}
-                    lines={patch.lines}
-                    hunks={patch.hunks}
+                    patch={patch}
+                    layouts={layouts}
+                    mode={mode}
+                    lineHeight={lineHeight}
+                    scrollRoot={scrollRoot}
                     getTooltipBounds={getTooltipBounds}
+                    findHost={header}
                     openLine={
                       selection.comparison === "unstaged" ||
                       selection.comparison === "untracked"

@@ -174,6 +174,24 @@ it("honors a line jump on fresh Markdown and when re-opening text after switchin
   expect(editor.getAttribute("data-line")).toBe("1");
 });
 
+it("translates Git LF line positions for a file containing standalone CR and CRLF", async () => {
+  const path = "/code/mixed.txt";
+  const value = file("one\rtwo\r\nchanged\n", "one", path);
+  const queries = new QueryClient();
+  const GET = vi.fn(async () => ({ data: value }));
+  render(
+    <QueryClientProvider client={queries}>
+      <TransportContext value={{ client: { GET } } as unknown as Transport}>
+        <FileBuffers value={new Map()}>
+          <FileView path={path} open={vi.fn()} lineJump={{ line: 2 }} />
+        </FileBuffers>
+      </TransportContext>
+    </QueryClientProvider>,
+  );
+  const editor = await screen.findByLabelText(`File text: ${path}`);
+  expect(editor.getAttribute("data-line")).toBe("3");
+});
+
 it("opens Markdown in Preview and switches between rendered and Text buttons", async () => {
   const path = "/code/readme.md";
   const value = file("# Rendered heading\n\nBody", "one", path);

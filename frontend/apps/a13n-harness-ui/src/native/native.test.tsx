@@ -807,8 +807,8 @@ it("shows hunk navigation only for multi-hunk diffs and anchors a sticky card wh
   );
   const single = screen.getByRole("article", { name: /^single\.txt/ });
   const multi = screen.getByRole("article", { name: /^multi\.txt/ });
-  await within(single).findByRole("textbox");
-  await within(multi).findByRole("textbox");
+  await within(single).findByRole("region", { name: /Git patch/ });
+  await within(multi).findByRole("region", { name: /Git patch/ });
   expect(
     within(single).queryByRole("button", { name: "Next change" }),
   ).toBeNull();
@@ -1046,6 +1046,75 @@ it("portals stream controls into the pane header host when the sidebar is visibl
   expect(alert.textContent).toContain("Reconnect the chat's shared input");
   // Error renders in its own row below the sticky header, not inside the header flex line.
   expect(add.closest("div")?.contains(alert)).toBe(false);
+});
+
+it("keeps a Split preference through a narrow pane without moving the selected card", async () => {
+  const f = fixture();
+  const selection: DiffSelection = {
+    repository_path: "/code",
+    path: "example.ts",
+    comparison: "unstaged",
+  };
+  f.get.mockResolvedValue({
+    data: {
+      ...selection,
+      repository: { root: "/code" },
+      revision: "split-rev",
+      presentation: "text",
+      text: "@@ -1 +1 @@\n-const v = 1;\n+const v = 2;\n",
+    },
+  });
+  type Measure = { target: Element; resize: ResizeObserverCallback };
+  const measures: Measure[] = [];
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      constructor(private callback: ResizeObserverCallback) {}
+      observe(target: Element) {
+        measures.push({ target, resize: this.callback });
+      }
+      disconnect() {}
+    },
+  );
+  const { container } = render(
+    <DiffView selection={selection} openFile={vi.fn()} />,
+    { wrapper: f.Wrapper },
+  );
+  await screen.findByRole("region", { name: /Git patch/ });
+  const card = screen.getByRole("article", { name: /^example/ });
+  const root = card.parentElement!;
+  const resize = (width: number) => {
+    const measure = measures.find((entry) => entry.target === root)!;
+    act(() =>
+      measure.resize(
+        [
+          { contentRect: new DOMRect(0, 0, width, 500) },
+        ] as ResizeObserverEntry[],
+        {} as ResizeObserver,
+      ),
+    );
+  };
+  const toggle = screen.getByRole("button", {
+    name: "Split",
+  }) as HTMLButtonElement;
+  expect(toggle.disabled).toBe(true);
+  expect(container.querySelector('[data-mode="unified"]')).not.toBeNull();
+  resize(700);
+  expect(toggle.disabled).toBe(false);
+  fireEvent.click(toggle);
+  expect(container.querySelector('[data-mode="split"]')).not.toBeNull();
+  expect(localStorage.getItem("a13n-harness-ui.changes-diff-mode")).toBe(
+    "split",
+  );
+  resize(699);
+  expect(toggle.disabled).toBe(true);
+  expect(container.querySelector('[data-mode="unified"]')).not.toBeNull();
+  expect(localStorage.getItem("a13n-harness-ui.changes-diff-mode")).toBe(
+    "split",
+  );
+  resize(750);
+  expect(container.querySelector('[data-mode="split"]')).not.toBeNull();
+  expect(screen.getByRole("article", { name: /^example/ })).toBe(card);
 });
 
 it("shows a bounded branch error without losing working-tree changes or claiming the worktree is clean", async () => {
