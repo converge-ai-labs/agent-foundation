@@ -311,7 +311,7 @@ function FileContent({
       )}
       {toolbarHost ? createPortal(toolbar, toolbarHost) : toolbar}
       <ErrorNotice
-        error={error || read.error}
+        errors={[error, read.error]}
         retry={() => void read.refetch()}
       />
       {unsupported ||

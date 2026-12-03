@@ -15,7 +15,11 @@ import { createTransport, type Schema } from "../transport/client";
 import { TransportContext } from "../transport/context";
 import { LanguageProvider } from "../i18n/language";
 import { i18n } from "../i18n";
-import { ConnectionNoticeContext } from "../shell/connection";
+import { ConnectivityContext } from "../shell/connection";
+import { ConnectivityStore } from "../transport/connectivity";
+import { isConnectionError } from "../transport/client";
+
+const checking = new ConnectivityStore(isConnectionError, () => {});
 import { SetupWizard } from "./wizard";
 import { SetupPage } from "./setup";
 import {
@@ -231,7 +235,7 @@ function mount(selected = status, disconnected = false, page = false) {
     <LanguageProvider>
       <QueryClientProvider client={queries}>
         <TransportContext value={transport}>
-          <ConnectionNoticeContext.Provider value={disconnected}>
+          <ConnectivityContext.Provider value={disconnected ? checking : null}>
             <BrowserRouter>
               <Routes>
                 <Route
@@ -252,7 +256,7 @@ function mount(selected = status, disconnected = false, page = false) {
                 />
               </Routes>
             </BrowserRouter>
-          </ConnectionNoticeContext.Provider>
+          </ConnectivityContext.Provider>
         </TransportContext>
       </QueryClientProvider>
     </LanguageProvider>,

@@ -651,7 +651,7 @@ export function SetupWizard({
                 {draft.step === 1 && draft.track && (
                   <>
                     <ErrorNotice
-                      error={connectionsQuery.error || presetsQuery.error}
+                      errors={[connectionsQuery.error, presetsQuery.error]}
                     />
                     {connectionsQuery.isPending ? (
                       <p role="status">{t("Loading model connections…")}</p>

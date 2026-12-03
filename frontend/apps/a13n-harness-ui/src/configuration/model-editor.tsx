@@ -1106,7 +1106,7 @@ function LoadedModelEditor({
     const env = selected.credential_env;
     return (
       <div className={management.modelEditor}>
-        <ErrorNotice error={options.error || prepare.error} />
+        <ErrorNotice errors={[options.error, prepare.error]} />
         {api ? (
           <>
             {env && setup.detectedEnvKeys.includes(env) && (
@@ -1400,7 +1400,7 @@ function LoadedModelEditor({
   );
   return (
     <div className={management.modelEditor}>
-      <ErrorNotice error={options.error || prepare.error} />
+      <ErrorNotice errors={[options.error, prepare.error]} />
       {onDefaultsAvailable ? (
         panels
       ) : (

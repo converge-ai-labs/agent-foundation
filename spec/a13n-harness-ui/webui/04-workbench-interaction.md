@@ -237,6 +237,14 @@ GitHub pull requests, issues and discussions show artifact numbers and, when ava
 
 Terminal lists sessions for the selected Project. The default [workbench binding](#workbench-keyboard-shortcuts) uses `` Ctrl+` `` to toggle/select Terminal and `` Ctrl+Shift+` `` to create a session in the browsed directory. `Ctrl+PageUp/PageDown` or `Cmd+Shift+[/]` switches sessions. Creating browsers claim control once on first frame; reattaching views reclaim only if they held confirmed control before an unexpected drop and no controller exists. Other viewers see read-only output with **Take control**.`Ctrl+F`/`Cmd+F`searches retained output;`Ctrl+Shift+C/V`(Win/Linux) or`Cmd+C/V\` (macOS) copies/pastes when controller; **Add selection to prompt** appends attributed text to the draft without submitting; **End session** confirms before terminating the shared PTY.
 
+## Listener Connectivity and Recovery
+
+Each browser access lifetime owns one reachability state: checking, reachable, or unreachable. The owner verifies listener compatibility and access with `/api/status`; guests verify their own grant. A network I/O failure, an unstructured 502/503/504, an explicit listener-not-ready or stopping 503, or loss of the multiplexed live stream triggers a bounded, single-flight check. Structured application failures remain at the affected control. When the listener answers normally but live delivery is interrupted, presence and stream status show the interruption and fallback observation continues; chat actions remain available.
+
+The page lifecycle parks probes while quiesced and wakes pending checks when foregrounded or online. A parked page does not count as an outage. Confirmed loss of reachability retries with bounded backoff; **Retry now** wakes the probe and disconnected delivery channels. One status notice reports browser offline immediately or online reconnection after 1.5 seconds. A sustained outage shows **Reconnected** for 1.5 seconds after verified recovery.
+
+Verified recovery resumes active failed reads and repeats a failed pagination direction with the current reading anchor. Healthy and immutable caches are not swept. A still-reachable listener permits one automatic read retry per failure episode; subsequent failures offer the owning local retry. The shared status hides only connection-owned read errors until their recovery attempt begins or settles. Unread lookup refresh does not replay manual read acknowledgements. Voice settings refresh as a read; reconnect does not start a voice session or acquire the microphone.
+
 ## Empty, Disabled, and Failure States
 
 | Situation                          | User-facing behavior                                                                                                                            |

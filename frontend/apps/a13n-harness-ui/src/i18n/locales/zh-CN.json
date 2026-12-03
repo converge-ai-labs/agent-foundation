@@ -4131,5 +4131,9 @@
   "This model is outside the allowed list. This subagent can run only when the chat uses that model.": "此模型不在允许列表中。只有当前对话使用该模型时，才能运行这个子智能体。",
   "Manage allowed models": "管理可用模型",
   "Add agent": "添加智能体",
-  "Used when no default agent is selected": "未指定默认智能体时使用"
+  "Used when no default agent is selected": "未指定默认智能体时使用",
+  "Reconnected": "已重新连接",
+  "You’re offline": "你已离线",
+  "Waiting for the connection…": "正在等待连接…",
+  "You can keep editing. Chat actions resume when connected.": "你可以继续编辑。连接恢复后即可操作对话。"
 }

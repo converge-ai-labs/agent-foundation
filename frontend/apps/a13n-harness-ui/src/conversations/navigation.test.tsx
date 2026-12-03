@@ -22,7 +22,11 @@ import { ChatSearchProvider } from "./chat-search";
 import { useLiveWorkbench } from "../shell/presence";
 import { watchSummary } from "../transport/events";
 import { ResultTracker, ResultsContext } from "./results";
-import { ConnectionNoticeContext } from "../shell/connection";
+import { ConnectivityContext } from "../shell/connection";
+import { ConnectivityStore } from "../transport/connectivity";
+import { isConnectionError } from "../transport/client";
+
+const checking = new ConnectivityStore(isConnectionError, () => {});
 import type { Schema } from "../transport/client";
 import { UnsentProvider, useTrackUnsent } from "./unsent";
 import { ThreadDraft } from "./draft";
@@ -595,11 +599,11 @@ function mount(
           <ResultsContext value={results}>
             <UnsentProvider>
               {draft && <TrackDraft draft={draft} />}
-              <ConnectionNoticeContext value={disconnected}>
+              <ConnectivityContext value={disconnected ? checking : null}>
                 <ChatSearchProvider>
                   {live ? <LiveNavigation /> : <ConversationNavigation />}
                 </ChatSearchProvider>
-              </ConnectionNoticeContext>
+              </ConnectivityContext>
             </UnsentProvider>
           </ResultsContext>
           <Location />

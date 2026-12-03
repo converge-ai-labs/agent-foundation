@@ -109,7 +109,7 @@ export function BrowserConfigurationFields({
             )}
           </p>
         )}
-        <ErrorNotice error={runtime.error || prepare.error} />
+        <ErrorNotice errors={[runtime.error, prepare.error]} />
         {effective && (
           <details className={layout.groupDisclosure}>
             <summary>{t("Active configuration")}</summary>

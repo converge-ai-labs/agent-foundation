@@ -1,3 +1,4 @@
+import { useConnectivity } from "../shell/connection";
 import { useWorktreeMode } from "../native/thread-links";
 import {
   localAlias,
@@ -112,6 +113,7 @@ export async function ensureConversation(
   if (draft.pending) return draft.pending;
   if (draft.created) return;
   const create = async () => {
+    transport.connectivity?.assertCanSubmit();
     if (draft.attempted) {
       const found = await checkConversation(transport, threadId, draft);
       throw new Error(
@@ -241,6 +243,28 @@ function NewConversation({
         }),
       ),
   });
+  const { canSubmit, recoveryEpoch, owns } = useConnectivity();
+  const needsReview = draft.attempted && !draft.created && !draft.pending;
+  useEffect(() => {
+    if (!canSubmit || !needsReview || !recoveryEpoch) return;
+    const controller = new AbortController();
+    void checkConversation(transport, threadId, draft, controller.signal)
+      .then((found) => {
+        composerDraft.notify();
+        if (found) void refreshThreadLists(queries);
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [
+    canSubmit,
+    recoveryEpoch,
+    needsReview,
+    transport,
+    threadId,
+    draft,
+    queries,
+    composerDraft,
+  ]);
   const create = useMutation({
     mutationFn: (coordinator: boolean) =>
       ensureConversation(transport, threadId, draft, coordinator),
@@ -570,6 +594,7 @@ function NewConversation({
         isFetching: acp.isFetching || resettingOverride,
         isError: !resettingOverride && acp.isError,
         error: acpReadError,
+        connectionBlocked: owns(acpReadError),
         onRetryLoad: retryAcpOptions,
         updating: acpUpdating,
         updateError: acpUpdateError,
@@ -587,6 +612,10 @@ function NewConversation({
     isFetching: preview.isFetching,
     isError: preview.isError,
   });
+  const waitingForConnection: ComposerBlock = {
+    kind: "loading",
+    message: t("Waiting for the connection…"),
+  };
   const runBlock: ComposerBlock | null = review.isPending
     ? {
         kind: "loading",
@@ -598,48 +627,54 @@ function NewConversation({
           message: t("Checking coordinator status…"),
         }
       : ownerId && !ownerAvailable
-        ? {
-            kind: "action_required",
-            message: t(
-              "The coordinator must be available in this project. Retry or remove the assignment.",
-            ),
-            showWhenEmpty: !owner.error,
-            action: {
-              label: t("Retry"),
-              onClick: () => {
-                void owner.refetch();
-                void projects.refetch();
+        ? owns(owner.error) || owns(projects.error)
+          ? waitingForConnection
+          : {
+              kind: "action_required",
+              message: t(
+                "The coordinator must be available in this project. Retry or remove the assignment.",
+              ),
+              showWhenEmpty: !owner.error,
+              action: {
+                label: t("Retry"),
+                onClick: () => {
+                  void owner.refetch();
+                  void projects.refetch();
+                },
               },
-            },
-            secondaryAction: !draft.created
-              ? { label: t("Remove assignment"), onClick: clearOwner }
-              : undefined,
-          }
+              secondaryAction: !draft.created
+                ? { label: t("Remove assignment"), onClick: clearOwner }
+                : undefined,
+            }
         : readiness === "pending"
           ? {
               kind: "loading",
               message: t("Updating chat settings…"),
             }
           : readiness === "failed"
-            ? {
-                kind: "error",
-                message: t("Review chat settings before sending."),
-                showWhenEmpty: false,
-              }
+            ? owns(preview.error)
+              ? waitingForConnection
+              : {
+                  kind: "error",
+                  message: t("Review chat settings before sending."),
+                  showWhenEmpty: false,
+                }
             : acpBlock
               ? acpBlock
               : runChoices.pending
                 ? selectors.isError
-                  ? {
-                      kind: "error",
-                      message: t("Could not load model settings."),
-                      detail: errorMessage(selectors.error, t),
-                      showWhenEmpty: true,
-                      action: {
-                        label: t("Retry"),
-                        onClick: () => void selectors.refetch(),
-                      },
-                    }
+                  ? owns(selectors.error)
+                    ? waitingForConnection
+                    : {
+                        kind: "error",
+                        message: t("Could not load model settings."),
+                        detail: errorMessage(selectors.error, t),
+                        showWhenEmpty: true,
+                        action: {
+                          label: t("Retry"),
+                          onClick: () => void selectors.refetch(),
+                        },
+                      }
                   : {
                       kind: "loading",
                       message: t("Loading model settings…"),
@@ -927,9 +962,12 @@ function NewConversation({
             </p>
           )}
           <ErrorNotice
-            error={
-              owner.error || preview.error || selectors.error || projects.error
-            }
+            errors={[
+              owner.error,
+              preview.error,
+              selectors.error,
+              projects.error,
+            ]}
             retry={() => {
               if (ownerId) void owner.refetch();
               void preview.refetch();
@@ -937,7 +975,7 @@ function NewConversation({
               void projects.refetch();
             }}
           />
-          {(preview.error || setup.data?.needed) && (
+          {((preview.error && !owns(preview.error)) || setup.data?.needed) && (
             <Link className={styles.setup} to="/setup">
               {t("Continue setup")}
             </Link>

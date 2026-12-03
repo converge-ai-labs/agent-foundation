@@ -1,11 +1,10 @@
 import { useTranslation } from "../i18n";
 import { errorMessage } from "../i18n/error-message";
 import { SettingsSection } from "./settings";
-import { useContext, type ReactNode, type FocusEventHandler } from "react";
+import { type ReactNode, type FocusEventHandler } from "react";
 import { Button, FormField, Input } from "a13n-ui";
 import { WarningCircleIcon } from "@phosphor-icons/react";
-import { isConnectionError } from "../transport/client";
-import { ConnectionNoticeContext } from "./connection";
+import { useConnectivity } from "./connection";
 import styles from "./workbench.module.css";
 
 export function PageHeader({
@@ -45,11 +44,13 @@ export function Panel({
 }
 export function ErrorNotice({
   error,
+  errors = [],
   retry,
   message,
   inline = false,
 }: {
-  error: unknown;
+  error?: unknown;
+  errors?: readonly unknown[];
   retry?: () => void;
   /** Display text; the original error still owns recovery classification. */
   message?: string;
@@ -57,8 +58,11 @@ export function ErrorNotice({
   inline?: boolean;
 }) {
   const { t } = useTranslation();
-  const connectionNotice = useContext(ConnectionNoticeContext);
-  if (!error || (connectionNotice && isConnectionError(error))) return null;
+  const { owns } = useConnectivity();
+  const visibleError = [error, ...errors].find(
+    (value) => value && !owns(value),
+  );
+  if (!visibleError) return null;
   return (
     <div
       role="alert"
@@ -66,7 +70,7 @@ export function ErrorNotice({
     >
       <div className={styles.errorMessage}>
         <WarningCircleIcon size={inline ? 14 : 18} aria-hidden="true" />
-        <span>{message ?? errorMessage(error, t)}</span>
+        <span>{message ?? errorMessage(visibleError, t)}</span>
       </div>
       {retry && (
         <Button variant="ghost" size="sm" onClick={retry}>

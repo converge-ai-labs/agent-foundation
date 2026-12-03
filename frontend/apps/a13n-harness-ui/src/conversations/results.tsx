@@ -8,7 +8,12 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import { result, type Schema, type Transport } from "../transport/client";
+import {
+  isConnectionError,
+  result,
+  type Schema,
+  type Transport,
+} from "../transport/client";
 import { useTransport } from "../transport/context";
 
 export type ResultObservation = {
@@ -18,6 +23,7 @@ export type ResultObservation = {
 type ResultSnapshot = {
   threads: ReadonlyMap<string, ResultObservation>;
   lookupFailed: boolean;
+  lookupError?: unknown;
 };
 export type ObservationChange = {
   id: string;
@@ -253,11 +259,17 @@ export class ResultTracker {
         void this.refresh(false);
       }, 75);
   };
-  refresh = (full = true): Promise<void> => {
+  refresh = (full = true): Promise<void> => this.refreshLookup(full, true);
+
+  private refreshLookup(full: boolean, allowReceipts: boolean): Promise<void> {
     this.dirty = true;
     this.fullRefresh ||= full;
     if (this.refreshing) return this.refreshing;
-    if (!canConnect()) return Promise.resolve();
+    if (
+      !canConnect() ||
+      this.transport.connectivity?.getSnapshot().phase === "unreachable"
+    )
+      return Promise.resolve();
     clearTimeout(this.timer);
     this.timer = undefined;
     this.refreshing = (async () => {
@@ -273,6 +285,7 @@ export class ResultTracker {
           requested?: string[];
         }[] = [];
         let lookupFailed = false;
+        let lookupError: unknown;
         try {
           if (all) {
             // Reconcile previously unread identities even if another device
@@ -317,17 +330,24 @@ export class ResultTracker {
               requested: batch,
             });
           }
-        } catch {
+        } catch (error) {
           lookupFailed = true;
+          lookupError = error;
           this.dirty = false;
           this.fullRefresh = true;
+          for (const id of ids) this.dirtyIds.add(id);
         }
         const changes: ObservationChange[] = [];
         for (const { rows, observedAt, requested } of observations)
           this.observeMany(rows, observedAt, requested, changes, false);
-        if (changes.length || this.snapshot.lookupFailed !== lookupFailed)
-          this.publish({ lookupFailed }, changes);
-        if (!lookupFailed && canConnect() && this.failedAcknowledgements.size)
+        if (changes.length || this.snapshot.lookupError !== lookupError)
+          this.publish({ lookupFailed, lookupError }, changes);
+        if (
+          allowReceipts &&
+          !lookupFailed &&
+          canConnect() &&
+          this.failedAcknowledgements.size
+        )
           await this.acknowledgeReceipts(
             [...this.failedAcknowledgements.values()],
             true,
@@ -337,7 +357,7 @@ export class ResultTracker {
       this.refreshing = undefined;
     });
     return this.refreshing;
-  };
+  }
   start() {
     const foreground = () => {
       if (canConnect()) this.invalidate();
@@ -350,8 +370,34 @@ export class ResultTracker {
         this.timer = undefined;
       }
     });
+    const connection = this.transport.connectivity;
+    let attemptedEpoch: number | undefined;
+    const recover = () => {
+      if (!connection) return;
+      const { phase, recoveryEpoch } = connection.getSnapshot();
+      const error = this.snapshot.lookupError;
+      if (phase !== "reachable" || !connection.verified(error)) return;
+      if (attemptedEpoch === recoveryEpoch) {
+        connection.release(error);
+        return;
+      }
+      attemptedEpoch = recoveryEpoch;
+      if (this.refreshing) {
+        void this.refreshing.then(() => {
+          if (
+            connection.getSnapshot().recoveryEpoch === recoveryEpoch &&
+            this.snapshot.lookupError === error
+          )
+            void this.refreshLookup(true, false);
+        });
+      } else void this.refreshLookup(true, false);
+    };
+    const offRecovery = connection?.subscribe(recover);
+    const offResult = this.subscribe(recover);
     void this.refresh();
     return () => {
+      offRecovery?.();
+      offResult();
       window.removeEventListener("focus", foreground);
       unsubscribe();
       clearTimeout(this.timer);
@@ -374,11 +420,11 @@ export function useResultTracker() {
   return useContext(ResultsContext);
 }
 
-export function useLookupFailed() {
+export function useLookupError() {
   const tracker = useResultTracker();
   return useSyncExternalStore(
     tracker?.subscribe ?? noSubscribe,
-    () => tracker?.getSnapshot().lookupFailed ?? false,
+    () => tracker?.getSnapshot().lookupError,
   );
 }
 

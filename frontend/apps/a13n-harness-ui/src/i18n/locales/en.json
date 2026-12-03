@@ -4169,5 +4169,9 @@
   "This model is outside the allowed list. This subagent can run only when the chat uses that model.": "This model is outside the allowed list. This subagent can run only when the chat uses that model.",
   "Manage allowed models": "Manage allowed models",
   "Add agent": "Add agent",
-  "Used when no default agent is selected": "Used when no default agent is selected"
+  "Used when no default agent is selected": "Used when no default agent is selected",
+  "Reconnected": "Reconnected",
+  "You’re offline": "You’re offline",
+  "Waiting for the connection…": "Waiting for the connection…",
+  "You can keep editing. Chat actions resume when connected.": "You can keep editing. Chat actions resume when connected."
 }

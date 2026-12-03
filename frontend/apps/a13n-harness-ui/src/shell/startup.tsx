@@ -1,5 +1,6 @@
 import { LanguageChoice } from "../i18n/language";
 import { useTranslation } from "../i18n";
+import { ConnectionNotice, useConnectivity } from "./connection";
 import { Button, Logo } from "a13n-ui";
 import shell from "./workbench.module.css";
 import styles from "./startup.module.css";
@@ -20,8 +21,9 @@ export function Startup({
   retry: () => void;
 }) {
   const { t } = useTranslation();
+  const { notice } = useConnectivity();
   return (
-    <main className={shell.shell} aria-busy={connecting}>
+    <main className={shell.shell} aria-busy={connecting && notice === "hidden"}>
       <aside
         className={`${shell.sidebar} ${styles.sidebar}`}
         aria-hidden="true"
@@ -43,9 +45,12 @@ export function Startup({
       <section className={styles.content}>
         <div className={styles.status}>
           <LanguageChoice />
+          <ConnectionNotice />
           {error && <h1>{t("Can't connect to Harness UI")}</h1>}
-          <p role="status">{error || t("Connecting to Harness UI…")}</p>
-          {!connecting && (
+          {(error || notice === "hidden") && (
+            <p role="status">{error || t("Connecting to Harness UI…")}</p>
+          )}
+          {error && !connecting && (
             <Button variant="outline" onClick={retry}>
               {t("Retry connection")}
             </Button>

@@ -147,7 +147,7 @@ export function AgentNativeTools({
   };
   return (
     <>
-      <ErrorNotice error={saved.error || options.error} />
+      <ErrorNotice errors={[saved.error, options.error]} />
       {!raw?.model ? (
         <p>{t("Choose a saved model to see its tools.")}</p>
       ) : options.isPending && request ? (

@@ -10,7 +10,12 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { TransportContext } from "../transport/context";
-import type { Transport } from "../transport/client";
+import {
+  isConnectionError,
+  NetworkError,
+  type Transport,
+} from "../transport/client";
+import { ConnectivityStore } from "../transport/connectivity";
 import { Desktop, type BrowserScale } from "./desktop";
 import { ReturnToChat } from "../native/capture";
 
@@ -91,6 +96,7 @@ async function show(
   returnToChat = vi.fn(),
   platform: "linux" | "macos" = "linux",
   onReconnectControl = vi.fn(),
+  connectivity?: ConnectivityStore,
 ) {
   const post = vi.fn(
     async (
@@ -112,7 +118,7 @@ async function show(
     scale: BrowserScale = "fit",
     busy = false,
   ) => (
-    <TransportContext value={{ client } as unknown as Transport}>
+    <TransportContext value={{ client, connectivity } as unknown as Transport}>
       <ReturnToChat value={returnToChat}>
         <Desktop
           threadId="thread-a"
@@ -587,4 +593,31 @@ it("copies rejected remote text from the notice and removes the action on handba
   } finally {
     vi.unstubAllGlobals();
   }
+});
+
+it("reattaches after verified listener recovery as an observer even with a retained control token", async () => {
+  const connectivity = new ConnectivityStore(isConnectionError, vi.fn());
+  const probe = vi.fn(async () => () => {});
+  const stop = connectivity.start(probe, vi.fn());
+  const takeover = vi.fn();
+  const view = await show(vi.fn(), "linux", takeover, connectivity);
+  view.update("explicit-control-token");
+  await waitFor(() => expect(connections.at(-1)?.viewOnly).toBe(false));
+  probe.mockRejectedValueOnce(new NetworkError(null));
+  act(() => connections.at(-1)?.dispatchEvent(new Event("disconnect")));
+  await waitFor(() =>
+    expect(connectivity.getSnapshot().phase).toBe("unreachable"),
+  );
+  expect(
+    document
+      .querySelector("[data-browser-frame=retained]")
+      ?.hasAttribute("hidden"),
+  ).toBe(false);
+  act(() => connectivity.retryNow());
+  await waitFor(() => expect(connections.length).toBe(3));
+  expect(view.post.mock.calls.at(-1)?.[1].body.control_token).toBeUndefined();
+  expect(connections.at(-1)?.viewOnly).toBe(true);
+  expect(connections.at(-1)?.sendKey).not.toHaveBeenCalled();
+  expect(takeover).not.toHaveBeenCalled();
+  stop();
 });

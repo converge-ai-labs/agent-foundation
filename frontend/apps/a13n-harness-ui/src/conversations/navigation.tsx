@@ -5,7 +5,6 @@ import {
 import { useTranslation } from "../i18n";
 import {
   useCallback,
-  useContext,
   useEffect,
   useId,
   useMemo,
@@ -46,8 +45,8 @@ import {
 import { useProjects, useTransport } from "../transport/context";
 import { result, type Schema } from "../transport/client";
 import { ErrorNotice } from "../shell/ui";
-import { ConnectionNoticeContext } from "../shell/connection";
-import { useLookupFailed, useResultTracker } from "./results";
+import { useConnectivity } from "../shell/connection";
+import { useLookupError, useResultTracker } from "./results";
 import {
   refreshThreadLists,
   useThread,
@@ -142,9 +141,9 @@ function compareIsoDesc(left?: string | null, right?: string | null): number {
 export function ConversationNavigation() {
   const { t } = useTranslation();
   const newChatShortcut = useWorkbenchShortcut("new_chat");
-  const disconnected = useContext(ConnectionNoticeContext);
+  const { canSubmit, owns } = useConnectivity();
   const tracker = useResultTracker();
-  const lookupFailed = useLookupFailed();
+  const lookupError = useLookupError();
   const projects = useProjects();
   const navigate = useNavigate();
   const match = useMatch("/threads/:threadId");
@@ -439,7 +438,7 @@ export function ConversationNavigation() {
           <InboxNavigation />
           <BotNavigation />
         </nav>
-        {!disconnected && lookupFailed && (
+        {!!lookupError && !owns(lookupError) && (
           <SidebarReadNotice
             message={t(
               "New results couldn't be refreshed. Existing reminders are kept.",

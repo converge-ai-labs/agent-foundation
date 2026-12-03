@@ -541,7 +541,7 @@ export const Changes = memo(function Changes({
       className={`${styles.changes} ${variant === "picker" ? styles.changesPicker : ""}`}
     >
       <ErrorNotice
-        error={discovery.error || status.error}
+        errors={[discovery.error, status.error]}
         retry={() => {
           void queries.resetQueries({ queryKey: ["native", "git-status"] });
           void discovery.refetch();

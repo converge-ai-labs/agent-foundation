@@ -41,7 +41,7 @@ export function DevicesSection() {
           "Use folders and tools on another computer, with that computer’s permissions.",
         )}
       </p>
-      <ErrorNotice error={devices.error || pairings.error} />
+      <ErrorNotice errors={[devices.error, pairings.error]} />
       {!!pairings.data?.length && (
         <div className={styles.stack}>
           <h3>{t("Waiting for approval")}</h3>

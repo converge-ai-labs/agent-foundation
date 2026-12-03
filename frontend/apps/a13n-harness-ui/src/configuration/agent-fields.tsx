@@ -110,7 +110,7 @@ export function AgentFields({
   };
   return (
     <>
-      <ErrorNotice error={catalog.error || proxy.error} />
+      <ErrorNotice errors={[catalog.error, proxy.error]} />
       <SettingsSection title={t("Tools & capabilities")}>
         <SettingsToggle
           label={t("Tasks")}

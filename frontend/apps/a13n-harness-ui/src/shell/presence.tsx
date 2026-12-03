@@ -417,12 +417,25 @@ export function useLiveWorkbench(
         } else connect();
       }
     };
+    const wake = () => {
+      if (socket.current?.readyState === WebSocket.OPEN || !canConnect())
+        return;
+      clearTimeout(retry);
+      retry = undefined;
+      if (socket.current) disconnect();
+      failures = 0;
+      connect();
+    };
+    const offWake = transport.connectivity?.onWake(wake);
+    const offRecovery = transport.connectivity?.onRecovery(wake);
     const unsubscribe = pageLifecycle.subscribe(transition);
     connect();
     window.addEventListener("focus", reportVisible);
     window.addEventListener("blur", reportVisible);
     return () => {
       unsubscribe();
+      offWake?.();
+      offRecovery?.();
       window.removeEventListener("focus", reportVisible);
       window.removeEventListener("blur", reportVisible);
       disconnect();

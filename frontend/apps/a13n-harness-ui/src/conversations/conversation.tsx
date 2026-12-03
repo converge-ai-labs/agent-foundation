@@ -104,7 +104,7 @@ import {
 } from "./stream";
 import type { InlineEdit } from "./message-edit";
 import { useLiveThread, useLiveThreadControl } from "./live-threads";
-import { ConnectionNoticeContext } from "../shell/connection";
+import { useConnectivity } from "../shell/connection";
 import {
   ConversationUnavailable,
   isUnavailableChat,
@@ -144,6 +144,29 @@ export function ConversationPage(props: {
     );
   return <Conversation key={threadId} threadId={threadId} {...props} />;
 }
+function SubmissionEvidence({
+  threadId,
+  draft,
+}: {
+  threadId: string;
+  draft: ReturnType<typeof useDraft>;
+}) {
+  const { display, revision } = useLiveThread(threadId);
+  useEffect(() => {
+    draft.confirmSubmission(
+      new Set(
+        Array.from(display.blocks.values(), (block) =>
+          (block.kind === "user" || block.kind === "media") &&
+          !block.subagentRunId
+            ? inputSource(block)
+            : undefined,
+        ),
+      ),
+    );
+  }, [display, revision, draft]);
+  return null;
+}
+
 export function Conversation(
   props: ComponentProps<typeof ConversationContent>,
 ) {
@@ -228,6 +251,7 @@ function ConversationContent({
       isFetching: boolean;
       isFetchingEarlier: boolean;
       isError: boolean;
+      error?: unknown;
       fetchEarlier: () => Promise<unknown>;
     };
     activity?: ReactNode;
@@ -239,7 +263,8 @@ function ConversationContent({
   const { t } = useTranslation();
   const transport = useTransport();
   const debug = useDebug();
-  const disconnected = useContext(ConnectionNoticeContext);
+  const { canSubmit, canSubmitNow, owns, recoveryEpoch } = useConnectivity();
+  const disconnected = !canSubmit;
   const newDrafts = useContext(NewConversationDrafts);
   const appContexts = useAppContextSelection();
   const queries = useQueryClient();
@@ -333,14 +358,23 @@ function ConversationContent({
   const fetchingHistory = history.isFetching || publicationHistory?.isFetching;
   const earlierError =
     history.isFetchNextPageError || publicationHistory?.isError;
+  const showEarlierError =
+    (history.isFetchNextPageError && !owns(history.error)) ||
+    (publicationHistory?.isError && !owns(publicationHistory.error));
   const fetchEarlier = useCallback(async () => {
+    if (!canSubmitNow()) return;
     await Promise.all([
       history.hasNextPage ? history.fetchNextPage() : undefined,
       publicationHistory?.hasEarlier
         ? publicationHistory.fetchEarlier()
         : undefined,
     ]);
-  }, [history.hasNextPage, history.fetchNextPage, publicationHistory]);
+  }, [
+    canSubmitNow,
+    history.hasNextPage,
+    history.fetchNextPage,
+    publicationHistory,
+  ]);
   const {
     display,
     connection,
@@ -597,11 +631,17 @@ function ConversationContent({
   useEffect(() => {
     if (inboxItem) openInboxItem(inboxItem);
   }, [inboxItem]);
+  const unknownSubmission =
+    draft.submission.kind === "unknown" ? draft.submission : undefined;
+  useEffect(() => {
+    if (canSubmit && unknownSubmission?.sourceId) reconcile();
+  }, [canSubmit, unknownSubmission, recoveryEpoch, reconcile]);
   const reconcileSavedInputs = useCallback(
     (savedEntries: Schema<"TranscriptEntry">[]) => {
       const saved = new Set(
         savedEntries.flatMap((entry) => entry.parts.map(inputSource)),
       );
+      draft.confirmSubmission(saved);
       const retained = draft.localInputs.filter(
         (input) => !saved.has(input.id),
       );
@@ -614,7 +654,7 @@ function ConversationContent({
   );
   useEffect(
     () => reconcileSavedInputs(entries),
-    [entries, reconcileSavedInputs],
+    [entries, reconcileSavedInputs, unknownSubmission],
   );
   const latestLocalInput = draft.localInputs.at(-1)?.id;
   const previousLocalInput = useRef(latestLocalInput);
@@ -821,6 +861,12 @@ function ConversationContent({
       !restored &&
       !pendingJump.current &&
       restoreReadingAnchor(element, readingAnchor.current);
+    // The recovery sweep re-enters the same directional fetch without a click.
+    if (fetchingEarlier && !follow.current && !olderAnchor.current)
+      olderAnchor.current = {
+        top: element.scrollTop,
+        height: element.scrollHeight,
+      };
     if (olderAnchor.current && !fetchingEarlier) {
       element.scrollTop =
         olderAnchor.current.top +
@@ -1171,13 +1217,14 @@ function ConversationContent({
     detail.isError &&
     (isUnavailableChat(detail.error) ||
       (!detail.data && !draft.localInputs.length && !showLive));
-  const pageError =
-    detail.error ||
-    (!history.isFetchNextPageError ? history.error : null) ||
-    agentSelection.error ||
-    selectors.error ||
-    mcpInputs.error ||
-    (!rename && !inspection && metadata.error);
+  const pageError = [
+    detail.error,
+    !history.isFetchNextPageError ? history.error : null,
+    agentSelection.error,
+    selectors.error,
+    mcpInputs.error,
+    !rename && !inspection && metadata.error,
+  ].find((error) => error && !owns(error));
   const feedback = pageError ? (
     <ErrorNotice
       inline
@@ -1215,6 +1262,7 @@ function ConversationContent({
     return (
       <ConversationUnavailable
         error={detail.error}
+        reconnecting={owns(detail.error)}
         retry={() => void detail.refetch()}
         retrying={detail.isFetching}
         back={
@@ -1290,6 +1338,7 @@ function ConversationContent({
         isFetching: acpOptions.isFetching,
         isError: acpOptions.isError,
         error: acpOptions.error,
+        connectionBlocked: owns(acpOptions.error),
         onRetryLoad: () => void acpOptions.refetch(),
         updating: acpChange.isPending,
         updateError: acpChange.error,
@@ -1344,10 +1393,12 @@ function ConversationContent({
                         message: t(
                           "Chat status is unavailable or out of date. Refresh before sending.",
                         ),
-                        action: {
-                          label: t("Refresh chat"),
-                          onClick: reconcile,
-                        },
+                        action: disconnected
+                          ? undefined
+                          : {
+                              label: t("Refresh chat"),
+                              onClick: reconcile,
+                            },
                       }
                   : null;
   const failureNotice = (
@@ -1367,6 +1418,7 @@ function ConversationContent({
         (acpAuthFailure && !retryParts.length)
           ? undefined
           : () => {
+              if (!canSubmitNow()) return;
               void submitContinuation(
                 draft,
                 transport,
@@ -1379,6 +1431,7 @@ function ConversationContent({
             }
       }
       retryDisabled={
+        disconnected ||
         !!runBlock ||
         thread?.root_activity.state !== "inactive" ||
         draft.submission.kind === "pending" ||
@@ -1542,7 +1595,7 @@ function ConversationContent({
                   {t("Loading earlier messages\u2026")}
                 </small>
               )}
-              {earlierError && (
+              {showEarlierError && !fetchingEarlier && (
                 <Button
                   variant="ghost"
                   onClick={() => {
@@ -1557,6 +1610,9 @@ function ConversationContent({
                 >
                   {t("Retry loading")}
                 </Button>
+              )}
+              {unknownSubmission?.sourceId && (
+                <SubmissionEvidence threadId={threadId} draft={draft} />
               )}
               <>
                 <PauseConversationFollowing value={interruptScroll}>
@@ -1674,9 +1730,16 @@ function ConversationContent({
                     <Button
                       variant="ghost"
                       loading={history.isFetchingPreviousPage}
-                      onClick={() => void history.fetchPreviousPage()}
+                      disabled={!canSubmit || owns(history.error)}
+                      onClick={() => {
+                        if (canSubmitNow()) void history.fetchPreviousPage();
+                      }}
                     >
-                      {t("Load newer")}
+                      {t(
+                        history.isFetchPreviousPageError && !owns(history.error)
+                          ? "Retry loading"
+                          : "Load newer",
+                      )}
                     </Button>
                     <Button variant="ghost" onClick={backToLatest}>
                       {t("Back to latest")}
@@ -2122,7 +2185,7 @@ function RenameChatForm({
           {!suggestion.isPending && <Sparkle aria-hidden="true" />}
         </Button>
       </div>
-      <ErrorNotice error={suggestion.error || error} />
+      <ErrorNotice errors={[suggestion.error, error]} />
       <div className={layout.dialogActions}>
         <Button
           type="button"

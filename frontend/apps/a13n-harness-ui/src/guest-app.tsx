@@ -1,4 +1,5 @@
-import { canConnect } from "./page-lifecycle";
+import { createQueries, recoverQueries } from "./transport/query-recovery";
+import { SubmissionOfflineError } from "./transport/connectivity";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "./i18n";
 import { SendShortcutContext } from "./conversations/send-shortcut";
@@ -13,7 +14,6 @@ import {
   useNavigate,
 } from "react-router";
 import {
-  QueryClient,
   QueryClientProvider,
   useInfiniteQuery,
   useMutation,
@@ -57,6 +57,11 @@ import { isUnavailableChat } from "./conversations/conversation-unavailable";
 import { ChildControlsProvider } from "./conversations/child-controls";
 import { useLiveWorkbench, type Profile } from "./shell/presence";
 import { ParticipantAvatars } from "./shell/participant-avatars";
+import {
+  ConnectionNotice,
+  ConnectivityContext,
+  useConnectivity,
+} from "./shell/connection";
 import { ErrorNotice, TextField } from "./shell/ui";
 import { readPreference, writePreference } from "./shell/preferences";
 import styles from "./sharing.module.css";
@@ -89,19 +94,7 @@ export function guestKey(shareId: string) {
 export function GuestApp({ shareId }: { shareId: string }) {
   const [key] = useState(() => guestKey(shareId));
   const [unavailable, setUnavailable] = useState(!key);
-  const [queries] = useState(
-    () =>
-      new QueryClient({
-        defaultOptions: {
-          queries: {
-            retry: false,
-            staleTime: 15000,
-            refetchOnReconnect: canConnect,
-          },
-          mutations: { retry: false, networkMode: "always" },
-        },
-      }),
-  );
+  const [queries] = useState(createQueries);
   const [drafts] = useState(() => new Map<string, ThreadDraft>());
   const unauthorized = useCallback(() => {
     setUnavailable(true);
@@ -123,20 +116,63 @@ export function GuestApp({ shareId }: { shareId: string }) {
     () => createTransport(key, unauthorized, shareId, recheckScope),
     [key, shareId, unauthorized, recheckScope],
   );
-  useEffect(() => () => transport.close(), [transport]);
+  const [bootstrapError, setBootstrapError] = useState<unknown>();
+  useEffect(() => {
+    if (unavailable) {
+      transport.close();
+      return;
+    }
+    const stopRecovery = recoverQueries(queries, transport.connectivity);
+    const stop = transport.connectivity.start(
+      async (signal) => {
+        const next = await result(
+          transport.probeClient.GET("/api/shared/{share_id}/access", {
+            params: { path: { share_id: shareId } },
+            signal,
+          }),
+        );
+        if (next.grant?.share_id !== shareId)
+          throw new Error(
+            "The access response did not match this shared link.",
+          );
+        return () => {
+          setBootstrapError(undefined);
+          queries.setQueryData(["share-access"], next);
+        };
+      },
+      (failure) => {
+        if (
+          failure instanceof ApiError &&
+          [401, 403, 404, 410].includes(failure.status)
+        )
+          unauthorized();
+        else setBootstrapError(failure);
+      },
+    );
+    return () => {
+      stopRecovery();
+      stop();
+      transport.close();
+    };
+  }, [transport, queries, shareId, unavailable, unauthorized]);
   return (
     <QueryClientProvider client={queries}>
-      <TransportContext value={transport}>
-        {unavailable ? (
-          <AccessUnavailable />
-        ) : (
-          <ComposerDrafts value={drafts}>
-            <ChildControlsProvider>
-              <GuestSession shareId={shareId} />
-            </ChildControlsProvider>
-          </ComposerDrafts>
-        )}
-      </TransportContext>
+      <ConnectivityContext value={transport.connectivity}>
+        <TransportContext value={transport}>
+          {unavailable ? (
+            <AccessUnavailable />
+          ) : (
+            <ComposerDrafts value={drafts}>
+              <ChildControlsProvider>
+                <GuestSession
+                  shareId={shareId}
+                  bootstrapError={bootstrapError}
+                />
+              </ChildControlsProvider>
+            </ComposerDrafts>
+          )}
+        </TransportContext>
+      </ConnectivityContext>
     </QueryClientProvider>
   );
 }
@@ -154,7 +190,14 @@ function AccessUnavailable() {
     </main>
   );
 }
-function GuestSession({ shareId }: { shareId: string }) {
+function GuestSession({
+  shareId,
+  bootstrapError,
+}: {
+  shareId: string;
+  bootstrapError: unknown;
+}) {
+  const { retryNow } = useConnectivity();
   const { t } = useTranslation();
   const { client } = useTransport();
   const queries = useQueryClient();
@@ -167,6 +210,7 @@ function GuestSession({ shareId }: { shareId: string }) {
           signal,
         }),
       ),
+    enabled: (query) => query.state.data !== undefined,
     refetchInterval: 5000,
   });
   const permission = access.data?.grant.permission;
@@ -176,18 +220,16 @@ function GuestSession({ shareId }: { shareId: string }) {
   const refresh = useCallback(() => {
     void queries.invalidateQueries({ queryKey: ["share-access"] });
   }, [queries]);
-  if (!access.data)
+  if (!access.data || bootstrapError != null)
     return (
       <main className={styles.unavailable}>
         <div>
           <ChatCircle size={32} />
+          <ConnectionNotice />
           <h1>
-            {access.isError ? t("Couldn’t connect") : t("Opening shared link…")}
+            {bootstrapError ? t("Couldn’t connect") : t("Opening shared link…")}
           </h1>
-          <ErrorNotice
-            error={access.error}
-            retry={() => void access.refetch()}
-          />
+          <ErrorNotice error={bootstrapError} retry={retryNow} />
         </div>
       </main>
     );
@@ -212,6 +254,7 @@ function GuestShell({
 }) {
   const { t, i18n } = useTranslation();
   const { client } = useTransport();
+  const { canSubmit, canSubmitNow, recoveryEpoch } = useConnectivity();
   const queries = useQueryClient();
   const navigate = useNavigate();
   const location = useLocation();
@@ -294,45 +337,76 @@ function GuestShell({
   const [newThreadId, setNewThreadId] = useState(
     () => `thread_${crypto.randomUUID().replaceAll("-", "")}`,
   );
+  const [uncertain, setUncertain] = useState<string>();
+  const [checking, setChecking] = useState(false);
+  const createLatch = useRef(false);
+  const openCreated = useCallback(
+    (id: string) => {
+      setUncertain(undefined);
+      setNewThreadId(`thread_${crypto.randomUUID().replaceAll("-", "")}`);
+      void queries.invalidateQueries({ queryKey: ["shared-threads"] });
+      navigate(`/threads/${id}?compose=1`);
+    },
+    [navigate, queries],
+  );
   const create = useMutation({
-    mutationFn: async () => {
-      try {
-        return await result(
-          client.POST("/api/shared/{share_id}/threads", {
-            params: { path: { share_id: access.grant.share_id } },
-            body: { thread_id: newThreadId },
-          }),
-        );
-      } catch (error) {
-        if (
-          !(error instanceof ApiError) ||
-          error.status >= 500 ||
-          error.status === 409
-        ) {
-          // Resolve uncertain creation through its retained identity, never a
-          // replacement create. A later explicit attempt keeps that identity.
-          try {
-            return (
-              await result(
-                client.GET("/api/threads/{thread_id}", {
-                  params: { path: { thread_id: newThreadId } },
-                }),
-              )
-            ).thread;
-          } catch {
-            /* Keep the original creation error visible. */
-          }
-        }
-        throw error;
+    mutationFn: async (id: string) => {
+      if (!canSubmitNow()) throw new SubmissionOfflineError();
+      return result(
+        client.POST("/api/shared/{share_id}/threads", {
+          params: { path: { share_id: access.grant.share_id } },
+          body: { thread_id: id },
+        }),
+      );
+    },
+    onSuccess: (thread) => openCreated(thread.thread_id),
+    onError: (error, id) => {
+      if (error instanceof SubmissionOfflineError) {
+        create.reset();
+      } else if (
+        !(error instanceof ApiError) ||
+        error.status >= 500 ||
+        error.status === 409
+      ) {
+        setUncertain(id);
       }
     },
-    onSuccess: (thread) => {
-      setNewThreadId(`thread_${crypto.randomUUID().replaceAll("-", "")}`);
-      queries.setQueryData(["thread", thread.thread_id, "detail"], undefined);
-      void queries.invalidateQueries({ queryKey: ["shared-threads"] });
-      navigate(`/threads/${thread.thread_id}?compose=1`);
+    onSettled: () => {
+      createLatch.current = false;
     },
   });
+  const { reset: resetCreate } = create;
+  useEffect(() => {
+    if (!uncertain || !canSubmit) {
+      setChecking(false);
+      return;
+    }
+    const signal = new AbortController();
+    setChecking(true);
+    void result(
+      client.GET("/api/threads/{thread_id}", {
+        params: { path: { thread_id: uncertain } },
+        signal: signal.signal,
+      }),
+    )
+      .then(({ thread }) => {
+        if (signal.signal.aborted || thread.thread_id !== uncertain) return;
+        resetCreate();
+        openCreated(thread.thread_id);
+      })
+      .catch(() => {
+        // Explicit retry uses the same reserved ID; recovery never creates.
+      })
+      .finally(() => {
+        if (!signal.signal.aborted) setChecking(false);
+      });
+    return () => signal.abort();
+  }, [uncertain, canSubmit, recoveryEpoch, client, openCreated, resetCreate]);
+  const createChat = () => {
+    if (createLatch.current || checking || !canSubmitNow()) return;
+    createLatch.current = true;
+    create.mutate(newThreadId);
+  };
   return (
     <main className={styles.guest}>
       <header className={styles.header}>
@@ -410,6 +484,7 @@ function GuestShell({
           </Button>
         </div>
       </header>
+      <ConnectionNotice />
       <div className={styles.body}>
         {project && (
           <aside
@@ -423,8 +498,12 @@ function GuestShell({
                   variant="ghost"
                   size="icon-sm"
                   aria-label={t("New chat")}
-                  loading={create.isPending}
-                  onClick={() => create.mutate()}
+                  loading={create.isPending || checking}
+                  disabled={!canSubmit}
+                  title={
+                    !canSubmit ? t("Waiting for the connection…") : undefined
+                  }
+                  onClick={createChat}
                 >
                   <Plus />
                 </Button>
@@ -438,7 +517,7 @@ function GuestShell({
               onChange={(e) => setSearch(e.target.value)}
             />
             <ErrorNotice
-              error={list.error || create.error}
+              errors={[list.error, create.error]}
               retry={() => void list.refetch()}
             />
             {create.isError && (
@@ -537,8 +616,14 @@ function GuestShell({
                     </p>
                     {canPrompt && (
                       <Button
-                        loading={create.isPending}
-                        onClick={() => create.mutate()}
+                        loading={create.isPending || checking}
+                        disabled={!canSubmit}
+                        title={
+                          !canSubmit
+                            ? t("Waiting for the connection…")
+                            : undefined
+                        }
+                        onClick={createChat}
                       >
                         <Plus size={16} />
                         {t("New chat")}

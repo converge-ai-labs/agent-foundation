@@ -1,3 +1,4 @@
+import { useConnectivity } from "../shell/connection";
 import { useTranslation } from "../i18n";
 import { errorMessage } from "../i18n/error-message";
 import {
@@ -74,6 +75,7 @@ function OwnerAppCard({
     cancel: cancelLink,
     confirmation: linkConfirmation,
   } = useAppLink();
+  const { owns } = useConnectivity();
   const presentation = useQuery({
     queryKey: ["mcp-app", reference],
     queryFn: () =>
@@ -219,7 +221,7 @@ function OwnerAppCard({
       {opened && presentation.isPending && (
         <p role="status">{t("Loading App…")}</p>
       )}
-      {opened && presentation.error && (
+      {opened && presentation.error && !owns(presentation.error) && (
         <div className={styles.status}>
           <p role="alert">{errorMessage(presentation.error, t)}</p>
           <Button

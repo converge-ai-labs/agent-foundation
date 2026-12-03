@@ -10,6 +10,7 @@ import { Check, Copy } from "@phosphor-icons/react";
 import { useTranslation } from "../i18n";
 import type { Schema } from "../transport/client";
 import { useTransport } from "../transport/context";
+import { useReadRecovery } from "../shell/connection";
 import { ImagePreview } from "../shell/image-preview";
 import styles from "../shell/image-preview.module.css";
 import { loadRetainedAttachment } from "./attachment-cache";
@@ -31,6 +32,11 @@ export function RetainedImagePreview({
   const [blob, setBlob] = useState<Blob>();
   const [error, setError] = useState<unknown>();
   const [attempt, setAttempt] = useState(0);
+  useReadRecovery(
+    error,
+    () => setAttempt((value) => value + 1),
+    `${threadId}:${attachment.attachment_id}`,
+  );
   useEffect(() => {
     const controller = new AbortController();
     setBlob(undefined);

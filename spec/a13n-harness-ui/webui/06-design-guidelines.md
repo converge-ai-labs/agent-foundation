@@ -134,6 +134,8 @@ Use concise action labels, including **New**, **Search** and **Goal**. Remove re
 
 Loading, empty, error, disabled and expanded states retain alignment. Refreshes and directory navigation retain existing content without flashing. Empty states align to their owning column. Long names and expanded readers keep actions reachable; compactness never removes recorded information or accessibility.
 
+The [listener connectivity status](04-workbench-interaction.md#listener-connectivity-and-recovery) occupies one consistent shell position, including startup and shared access. Keep the composer usable for editing while its unavailable actions carry a quiet accessible reason. Preserve local faults and scope denials near the affected control; omit redundant sidebar and inline reconnection messages.
+
 ## Implementation Owners
 
 - [Harness theme](../../../frontend/apps/a13n-harness-ui/src/shell/theme.css): tokens, typography, control and overlay treatment.

@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ApiError, result, type Schema } from "../transport/client";
+import { useConnectivity } from "../shell/connection";
 import { useTransport } from "../transport/context";
 import type { ThreadDraft } from "./draft";
 
@@ -21,6 +22,7 @@ export function useStopOperation(
   reconcile: () => void,
 ) {
   const transport = useTransport();
+  const { canSubmit, canSubmitNow, recoveryEpoch, owns } = useConnectivity();
   // Keep the request in the private Thread draft across navigation. A late
   // response belongs to its exact receipt, never to a replacement operation.
   const request =
@@ -32,8 +34,19 @@ export function useStopOperation(
   const operation = useQuery({
     // Each deliberate attempt needs a new observation. Cached running data
     // (or an in-flight read) from before this POST cannot authorize another retry.
-    queryKey: ["thread", threadId, "stop", request?.receipt, request?.attempt],
-    enabled: !!request && request.phase !== "requesting" && !request.outcome,
+    queryKey: [
+      "thread",
+      threadId,
+      "stop",
+      request?.receipt,
+      request?.attempt,
+      recoveryEpoch,
+    ],
+    enabled:
+      canSubmit &&
+      !!request &&
+      request.phase !== "requesting" &&
+      !request.outcome,
     queryFn: async ({ signal }) => {
       const value = await result(
         transport.client.GET("/api/operations/{receipt_id}", {
@@ -52,7 +65,10 @@ export function useStopOperation(
     // Only an explicit, unresolved Stop needs this confirmation fallback. SSE
     // still owns ordinary refreshes; never retry the cancellation POST itself.
     refetchInterval: (query) =>
-      !request || request.phase === "requesting" || request.outcome
+      !canSubmit ||
+      !request ||
+      request.phase === "requesting" ||
+      request.outcome
         ? false
         : query.state.error
           ? 5000
@@ -83,15 +99,17 @@ export function useStopOperation(
     !!request &&
     !request.outcome &&
     ["uncertain", "rejected"].includes(request.phase) &&
+    canSubmit &&
     operation.isSuccess &&
     ["preparing", "running"].includes(operation.data.status);
   const canStop =
+    canSubmit &&
     activity.state !== "inactive" &&
     !!activity.receipt_id &&
     !!activity.available_actions?.includes("cancel") &&
     (!request || retryable);
   const stop = async () => {
-    if (!canStop || !activity.receipt_id) return false;
+    if (!canStop || !canSubmitNow() || !activity.receipt_id) return false;
     // The synchronous latch excludes stale callbacks and two clicks before
     // React commits, including an acknowledgement that resolves immediately.
     if (
@@ -146,8 +164,13 @@ export function useStopOperation(
     stop,
     retryable,
     stopping: !!request && !retryable,
-    observationFailed: !!request && !request.outcome && operation.isError,
+    observationFailed:
+      !!request &&
+      !request.outcome &&
+      operation.isError &&
+      !owns(operation.error),
     refresh: () => {
+      if (!canSubmitNow()) return;
       if (request?.phase !== "requesting") void operation.refetch();
       reconcile();
     },
