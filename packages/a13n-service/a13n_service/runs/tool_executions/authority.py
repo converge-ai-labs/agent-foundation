@@ -217,7 +217,7 @@ class ControlSnapshot:
 async def heartbeat(
     runtime: Runtime, worker_id: str, extend: Collection[str] | None = None
 ) -> tuple[tuple[tuple[str, str], ...], set[str]]:
-    """Observe cancellation and principal authority every tick; lock and extend only due or newly cancelled leases."""
+    """Observe authority for unfinished calls and renew due leases through locally active cleanup."""
     active = {record.execution_id for record in runtime.executions.active}
     if not active:
         return (), set()
@@ -228,20 +228,17 @@ async def heartbeat(
                 select(ToolExecutionRow).where(
                     ToolExecutionRow.worker_id == worker_id,
                     ToolExecutionRow.id.in_(active),
-                    ToolExecutionRow.completed_at.is_(None),
                 )
             )
         )
         if not rows:
             return (), set()
-        runs = {
-            run.id: run
-            for run in await session.scalars(
-                select(RunRow).where(
-                    RunRow.id.in_({row.run_id for row in rows}),
-                )
-            )
-        }
+        unfinished_runs = {row.run_id for row in rows if row.completed_at is None}
+        runs = (
+            {run.id: run for run in await session.scalars(select(RunRow).where(RunRow.id.in_(unfinished_runs)))}
+            if unfinished_runs
+            else {}
+        )
         principals = await execution_principals(
             session, runtime.access, [run for run in runs.values() if run.cancel_requested_at is None]
         )
@@ -250,16 +247,21 @@ async def heartbeat(
     to_cancel: set[str] = set()
     to_extend: set[str] = set()
     for row in rows:
-        run = runs.get(row.run_id)
-        if run is None or row.lease_expires_at is None or row.lease_expires_at <= current:
+        if row.lease_expires_at is None or row.lease_expires_at <= current:
             # Missing renewal is owner loss, not an explicit native cancellation.
             # The worker yields recoverable Shells and cancels only other tools.
             continue
-        revoked = run.cancel_requested_at is not None or isinstance(principals[run.id], ServiceError)
-        if row.cancel_requested_at is not None or revoked:
-            cancel.add((row.thread_id, row.id))
-            if row.cancel_requested_at is None:
-                to_cancel.add(row.id)
+        # Shell publishes its result before releasing native process/output records.
+        # A completed call still needs its cleanup lease, but cannot be cancelled again.
+        if row.completed_at is None:
+            run = runs.get(row.run_id)
+            if run is None:
+                continue
+            revoked = run.cancel_requested_at is not None or isinstance(principals[run.id], ServiceError)
+            if row.cancel_requested_at is not None or revoked:
+                cancel.add((row.thread_id, row.id))
+                if row.cancel_requested_at is None:
+                    to_cancel.add(row.id)
         if extend is None or row.id in extend:
             to_extend.add(row.id)
     write_ids = to_cancel | to_extend
@@ -273,7 +275,6 @@ async def heartbeat(
                 .where(
                     ToolExecutionRow.worker_id == worker_id,
                     ToolExecutionRow.id.in_(write_ids),
-                    ToolExecutionRow.completed_at.is_(None),
                 )
                 .order_by(ToolExecutionRow.id)
                 .with_for_update(skip_locked=True)
@@ -283,10 +284,14 @@ async def heartbeat(
         for row in locked:
             if row.lease_expires_at is None or row.lease_expires_at <= current:
                 continue
-            if row.id in to_cancel:
-                row.cancel_requested_at = row.cancel_requested_at or current
-            if row.cancel_requested_at is not None:
-                cancel.add((row.thread_id, row.id))
+            target = (row.thread_id, row.id)
+            if row.completed_at is not None:
+                cancel.discard(target)
+            else:
+                if row.id in to_cancel:
+                    row.cancel_requested_at = row.cancel_requested_at or current
+                if row.cancel_requested_at is not None:
+                    cancel.add(target)
             # A cancellation request does not release Environment use or permit owner-loss reconciliation.
             if row.id in to_extend:
                 row.lease_expires_at = current + timedelta(seconds=runtime.settings.worker.lease_seconds)

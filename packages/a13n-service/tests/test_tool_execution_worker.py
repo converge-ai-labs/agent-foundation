@@ -422,6 +422,64 @@ async def test_tool_heartbeat_skips_row_locks_when_not_due_and_uses_supervisor_p
         await supervisor_storage.close()
 
 
+async def test_tool_heartbeat_renews_published_shell_during_cleanup(service, scripted_model, runs_kit):
+    from a13n_harness.environment.process_recovery import EnvdProcessState, ShellExecutionState
+    from a13n_harness.environment.retention import EnvironmentOutputPolicy
+    from a13n_service.infra.db import now, transaction
+    from a13n_service.runs.tables import RunRow, ToolExecutionRow
+
+    runtime, lease, _ = await _setup(service, scripted_model, runs_kit)
+    published, finish = asyncio.Event(), asyncio.Event()
+
+    async def operation() -> str:
+        await runtime.executions.checkpoint_shell(
+            ShellExecutionState(
+                mount_name="primary",
+                process=EnvdProcessState(
+                    device_id="dev-original",
+                    session_id="ses-original",
+                    generation=1,
+                    start_operation_id="op-original",
+                    output_policy=EnvironmentOutputPolicy(
+                        max_inline_bytes=1024, max_output_bytes=4096, overflow="retain"
+                    ),
+                ),
+            )
+        )
+        # The native process manager publishes captured output before releasing native records.
+        await runtime.executions.publish_shell_result("captured output")
+        published.set()
+        await finish.wait()
+        return "captured output"
+
+    try:
+        record = await _admit(runtime, lease, operation)
+        await asyncio.wait_for(published.wait(), 5)
+        due = {record.execution_id}
+        assert runtime.executions.active
+        async with transaction(runtime.storage) as session:
+            row = await session.get_one(ToolExecutionRow, record.execution_id)
+            before, completed = row.lease_expires_at, row.completed_at
+            assert before is not None and completed is not None
+            # Cancellation of the origin does not reclassify the saved result or its cleanup.
+            (await session.get_one(RunRow, lease.run_id)).cancel_requested_at = await now(session)
+
+        assert await authority.heartbeat(runtime, lease.worker_id, set()) == ((), set())
+        assert await authority.heartbeat(runtime, "another-worker", due) == ((), set())
+        assert await authority.heartbeat(runtime, lease.worker_id, due) == ((), due)
+        async with transaction(runtime.storage) as session:
+            row = await session.get_one(ToolExecutionRow, record.execution_id)
+            assert row.lease_expires_at > before
+            assert row.completed_at == completed and row.cancel_requested_at is None
+
+        finish.set()
+        await runtime.executions.join()
+        assert await authority.heartbeat(runtime, lease.worker_id, due) == ((), set())
+    finally:
+        finish.set()
+        await runtime.executions.close()
+
+
 async def test_tool_heartbeat_renews_unlocked_sibling_then_retries_skipped_row(service, scripted_model, runs_kit):
     from a13n_service.infra.db import transaction
     from a13n_service.runs.tables import ToolExecutionRow
