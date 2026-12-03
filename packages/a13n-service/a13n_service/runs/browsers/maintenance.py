@@ -74,7 +74,12 @@ class ControlMaintenance:
                     select(BrowserRow)
                     .where(
                         BrowserRow.control != "automation",
-                        BrowserRow.status.not_in(("deleted", "lost", "deleting")),
+                        or_(
+                            BrowserRow.status.not_in(("deleted", "lost", "deleting")),
+                            (BrowserRow.status == "lost")
+                            & (BrowserRow.control == "returning")
+                            & (BrowserRow.failure == "browser_geometry_unconfirmed"),
+                        ),
                         or_(BrowserRow.control_due_at.is_(None), BrowserRow.control_due_at <= current),
                     )
                     .order_by(func.coalesce(BrowserRow.control_due_at, current), BrowserRow.id)

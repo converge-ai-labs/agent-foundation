@@ -60,8 +60,9 @@ class RFB:
     def pointer(self, x, y):
         self.send(struct.pack("!BBHH", 5, 0, x, y))
 
-    def frame(self):
-        self.send(struct.pack("!BBH", 2, 0, 1) + struct.pack("!i", 0))
+    def frame(self, *, resize=False):
+        encodings = (0, -223) if resize else (0,)
+        self.send(struct.pack("!BBH", 2, 0, len(encodings)) + struct.pack(f"!{len(encodings)}i", *encodings))
         self.send(struct.pack("!BBHHHH", 3, 0, 0, 0, min(self.width, 64), min(self.height, 64)))
         while True:
             kind = self.read(1)[0]
@@ -79,18 +80,23 @@ class RFB:
         total = 0
         for _ in range(n):
             _x, _y, w, h, enc = struct.unpack("!HHHHi", self.read(12))
-            assert enc == 0, enc
-            total += len(self.read(w * h * 4))
+            if enc == -223 and resize:
+                self.width, self.height = w, h
+            else:
+                assert enc == 0, enc
+                total += len(self.read(w * h * 4))
         return {"width": self.width, "height": self.height, "pixel_bytes": total}
 
     def closed(self) -> bool:
-        try:
-            self.s.recv(timeout=4)
-            return False
-        except TimeoutError:
-            return False
-        except ConnectionClosed:
-            return True
+        deadline = time.monotonic() + 4
+        while (remaining := deadline - time.monotonic()) > 0:
+            try:
+                self.s.recv(timeout=remaining)
+            except TimeoutError:
+                return False
+            except ConnectionClosed:
+                return True
+        return False
 
     def close(self):
         try:

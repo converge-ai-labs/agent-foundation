@@ -4199,5 +4199,22 @@
   "Large patch · bounded preview": "बड़ा पैच · सीमित पूर्वावलोकन",
   "Long lines are shortened in the preview.": "पूर्वावलोकन में लंबी पंक्तियाँ संक्षिप्त हैं।",
   "Download patch": "पैच डाउनलोड करें",
-  "Includes paired patch lines": "इसमें दूसरी ओर की पैच पंक्तियाँ भी शामिल हैं"
+  "Includes paired patch lines": "इसमें दूसरी ओर की पैच पंक्तियाँ भी शामिल हैं",
+  "Display": "डिस्प्ले",
+  "Auto-fit": "ऑटो-फ़िट",
+  "Page viewport": "पेज व्यूपोर्ट",
+  "Viewer zoom": "व्यूअर ज़ूम",
+  "Resize": "आकार बदलें",
+  "Rotate presets": "प्रीसेट घुमाएँ",
+  "This mode is unavailable on this Host": "इस होस्ट पर यह मोड उपलब्ध नहीं है",
+  "Width": "चौड़ाई",
+  "Height": "ऊँचाई",
+  "Match panel": "पैनल से मिलाएँ",
+  "Resizing…": "आकार बदला जा रहा है…",
+  "Size applied": "आकार लागू हुआ",
+  "Limited by the native browser": "ब्राउज़र की मूल आकार सीमा लागू है",
+  "Does not fit the available desktop": "उपलब्ध डेस्कटॉप में फ़िट नहीं होता",
+  "Resizing is unavailable on this Host": "इस होस्ट पर आकार बदलना उपलब्ध नहीं है",
+  "Startup display size": "स्टार्टअप डिस्प्ले का आकार",
+  "Sets the initial Linux virtual desktop size. Save and restart to apply.": "Linux वर्चुअल डेस्कटॉप का शुरुआती आकार तय करता है। लागू करने के लिए सहेजें और फिर शुरू करें।"
 }

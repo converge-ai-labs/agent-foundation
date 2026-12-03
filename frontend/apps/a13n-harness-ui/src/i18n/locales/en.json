@@ -4199,5 +4199,22 @@
   "Large patch · bounded preview": "Large patch · bounded preview",
   "Long lines are shortened in the preview.": "Long lines are shortened in the preview.",
   "Download patch": "Download patch",
-  "Includes paired patch lines": "Includes paired patch lines"
+  "Includes paired patch lines": "Includes paired patch lines",
+  "Display": "Display",
+  "Auto-fit": "Auto-fit",
+  "Page viewport": "Page viewport",
+  "Viewer zoom": "Viewer zoom",
+  "Resize": "Resize",
+  "Rotate presets": "Rotate presets",
+  "This mode is unavailable on this Host": "This mode is unavailable on this Host",
+  "Width": "Width",
+  "Height": "Height",
+  "Match panel": "Match panel",
+  "Resizing…": "Resizing…",
+  "Size applied": "Size applied",
+  "Limited by the native browser": "Limited by the native browser",
+  "Does not fit the available desktop": "Does not fit the available desktop",
+  "Resizing is unavailable on this Host": "Resizing is unavailable on this Host",
+  "Startup display size": "Startup display size",
+  "Sets the initial Linux virtual desktop size. Save and restart to apply.": "Sets the initial Linux virtual desktop size. Save and restart to apply."
 }

@@ -82,3 +82,5 @@ export {
   type QuantityMessages,
   type QuantityUnitOption,
 } from "./patterns/quantity-input";
+
+export * from "./patterns/browser-display";

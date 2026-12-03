@@ -16,10 +16,17 @@ from urllib.parse import urlencode
 
 import anyio
 from a13n_harness.capabilities.browser.cdp import Chromium
+from a13n_harness.capabilities.browser.geometry import BrowserSize, DisplaySize
 from anyio import to_thread
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
-from a13n_service.providers.browser.definition import BrowserProviderError, LiveBrowser, ViewerGrant
+from a13n_service.providers.browser.definition import (
+    BrowserProviderError,
+    DisplayChangeAuthority,
+    LiveBrowser,
+    ViewerGrant,
+    display_description,
+)
 from a13n_service.providers.environment.desktop_guest import private_directory, publish
 
 
@@ -165,6 +172,27 @@ class SelfHosted(ABC):
                 raise
             return browser
 
+    async def display_geometry(
+        self,
+        state: dict[str, JsonValue],
+        size: DisplaySize | None = None,
+        *,
+        controller: DisplayChangeAuthority | None = None,
+    ) -> tuple[BrowserSize | None, bool]:
+        async with self.running(state) as (allocation, current):
+            if not current.desktop_resize_available:
+                return current.display_size, False
+            request: dict[str, JsonValue] = {
+                "protocol_version": 2,
+                "generation": current.state["viewer_generation"],
+                "operation": "geometry",
+            }
+            if size is not None:
+                request["size"] = size.model_dump()
+                if controller is not None:
+                    request.update(controller.request())
+            return display_description(await self.desktop(allocation, request))
+
     async def ensure_viewer(
         self, state: dict[str, JsonValue], grant_id: str, *, episode: int, expires_at: datetime
     ) -> ViewerGrant:
@@ -251,5 +279,8 @@ class SelfHosted(ABC):
 
 def desktop_result(response: dict) -> dict:
     if "error" in response:
-        raise BrowserProviderError("viewer_operation_failed", certainty="known")
+        error = response["error"]
+        raise BrowserProviderError(
+            "viewer_operation_failed", certainty="unknown" if error == "operation_unconfirmed" else "known"
+        )
     return response["result"]

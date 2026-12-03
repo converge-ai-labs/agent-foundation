@@ -19,6 +19,7 @@ from a13n_harness.capabilities.browser import (
     BrowserTabAction,
 )
 from a13n_harness.capabilities.browser.actions import Action, Clip, Condition
+from a13n_harness.capabilities.browser.geometry import BrowserResizeResult, BrowserSize, DisplaySize, ViewportSize
 from a13n_harness.capabilities.browser.scope import CdpBrowserBackend
 from a13n_harness.tools import current_invocation_scope
 from pydantic import JsonValue
@@ -28,9 +29,9 @@ from sqlalchemy.dialects.postgresql import insert
 from a13n_service.infra.db import transaction
 from a13n_service.infra.errors import ServiceError
 from a13n_service.infra.ids import new_object_id
-from a13n_service.providers.browser.definition import BrowserProviderError
+from a13n_service.providers.browser.definition import BrowserProviderError, ResizableBrowserProvider
 from a13n_service.runs.attempts import Lease
-from a13n_service.runs.browsers import admission, lifecycle
+from a13n_service.runs.browsers import admission, geometry, lifecycle
 from a13n_service.runs.browsers.files import Files
 from a13n_service.runs.browsers.schemas import BrowserBinding
 from a13n_service.runs.browsers.tables import BrowserSelectionRow, BrowserTabRow
@@ -52,6 +53,8 @@ class Backend:
         self.enabled = enabled
         self.native: CdpBrowserBackend | None = None
         self.files: Files | None = None
+        self.display_provider: ResizableBrowserProvider | None = None
+        self.display_state: dict[str, JsonValue] | None = None
         self.lock = asyncio.Lock()
         self.epoch: int | None = None
         self.generation: int | None = None
@@ -65,6 +68,8 @@ class Backend:
         await self.connection.aclose()
         self.native = None
         self.files = None
+        self.display_provider = None
+        self.display_state = None
         self.epoch = None
 
     async def _connect(self, permit: admission.Permit) -> CdpBrowserBackend:
@@ -88,6 +93,8 @@ class Backend:
                             lifecycle.open_provider(self.runtime, selected.account)
                         )
                         browser = await provider.connect(selected.state)
+                        if isinstance(provider, ResizableBrowserProvider):
+                            self.display_provider, self.display_state = provider, selected.state
                         if self.runtime.registry.get("browser", selected.account.type).supports_files:
                             self.files = Files(
                                 self.runtime,
@@ -213,13 +220,20 @@ class Backend:
         self.selected, self.epoch = selected, permit.epoch
 
     async def _call[T](
-        self, tool: str, call: Callable[[CdpBrowserBackend], Awaitable[T]], *, inventory: bool = False
+        self,
+        tool: str,
+        call: Callable[[CdpBrowserBackend], Awaitable[T]],
+        *,
+        inventory: bool = False,
+        browser_wide: bool = False,
     ) -> T:
         if tool not in self.enabled:
             raise BrowserError("This browser tool is disabled for the Agent.")
         async with self.lock:
             try:
-                permit = await admission.admit(self.runtime, self.lease, self.binding, inventory=inventory)
+                permit = await admission.admit(
+                    self.runtime, self.lease, self.binding, inventory=inventory, browser_wide=browser_wide
+                )
             except ServiceError as error:
                 raise BrowserError(f"Browser access refused ({error.code}).") from None
             known = True
@@ -294,6 +308,56 @@ class Backend:
                             await self._save(native, permit)
                     if known:
                         await admission.settle(self.runtime, permit)
+
+    async def resize_viewport(self, size: ViewportSize) -> BrowserResizeResult:
+        async def resize(native: CdpBrowserBackend) -> BrowserResizeResult:
+            provider, state = self.display_provider, self.display_state
+            dispatched = False
+
+            def writing() -> None:
+                nonlocal dispatched
+                dispatched = True
+
+            async def set_display(request: DisplaySize) -> BrowserSize:
+                assert provider is not None and state is not None
+                writing()
+                measured, resize_available = await provider.display_geometry(state, request)
+                if not resize_available or measured is None:
+                    raise BrowserError("The display resize outcome is unknown.", dispatch="unknown")
+                return measured
+
+            try:
+                page = native.page
+                display, available = (
+                    (await provider.display_geometry(state))
+                    if provider is not None and state is not None
+                    else (None, False)
+                )
+                if display is None:
+                    return BrowserResizeResult(
+                        status="unsupported", requested=size, actual=await native.browser.viewport(page)
+                    )
+                async with page.lock:
+                    result = await geometry.resize_viewport(
+                        native.browser,
+                        page,
+                        size,
+                        display,
+                        set_display if available else None,
+                        authorize_write=writing,
+                    )
+            except (BrowserError, BrowserProviderError, TimeoutError, OSError) as error:
+                if not dispatched:
+                    raise BrowserError("The browser geometry is unavailable. No resize was dispatched.") from error
+                raise
+            async with transaction(self.runtime.storage) as session:
+                row = await lifecycle.find(session, self.lease.workspace_id, self.binding.browser_id, lock=True)
+                if row.generation != self.generation or row.status != "ready":
+                    raise BrowserError("The browser runtime changed. Observe again before acting.")
+                geometry.record(row, result.display, available, changed=result.reobserve)
+            return result
+
+        return await self._call("resize", resize, browser_wide=True)
 
     async def observe(self, query: BrowserQuery | None = None) -> BrowserObservation:
         return await self._call("observe", lambda native: native.observe(query))

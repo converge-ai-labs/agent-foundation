@@ -10,6 +10,10 @@ Script and protocol commands expire element and screenshot refs, including on fa
 Screenshots reach you as images when the runner returns; end the feed after a capture whose image decides the next step.
 </browser-screenshot>
 
+<browser-resize>
+`browser_resize` changes the selected page's native CSS viewport, without device emulation. Use the measured actual size, which may be limited by Chromium or the display. If the result requires re-observation, get a fresh browser_observe before acting and a new screenshot before visual actions.
+</browser-resize>
+
 <!-- reference -->
 
 <best-practices>

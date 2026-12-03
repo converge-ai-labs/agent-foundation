@@ -223,9 +223,15 @@ async def content(
             + target
             + ". Check current Computer admission; another takeover may already be active"
         )
+        geometry = ""
+        if entry.kind == "browser_handback" and isinstance(size := entry.input.get("display_size"), dict):
+            geometry = f" Final desktop: {size['width']}x{size['height']} pixels."
         return (
             TextContent(
-                hint + ". Observe afresh and make a new model decision before acting. No blocked action was replayed.",
+                hint
+                + "."
+                + geometry
+                + " Observe afresh and make a new model decision before acting. No blocked action was replayed.",
                 metadata={"source_id": entry.id, "display": False},
             ),
         )

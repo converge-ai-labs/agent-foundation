@@ -5,11 +5,15 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import secrets
 import stat
 import tempfile
+from collections.abc import Callable
 from contextlib import AsyncExitStack
 from pathlib import Path
+
+from a13n_harness.capabilities.browser.randr import RandrDisplay
 
 from a13n_harness_ui.browser_auth import vnc_passwords, write_private, xauthority
 from a13n_harness_ui.browser_setup import VncExecutable
@@ -198,7 +202,7 @@ FIXED_DESKTOP = (1366, 1024)
 class VncDesktop:
     """One private graphical session; browser processes and access belong to the Host."""
 
-    def __init__(self, desktop: VncExecutable) -> None:
+    def __init__(self, desktop: VncExecutable, size: tuple[int, int] = FIXED_DESKTOP) -> None:
         self.desktop = desktop
         self.resources = AsyncExitStack()
         self.env: dict[str, str] = {}
@@ -207,8 +211,9 @@ class VncDesktop:
         self.readonly_socket = ""
         self.password_file: Path | None = None
         self.password = self.readonly_password = ""
-        self.display_output = ""
-        self.display_modes: set[str] = set()
+        self.size = size
+        self.randr_display = RandrDisplay(self.randr)
+        self.wayland_output = ""
         self.processes: list[tuple[asyncio.subprocess.Process, str]] = []
 
     @property
@@ -217,7 +222,7 @@ class VncDesktop:
 
     @property
     def resize_available(self) -> bool:
-        return self.desktop.xrandr is not None
+        return self.desktop.xrandr is not None or bool(self.wayland_output)
 
     @property
     def window_manager(self) -> bool:
@@ -249,7 +254,7 @@ class VncDesktop:
 
         self.control_socket = str(Path(temporary) / "desktop.sock")
         if self.desktop.kind == "wayvnc":
-            self.env, processes = await wayland(self.desktop, Path(temporary), self.resources, FIXED_DESKTOP)
+            self.env, processes = await wayland(self.desktop, Path(temporary), self.resources, self.size)
             self.readonly_socket = str(Path(temporary) / "readonly.sock")
         else:
             authority = Path(temporary) / "Xauthority"
@@ -265,7 +270,7 @@ class VncDesktop:
                 "-s",
                 "0",
                 "-geometry",
-                f"{FIXED_DESKTOP[0]}x{FIXED_DESKTOP[1]}",
+                f"{self.size[0]}x{self.size[1]}",
                 "-depth",
                 "24",
                 "-rfbport",
@@ -298,7 +303,7 @@ class VncDesktop:
                     "1",
                     "-screen",
                     "0",
-                    f"{FIXED_DESKTOP[0]}x{FIXED_DESKTOP[1]}x24",
+                    f"{self.size[0]}x{self.size[1]}x24",
                     "-nolisten",
                     "tcp",
                     "-auth",
@@ -341,13 +346,26 @@ class VncDesktop:
                 self.resources.push_async_callback(terminate, vnc)
                 await wait_socket(Path(self.control_socket), vnc)
                 processes.append((vnc, "The x11vnc server"))
-        if self.desktop.xrandr:
+        if self.wayland:
+            outputs = await sway_request(self.env, 3)
+            if isinstance(outputs, list):
+                self.wayland_output = next(
+                    (
+                        item["name"]
+                        for item in outputs
+                        if isinstance(item, dict)
+                        and item.get("active")
+                        and isinstance(item.get("name"), str)
+                        and re.fullmatch(r"HEADLESS-[0-9]+", item["name"])
+                    ),
+                    "",
+                )
+            if self.wayland_output:
+                self.size = await self.measure()
+        elif self.desktop.xrandr:
             try:
-                outputs = (await self.randr("--query")).splitlines()
-                self.display_output = next((line.split()[0] for line in outputs if " connected" in line), "")
+                self.size = await self.randr_display.measure()
             except (RuntimeError, OSError, TimeoutError):
-                self.display_output = ""
-            if not self.display_output:
                 self.desktop = self.desktop.model_copy(update={"xrandr": None})
         manager = None
         if self.desktop.window_manager:
@@ -372,28 +390,45 @@ class VncDesktop:
             raise RuntimeError("The virtual desktop could not resize.")
         return output.decode(errors="replace")
 
-    async def resize(self, width: int, height: int) -> None:
-        if self.desktop.xrandr is None:
-            if width > FIXED_DESKTOP[0] or height > FIXED_DESKTOP[1]:
+    async def measure(self) -> tuple[int, int]:
+        if self.wayland_output:
+            outputs = await sway_request(self.env, 3)
+            if isinstance(outputs, list):
+                for item in outputs:
+                    if isinstance(item, dict) and item.get("name") == self.wayland_output:
+                        if isinstance(mode := item.get("current_mode"), dict):
+                            return int(mode["width"]), int(mode["height"])
+            raise RuntimeError("The compositor did not report the active display size.")
+        if self.desktop.xrandr:
+            return await self.randr_display.measure()
+        return self.size
+
+    async def resize(self, width: int, height: int, *, authorize_write: Callable[[], None] | None = None) -> None:
+        if not self.resize_available:
+            if width > self.size[0] or height > self.size[1]:
                 raise RuntimeError("The browser window exceeds the fixed desktop size.")
             return
         if not 32 <= width <= 4096 or not 32 <= height <= 4096:
             raise RuntimeError("Unsupported desktop size.")
-        mode = f"a13n-{width}x{height}"
-        if mode not in self.display_modes:
-            clock = (width + 24) * (height + 3) * 60 / 1_000_000
-            await self.randr(
-                "--newmode",
-                mode,
-                f"{clock:.6f}",
-                *(
-                    str(n)
-                    for n in (width, width + 8, width + 16, width + 24, height, height + 1, height + 2, height + 3)
-                ),
-            )
-            await self.randr("--addmode", self.display_output, mode)
-            self.display_modes.add(mode)
-        await self.randr("--output", self.display_output, "--mode", mode)
+        if self.wayland_output:
+            if await self.measure() != (width, height):
+                if authorize_write is not None:
+                    authorize_write()
+                response = await sway_request(
+                    self.env, 0, f"output {self.wayland_output} mode --custom {width}x{height}".encode()
+                )
+                if (
+                    not isinstance(response, list)
+                    or not response
+                    or any(not isinstance(item, dict) or item.get("success") is not True for item in response)
+                ):
+                    raise RuntimeError("The compositor refused the virtual desktop size.")
+                async with asyncio.timeout(2):
+                    while await self.measure() != (width, height):
+                        await asyncio.sleep(0.05)
+            self.size = width, height
+        else:
+            self.size = await self.randr_display.resize(width, height, authorize_write=authorize_write)
 
     async def settle_input(self) -> None:
         await self.rotate_passwords()

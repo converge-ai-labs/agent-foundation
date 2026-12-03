@@ -168,6 +168,14 @@ Credential rotation retains backend identity. Backend/account identity changes f
 
 Managed providers advertise file transfer only when they can stage authorized bytes in a private upload area and read completed tracked download identities without accepting arbitrary host/profile paths. Service `browser_files` uploads accept `asset:<asset_id>` references in `paths`: each asset must be unretired, readable in the Run's workspace and within its frozen authority and object size limit. Service stages the bytes, then applies the observed file-input reference under ordinary target/generation admission. Download inspection follows the same tab scope and publishes completed tracked downloads as workspace assets under Run `write` authority. Repeated inspection of the same Browser generation/download identity reuses one canonical publication across principals and concurrent calls, independently of the originating Run's lifetime; results expose asset IDs and metadata, never supplier paths. External CDP and unsupported providers refuse file transfer. Browser and Environment filesystems are independent; Harness UI's host-path semantics are unchanged.
 
+## Managed display geometry
+
+The Browser resource reports a measured `display_size`, `desktop_resize_available`, and a `geometry_revision` independent of general observation invalidation and resource version. Measurements belong to the current runtime generation; unmeasured dimensions are null. Retained runtimes and suppliers without the capability continue to work with display resizing disabled. Self-hosted Browser runtimes use private TigerVNC with RandR when available. The Browser image disables TigerVNC’s TCP listener, leaves its Unix listener private and unused, and enables RandR notices on its separate, per-grant x11vnc viewer; Environment desktop guests do not opt in. Kubernetes recipes can set `width` and `height` at creation.
+
+`POST /browsers/{id}/geometry` accepts the current `generation`, `episode`, `mode` (`desktop` or `viewport`), and `size`. The authenticated controller needs an active viewer grant and control lease. Desktop mode changes the framebuffer exactly and maximizes the selected window when there is one. Viewport mode requires a selected page and uses its actual native CSS viewport, fitting a dynamic desktop to the settled window. Other windows do not constrain a human shrink. The response reports measured dimensions and fit status. A short transaction admits the operation and publication is fenced to its claim and generation. Guest resize verifies native grant identity and deadline and serializes against revocation. An unconfirmed human geometry operation leaves the allocation unavailable for automation.
+
+A worker `browser_resize` borrows the frozen selected page and an exclusive Browser permit through ordinary call admission. It may only grow the desktop. An unknown operation remains unsettled; later owners invalidate page references via the observation epoch. Handback includes the latest verified desktop dimensions when available. The Console viewer keeps local zoom separate from remote geometry. The control endpoint has no MCP admission.
+
 ## API and runtime
 
 All paths below are relative to `/api/v1` and use [API scope and preconditions](10-api.md).
@@ -186,6 +194,7 @@ All paths below are relative to `/api/v1` and use [API scope and preconditions](
 | `POST /browsers/{id}/renew`           | Current controller with `run`; generation, episode and optional lease duration; DB-only keepalive, no `If-Match` |
 | `POST /browsers/{id}/handback`        | Authorized browser control, Browser `If-Match`; explicit transition                                              |
 | `POST /browsers/{id}/viewer`          | Authorized controller; sensitive protocol, connection credentials, expiry and episode with `no-store`            |
+| `POST /browsers/{id}/geometry`        | Change measured geometry during the current controller’s episode                                                 |
 | `WS /browsers/{id}/viewer/ws`         | Current self-hosted input grant and controller authority; same-origin binary relay                               |
 
 Metadata and lifecycle management routes have explicit external MCP admission. Takeover, renewal, handback and viewer access remain direct HTTP control operations. Browser resources have no internal platform-operation admission. Provider accounts use the existing resource CRUD and credential rules under `/browser-providers`.

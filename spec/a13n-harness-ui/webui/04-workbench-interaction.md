@@ -289,3 +289,5 @@ Debug mode is a per-browser presentation preference, off by default, toggled fro
 ## Host Browser Drawer
 
 The [Host Browser](../11-browser.md) shares the supporting panel with Files and Changes (resizable right panel in Side by side; full width in Tabs). It displays the remote browser desktop, defaults to read-only, and offers explicit **Take control** and **Hand back to Agent** actions; closing its tab detaches viewing without ending the Host browser or Agent Run.
+
+**Display** shows the measured desktop and page viewport, and provides local viewer zoom. The painted controller can resize in supported modes. **Match panel** applies the panel size once; **Auto-fit** is opt-in for the current control episode.

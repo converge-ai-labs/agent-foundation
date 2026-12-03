@@ -9,20 +9,16 @@ import {
   Menu,
   MenuTrigger,
   MenuPopup,
-  MenuSub,
-  MenuSubTrigger,
-  MenuSubPopup,
-  MenuRadioGroup,
-  MenuRadioItem,
+  BrowserDisplay,
+  type DisplaySize,
+  type ResizeMode,
 } from "a13n-ui";
 import {
   ArrowClockwise,
-  Devices,
   DotsThree,
   HandArrowDown,
   HandArrowUp,
   LockSimple,
-  MagnifyingGlassPlus,
   Monitor,
   Pause,
   Play,
@@ -42,10 +38,12 @@ export function BrowserPanel({
   fullControl: boolean;
 }) {
   const { t } = useTranslation();
-  const { client } = useTransport();
+  const { client, realtime } = useTransport();
   const queries = useQueryClient();
   const [pending, setPending] = useState("");
   const busy = !!pending;
+  const displayPanel = useRef<HTMLDivElement>(null);
+  const [displayPainted, setDisplayPainted] = useState(false);
   const [scale, setScale] = useState<BrowserScale>("fit");
   const [now, setNow] = useState(() => Date.now());
   const lastRenewal = useRef(0);
@@ -62,6 +60,8 @@ export function BrowserPanel({
     threadId: string;
     binding: string;
     token: string;
+    episode?: number;
+    runtime?: string;
   } | null>(null);
   const state = useQuery({
     queryKey: ["browser", threadId],
@@ -73,16 +73,43 @@ export function BrowserPanel({
           signal,
         }),
       ),
-    refetchInterval: 2000,
-    staleTime: 2000,
+    staleTime: Infinity,
     retry: false,
   });
+  useEffect(() => {
+    if (!foreground || !threadId || !fullControl || !realtime) return;
+    return realtime.subscribe({
+      stream: "browser",
+      root: threadId,
+      cursor: () => undefined,
+      state: () => {},
+      receive: (value) => {
+        const frame = value as Schema<"BrowserStateFrame">;
+        if (frame.kind !== "browser_state") return;
+        void queries.cancelQueries({ queryKey: ["browser", threadId] });
+        queries.setQueryData<Schema<"BrowserState">>(
+          ["browser", threadId],
+          (current) =>
+            current &&
+            current.session_id === frame.state.session_id &&
+            ((current.control_episode ?? 0) >
+              (frame.state.control_episode ?? 0) ||
+              (current.geometry_revision ?? 0) >
+                (frame.state.geometry_revision ?? 0))
+              ? current
+              : frame.state,
+        );
+      },
+    });
+  }, [foreground, fullControl, queries, realtime, threadId]);
   const session = state.data;
   const controlToken =
     foreground &&
     authority &&
     authority.threadId === threadId &&
-    authority.binding === session?.session_id
+    authority.binding === session?.session_id &&
+    authority.episode === session.control_episode &&
+    authority.runtime === session.runtime_generation
       ? authority.token
       : "";
   const refresh = () => queries.invalidateQueries({ queryKey: ["browser"] });
@@ -158,6 +185,8 @@ export function BrowserPanel({
             threadId,
             binding: value.state.session_id!,
             token: value.control_token,
+            episode: value.state.control_episode,
+            runtime: value.state.runtime_generation,
           });
       }
       if (kind === "handback") {
@@ -180,31 +209,38 @@ export function BrowserPanel({
       setPending("");
     }
   };
-  const changeViewport = async (
-    preset: Schema<"BrowserViewportRequest">["preset"],
-  ) => {
-    if (!threadId || !session?.session_id || !controlToken || busy) return;
-    setPending("viewport");
-    setError(null);
-    await queries.cancelQueries({ queryKey: ["browser", threadId] });
-    try {
-      const value = await result(
-        client.POST("/api/threads/{thread_id}/browser/viewport", {
-          params: { path: { thread_id: threadId } },
-          body: {
-            session_id: session.session_id,
-            control_token: controlToken,
-            preset,
-          },
-        }),
-      );
-      queries.setQueryData(["browser", threadId], value);
-    } catch (cause) {
-      setError({ cause });
-      void refresh();
-    } finally {
-      setPending("");
-    }
+  const changeGeometry = async (mode: ResizeMode, size: DisplaySize) => {
+    if (
+      !canConnect() ||
+      !threadId ||
+      !session?.session_id ||
+      !session.runtime_generation ||
+      !controlToken
+    )
+      throw new Error(t("Take control to resize the page"));
+    const value = await result(
+      client.POST("/api/threads/{thread_id}/browser/geometry", {
+        params: { path: { thread_id: threadId } },
+        body: {
+          mode,
+          size,
+          session_id: session.session_id,
+          control_token: controlToken,
+          control_episode: session.control_episode ?? 0,
+          runtime_generation: session.runtime_generation,
+        },
+      }),
+    );
+    queries.setQueryData<Schema<"BrowserState">>(
+      ["browser", threadId],
+      (current) =>
+        current?.control_episode !== session.control_episode ||
+        current?.runtime_generation !== session.runtime_generation ||
+        (current?.geometry_revision ?? 0) > (value.state.geometry_revision ?? 0)
+          ? current
+          : value.state,
+    );
+    return value.result;
   };
   useEffect(
     () =>
@@ -277,10 +313,10 @@ export function BrowserPanel({
           ? "Hand back to Agent"
           : "Take control",
   );
-  const canResize = !busy && !!controlToken && !!session?.resize_available;
-  const viewport = session?.viewports?.find(
-    (item) => item.preset === session.viewport,
-  );
+  const activeDisplayEpisode =
+    human && controlToken && !busy && seconds !== 0
+      ? `${session.runtime_generation}:${session.control_episode}:${controlToken}`
+      : undefined;
   const actions = ready ? (
     <>
       <Button
@@ -340,6 +376,20 @@ export function BrowserPanel({
       >
         <ArrowClockwise />
       </Button>
+      <BrowserDisplay
+        t={t}
+        panel={displayPanel}
+        episode={activeDisplayEpisode}
+        painted={displayPainted}
+        desktop={session.display_size}
+        viewport={session.page_viewport}
+        canResizeDesktop={!!session.resize_available}
+        canResizeViewport={!!session.viewport_resize_available}
+        scale={scale}
+        onScale={setScale}
+        onResize={changeGeometry}
+        describeError={(cause) => errorMessage(cause, t)}
+      />
       <Menu>
         <MenuTrigger
           render={<Button size="icon-sm" variant="ghost" />}
@@ -353,64 +403,6 @@ export function BrowserPanel({
             <X />
             {t("Close conversation tabs")}
           </MenuItem>
-          <MenuSub>
-            <MenuSubTrigger>
-              <MagnifyingGlassPlus />
-              {t("Zoom")}
-              <span className={styles.menuValue}>
-                {scale === "fit" ? t("Fit") : `${scale}%`}
-              </span>
-            </MenuSubTrigger>
-            <MenuSubPopup>
-              <MenuRadioGroup
-                value={scale}
-                onValueChange={(value) => setScale(value as BrowserScale)}
-              >
-                <MenuRadioItem value="fit">{t("Fit to panel")}</MenuRadioItem>
-                {(["50", "75", "100", "125", "150", "200"] as const).map(
-                  (value) => (
-                    <MenuRadioItem key={value} value={value}>
-                      {value}%
-                    </MenuRadioItem>
-                  ),
-                )}
-              </MenuRadioGroup>
-            </MenuSubPopup>
-          </MenuSub>
-          <MenuSub>
-            <MenuSubTrigger
-              disabled={!canResize}
-              title={
-                canResize
-                  ? t("Resize the page")
-                  : !session.resize_available
-                    ? t("Viewport resizing is unavailable on this Host")
-                    : t("Take control to resize the page")
-              }
-            >
-              <Devices />
-              {t("Viewport")}
-              <span className={styles.menuValue}>
-                {viewport && t(viewport.label)}
-              </span>
-            </MenuSubTrigger>
-            <MenuSubPopup>
-              <MenuRadioGroup
-                value={session.viewport}
-                onValueChange={(value) =>
-                  void changeViewport(
-                    value as Schema<"BrowserViewportRequest">["preset"],
-                  )
-                }
-              >
-                {(session.viewports ?? []).map((item) => (
-                  <MenuRadioItem key={item.preset} value={item.preset}>
-                    {t(item.label)} ({item.width} × {item.height})
-                  </MenuRadioItem>
-                ))}
-              </MenuRadioGroup>
-            </MenuSubPopup>
-          </MenuSub>
         </MenuPopup>
       </Menu>
     </>
@@ -461,6 +453,8 @@ export function BrowserPanel({
             }
             onReconnectControl={() => void command("take-control")}
             onControlActivity={renewControl}
+            panel={displayPanel}
+            onControlPainted={setDisplayPainted}
             scale={scale}
             actions={actions}
           />

@@ -17,6 +17,7 @@ from a13n_harness.tools.metadata import HARNESS_TOOL_METADATA_KEY, HarnessToolMe
 from a13n_harness.toolsets._instructions import InstructionFunctionToolset, section, tool_guidance
 
 from .actions import Action, Clip, Condition, ElementCondition, Ref, Visual
+from .geometry import BrowserResizeResult, BrowserSize, ViewportHeight, ViewportSize, ViewportWidth
 
 if TYPE_CHECKING:
     from a13n_harness.toolsets.codeact import CodeActToolPolicy
@@ -27,6 +28,7 @@ _BROWSER_GUIDANCE = tool_guidance(
     section("browser", "essential-rules"),
     section("browser", "browser-script", any_of=("browser_js", "browser_cdp")),
     section("browser", "browser-screenshot", all_of=("browser_screenshot",)),
+    section("browser", "browser-resize", all_of=("browser_resize",)),
     section("browser", "best-practices", reference=True),
     *(
         section("browser", name.replace("_", "-"), all_of=(name,), reference=True)
@@ -83,6 +85,7 @@ class BrowserObservation:
     text: str
     revision: str
     elements: tuple[BrowserElement, ...]
+    viewport: BrowserSize | None = None
 
 
 type BrowserReadKind = Literal["text", "links", "tables", "forms"]
@@ -155,6 +158,13 @@ class BrowserBackend(Protocol):
     async def wait_for_handback(self) -> None: ...
 
 
+@runtime_checkable
+class BrowserViewportBackend(Protocol):
+    """Optional Host extension for changing the selected page's native CSS viewport."""
+
+    async def resize_viewport(self, size: ViewportSize) -> BrowserResizeResult: ...
+
+
 BROWSER_USE_CAPABILITY_ID = "a13n.browser-use"
 
 
@@ -188,6 +198,7 @@ class BrowserUseCapability(AbstractCapability[AgentContext]):
             "screenshot",
             "js",
             "cdp",
+            "resize",
         }:
             raise ValueError("Unknown browser tool key.")
         self.enabled_tools = enabled_tools
@@ -342,7 +353,32 @@ class BrowserUseCapability(AbstractCapability[AgentContext]):
                     line = lines[item.line]
                     indent = len(line) - len(line.lstrip())
                     lines[item.line] = line[:indent] + f"[{element_ref}] " + line[indent:]
+            if observation.viewport is not None:
+                lines.insert(0, f"Page viewport: {observation.viewport.width} x {observation.viewport.height} CSS px.")
             return "\n".join(lines)
+
+        if isinstance(backend, BrowserViewportBackend):
+
+            @tools.tool_plain(metadata=metadata("resize"))
+            async def browser_resize(width: ViewportWidth, height: ViewportHeight) -> BrowserResizeResult | str:
+                """Resize the selected page's native CSS viewport. No device emulation.
+                Read the measured actual size; native limits can clamp it. If reobserve is true, observe before acting.
+                """
+                try:
+                    result = await backend.resize_viewport(ViewportSize(width=width, height=height))
+                except BrowserHumanControl:
+                    return await handback()
+                except BrowserError as exc:
+                    if exc.dispatch != "not_dispatched":
+                        self._revision = ""
+                        self._references.clear()
+                        self._screenshot = None
+                    return str(exc)
+                if result.reobserve:
+                    self._revision = ""
+                    self._references.clear()
+                    self._screenshot = None
+                return result
 
         @tools.tool_plain(metadata=metadata("read", True))
         async def browser_read(
@@ -538,7 +574,10 @@ __all__ = [
     "BrowserHumanControl",
     "BrowserObservation",
     "BrowserQuery",
+    "BrowserResizeResult",
+    "BrowserSize",
     "BrowserTab",
     "BrowserTabAction",
     "BrowserUseCapability",
+    "BrowserViewportBackend",
 ]

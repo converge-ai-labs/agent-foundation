@@ -4,13 +4,15 @@ from fastapi import APIRouter, Request, Response
 
 from a13n_service.app_provenance import AppIdFilter
 from a13n_service.infra.http import IfMatch, PageLimit, tagged
-from a13n_service.runs.browsers import control, service, viewer
+from a13n_service.runs.browsers import control, geometry, service, viewer
 from a13n_service.runs.browsers.schemas import (
     Browser,
     BrowserAttach,
     BrowserBinding,
     BrowserCreate,
     BrowserPage,
+    GeometryChange,
+    GeometryResult,
     RenewControl,
     Takeover,
     Viewer,
@@ -152,3 +154,15 @@ async def browser_viewer(
 ) -> Viewer:
     response.headers["Cache-Control"] = "no-store"
     return viewer.public_viewer(request, browser_id, await control.viewer(runtime, actor, workspace_id, browser_id))
+
+
+@router.post("/browsers/{browser_id}/geometry", openapi_extra={"x-a13n-mcp": False})
+async def change_browser_geometry(
+    runtime: CurrentRuntime,
+    workspace_id: WorkspaceId,
+    actor: Actor,
+    browser_id: str,
+    body: GeometryChange,
+) -> GeometryResult:
+    """Resize the managed browser during the current human control episode."""
+    return await geometry.human_geometry(runtime, actor, workspace_id, browser_id, body)

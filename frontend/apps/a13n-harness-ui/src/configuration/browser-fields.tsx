@@ -1,11 +1,18 @@
 import { useTranslation } from "../i18n";
 import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Button, Tooltip, TooltipPopup, TooltipTrigger } from "a13n-ui";
+import {
+  Button,
+  Tooltip,
+  TooltipPopup,
+  TooltipTrigger,
+  validDisplaySize,
+} from "a13n-ui";
 import { ArrowClockwise } from "@phosphor-icons/react";
 import {
   SettingsChoice as ChoiceField,
   SettingsSection,
+  SettingsRow,
 } from "../shell/settings";
 import { useTransport } from "../transport/context";
 import { result } from "../transport/client";
@@ -132,6 +139,7 @@ export function BrowserFields({
           },
         ]}
       />
+      {!mac && <StartupDisplaySize source={source} onChange={onChange} />}
       {active && (
         <div className={styles.configuration}>
           {setup?.supported === false ? (
@@ -252,5 +260,81 @@ function ExecutableField({
         />
       )}
     </div>
+  );
+}
+
+function StartupDisplaySize({
+  source,
+  onChange,
+}: {
+  source: string;
+  onChange: (source: string) => void;
+}) {
+  const { t } = useTranslation();
+  const size = readDocument(source)?.getIn(
+    ["browser", "default_display_size"],
+    true,
+  );
+  const width = size
+    ? readDocument(source)?.getIn(["browser", "default_display_size", "width"])
+    : undefined;
+  const height = size
+    ? readDocument(source)?.getIn(["browser", "default_display_size", "height"])
+    : undefined;
+  const [draft, setDraft] = useState({
+    width: String(width ?? ""),
+    height: String(height ?? ""),
+  });
+  useEffect(
+    () =>
+      setDraft({ width: String(width ?? ""), height: String(height ?? "") }),
+    [width, height],
+  );
+  const next = { width: Number(draft.width), height: Number(draft.height) };
+  const valid = validDisplaySize("desktop", next);
+  const save = (value: typeof next | null) =>
+    onChange(
+      updateDocument(source, ["browser", "default_display_size"], value),
+    );
+  return (
+    <SettingsRow
+      label={t("Startup display size")}
+      description={t(
+        "Sets the initial Linux virtual desktop size. Save and restart to apply.",
+      )}
+    >
+      <div className="flex flex-wrap items-end gap-1.5">
+        {(["width", "height"] as const).map((field) => (
+          <label className="space-y-1 text-xs" key={field}>
+            <span>{t(field === "width" ? "Width" : "Height")}</span>
+            <input
+              type="number"
+              min={320}
+              max={field === "width" ? 3840 : 2160}
+              step={2}
+              value={draft[field]}
+              className="block w-20 rounded-md border bg-background px-2 py-1 tabular-nums"
+              placeholder={field === "width" ? "1366" : "1024"}
+              onChange={(event) =>
+                setDraft({ ...draft, [field]: event.target.value })
+              }
+            />
+          </label>
+        ))}
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={!valid || (next.width === width && next.height === height)}
+          onClick={() => save(next)}
+        >
+          {t("Apply")}
+        </Button>
+        {size != null && (
+          <Button size="sm" variant="ghost" onClick={() => save(null)}>
+            {t("Reset to default")}
+          </Button>
+        )}
+      </div>
+    </SettingsRow>
   );
 }

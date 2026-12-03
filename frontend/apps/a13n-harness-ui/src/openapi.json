@@ -2966,6 +2966,55 @@
         }
       }
     },
+    "/api/threads/{thread_id}/browser/geometry": {
+      "post": {
+        "summary": "Change Browser Geometry",
+        "operationId": "change_browser_geometry_api_threads__thread_id__browser_geometry_post",
+        "parameters": [
+          {
+            "name": "thread_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Thread Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrowserGeometryChange"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BrowserGeometryRequest"
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/threads/{thread_id}/browser/close": {
       "post": {
         "summary": "Close Browser Pages",
@@ -13972,6 +14021,16 @@
               }
             ],
             "title": "Vnc Executable"
+          },
+          "default_display_size": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DisplaySize"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "additionalProperties": {
@@ -14027,6 +14086,23 @@
         ],
         "title": "BrowserExecutable"
       },
+      "BrowserGeometryChange": {
+        "properties": {
+          "result": {
+            "$ref": "#/components/schemas/BrowserResizeResult"
+          },
+          "state": {
+            "$ref": "#/components/schemas/BrowserState"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "result",
+          "state"
+        ],
+        "title": "BrowserGeometryChange"
+      },
       "BrowserInstallStep": {
         "properties": {
           "title": {
@@ -14047,13 +14123,13 @@
         "title": "BrowserInstallStep"
       },
       "BrowserPlatform": {
-        "type": "string",
         "enum": [
           "linux",
           "macos",
           "windows",
           "other"
-        ]
+        ],
+        "type": "string"
       },
       "BrowserPreset": {
         "enum": [
@@ -14105,6 +14181,55 @@
           "detail"
         ],
         "title": "BrowserRequirement"
+      },
+      "BrowserResizeResult": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "clamped",
+              "cannot_fit",
+              "unsupported"
+            ],
+            "title": "Status"
+          },
+          "requested": {
+            "$ref": "#/components/schemas/BrowserSize"
+          },
+          "actual": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BrowserSize"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "display": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BrowserSize"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reobserve": {
+            "type": "boolean",
+            "title": "Reobserve",
+            "default": false
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "status",
+          "requested"
+        ],
+        "title": "BrowserResizeResult"
       },
       "BrowserRuntimeState": {
         "properties": {
@@ -14248,18 +14373,40 @@
         ],
         "title": "BrowserSetup"
       },
+      "BrowserSize": {
+        "additionalProperties": false,
+        "properties": {
+          "width": {
+            "exclusiveMinimum": 0,
+            "title": "Width",
+            "type": "integer"
+          },
+          "height": {
+            "exclusiveMinimum": 0,
+            "title": "Height",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "width",
+          "height"
+        ],
+        "title": "BrowserSize",
+        "type": "object"
+      },
       "BrowserState": {
+        "additionalProperties": false,
         "properties": {
           "platform": {
             "$ref": "#/components/schemas/BrowserPlatform"
           },
           "session_id": {
-            "type": "string",
+            "default": "",
             "title": "Session Id",
-            "default": ""
+            "type": "string"
           },
           "status": {
-            "type": "string",
+            "default": "disabled",
             "enum": [
               "disabled",
               "starting",
@@ -14269,26 +14416,26 @@
               "failed"
             ],
             "title": "Status",
-            "default": "disabled"
+            "type": "string"
           },
           "page_count": {
-            "type": "integer",
+            "default": 0,
             "title": "Page Count",
-            "default": 0
+            "type": "integer"
           },
           "control": {
-            "type": "string",
+            "default": "agent",
             "enum": [
               "agent",
               "human"
             ],
             "title": "Control",
-            "default": "agent"
+            "type": "string"
           },
           "control_episode": {
-            "type": "integer",
+            "default": 0,
             "title": "Control Episode",
-            "default": 0
+            "type": "integer"
           },
           "control_remaining_seconds": {
             "anyOf": [
@@ -14299,12 +14446,13 @@
                 "type": "null"
               }
             ],
+            "default": null,
             "title": "Control Remaining Seconds"
           },
           "url": {
-            "type": "string",
+            "default": "",
             "title": "Url",
-            "default": ""
+            "type": "string"
           },
           "error": {
             "anyOf": [
@@ -14315,6 +14463,7 @@
                 "type": "null"
               }
             ],
+            "default": null,
             "title": "Error"
           },
           "viewport": {
@@ -14322,11 +14471,6 @@
             "default": "desktop"
           },
           "viewports": {
-            "items": {
-              "$ref": "#/components/schemas/BrowserViewport"
-            },
-            "type": "array",
-            "title": "Viewports",
             "default": [
               {
                 "preset": "desktop",
@@ -14370,45 +14514,86 @@
                 "width": 844,
                 "height": 390
               }
-            ]
+            ],
+            "items": {
+              "$ref": "#/components/schemas/BrowserViewport"
+            },
+            "title": "Viewports",
+            "type": "array"
           },
           "resize_available": {
-            "type": "boolean",
+            "default": true,
             "title": "Resize Available",
-            "default": true
+            "type": "boolean"
+          },
+          "viewport_resize_available": {
+            "default": false,
+            "title": "Viewport Resize Available",
+            "type": "boolean"
+          },
+          "display_size": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BrowserSize"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "page_viewport": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BrowserSize"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "geometry_revision": {
+            "default": 0,
+            "title": "Geometry Revision",
+            "type": "integer"
+          },
+          "runtime_generation": {
+            "default": "",
+            "title": "Runtime Generation",
+            "type": "string"
           }
         },
-        "additionalProperties": false,
-        "type": "object",
-        "title": "BrowserState"
+        "title": "BrowserState",
+        "type": "object"
       },
       "BrowserViewport": {
+        "additionalProperties": false,
         "properties": {
           "preset": {
             "$ref": "#/components/schemas/BrowserPreset"
           },
           "label": {
-            "type": "string",
-            "title": "Label"
+            "title": "Label",
+            "type": "string"
           },
           "width": {
-            "type": "integer",
-            "title": "Width"
+            "title": "Width",
+            "type": "integer"
           },
           "height": {
-            "type": "integer",
-            "title": "Height"
+            "title": "Height",
+            "type": "integer"
           }
         },
-        "additionalProperties": false,
-        "type": "object",
         "required": [
           "preset",
           "label",
           "width",
           "height"
         ],
-        "title": "BrowserViewport"
+        "title": "BrowserViewport",
+        "type": "object"
       },
       "CapabilitySelection": {
         "properties": {
@@ -17916,6 +18101,31 @@
           "truncated"
         ],
         "title": "DiskMetrics"
+      },
+      "DisplaySize": {
+        "properties": {
+          "width": {
+            "type": "integer",
+            "multipleOf": 2.0,
+            "maximum": 3840.0,
+            "minimum": 320.0,
+            "title": "Width"
+          },
+          "height": {
+            "type": "integer",
+            "multipleOf": 2.0,
+            "maximum": 2160.0,
+            "minimum": 320.0,
+            "title": "Height"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "width",
+          "height"
+        ],
+        "title": "DisplaySize"
       },
       "DocumentCitationSource": {
         "properties": {
@@ -31888,7 +32098,8 @@
             "default": "summary",
             "enum": [
               "summary",
-              "focus"
+              "focus",
+              "browser"
             ],
             "title": "Stream",
             "type": "string"
@@ -31925,6 +32136,25 @@
           "kind"
         ],
         "title": "RealtimeCommand",
+        "type": "object"
+      },
+      "BrowserStateFrame": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "browser_state",
+            "default": "browser_state",
+            "title": "Kind",
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/BrowserState"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "title": "BrowserStateFrame",
         "type": "object"
       },
       "ContentRef": {
@@ -32982,6 +33212,7 @@
           "frame": {
             "discriminator": {
               "mapping": {
+                "browser_state": "#/components/schemas/BrowserStateFrame",
                 "event": "#/components/schemas/FocusEventFrame",
                 "invalidation": "#/components/schemas/SummaryEventFrame",
                 "open": "#/components/schemas/SummaryOpenFrame",
@@ -33010,6 +33241,9 @@
               },
               {
                 "$ref": "#/components/schemas/SummaryEventFrame"
+              },
+              {
+                "$ref": "#/components/schemas/BrowserStateFrame"
               },
               {
                 "$ref": "#/components/schemas/ResetFrame"
@@ -34147,6 +34381,81 @@
           "preset"
         ],
         "title": "BrowserViewportRequest",
+        "type": "object"
+      },
+      "ViewportHeight": {
+        "maximum": 2160,
+        "minimum": 320,
+        "type": "integer"
+      },
+      "ViewportSize": {
+        "additionalProperties": false,
+        "properties": {
+          "width": {
+            "$ref": "#/components/schemas/ViewportWidth"
+          },
+          "height": {
+            "$ref": "#/components/schemas/ViewportHeight"
+          }
+        },
+        "required": [
+          "width",
+          "height"
+        ],
+        "title": "ViewportSize",
+        "type": "object"
+      },
+      "ViewportWidth": {
+        "maximum": 3840,
+        "minimum": 320,
+        "type": "integer"
+      },
+      "BrowserGeometryRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "session_id": {
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Session Id",
+            "type": "string"
+          },
+          "control_token": {
+            "default": "",
+            "maxLength": 80,
+            "title": "Control Token",
+            "type": "string"
+          },
+          "control_episode": {
+            "minimum": 0,
+            "title": "Control Episode",
+            "type": "integer"
+          },
+          "runtime_generation": {
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Runtime Generation",
+            "type": "string"
+          },
+          "mode": {
+            "enum": [
+              "desktop",
+              "viewport"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "size": {
+            "$ref": "#/components/schemas/ViewportSize"
+          }
+        },
+        "required": [
+          "session_id",
+          "control_episode",
+          "runtime_generation",
+          "mode",
+          "size"
+        ],
+        "title": "BrowserGeometryRequest",
         "type": "object"
       },
       "BrowserHandbackRequest": {

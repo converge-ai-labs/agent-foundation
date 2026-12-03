@@ -78,6 +78,8 @@ from a13n_harness_ui.browser import (
     BrowserAccessRequest,
     BrowserCommand,
     BrowserControl,
+    BrowserGeometryChange,
+    BrowserGeometryRequest,
     BrowserHandbackRequest,
     BrowserRuntimeState,
     BrowserState,
@@ -3019,6 +3021,10 @@ class HarnessUiApp:
     async def resize_browser(self, thread_id: str, request: BrowserViewportRequest) -> BrowserState:
         async with self._operation():
             return await self.browsers().resize(thread_id, request)
+
+    async def change_browser_geometry(self, thread_id: str, request: BrowserGeometryRequest) -> BrowserGeometryChange:
+        async with self._operation():
+            return await self.browsers().change_geometry(thread_id, request)
 
     async def close_browser_pages(self, thread_id: str, command: BrowserCommand) -> BrowserState:
         async with self._operation():

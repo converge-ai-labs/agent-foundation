@@ -11,6 +11,7 @@ from datetime import datetime
 from typing import ClassVar, Literal, Protocol, runtime_checkable
 
 from a13n_harness.capabilities.browser.cdp import Chromium
+from a13n_harness.capabilities.browser.geometry import BrowserSize, DisplaySize
 from a13n_harness.providers.definition import ProviderDefinition
 from a13n_harness.providers.endpoint_policy import EndpointPolicy
 from pydantic import BaseModel, JsonValue
@@ -24,6 +25,8 @@ class LiveBrowser:
     # Retained allocations distinguish a stopped profile from a missing resource.
     status: Literal["ready", "stopped"] = "ready"
     runtime_id: str | None = None
+    display_size: BrowserSize | None = None
+    desktop_resize_available: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,12 +39,40 @@ class BrowserCheckpoint:
 @runtime_checkable
 class StagedBrowserProvider(Protocol):
     async def reconcile_create(
-        self, allocation_id: str, state: dict[str, JsonValue] | None
+        self, allocation_id: str, state: dict[str, JsonValue] | None, *, recipe: BaseModel
     ) -> LiveBrowser | BrowserCheckpoint: ...
 
     async def start(self, allocation_id: str, state: dict[str, JsonValue], *, generation: int) -> LiveBrowser:
         """Safely replay activation of this generation, never create a new allocation."""
         ...
+
+
+@dataclass(frozen=True, slots=True)
+class DisplayChangeAuthority:
+    """The guest verifies the native viewer grant and a short dispatch deadline."""
+
+    grant_id: str
+    episode: int
+    expires_at: datetime
+
+    def request(self) -> dict[str, JsonValue]:
+        return {"id": self.grant_id, "episode": self.episode, "expires_at": self.expires_at.timestamp()}
+
+
+@runtime_checkable
+class ResizableBrowserProvider(Protocol):
+    async def display_geometry(
+        self,
+        state: dict[str, JsonValue],
+        size: DisplaySize | None = None,
+        *,
+        controller: DisplayChangeAuthority | None = None,
+    ) -> tuple[BrowserSize | None, bool]: ...
+
+
+def display_description(value: dict) -> tuple[BrowserSize | None, bool]:
+    size = BrowserSize.model_validate(value["display_size"]) if value.get("display_size") is not None else None
+    return size, size is not None and value.get("desktop_resize_available") is True
 
 
 @dataclass(frozen=True, slots=True)

@@ -243,15 +243,24 @@ async def mark_lost(session: AsyncSession, row: BrowserRow, reason: str) -> None
     row.status = "lost"
     row.failure = reason
     row.observation_epoch += 1
+    clear_geometry(row)
     row.viewer = None
     await session.execute(
         update(BrowserBlockedRow).where(BrowserBlockedRow.browser_id == row.id).values(suppressed=True)
     )
 
 
+def clear_geometry(row: BrowserRow) -> None:
+    if row.display_size is not None or row.desktop_resize_available:
+        row.display_size = None
+        row.desktop_resize_available = False
+        row.geometry_revision += 1
+
+
 async def invalidate_runtime(session: AsyncSession, row: BrowserRow) -> None:
     """Retire exact target/control provenance; restored pages acquire no old ownership."""
     row.observation_epoch += 1
+    clear_geometry(row)
     row.viewer = row.human_baseline = None
     row.viewer_id = row.controller_id = row.controller_thread_id = None
     row.control = "automation"
@@ -360,7 +369,10 @@ async def reconcile(
                         )
                         result = await provider.create(browser_id, recipe)
                     elif phase == "creating" and isinstance(provider, StagedBrowserProvider):
-                        result = await provider.reconcile_create(browser_id, selected.state)
+                        recipe = runtime.registry.get("browser", selected.account.type).recipe_model.model_validate(
+                            selected.recipe
+                        )
+                        result = await provider.reconcile_create(browser_id, selected.state, recipe=recipe)
                     else:
                         result = await provider.inspect(browser_id, selected.state)
                         if result is None and phase in {"creating", "starting"}:
@@ -397,6 +409,7 @@ async def reconcile(
             return
         if phase == "deleting":
             row.status = "deleted"
+            clear_geometry(row)
             row.handle = row.viewer = row.human_baseline = None
             row.viewer_id = row.controller_id = row.controller_thread_id = None
             row.control = "automation"
@@ -414,6 +427,10 @@ async def reconcile(
             row.runtime_id = live.runtime_id
             row.expires_at = live.expires_at
             row.status = live.status
+            if live.status == "ready" and row.display_size is None and live.display_size is not None:
+                row.display_size = live.display_size.model_dump()
+                row.desktop_resize_available = live.desktop_resize_available
+                row.geometry_revision += 1
             if phase in {"creating", "starting"} and failure is None:
                 row.last_used_at = await now(session)
             await expire(session, row)

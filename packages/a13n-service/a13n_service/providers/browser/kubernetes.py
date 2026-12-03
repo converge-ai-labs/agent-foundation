@@ -13,6 +13,7 @@ from typing import Any, Literal
 from urllib.parse import urlencode
 
 from a13n_harness.capabilities.browser.cdp import Chromium
+from a13n_harness.capabilities.browser.geometry import BrowserSize, DisplaySize
 from a13n_harness.providers.environment.kubernetes.configuration import ClusterProfile, DNSLabel
 from a13n_harness.providers.environment.kubernetes.runtime import open_cluster_client, profile_fingerprint
 from kubernetes_asyncio.client import ApiClient, ApiException
@@ -21,7 +22,14 @@ from pydantic import BaseModel, ConfigDict, Field
 from websockets.asyncio.client import connect
 from websockets.exceptions import WebSocketException
 
-from .definition import BrowserCheckpoint, BrowserProviderError, LiveBrowser, ViewerGrant
+from .definition import (
+    BrowserCheckpoint,
+    BrowserProviderError,
+    DisplayChangeAuthority,
+    LiveBrowser,
+    ViewerGrant,
+    display_description,
+)
 
 PREFIX = "browsers.a13n.dev/"
 OWNER = PREFIX + "owner"
@@ -58,6 +66,8 @@ class Configuration(BaseModel):
 
 class Recipe(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    width: int = Field(default=1280, ge=320, le=3840, multiple_of=2, strict=True)
+    height: int = Field(default=800, ge=320, le=2160, multiple_of=2, strict=True)
 
 
 class State(BaseModel):
@@ -116,7 +126,8 @@ class Kubernetes:
         if any(labels.get(key) != value for key, value in self.labels(allocation_id).items()):
             raise BrowserProviderError("kubernetes_resource_mismatch")
 
-    def manifest(self, allocation_id: str) -> dict:
+    def manifest(self, allocation_id: str, recipe: Recipe | None = None) -> dict:
+        recipe = recipe or Recipe()
         name, labels = self.name(allocation_id), self.labels(allocation_id)
         security = {"allowPrivilegeEscalation": False, "capabilities": {"drop": ["ALL"]}}
         storage = {
@@ -151,7 +162,16 @@ class Kubernetes:
                                 "name": "browser",
                                 "image": self.cluster.image,
                                 "imagePullPolicy": self.cluster.image_pull_policy,
-                                "args": ["--root", "/home/browser/data/runtime", "--credential-file", CREDENTIAL],
+                                "args": [
+                                    "--root",
+                                    "/home/browser/data/runtime",
+                                    "--credential-file",
+                                    CREDENTIAL,
+                                    "--width",
+                                    str(recipe.width),
+                                    "--height",
+                                    str(recipe.height),
+                                ],
                                 "securityContext": security,
                                 "resources": {"requests": self.cluster.requests, "limits": self.cluster.limits},
                                 "ports": [
@@ -221,10 +241,10 @@ class Kubernetes:
         )
 
     async def create(self, allocation_id: str, recipe: BaseModel) -> BrowserCheckpoint:
-        return await self.create_inert(allocation_id)
+        return await self.create_inert(allocation_id, Recipe.model_validate(recipe, from_attributes=True))
 
-    async def create_inert(self, allocation_id: str) -> BrowserCheckpoint:
-        obj = await self.call("sets", "POST", body=self.manifest(allocation_id))
+    async def create_inert(self, allocation_id: str, recipe: Recipe) -> BrowserCheckpoint:
+        obj = await self.call("sets", "POST", body=self.manifest(allocation_id, recipe))
         self.check(obj, allocation_id)
         return BrowserCheckpoint(State(allocation_id=allocation_id, uid=obj["metadata"]["uid"]).model_dump())
 
@@ -271,13 +291,15 @@ class Kubernetes:
             raise BrowserProviderError("kubernetes_credential_missing")
         return base64.b64decode(obj["data"]["token"], validate=True).decode()
 
-    async def reconcile_create(self, allocation_id: str, state: dict | None) -> BrowserCheckpoint | LiveBrowser:
+    async def reconcile_create(
+        self, allocation_id: str, state: dict | None, *, recipe: BaseModel
+    ) -> BrowserCheckpoint | LiveBrowser:
         record = State.model_validate(state) if state is not None else None
         obj = await self.read_set(allocation_id, record)
         if obj is None and record is None:
             # The deterministic name makes retry safe: at most one inert set can exist.
             # A concurrent or delayed POST can win; the next reconciliation reads its UID.
-            return await self.create_inert(allocation_id)
+            return await self.create_inert(allocation_id, Recipe.model_validate(recipe, from_attributes=True))
         if obj is None or self.terminal(obj):
             raise BrowserProviderError("kubernetes_create_unresolved")
         if record is None:
@@ -361,7 +383,13 @@ class Kubernetes:
             runtime_id=description["runtime_id"],
         )
         # Pod UID distinguishes replicas even if a replacement runtime reused its identifier.
-        return LiveBrowser(observed.model_dump(), runtime_id=f"{observed.pod_uid}:{observed.runtime_id}")
+        display, resize = display_description(description)
+        return LiveBrowser(
+            observed.model_dump(),
+            runtime_id=f"{observed.pod_uid}:{observed.runtime_id}",
+            display_size=display,
+            desktop_resize_available=resize,
+        )
 
     async def inspect(self, allocation_id: str, state: dict | None) -> LiveBrowser | None:
         if state is None:
@@ -483,6 +511,35 @@ class Kubernetes:
             payload.update(operation="ensure", expires_at=expires_at.timestamp())
         result = (await self.control(host, token, payload))["result"]
         return host, result
+
+    async def display_geometry(
+        self,
+        state: dict,
+        size: DisplaySize | None = None,
+        *,
+        controller: DisplayChangeAuthority | None = None,
+    ) -> tuple[BrowserSize | None, bool]:
+        record = State.model_validate(state)
+        pod = await self.current_pod(record)
+        if pod is None:
+            raise BrowserProviderError("kubernetes_browser_changed", certainty="not_dispatched")
+        token, host = await self.credential(record), self.pod_host(pod)
+        description = await self.control(host, token, {"operation": "describe"})
+        if description["runtime_id"] != record.runtime_id:
+            raise BrowserProviderError("kubernetes_browser_changed", certainty="not_dispatched")
+        if description.get("desktop_resize_available") is not True:
+            return display_description(description)
+        payload = {
+            "protocol_version": 2,
+            "generation": description["viewer_generation"],
+            "runtime_id": record.runtime_id,
+            "operation": "geometry",
+        }
+        if size is not None:
+            payload["size"] = size.model_dump()
+            if controller is not None:
+                payload.update(controller.request())
+        return display_description((await self.control(host, token, payload))["result"])
 
     async def ensure_viewer(self, state: dict, grant_id: str, *, episode: int, expires_at: datetime) -> ViewerGrant:
         granted = await self.viewer_operation(State.model_validate(state), grant_id, episode, expires_at=expires_at)

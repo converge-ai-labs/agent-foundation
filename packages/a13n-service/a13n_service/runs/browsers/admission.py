@@ -42,7 +42,13 @@ class Permit:
 
 
 async def admit(
-    runtime: Runtime, lease: Lease, binding: BrowserBinding, *, inventory: bool = True, register_blocked: bool = True
+    runtime: Runtime,
+    lease: Lease,
+    binding: BrowserBinding,
+    *,
+    inventory: bool = True,
+    register_blocked: bool = True,
+    browser_wide: bool = False,
 ) -> Permit:
     permit: Permit | None = None
     async with transaction(runtime.storage) as session:
@@ -60,7 +66,7 @@ async def admit(
             )
             if not inventory and selected_id is None:
                 raise BrowserError("No selected page. List tabs, then explicitly select or open a tab.")
-            target_id = None if inventory else selected_id
+            target_id = None if inventory or browser_wide else selected_id
             pending = (
                 select(BrowserOperationRow.id)
                 .join(RunRow, RunRow.id == BrowserOperationRow.run_id)

@@ -27,12 +27,12 @@ def allocation(provider, *, replicas=0, generation=1, observed=1, uid="first"):
 async def test_unknown_create_retries_only_an_inert_set_when_absent(provider):
     provider.call.side_effect = [None, BrowserProviderError("kubernetes_sets_409"), allocation(provider)]
     with pytest.raises(BrowserProviderError) as collision:
-        await provider.reconcile_create("browser_test", None)
+        await provider.reconcile_create("browser_test", None, recipe=k8s.Recipe())
     assert collision.value.code == "kubernetes_sets_409"
     post = provider.call.await_args.kwargs["body"]
     assert post["metadata"]["name"] == provider.name("browser_test")
     assert post["spec"]["replicas"] == 0
-    result = await provider.reconcile_create("browser_test", None)
+    result = await provider.reconcile_create("browser_test", None, recipe=k8s.Recipe())
     assert isinstance(result, BrowserCheckpoint)
     assert result.state["uid"] == "first"
     provider.call.assert_awaited_with("sets", "GET", provider.name("browser_test"))

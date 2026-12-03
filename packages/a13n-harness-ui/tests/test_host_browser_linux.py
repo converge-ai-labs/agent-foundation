@@ -17,7 +17,8 @@ from unittest.mock import AsyncMock
 import pytest
 from a13n_harness.capabilities.browser import BrowserError
 from a13n_harness.capabilities.browser.actions import Click, Fill, Ref, TextCondition
-from a13n_harness_ui.browser import BrowserAccessRequest, BrowserViewportRequest, HostBrowsers
+from a13n_harness.capabilities.browser.geometry import BrowserSize, ViewportSize
+from a13n_harness_ui.browser import BrowserAccessRequest, BrowserGeometryRequest, BrowserViewportRequest, HostBrowsers
 from a13n_harness_ui.configuration.models import BrowserConfiguration
 from a13n_harness_ui.errors import HarnessUiError
 
@@ -517,6 +518,61 @@ async def test_saved_viewport_survives_window_lifecycle(tmp_path, browser_config
             await backend.tabs("close", target=tab.target)
         await backend.tabs("new")
         await check()
+    finally:
+        await host.close()
+
+
+async def test_native_resize_measures_clamps_and_shrinks_shared_desktop(tmp_path, browser_configuration, request):
+    host = HostBrowsers(
+        root=tmp_path / "browser",
+        available=True,
+        authorize=AsyncMock(),
+        configuration=browser_configuration,
+        no_sandbox=request.config.getoption("--browser-no-sandbox"),
+    )
+    try:
+        binding = await host.enable("a")
+        state = await host.start("a", binding.session_id)
+        other = await host.enable("b")
+        await host.start("b", other.session_id)
+        page = host.bindings["b"].page
+        assert page is not None
+        takeover = await host.control("a", state.session_id, human=True)
+        requested = BrowserGeometryRequest(
+            session_id=state.session_id,
+            control_token=takeover.control_token,
+            control_episode=takeover.state.control_episode,
+            runtime_generation=state.runtime_generation,
+            mode="desktop",
+            size=ViewportSize(width=800, height=600),
+        )
+        resized = await host.change_geometry("a", requested)
+        if not state.resize_available:
+            assert resized.result.status == "unsupported"
+            assert resized.result.actual == state.display_size
+            return
+        assert resized.result.status == "ok"
+        assert resized.result.actual == BrowserSize(width=800, height=600)
+        assert page.requires_observation
+        assert host.state("b").display_size == resized.result.actual
+        fitted = await host.change_geometry(
+            "a",
+            requested.model_copy(
+                update={
+                    "mode": "viewport",
+                    "size": ViewportSize(width=390, height=650),
+                }
+            ),
+        )
+        assert fitted.result.status == "clamped"
+        assert fitted.result.actual is not None and fitted.result.actual.width > 390
+        assert fitted.result.actual.height == 650
+        assert fitted.result.display is not None and fitted.result.display.width < 800
+        await host.control("a", state.session_id, human=False)
+        grown = await host.agent_resize("a", state.session_id, ViewportSize(width=980, height=710))
+        assert grown.status == "ok" and grown.actual == BrowserSize(width=980, height=710)
+        smaller = await host.agent_resize("a", state.session_id, ViewportSize(width=700, height=500))
+        assert smaller.status == "ok" and smaller.display == grown.display
     finally:
         await host.close()
 

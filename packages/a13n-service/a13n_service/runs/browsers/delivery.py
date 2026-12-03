@@ -105,6 +105,9 @@ def handbacks(runtime: Runtime) -> Handler:
                 "generation": registration.generation,
                 "episode": registration.episode,
             }
+            if claimed.payload.get("display_size") is not None:
+                payload["display_size"] = claimed.payload["display_size"]
+                payload["geometry_revision"] = claimed.payload.get("geometry_revision")
             if not await inbox.has_room(
                 session, thread.id, runtime.settings.control, adding=1, growth=inbox.payload_size(payload)
             ):

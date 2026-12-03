@@ -1194,6 +1194,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/threads/{thread_id}/browser/geometry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Change Browser Geometry */
+        post: operations["change_browser_geometry_api_threads__thread_id__browser_geometry_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/threads/{thread_id}/browser/close": {
         parameters: {
             query?: never;
@@ -4723,6 +4740,7 @@ export interface components {
             executable?: string | null;
             /** Vnc Executable */
             vnc_executable?: string | null;
+            default_display_size?: components["schemas"]["DisplaySize"] | null;
         } & {
             [key: string]: components["schemas"]["JsonValue"];
         };
@@ -4743,6 +4761,11 @@ export interface components {
              * @enum {string}
              */
             source: "system" | "custom";
+        };
+        /** BrowserGeometryChange */
+        BrowserGeometryChange: {
+            result: components["schemas"]["BrowserResizeResult"];
+            state: components["schemas"]["BrowserState"];
         };
         /** BrowserInstallStep */
         BrowserInstallStep: {
@@ -4778,6 +4801,22 @@ export interface components {
              * @default false
              */
             managed?: boolean;
+        };
+        /** BrowserResizeResult */
+        BrowserResizeResult: {
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "ok" | "clamped" | "cannot_fit" | "unsupported";
+            requested: components["schemas"]["BrowserSize"];
+            actual?: components["schemas"]["BrowserSize"] | null;
+            display?: components["schemas"]["BrowserSize"] | null;
+            /**
+             * Reobserve
+             * @default false
+             */
+            reobserve?: boolean;
         };
         /** BrowserRuntimeState */
         BrowserRuntimeState: {
@@ -4839,6 +4878,13 @@ export interface components {
              */
             message?: string;
         };
+        /** BrowserSize */
+        BrowserSize: {
+            /** Width */
+            width: number;
+            /** Height */
+            height: number;
+        };
         /** BrowserState */
         BrowserState: {
             platform?: components["schemas"]["BrowserPlatform"];
@@ -4869,14 +4915,20 @@ export interface components {
              * @default 0
              */
             control_episode?: number;
-            /** Control Remaining Seconds */
+            /**
+             * Control Remaining Seconds
+             * @default null
+             */
             control_remaining_seconds?: number | null;
             /**
              * Url
              * @default
              */
             url?: string;
-            /** Error */
+            /**
+             * Error
+             * @default null
+             */
             error?: string | null;
             /** @default desktop */
             viewport?: components["schemas"]["BrowserPreset"];
@@ -4933,6 +4985,25 @@ export interface components {
              * @default true
              */
             resize_available?: boolean;
+            /**
+             * Viewport Resize Available
+             * @default false
+             */
+            viewport_resize_available?: boolean;
+            /** @default null */
+            display_size?: components["schemas"]["BrowserSize"] | null;
+            /** @default null */
+            page_viewport?: components["schemas"]["BrowserSize"] | null;
+            /**
+             * Geometry Revision
+             * @default 0
+             */
+            geometry_revision?: number;
+            /**
+             * Runtime Generation
+             * @default
+             */
+            runtime_generation?: string;
         };
         /** BrowserViewport */
         BrowserViewport: {
@@ -6101,6 +6172,13 @@ export interface components {
             };
             /** Truncated */
             truncated: boolean;
+        };
+        /** DisplaySize */
+        DisplaySize: {
+            /** Width */
+            width: number;
+            /** Height */
+            height: number;
         };
         /** DocumentCitationSource */
         DocumentCitationSource: {
@@ -11208,7 +11286,7 @@ export interface components {
              * @default summary
              * @enum {string}
              */
-            stream?: "summary" | "focus";
+            stream?: "summary" | "focus" | "browser";
             /**
              * Root Thread Id
              * @default null
@@ -11219,6 +11297,15 @@ export interface components {
              * @default null
              */
             after?: string | null;
+        };
+        /** BrowserStateFrame */
+        BrowserStateFrame: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "browser_state";
+            state: components["schemas"]["BrowserState"];
         };
         /**
          * ContentRef
@@ -11626,7 +11713,7 @@ export interface components {
             /** Channel */
             channel: string;
             /** Frame */
-            frame: components["schemas"]["FocusSnapshotFrame"] | components["schemas"]["FocusReplayFrame"] | components["schemas"]["FocusReadyFrame"] | components["schemas"]["FocusEventFrame"] | components["schemas"]["SummaryOpenFrame"] | components["schemas"]["SummaryEventFrame"] | components["schemas"]["ResetFrame"];
+            frame: components["schemas"]["FocusSnapshotFrame"] | components["schemas"]["FocusReplayFrame"] | components["schemas"]["FocusReadyFrame"] | components["schemas"]["FocusEventFrame"] | components["schemas"]["SummaryOpenFrame"] | components["schemas"]["SummaryEventFrame"] | components["schemas"]["BrowserStateFrame"] | components["schemas"]["ResetFrame"];
         };
         /** RealtimePing */
         RealtimePing: {
@@ -12112,6 +12199,33 @@ export interface components {
              */
             control_token?: string;
             preset: components["schemas"]["BrowserPreset"];
+        };
+        ViewportHeight: number;
+        /** ViewportSize */
+        ViewportSize: {
+            width: components["schemas"]["ViewportWidth"];
+            height: components["schemas"]["ViewportHeight"];
+        };
+        ViewportWidth: number;
+        /** BrowserGeometryRequest */
+        BrowserGeometryRequest: {
+            /** Session Id */
+            session_id: string;
+            /**
+             * Control Token
+             * @default
+             */
+            control_token?: string;
+            /** Control Episode */
+            control_episode: number;
+            /** Runtime Generation */
+            runtime_generation: string;
+            /**
+             * Mode
+             * @enum {string}
+             */
+            mode: "desktop" | "viewport";
+            size: components["schemas"]["ViewportSize"];
         };
         /** BrowserHandbackRequest */
         BrowserHandbackRequest: {
@@ -14996,6 +15110,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["BrowserState"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    change_browser_geometry_api_threads__thread_id__browser_geometry_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                thread_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BrowserGeometryRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BrowserGeometryChange"];
                 };
             };
             /** @description Validation Error */

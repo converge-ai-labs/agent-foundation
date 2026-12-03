@@ -49,7 +49,11 @@ export function BrowserConfigurationFields({
       (saved?.getIn(["browser", "executable"]) ?? null) !==
         effective.executable ||
       (saved?.getIn(["browser", "vnc_executable"]) ?? null) !==
-        effective.vnc_executable);
+        effective.vnc_executable ||
+      saved?.getIn(["browser", "default_display_size", "width"]) !==
+        effective.default_display_size?.width ||
+      saved?.getIn(["browser", "default_display_size", "height"]) !==
+        effective.default_display_size?.height);
   const labels = {
     disabled: "Disabled",
     starting: "Starting…",
@@ -120,6 +124,13 @@ export function BrowserConfigurationFields({
               <SettingsRow label={t("Browser executable")}>
                 {effective.executable || t("Automatic")}
               </SettingsRow>
+              {state?.platform === "linux" &&
+                effective.default_display_size && (
+                  <SettingsRow label={t("Startup display size")}>
+                    {effective.default_display_size.width} ×{" "}
+                    {effective.default_display_size.height} px
+                  </SettingsRow>
+                )}
               {state?.platform === "linux" && (
                 <SettingsRow label={t("VNC executable")}>
                   {effective.vnc_executable || t("Automatic")}

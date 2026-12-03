@@ -412,6 +412,23 @@
       ],
       "workspace_scoped": true
     },
+    "change_browser_geometry": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "browsers",
+        "{browser_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/browsers/{browser_id}/geometry",
+      "retry": "none",
+      "sdk_method": "change_geometry",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
     "change_client_environment_status": {
       "idempotency_key": false,
       "if_match": "required",
