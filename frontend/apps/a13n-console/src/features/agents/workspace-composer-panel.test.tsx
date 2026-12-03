@@ -34,6 +34,28 @@ function Location() {
   return <output>{useLocation().pathname}</output>;
 }
 
+function renderWorkspace() {
+  render(
+    <QueryClientProvider
+      client={
+        new QueryClient({ defaultOptions: { queries: { retry: false } } })
+      }
+    >
+      <ToastProvider closeLabel="Dismiss">
+        <MemoryRouter initialEntries={["/workspace/ws_test/schedules"]}>
+          <WorkspaceComposer>
+            <ComposerShortcut />
+            <Link to="/workspace/ws_test/schedules/sch_test/">
+              View schedule
+            </Link>
+            <Location />
+          </WorkspaceComposer>
+        </MemoryRouter>
+      </ToastProvider>
+    </QueryClientProvider>,
+  );
+}
+
 it("keeps drafts and retries the first submission in place, then continues and expands the same thread", async () => {
   const user = userEvent.setup();
   const thread = {
@@ -67,25 +89,7 @@ it("keeps drafts and retries the first submission in place, then continues and e
     }
     return { data: { thread, run } };
   });
-  render(
-    <QueryClientProvider
-      client={
-        new QueryClient({ defaultOptions: { queries: { retry: false } } })
-      }
-    >
-      <ToastProvider closeLabel="Dismiss">
-        <MemoryRouter initialEntries={["/workspace/ws_test/schedules"]}>
-          <WorkspaceComposer>
-            <ComposerShortcut />
-            <Link to="/workspace/ws_test/schedules/sch_test/">
-              View schedule
-            </Link>
-            <Location />
-          </WorkspaceComposer>
-        </MemoryRouter>
-      </ToastProvider>
-    </QueryClientProvider>,
-  );
+  renderWorkspace();
   const open = screen.getByRole("button", { name: "Ask Composer" });
   await user.click(open);
   const panel = within(
@@ -157,5 +161,133 @@ it("keeps drafts and retries the first submission in place, then continues and e
   await user.click(panel.getByRole("button", { name: "Open conversation" }));
   expect(screen.getByRole("status").textContent).toContain(
     "/sessions/sess_1/threads/thread_1/runs/run_1",
+  );
+});
+
+it("submits questions, approvals and private card results together and follows the resumed thread in place", async () => {
+  const user = userEvent.setup();
+  const call = {
+    tool_name: "ask_user_question",
+    tool_call_id: "call_time",
+    arguments: {
+      questions: [
+        {
+          header: "Time zone",
+          question: "Which time zone?",
+          options: [
+            { label: "Shanghai", description: "Use local time" },
+            { label: "UTC", description: "Use UTC" },
+          ],
+        },
+      ],
+    },
+  };
+  const waiting = {
+    id: "run_wait",
+    thread_id: "thread_1",
+    session_id: "sess_1",
+    status: "waiting",
+    pending: {
+      calls: [
+        call,
+        {
+          tool_name: "configure_egress_credential",
+          tool_call_id: "private",
+          arguments: {
+            request: {
+              action: "create",
+              name: "Example",
+              allowed_hosts: ["example.com"],
+            },
+          },
+        },
+      ],
+      approvals: [{ tool_name: "create_schedule", tool_call_id: "approve" }],
+    },
+  };
+  const next = {
+    ...waiting,
+    id: "run_next",
+    status: "completed",
+    pending: null,
+  };
+  let thread = {
+    id: waiting.thread_id,
+    session_id: waiting.session_id,
+    last_run_id: waiting.id,
+    current_run_id: null,
+  };
+  api.GET.mockImplementation(async (path, { params }) => ({
+    data:
+      path.endsWith("/providers") || path.includes("model-providers")
+        ? { items: [{ id: "mp", enabled: true }] }
+        : path.endsWith("/models")
+          ? { items: [{ provider_id: "mp", enabled: true }] }
+          : path.includes("/runs/")
+            ? params.path.run_id === next.id
+              ? next
+              : waiting
+            : thread,
+  }));
+  api.POST.mockImplementation(async (path) => {
+    if (path.endsWith("agent-composer")) return { data: { id: "ap_composer" } };
+    if (path.endsWith("/resume")) {
+      thread = { ...thread, last_run_id: next.id };
+      return { data: next };
+    }
+    return { data: { thread, run: waiting } };
+  });
+
+  renderWorkspace();
+  const open = screen.getByRole("button", { name: "Ask Composer" });
+  await user.click(open);
+  const panel = within(
+    await screen.findByRole("complementary", { name: "Agent Composer" }),
+  );
+  await user.type(
+    await panel.findByRole("textbox", { name: "Message" }),
+    "Create a schedule",
+  );
+  await user.click(panel.getByRole("button", { name: "Send" }));
+  const answer = await panel.findByRole("button", { name: "Submit responses" });
+  expect((answer as HTMLButtonElement).disabled).toBe(true);
+  expect(panel.queryByRole("textbox", { name: "Message" })).toBeNull();
+  await user.click(panel.getByRole("radio", { name: /Shanghai/ }));
+  await user.click(panel.getByRole("button", { name: "Close" }));
+  await user.click(open);
+  expect(panel.getByRole("radio", { name: /Shanghai/ })).toHaveProperty(
+    "checked",
+    true,
+  );
+  await user.click(panel.getByRole("button", { name: "Approve once" }));
+  expect(answer).toHaveProperty("disabled", true);
+  await user.click(panel.getByRole("button", { name: "Cancel configuration" }));
+  await user.click(panel.getByRole("button", { name: "Submit responses" }));
+  await waitFor(() =>
+    expect(api.POST).toHaveBeenCalledWith(
+      "/api/v1/runs/{run_id}/resume",
+      expect.objectContaining({
+        params: expect.objectContaining({ path: { run_id: waiting.id } }),
+        body: {
+          calls: {
+            private: { status: "returned", value: { status: "cancelled" } },
+            call_time: {
+              status: "returned",
+              value: { answers: { "Which time zone?": "Shanghai" } },
+            },
+          },
+          approvals: { approve: { action: "approve" } },
+        },
+      }),
+    ),
+  );
+  await panel.findByRole("textbox", { name: "Message" });
+  expect(panel.queryByRole("button", { name: "Submit responses" })).toBeNull();
+  expect(screen.getByRole("status").textContent).toBe(
+    "/workspace/ws_test/schedules",
+  );
+  await user.click(panel.getByRole("button", { name: "Open conversation" }));
+  expect(screen.getByRole("status").textContent).toContain(
+    "/threads/thread_1/runs/run_next",
   );
 });
