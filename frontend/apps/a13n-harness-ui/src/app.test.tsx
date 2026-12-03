@@ -76,6 +76,18 @@ function fixture(request: Request): Response | Promise<Response> {
       shared_with_cli: false,
     });
   if (path === "/api/status") return json(status);
+  if (path === "/api/app-plugins/")
+    return json({
+      apps: [],
+      diagnostics: [],
+      surfaces: {
+        home: "core",
+        notification_presenter: "core",
+        notification_urgent: "core",
+      },
+    });
+  if (path === "/api/app-plugins/session/clear")
+    return new Response(null, { status: 204 });
   if (path === "/api/update-notices")
     return json({
       current_version: status.version,
@@ -897,6 +909,25 @@ it("forgets the retained credential and closes protected views", async () => {
   ).toBeNull();
 });
 
+it("keeps the core draft at bare Home while an App inventory is still loading", async () => {
+  const route = vi.fn(async (request: Request) => {
+    if (new URL(request.url).pathname !== "/api/app-plugins/")
+      return fixture(request);
+    return new Promise<Response>((_, reject) => {
+      request.signal.addEventListener(
+        "abort",
+        () => reject(request.signal.reason),
+        { once: true },
+      );
+    });
+  });
+  vi.stubGlobal("fetch", route);
+  render(<BrowserApp />);
+  await screen.findByRole("heading", { name: "What can I help with?" });
+  expect(window.location.pathname).toBe("/");
+  expect(window.location.search).toBe("");
+});
+
 it("keeps logout cleanup authenticated and warns when background delivery cannot be disabled", async () => {
   localStorage.setItem("a13n-harness-ui.api-key", "remembered");
   const cleanupPush = vi
@@ -911,9 +942,30 @@ it("keeps logout cleanup authenticated and warns when background delivery cannot
       expect(response.status).toBe(204);
       throw new Error("Browser and server cleanup could not be confirmed");
     });
+  let inventorySignal: AbortSignal | undefined;
+  const clearApp = vi.fn();
   vi.stubGlobal(
     "fetch",
     vi.fn(async (request: Request) => {
+      const path = new URL(request.url).pathname;
+      if (path === "/api/app-plugins/") {
+        inventorySignal = request.signal;
+        return new Promise<Response>((_, reject) => {
+          request.signal.addEventListener(
+            "abort",
+            () => reject(request.signal.reason),
+            { once: true },
+          );
+        });
+      }
+      if (path === "/api/app-plugins/session/clear") {
+        expect(inventorySignal?.aborted).toBe(true);
+        expect(request.method).toBe("POST");
+        expect(request.headers.get("Authorization")).toBe("Bearer remembered");
+        expect(request.signal.aborted).toBe(false);
+        clearApp();
+        return new Response(null, { status: 204 });
+      }
       if (request.method === "DELETE") {
         expect(request.headers.get("Authorization")).toBe("Bearer remembered");
         expect(request.signal.aborted).toBe(false);
@@ -929,6 +981,7 @@ it("keeps logout cleanup authenticated and warns when background delivery cannot
     await screen.findByRole("button", { name: "Workspace menu" }),
   );
   await screen.findByRole("menuitem", { name: "Settings" });
+  await waitFor(() => expect(inventorySignal).toBeDefined());
   fireEvent.click(screen.getByRole("menuitem", { name: "Log out" }));
   await screen.findByRole("heading", { name: "Log in to Harness UI" });
   expect(await screen.findByRole("alert")).toHaveProperty(
@@ -939,6 +992,7 @@ it("keeps logout cleanup authenticated and warns when background delivery cannot
   );
   expect(localStorage.getItem("a13n-harness-ui.api-key")).toBeNull();
   expect(cleanupPush).toHaveBeenCalled();
+  expect(clearApp).toHaveBeenCalledOnce();
 });
 
 it("retains dirty source fields through navigation and external invalidation", async () => {

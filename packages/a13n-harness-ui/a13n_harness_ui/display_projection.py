@@ -11,6 +11,7 @@ from typing import Any, Literal, cast
 from a13n_stream_protocol.citations import project_citations
 from a13n_stream_protocol.display import Item
 
+from a13n_harness_ui.app_cards import APP_CARD_EVENT, parse_app_card
 from a13n_harness_ui.background_input import TOOL_COMPLETION_SOURCE
 from a13n_harness_ui.conversation import (
     TRANSCRIPT_PREFIX_LIMIT,
@@ -91,6 +92,11 @@ def _parts(item: Item) -> list[dict[str, Any]]:
         return parts
     name = content.get("name")
     value = content.get("value")
+    if name == APP_CARD_EVENT:
+        card = parse_app_card(value)
+        if card is not None:
+            return [{"kind": "app_card", "display_id": item.id, "app_card": card, "text": "App card"}]
+        return []
     if name == "a13n.acp.plan":
         return [{"kind": "other", "value": value, "metadata": {"a13n.acp.observation": name}}]
     if name == "a13n.acp.compaction" and isinstance(value, dict):

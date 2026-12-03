@@ -113,6 +113,47 @@ export function acpCommandCompletion(
   return complete;
 }
 
+const editorDocs = new WeakMap<EditorView, ThreadDraft["doc"]>();
+
+export function isComposerEditorForDoc(
+  view: EditorView,
+  doc: ThreadDraft["doc"],
+) {
+  return editorDocs.get(view) === doc;
+}
+
+/** Keep App insertions in the same CodeMirror/Yjs edit and undo path as typing. */
+export function insertComposerText(
+  view: EditorView,
+  text: string,
+  { at = "selection" }: { at?: "selection" | "end" } = {},
+) {
+  if (!text || view.state.readOnly || view.composing) return;
+  if (at === "selection")
+    view.dispatch(view.state.replaceSelection(text), { userEvent: "input" });
+  else {
+    const end = view.state.doc.length;
+    const insert = view.state.toText(text);
+    view.dispatch({
+      changes: { from: end, insert },
+      selection: { anchor: end + insert.length },
+      userEvent: "input",
+    });
+  }
+  view.focus();
+}
+
+export function replaceComposerText(view: EditorView, text: string) {
+  if (view.state.readOnly || view.composing) return;
+  const insert = view.state.toText(text);
+  view.dispatch({
+    changes: { from: 0, to: view.state.doc.length, insert },
+    selection: { anchor: insert.length },
+    userEvent: "input",
+  });
+  view.focus();
+}
+
 export function ComposerEditor({
   draft,
   profile,
@@ -496,6 +537,7 @@ export function ComposerEditor({
         }),
       ],
     });
+    editorDocs.set(view, doc);
     view.scrollDOM.classList.add("a13n-scrollbar");
     currentView.current = view;
     refreshEditor.current = refresh;
@@ -524,6 +566,7 @@ export function ComposerEditor({
       awareness.off("update", publish);
       currentView.current = null;
       if (editor) editor.current = null;
+      editorDocs.delete(view);
       view.destroy();
       awareness.destroy();
       report.current({

@@ -9,6 +9,8 @@ from a13n_logging import get_logger
 from anyio import Lock, to_thread
 from pydantic import BaseModel
 
+from a13n_harness_ui.app_plugin_types import AppIngress
+from a13n_harness_ui.app_plugins import AppPluginCatalog
 from a13n_harness_ui.configuration import LoadedHarnessUiConfiguration, canonical_digest
 from a13n_harness_ui.connectors.models import Capture as ConnectorCapture
 from a13n_harness_ui.errors import CompositionError, ConfigurationError
@@ -18,6 +20,7 @@ from a13n_harness_ui.model_thinking import ThinkingSelection, apply_thinking
 from a13n_harness_ui.storage import LocalStore, ObjectKind, ObjectRef, ResourceIndexEntry, Thread
 from a13n_harness_ui.surfaces import RunModelOverrides
 
+from .app_attachments import capture_app_attachments, retain_deferred_app_attachments
 from .models import ResolvedAgentNode, ResolvedModelRecipe, ResolvedRunComposition
 from .resolver import AgentCompositionResolver, ThreadCompositionSelection
 
@@ -167,7 +170,9 @@ class RunCompositionService:
         configurations: CompositionAcceptanceService,
         *,
         oauth: McpOAuth | None = None,
+        app_plugins: AppPluginCatalog | None = None,
     ) -> None:
+        self.app_plugins = app_plugins
         self._store = store
         self._resolver = resolver
         self._configurations = configurations
@@ -176,6 +181,7 @@ class RunCompositionService:
 
     async def publish_memory(self, source: LoadedHarnessUiConfiguration, thread: Thread) -> PublishedRunComposition:
         value = self._resolver.resolve_memory(source, thread)
+        value = capture_app_attachments(self.app_plugins, value, ingress="system")
         return await self.save(await self._bind_oauth(value))
 
     async def publish(
@@ -184,8 +190,15 @@ class RunCompositionService:
         selection: ThreadCompositionSelection,
         *,
         model_overrides: RunModelOverrides | None = None,
+        ingress: AppIngress | None = None,
+        deferred_capture: ResolvedRunComposition | None = None,
     ) -> PublishedRunComposition:
-        return await self.save(await self.resolve(source, selection, model_overrides=model_overrides))
+        value = await self.resolve(source, selection, model_overrides=model_overrides)
+        if deferred_capture is not None:
+            value = retain_deferred_app_attachments(self.app_plugins, value, deferred_capture)
+        else:
+            value = capture_app_attachments(self.app_plugins, value, ingress=ingress)
+        return await self.save(value)
 
     async def resolve(
         self,
@@ -206,14 +219,28 @@ class RunCompositionService:
         *,
         parent: ResolvedRunComposition,
         dynamic_node: ResolvedAgentNode | None,
+        root_thread_id: str | None = None,
     ) -> ResolvedRunComposition:
+        if dynamic_node is not None:
+            dynamic_node = dynamic_node.model_copy(
+                update={
+                    "harness_plugins": tuple(item for item in dynamic_node.harness_plugins if item.app_id is None),
+                }
+            )
+        parent_node = parent.require_native_root()
+        parent_node = parent_node.model_copy(
+            update={
+                "harness_plugins": tuple(item for item in parent_node.harness_plugins if item.app_id is None),
+            }
+        )
         value = self._resolver.resolve_run(
             source,
             selection,
-            parent_node=parent.require_native_root(),
+            parent_node=parent_node,
             dynamic_node=dynamic_node,
             run_configuration=parent.run_configuration,
         )
+        value = capture_app_attachments(self.app_plugins, value, parent=parent, root_thread_id=root_thread_id)
         return await self._bind_oauth(value)
 
     async def derive_child(
@@ -222,6 +249,7 @@ class RunCompositionService:
         parent: ResolvedRunComposition,
         root: ResolvedAgentNode,
         thread_id: str,
+        root_thread_id: str | None = None,
         package_prompt_revision: str | None = None,
     ) -> ResolvedRunComposition:
         """Project a captured child policy without inheriting parent-only authority or bindings."""
@@ -244,9 +272,9 @@ class RunCompositionService:
         while pending:
             node = pending.pop()
             used.update(("capability", item.capability) for item in node.capabilities)
-            used.update(("harness_plugin", item.plugin_key) for item in node.harness_plugins)
+            used.update(("harness_plugin", item.plugin_key) for item in node.harness_plugins if item.app_id is None)
             pending.extend(item.definition for item in node.children)
-        return ResolvedRunComposition(
+        value = ResolvedRunComposition(
             package_prompt_revision=package_prompt_revision or parent.package_prompt_revision,
             generation_digest=parent.generation_digest,
             thread_id=thread_id,
@@ -270,6 +298,7 @@ class RunCompositionService:
             web_providers=parent.web_providers,
             content_plugins=parent.content_plugins,
         ).model_copy(deep=True)
+        return capture_app_attachments(self.app_plugins, value, parent=parent, root_thread_id=root_thread_id)
 
     async def _bind_oauth(self, value: ResolvedRunComposition) -> ResolvedRunComposition:
         if self._oauth is None:

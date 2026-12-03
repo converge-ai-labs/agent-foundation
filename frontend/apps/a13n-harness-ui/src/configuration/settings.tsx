@@ -1,3 +1,4 @@
+import { AppAttentionLink } from "../app-plugins/slots";
 import { AppearanceSettings } from "./appearance";
 import type { RootSettingsGroup } from "./fields";
 import { ConnectorsSection } from "../connectors/connections";
@@ -206,6 +207,7 @@ export function DiagnosticsPage({
           <p key={message}>{message}</p>
         ))}
         {instance}
+        <AppAttentionLink always />
       </SettingsSection>
       <UpdateNotices
         notices={notices}

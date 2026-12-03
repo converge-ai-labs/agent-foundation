@@ -9,6 +9,7 @@ from a13n_harness.toolsets.file_media import NativeInputMediaKind
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 from pydantic_ai.messages import Authority
 
+from a13n_harness_ui.app_plugin_types import AppHost, AppIngress
 from a13n_harness_ui.configuration import McpTransport, ModelAuthentication
 from a13n_harness_ui.configuration.models import (
     AcpAgentResource,
@@ -54,6 +55,7 @@ class DependencyProvenance(CompositionModel):
     kind: Literal[
         "capability",
         "harness_plugin",
+        "app_attachment",
         "environment_provider",
         "environment_run_extension",
         "environment_adapter",
@@ -66,6 +68,7 @@ class DependencyProvenance(CompositionModel):
     import_target: str | None = Field(default=None, min_length=1, max_length=1024)
     distribution_name: str | None = Field(default=None, min_length=1, max_length=256)
     distribution_version: str | None = Field(default=None, min_length=1, max_length=128)
+    app_version: str | None = Field(default=None, min_length=1, max_length=128, exclude_if=lambda value: value is None)
 
 
 class ModelCreationChoice(CompositionModel):
@@ -142,6 +145,7 @@ class ResolvedCapabilityRecipe(CompositionModel):
 class ResolvedPluginRecipe(CompositionModel):
     plugin_id: str = Field(min_length=1, max_length=128)
     plugin_key: str = Field(min_length=1, max_length=200)
+    app_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
     configuration: dict[str, JsonValue] = Field(default_factory=dict)
 
 
@@ -359,6 +363,9 @@ class ResolvedRunComposition(CompositionModel):
 
     role: Literal["ordinary", "coordinator", "worker"] | None = None
     coordinator_thread_id: str | None = None
+    app_host: AppHost | None = Field(default=None, exclude_if=lambda value: value is None)
+    app_ingress: AppIngress | None = Field(default=None, exclude_if=lambda value: value is None)
+    app_coordinator_thread_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
     # The explicit Model selection that a later admission may inherit. The effective Model lives on root.
     model_overrides: RunModelOverrides | None = Field(default=None, exclude_if=lambda value: value is None)
     media_understanding: dict[NativeInputMediaKind, ResolvedModelRecipe] = Field(

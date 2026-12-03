@@ -54,6 +54,7 @@ async def _run(request: CliRequest) -> int:
             configuration_path=source.path,
             configuration_error=source.candidate_error,
             host_mode="webui" if request.command == "webui" else "local",
+            app_host="webui" if request.command == "webui" else "acp_stdio" if request.command == "acp" else "cli",
             share_computer=request.command == "webui" and request.share_computer,
             unattended=request.unattended or request.command == "run",
             browser_no_sandbox=request.browser_no_sandbox,
@@ -90,6 +91,8 @@ async def _run(request: CliRequest) -> int:
         return 0
 
     async with app_factory() as app:
+        if count := app.app_plugins.attention_count:
+            click.echo(f"App Plugin startup: {count} App(s) need attention. Run 'extensions' for details.", err=True)
         if request.command == "run":
             return await _run_one_shot(app, request)
         return await _run_management(
@@ -306,7 +309,11 @@ async def _run_management(
 
     if request.command == "extensions":
         _print_projection(
-            {"extensions": await app.list_catalog(), "diagnostics": (await app.model_choices()).diagnostics},
+            {
+                "extensions": await app.list_catalog(),
+                "diagnostics": (await app.model_choices()).diagnostics,
+                "app_plugins": app.app_plugins.inventory(),
+            },
             request.output_format,
         )
         return 0

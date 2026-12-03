@@ -1853,6 +1853,52 @@ it("classifies ACP commands and file reads before the run is saved", () => {
   expect(display.blocks.size).toBe(3);
 });
 
+it("shows a post-checkpoint update to an AppCard only in the owner stream", () => {
+  const card = {
+    id: `appcard_${"a".repeat(32)}`,
+    app_id: "fixture",
+    kind: "greeting",
+    schema_version: 1,
+    anchor: { thread_id: "thread-one", run_id: "run-one" },
+    payload: "First",
+  };
+  const item = (sequence: number, payload: string) =>
+    compactItem(
+      `card-${sequence}`,
+      sequence,
+      {
+        name: "a13n.app.card",
+        value: { event: { card: { ...card, payload } } },
+      },
+      "observation",
+    );
+  const checkpoint = compactItem(
+    "checkpoint",
+    3,
+    {
+      name: "a13n.harness_ui.checkpoint",
+      value: {
+        event: { continuation_id: "saved-card", display_position: "1-2" },
+      },
+    },
+    "observation",
+  );
+  for (const visible of [true, false]) {
+    const display = new FocusDisplay(undefined, undefined, visible);
+    display.accept(snapshot(0));
+    display.accept(focusFrame({ kind: "ready", resume_cursor: "ready" }));
+    display.accept(compactFrame(101, [item(2, "First"), checkpoint]));
+    expect(display.blocksAfter("saved-card")).toEqual([]);
+    display.accept(
+      compactFrame(102, [item(2, "First"), checkpoint, item(4, "Updated")]),
+    );
+    expect(
+      display.blocksAfter("saved-card").map((block) => block.card?.payload),
+    ).toEqual(visible ? ["Updated"] : []);
+    expect(display.blocks.size).toBe(visible ? 1 : 0);
+  }
+});
+
 it("uses frozen compact coverage, not the later checkpoint notification position", () => {
   const display = new FocusDisplay();
   display.accept(snapshot(0));

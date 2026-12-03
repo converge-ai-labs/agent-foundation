@@ -18,7 +18,8 @@ class InboxModel(BaseModel):
 class InboxItem(InboxModel):
     item_id: str
     thread_id: str
-    tool_call_id: str
+    tool_call_id: str | None
+    sender_app_id: str | None = None
     kind: InboxKind
     title: str
     message: str
@@ -44,7 +45,8 @@ class InboxPage(InboxModel):
 
 class ThreadInboxPost(InboxModel):
     item_id: str
-    tool_call_id: str
+    tool_call_id: str | None
+    sender_app_id: str | None = None
     has_transcript: bool
     turn_id: str | None = None
     kind: InboxKind

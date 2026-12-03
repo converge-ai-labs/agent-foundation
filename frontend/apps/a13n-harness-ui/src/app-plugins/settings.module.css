@@ -1,0 +1,100 @@
+.app {
+  container-type: inline-size;
+  padding-block: 4px 8px;
+}
+.app + .app {
+  border-block-start: 1px solid var(--a13n-border-soft);
+}
+.appSummary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 20rem);
+  gap: 6px 16px;
+  align-items: center;
+  padding-block: 7px 3px;
+  font-size: var(--a13n-text-body);
+  line-height: 20px;
+  overflow-wrap: anywhere;
+}
+.appSummary h4 {
+  margin: 0;
+  font-weight: 550;
+}
+.appSummary p {
+  margin: 2px 0 0;
+  color: var(--a13n-secondary);
+}
+.states {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+  margin: 0;
+  font-size: 12px;
+  color: var(--a13n-secondary);
+}
+.states dt {
+  padding-inline-start: 8px;
+}
+.states dd {
+  margin: 0;
+}
+.states [data-slot="status-pill"] {
+  max-inline-size: 100%;
+}
+.states [data-slot="status-pill"] > :last-child {
+  overflow: visible;
+  white-space: normal;
+}
+@container (max-width: 490px) {
+  .appSummary {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .states {
+    margin-inline-start: -8px;
+  }
+}
+.app details {
+  font-size: var(--a13n-text-body);
+}
+.app summary {
+  display: flex;
+  align-items: center;
+  min-height: 28px;
+  width: fit-content;
+  border-radius: 4px;
+  color: var(--a13n-secondary);
+}
+.app summary:hover {
+  color: var(--a13n-text);
+}
+@media (pointer: coarse) {
+  .app summary {
+    min-height: 44px;
+  }
+}
+.origin,
+.diagnostic {
+  margin: 0;
+  padding: 4px 0 6px 18px;
+  overflow-wrap: anywhere;
+  color: var(--a13n-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.origin dd {
+  margin: 0;
+  color: var(--a13n-text);
+}
+.diagnostic {
+  color: var(--a13n-text);
+}
+.diagnostic code {
+  display: block;
+  color: var(--a13n-secondary);
+}
+.surfaceNote {
+  margin: 0;
+  padding-block: 8px 12px;
+  color: var(--a13n-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+}

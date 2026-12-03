@@ -22,6 +22,8 @@ Read `00` for the product, `04` for interaction and `06` for visual presentation
 
 [MCP Apps Host](../09-mcp-apps.md) owns inline tool-result Apps, retained originals, trusted interaction confirmations and separate-origin sandboxing.
 
+[App Plugins](../15-app-plugins.md) owns the owner-only extension backend, assets, browser bridge, and host surfaces.
+
 [App and surfaces](../05-runtime-subagents-and-surfaces.md) owns listener startup, API-key selection, HTTP and realtime delivery, and execution authority. [Configuration](../01-configuration-and-resource-catalog.md), [Projects and Threads](../04-projects-threads-and-environments.md), and [storage](../03-local-storage-and-recovery.md) own the shared domain contracts consumed by the browser.
 
 ## Authority Rules

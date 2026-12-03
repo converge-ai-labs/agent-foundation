@@ -45,7 +45,11 @@ def guest_transcript(page: TranscriptPage) -> TranscriptPage:
     def scrub(entry: TranscriptEntry) -> TranscriptEntry:
         parts = []
         for part in entry.parts:
-            if part.metadata.source_id == "tool_execution.completion":
+            if (
+                part.kind == "app_card"
+                or part.app_card is not None
+                or part.metadata.source_id == "tool_execution.completion"
+            ):
                 continue
             if part.kind in {"tool_call", "tool_result", "retry"} and (
                 calls.get((part.tool_name, part.tool_call_id), True) or private_tool_payload(part.value)
@@ -83,7 +87,7 @@ class GuestToolEvents:
     def event[T: (LiveEvent, RootStreamEvent)](self, run_id: str, event: T) -> T:
         payload = event.payload
         if isinstance(event, LiveEvent):
-            event = event.model_copy(update={"item": event._guest_item})
+            event = event.model_copy(update={"item": event._guest_item, "app_card": None})
 
         def omit() -> T:
             return event.model_copy(update={"payload": None, "payload_omitted": True})

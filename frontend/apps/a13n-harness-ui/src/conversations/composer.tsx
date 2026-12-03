@@ -1,3 +1,4 @@
+import { AppComposerActions } from "../app-plugins/composer-actions";
 import {
   pageVisible as isPageVisible,
   usePageVisible,
@@ -70,7 +71,12 @@ import { ThreadDraft, values, type DraftCapture } from "./draft";
 import { AnnotationChip } from "./annotation-chip";
 import { withReplyAnnotations } from "./reply-quote";
 import { useComposerSendShortcut } from "./send-shortcut";
-import { ComposerEditor } from "./composer-editor";
+import {
+  ComposerEditor,
+  insertComposerText,
+  isComposerEditorForDoc,
+  replaceComposerText,
+} from "./composer-editor";
 import { CoordinatorIcon } from "./coordinator-icon";
 import { useCoordinatorMutation } from "./coordinator-settings";
 import { ClearContext } from "./clear-context";
@@ -753,6 +759,14 @@ export function Composer({
   } | null>(null);
   const upload = useRef<HTMLInputElement>(null);
   const editor = useRef<EditorView | null>(null);
+  const appEditor = useRef<
+    (
+      source: ThreadDraft,
+      doc: ThreadDraft["doc"],
+      access: typeof transport,
+    ) => EditorView | null
+  >(() => null);
+
   const importing = useRef<AbortController | null>(null);
   const inputLocked = useRef(false);
   inputLocked.current =
@@ -1343,18 +1357,19 @@ export function Composer({
     void insertComposerParts(payload, from, to);
   }
 
+  const editorLocked = () =>
+    !!preparation.current ||
+    inputLocked.current ||
+    draft.submission.kind === "pending" ||
+    draft.submission.kind === "unknown" ||
+    !!draft.replacement;
+
   async function insertComposerParts(
     input: InsertPart[] | ComposerClipboard,
     from: number,
     to: number,
   ) {
-    const locked = () =>
-      !!preparation.current ||
-      inputLocked.current ||
-      draft.submission.kind === "pending" ||
-      draft.submission.kind === "unknown" ||
-      !!draft.replacement;
-    if (locked() || composing.current) return;
+    if (editorLocked() || composing.current) return;
     setError("");
     importing.current?.abort();
     const controller = new AbortController();
@@ -1372,7 +1387,7 @@ export function Composer({
       !signal.aborted &&
       editor.current === view &&
       draft.doc === doc &&
-      !locked() &&
+      !editorLocked() &&
       (incarnation === undefined || draft.draftId === incarnation);
     const expand = (start: number, end: number) => {
       for (const item of attachmentSelections(draft.doc)) {
@@ -1621,7 +1636,7 @@ export function Composer({
         !signal.aborted &&
         editor.current === view &&
         draft.doc === doc &&
-        !locked()
+        !editorLocked()
       )
         setError(
           failure instanceof Error ? failure.message : unavailable().message,
@@ -1652,6 +1667,23 @@ export function Composer({
       snapshotNotice: true,
     });
   }
+  const appDoc = draft.doc;
+  appEditor.current = (source, doc, access) => {
+    if (
+      source !== draft ||
+      doc !== draft.doc ||
+      access !== transport ||
+      transport.shareId ||
+      editorLocked() ||
+      queuedInput ||
+      !editor.current ||
+      !isComposerEditorForDoc(editor.current, doc) ||
+      editor.current.state.readOnly
+    )
+      return null;
+    return editor.current;
+  };
+  const currentAppEditor = () => appEditor.current(draft, appDoc, transport);
   const goalDisabled = !canRun || busy || preparing || pending || unknown;
   const setGoalMode = (enabled: boolean) => {
     draft.mode = enabled ? "goal" : "normal";
@@ -2048,6 +2080,22 @@ export function Composer({
                     />
                   )
                 }
+              />
+            )}
+            {!transport.shareId && !queuedInput && (
+              <AppComposerActions
+                disabled={preparing || pending || unknown || editingMessage}
+                composer={{
+                  getText: () => currentAppEditor()?.state.doc.toString() ?? "",
+                  replaceText: (text) => {
+                    const view = currentAppEditor();
+                    if (view) replaceComposerText(view, text);
+                  },
+                  insertText: (text, options) => {
+                    const view = currentAppEditor();
+                    if (view) insertComposerText(view, text, options);
+                  },
+                }}
               />
             )}
             {!transport.shareId &&

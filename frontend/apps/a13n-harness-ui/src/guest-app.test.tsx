@@ -256,6 +256,13 @@ it("opens a thread guest directly without owner queries or a draft socket", asyn
   expect(paths.every((path) => path.startsWith("/api/shared/share-one/"))).toBe(
     true,
   );
+  expect(
+    paths.filter(
+      (path) =>
+        path.startsWith("/api/app-plugins/") || path.startsWith("/api/apps/"),
+    ),
+  ).toEqual([]);
+  expect(screen.queryByRole("link", { name: "App Plugins" })).toBeNull();
   expect(sockets).toHaveLength(1);
   expect(sockets[0]).toContain("/api/shared/share-one/presence/connect");
 });

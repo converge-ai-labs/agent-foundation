@@ -227,7 +227,10 @@ function setup({
     ) => rerender(tree(entries, turns)),
     changedInInbox: async (ids: string[]) => {
       posts.forEach((post) => {
-        post.read_at = ids.includes(post.tool_call_id) ? null : postedAt;
+        post.read_at =
+          post.tool_call_id !== null && ids.includes(post.tool_call_id)
+            ? null
+            : postedAt;
       });
       scheduleRefresh(queries, (query) => query.queryKey[0] === "inbox", 0);
     },

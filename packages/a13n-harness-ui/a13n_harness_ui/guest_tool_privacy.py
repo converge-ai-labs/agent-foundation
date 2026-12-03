@@ -8,6 +8,8 @@ from a13n_harness.toolsets.interaction import ASK_USER_QUESTION_ASYNC_TOOL_NAME
 from a13n_stream_protocol.display import Item, ItemPatch, ItemUpdate, apply_item_patch, item_change
 from pydantic import JsonValue
 
+from a13n_harness_ui.app_cards import APP_CARD_EVENT
+
 _PRIVATE_TOOL_NAMES = (ASK_USER_QUESTION_ASYNC_TOOL_NAME, "tool_execution_result", "tool_execution_wait")
 
 
@@ -32,7 +34,7 @@ def private_tool_payload(value: JsonValue) -> bool:
 def uncorrelated_tool_observation(payload: dict[str, JsonValue]) -> bool:
     """Raw argument deltas may precede a tool's stable presentation identity."""
     name, value = payload.get("name"), payload.get("value")
-    if name == "a13n.stream.fragment":
+    if name in {"a13n.stream.fragment", APP_CARD_EVENT}:
         return True
     if name in {
         "a13n.pydantic_ai.part_start",

@@ -115,7 +115,7 @@ export function createTransport(
     once: true,
   });
   const accessFetch =
-    (report: boolean): typeof fetch =>
+    (report: boolean, ownerAdmission = true): typeof fetch =>
     async (input, init) => {
       lifetime.signal.throwIfAborted();
       let request = new Request(
@@ -166,10 +166,13 @@ export function createTransport(
         throw error;
       }
       signal.throwIfAborted();
-      if (!response.ok) {
+      if (
+        !response.ok &&
+        (ownerAdmission || response.type !== "opaqueredirect")
+      ) {
         const error = await responseError(response);
         signal.throwIfAborted();
-        if (response.status === 401 && canConnect()) {
+        if (ownerAdmission && response.status === 401 && canConnect()) {
           if (
             shareId &&
             new URL(request.url).pathname !== apiUrl("/api/access").pathname
@@ -213,6 +216,7 @@ export function createTransport(
       fetch: authenticatedFetch,
     }),
     fetch: authenticatedFetch,
+    appFetch: accessFetch(false, false),
     realtime,
     socketUrl,
     shareId,

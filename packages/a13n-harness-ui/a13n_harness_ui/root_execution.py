@@ -48,6 +48,7 @@ from pydantic_ai.tools import DeferredToolApprovalResult, ToolApproved
 
 from a13n_harness_ui.acp_execution import AcpTurn
 from a13n_harness_ui.acp_sessions import AcpOption, AcpOptionChange, AcpSessions, AcpSessionState, acp_session_digest
+from a13n_harness_ui.app_plugin_types import AppIngress
 from a13n_harness_ui.bot_environments import BotEnvironmentsCapability
 from a13n_harness_ui.bot_models import BOT_THREAD_ID
 from a13n_harness_ui.browser import HostBrowsers
@@ -62,7 +63,7 @@ from a13n_harness_ui.composition import (
     RunCompositionService,
     ThreadCompositionSelection,
 )
-from a13n_harness_ui.composition.models import ResolvedAcpNode, normalize_codex_model_overrides
+from a13n_harness_ui.composition.models import ResolvedAcpNode, ResolvedAgentNode, normalize_codex_model_overrides
 from a13n_harness_ui.configuration import LoadedHarnessUiConfiguration
 from a13n_harness_ui.conversation import ConversationExcerpt, ExcerptCollector, checkpoint_excerpt
 from a13n_harness_ui.diagnostics import exception_feedback
@@ -495,6 +496,7 @@ class RootRunExecutor:
         model_overrides: RunModelOverrides | None = None,
         environment: EnvironmentSelectionPatch | None = None,
         organization: MemoryOrganizationRun | None = None,
+        ingress: AppIngress | None = None,
         rewind: MessageRewind | None = None,
     ) -> RootRunAdmission:
         """Resolve admission using detached store reads; never connect to a Device."""
@@ -574,6 +576,18 @@ class RootRunExecutor:
             if previous_composition is None
             else await self._store.objects.read_model(previous_composition, ResolvedRunComposition)
         )
+        if (
+            ingress == "guest_prompt"
+            and deferred_resume is not None
+            and previous is not None
+            and previous.app_ingress != "guest_prompt"
+            and isinstance(previous.root, ResolvedAgentNode)
+            and any(recipe.app_id is not None for recipe in previous.root.harness_plugins)
+        ):
+            raise RunCoordinationError(
+                "The owner must resolve the pending Thread decision before a guest can submit.",
+                code="thread_deferred_pending",
+            )
         captured_environment = None
         if response is not None:
             assert previous is not None
@@ -588,7 +602,13 @@ class RootRunExecutor:
             if model_overrides is None and previous is not None:
                 # Nobody selected a Model for this admission; keep the previous Run's selection.
                 model_overrides = normalize_codex_model_overrides(previous.root.model, previous.model_overrides)
-            published = await self._compositions.publish(source, selection, model_overrides=model_overrides)
+            published = await self._compositions.publish(
+                source,
+                selection,
+                model_overrides=model_overrides,
+                ingress=ingress,
+                deferred_capture=previous if deferred_resume is not None else None,
+            )
         else:
             captured = await self._store.objects.read_model(restart.composition, ResolvedRunComposition)
             source = await self._configurations.load(captured.generation_digest)

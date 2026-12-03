@@ -1,3 +1,4 @@
+import type { AppTabTarget } from "../app-plugins/contract";
 import type { BackgroundTarget } from "../conversations/background-work";
 import type { DiffSelection } from "./changes";
 
@@ -11,6 +12,7 @@ export type FileListPosition = {
 };
 
 export type TabContent =
+  | ({ kind: "app"; title?: string } & AppTabTarget)
   | { kind: "background"; target: BackgroundTarget }
   | { kind: "new" }
   | {
@@ -48,6 +50,13 @@ export function emptyTabs(id: string): WorkspaceTabs {
 function sameTarget(a: WorkspaceTab, b: WorkspaceTab) {
   if (a.kind !== b.kind) return false;
   switch (a.kind) {
+    case "app":
+      return (
+        b.kind === "app" &&
+        a.appId === b.appId &&
+        a.tabId === b.tabId &&
+        a.instanceKey === b.instanceKey
+      );
     case "background":
       return (
         b.kind === "background" &&
@@ -108,6 +117,15 @@ export function workspaceTabs(
           active: existing.id,
         };
       }
+      if (existing?.kind === "app" && action.tab.kind === "app") {
+        const next = { ...action.tab, id: existing.id, title: existing.title };
+        return {
+          items: state.items.map((tab) =>
+            tab.id === existing.id ? next : tab,
+          ),
+          active: existing.id,
+        };
+      }
       if (
         existing &&
         (action.tab.kind === "background" ||
@@ -143,4 +161,59 @@ export function workspaceTabs(
       };
     }
   }
+}
+
+const appTabId = /^[a-z][a-z0-9]*(?:[-_][a-z0-9]+)*$/;
+export function readAppTab(search: string): AppTabTarget | undefined {
+  const raw = new URLSearchParams(search).get("appTab");
+  if (!raw || raw.length > 8192) return;
+  try {
+    const target = JSON.parse(raw) as AppTabTarget;
+    if (
+      typeof target.appId !== "string" ||
+      target.appId.length > 64 ||
+      !appTabId.test(target.appId) ||
+      typeof target.tabId !== "string" ||
+      target.tabId.length > 64 ||
+      !appTabId.test(target.tabId)
+    )
+      return;
+    if (
+      target.instanceKey !== undefined &&
+      (typeof target.instanceKey !== "string" ||
+        target.instanceKey.length > 128)
+    )
+      return;
+    if (
+      target.params !== undefined &&
+      (!target.params ||
+        typeof target.params !== "object" ||
+        Array.isArray(target.params))
+    )
+      return;
+    return {
+      appId: target.appId,
+      tabId: target.tabId,
+      instanceKey: target.instanceKey,
+      params: target.params,
+    };
+  } catch {
+    return;
+  }
+}
+export function appTabSearch(search: string, target?: AppTabTarget): string {
+  const params = new URLSearchParams(search);
+  if (target)
+    params.set(
+      "appTab",
+      JSON.stringify({
+        appId: target.appId,
+        tabId: target.tabId,
+        instanceKey: target.instanceKey,
+        params: target.params,
+      }),
+    );
+  else params.delete("appTab");
+  const query = params.toString();
+  return query ? `?${query}` : "";
 }

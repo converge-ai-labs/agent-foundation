@@ -1,3 +1,11 @@
+import { PuzzlePiece } from "@phosphor-icons/react";
+import { appText, type AppTabTarget } from "../app-plugins/contract";
+import {
+  RegisterNativeAppActions,
+  type NativeAppActions,
+} from "../app-plugins/host-scope";
+import { AppSlot, useAppRegistry } from "../app-plugins/registry";
+import { AppWorkbenchPanel } from "../app-plugins/workbench-tab";
 import { ShareButton } from "../sharing";
 import { BackgroundScope } from "../conversations/background-context";
 import {
@@ -89,6 +97,8 @@ import { workspaceDocumentTitle } from "./workspace-title";
 import {
   emptyTabs,
   workspaceTabs,
+  appTabSearch,
+  readAppTab,
   type WorkspaceTabs,
   type WorkspaceTab,
   type FileListPosition,
@@ -129,6 +139,7 @@ const PAGE_TITLES: Record<string, string> = {
   "/settings/memory": "Memory",
   "/settings/diagnostics": "Diagnostics",
   "/settings/appearance": "Appearance",
+  "/settings/apps": "App Plugins",
   "/settings/agents": "Agents",
   "/settings/models": "Models",
   "/settings/environments": "Environments",
@@ -151,7 +162,9 @@ export function NativeWorkspace({
   onFocus: (target: Schema<"PageTarget"> | null) => void;
   unauthorized: () => void;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const { apps } = useAppRegistry();
+  const registerAppActions = useContext(RegisterNativeAppActions);
   const { client } = useTransport();
   const projects = useProjects();
   const status = useStatus();
@@ -180,8 +193,16 @@ export function NativeWorkspace({
     location.pathname === "/" || !!matchPath("/new", location.pathname);
   const memoryMode =
     location.pathname === "/memory" || !!thread.data?.thread.memory_scope;
+  const appPage = matchPath("/apps/:appId/:pageId/*", location.pathname);
+  const appLink = readAppTab(location.search);
+  const appTabs = apps.flatMap((app) =>
+    (app.contribution.workbenchTabs ?? []).map((view) => ({ app, view })),
+  );
+  const workspaceRoute = !memoryMode && (!!threadId || isNew || !!appPage);
+  const hasWorkspaceContext = workspaceRoute || (!memoryMode && !!appLink);
+  const [appNativePage, setAppNativePage] = useState<string>();
   const isWorkspace =
-    !memoryMode && (location.pathname === "/" || !!threadId || isNew);
+    hasWorkspaceContext || appNativePage === location.pathname;
   const projectLoading =
     projects.isPending ||
     (botMode ? bot.isPending : !!threadId && thread.isPending);
@@ -196,18 +217,26 @@ export function NativeWorkspace({
   const retainedProject = useRef<Schema<"ProjectSummary"> | undefined>(
     undefined,
   );
-  if (isWorkspace && !projectLoading) retainedProject.current = resolvedProject;
-  const project = isWorkspace ? resolvedProject : retainedProject.current;
+  if (hasWorkspaceContext && !projectLoading)
+    retainedProject.current = resolvedProject;
+  const project = hasWorkspaceContext
+    ? resolvedProject
+    : retainedProject.current;
   const projectId = project?.project_id;
   const retainedRoots = useRef<string[]>([]);
   const selectedRoots = threadId
     ? (thread.data?.thread.configuration.local_roots ?? [])
     : (resolvedProject?.roots ?? []);
-  if (isWorkspace && !projectLoading) retainedRoots.current = selectedRoots;
-  const localRoots = isWorkspace ? selectedRoots : retainedRoots.current;
+  if (hasWorkspaceContext && !projectLoading)
+    retainedRoots.current = selectedRoots;
+  const localRoots = hasWorkspaceContext
+    ? selectedRoots
+    : retainedRoots.current;
   const projectRoot = localRoots[0] ?? "";
   const [backgroundAvailable, setBackgroundAvailable] = useState(false);
   const hasSupportingViews =
+    appTabs.length > 0 ||
+    !!appLink ||
     backgroundAvailable ||
     botMode ||
     !!(
@@ -314,6 +343,7 @@ export function NativeWorkspace({
     | "terminal"
     | "work-notes"
     | "background"
+    | "app"
     | null
   >(null);
   const tabSequence = useRef(0);
@@ -498,6 +528,10 @@ export function NativeWorkspace({
       setDiffChoices([]);
       setView("page");
       setFocusedArea("explorer");
+    } else if (tab.kind === "app") {
+      setPane("app");
+      setView("page");
+      setFocusedArea("native");
     } else if (tab.kind === "background") {
       setPane("background");
       setView("page");
@@ -540,14 +574,28 @@ export function NativeWorkspace({
       }
     }
   };
+  const appTabRemoval = useRef<{ pathname: string; search: string } | null>(
+    null,
+  );
+  function updateAppTabUrl(target?: AppTabTarget) {
+    const search = appTabSearch(location.search, target);
+    if (search === location.search) return;
+    const next = { pathname: location.pathname, search, hash: location.hash };
+    if (!target) appTabRemoval.current = next;
+    void navigate(next, { replace: true });
+  }
   const navigateTab = (content: TabContent) => {
+    if (appLink && content.kind !== "app") updateAppTabUrl();
     dispatchTabs({ type: "navigate", content });
     applyTab(content);
   };
   const revealTab = (
     content: TabContent,
     replace = activeTab.kind === "new",
+    syncUrl = true,
   ) => {
+    if (syncUrl && (content.kind === "app" || appLink))
+      updateAppTabUrl(content.kind === "app" ? content : undefined);
     dispatchTabs({
       type: "open",
       tab: { ...content, id: nextTabId() },
@@ -558,6 +606,8 @@ export function NativeWorkspace({
     setSidebarCollapsed(false);
   };
   const activateTab = (tab: WorkspaceTab) => {
+    if (tab.kind === "app" || appLink)
+      updateAppTabUrl(tab.kind === "app" ? tab : undefined);
     dispatchTabs({ type: "select", id: tab.id });
     applyTab(tab);
     setNativeActive(true);
@@ -569,6 +619,10 @@ export function NativeWorkspace({
   const closeTab = (id: string) => {
     const action = { type: "close" as const, id, emptyId: nextTabId() };
     const next = workspaceTabs(tabs, action);
+    if (tabs.active === id && activeTab.kind === "app") {
+      const selected = next.items.find((item) => item.id === next.active);
+      updateAppTabUrl(selected?.kind === "app" ? selected : undefined);
+    }
     if (tabs.items.length === 1) {
       animateLayout(() => {
         dispatchTabs(action);
@@ -690,6 +744,7 @@ export function NativeWorkspace({
   useEffect(() => {
     // Project restoration must commit before a link captures its root and active tab.
     if (
+      appLink ||
       !isWorkspace ||
       projectLoading ||
       appliedProject !== `${projectId ?? ""}:${projectRoot}`
@@ -751,7 +806,20 @@ export function NativeWorkspace({
     status.data?.features?.host_terminal,
   ]);
   useEffect(() => {
-    if (!(urlTarget.pane && urlTarget.path) && !urlTarget.terminal) {
+    const removal = appTabRemoval.current;
+    appTabRemoval.current = null;
+    setAppNativePage((page) => (page === location.pathname ? page : undefined));
+    // Clearing the App deep link while selecting another tab is not a request to focus Chat.
+    if (
+      removal?.pathname === location.pathname &&
+      removal.search === location.search
+    )
+      return;
+    if (
+      !appLink &&
+      !(urlTarget.pane && urlTarget.path) &&
+      !urlTarget.terminal
+    ) {
       setNativeActive(false);
       setFocusedArea("page");
     }
@@ -856,21 +924,44 @@ export function NativeWorkspace({
     if (action === "create") openTerminal(cwd);
     else toggleTerminal();
   }, true);
+  const appSettings = matchPath(
+    "/settings/apps/:appId/:sectionId",
+    location.pathname,
+  );
+  const appRoute = appPage ?? appSettings;
+  const app =
+    appRoute &&
+    apps.find(({ entry }) => entry.app_id === appRoute.params.appId);
+  const appView = appPage
+    ? app &&
+      app.contribution.pages?.find(({ id }) => id === appPage.params.pageId)
+    : appSettings &&
+      app &&
+      app.contribution.settings?.find(
+        ({ id }) => id === appSettings.params.sectionId,
+      );
+  const appTitle =
+    appRoute &&
+    (appView
+      ? appText(appView.label, i18n.resolvedLanguage ?? "en")
+      : t("App view unavailable"));
   const unavailableThread = isUnavailableChat(thread.error);
-  const title = botMode
-    ? t("Bot")
-    : threadId
-      ? unavailableThread
-        ? t("Chat unavailable")
-        : conversationTitle(
-            thread.data?.thread,
-            composers.get(threadId)?.localInputs,
-          )
-      : PAGE_TITLES[location.pathname]
-        ? t(PAGE_TITLES[location.pathname])
-        : matchPath("/projects/:projectId", location.pathname)
-          ? t("Project settings")
-          : t("Page not found");
+  const title =
+    appTitle ||
+    (botMode
+      ? t("Bot")
+      : threadId
+        ? unavailableThread
+          ? t("Chat unavailable")
+          : conversationTitle(
+              thread.data?.thread,
+              composers.get(threadId)?.localInputs,
+            )
+        : PAGE_TITLES[location.pathname]
+          ? t(PAGE_TITLES[location.pathname])
+          : matchPath("/projects/:projectId", location.pathname)
+            ? t("Project settings")
+            : t("Page not found"));
   const ToolbarTitle = isWorkspace || threadId ? "h1" : "span";
   useEffect(() => {
     document.title = workspaceDocumentTitle(title);
@@ -942,7 +1033,7 @@ export function NativeWorkspace({
         void navigate(
           conversationProjectId
             ? newConversationPath(conversationProjectId)
-            : "/",
+            : "/new",
         );
       }
       return;
@@ -1166,41 +1257,55 @@ export function NativeWorkspace({
           ? targetSection(tab.target)
             ? t(SECTION_LABELS[targetSection(tab.target)!])
             : tab.target.title
-          : tab.kind === "new"
-            ? t("New tab")
-            : tab.kind === "file"
-              ? buffers.get(tab.path)?.dirty
-                ? t("{{path}} - Unsaved", {
-                    path: tabs.items.some(
-                      (other) =>
-                        other.kind === "file" &&
-                        other.path !== tab.path &&
-                        basename(other.path) === basename(tab.path),
+          : tab.kind === "app"
+            ? (tab.title ??
+              (() => {
+                const definition = appTabs.find(
+                  ({ app, view }) =>
+                    app.entry.app_id === tab.appId && view.id === tab.tabId,
+                );
+                return definition
+                  ? appText(
+                      definition.view.label,
+                      i18n.resolvedLanguage ?? "en",
                     )
-                      ? tab.path
-                      : basename(tab.path),
-                  })
-                : tabs.items.some(
-                      (other) =>
-                        other.kind === "file" &&
-                        other.path !== tab.path &&
-                        basename(other.path) === basename(tab.path),
-                    )
-                  ? tab.path
-                  : basename(tab.path)
-              : tab.kind === "changes" && tab.selection
-                ? t("{{path}} - Changes", {
-                    path: basename(tab.selection.path),
-                  })
-                : tab.kind === "files"
-                  ? t("Files")
-                  : tab.kind === "changes"
-                    ? t("Changes")
-                    : tab.kind === "terminal"
-                      ? t("Terminal")
-                      : tab.kind === "work-notes"
-                        ? t("Work notes")
-                        : t("Browser"),
+                  : t("App tab");
+              })())
+            : tab.kind === "new"
+              ? t("New tab")
+              : tab.kind === "file"
+                ? buffers.get(tab.path)?.dirty
+                  ? t("{{path}} - Unsaved", {
+                      path: tabs.items.some(
+                        (other) =>
+                          other.kind === "file" &&
+                          other.path !== tab.path &&
+                          basename(other.path) === basename(tab.path),
+                      )
+                        ? tab.path
+                        : basename(tab.path),
+                    })
+                  : tabs.items.some(
+                        (other) =>
+                          other.kind === "file" &&
+                          other.path !== tab.path &&
+                          basename(other.path) === basename(tab.path),
+                      )
+                    ? tab.path
+                    : basename(tab.path)
+                : tab.kind === "changes" && tab.selection
+                  ? t("{{path}} - Changes", {
+                      path: basename(tab.selection.path),
+                    })
+                  : tab.kind === "files"
+                    ? t("Files")
+                    : tab.kind === "changes"
+                      ? t("Changes")
+                      : tab.kind === "terminal"
+                        ? t("Terminal")
+                        : tab.kind === "work-notes"
+                          ? t("Work notes")
+                          : t("Browser"),
       icon:
         tab.kind === "background"
           ? tab.target.kind === "tasks"
@@ -1217,19 +1322,21 @@ export function NativeWorkspace({
                     : tab.target.kind === "tool" || tab.target.kind === "tools"
                       ? Wrench
                       : CirclesThree
-          : tab.kind === "new"
-            ? Plus
-            : tab.kind === "file"
-              ? FileText
-              : tab.kind === "files"
-                ? Folder
-                : tab.kind === "changes"
-                  ? GitDiff
-                  : tab.kind === "terminal"
-                    ? TerminalWindow
-                    : tab.kind === "work-notes"
-                      ? Notebook
-                      : Globe,
+          : tab.kind === "app"
+            ? PuzzlePiece
+            : tab.kind === "new"
+              ? Plus
+              : tab.kind === "file"
+                ? FileText
+                : tab.kind === "files"
+                  ? Folder
+                  : tab.kind === "changes"
+                    ? GitDiff
+                    : tab.kind === "terminal"
+                      ? TerminalWindow
+                      : tab.kind === "work-notes"
+                        ? Notebook
+                        : Globe,
       tab,
     })),
   ];
@@ -1304,6 +1411,67 @@ export function NativeWorkspace({
   };
   const selectChangeRef = useRef(selectChange);
   selectChangeRef.current = selectChange;
+  function openAppTab(target: AppTabTarget) {
+    const definition = appTabs.find(
+      ({ app, view }) =>
+        app.entry.app_id === target.appId && view.id === target.tabId,
+    );
+    if (!definition) return;
+    revealTab({
+      kind: "app",
+      ...target,
+      instanceKey:
+        definition.view.singleton === false
+          ? target.instanceKey || crypto.randomUUID()
+          : undefined,
+    });
+  }
+  const nativeAppActions = useRef<NativeAppActions>(null!);
+  nativeAppActions.current = {
+    openWorkbenchTab: openAppTab,
+    openHostFile: (path, options) => {
+      if (!openHostFile) return;
+      if (!workspaceRoute) setAppNativePage(location.pathname);
+      openHostFile(path, options?.line);
+    },
+    openNativeTab: (kind) => {
+      if (projectLoading || !viewChoices.some(({ key }) => key === kind))
+        return;
+      if (!workspaceRoute) setAppNativePage(location.pathname);
+      show(kind);
+    },
+  };
+  useEffect(
+    () =>
+      registerAppActions?.({
+        openWorkbenchTab: (tab) =>
+          nativeAppActions.current.openWorkbenchTab(tab),
+        openHostFile: (...args) =>
+          nativeAppActions.current.openHostFile(...args),
+        openNativeTab: (kind) => nativeAppActions.current.openNativeTab(kind),
+      }),
+    [registerAppActions],
+  );
+  // Native project restoration and a deep link arrive independently; apply the
+  // URL after the project-specific tabs are initialized.
+  const restoration = useRef("");
+  useEffect(() => {
+    if (!appLink || projectLoading || !appliedProject) {
+      restoration.current = "";
+      return;
+    }
+    const key = `${appliedProject}:${location.key}`;
+    if (restoration.current === key) return;
+    restoration.current = key;
+    const same =
+      activeTab.kind === "app" &&
+      appTabSearch("", activeTab) === appTabSearch("", appLink);
+    if (!same) revealTab({ kind: "app", ...appLink }, undefined, false);
+    else {
+      setNativeActive(true);
+      setSidebarCollapsed(false);
+    }
+  });
   const openFileRef = useRef((target: string) => void open(target));
   openFileRef.current = (target: string) => void open(target);
   const stableSelectChange = useRef(
@@ -1523,6 +1691,7 @@ export function NativeWorkspace({
                         onClick={() => {
                           if (tab) activateTab(tab);
                           else {
+                            if (appLink) updateAppTabUrl();
                             cancelOpening();
                             setNativeActive(false);
                             setFocusedArea("page");
@@ -1622,6 +1791,42 @@ export function NativeWorkspace({
                       </Button>
                     ),
                   )}
+                  {appTabs.map(({ app, view }) => {
+                    const language = i18n.resolvedLanguage ?? "en";
+                    const label = appText(view.label, language);
+                    const Icon = view.icon ?? PuzzlePiece;
+                    return (
+                      <Button
+                        key={`${app.entry.app_id}/${view.id}`}
+                        variant="ghost"
+                        aria-label={label}
+                        disabled={projectLoading}
+                        onClick={() =>
+                          openAppTab({
+                            appId: app.entry.app_id,
+                            tabId: view.id,
+                          })
+                        }
+                      >
+                        <AppSlot
+                          app={app}
+                          slot={`launcher:${view.id}`}
+                          fallback={<PuzzlePiece />}
+                        >
+                          <Icon />
+                        </AppSlot>
+                        <span>
+                          <strong>{label}</strong>
+                          <small>
+                            {view.description
+                              ? appText(view.description, language)
+                              : app.entry.name}
+                          </small>
+                        </span>
+                        <CaretRight />
+                      </Button>
+                    );
+                  })}
                 </div>
               </section>
             )}
@@ -1709,6 +1914,33 @@ export function NativeWorkspace({
                 )}
               </aside>
             )}
+            {isWorkspace && pane === "app" && activeTab.kind === "app" && (
+              <aside
+                id={`${workspaceId}-native`}
+                role="tabpanel"
+                aria-labelledby={`${workspaceId}-${tabs.active}-tab`}
+                hidden={!supportingExpanded}
+                className={`${styles.pane} a13n-scrollbar`}
+              >
+                {supportingExpanded && (
+                  <AppWorkbenchPanel
+                    key={activeTab.id}
+                    tab={activeTab}
+                    close={() => closeTab(activeTab.id)}
+                    setTitle={(title) =>
+                      dispatchTabs({
+                        type: "update",
+                        id: activeTab.id,
+                        content: {
+                          ...activeTab,
+                          title: title.trim().slice(0, 160) || undefined,
+                        },
+                      })
+                    }
+                  />
+                )}
+              </aside>
+            )}
             {isWorkspace &&
               pane === "background" &&
               activeTab.kind === "background" && (
@@ -1741,7 +1973,8 @@ export function NativeWorkspace({
               pane !== "background" &&
               pane !== "browser" &&
               pane !== "terminal" &&
-              pane !== "work-notes" && (
+              pane !== "work-notes" &&
+              pane !== "app" && (
                 <aside
                   id={`${workspaceId}-native`}
                   role="tabpanel"

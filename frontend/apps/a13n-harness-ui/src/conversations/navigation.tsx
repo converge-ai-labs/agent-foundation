@@ -1,3 +1,4 @@
+import { AppSidebarItems } from "../app-plugins/slots";
 import {
   groupProjectNavigationRows,
   projectRowVisibility,
@@ -421,7 +422,7 @@ export function ConversationNavigation() {
       <div className={styles.navigation}>
         <nav aria-label={t("Chat shortcuts")} className={styles.shortcuts}>
           <NavLink
-            to="/"
+            to="/new"
             end
             className={styles.newConversationLink}
             {...shortcutAttributes(t("New"), newChatShortcut)}
@@ -437,6 +438,7 @@ export function ConversationNavigation() {
           />
           <InboxNavigation />
           <BotNavigation />
+          <AppSidebarItems />
         </nav>
         {!!lookupError && !owns(lookupError) && (
           <SidebarReadNotice

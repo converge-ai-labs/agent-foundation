@@ -451,6 +451,12 @@ importers:
       openapi-typescript:
         specifier: ^7.13.0
         version: 7.13.0(typescript@5.9.3)
+      rollup:
+        specifier: ^4.68.7
+        version: 4.68.7
+      rollup-plugin-dts:
+        specifier: ^6.5.1
+        version: 6.5.1(rollup@4.68.7)(typescript@5.9.3)
       typescript:
         specifier: ^5.9.3
         version: 5.9.3

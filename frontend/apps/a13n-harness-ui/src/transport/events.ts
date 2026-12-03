@@ -62,11 +62,35 @@ export function summaryFrame(value: unknown): SummaryFrame {
   throw new Error("Invalid summary frame.");
 }
 
+type SummaryListener = (event?: Schema<"SummaryInvalidation">) => void;
+const observers = new WeakMap<Transport, Set<SummaryListener>>();
+export function subscribeSummaryEvents(
+  transport: Transport,
+  listener: SummaryListener,
+) {
+  let listeners = observers.get(transport);
+  if (!listeners) observers.set(transport, (listeners = new Set()));
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
 export function watchSummary(
   transport: Transport,
   invalidate: (event?: Schema<"SummaryEventFrame">["event"]) => void,
   state: (state: string) => void,
 ) {
+  const publish = (event?: Schema<"SummaryInvalidation">) => {
+    invalidate(event);
+    for (const listener of observers.get(transport) ?? []) {
+      try {
+        listener(event);
+      } catch {
+        /* A browser observer cannot interrupt the host subscription. */
+      }
+    }
+  };
   let cursor: string | undefined;
   let failures = 0;
   const subscription = transport.realtime.subscribe({
@@ -82,8 +106,8 @@ export function watchSummary(
         state("Live");
         // A valid resume replays missed hints, not every HTTP observation.
         if (frame.kind === "open") {
-          if (!frame.resumed) invalidate();
-        } else invalidate(frame.event);
+          if (!frame.resumed) publish();
+        } else publish(frame.event);
       } catch {
         cursor = undefined;
         // A successful fresh open reconciles the reset once. An unavailable

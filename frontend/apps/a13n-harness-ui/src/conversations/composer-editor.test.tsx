@@ -10,7 +10,11 @@ import {
 } from "@testing-library/react";
 import * as Y from "yjs";
 import { SendShortcutContext } from "./send-shortcut";
-import { ComposerEditor } from "./composer-editor";
+import {
+  ComposerEditor,
+  insertComposerText,
+  replaceComposerText,
+} from "./composer-editor";
 import { ThreadDraft, encode, values } from "./draft";
 import type { EditorView } from "@codemirror/view";
 import type { ComposerAttachmentView } from "./composer-attachments";
@@ -65,6 +69,51 @@ it("mounts the actual CodeMirror binding and retains remote updates without repl
   fireEvent.keyDown(textbox, { key: "Enter", ctrlKey: true });
   expect(submit).toHaveBeenCalledTimes(2);
 });
+it("applies App insertions and replacement through the shared draft and undo", () => {
+  const draft = new ThreadDraft();
+  const text = draft.doc.getText("text");
+  text.insert(0, "old suffix");
+  draft.undo.stopCapturing();
+  const editor: { current: EditorView | null } = { current: null };
+  render(
+    <ComposerEditor
+      draft={draft}
+      editor={editor}
+      profile={{ display_name: "Alice", color: "#2563eb" }}
+      presence={() => {}}
+      submit={() => {}}
+    />,
+  );
+  const view = editor.current!;
+  act(() => {
+    view.dispatch({ selection: { anchor: 0, head: 3 } });
+    insertComposerText(view, "new");
+  });
+  expect(text.toString()).toBe("new suffix");
+  expect(view.state.selection.main.head).toBe(3);
+  draft.undo.stopCapturing();
+  act(() => insertComposerText(view, "!", { at: "end" }));
+  expect(text.toString()).toBe("new suffix!");
+  expect(view.state.selection.main.head).toBe(11);
+  act(() => {
+    draft.undo.undo();
+  });
+  expect(text.toString()).toBe("new suffix");
+  act(() => {
+    draft.undo.undo();
+  });
+  expect(view.state.doc.toString()).toBe("old suffix");
+  draft.undo.stopCapturing();
+  act(() => replaceComposerText(view, "first\r\nsecond"));
+  expect(text.toString()).toBe("first\nsecond");
+  expect(view.state.doc.toString()).toBe("first\nsecond");
+  draft.undo.stopCapturing();
+  act(() => replaceComposerText(view, ""));
+  expect(text.toString()).toBe("");
+  act(() => draft.undo.undo());
+  expect(view.state.doc.toString()).toBe("first\nsecond");
+});
+
 it("keeps remote caret names above the scroller and attached only to visible carets", async () => {
   const draft = new ThreadDraft();
   const text = draft.doc.getText("text");

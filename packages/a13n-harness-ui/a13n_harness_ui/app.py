@@ -72,6 +72,9 @@ from a13n_harness_ui.acp_sessions import (
     AcpSessions,
     AcpSessionState,
 )
+from a13n_harness_ui.app_cards import AppCard
+from a13n_harness_ui.app_plugin_types import AppHost, AppIngress, AppPluginConfiguration, AppPluginDiagnostic
+from a13n_harness_ui.app_plugins import AppPluginCatalog
 from a13n_harness_ui.background_input import background_input
 from a13n_harness_ui.browser import (
     BrowserAccess,
@@ -264,6 +267,7 @@ from a13n_harness_ui.web_providers import WebProviderCatalogView, describe_web_p
 if TYPE_CHECKING:
     from pydantic_ai.models import Model
 
+    from a13n_harness_ui.app_plugin_web import AppWebRuntime
     from a13n_harness_ui.model_accounts.chatgpt import ChatGPTAccountStore
 
 from a13n_harness.context import AgentContext
@@ -500,6 +504,7 @@ class AppStatus(BaseModel):
     candidate_error_message: str | None = None
     content_plugin_diagnostics: tuple[str, ...] = ()
     capability_warnings: tuple[str, ...] = ()
+    app_plugin_diagnostics: tuple[AppPluginDiagnostic, ...] = ()
     memory_organization: MemoryOrganizationStatus | None = None
     input_prediction_enabled: bool = False
     send_shortcut: ComposerSendShortcut = "enter"
@@ -603,6 +608,7 @@ class HarnessUiApp:
         mcp_oauth: McpOAuth | None = None,
         mcp_logins: McpLogins | None = None,
         compaction: BackgroundCompaction | None = None,
+        app_plugins: AppPluginCatalog | None = None,
     ) -> None:
         self._browsers = browsers
         if browsers is not None:
@@ -643,6 +649,8 @@ class HarnessUiApp:
         self._content_plugin_root = store.layout.content_plugins
         self._subscription_sources = subscription_sources
         self._catalog = catalog
+        self.app_plugins = app_plugins or AppPluginCatalog(AppPluginConfiguration(), host="embedded")
+        self.app_runtime: AppWebRuntime | None = None
         self._discovered_models: dict[str, tuple[ModelChoice, ...]] = {}
         self._configurations = configurations
         self._threads = threads
@@ -1160,6 +1168,11 @@ class HarnessUiApp:
         return self._settings.storage.data_root
 
     @property
+    def configuration_root(self) -> Path | None:
+        path = self._configuration_path
+        return path.expanduser().resolve().parent if path is not None else None
+
+    @property
     def state(self) -> AppState:
         return self._state
 
@@ -1170,6 +1183,7 @@ class HarnessUiApp:
             return AppStatus(
                 content_plugin_diagnostics=(() if configuration is None else configuration.content_plugin_diagnostics),
                 capability_warnings=self._configurations.capability_warnings,
+                app_plugin_diagnostics=self.app_plugins.diagnostics,
                 memory_organization=self._memory_organizer.status(configuration),
                 input_prediction_enabled=configuration is not None and configuration.document.input_prediction.enabled,
                 send_shortcut=configuration.document.webui.send_shortcut if configuration is not None else "enter",
@@ -3404,6 +3418,7 @@ class HarnessUiApp:
         model_overrides: RunModelOverrides | None = None,
         skill_references: tuple[SkillReference, ...] = (),
         input_surface: Literal["tui", "webui"] | None = None,
+        ingress: AppIngress | None = None,
         environment: EnvironmentSelectionPatch | None = None,
         mode: GoalMode | Literal["worktree"] = "normal",
         app_context: tuple[AppContextReference, ...] = (),
@@ -3508,6 +3523,7 @@ class HarnessUiApp:
                 goal=goal,
                 touch=True,
                 human_input=True,
+                ingress=ingress,
                 authorize=authorize_app_message if mcp_app_view is not None or before_admit is not None else None,
                 reject_deferred=strict_inputs is not None,
                 strict_inputs=strict_inputs,
@@ -3869,6 +3885,10 @@ class HarnessUiApp:
         except RunCoordinationError:
             return False
         return True
+
+    async def emit_app_card(self, card: AppCard) -> None:
+        async with self._operation():
+            await self._root_runs.emit_app_card(card)
 
     async def get_root_operation(self, receipt_id: str) -> RootOperationView:
         async with self._operation():
@@ -5067,6 +5087,7 @@ async def open_harness_ui_app(
     *,
     configuration_path: Path | None = None,
     host_mode: Literal["local", "webui"] = "local",
+    app_host: AppHost | None = None,
     mcp_input_enabled: bool = False,
     unattended: bool = False,
     share_computer: bool = False,
@@ -5161,6 +5182,16 @@ async def open_harness_ui_app(
                 await configurations.accept(empty, expected_current_digest=None)
 
             runtime_configuration = await configurations.current()
+            app_plugins = await to_thread.run_sync(
+                lambda: AppPluginCatalog.discover(
+                    runtime_configuration.document.app_plugins
+                    if runtime_configuration is not None
+                    else AppPluginConfiguration(),
+                    configuration_root=configuration_path.expanduser().resolve().parent if configuration_path else None,
+                    host=app_host or ("webui" if host_mode == "webui" else "embedded"),
+                )
+            )
+            compositions.app_plugins = app_plugins
             envd = EnvdRuntimeManager(
                 settings=settings.envd_runtime,
                 configuration=None if runtime_configuration is None else runtime_configuration.document.envd,
@@ -5239,6 +5270,7 @@ async def open_harness_ui_app(
                 mcp_apps=app_connections,
                 mcp_connections=mcp_connections,
                 mcp_oauth=mcp_oauth,
+                app_plugins=app_plugins,
                 instrumentation=observation.instrumentation,
                 api_keys=ApiKeyStore(store.layout.root / "auth.json"),
                 configuration_root=configuration_path.expanduser().resolve().parent
@@ -5511,6 +5543,7 @@ async def open_harness_ui_app(
                 mcp_logins=mcp_logins,
                 configuration_path=configuration_path,
                 catalog=catalog,
+                app_plugins=app_plugins,
                 configurations=configurations,
                 threads=threads,
                 projections=projections,

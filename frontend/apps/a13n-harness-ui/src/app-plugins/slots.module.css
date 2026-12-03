@@ -1,0 +1,116 @@
+.sidebarGroup:empty {
+  display: none;
+}
+.sidebarGroup summary::before {
+  margin-inline-end: 6px;
+}
+.sidebarLink[aria-current="page"] {
+  background: var(--a13n-selected);
+  color: var(--a13n-text);
+}
+.sidebarChildren {
+  margin-inline-start: 16px;
+}
+.navIcon {
+  flex: 0 0 16px;
+  display: inline-grid;
+  place-items: center;
+}
+.navIcon > svg {
+  width: 16px;
+  height: 16px;
+}
+.navLabel {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.badge {
+  margin-inline-start: auto;
+  color: var(--a13n-secondary);
+}
+.headerActions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  max-inline-size: min(40vw, 24rem);
+  overflow-x: auto;
+}
+.headerActions > * {
+  flex: none;
+}
+.overlays {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  pointer-events: none;
+}
+.overlayRegion {
+  pointer-events: none;
+}
+.overlayRegion > :where(*),
+.presenter {
+  pointer-events: auto;
+}
+.presenter {
+  position: absolute;
+  inset-inline: 1rem;
+  inset-block-start: 1rem;
+  max-inline-size: min(32rem, calc(100vw - 2rem));
+  margin-inline: auto;
+}
+@media (prefers-reduced-motion: reduce) {
+  .overlays * {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+.unavailable {
+  margin: 0 auto;
+  max-inline-size: 760px;
+  padding: 24px;
+}
+.attention {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--a13n-secondary);
+  text-decoration: none;
+}
+.attention:hover {
+  color: var(--a13n-text);
+}
+.attention svg {
+  color: var(--color-warning-foreground);
+}
+.attentionIcon {
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+}
+.attentionIcon:hover {
+  background: var(--a13n-hover);
+}
+@media (pointer: coarse) {
+  .attentionIcon {
+    width: 44px;
+    height: 44px;
+  }
+}
+.cardFallback {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  color: var(--a13n-secondary);
+  font-size: var(--a13n-text-body);
+  border-radius: 8px;
+  background: var(--a13n-surface);
+}
+.cardFallback svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+}

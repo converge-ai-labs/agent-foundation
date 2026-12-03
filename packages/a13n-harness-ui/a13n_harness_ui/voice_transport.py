@@ -10,9 +10,9 @@ from starlette.websockets import WebSocketDisconnect
 
 from a13n_harness_ui.errors import HarnessUiError
 from a13n_harness_ui.interactive_transport import InteractiveOutput, authenticate_interactive, receive_text
-from a13n_harness_ui.notification_origin import browser_submission
 from a13n_harness_ui.surfaces import SurfaceModel
 from a13n_harness_ui.voice import VoiceController, VoiceSnapshot
+from a13n_harness_ui.web_notification_origin import browser_submission
 
 
 class VoiceOwner(SurfaceModel):

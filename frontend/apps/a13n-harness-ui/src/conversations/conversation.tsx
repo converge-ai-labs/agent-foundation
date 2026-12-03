@@ -607,7 +607,7 @@ function ConversationContent({
             restoreScroll.current = "";
             backToLatest();
             // A live turn anchor means there is no peer tool-call card to find.
-            if (!location.turn_id)
+            if (!location.turn_id && item.tool_call_id)
               pendingLivePost.current = {
                 runId: location.active_run_id,
                 callId: item.tool_call_id,
@@ -621,7 +621,7 @@ function ConversationContent({
                 t("This Inbox item is not in the chat's current history."),
               ),
             );
-          pendingPost.current = item.tool_call_id;
+          pendingPost.current = item.tool_call_id ?? undefined;
           jumpToInput(location.turn_id);
         },
         (error: unknown) => setInboxProblem(error),

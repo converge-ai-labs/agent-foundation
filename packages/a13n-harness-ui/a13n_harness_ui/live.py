@@ -37,6 +37,7 @@ from anyio.lowlevel import checkpoint
 from anyio.streams.memory import MemoryObjectReceiveStream, MemoryObjectSendStream
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, PrivateAttr, TypeAdapter, ValidationError
 
+from a13n_harness_ui.app_cards import APP_CARD_EVENT, AppCard, parse_app_card
 from a13n_harness_ui.display_history import DisplayPublication
 from a13n_harness_ui.errors import LivePresentationError
 from a13n_harness_ui.guest_tool_privacy import guest_append_patch, guest_changes, guest_item
@@ -85,6 +86,7 @@ class LiveEvent(_StreamModel):
     payload_omitted: bool
     display_position: StreamPosition | None = None
     item: ItemPatch | None = None
+    app_card: AppCard | None = None
     _retained_bytes: int = PrivateAttr(default=0)
     _guest_item: ItemPatch | None = PrivateAttr(default=None)
 
@@ -92,7 +94,11 @@ class LiveEvent(_StreamModel):
         if self.payload is None and self.item is None:
             return self.model_copy()
         return self.model_copy(
-            update={"payload": deepcopy(self.payload), "item": self.item.model_copy(deep=True) if self.item else None}
+            update={
+                "payload": deepcopy(self.payload),
+                "item": self.item.model_copy(deep=True) if self.item else None,
+                "app_card": self.app_card.model_copy(deep=True) if self.app_card else None,
+            }
         )
 
 
@@ -621,6 +627,9 @@ class HarnessUiLiveHub:
                         payload_omitted=omitted,
                         display_position=position,
                         item=reference,
+                        app_card=parse_app_card(payload.get("value"))
+                        if payload is not None and payload.get("name") == APP_CARD_EVENT
+                        else None,
                     )
                     if prior is not None and reference is not None:
                         assert publishing is not None
