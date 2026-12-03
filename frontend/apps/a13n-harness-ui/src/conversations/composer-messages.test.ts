@@ -41,10 +41,10 @@ it.each([true, false])(
 );
 
 it.each([
-  ["completed", "操作已完成。正在刷新聊天…"],
-  ["suspended", "操作已挂起。正在刷新聊天…"],
-  ["failed", "操作已失败。正在刷新聊天…"],
-  ["cancelled", "操作已停止。正在刷新聊天…"],
+  ["completed", "操作已完成。正在刷新对话…"],
+  ["suspended", "操作已挂起。正在刷新对话…"],
+  ["failed", "操作已失败。正在刷新对话…"],
+  ["cancelled", "操作已停止。正在刷新对话…"],
 ] as const)(
   "shows the observed %s outcome instead of claiming every Stop cancelled execution",
   (outcome, expected) => {

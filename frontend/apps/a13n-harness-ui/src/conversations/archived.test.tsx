@@ -164,7 +164,7 @@ it("preserves archive filters and pending restore across language changes withou
   await waitFor(() => expect(clients.at(-1)!.isFetching()).toBe(0));
   const calls = vi.mocked(fetch).mock.calls.length;
   await act(() => i18n.changeLanguage("zh-CN"));
-  expect(screen.getByRole("searchbox", { name: "搜索已归档聊天" })).toBe(
+  expect(screen.getByRole("searchbox", { name: "搜索已归档对话" })).toBe(
     search,
   );
   expect((search as HTMLInputElement).value).toBe("exact source");
@@ -172,7 +172,7 @@ it("preserves archive filters and pending restore across language changes withou
   expect(
     screen.getByRole("button", { name: "恢复 Untitled chat" }),
   ).toBeTruthy();
-  expect(screen.getByRole("button", { name: "恢复 未命名聊天" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "恢复 未命名对话" })).toBeTruthy();
   expect(vi.mocked(fetch).mock.calls).toHaveLength(calls);
   const item = screen.getByRole("link", {
     name: /Untitled chat.*One/,
@@ -181,7 +181,7 @@ it("preserves archive filters and pending restore across language changes withou
     within(item).getByRole("button", { name: "删除 Untitled chat" }),
   );
   expect(
-    screen.getByRole("dialog", { name: "删除聊天？" }).textContent,
+    screen.getByRole("dialog", { name: "删除对话？" }).textContent,
   ).toContain("“Untitled chat”及其子智能体历史记录");
   await act(() => i18n.changeLanguage("en"));
   expect(screen.getByRole("dialog", { name: "Delete chat?" })).toBeTruthy();

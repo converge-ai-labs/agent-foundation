@@ -1262,7 +1262,7 @@ it("keeps an uncertain submission blocked after reload rather than replaying inp
   const originalReads = reads.length;
   const originalWrites = writes.length;
   await act(() => i18n.changeLanguage("zh-CN"));
-  await screen.findByText("你的消息可能已发送。再次发送前，请打开聊天确认。");
+  await screen.findByText("你的消息可能已发送。再次发送前，请打开对话确认。");
   expect(screen.getByRole("textbox", { name: "共享输入" })).toBe(textbox);
   expect(textbox.textContent).toBe("Build this");
   expect(creations.current!.composer).toBe(restored);
@@ -3259,7 +3259,7 @@ it("blocks unavailable owners rather than silently creating an independent threa
   const textbox = screen.getByRole("textbox", { name: "Message" });
   const originalReads = reads.length;
   await act(() => i18n.changeLanguage("zh-CN"));
-  await screen.findByText("协调者必须在此项目中可用。请重试或移除指派。");
+  await screen.findByText("当前协调者无法用于此项目。请重试，或取消关联。");
   expect(screen.getByRole("textbox", { name: "消息" })).toBe(textbox);
   expect(textbox.textContent).toBe("Build this");
   expect(screen.getByRole("button", { name: "发送" })).toHaveProperty(

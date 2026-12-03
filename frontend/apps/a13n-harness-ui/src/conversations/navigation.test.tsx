@@ -801,7 +801,7 @@ it("keeps expanded workers and authored titles intact through language changes",
   expect(worker.getAttribute("aria-current")).toBe("page");
   expect(
     screen
-      .getByRole("button", { name: "收起 Coordinator 的工作聊天" })
+      .getByRole("button", { name: "收起 Coordinator 的工作对话" })
       .getAttribute("aria-expanded"),
   ).toBe("true");
   expect(vi.mocked(fetch).mock.calls).toHaveLength(calls);

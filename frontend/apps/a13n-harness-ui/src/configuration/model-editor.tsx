@@ -756,7 +756,7 @@ function LoadedModelEditor({
     anthropic,
   );
   const cacheLabels = {
-    automatic: t("Automatic"),
+    automatic: t("Automatic", { context: "cache" }),
     disabled: t("Disabled"),
     "5m": anthropic ? t("Block caching (5 min)") : t("5 min"),
     "1h": anthropic ? t("Block caching (1 hour)") : t("1 hour"),

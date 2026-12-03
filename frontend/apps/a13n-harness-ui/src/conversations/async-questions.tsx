@@ -410,7 +410,7 @@ export function AsyncQuestions({ threadId }: { threadId: string }) {
                       }))
                     }
                   >
-                    <span>{t("Next")}</span>
+                    <span>{t("Next", { context: "question" })}</span>
                     <ArrowRight size={14} weight="bold" aria-hidden="true" />
                   </Button>
                 ) : (

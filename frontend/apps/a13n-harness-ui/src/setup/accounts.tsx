@@ -333,7 +333,7 @@ export function ProviderAccount({
                   {t("Account: {{id}}", { id: account.data.account_id })} -{" "}
                   {account.data.shared_with_cli
                     ? t("Shared with {{provider}} CLI", { provider: label })
-                    : t("Host account")}
+                    : t("Host account", { context: "model" })}
                 </p>
               )}
               {!reauthenticate && account.data?.expires_at && (

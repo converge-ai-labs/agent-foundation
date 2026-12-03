@@ -231,9 +231,9 @@ it("translates the status metrics and context help without replaying usage reque
   expect(screen.getByRole("meter")).toBe(meter);
   expect(screen.getByRole("heading", { name: "上下文用量" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "上下文详情" })).toBeTruthy();
-  expect(screen.getByText("已用 tokens")).toBeTruthy();
+  expect(screen.getByText("已用 token")).toBeTruthy();
   expect(meter.getAttribute("aria-valuetext")).toBe(
-    "已用 25,000 tokens，共 100,000",
+    "已用 25,000 token，共 100,000",
   );
   expect(screen.getByText("缓存命中率")).toBeTruthy();
   expect(get).toHaveBeenCalledTimes(1);
@@ -244,7 +244,7 @@ it("translates the status metrics and context help without replaying usage reque
     altKey: true,
   });
   expect(screen.getByText("速度").textContent).toBe("速度 快速");
-  expect(screen.getByRole("button", { name: "Tokens详情" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Token 用量详情" })).toBeTruthy();
   expect(screen.getByText("耗时")).toBeTruthy();
   queries.clear();
 });

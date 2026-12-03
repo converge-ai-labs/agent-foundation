@@ -1,4 +1,5 @@
 import { useTranslation } from "../i18n";
+import { Trans } from "react-i18next";
 import { modifierLabel, usesCommandKey } from "../platform";
 import { isMap, Scalar } from "yaml";
 import {
@@ -851,16 +852,17 @@ export function ResourceFields({
                               ]}
                               description={
                                 !selectors.isPending && !codexModels.length ? (
-                                  <>
-                                    {t("Add a Codex subscription model in")}{" "}
-                                    <Link
-                                      className="underline underline-offset-2"
-                                      to="/settings/models"
-                                    >
-                                      {t("Models")}
-                                    </Link>{" "}
-                                    {t("to use live voice.")}
-                                  </>
+                                  <Trans
+                                    i18nKey="Add a Codex subscription model in <models>Models</models> to use live voice."
+                                    components={{
+                                      models: (
+                                        <Link
+                                          className="underline underline-offset-2"
+                                          to="/settings/models"
+                                        />
+                                      ),
+                                    }}
+                                  />
                                 ) : undefined
                               }
                             />

@@ -692,12 +692,12 @@ it("renders complete localized descriptions for the active context thresholds", 
   ).toBeTruthy();
   expect(
     screen.getByText(
-      "达到此阈值时自动压缩上下文。默认：90%。约 103,040 tokens。",
+      "达到此阈值时自动压缩上下文。默认：90%。约 103,040 token。",
     ),
   ).toBeTruthy();
   expect(
     screen.getByText(
-      "达到此阈值时提醒 Agent 管理上下文。默认：65%。约 83,200 tokens。",
+      "达到此阈值时提醒智能体管理上下文。默认：65%。约 83,200 token。",
     ),
   ).toBeTruthy();
 });
