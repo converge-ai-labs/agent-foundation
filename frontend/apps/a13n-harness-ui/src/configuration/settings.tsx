@@ -328,7 +328,7 @@ export function EnvironmentsPage() {
           </Link>
         ))}
       </nav>
-      <ErrorNotice error={selectors.error || sources.error} />
+      <ErrorNotice errors={[selectors.error, sources.error]} />
       {selectedTab === "local" && (
         <>
           {sources.data?.sources

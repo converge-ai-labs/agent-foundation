@@ -19,12 +19,14 @@ export function isUnavailableChat(error: unknown) {
 // history, live-replay and editor failures as separate explanations.
 export function ConversationUnavailable({
   error,
+  reconnecting = false,
   retry,
   retrying,
   hasDraft,
   back,
 }: {
   error: unknown;
+  reconnecting?: boolean;
   retry: () => void;
   retrying: boolean;
   hasDraft: boolean;
@@ -48,22 +50,26 @@ export function ConversationUnavailable({
           : t("Try opening it again.");
   return (
     <section className={styles.unavailable} aria-label={t("Chat unavailable")}>
-      <div role="alert">
+      <div role={reconnecting ? "status" : "alert"}>
         <ChatCircleSlash size={24} aria-hidden="true" />
         <h2>
-          {missing
-            ? t("Chat not found")
-            : denied
-              ? t("Chat unavailable")
-              : t("Couldn't open this chat")}
+          {reconnecting
+            ? t("Waiting for the connection…")
+            : missing
+              ? t("Chat not found")
+              : denied
+                ? t("Chat unavailable")
+                : t("Couldn't open this chat")}
         </h2>
-        <p>{message}</p>
+        {!reconnecting && <p>{message}</p>}
         {hasDraft && <p>{t("Your unsent input is still in this tab.")}</p>}
       </div>
       <div className={styles.actions}>
-        <Button variant="outline" loading={retrying} onClick={retry}>
-          {t("Retry")}
-        </Button>
+        {!reconnecting && (
+          <Button variant="outline" loading={retrying} onClick={retry}>
+            {t("Retry")}
+          </Button>
+        )}
         <Button variant="ghost" render={<Link to={back?.to ?? "/"} />}>
           {back?.label ?? t("New chat")}
         </Button>

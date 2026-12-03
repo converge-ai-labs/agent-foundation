@@ -13,7 +13,7 @@ import {
 import { Button, ModalFrame } from "a13n-ui";
 import { ArrowClockwise, Camera, HandArrowDown } from "@phosphor-icons/react";
 import { useTransport } from "../transport/context";
-import { result, type Schema } from "../transport/client";
+import { isConnectionError, result, type Schema } from "../transport/client";
 import { bindClipboard, waitForClipboardWrites } from "./clipboard";
 import { bindKeyboard } from "./keyboard";
 import { bindTextInput } from "./text-input";
@@ -91,7 +91,7 @@ export function Desktop({
   actions?: ReactNode;
 }) {
   const { t } = useTranslation();
-  const { client } = useTransport();
+  const { client, connectivity } = useTransport();
   const returnToChat = useContext(ReturnToChat);
   const captureButton = useRef<HTMLButtonElement>(null);
   const editing = useRef(false);
@@ -131,6 +131,21 @@ export function Desktop({
   const textInput = useRef<ReturnType<typeof bindTextInput> | null>(null);
   const inputAllowed = useRef(false);
   const [reconnect, setReconnect] = useState(0);
+  const scope = JSON.stringify([threadId, session.session_id, controlToken]);
+  const observerScope = useRef<string | undefined>(undefined);
+  const recoveryNeeded = useRef<string | undefined>(undefined);
+  const watchOnly = observerScope.current === scope;
+  const ticketToken = watchOnly ? undefined : controlToken;
+  useEffect(
+    () =>
+      connectivity?.onRecovery(() => {
+        if (recoveryNeeded.current !== scope || !canConnect()) return;
+        recoveryNeeded.current = undefined;
+        observerScope.current = scope;
+        setReconnect((value) => value + 1);
+      }),
+    [connectivity, scope],
+  );
   const [canControl, setCanControl] = useState(false);
   const [readyConnection, setReadyConnection] = useState("");
   const connectionKey = JSON.stringify([
@@ -165,7 +180,7 @@ export function Desktop({
     !busy &&
     !capture;
   const initialStatus =
-    controlToken && !nativePreview ? "Connecting control…" : "Connecting…";
+    ticketToken && !nativePreview ? "Connecting control…" : "Connecting…";
   const currentConnection = connectionState.key === connectionKey;
   const canReconnect = currentConnection && connectionState.retry;
   const activityLabel =
@@ -214,13 +229,20 @@ export function Desktop({
   }, [interactive]);
   const { generation } = usePageState();
   useEffect(() => {
-    if (!canConnect()) return;
+    if (
+      !canConnect() ||
+      (recoveryNeeded.current === scope &&
+        connectivity &&
+        !connectivity.canSubmit())
+    )
+      return;
     let disposed = false;
     let failed = false;
     const admission = new AbortController();
     let connection: import("@novnc/novnc").default | undefined;
     let stopPreview: (() => void) | undefined;
     let previewCanvas: HTMLCanvasElement | undefined;
+    let hasPreviewFrame = false;
     let bridge: ReturnType<typeof bindClipboard> | undefined;
     let keyboard: ReturnType<typeof bindKeyboard> | undefined;
     let input: ReturnType<typeof bindTextInput> | undefined;
@@ -246,6 +268,13 @@ export function Desktop({
       const saved = snapshot.current;
       if (!saved) return;
       try {
+        if (hasPreviewFrame && previewCanvas?.width && previewCanvas.height) {
+          saved.width = previewCanvas.width;
+          saved.height = previewCanvas.height;
+          saved.getContext("2d")?.drawImage(previewCanvas, 0, 0);
+          saved.hidden = false;
+          return;
+        }
         const pixels = rfb.current?.getImageData?.();
         if (!pixels?.width || !pixels.height || pixels.data[3] !== 255) return;
         saved.width = pixels.width;
@@ -256,9 +285,11 @@ export function Desktop({
         // A connection that never rendered has no frame to retain.
       }
     };
-    const fail = (message: string) => {
+    const fail = (message: string, recoverable = false) => {
       if (disposed || failed) return;
       failed = true;
+      recoveryNeeded.current = recoverable ? scope : undefined;
+      if (recoverable) connectivity?.suspect();
       clearTimeout(timeout);
       admission.abort();
       retain();
@@ -274,7 +305,7 @@ export function Desktop({
       setCanControl(false);
     };
     const timeout = setTimeout(
-      () => fail("Connection timed out. Reconnect to try again."),
+      () => fail("Connection timed out. Reconnect to try again.", true),
       15000,
     );
     setConnectionState({
@@ -294,7 +325,7 @@ export function Desktop({
             signal: admission.signal,
             body: {
               session_id: session.session_id!,
-              control_token: controlToken,
+              control_token: ticketToken,
             },
           }),
         );
@@ -315,6 +346,8 @@ export function Desktop({
             () => {
               if (disposed || failed) return;
               clearTimeout(timeout);
+              hasPreviewFrame = true;
+              if (snapshot.current) snapshot.current.hidden = true;
               setConnectionState({
                 key: connectionKey,
                 status: "",
@@ -322,9 +355,12 @@ export function Desktop({
               });
               setReadyConnection(connectionKey);
             },
-            () =>
+            (network) =>
               fail(
-                "Window preview unavailable. Unlock the Mac, keep the browser window visible, and check Screen Recording permission, then reconnect. If the window closed, reset the browser. Automation can continue without preview.",
+                network
+                  ? "Disconnected"
+                  : "Window preview unavailable. Unlock the Mac, keep the browser window visible, and check Screen Recording permission, then reconnect. If the window closed, reset the browser. Automation can continue without preview.",
+                network,
               ),
           );
           return;
@@ -370,10 +406,10 @@ export function Desktop({
                 retry: false,
               });
               setReadyConnection(connectionKey);
-              setCanControl(access.control);
+              setCanControl(!!ticketToken && access.control);
             };
             reveal();
-            if (access.control) {
+            if (ticketToken && access.control) {
               const active = () =>
                 inputAllowed.current && rfb.current === connection;
               input = bindTextInput({
@@ -401,12 +437,17 @@ export function Desktop({
             }
           }
         });
-        connection.addEventListener("disconnect", () => fail("Disconnected"));
+        connection.addEventListener("disconnect", () =>
+          fail("Disconnected", true),
+        );
         connection.addEventListener("securityfailure", () =>
           fail("Connection rejected"),
         );
       } catch (cause) {
-        fail(cause instanceof Error ? cause.message : String(cause));
+        fail(
+          cause instanceof Error ? cause.message : String(cause),
+          isConnectionError(cause),
+        );
       }
     })();
     const dispose = () => {
@@ -428,7 +469,11 @@ export function Desktop({
       rfb.current?.disconnect();
       rfb.current = null;
     };
-    const unsubscribe = pageLifecycle.subscribe(() => {
+    const unsubscribe = pageLifecycle.subscribe((page) => {
+      if (!page.online) {
+        recoveryNeeded.current = scope;
+        observerScope.current = scope;
+      }
       if (!canConnect()) dispose();
     });
     return () => {
@@ -442,9 +487,11 @@ export function Desktop({
     session.session_id,
     session.platform,
     session.control,
-    controlToken,
+    ticketToken,
     reconnect,
     connectionKey,
+    connectivity,
+    scope,
     nativePreview,
     initialStatus,
   ]);
@@ -509,6 +556,20 @@ export function Desktop({
         >
           <Camera />
         </Button>
+        {connected &&
+          watchOnly &&
+          controlToken &&
+          !nativePreview &&
+          onReconnectControl && (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={busy}
+              onClick={onReconnectControl}
+            >
+              {t("Reconnect control")}
+            </Button>
+          )}
         {actions}
       </div>
       {capture && (

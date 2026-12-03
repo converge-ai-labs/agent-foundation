@@ -125,6 +125,7 @@ export function ComposerEditor({
   loadSkills,
   skillContext,
   submitting = false,
+  disconnected = false,
   onSkillLoadError,
   acpCommands,
   prediction,
@@ -141,6 +142,7 @@ export function ComposerEditor({
   loadSkills?: LoadSkills;
   skillContext?: string;
   submitting?: boolean;
+  disconnected?: boolean;
   onSkillLoadError?: (message: string | null) => void;
   acpCommands?: readonly Schema<"AcpCommand">[];
   prediction?: { text: string; dismiss: () => void };
@@ -189,13 +191,15 @@ export function ComposerEditor({
   const currentView = useRef<EditorView | null>(null);
   const refreshEditor = useRef(() => {});
   const shortcut = useComposerSendShortcut();
-  const shortcutRef = useRef(shortcut);
-  shortcutRef.current = shortcut;
-  const shortcutHint = shortcut.plainEnterSends
-    ? t("Enter to send, Shift+Enter for a new line.")
-    : t("{{shortcut}} to send, Enter for a new line.", {
-        shortcut: shortcut.label,
-      });
+  const shortcutRef = useRef({ ...shortcut, disconnected });
+  shortcutRef.current = { ...shortcut, disconnected };
+  const shortcutHint = disconnected
+    ? t("You can keep editing. Chat actions resume when connected.")
+    : shortcut.plainEnterSends
+      ? t("Enter to send, Shift+Enter for a new line.")
+      : t("{{shortcut}} to send, Enter for a new line.", {
+          shortcut: shortcut.label,
+        });
   const draftDescription = local
     ? t(
         "Private until you send. Drafts stay in this browser when storage is available. Files upload on Send; reattach them after a reload if needed.",
@@ -216,8 +220,9 @@ export function ComposerEditor({
         "aria-label": local ? t("Message") : t("Shared prompt"),
         "data-composer-editor": "",
         "aria-multiline": "true",
-        "aria-keyshortcuts": shortcut.ariaKeyShortcuts,
-        enterkeyhint: shortcut.plainEnterSends ? "send" : "enter",
+        "aria-keyshortcuts": disconnected ? "" : shortcut.ariaKeyShortcuts,
+        enterkeyhint:
+          !disconnected && shortcut.plainEnterSends ? "send" : "enter",
         "aria-description":
           !state.doc.length && predictionDescription
             ? `${predictionDescription} ${description}`
@@ -227,6 +232,7 @@ export function ComposerEditor({
     ],
     [
       description,
+      disconnected,
       local,
       predictionDescription,
       shortcut.ariaKeyShortcuts,
@@ -372,7 +378,8 @@ export function ComposerEditor({
             )
               return false;
 
-            const { command, plainEnterSends } = shortcutRef.current;
+            const { command, plainEnterSends, disconnected } =
+              shortcutRef.current;
             const plain = !event.metaKey && !event.ctrlKey;
             if (plain) {
               if (currentCompletions(view.state).length) {
@@ -380,7 +387,7 @@ export function ComposerEditor({
                 acceptCompletion(view);
                 return true;
               }
-              if (!plainEnterSends) return insertNewline(view);
+              if (disconnected || !plainEnterSends) return insertNewline(view);
             } else if (
               !(command
                 ? event.metaKey && !event.ctrlKey
@@ -388,7 +395,10 @@ export function ComposerEditor({
             ) {
               return false;
             }
-            if (!(predictionRef.current && !view.state.doc.length))
+            if (
+              !disconnected &&
+              !(predictionRef.current && !view.state.doc.length)
+            )
               send.current();
             return true;
           },

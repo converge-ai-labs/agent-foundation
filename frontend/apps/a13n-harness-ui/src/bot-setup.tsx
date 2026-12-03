@@ -188,7 +188,7 @@ export function BotSetup() {
       )}
       <ErrorNotice error={root.error} retry={() => void root.refetch()} />
       <ErrorNotice
-        error={check.error || enable.error}
+        errors={[check.error, enable.error]}
         retry={!uncertain ? submit : undefined}
       />
       {root.data && !root.data.writable && (

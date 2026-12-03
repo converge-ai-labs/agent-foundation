@@ -10,7 +10,7 @@ import {
 import { useTransport } from "../transport/context";
 import {
   ApiError,
-  NetworkError,
+  isConnectionError,
   result,
   type Schema,
   type Transport,
@@ -308,8 +308,8 @@ export function historySignal(signal: AbortSignal) {
 export function retryHistoryRead(failures: number, error: Error) {
   return (
     failures < 1 &&
-    (error instanceof NetworkError ||
-      (error instanceof ApiError && error.status >= 500) ||
+    !isConnectionError(error) &&
+    ((error instanceof ApiError && error.status >= 500) ||
       error.name === "TimeoutError")
   );
 }

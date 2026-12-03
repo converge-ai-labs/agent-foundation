@@ -282,7 +282,7 @@ export function SourcesPage({
           </div>
         )}
         <ErrorNotice
-          error={sources.error || selectors.error}
+          errors={[sources.error, selectors.error]}
           retry={() => {
             void sources.refetch();
             void selectors.refetch();

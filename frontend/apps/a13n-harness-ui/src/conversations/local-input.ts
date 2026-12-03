@@ -15,7 +15,9 @@ export type LocalInput = {
 // `a13n.async_subagent`), which must never become row or turn identity.
 const SUBMISSION_SOURCE = /^input[-_][0-9a-f]{32}$/;
 
-export function inputSource(part: InputPart): string | undefined {
+export function inputSource(
+  part: Pick<InputPart, "metadata">,
+): string | undefined {
   const source = part.metadata?.source_id;
   return part.metadata?.display !== false &&
     typeof source === "string" &&

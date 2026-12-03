@@ -213,7 +213,7 @@ export function MemoryFiles({ projectId }: { projectId?: string }) {
   return (
     <section className={styles.files} aria-label={t("Current memory files")}>
       <ErrorNotice
-        error={files.error || file.error}
+        errors={[files.error, file.error]}
         retry={() => {
           void files.refetch();
           if (path) void file.refetch();

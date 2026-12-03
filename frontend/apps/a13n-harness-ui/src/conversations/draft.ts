@@ -89,12 +89,13 @@ export type DraftCapture = {
 };
 export type Submission =
   | { kind: "idle" }
-  | { kind: "pending"; action: "send" | "steer" }
+  | { kind: "pending"; action: "send" | "steer"; sourceId?: string }
   | {
       kind: "unknown";
       action: "send" | "steer";
       message: string;
       receipt?: string;
+      sourceId?: string;
     }
   | {
       kind: "accepted";
@@ -229,6 +230,23 @@ export class ThreadDraft {
   }
   // Private intent: establish the durable Coordinator role before the next Send.
   coordinator?: boolean;
+  confirmSubmission(sources: ReadonlySet<string | undefined>) {
+    const submission = this.submission;
+    if (
+      submission.kind !== "unknown" ||
+      !submission.sourceId ||
+      !sources.has(submission.sourceId)
+    )
+      return;
+    const input = this.localInputs.find(
+      (input) => input.id === submission.sourceId,
+    );
+    if (input) input.state = "accepted";
+    // The room owns consumption of the submitted snapshot. Keep newer edits.
+    this.submission = { kind: "idle" };
+    this.notify();
+  }
+
   coordinatorUncertain = false;
   replacement: Schema<"DraftFrame"> | undefined;
   private accepted: Y.Snapshot | undefined;
@@ -479,6 +497,7 @@ export class ThreadDraft {
     let stopped = false;
     let socket: WebSocket | undefined;
     let retry: ReturnType<typeof setTimeout> | undefined;
+    let handshake: ReturnType<typeof setTimeout> | undefined;
     let presenceExpiry: ReturnType<typeof setTimeout> | undefined;
     let failures = 0;
     let joined = false;
@@ -554,6 +573,7 @@ export class ThreadDraft {
     };
     const disconnect = (closeSocket = true) => {
       const current = socket;
+      clearTimeout(handshake);
       socket = undefined;
       joined = false;
       inFlight = undefined;
@@ -579,6 +599,15 @@ export class ThreadDraft {
       )
         disconnect();
     };
+    const scheduleRetry = () => {
+      const generation = pageLifecycle.getSnapshot().generation;
+      retry = setTimeout(
+        () => {
+          if (pageLifecycle.getSnapshot().generation === generation) connect();
+        },
+        Math.min(1000 * 2 ** failures++, 15000),
+      );
+    };
     const connect = () => {
       if (stopped || socket || !canConnect()) return;
       const generation = pageLifecycle.getSnapshot().generation;
@@ -591,8 +620,14 @@ export class ThreadDraft {
       );
       const ws = new WebSocket(url);
       socket = ws;
+      handshake = setTimeout(() => {
+        if (socket !== ws || ws.readyState !== WebSocket.CONNECTING) return;
+        disconnect();
+        if (canConnect()) scheduleRetry();
+      }, 10000);
       ws.onopen = () => {
         if (socket !== ws) return;
+        clearTimeout(handshake);
         if (
           !canConnect() ||
           generation !== pageLifecycle.getSnapshot().generation
@@ -672,17 +707,11 @@ export class ThreadDraft {
           latestPresence = { ...latestPresence, anchor: null, head: null };
         disconnect(false);
         if (!canConnect()) return;
-        const current = pageLifecycle.getSnapshot().generation;
         if (event.code === 4401 || (transport.shareId && event.code === 4403)) {
           unauthorized();
           return;
         }
-        retry = setTimeout(
-          () => {
-            if (pageLifecycle.getSnapshot().generation === current) connect();
-          },
-          Math.min(1000 * 2 ** failures++, 15000),
-        );
+        scheduleRetry();
       };
     };
     const unsubscribe = pageLifecycle.subscribe((state, previous) => {
@@ -708,6 +737,15 @@ export class ThreadDraft {
         }
       }
     });
+    const wake = () => {
+      if (socket?.readyState === WebSocket.OPEN || !canConnect()) return;
+      clearTimeout(retry);
+      if (socket) disconnect();
+      failures = 0;
+      connect();
+    };
+    const offWake = transport.connectivity?.onWake(wake);
+    const offRecovery = transport.connectivity?.onRecovery(wake);
     const unsubscribeDraft = this.subscribe(() => {
       if (pageLifecycle.getSnapshot().phase === "quiesced") reconsider();
     });
@@ -723,6 +761,8 @@ export class ThreadDraft {
         this.send = undefined;
         unsubscribe();
         unsubscribeDraft();
+        offWake?.();
+        offRecovery?.();
         clearTimeout(retry);
         disconnect();
       },

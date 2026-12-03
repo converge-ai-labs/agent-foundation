@@ -63,7 +63,8 @@ import {
   type Transport,
 } from "../transport/client";
 import type { Profile } from "../shell/presence";
-import { ConnectionNoticeContext } from "../shell/connection";
+import { useConnectivity } from "../shell/connection";
+import { SubmissionOfflineError } from "../transport/connectivity";
 import { ConfirmAction } from "../shell/confirm-action";
 import { ThreadDraft, values, type DraftCapture } from "./draft";
 import { AnnotationChip } from "./annotation-chip";
@@ -256,6 +257,7 @@ export async function submitDraft(
   let loadingSkills = false;
   try {
     if (action === "send") appContext = captureAppContext?.() ?? [];
+    transport.connectivity?.assertCanSubmit();
     if (prepare) await prepare();
     signal?.throwIfAborted();
     capturing = true;
@@ -284,23 +286,27 @@ export async function submitDraft(
     }
     parts = withReplyAnnotations(parts, annotations);
     signal?.throwIfAborted();
+    transport.connectivity?.assertCanSubmit();
   } catch (error) {
     input.state = "rejected";
     const skillsPreparing = isSkillCatalogPreparing(error);
-    draft.submission = {
-      kind: "rejected",
-      ...(loadingSkills ? { skillCatalog: true } : {}),
-      message: skillsPreparing
-        ? "Skills are still preparing. Try again in a moment."
-        : error instanceof Error
-          ? error.message
-          : "Cannot capture input.",
-      raw:
-        error instanceof Error &&
-        !skillsPreparing &&
-        !capturing &&
-        !(error instanceof AppContextPendingError),
-    };
+    draft.submission =
+      error instanceof SubmissionOfflineError
+        ? { kind: "idle" }
+        : {
+            kind: "rejected",
+            ...(loadingSkills ? { skillCatalog: true } : {}),
+            message: skillsPreparing
+              ? "Skills are still preparing. Try again in a moment."
+              : error instanceof Error
+                ? error.message
+                : "Cannot capture input.",
+            raw:
+              error instanceof Error &&
+              !skillsPreparing &&
+              !capturing &&
+              !(error instanceof AppContextPendingError),
+          };
     captured?.doc.destroy();
     captured?.optionsDoc.destroy();
     draft.notify();
@@ -314,7 +320,7 @@ export async function submitDraft(
     excludedSlashNames,
   );
   input.state = "pending";
-  draft.submission = { kind: "pending", action };
+  draft.submission = { kind: "pending", action, sourceId: input.id };
   draft.notify();
   let localRejection = false;
   try {
@@ -328,9 +334,12 @@ export async function submitDraft(
         { thinking, fast, reasoning_mode },
         routeForModel?.(selectedModel),
       );
+      const headers = await browserSubmissionHeaders();
+      signal?.throwIfAborted();
+      transport.connectivity?.assertCanSubmit();
       const accepted = await result(
         transport.client.POST("/api/threads/{thread_id}/submit", {
-          headers: await browserSubmissionHeaders(),
+          headers,
           params: { path: { thread_id: threadId } },
           body: {
             parts,
@@ -356,6 +365,7 @@ export async function submitDraft(
           409,
         );
       }
+      transport.connectivity?.assertCanSubmit();
       const accepted = await result(
         transport.client.POST("/api/operations/{receipt_id}/steer", {
           params: { path: { receipt_id: receipt } },
@@ -393,7 +403,10 @@ export async function submitDraft(
     };
   } catch (error) {
     // A definite application rejection differs from a lost response/proxy failure.
-    if (
+    if (error instanceof SubmissionOfflineError) {
+      input.state = "rejected";
+      draft.submission = { kind: "idle" };
+    } else if (
       error instanceof ApiError &&
       error.status >= 400 &&
       error.status < 500
@@ -410,6 +423,7 @@ export async function submitDraft(
         kind: "unknown",
         action,
         receipt,
+        sourceId: input.id,
         message:
           "Couldn't confirm delivery. Your message may already be sent and removed from the shared draft. Check the chat before sending again.",
       };
@@ -670,7 +684,14 @@ export function Composer({
   const sendShortcut = useComposerSendShortcut();
   const draft = useDraft(threadId);
   const [dictating, setDictating] = useState(false);
-  const disconnected = useContext(ConnectionNoticeContext);
+  const {
+    canSubmit,
+    canSubmitNow,
+    recoveryEpoch,
+    owns,
+    notice: connectionNotice,
+  } = useConnectivity();
+  const disconnected = !canSubmit;
   const appContexts = useAppContextSelection();
   const promotion = useCoordinatorMutation({ thread_id: threadId });
   const [preparing, setPreparing] = useState(false);
@@ -682,6 +703,9 @@ export function Composer({
   composerBusy.current = preparing || editingMessage || !!queuedInput?.pending;
   const pageVisible = usePageVisible();
   useEffect(() => () => preparation.current?.abort(), [threadId]);
+  useEffect(() => {
+    if (disconnected) preparation.current?.abort(new SubmissionOfflineError());
+  }, [disconnected]);
   const transport = useTransport();
   const queries = useQueryClient();
   const coordinatorStatus = useMutation({
@@ -698,6 +722,17 @@ export function Composer({
     },
     retry: false,
   });
+  const checkCoordinator = coordinatorStatus.mutate;
+  const coordinatorUncertain = draft.coordinatorUncertain;
+  useEffect(() => {
+    if (canSubmit && coordinatorUncertain && !preparing) checkCoordinator();
+  }, [
+    canSubmit,
+    coordinatorUncertain,
+    preparing,
+    recoveryEpoch,
+    checkCoordinator,
+  ]);
   const coordinatorActive =
     coordinator?.active ||
     promotion.data?.role === "coordinator" ||
@@ -912,7 +947,7 @@ export function Composer({
     ? stopMessage(cancellation.request, t)
     : undefined;
   const stop = () => {
-    if (!canStop) return;
+    if (!canStop || !canSubmitNow()) return;
     // A shared draft can become empty during preparation. Abort unsubmitted
     // preparation without pretending to undo any request already admitted.
     preparation.current?.abort(
@@ -946,6 +981,7 @@ export function Composer({
       !dictating,
   );
   const canSteer =
+    canSubmit &&
     !queuedInput?.locked &&
     !cancellation.request &&
     busy &&
@@ -959,6 +995,7 @@ export function Composer({
   const stopAction =
     !transport.shareId && busy && (!hasInput || cancellation.retryable);
   const canSend =
+    canSubmit &&
     canRun &&
     !queuedInput?.locked &&
     !coordinatorBlocked &&
@@ -969,13 +1006,16 @@ export function Composer({
     !pending &&
     !unknown &&
     valid;
-  const sendDisabled = stopAction ? !canStop : busy ? !canSteer : !canSend;
-  const sendHint = t(
-    busy
-      ? "Steer current operation - {{shortcut}}"
-      : "Send message - {{shortcut}}",
-    { shortcut: sendShortcut.label },
-  );
+  const sendDisabled =
+    disconnected || (stopAction ? !canStop : busy ? !canSteer : !canSend);
+  const sendHint = disconnected
+    ? t("Waiting for the connection…")
+    : t(
+        busy
+          ? "Steer current operation - {{shortcut}}"
+          : "Send message - {{shortcut}}",
+        { shortcut: sendShortcut.label },
+      );
   const activeBlock: ComposerBlock | null =
     !preparing &&
     !pending &&
@@ -1065,7 +1105,12 @@ export function Composer({
       </Button>
     );
   const submit = async (action: "send" | "steer") => {
-    if (dictating || (action === "send" ? !canSend : !canSteer)) return;
+    if (
+      !canSubmitNow() ||
+      dictating ||
+      (action === "send" ? !canSend : !canSteer)
+    )
+      return;
     importing.current?.abort();
     if (queuedInput) {
       queuedInput.submit();
@@ -1137,6 +1182,7 @@ export function Composer({
         prepareThread || promote || !draft.synchronized
           ? async () => {
               if (prepareThread) {
+                transport.connectivity?.assertCanSubmit();
                 await prepareThread(coordinatorRequested);
                 controller.signal.throwIfAborted();
                 await Promise.all(
@@ -1161,20 +1207,19 @@ export function Composer({
                 draft.coordinatorUncertain = true;
                 draft.notify();
                 try {
+                  transport.connectivity?.assertCanSubmit();
                   await promotion.mutateAsync(undefined);
                   draft.coordinatorUncertain = false;
                   draft.notify();
                 } catch (error) {
                   if (
-                    error instanceof ApiError &&
-                    error.status >= 400 &&
-                    error.status < 500
+                    error instanceof SubmissionOfflineError ||
+                    (error instanceof ApiError &&
+                      error.status >= 400 &&
+                      error.status < 500)
                   ) {
                     draft.coordinatorUncertain = false;
                     draft.notify();
-                  } else {
-                    // Read only: recovery never repeats conversion or Send.
-                    await coordinatorStatus.mutateAsync().catch(() => {});
                   }
                   throw error;
                 }
@@ -1195,7 +1240,11 @@ export function Composer({
         localInput.state = "rejected";
         draft.notify();
       }
-      if (!controller.signal.aborted)
+      if (
+        !controller.signal.aborted &&
+        !(failure instanceof SubmissionOfflineError) &&
+        !owns(failure)
+      )
         setError(
           failure instanceof Error
             ? failure.message
@@ -1671,7 +1720,13 @@ export function Composer({
             />
           </div>
         )}
-        {draft.coordinatorUncertain && (
+        {(connectionNotice === "offline" ||
+          connectionNotice === "reconnecting") && (
+          <p role="status" className={styles.composerStatus}>
+            {t("You can keep editing. Chat actions resume when connected.")}
+          </p>
+        )}
+        {draft.coordinatorUncertain && !disconnected && (
           <div className={styles.warning} role="alert">
             <p>
               {t(
@@ -1727,9 +1782,11 @@ export function Composer({
                 </>
               )}
             </p>
-            <Button variant="ghost" size="sm" onClick={cancellation.refresh}>
-              {t("Check stop status")}
-            </Button>
+            {!disconnected && (
+              <Button variant="ghost" size="sm" onClick={cancellation.refresh}>
+                {t("Check stop status")}
+              </Button>
+            )}
           </div>
         )}
         {(error ||
@@ -1769,7 +1826,7 @@ export function Composer({
                   </small>
                 </details>
               )}
-            {unknown && (
+            {unknown && !disconnected && (
               <>
                 <Button
                   variant="outline"
@@ -1839,6 +1896,7 @@ export function Composer({
               skillContext={skillContext}
               acpCommands={acpCommands}
               submitting={preparing || pending}
+              disconnected={disconnected}
               loadSkills={
                 transport.shareId || queuedInput ? undefined : loadSkills
               }
@@ -2111,9 +2169,11 @@ export function Composer({
                         : t("Send")
               }
               title={
-                stopAction
-                  ? (stopNotice ?? t("Stop this operation"))
-                  : activeBlock?.message
+                disconnected
+                  ? sendHint
+                  : stopAction
+                    ? (stopNotice ?? t("Stop this operation"))
+                    : activeBlock?.message
               }
               onClick={() => (stopAction ? void stop() : sendInput())}
             >

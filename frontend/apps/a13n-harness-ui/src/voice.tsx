@@ -14,8 +14,8 @@ import { Button } from "a13n-ui";
 import { useTranslation } from "./i18n";
 import { errorMessage } from "./i18n/error-message";
 import { useTransport } from "./transport/context";
-import { isConnectionError, result } from "./transport/client";
-import { ConnectionNoticeContext } from "./shell/connection";
+import { result } from "./transport/client";
+import { useConnectivity } from "./shell/connection";
 import { VoiceSession } from "./voice-session";
 import styles from "./voice.module.css";
 
@@ -58,10 +58,10 @@ export function VoiceIndicator() {
   const voice = useVoice();
   const settings = useVoiceSettings();
   const running = ["starting", "connecting", "active"].includes(voice.status);
-  const connectionNotice = useContext(ConnectionNoticeContext);
+  const { owns } = useConnectivity();
   const error =
     (voice.error && (voice.errorLocalizable ? t(voice.error) : voice.error)) ||
-    (!(connectionNotice && isConnectionError(settings.error)) &&
+    (!owns(settings.error) &&
       settings.error &&
       errorMessage(settings.error, t));
   if (!running && !(voice.status === "failed" && settings.data?.enabled))

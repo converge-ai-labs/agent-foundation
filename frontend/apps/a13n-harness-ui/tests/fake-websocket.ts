@@ -1,7 +1,9 @@
 import { vi } from "vitest";
 
 export class FakeWebSocket {
+  static CONNECTING = 0;
   static OPEN = 1;
+  static CLOSED = 3;
   static instances: FakeWebSocket[] = [];
   readyState = 0;
   sent: Record<string, unknown>[] = [];

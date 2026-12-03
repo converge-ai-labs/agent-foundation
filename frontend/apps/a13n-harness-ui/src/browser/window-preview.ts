@@ -3,10 +3,11 @@ export function connectWindowPreview(
   url: string,
   canvas: HTMLCanvasElement,
   rendered: () => void,
-  failed: () => void,
+  failed: (transport: boolean) => void,
 ): () => void {
   const socket = new WebSocket(url);
   let closed = false;
+  let opened = false;
   let decoding = false;
   let latest: Blob | null = null;
   const close = () => {
@@ -15,10 +16,11 @@ export function connectWindowPreview(
     socket.close();
     canvas.width = canvas.height = 0;
   };
-  const fail = () => {
+  const fail = (transport = false) => {
     if (closed) return;
+    // Allow the owner to retain the last rendered pixels before disposal.
+    failed(transport);
     close();
-    failed();
   };
   const draw = async () => {
     decoding = true;
@@ -48,7 +50,10 @@ export function connectWindowPreview(
     latest = event.data;
     if (!decoding) void draw();
   };
-  socket.onclose = fail;
-  socket.onerror = fail;
+  socket.onopen = () => {
+    opened = true;
+  };
+  socket.onclose = (event) => fail(opened && event.code === 1006);
+  socket.onerror = () => fail(opened);
   return close;
 }

@@ -4169,5 +4169,9 @@
   "This model is outside the allowed list. This subagent can run only when the chat uses that model.": "यह मॉडल अनुमत सूची में नहीं है। यह सबएजेंट तभी चल सकता है जब चैट इसी मॉडल का उपयोग करे।",
   "Manage allowed models": "अनुमत मॉडल प्रबंधित करें",
   "Add agent": "एजेंट जोड़ें",
-  "Used when no default agent is selected": "कोई डिफ़ॉल्ट एजेंट न चुने जाने पर इस्तेमाल होता है"
+  "Used when no default agent is selected": "कोई डिफ़ॉल्ट एजेंट न चुने जाने पर इस्तेमाल होता है",
+  "Reconnected": "फिर से कनेक्ट हो गया",
+  "You’re offline": "आप ऑफ़लाइन हैं",
+  "Waiting for the connection…": "कनेक्शन का इंतज़ार है…",
+  "You can keep editing. Chat actions resume when connected.": "आप संपादन जारी रख सकते हैं। कनेक्शन लौटने पर चैट की कार्रवाइयाँ फिर उपलब्ध होंगी।"
 }

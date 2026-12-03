@@ -117,6 +117,10 @@ Execution continues independently of browser presence. A browser may close its s
 | Server process restarts                            | Reload selected continuation; do not restore shared drafts, presence, receipts, or execution control |
 | Post-restart submission outcome is not established | Show uncertainty and require deliberate action; do not submit text automatically                     |
 
+While the listener is checking or unreachable, editors retain local text, composition, and newlines. Send, Steer, Stop, and Run retry enforce the same reachability guard for buttons and keyboard dispatch. A preparation interrupted before admission preserves its draft.
+
+On [verified listener recovery](04-workbench-interaction.md#listener-connectivity-and-recovery), observe pending outcomes by their existing identities. A positive matching receipt or live/saved input source establishes an uncertain submission; matching text does not. Stop observes the exact receipt and enables explicit retry only after a fresh running or preparing status for that attempt. Bot delivery, Coordinator promotion, and reserved New Chat identity reconcile through reads without replaying the mutation.
+
 Uncertainty is not proof of rollback. A provider or tool operation might have taken effect even when no terminal result was saved.
 
 ## Invariants

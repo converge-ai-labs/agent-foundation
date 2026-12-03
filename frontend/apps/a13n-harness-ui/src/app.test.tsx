@@ -690,7 +690,7 @@ it("avoids a redundant startup screen or login flash while checking a retained k
   );
 });
 
-it("distinguishes an unavailable listener from rejected credentials and retries the same key", async () => {
+it("distinguishes an unavailable listener from rejected credentials and automatically retries the same key", async () => {
   localStorage.setItem("a13n-harness-ui.api-key", "retained-key");
   let unavailable = true;
   vi.stubGlobal(
@@ -702,14 +702,19 @@ it("distinguishes an unavailable listener from rejected credentials and retries 
     }),
   );
   render(<BrowserApp />);
-  await screen.findByText(
-    "Unable to reach the server. Check your connection and try again.",
+  await screen.findByRole(
+    "status",
+    { name: "Server connection" },
+    { timeout: 2500 },
   );
   expect(screen.queryByLabelText("API key")).toBeNull();
   unavailable = false;
-  fireEvent.click(screen.getByRole("button", { name: "Retry connection" }));
   await userEvent.click(
-    await screen.findByRole("button", { name: "Workspace menu" }),
+    await screen.findByRole(
+      "button",
+      { name: "Workspace menu" },
+      { timeout: 3500 },
+    ),
   );
   await screen.findByRole("menuitem", { name: "Settings" });
   expect(localStorage.getItem("a13n-harness-ui.api-key")).toBe("retained-key");
@@ -996,8 +1001,10 @@ it("does not pretend unavailable MCP source is an editable empty document", asyn
   });
   expect(screen.queryByText(/Unsaved changes/)).toBeNull();
   expect(screen.queryByLabelText("YAML source")).toBeNull();
-  const toolSaves = await screen.findAllByRole("button", { name: "Save" });
-  expect(toolSaves).toHaveLength(2);
+  await waitFor(() =>
+    expect(screen.getAllByRole("button", { name: "Save" })).toHaveLength(2),
+  );
+  const toolSaves = screen.getAllByRole("button", { name: "Save" });
   for (const button of toolSaves)
     expect(button).toHaveProperty("disabled", true);
   expect(screen.getByRole("button", { name: "Replace file" })).toBeTruthy();
@@ -1866,6 +1873,11 @@ it("keeps destructive configuration actions secondary and requires named confirm
 it("shows one connection notice for server loss and reconciles on retry without replaying writes", async () => {
   let unavailable = true;
   let summaryRequests = 0;
+  let retrySummary = () => {};
+  let bootstrap = true;
+  vi.spyOn(Realtime.prototype, "retry").mockImplementation(() =>
+    retrySummary(),
+  );
   vi.mocked(Realtime.prototype.subscribe).mockImplementation((subscription) => {
     let active = true;
     const emit = () => {
@@ -1878,10 +1890,11 @@ it("shows one connection notice for server loss and reconciles on retry without 
           subscription.receive({
             kind: "open",
             resume_cursor: "restored",
-            resumed: false,
+            resumed: true,
           });
       });
     };
+    if (subscription.stream === "summary") retrySummary = emit;
     emit();
     const close = () => {
       active = false;
@@ -1892,13 +1905,20 @@ it("shows one connection notice for server loss and reconciles on retry without 
   });
   const fetcher = vi.fn(async (request: Request) => {
     const path = new URL(request.url).pathname;
-    if (path === "/api/status") return json(status);
+    if (path === "/api/status" && bootstrap) {
+      bootstrap = false;
+      return json(status);
+    }
     if (unavailable) throw new TypeError("Failed to fetch");
     return fixture(request);
   });
   vi.stubGlobal("fetch", fetcher);
   render(<BrowserApp />);
-  await screen.findByRole("status", { name: "Server connection" });
+  await screen.findByRole(
+    "status",
+    { name: "Server connection" },
+    { timeout: 2500 },
+  );
   await waitFor(() => expect(screen.queryAllByRole("alert")).toHaveLength(0));
   expect(screen.getAllByText("Connection interrupted")).toHaveLength(1);
   expect(screen.queryByText("Failed to fetch")).toBeNull();
@@ -1917,12 +1937,16 @@ it("shows one connection notice for server loss and reconciles on retry without 
 
   unavailable = false;
   fireEvent.click(screen.getByRole("button", { name: "Retry now" }));
-  await waitFor(() => {
-    expect(
-      screen.queryByRole("status", { name: "Server connection" }),
-    ).toBeNull();
-    expect(screen.queryAllByRole("alert")).toHaveLength(0);
-  });
+  await screen.findByText("Reconnected");
+  await waitFor(
+    () => {
+      expect(
+        screen.queryByRole("status", { name: "Server connection" }),
+      ).toBeNull();
+      expect(screen.queryAllByRole("alert")).toHaveLength(0);
+    },
+    { timeout: 3000 },
+  );
   expect(
     await screen.findByRole("heading", {
       name: "What can I help with?",
@@ -1937,7 +1961,7 @@ it("shows one connection notice for server loss and reconciles on retry without 
             "/api/threads/configuration-preview"),
     ),
   ).toBe(true);
-});
+}, 15000);
 
 it("synchronizes quick rename with the mounted clean Project editor before saving other fields", async () => {
   window.history.replaceState(null, "", "/projects/project-test");

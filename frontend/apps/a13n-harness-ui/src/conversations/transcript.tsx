@@ -7,6 +7,7 @@ import {
 } from "./background-links";
 import { ConnectorOffer } from "../connectors/offers";
 import { InboxPost, isInboxPost } from "../inbox";
+import { useConnectivity } from "../shell/connection";
 import { useTranslation } from "../i18n";
 import { BOT_THREAD_ID, botInputId } from "../bot-identity";
 import {
@@ -1587,7 +1588,7 @@ function TurnHistory({
       }
       retry={retry}
       loading={history.isFetching}
-      failed={history.isError}
+      error={history.error}
     />
   );
 }
@@ -1664,7 +1665,7 @@ function TurnSegments({
   missing,
   retry,
   loading = false,
-  failed = false,
+  error,
   pending,
   running = false,
 }: {
@@ -1678,9 +1679,10 @@ function TurnSegments({
   missing: boolean;
   retry?: () => void;
   loading?: boolean;
-  failed?: boolean;
+  error?: unknown;
 }) {
   const { t } = useTranslation();
+  const { owns } = useConnectivity();
   const rows = usePresentedRows(
     questionRows(
       sourceRows.map((row) =>
@@ -1812,7 +1814,9 @@ function TurnSegments({
             >
               {loading ? (
                 t("Loading turn…")
-              ) : failed && retry ? (
+              ) : owns(error) ? (
+                t("Waiting for the connection…")
+              ) : error && retry ? (
                 <>
                   {t("Turn could not be fully loaded.")}{" "}
                   <button type="button" onClick={retry}>

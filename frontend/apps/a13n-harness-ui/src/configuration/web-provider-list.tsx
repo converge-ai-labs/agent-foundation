@@ -67,7 +67,7 @@ export function WebProvidersSection() {
         />
       )}
       <ErrorNotice
-        error={catalog.error || sources.error}
+        errors={[catalog.error, sources.error]}
         retry={() => void catalog.refetch()}
       />
       <DraftLinks kinds={["web_provider"]} search={search} />
@@ -237,7 +237,7 @@ function AddWebProviderDialog({
           onChange={setDraft}
           onSubmit={submit}
         >
-          <ErrorNotice error={save.error || keys.error} />
+          <ErrorNotice errors={[save.error, keys.error]} />
         </ConnectFields>
       ) : (
         <div className={webStyles.chooser}>

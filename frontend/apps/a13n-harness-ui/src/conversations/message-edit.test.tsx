@@ -13,7 +13,11 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { MemoryRouter, useLocation } from "react-router";
 import { TransportContext } from "../transport/context";
 import { ApiError, NetworkError, type Transport } from "../transport/client";
-import { ConnectionNoticeContext } from "../shell/connection";
+import { ConnectivityContext } from "../shell/connection";
+import { ConnectivityStore } from "../transport/connectivity";
+import { isConnectionError } from "../transport/client";
+
+const checking = new ConnectivityStore(isConnectionError, () => {});
 import { ThreadDraft } from "./draft";
 import { InputContent, type InputPart } from "./input-content";
 import { MessageBranchProvider } from "./message-branch";
@@ -130,7 +134,7 @@ function setup({
     <TransportContext value={transport}>
       <QueryClientProvider client={queries}>
         <MemoryRouter initialEntries={["/threads/one"]}>
-          <ConnectionNoticeContext value>
+          <ConnectivityContext value={checking}>
             <SendShortcutContext value={shortcut}>
               <Location />
               <MessageBranchProvider
@@ -183,7 +187,7 @@ function setup({
                   ))}
               </MessageBranchProvider>
             </SendShortcutContext>
-          </ConnectionNoticeContext>
+          </ConnectivityContext>
         </MemoryRouter>
       </QueryClientProvider>
     </TransportContext>

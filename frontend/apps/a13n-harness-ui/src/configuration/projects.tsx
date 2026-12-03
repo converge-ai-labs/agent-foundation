@@ -120,7 +120,7 @@ export function ProjectPage() {
     );
   return (
     <>
-      <ErrorNotice error={projects.error || sources.error} />
+      <ErrorNotice errors={[projects.error, sources.error]} />
       {projects.isPending || sources.isPending ? (
         <p role="status">{t("Loading Project…")}</p>
       ) : (

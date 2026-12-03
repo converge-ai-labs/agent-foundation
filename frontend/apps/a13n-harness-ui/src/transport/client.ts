@@ -1,5 +1,6 @@
 import { canConnect } from "../page-lifecycle";
 import createClient from "openapi-fetch";
+import { ConnectivityStore } from "./connectivity";
 import { Realtime } from "./realtime";
 import type { components, paths } from "../api.generated";
 import { apiOrigin } from "../platform";
@@ -24,7 +25,11 @@ export class EmptyResponseError extends Error {
 export function isConnectionError(error: unknown): boolean {
   return (
     error instanceof NetworkError ||
-    (error instanceof ApiError && [502, 503, 504].includes(error.status))
+    (error instanceof ApiError &&
+      (([502, 503, 504].includes(error.status) &&
+        (error.localFallback || !error.code)) ||
+        (error.status === 503 &&
+          ["app_not_ready", "app_stopping"].includes(error.code ?? ""))))
   );
 }
 
@@ -89,6 +94,9 @@ export function createTransport(
   // One lifetime covers queries, writes and response bodies, including open SSE streams.
   // Closing observation does not roll back a write the server may already have accepted.
   const lifetime = new AbortController();
+  const connectivity = new ConnectivityStore(isConnectionError, () =>
+    realtime.retry(),
+  );
   const realtime = new Realtime(
     key,
     () => {
@@ -100,61 +108,106 @@ export function createTransport(
     },
     socketUrl("/api/realtime/connect"),
     !!shareId,
+    () => connectivity.suspect(),
+    connectivity.realtimeReady,
   );
   lifetime.signal.addEventListener("abort", () => realtime.close(), {
     once: true,
   });
-  const authenticatedFetch: typeof fetch = async (input, init) => {
-    lifetime.signal.throwIfAborted();
-    let request = new Request(
-      input instanceof Request ? input : new URL(input.toString(), apiOrigin()),
-      init,
-    );
-    if (shareId) {
-      // A Request used as init exposes its body as a stream. Materialize the
-      // bounded JSON/attachment body so URL rewriting also works over HTTP/1.
-      request = new Request(apiUrl(request.url), {
-        method: request.method,
-        headers: request.headers,
-        body: request.body ? await request.arrayBuffer() : undefined,
-        signal: request.signal,
-        credentials: request.credentials,
-        redirect: request.redirect,
-      });
-    }
-    const headers = new Headers(request.headers);
-    if (key) headers.set("Authorization", `Bearer ${key}`);
-    const signal = AbortSignal.any([lifetime.signal, request.signal]);
-    let response: Response;
-    try {
-      response = await fetch(
-        new Request(request, { headers, cache: "no-store", signal }),
+  const accessFetch =
+    (report: boolean): typeof fetch =>
+    async (input, init) => {
+      lifetime.signal.throwIfAborted();
+      let request = new Request(
+        input instanceof Request
+          ? input
+          : new URL(input.toString(), apiOrigin()),
+        init,
       );
-    } catch (error) {
-      if (!signal.aborted && error instanceof TypeError)
-        throw new NetworkError(error);
-      throw error;
-    }
-    signal.throwIfAborted();
-    if (!response.ok) {
-      const error = await responseError(response);
-      signal.throwIfAborted();
-      if (response.status === 401 && canConnect()) {
-        if (
-          shareId &&
-          new URL(request.url).pathname !== apiUrl("/api/access").pathname
-        ) {
-          onGuestScopeUnavailable?.(false);
-        } else {
-          lifetime.abort();
-          onUnauthorized();
-        }
+      if (shareId) {
+        // A Request used as init exposes its body as a stream. Materialize the
+        // bounded JSON/attachment body so URL rewriting also works over HTTP/1.
+        request = new Request(apiUrl(request.url), {
+          method: request.method,
+          headers: request.headers,
+          body: request.body ? await request.arrayBuffer() : undefined,
+          signal: request.signal,
+          credentials: request.credentials,
+          redirect: request.redirect,
+        });
       }
-      throw error;
-    }
-    return response;
-  };
+      const headers = new Headers(request.headers);
+      if (key) headers.set("Authorization", `Bearer ${key}`);
+      const signal = AbortSignal.any([lifetime.signal, request.signal]);
+      const requestUrl = new URL(request.url);
+      const atListener = requestUrl.origin === apiOrigin();
+      const reads =
+        ["GET", "HEAD"].includes(request.method) ||
+        requestUrl.pathname.endsWith("/apps/open") ||
+        requestUrl.pathname.endsWith("/threads/lookup") ||
+        requestUrl.pathname.endsWith("/threads/configuration-preview");
+      const failed = (error: Error) => {
+        if (report && atListener && isConnectionError(error))
+          connectivity.suspect(reads ? error : undefined);
+        return error;
+      };
+      // Request construction can throw independently of network I/O.
+      const prepared = new Request(request, {
+        headers,
+        cache: "no-store",
+        signal,
+      });
+      let response: Response;
+      try {
+        response = await fetch(prepared);
+      } catch (error) {
+        if (!signal.aborted && error instanceof TypeError)
+          throw failed(new NetworkError(error));
+        throw error;
+      }
+      signal.throwIfAborted();
+      if (!response.ok) {
+        const error = await responseError(response);
+        signal.throwIfAborted();
+        if (response.status === 401 && canConnect()) {
+          if (
+            shareId &&
+            new URL(request.url).pathname !== apiUrl("/api/access").pathname
+          ) {
+            onGuestScopeUnavailable?.(false);
+          } else {
+            lifetime.abort();
+            onUnauthorized();
+          }
+        }
+        throw failed(error);
+      }
+      // Fetch can resolve headers before an interrupted response body is read.
+      // Keep decode errors, body reuse and caller/lifetime aborts distinct.
+      for (const method of ["json", "text", "arrayBuffer", "blob"] as const) {
+        const read = response[method].bind(response);
+        Object.defineProperty(response, method, {
+          value: async () => {
+            const available = !response.bodyUsed && !response.body?.locked;
+            try {
+              return await read();
+            } catch (error) {
+              if (available && !signal.aborted && error instanceof TypeError)
+                throw failed(new NetworkError(error));
+              throw error;
+            }
+          },
+        });
+      }
+      return response;
+    };
+  const authenticatedFetch = accessFetch(true);
   return {
+    connectivity,
+    probeClient: createClient<paths>({
+      baseUrl: apiOrigin(),
+      fetch: accessFetch(false),
+    }),
     client: createClient<paths>({
       baseUrl: apiOrigin(),
       fetch: authenticatedFetch,

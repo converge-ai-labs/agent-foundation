@@ -21,6 +21,7 @@ import {
   MagnifyingGlass,
   X,
 } from "@phosphor-icons/react";
+import { useReadRecovery } from "../shell/connection";
 import { useTranslation } from "../i18n";
 import type { Schema } from "../transport/client";
 import { useTransport } from "../transport/context";
@@ -338,6 +339,12 @@ function AttachmentPreviewBody({
   const [attempt, setAttempt] = useState(0);
   const [state, setState] = useState<PreviewState>(() =>
     resolveInitialState(name, initialMediaType, initialSize, initialCached),
+  );
+
+  useReadRecovery(
+    state.status === "error" ? state.error : undefined,
+    () => setAttempt((value) => value + 1),
+    key,
   );
 
   const [wrap, setWrap] = useState(() =>

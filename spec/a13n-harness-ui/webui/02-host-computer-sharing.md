@@ -43,6 +43,8 @@ A directory page contains bounded entry metadata, the resolved directory identit
 - **Media previews:** Image MIME types (excluding SVG) preview inline up to 10 MiB with intrinsic dimensions and fit/actual-size toggle; audio/video use browser playback with `preload="metadata"`, no autoplay, native range requests, and HEAD-based error classification (stale access vs. decode failure). Closing or replacing a viewer releases its source.
 - **Atomic writes, moves, and deletion:** Text save and raw upload use the same boundary: omitted `expected_revision` is create-only; replacement writes and flushes to a same-directory temporary file, rechecks revision, and atomically replaces the entry (preserving permission bits). Directory creation requires an existing parent. Rename/move requires source revision and an absent destination, using atomic no-replace primitives without cross-device copy/delete fallback. Deletion requires entry revision; recursive deletion preflights up to 10,000 entries and 128 levels without following symlinks and reports completed counts if a later failure leaves a partial removal. Blocking filesystem I/O runs serialized off the event loop and completes once started; unknown outcomes prompt path refresh rather than automatic replay.
 
+Failed file observations and media previews can resume with verified listener reachability. Recovery keeps dirty file buffers and revision conflicts available for deliberate review; it does not save, initiate a download, or start playback.
+
 ### Captured Prompt Content
 
 A file selection names an observed target revision and optionally an inclusive, one-based start/end line range. Line selection requires editable text and both valid endpoints. Selection captures actual bytes immediately, with `location: host`, the requested and resolved paths, revision, and selected range. It stages those bytes through the existing Thread attachment owner; the result is a Thread-scoped attachment plus optional attributed `prompt_text`. Whole-file binary or larger-text selections retain their bytes, not a placeholder claiming the content was read inline.
@@ -113,6 +115,8 @@ Multiple participants can observe one terminal. One participant supplies input a
 A browser disconnect closes its attachment, not the terminal. Hiding a view detaches it; showing a retained view or recovering from an unexpected transport drop automatically reattaches unless explicitly disconnected, and re-requests control once on the first authenticated frame only if that view held confirmed control when suspended and no other participant has claimed control. A bounded browser-local cache can preserve recent terminal screens, without making them durable or complete logs. Reattachment displays available current output and discloses gaps; it neither replays keyboard input nor claims missing output has been recovered. Terminal close is an explicit action affecting the shared session. App shutdown closes its owned native terminal resources and child processes. Server restart does not restore a live PTY from conversation or draft state.
 
 Finite output retention is inspection evidence, not a complete durable terminal log. If a write or control action has an uncertain outcome, the browser does not retry keystrokes or destructive actions automatically.
+
+Verified listener recovery wakes recoverable Terminal attachments while preserving the output cursor and gap handling. Explicitly detached Terminals stay detached. Recovery does not replay input or request control.
 
 ### Terminal Protocol and Native Support
 

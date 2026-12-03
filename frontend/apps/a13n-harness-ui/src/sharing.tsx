@@ -484,7 +484,7 @@ function GrantRow({
               )}
         </p>
       )}
-      <ErrorNotice error={update.error || revoke.error} />
+      <ErrorNotice errors={[update.error, revoke.error]} />
     </div>
   );
 }

@@ -31,6 +31,8 @@ import {
 } from "./conversations/composer";
 import { RunActivity } from "./conversations/run-activity";
 import type { PublishedMessage } from "./conversations/transcript";
+import { useConnectivity } from "./shell/connection";
+import { SubmissionOfflineError } from "./transport/connectivity";
 import { botConversationError } from "./bot-conversation";
 import { useDebug } from "./shell/debug";
 import { useResultTracker, useUnread } from "./conversations/results";
@@ -161,6 +163,7 @@ type BotSubmission = {
 
 function useBotComposer() {
   const { client } = useTransport();
+  const { canSubmit, canSubmitNow, recoveryEpoch } = useConnectivity();
   const queries = useQueryClient();
   const results = useResultTracker();
   const { data } = useBot();
@@ -170,6 +173,9 @@ function useBotComposer() {
   const [preparing, setPreparing] = useState(false);
   const [preparationError, setPreparationError] = useState<unknown>();
   useEffect(() => () => preparation.current?.abort(), []);
+  useEffect(() => {
+    if (!canSubmit) preparation.current?.abort(new SubmissionOfflineError());
+  }, [canSubmit]);
   // The ref is also a synchronous duplicate-click latch. Recovery retains the
   // original command across navigation; observation never replays it.
   const current = useRef<BotSubmission | null>(null);
@@ -181,14 +187,19 @@ function useBotComposer() {
   const refresh = () => queries.invalidateQueries({ queryKey: ["bot"] });
   const send = useMutation({
     retry: false,
-    mutationFn: async (value: BotSubmission) =>
-      result(
-        client.POST("/api/bot/inputs", {
-          headers: await browserSubmissionHeaders(),
-          body: value.command,
-        }),
-      ),
-    onSuccess: (accepted, value) => {
+    mutationFn: async ({
+      value,
+    }: {
+      value: BotSubmission;
+      fromRetry: boolean;
+    }) => {
+      const headers = await browserSubmissionHeaders();
+      if (!canSubmitNow()) throw new SubmissionOfflineError();
+      return result(
+        client.POST("/api/bot/inputs", { headers, body: value.command }),
+      );
+    },
+    onSuccess: (accepted, { value }) => {
       // Admission owns the canonical row without waiting for a heavy snapshot.
       queries.setQueryData<Schema<"BotSnapshot">>(["bot"], (snapshot) => {
         if (!snapshot) return snapshot;
@@ -221,14 +232,25 @@ function useBotComposer() {
       void refresh();
       results?.invalidate(BOT_THREAD_ID);
     },
-    onError: (error, value) => {
+    onError: (error, { value, fromRetry }) => {
       if (current.current?.command.input_id !== value.command.input_id) return;
+      if (error instanceof SubmissionOfflineError) {
+        update(fromRetry ? { ...value, phase: "unknown" } : null);
+        send.reset();
+        return;
+      }
       const rejected =
         error instanceof ApiError && error.status >= 400 && error.status < 500;
       update({ ...value, phase: rejected ? "rejected" : "unknown" });
-      void refresh();
     },
   });
+  useEffect(() => {
+    if (!canSubmit || submission?.phase !== "unknown") return;
+    void queries.refetchQueries(
+      { queryKey: ["bot"], exact: true, type: "active" },
+      { cancelRefetch: false },
+    );
+  }, [canSubmit, submission?.phase, recoveryEpoch, queries]);
   useEffect(() => {
     if (submission?.phase !== "unknown") return;
     const id = submission.command.input_id;
@@ -254,13 +276,15 @@ function useBotComposer() {
     return () => window.removeEventListener("beforeunload", protect);
   }, [unacknowledgedEdits, submission?.phase]);
   const submit = async () => {
-    if (current.current || preparation.current) return;
+    if (!canSubmitNow() || current.current || preparation.current) return;
     const controller = new AbortController();
     preparation.current = controller;
     setPreparing(true);
     setPreparationError(undefined);
     try {
       await waitForSynchronization(draft, controller.signal);
+      controller.signal.throwIfAborted();
+      if (!canSubmitNow()) throw new SubmissionOfflineError();
       const captured = draft.capture();
       const { parts, snapshot } = captured;
       captured.doc.destroy();
@@ -294,19 +318,20 @@ function useBotComposer() {
       update(value);
       // Admission consumes captured CRDT identities on the server. Peer edits
       // and rejected input remain in the ordinary shared draft.
-      send.mutate(value);
+      send.mutate({ value, fromRetry: false });
     } catch (error) {
-      setPreparationError(error);
+      if (!(error instanceof SubmissionOfflineError))
+        setPreparationError(error);
     } finally {
       preparation.current = null;
       setPreparing(false);
     }
   };
   const retry = () => {
-    if (current.current?.phase !== "unknown") return;
+    if (!canSubmitNow() || current.current?.phase !== "unknown") return;
     const value = { ...current.current, phase: "pending" as const };
     update(value);
-    send.mutate(value);
+    send.mutate({ value, fromRetry: true });
   };
   const discard = () => {
     if (current.current?.phase !== "rejected") return;
@@ -400,6 +425,7 @@ export function BotPage({
 }) {
   const { t } = useTranslation();
   const bot = useBot();
+  const { canSubmit } = useConnectivity();
   const data = bot.data;
   const debug = useDebug();
   const publications = useBotMessages(data);
@@ -525,6 +551,7 @@ export function BotPage({
           isFetching: publications.isFetching,
           isFetchingEarlier: publications.isFetchingNextPage,
           isError: publications.isError,
+          error: publications.error,
           fetchEarlier: () =>
             publications.isError && !publications.data
               ? publications.refetch()
@@ -611,6 +638,7 @@ export function BotPage({
                               <Button
                                 variant="outline"
                                 size="sm"
+                                disabled={!canSubmit}
                                 onClick={() => void bot.refetch()}
                               >
                                 {t("Check status")}
@@ -618,6 +646,7 @@ export function BotPage({
                               <Button
                                 variant="outline"
                                 size="sm"
+                                disabled={!canSubmit}
                                 onClick={retry}
                               >
                                 {t("Retry exactly")}

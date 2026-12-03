@@ -475,7 +475,7 @@ export function Files({
               )}
             </small>
           )}
-          <ErrorNotice inline error={reveal.error || download.error} />
+          <ErrorNotice inline errors={[reveal.error, download.error]} />
           {copyError && (
             <small role="status">
               {t("Copy unavailable. Select the file path to copy it.")}

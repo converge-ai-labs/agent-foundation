@@ -1,5 +1,10 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { createTransport, NetworkError } from "./client";
+import {
+  ApiError,
+  createTransport,
+  isConnectionError,
+  NetworkError,
+} from "./client";
 
 beforeEach(() => {
   vi.stubGlobal("window", { location: { origin: "http://localhost:3000" } });
@@ -66,5 +71,60 @@ it("rewrites guest JSON and attachment writes with their body bytes intact", asy
   expect(new Uint8Array(await requests[1].arrayBuffer())).toEqual(
     new Uint8Array([1, 2, 3]),
   );
+  transport.close();
+});
+
+it.each([
+  [new NetworkError(null), true],
+  [new TypeError("local exception"), false],
+  [new DOMException("Cancelled", "AbortError"), false],
+  ...[502, 503, 504].map(
+    (status) => [new ApiError("proxy", status), true] as const,
+  ),
+  [new ApiError("fallback", 503, "proxy", true), true],
+  [new ApiError("starting", 503, "app_not_ready"), true],
+  [new ApiError("stopping", 503, "app_stopping"), true],
+  [new ApiError("different status", 504, "app_not_ready"), false],
+  ...[
+    "host_git_unavailable",
+    "host_terminal_unavailable",
+    "browser_runtime_unavailable",
+    "browser_runtime_not_ready",
+    "connector_runtime_unavailable",
+    "update_check_failed",
+  ].map(
+    (code) => [new ApiError("structured failure", 503, code), false] as const,
+  ),
+  [new ApiError("Git timed out", 504, "host_git_timeout"), false],
+  ...[401, 403, 404, 409, 422, 500].map(
+    (status) => [new ApiError("local failure", status), false] as const,
+  ),
+] as const)("classifies %s as connection-owned: %s", (error, expected) => {
+  expect(isConnectionError(error)).toBe(expected);
+});
+
+it("reports actual response-body stream errors without classifying invalid JSON", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.error(new TypeError("stream interrupted"));
+            },
+          }),
+        ),
+      )
+      .mockResolvedValueOnce(new Response("not JSON")),
+  );
+  const transport = createTransport("", vi.fn());
+  await expect(
+    (await transport.fetch("/api/status")).json(),
+  ).rejects.toBeInstanceOf(NetworkError);
+  await expect(
+    (await transport.fetch("/api/status")).json(),
+  ).rejects.toBeInstanceOf(SyntaxError);
   transport.close();
 });

@@ -95,6 +95,9 @@ function restore(): Omit<NewDraft, "save"> | undefined {
     composer.submission = {
       kind: "unknown",
       action: "send",
+      ...(typeof saved.sourceId === "string"
+        ? { sourceId: saved.sourceId }
+        : {}),
       message:
         "Your message may already be sent. Open the chat and check before sending again.",
     };
@@ -269,6 +272,10 @@ export class NewDraftStore {
             coordinatorByDefault:
               draft.retainedCoordinatorDefault ?? this.coordinatorByDefault,
             submission: draft.composer.submission.kind,
+            sourceId:
+              "sourceId" in draft.composer.submission
+                ? draft.composer.submission.sourceId
+                : undefined,
           }),
         );
       }

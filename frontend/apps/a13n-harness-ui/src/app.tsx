@@ -1,8 +1,8 @@
+import { createQueries, recoverQueries } from "./transport/query-recovery";
 import {
   verifyListenerStatus,
   IncompatibleStatusError,
 } from "./listener-status";
-import { canConnect } from "./page-lifecycle";
 import { AppearanceProvider } from "./appearance/react";
 import { LanguageProvider, LanguageChoice } from "./i18n/language";
 import { useTranslation } from "./i18n";
@@ -10,7 +10,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { BrowserRouter } from "react-router";
 import { GuestApp } from "./guest-app";
 import { DebugProvider } from "./shell/debug";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { Button, Logo } from "a13n-ui";
 import {
   ApiError,
@@ -19,6 +19,11 @@ import {
   result,
   type Schema,
 } from "./transport/client";
+import {
+  ConnectionNotice,
+  ConnectivityContext,
+  useConnectivity,
+} from "./shell/connection";
 import { Startup } from "./shell/startup";
 import { VoiceProvider } from "./voice";
 import { TransportContext } from "./transport/context";
@@ -134,19 +139,7 @@ function OwnerApp() {
     window.addEventListener("beforeunload", warn);
     return () => window.removeEventListener("beforeunload", warn);
   }, []);
-  const [queries] = useState(
-    () =>
-      new QueryClient({
-        defaultOptions: {
-          queries: {
-            retry: false,
-            staleTime: 15000,
-            refetchOnReconnect: canConnect,
-          },
-          mutations: { retry: false, networkMode: "always" },
-        },
-      }),
-  );
+  const [queries] = useState(createQueries);
   const transportRef = useRef<ReturnType<typeof createTransport> | null>(null);
   const unauthorized = useCallback(() => {
     void disablePush().catch(() => {
@@ -172,51 +165,54 @@ function OwnerApp() {
     [key, unauthorized, attempt],
   );
   transportRef.current = transport;
+  const connection = useConnectivity(transport.connectivity);
   useEffect(() => {
-    let active = true;
+    let bootstrapped = false;
     setStatus(null);
     setError(undefined);
     setConnecting(true);
-    const controller = new AbortController();
-    void result(
-      transport.client.GET("/api/status", { signal: controller.signal }),
-    )
-      .then((next) => {
+    const stopRecovery = recoverQueries(queries, transport.connectivity);
+    const stop = transport.connectivity.start(
+      async (signal) => {
+        const next = await result(
+          transport.probeClient.GET("/api/status", { signal }),
+        );
         verifyListenerStatus(next);
-        if (!active) return;
-        hadAccess.current = true;
-        retainKey(key);
-        queries.setQueryData(["status"], next);
-        setStatus(next);
-        setConnecting(false);
-      })
-      .catch((failure: unknown) => {
-        if (active) {
-          // The authentication callback owns the initial-login, rejected-key,
-          // and expired-access messages; the transport's generic 401 must not
-          // replace that context.
-          if (failure instanceof ApiError && failure.status === 401) return;
-          setAccess((current) =>
-            current === "login" ? current : "unavailable",
-          );
-          setError({
-            text:
-              failure instanceof Error ? failure.message : "Connection failed.",
-            status:
-              failure instanceof ApiError && failure.localFallback
-                ? failure.status
-                : undefined,
-            local:
-              failure instanceof IncompatibleStatusError ||
-              failure instanceof NetworkError ||
-              !(failure instanceof Error),
-          });
+        return () => {
+          if (bootstrapped) return;
+          bootstrapped = true;
+          setError(undefined);
+          hadAccess.current = true;
+          retainKey(key);
+          queries.setQueryData(["status"], next);
+          setStatus(next);
           setConnecting(false);
-        }
-      });
+        };
+      },
+      (failure) => {
+        // Authentication owns the key-entry and expired-access messages.
+        if (failure instanceof ApiError && failure.status === 401) return;
+        bootstrapped = false;
+        setStatus(null);
+        setAccess((current) => (current === "login" ? current : "unavailable"));
+        setError({
+          text:
+            failure instanceof Error ? failure.message : "Connection failed.",
+          status:
+            failure instanceof ApiError && failure.localFallback
+              ? failure.status
+              : undefined,
+          local:
+            failure instanceof IncompatibleStatusError ||
+            failure instanceof NetworkError ||
+            !(failure instanceof Error),
+        });
+        setConnecting(false);
+      },
+    );
     return () => {
-      active = false;
-      controller.abort();
+      stopRecovery();
+      stop();
       transport.close();
     };
   }, [transport, key, queries]);
@@ -238,97 +234,101 @@ function OwnerApp() {
   };
   return (
     <QueryClientProvider client={queries}>
-      <TransportContext.Provider value={transport}>
-        <DraftContext.Provider value={drafts.current}>
-          <ComposerDrafts.Provider value={composers.current}>
-            <NewConversationDrafts.Provider value={newConversations}>
-              <ChildControlsProvider>
-                <FileBuffers.Provider value={files.current}>
-                  {status ? (
-                    <BrowserRouter>
-                      <NotificationsProvider>
-                        <VoiceProvider>
-                          <Workbench
-                            status={status}
-                            forget={forget}
-                            unauthorized={unauthorized}
-                          />
-                        </VoiceProvider>
-                      </NotificationsProvider>
-                    </BrowserRouter>
-                  ) : access === "checking" && attempt === 0 ? null : access !==
-                    "login" ? (
-                    <Startup
-                      error={errorText}
-                      connecting={connecting}
-                      retry={() => {
-                        setError(undefined);
-                        setConnecting(true);
-                        setAccess("checking");
-                        setAttempt((value) => value + 1);
-                      }}
-                    />
-                  ) : (
-                    <main className={styles.access}>
-                      <div className={styles.accessCard}>
-                        <div className={styles.accessBrand}>
-                          <Logo alt="" width={24} height={24} />
-                          <span>Harness</span>
-                        </div>
-                        <LanguageChoice />
-                        <h1>{t("Log in to Harness UI")}</h1>
-                        <p>
-                          {t(
-                            "Use the login key printed by your Harness server, not a model API key.",
-                          )}
-                        </p>
-                        {pushWarning && <p role="alert">{t(pushWarning)}</p>}
-                        <form
-                          className={styles.stack}
-                          onSubmit={(event) => {
-                            event.preventDefault();
-                            if (!input.trim() || connecting) return;
-                            hadAccess.current = false;
-                            setKey(input);
-                            setAttempt((value) => value + 1);
-                          }}
-                        >
-                          <TextField
-                            label={t("Instance API key")}
-                            type="password"
-                            autoFocus
-                            value={input}
-                            onChange={setInput}
-                          />
-                          {errorText && (
-                            <p role="alert" className={styles.accessError}>
-                              {errorText}
-                            </p>
-                          )}
-                          <Button
-                            type="submit"
-                            loading={connecting}
-                            disabled={!input.trim()}
-                          >
-                            {t("Log in")}
-                          </Button>
-                        </form>
-                        {drafts.current.size > 0 && (
+      <ConnectivityContext value={transport.connectivity}>
+        <TransportContext.Provider value={transport}>
+          <DraftContext.Provider value={drafts.current}>
+            <ComposerDrafts.Provider value={composers.current}>
+              <NewConversationDrafts.Provider value={newConversations}>
+                <ChildControlsProvider>
+                  <FileBuffers.Provider value={files.current}>
+                    {status ? (
+                      <BrowserRouter>
+                        <NotificationsProvider>
+                          <VoiceProvider>
+                            <Workbench
+                              status={status}
+                              forget={forget}
+                              unauthorized={unauthorized}
+                            />
+                          </VoiceProvider>
+                        </NotificationsProvider>
+                      </BrowserRouter>
+                    ) : access === "checking" &&
+                      attempt === 0 &&
+                      connection.notice === "hidden" ? null : access !==
+                      "login" ? (
+                      <Startup
+                        error={errorText}
+                        connecting={connecting}
+                        retry={() => {
+                          setError(undefined);
+                          setConnecting(true);
+                          connection.retryNow();
+                        }}
+                      />
+                    ) : (
+                      <main className={styles.access}>
+                        <div className={styles.accessCard}>
+                          <div className={styles.accessBrand}>
+                            <Logo alt="" width={24} height={24} />
+                            <span>Harness</span>
+                          </div>
+                          <LanguageChoice />
+                          <ConnectionNotice />
+                          <h1>{t("Log in to Harness UI")}</h1>
                           <p>
                             {t(
-                              "Your edits are still here. Log in without reloading to keep them.",
+                              "Use the login key printed by your Harness server, not a model API key.",
                             )}
                           </p>
-                        )}
-                      </div>
-                    </main>
-                  )}
-                </FileBuffers.Provider>
-              </ChildControlsProvider>
-            </NewConversationDrafts.Provider>
-          </ComposerDrafts.Provider>
-        </DraftContext.Provider>
-      </TransportContext.Provider>
+                          {pushWarning && <p role="alert">{t(pushWarning)}</p>}
+                          <form
+                            className={styles.stack}
+                            onSubmit={(event) => {
+                              event.preventDefault();
+                              if (!input.trim() || connecting) return;
+                              hadAccess.current = false;
+                              setKey(input);
+                              setAttempt((value) => value + 1);
+                            }}
+                          >
+                            <TextField
+                              label={t("Instance API key")}
+                              type="password"
+                              autoFocus
+                              value={input}
+                              onChange={setInput}
+                            />
+                            {errorText && (
+                              <p role="alert" className={styles.accessError}>
+                                {errorText}
+                              </p>
+                            )}
+                            <Button
+                              type="submit"
+                              loading={connecting}
+                              disabled={!input.trim()}
+                            >
+                              {t("Log in")}
+                            </Button>
+                          </form>
+                          {drafts.current.size > 0 && (
+                            <p>
+                              {t(
+                                "Your edits are still here. Log in without reloading to keep them.",
+                              )}
+                            </p>
+                          )}
+                        </div>
+                      </main>
+                    )}
+                  </FileBuffers.Provider>
+                </ChildControlsProvider>
+              </NewConversationDrafts.Provider>
+            </ComposerDrafts.Provider>
+          </DraftContext.Provider>
+        </TransportContext.Provider>
+      </ConnectivityContext>
     </QueryClientProvider>
   );
 }

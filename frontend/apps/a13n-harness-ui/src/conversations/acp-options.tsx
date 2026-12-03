@@ -125,6 +125,7 @@ export function acpRunBlock({
   isFetching,
   isError,
   error,
+  connectionBlocked,
   onRetryLoad,
   updating,
   updateError,
@@ -139,6 +140,7 @@ export function acpRunBlock({
   isFetching: boolean;
   isError: boolean;
   error: unknown;
+  connectionBlocked?: boolean;
   onRetryLoad: () => void;
   updating: boolean;
   updateError: unknown;
@@ -166,6 +168,8 @@ export function acpRunBlock({
         onClick: onDismissUpdateError,
       },
     };
+  if (connectionBlocked)
+    return { kind: "loading", message: t("Waiting for the connection…") };
   // Check isFetching before isError so TanStack Query v5 retries immediately
   // transition back to loading while a prior error is still retained.
   if ((isFetching && (!hasModel || isError)) || (!hasData && !isError))

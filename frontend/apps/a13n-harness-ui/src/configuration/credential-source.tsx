@@ -192,7 +192,7 @@ export function CredentialSourceField({
           )}
         </>
       )}
-      <ErrorNotice error={save.error || keys.error} />
+      <ErrorNotice errors={[save.error, keys.error]} />
     </fieldset>
   );
 }

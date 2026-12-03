@@ -28,9 +28,13 @@ import {
 } from "./composer";
 import { ConversationTranscript } from "./transcript";
 import { ThreadDraft, encode, values } from "./draft";
+import { ConnectivityContext } from "../shell/connection";
+import { ConnectivityStore } from "../transport/connectivity";
+import { SendShortcutContext } from "./send-shortcut";
 import { TransportContext } from "../transport/context";
 import {
   ApiError,
+  isConnectionError,
   NetworkError,
   type Schema,
   type Transport,
@@ -2850,3 +2854,140 @@ it("reuses a ready handle from a different incarnation of the same Thread with a
   expect(source.doc.getText("text").toString()).not.toContain(key);
   expect(fetch).not.toHaveBeenCalled();
 });
+
+it("keeps local editing while blocking Send by button, Enter and modified Enter during an outage", async () => {
+  const connection = new ConnectivityStore(isConnectionError, vi.fn());
+  const draft = new ThreadDraft();
+  draft.doc.getText("text").insert(0, "Keep editing");
+  const POST = vi.fn();
+  const transport = {
+    client: { POST },
+    connectivity: connection,
+  } as unknown as Transport;
+  const query = new QueryClient();
+  const view = render(
+    <QueryClientProvider client={query}>
+      <ConnectivityContext value={connection}>
+        <TransportContext value={transport}>
+          <ComposerDrafts value={new Map([["thread-one", draft]])}>
+            <SendShortcutContext value="enter">
+              <Composer
+                threadId="thread-one"
+                local
+                activity={{ state: "inactive" }}
+                profile={{ display_name: "Alice", color: "#2563eb" }}
+                unauthorized={vi.fn()}
+                reconcile={vi.fn()}
+              />
+            </SendShortcutContext>
+          </ComposerDrafts>
+        </TransportContext>
+      </ConnectivityContext>
+    </QueryClientProvider>,
+  );
+  const send = screen.getByRole<HTMLButtonElement>("button", { name: "Send" });
+  const editor = screen.getByRole("textbox", { name: "Message" });
+  expect(send.disabled).toBe(true);
+  expect(send.getAttribute("title")).toBe("Waiting for the connection…");
+  expect(screen.queryByRole("status")).toBeNull();
+  expect(editor.getAttribute("contenteditable")).toBe("true");
+  fireEvent.click(send);
+  fireEvent.keyDown(editor, { key: "Enter" });
+  expect(values(draft.doc).prompt).toContain("\n");
+  fireEvent.keyDown(editor, { key: "Enter", ctrlKey: true });
+  fireEvent.keyDown(editor, { key: "Enter", metaKey: true });
+  const cm = EditorView.findFromDOM(
+    view.container.querySelector(".cm-editor")!,
+  )!;
+  act(() =>
+    cm.dispatch({
+      changes: { from: cm.state.doc.length, insert: "\nMore text" },
+    }),
+  );
+  expect(values(draft.doc).prompt).toContain("\nMore text");
+  expect(POST).not.toHaveBeenCalled();
+  query.clear();
+});
+
+it("settles a late unknown submission only from an exact saved or live source identity", async () => {
+  const draft = new ThreadDraft();
+  draft.doc.getText("text").insert(0, "Trigger action");
+  draft.receive({
+    draft_id: "draft-one",
+    participant_id: "participant-one",
+    participants: {},
+    update_base64: encode(Y.encodeStateAsUpdate(draft.doc)),
+  });
+  let rejectAcknowledgement!: (error: unknown) => void;
+  const acknowledgement = new Promise<never>((_, reject) => {
+    rejectAcknowledgement = reject;
+  });
+  const POST = vi.fn().mockReturnValue(acknowledgement);
+  const transport = { client: { POST } } as unknown as Transport;
+  const sent = submitDraft(draft, transport, "thread-one", "send");
+  await vi.waitFor(() => expect(POST).toHaveBeenCalledOnce());
+  const id = POST.mock.calls[0][1].body.source_id;
+  draft.confirmSubmission(new Set([id])); // evidence arrives before acknowledgement failure
+  rejectAcknowledgement(new NetworkError(null));
+  await sent;
+  expect(draft.submission).toMatchObject({ kind: "unknown", sourceId: id });
+  draft.confirmSubmission(new Set(["Trigger action", "different-source"]));
+  expect(draft.submission.kind).toBe("unknown");
+  draft.confirmSubmission(new Set([id]));
+  expect(draft.submission.kind).toBe("idle");
+  expect(POST).toHaveBeenCalledOnce();
+});
+
+it.each(["submission", "queued input"])(
+  "does not unlock a pending %s when connectivity drops",
+  (lock) => {
+    const connection = new ConnectivityStore(isConnectionError, vi.fn(), {
+      getSnapshot: () => ({ phase: "visible", online: false, generation: 0 }),
+      subscribe: () => () => {},
+    });
+    const stop = connection.start(async () => () => {}, vi.fn());
+    const draft = new ThreadDraft();
+    if (lock === "submission")
+      draft.submission = { kind: "pending", action: "send" };
+    const transport = {
+      client: {},
+      connectivity: connection,
+    } as unknown as Transport;
+    const query = new QueryClient();
+    const view = render(
+      <QueryClientProvider client={query}>
+        <ConnectivityContext value={connection}>
+          <TransportContext value={transport}>
+            <ComposerDrafts value={new Map([["thread-one", draft]])}>
+              <Composer
+                threadId="thread-one"
+                local
+                activity={{ state: "inactive" }}
+                queuedInput={
+                  lock === "queued input"
+                    ? { locked: true, pending: false, submit: vi.fn() }
+                    : undefined
+                }
+                profile={{ display_name: "Alice", color: "#2563eb" }}
+                unauthorized={vi.fn()}
+                reconcile={vi.fn()}
+              />
+            </ComposerDrafts>
+          </TransportContext>
+        </ConnectivityContext>
+      </QueryClientProvider>,
+    );
+    expect(
+      view.container
+        .querySelector("[data-composer-editor]")
+        ?.closest("[inert]"),
+    ).toBeTruthy();
+    expect(
+      screen.getByText(
+        "You can keep editing. Chat actions resume when connected.",
+      ),
+    ).toBeTruthy();
+    stop();
+    query.clear();
+  },
+);

@@ -2,6 +2,7 @@ import { useTranslation } from "../i18n";
 import { useEffect, useRef, useState } from "react";
 import { ApiError, result, type Schema } from "../transport/client";
 import { useTransport } from "../transport/context";
+import { useReadRecovery } from "../shell/connection";
 import { ErrorNotice } from "../shell/ui";
 import { FileMedia } from "../native/file-media";
 import {
@@ -73,6 +74,7 @@ export function LinkedMediaPreview({ path }: { path: string }) {
     read?.path === path && read.attempt === attempt ? read : undefined;
   const file = current?.file;
   const error = current?.error;
+  useReadRecovery(error, () => setAttempt((value) => value + 1), path);
   // Keep ambiguous .ts links as ordinary Files links instead of inline videos.
   const kind =
     file && isAmbiguousTsMedia(file.resolved_path, file.media_type)

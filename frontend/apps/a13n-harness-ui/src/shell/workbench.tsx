@@ -98,7 +98,7 @@ import { pageLink } from "./page-links";
 import { readPreference, writePreference } from "./preferences";
 import { WorkbenchSidebar } from "./sidebar";
 import { useSwipeDismiss } from "./swipe-dismiss";
-import { ConnectionNotice, ConnectionNoticeContext } from "./connection";
+import { ConnectionNotice, useConnectivity } from "./connection";
 
 const profileColors = [
   { value: "#64748b", label: "Slate" },
@@ -186,7 +186,7 @@ function WorkbenchContent({
     unauthorized,
     nativeFocus,
   );
-  const disconnected = live.summary === "Reconnecting";
+  const disconnected = !useConnectivity().canSubmit;
   const location = useLocation();
   const navigate = useNavigate();
   const settingsMode = /^\/(settings|setup)(\/|$)/.test(location.pathname);
@@ -304,9 +304,7 @@ function WorkbenchContent({
             </span>
             <span className={styles.workspacePerson}>
               <strong>{profile.display_name}</strong>
-              <small>
-                {disconnected ? t("Reconnecting…") : t("Your workspace")}
-              </small>
+              <small>{t("Your workspace")}</small>
             </span>
             <CaretUpDown size={16} aria-hidden="true" />
           </MenuTrigger>
@@ -402,7 +400,7 @@ function WorkbenchContent({
       <div className={styles.workspace}>
         <main id="main-content" tabIndex={-1} className={styles.main}>
           <div className={styles.workbenchFeedback}>
-            {disconnected && <ConnectionNotice retry={live.retrySummary} />}
+            <ConnectionNotice />
             {status.access === "dangerous_bypass" && (
               <div className={styles.notice}>
                 {t(
@@ -847,10 +845,8 @@ function WorkbenchContent({
     </div>
   );
   return (
-    <ConnectionNoticeContext.Provider value={disconnected}>
-      <SendShortcutContext value={status.app.send_shortcut}>
-        {content}
-      </SendShortcutContext>
-    </ConnectionNoticeContext.Provider>
+    <SendShortcutContext value={status.app.send_shortcut}>
+      {content}
+    </SendShortcutContext>
   );
 }

@@ -217,7 +217,7 @@ export function ResourceFields({
         title={t("Chat defaults")}
         description={t("Connections and extensions for new chats")}
       >
-        <ErrorNotice error={selectors.error || sources.error} />
+        <ErrorNotice errors={[selectors.error, sources.error]} />
         {referenceLists(["defaults"])}
       </SettingsSection>
     );

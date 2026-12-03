@@ -33,6 +33,8 @@ export class Realtime {
     private readonly unauthorized: () => void,
     private readonly endpoint?: URL,
     private readonly retryUnauthorized = false,
+    private readonly interrupted?: () => void,
+    private readonly verified?: () => void,
   ) {}
 
   subscribe(subscription: Subscription) {
@@ -78,12 +80,23 @@ export class Realtime {
     };
     close.retry = () => {
       if (!canConnect() || this.suspended) return;
-      clearTimeout(this.timer);
-      this.timer = undefined;
       if (channel.restartTimer !== undefined) close.restart();
-      this.connect();
+      this.retry(false);
     };
     return close;
+  }
+
+  retry(replaceConnecting = true) {
+    if (!canConnect() || this.suspended) return;
+    if (replaceConnecting && this.socket?.readyState === WebSocket.CONNECTING)
+      this.disconnect();
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    for (const channel of this.channels) {
+      if (channel.restartTimer !== undefined) this.detach(channel);
+      this.start(channel);
+    }
+    this.connect();
   }
 
   private id() {
@@ -158,12 +171,13 @@ export class Realtime {
     const socket = new WebSocket(url);
     this.socket = socket;
     const generation = pageLifecycle.getSnapshot().generation;
-    const alive = () => {
+    const alive = (timeout: number) => {
       clearTimeout(this.heartbeat);
       this.heartbeat = setTimeout(() => {
         if (this.socket === socket) socket.close();
-      }, 60000);
+      }, timeout);
     };
+    alive(10_000);
     socket.onopen = () => {
       if (this.socket !== socket) return;
       if (
@@ -175,16 +189,21 @@ export class Realtime {
       }
       socket.send(JSON.stringify({ api_key: this.key }));
       for (const channel of this.channels) this.start(channel);
-      alive();
+      alive(35_000);
     };
+    let authenticated = false;
     socket.onmessage = ({ data }) => {
       if (this.socket !== socket) return;
       try {
         const message = JSON.parse(String(data));
         if (message.version !== 1)
           throw new Error("Unsupported realtime version");
-        alive();
+        alive(35_000);
         this.failures = 0;
+        if (!authenticated) {
+          authenticated = true;
+          this.verified?.();
+        }
         if (message.kind === "ping") {
           this.send({ kind: "pong" });
           return;
@@ -207,7 +226,7 @@ export class Realtime {
         if (!this.retryUnauthorized) this.close();
         this.unauthorized();
         if (!this.retryUnauthorized) return;
-      }
+      } else this.interrupted?.();
       for (const channel of this.channels) channel.state("Reconnecting");
       if (this.closed || !this.channels.size) return;
       const retryGeneration = pageLifecycle.getSnapshot().generation;

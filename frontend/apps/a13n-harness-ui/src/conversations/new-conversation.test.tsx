@@ -14,7 +14,9 @@ import { Link, MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import * as Y from "yjs";
 import { GuestAccessContext, TransportContext } from "../transport/context";
-import { createTransport } from "../transport/client";
+import { createTransport, NetworkError } from "../transport/client";
+import { ConnectivityContext } from "../shell/connection";
+import { recoverQueries } from "../transport/query-recovery";
 import { Realtime } from "../transport/realtime";
 import { ComposerDrafts } from "./composer";
 import { previewInput } from "./local-input";
@@ -49,6 +51,7 @@ let failure: "create" | "submit" | "reject" | "submit-reject" | null;
 let paused: Promise<void> | undefined;
 let releaseUpload: (() => void) | undefined;
 const transports: ReturnType<typeof createTransport>[] = [];
+const stopRecovery: (() => void)[] = [];
 let readPaused: Promise<void> | undefined;
 let readFailure = false;
 let readMissing = false;
@@ -430,6 +433,7 @@ beforeEach(() => {
 });
 afterEach(async () => {
   cleanup();
+  for (const stop of stopRecovery.splice(0)) stop();
   for (const transport of transports.splice(0)) transport.close();
   releaseUpload?.();
   await i18n.changeLanguage("en");
@@ -456,68 +460,80 @@ function mount(
   sidebar = false,
   coordinatorByDefault = false,
   guest: Schema<"ShareAccess"> | null = null,
+  recover: boolean | (() => Promise<() => void>) = false,
 ) {
   const transport = createTransport("test", () => {});
   transports.push(transport);
+  if (recover) {
+    stopRecovery.push(recoverQueries(queries, transport.connectivity));
+    stopRecovery.push(
+      transport.connectivity.start(
+        typeof recover === "function" ? recover : async () => () => {},
+        () => {},
+      ),
+    );
+  }
   return render(
     <QueryClientProvider client={queries}>
-      <TransportContext value={transport}>
-        <ComposerDrafts value={drafts}>
-          <NewConversationDrafts value={creations}>
-            <MemoryRouter initialEntries={[initial]}>
-              <LiveThreadsProvider>
-                {sidebar && (
-                  <ChatSearchProvider>
-                    <ConversationNavigation />
-                  </ChatSearchProvider>
-                )}
-                <Link to="/settings">Settings</Link>
-                <Link to={initial}>Return to draft</Link>
-                <Link to="/">Home</Link>
-                <Link to={newConversationPath("project-two")}>
-                  New in second project
-                </Link>
-                <Link to={newConversationPath()}>New without project</Link>
-                <Location />
-                <Routes>
-                  <Route
-                    path="/new"
-                    element={
-                      <NewConversationPage
-                        coordinatorByDefault={coordinatorByDefault}
-                        profile={{ display_name: "Test", color: "#000000" }}
-                        unauthorized={() => {}}
-                      />
-                    }
-                  />
-                  <Route
-                    path="/"
-                    element={
-                      <NewConversationPage
-                        coordinatorByDefault={coordinatorByDefault}
-                        profile={{ display_name: "Test", color: "#000000" }}
-                        unauthorized={() => {}}
-                      />
-                    }
-                  />
-                  <Route
-                    path="/threads/:threadId"
-                    element={
-                      <GuestAccessContext value={guest}>
-                        <ConversationPage
+      <ConnectivityContext value={recover ? transport.connectivity : null}>
+        <TransportContext value={transport}>
+          <ComposerDrafts value={drafts}>
+            <NewConversationDrafts value={creations}>
+              <MemoryRouter initialEntries={[initial]}>
+                <LiveThreadsProvider>
+                  {sidebar && (
+                    <ChatSearchProvider>
+                      <ConversationNavigation />
+                    </ChatSearchProvider>
+                  )}
+                  <Link to="/settings">Settings</Link>
+                  <Link to={initial}>Return to draft</Link>
+                  <Link to="/">Home</Link>
+                  <Link to={newConversationPath("project-two")}>
+                    New in second project
+                  </Link>
+                  <Link to={newConversationPath()}>New without project</Link>
+                  <Location />
+                  <Routes>
+                    <Route
+                      path="/new"
+                      element={
+                        <NewConversationPage
+                          coordinatorByDefault={coordinatorByDefault}
                           profile={{ display_name: "Test", color: "#000000" }}
                           unauthorized={() => {}}
                         />
-                      </GuestAccessContext>
-                    }
-                  />
-                  <Route path="*" element={<p>Other page</p>} />
-                </Routes>
-              </LiveThreadsProvider>
-            </MemoryRouter>
-          </NewConversationDrafts>
-        </ComposerDrafts>
-      </TransportContext>
+                      }
+                    />
+                    <Route
+                      path="/"
+                      element={
+                        <NewConversationPage
+                          coordinatorByDefault={coordinatorByDefault}
+                          profile={{ display_name: "Test", color: "#000000" }}
+                          unauthorized={() => {}}
+                        />
+                      }
+                    />
+                    <Route
+                      path="/threads/:threadId"
+                      element={
+                        <GuestAccessContext value={guest}>
+                          <ConversationPage
+                            profile={{ display_name: "Test", color: "#000000" }}
+                            unauthorized={() => {}}
+                          />
+                        </GuestAccessContext>
+                      }
+                    />
+                    <Route path="*" element={<p>Other page</p>} />
+                  </Routes>
+                </LiveThreadsProvider>
+              </MemoryRouter>
+            </NewConversationDrafts>
+          </ComposerDrafts>
+        </TransportContext>
+      </ConnectivityContext>
     </QueryClientProvider>,
   );
 }
@@ -1894,7 +1910,7 @@ it("loads previous turns independently of complete turn loading, including a ret
       later_turns_cursor: null,
     });
   });
-  const view = mount(`/threads/${id}`);
+  const view = mount(`/threads/${id}`, false, false, null, true);
   const reader = view.container.querySelector(
     '[class*="reading"]',
   )! as HTMLElement;
@@ -2447,7 +2463,12 @@ it("reconciles steering, retries failed work-log reads and preserves mobile insp
     );
     if (execution && cursor === "steps" && failSteps) {
       return json(
-        { error: { message: "Execution temporarily unavailable" } },
+        {
+          error: {
+            code: "execution_read_failed",
+            message: "Execution temporarily unavailable",
+          },
+        },
         503,
       );
     }
@@ -3909,5 +3930,58 @@ it.each([newConversationPath("project-one", ownerId), "/"])(
       expect(screen.queryByText("Managed by - Project manager")).toBeNull(),
     );
     expect(creations.current?.coordinatorThreadId).toBeUndefined();
+  },
+);
+
+it.each([
+  [
+    "coordinator",
+    `/api/threads/${ownerId}`,
+    true,
+    /The coordinator must be available/,
+  ],
+  ["projects", "/api/projects", true, /The coordinator must be available/],
+  [
+    "preview",
+    "/api/threads/configuration-preview",
+    false,
+    /Review chat settings before sending/,
+  ],
+  ["selectors", "/api/selectors", false, /Could not load model settings/],
+] as const)(
+  "keeps the new chat composer quiet when the %s read fails during an outage",
+  async (_surface, failedPath, assigned, localError) => {
+    const original = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (request, init) => {
+      if (new URL((request as Request).url).pathname === failedPath)
+        throw new TypeError("Connection lost");
+      return original(request, init);
+    });
+    mount(
+      newConversationPath("project-one", assigned ? ownerId : undefined),
+      false,
+      false,
+      null,
+      async () => {
+        throw new NetworkError(null);
+      },
+    );
+    act(() =>
+      drafts.get(id)!.doc.getText("text").insert(0, "Retain this prompt"),
+    );
+    const composer = await screen.findByRole("region", {
+      name: "Message composer",
+    });
+    const send = within(composer).getByRole("button", { name: "Send" });
+    expect(send).toHaveProperty("disabled", true);
+    expect(send.getAttribute("title")).toBe("Waiting for the connection…");
+    expect(within(composer).queryByText(localError)).toBeNull();
+    expect(
+      within(composer).queryByRole("button", { name: "Retry" }),
+    ).toBeNull();
+    expect(
+      within(composer).getByRole("textbox", { name: "Message" }).textContent,
+    ).toContain("Retain this prompt");
+    expect(writes).toHaveLength(0);
   },
 );

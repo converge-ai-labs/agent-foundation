@@ -330,6 +330,7 @@ export default function TerminalScreen({
       clearTimeout(timer);
       reconnect();
     };
+    const offRecovery = transport.connectivity?.onRecovery(onResume);
     window.addEventListener("focus", onResume);
     const unobserve = pageLifecycle.subscribe(() => {
       clearTimeout(timer);
@@ -338,6 +339,7 @@ export default function TerminalScreen({
     return () => {
       clearTimeout(timer);
       window.removeEventListener("focus", onResume);
+      offRecovery?.();
       unobserve();
     };
   }, [visible, page.generation, state, transport]);

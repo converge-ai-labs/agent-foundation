@@ -2,8 +2,9 @@ import { useTranslation } from "../i18n";
 import { useEffect, useRef, useState } from "react";
 import { ArrowsOut } from "@phosphor-icons/react";
 import { useTransport } from "../transport/context";
-import { ApiError } from "../transport/client";
+import { ApiError, isConnectionError } from "../transport/client";
 import { ImagePreview } from "../shell/image-preview";
+import { useReadRecovery } from "../shell/connection";
 import { ErrorNotice } from "../shell/ui";
 import { basename } from "./buffer";
 import type { MediaKind } from "./media-kind";
@@ -34,6 +35,12 @@ export function FileMedia({
   const transport = useTransport();
   const [src, setSrc] = useState<string>();
   const [error, setError] = useState<unknown>();
+  const [request, setRequest] = useState(0);
+  useReadRecovery(
+    error,
+    () => setRequest((value) => value + 1),
+    `${path}:${revision}`,
+  );
   const [dimensions, setDimensions] = useState<string>();
   const [expanded, setExpanded] = useState(false);
   const [ready, setReady] = useState(false);
@@ -43,6 +50,9 @@ export function FileMedia({
   useEffect(() => {
     const controller = new AbortController();
     lifetime.current = controller;
+    setError(undefined);
+    setSrc(undefined);
+    setReady(false);
     // A data URL in an img uses the browser's isolated SVG image mode.
     // Never insert file markup into the workbench DOM or serve an active SVG inline.
     const source = async () => {
@@ -71,12 +81,18 @@ export function FileMedia({
         if (!controller.signal.aborted) setSrc(url);
       })
       .catch((failure: unknown) => {
+        if (
+          !controller.signal.aborted &&
+          failure instanceof Error &&
+          isConnectionError(failure)
+        )
+          transport.connectivity?.suspect(failure);
         if (!controller.signal.aborted) setError(failure);
       });
     return () => {
       controller.abort();
     };
-  }, [transport, path, revision, kind, svg, svgText]);
+  }, [transport, path, revision, kind, svg, svgText, request]);
   useEffect(() => {
     const element = player.current;
     const picture = image.current;

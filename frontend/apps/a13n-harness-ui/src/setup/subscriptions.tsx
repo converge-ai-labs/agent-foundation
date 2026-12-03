@@ -967,7 +967,7 @@ export function SubscriptionAccounts({
         }
       >
         <div className={styles.form}>
-          <ErrorNotice error={create.error || update.error} />
+          <ErrorNotice errors={[create.error, update.error]} />
           {!editing && (
             <ChoiceField
               label={t("Provider")}
@@ -1283,7 +1283,7 @@ function ResetVoucher({
       }
     >
       <div className={styles.form}>
-        <ErrorNotice error={vouchers.error || redeem.error} />
+        <ErrorNotice errors={[vouchers.error, redeem.error]} />
         {vouchers.isPending && (
           <p role="status">{t("Checking available vouchers…")}</p>
         )}

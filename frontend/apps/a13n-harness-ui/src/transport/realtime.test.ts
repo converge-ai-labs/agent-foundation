@@ -1,6 +1,6 @@
 import { mockPage } from "../../tests/page-events";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { createTransport } from "./client";
+import { createTransport, NetworkError } from "./client";
 import { FakeWebSocket, mockWebSocket } from "../../tests/fake-websocket";
 
 beforeEach(() => {
@@ -194,4 +194,40 @@ it("parks reversible sockets, ignores stale authentication callbacks, and reconn
   } finally {
     transport.close();
   }
+});
+
+it("manual retry replaces a hung connecting socket and resumed delivery wakes verification", async () => {
+  vi.useFakeTimers();
+  const socket = mockWebSocket();
+  const transport = createTransport("test-key", vi.fn());
+  const probe = vi.fn(async () => () => {});
+  const stop = transport.connectivity.start(probe, vi.fn());
+  transport.realtime.subscribe({
+    stream: "summary",
+    cursor: () => "current",
+    receive: vi.fn(),
+    state: vi.fn(),
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  const stale = socket();
+  transport.connectivity.retryNow();
+  expect(stale.readyState).toBe(WebSocket.CLOSED);
+  expect(socket()).not.toBe(stale);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(transport.connectivity.getSnapshot().phase).toBe("reachable");
+  probe
+    .mockRejectedValueOnce(new NetworkError(null))
+    .mockRejectedValueOnce(new NetworkError(null));
+  await vi.advanceTimersByTimeAsync(10000);
+  expect(transport.connectivity.getSnapshot().phase).toBe("unreachable");
+  await vi.advanceTimersByTimeAsync(1000);
+  socket().open();
+  socket().frame({ kind: "open", resumed: true, resume_cursor: "current" });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(transport.connectivity.getSnapshot()).toMatchObject({
+    phase: "reachable",
+    recoveryEpoch: 1,
+  });
+  stop();
+  transport.close();
 });

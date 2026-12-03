@@ -171,7 +171,7 @@ export function ExecutionDefaultsFields({ source, onChange }: FieldsProps) {
           </Link>
         </div>
       )}
-      <ErrorNotice error={runtime.error || selectors.error} />
+      <ErrorNotice errors={[runtime.error, selectors.error]} />
     </>
   );
 }

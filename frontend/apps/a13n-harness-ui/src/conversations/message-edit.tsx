@@ -3,7 +3,7 @@ import { Button } from "a13n-ui";
 import { Check, X } from "@phosphor-icons/react";
 import { useTranslation } from "../i18n";
 import { ErrorNotice } from "../shell/ui";
-import { ConnectionNoticeContext } from "../shell/connection";
+import { ConnectivityContext } from "../shell/connection";
 import {
   EmptyResponseError,
   isConnectionError,
@@ -173,7 +173,7 @@ export function MessageEditEditor({
           }
         }}
       />
-      <ConnectionNoticeContext value={false}>
+      <ConnectivityContext value={null}>
         <ErrorNotice
           inline
           error={edit.error}
@@ -186,7 +186,7 @@ export function MessageEditEditor({
               : undefined
           }
         />
-      </ConnectionNoticeContext>
+      </ConnectivityContext>
       <div className={styles.editFooter}>
         <div className={styles.editDetails}>
           {edit.attachments.map((item) => (

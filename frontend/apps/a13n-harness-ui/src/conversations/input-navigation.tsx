@@ -1,3 +1,4 @@
+import { useConnectivity } from "../shell/connection";
 import { useTranslation } from "../i18n";
 import { useCallback, useEffect, useState, type RefObject } from "react";
 import { useInfiniteQuery } from "@tanstack/react-query";
@@ -41,6 +42,7 @@ export function InputNavigation({
 }) {
   const { t } = useTranslation();
   const { client } = useTransport();
+  const { owns } = useConnectivity();
   const [active, setActive] = useState<string>();
   const [hovered, setHovered] = useState<number>();
   const [focused, setFocused] = useState<number>();
@@ -176,20 +178,23 @@ export function InputNavigation({
     onSelect(id);
   };
   if (items.length < 2 && !query.hasNextPage && !query.isError) return null;
+  const localError = query.isError && !owns(query.error);
   const moreLabel = query.isFetchingNextPage
     ? t("Loading more inputs")
-    : query.isError
+    : localError
       ? t("Retry input navigation")
       : t("Load more inputs");
   const loadMore = () => {
-    if (query.isError) void retryRead();
+    if (owns(query.error)) return;
+    if (query.isFetchNextPageError) void query.fetchNextPage();
+    else if (localError) void retryRead();
     else if (query.hasNextPage) void query.fetchNextPage();
     else void query.refetch();
   };
-  const canLoad = query.hasNextPage || query.isError;
+  const canLoad = !owns(query.error) && (query.hasNextPage || localError);
   const MoreIcon = query.isFetchingNextPage
     ? CircleNotch
-    : query.isError
+    : localError
       ? ArrowClockwise
       : DotsThree;
   return (
