@@ -1,11 +1,19 @@
 import { useTranslation } from "../i18n";
 import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Button, Tooltip, TooltipPopup, TooltipTrigger } from "a13n-ui";
+import {
+  Button,
+  Input,
+  Tooltip,
+  TooltipPopup,
+  TooltipTrigger,
+  validDisplaySize,
+} from "a13n-ui";
 import { ArrowClockwise } from "@phosphor-icons/react";
 import {
   SettingsChoice as ChoiceField,
   SettingsSection,
+  SettingsRow,
 } from "../shell/settings";
 import { useTransport } from "../transport/context";
 import { result } from "../transport/client";
@@ -132,6 +140,7 @@ export function BrowserFields({
           },
         ]}
       />
+      {!mac && <StartupDisplaySize source={source} onChange={onChange} />}
       {active && (
         <div className={styles.configuration}>
           {setup?.supported === false ? (
@@ -180,10 +189,10 @@ export function BrowserFields({
                   {t(notice)}
                 </p>
               )}
-              {setup?.vnc && setup.vnc.kind !== "tigervnc" && (
+              {setup?.vnc && setup.vnc.kind === "x11vnc" && (
                 <p className="text-xs text-muted-foreground">
                   {t(
-                    "This VNC adapter uses a fixed desktop size. Zoom is available; Viewport size switching is unavailable.",
+                    "This VNC adapter uses a fixed desktop size. Page viewport resizing stays within it.",
                   )}
                 </p>
               )}
@@ -252,5 +261,120 @@ function ExecutableField({
         />
       )}
     </div>
+  );
+}
+
+function StartupDisplaySize({
+  source,
+  onChange,
+}: {
+  source: string;
+  onChange: (source: string) => void;
+}) {
+  const { t } = useTranslation();
+  const size = readDocument(source)?.getIn(
+    ["browser", "default_display_size"],
+    true,
+  );
+  const width = size
+    ? readDocument(source)?.getIn(["browser", "default_display_size", "width"])
+    : undefined;
+  const height = size
+    ? readDocument(source)?.getIn(["browser", "default_display_size", "height"])
+    : undefined;
+  const [draft, setDraft] = useState({
+    width: String(width ?? ""),
+    height: String(height ?? ""),
+  });
+  useEffect(
+    () =>
+      setDraft({ width: String(width ?? ""), height: String(height ?? "") }),
+    [width, height],
+  );
+  const save = (value: { width: number; height: number } | null) =>
+    onChange(
+      updateDocument(source, ["browser", "default_display_size"], value),
+    );
+  const update = (field: "width" | "height", value: string) => {
+    const nextDraft = { ...draft, [field]: value };
+    setDraft(nextDraft);
+    if (nextDraft.width === "" && nextDraft.height === "") {
+      if (size != null) save(null);
+      return;
+    }
+    const parsed = {
+      width: Number(nextDraft.width),
+      height: Number(nextDraft.height),
+    };
+    if (
+      nextDraft.width !== "" &&
+      nextDraft.height !== "" &&
+      validDisplaySize("desktop", parsed)
+    ) {
+      save(parsed);
+    }
+  };
+  return (
+    <SettingsRow
+      label={t("Startup display size")}
+      description={t(
+        "Sets the initial Linux virtual desktop size. Save and restart to apply.",
+      )}
+    >
+      <div className="flex flex-wrap items-center gap-1.5">
+        <div className="relative w-22">
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute start-2.5 top-1/2 z-10 -translate-y-1/2 text-[11px] font-medium text-muted-foreground"
+          >
+            W
+          </span>
+          <Input
+            size="sm"
+            type="number"
+            aria-label={t("Width")}
+            min={320}
+            max={3840}
+            step={2}
+            value={draft.width}
+            placeholder="1366"
+            className="[&_input]:ps-6.5 [&_input]:pe-2 [&_input]:text-xs [&_input]:tabular-nums"
+            onChange={(event) => update("width", event.target.value)}
+          />
+        </div>
+        <span
+          aria-hidden="true"
+          className="select-none text-xs text-muted-foreground"
+        >
+          ×
+        </span>
+        <div className="relative w-22">
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute start-2.5 top-1/2 z-10 -translate-y-1/2 text-[11px] font-medium text-muted-foreground"
+          >
+            H
+          </span>
+          <Input
+            size="sm"
+            type="number"
+            aria-label={t("Height")}
+            min={320}
+            max={2160}
+            step={2}
+            value={draft.height}
+            placeholder="1024"
+            className="[&_input]:ps-6.5 [&_input]:pe-2 [&_input]:text-xs [&_input]:tabular-nums"
+            onChange={(event) => update("height", event.target.value)}
+          />
+        </div>
+        <span className="text-xs text-muted-foreground">px</span>
+        {size != null && (
+          <Button size="sm" variant="ghost" onClick={() => save(null)}>
+            {t("Reset to default")}
+          </Button>
+        )}
+      </div>
+    </SettingsRow>
   );
 }

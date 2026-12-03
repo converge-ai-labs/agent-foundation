@@ -66,10 +66,11 @@ from a13n_harness_ui.browser import (
     BrowserAccessRequest,
     BrowserCommand,
     BrowserControl,
+    BrowserGeometryChange,
+    BrowserGeometryRequest,
     BrowserHandbackRequest,
     BrowserRuntimeState,
     BrowserState,
-    BrowserViewportRequest,
 )
 from a13n_harness_ui.browser_capture import WindowPreview
 from a13n_harness_ui.browser_setup import BrowserScan, BrowserSetup
@@ -422,7 +423,7 @@ class RealtimeCommand(SurfaceModel):
     version: Literal[1] = 1
     kind: Literal["subscribe", "unsubscribe", "pong"]
     channel: str = Field(default="", max_length=80)
-    stream: Literal["summary", "focus"] = "summary"
+    stream: Literal["summary", "focus", "browser"] = "summary"
     root_thread_id: str | None = Field(default=None, min_length=1, max_length=80)
     after: str | None = Field(default=None, max_length=1024)
 
@@ -430,9 +431,14 @@ class RealtimeCommand(SurfaceModel):
     def _scope(self) -> RealtimeCommand:
         if self.kind != "pong" and not self.channel:
             raise ValueError("A channel identity is required")
-        if self.kind == "subscribe" and (self.stream == "focus") != (self.root_thread_id is not None):
-            raise ValueError("Only focus subscriptions require a root identity")
+        if self.kind == "subscribe" and (self.stream != "summary") != (self.root_thread_id is not None):
+            raise ValueError("Focus and browser subscriptions require a root identity")
         return self
+
+
+class BrowserStateFrame(SurfaceModel):
+    kind: Literal["browser_state"] = "browser_state"
+    state: BrowserState
 
 
 class RealtimeFrame(SurfaceModel):
@@ -445,6 +451,7 @@ class RealtimeFrame(SurfaceModel):
         | FocusEventFrame
         | SummaryOpenFrame
         | SummaryEventFrame
+        | BrowserStateFrame
         | ResetFrame
     ) = Field(discriminator="kind")
 
@@ -1405,12 +1412,12 @@ def create_webui(
         return await app().reset_browser(thread_id, await _document(request, BrowserCommand))
 
     @server.post(
-        "/api/threads/{thread_id}/browser/viewport",
-        response_model=BrowserState,
-        openapi_extra=_body(BrowserViewportRequest),
+        "/api/threads/{thread_id}/browser/geometry",
+        response_model=BrowserGeometryChange,
+        openapi_extra=_body(BrowserGeometryRequest),
     )
-    async def resize_browser(thread_id: str, request: Request) -> BrowserState:
-        return await app().resize_browser(thread_id, await _document(request, BrowserViewportRequest))
+    async def change_browser_geometry(thread_id: str, request: Request) -> BrowserGeometryChange:
+        return await app().change_browser_geometry(thread_id, await _document(request, BrowserGeometryRequest))
 
     @server.post(
         "/api/threads/{thread_id}/browser/close", response_model=BrowserState, openapi_extra=_body(BrowserCommand)
@@ -2848,12 +2855,21 @@ def create_webui(
             get_logger(__name__).info("Reset summary live channel", extra={"reason": exc.code})
             yield ResetFrame(reason=exc.code)
 
+    async def browser_frames(thread_id: str) -> AsyncGenerator[BrowserStateFrame | ResetFrame]:
+        try:
+            while True:
+                changed = app().browsers().geometry_changed
+                yield BrowserStateFrame(state=await app().browser_state(thread_id))
+                await changed.wait()
+        except HarnessUiError as exc:
+            yield ResetFrame(reason=exc.code)
+
     @server.websocket("/api/shared/{share_id}/realtime/connect")
     @server.websocket("/api/realtime/connect")
     async def realtime(socket: WebSocket) -> None:
         if not await authenticate_browser(socket):
             return
-        channels: dict[str, tuple[CancelScope, str | None]] = {}
+        channels: dict[str, tuple[CancelScope, str | None, str]] = {}
         output = InteractiveOutput(socket)
         send, close = output.send, output.close
 
@@ -2862,15 +2878,16 @@ def create_webui(
 
                 async def observe(command: RealtimeCommand, *, task_status: TaskStatus[None]) -> None:
                     with CancelScope() as scope:
-                        channels[command.channel] = (scope, command.root_thread_id)
+                        channels[command.channel] = (scope, command.root_thread_id, command.stream)
                         task_status.started()
                         share_id = socket.path_params.get("share_id")
                         projection = GuestToolEvents() if isinstance(share_id, str) else None
-                        frames = (
-                            focus_frames(command.root_thread_id, command.after, guest=projection is not None)
-                            if command.root_thread_id is not None
-                            else summary_frames(command.after)
-                        )
+                        if command.stream == "browser" and command.root_thread_id is not None:
+                            frames = browser_frames(command.root_thread_id)
+                        elif command.root_thread_id is not None:
+                            frames = focus_frames(command.root_thread_id, command.after, guest=projection is not None)
+                        else:
+                            frames = summary_frames(command.after)
                         try:
                             async for frame in frames:
                                 if (
@@ -2931,7 +2948,7 @@ def create_webui(
 
                 async def trim_idle_channels() -> set[str]:
                     active = set(await app().active_root_thread_ids())
-                    idle = [channel for channel, (_, root) in channels.items() if root not in active]
+                    idle = [channel for channel, (_, root, _) in channels.items() if root not in active]
                     # Active capacity follows admitted work, not an arbitrary tab
                     # limit. Completed roots return to the finite idle allowance.
                     expired = [(channel, channels.pop(channel)[0]) for channel in idle[:-12]]
@@ -2960,7 +2977,7 @@ def create_webui(
 
                 async def check_channels() -> None:
                     await guest_check(socket)
-                    for _, root in tuple(channels.values()):
+                    for _, root, _ in tuple(channels.values()):
                         await guest_check(socket, root)
 
                 group.start_soon(guard_guest, socket, output, check_channels, group.cancel_scope)
@@ -2978,7 +2995,7 @@ def create_webui(
                         if command.kind == "subscribe":
                             if "share_id" in socket.path_params:
                                 try:
-                                    if command.root_thread_id is None:
+                                    if command.root_thread_id is None or command.stream == "browser":
                                         raise forbidden()
                                     await guest_check(socket, command.root_thread_id)
                                 except HarnessUiError as exc:
@@ -2987,8 +3004,11 @@ def create_webui(
                                     )
                                     continue
                             active = await trim_idle_channels()
-                            duplicate = any(root == command.root_thread_id for _, root in channels.values())
-                            idle_count = sum(root not in active for _, root in channels.values())
+                            duplicate = any(
+                                root == command.root_thread_id and stream == command.stream
+                                for _, root, stream in channels.values()
+                            )
+                            idle_count = sum(root not in active for _, root, _ in channels.values())
                             if duplicate or (command.root_thread_id not in active and idle_count >= 12):
                                 await send(
                                     RealtimeFrame(channel=command.channel, frame=ResetFrame(reason="channel_limit"))

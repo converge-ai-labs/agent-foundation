@@ -3,11 +3,12 @@ FROM python:3.13-slim-trixie
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-       chromium xvfb openbox xauth x11vnc websockify \
+       chromium tigervnc-standalone-server x11-xserver-utils openbox xauth x11vnc websockify \
        ca-certificates fonts-noto-cjk fonts-noto-color-emoji \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 1000 browser \
     && useradd --uid 1000 --gid browser --create-home browser \
+    && install -d -m 1777 /tmp/.X11-unix \
     && install -d -m 0700 -o browser -g browser /home/browser/data
 
 # Match the Service's locked WebSocket client for bounded graceful Chromium shutdown.
@@ -15,6 +16,7 @@ RUN python3 -m pip install --no-cache-dir websockets==15.0.1
 
 COPY packages/a13n-service/a13n_service/providers/browser/runtime.py /opt/a13n-browser/runtime.py
 COPY packages/a13n-service/a13n_service/providers/environment/desktop_guest.py /opt/a13n-browser/desktop_guest.py
+COPY packages/a13n-harness/a13n_harness/capabilities/browser/randr.py /opt/a13n-browser/randr.py
 COPY LICENSE /usr/share/licenses/a13n-browser/LICENSE
 ARG BUILD_VERSION=dev
 ARG BUILD_REVISION=unknown

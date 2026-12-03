@@ -85,6 +85,10 @@ class BrowserRow(AppOwned, Stamped, Base):
     human_baseline: Mapped[list[str] | None] = mapped_column(JSONB(none_as_null=True))
     # Incremented at each operation admission; other clients invalidate references.
     observation_epoch: Mapped[int] = mapped_column(default=0)
+    # Measured geometry belongs to the current generation only.
+    display_size: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
+    desktop_resize_available: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
+    geometry_revision: Mapped[int] = mapped_column(default=0, server_default=text("0"))
 
 
 class ThreadBrowserRow(Base):

@@ -78,6 +78,8 @@ export function Desktop({
   onReconnectControl,
   onControlActivity,
   scale = "fit",
+  panel,
+  onControlPainted,
   actions,
 }: {
   threadId: string;
@@ -88,6 +90,8 @@ export function Desktop({
   onReconnectControl?: () => void;
   onControlActivity?: () => void;
   scale?: BrowserScale;
+  panel?: { current: HTMLDivElement | null };
+  onControlPainted?: (painted: boolean) => void;
   actions?: ReactNode;
 }) {
   const { t } = useTranslation();
@@ -179,6 +183,12 @@ export function Desktop({
     session.control === "human" &&
     !busy &&
     !capture;
+  const controlPainted =
+    connected && !!controlToken && !capture && (canControl || nativePreview);
+  useEffect(() => {
+    onControlPainted?.(controlPainted);
+    return () => onControlPainted?.(false);
+  }, [controlPainted, onControlPainted]);
   const initialStatus =
     ticketToken && !nativePreview ? "Connecting control…" : "Connecting…";
   const currentConnection = connectionState.key === connectionKey;
@@ -583,6 +593,7 @@ export function Desktop({
         </Suspense>
       )}
       <div
+        ref={panel}
         className={`${styles.desktop} ${scale === "fit" ? styles.desktopFit : ""}`}
         aria-label={
           nativePreview

@@ -7,7 +7,7 @@ import json
 import logging
 import secrets
 from collections.abc import Awaitable, Callable, Mapping
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath, PureWindowsPath
 from typing import TYPE_CHECKING, Any, Literal
@@ -26,6 +26,8 @@ from a13n_harness.capabilities.browser import (
     BrowserObservation,
     BrowserQuery,
 )
+
+from .geometry import BrowserResizeResult, BrowserSize
 
 if TYPE_CHECKING:
     from .scope import CdpBrowserBackend
@@ -480,6 +482,43 @@ class Chromium:
     async def activate(self, page: Page) -> None:
         await self.send("Page.bringToFront", page=page)
 
+    async def viewport(self, page: Page) -> BrowserSize:
+        """Measure layout dimensions without trusting page-defined window getters."""
+        frame = (await self.send("Page.getFrameTree", page=page))["frameTree"]["frame"]["id"]
+        context = await self.send("Page.createIsolatedWorld", {"frameId": frame, "worldName": "a13n-geometry"}, page)
+        response = await self.send(
+            "Runtime.evaluate",
+            {
+                "expression": "({width:innerWidth,height:innerHeight})",
+                "returnByValue": True,
+                "contextId": context["executionContextId"],
+            },
+            page,
+        )
+        return BrowserSize.model_validate(response["result"]["value"])
+
+    async def invalidate_window(self, page: Page, identity: int) -> None:
+        """Called with the Host's geometry barrier held, including across sibling tabs."""
+        candidates = tuple(candidate for candidate in self.pages.values() if candidate is not page)
+        try:
+            async with asyncio.timeout(2):
+                windows = await asyncio.gather(
+                    *(self.window(candidate) for candidate in candidates), return_exceptions=True
+                )
+        except TimeoutError:
+            self.invalidate_display()
+            return
+        for candidate, window in zip(candidates, windows, strict=True):
+            # A missing reply cannot establish that this page was unaffected.
+            if isinstance(window, BaseException) or window["windowId"] == identity:
+                candidate.invalidate()
+                candidate.requires_observation = True
+
+    def invalidate_display(self) -> None:
+        for page in tuple(self.pages.values()):
+            page.invalidate()
+            page.requires_observation = True
+
     async def resize_window(
         self,
         page: Page,
@@ -487,9 +526,13 @@ class Chromium:
         height: int,
         *,
         prepare_bounds: Callable[[int, int], Awaitable[None]] | None = None,
-        allow_minimum: bool = False,
-    ) -> None:
+        place: Callable[[int, int], Awaitable[None]] | None = None,
+        authorize_write: Callable[[], None] | None = None,
+    ) -> BrowserSize:
+        self.require_document(page)
         identity = (await self.window(page))["windowId"]
+        if authorize_write is not None:
+            authorize_write()
         await self.window_bounds(identity, {"windowState": "normal"})
         # Restoring a maximized window may change its native decorations after
         # CDP acknowledges the bounds. Verify the actual content size and adjust
@@ -504,38 +547,78 @@ class Chromium:
                     if bounds.get("windowState", "normal") != "normal":
                         # A WM reacting to a screen resize can overtake the
                         # initial restore. Reassert it within the same deadline.
+                        if authorize_write is not None:
+                            authorize_write()
                         await self.window_bounds(identity, {"windowState": "normal"})
                         matched, previous, clamped = False, None, 0
                         await asyncio.sleep(0.05)
                         continue
-                    content = await self.evaluate(page, "({width:innerWidth,height:innerHeight})")
-                    correct = (
-                        bounds.get("windowState", "normal") == "normal"
-                        and content["width"] == width
-                        and content["height"] == height
-                    )
+                    measured = await self.viewport(page)
+                    correct = (measured.width, measured.height) == (width, height)
                     if correct and matched:
-                        return
+                        return measured
                     matched = correct
-                    if not correct and bounds.get("windowState", "normal") == "normal":
-                        geometry = (bounds["width"], bounds["height"], content["width"], content["height"])
-                        # Repeated smaller requests can settle at Chromium's
-                        # native minimum. Never accept an undersized viewport.
+                    if not correct:
+                        geometry = (bounds["width"], bounds["height"], measured.width, measured.height)
+                        # A settled native minimum or work-area limit is a valid measured result.
                         clamped = clamped + 1 if geometry == previous else 0
-                        if allow_minimum and clamped >= 3 and content["width"] >= width and content["height"] >= height:
-                            return
+                        if clamped >= 3:
+                            return measured
                         previous = geometry
-                        outer_width = max(200, width + bounds["width"] - content["width"])
-                        outer_height = max(200, height + bounds["height"] - content["height"])
+                        outer_width = max(200, width + bounds["width"] - measured.width)
+                        outer_height = max(200, height + bounds["height"] - measured.height)
                         if prepare_bounds is not None:
                             await prepare_bounds(outer_width, outer_height)
-                        await self.window_bounds(
-                            identity,
-                            {"left": 0, "top": 0, "width": outer_width, "height": outer_height},
-                        )
+                        if place is None:
+                            if authorize_write is not None:
+                                authorize_write()
+                            await self.window_bounds(
+                                identity,
+                                {"left": 0, "top": 0, "width": outer_width, "height": outer_height},
+                            )
+                        else:
+                            await place(outer_width, outer_height)
                     await asyncio.sleep(0.05)
         except TimeoutError as exc:
-            raise BrowserError(f"Browser content did not resize to {width}x{height}.") from exc
+            raise BrowserError(
+                f"Browser content did not resize to {width}x{height}. Observe before retrying.", dispatch="unknown"
+            ) from exc
+
+    async def resize_viewport(
+        self,
+        page: Page,
+        size: BrowserSize,
+        *,
+        prepare_bounds: Callable[[int, int], Awaitable[None]] | None = None,
+        place: Callable[[int, int], Awaitable[None]] | None = None,
+        authorize_write: Callable[[], None] | None = None,
+    ) -> BrowserResizeResult:
+        self.require_document(page)
+        identity = (await self.window(page))["windowId"]
+        size = BrowserSize(width=size.width, height=size.height)
+        if await self.viewport(page) == size:
+            return BrowserResizeResult(status="ok", requested=size, actual=size)
+        try:
+            actual = await self.resize_window(
+                page,
+                size.width,
+                size.height,
+                prepare_bounds=prepare_bounds,
+                place=place,
+                authorize_write=authorize_write,
+            )
+        finally:
+            # Invalidate synchronously before awaiting sibling-window discovery, even on cancellation.
+            page.invalidate()
+            page.requires_observation = True
+            with anyio.CancelScope(shield=True):
+                await self.invalidate_window(page, identity)
+        return BrowserResizeResult(
+            status="ok" if actual == size else "clamped",
+            requested=size,
+            actual=actual,
+            reobserve=True,
+        )
 
     async def evaluate(self, page: Page, expression: str) -> Any:
         result = await self.send(
@@ -655,6 +738,15 @@ class Chromium:
             page.revision = secrets.token_hex(12)
             return BrowserObservation(await self.dialog(page, "inspect"), page.revision, ())
         frames, entries = await self.semantic(page, query)
+        epoch = page.epoch
+        viewport = None
+        # Some attached Chromium targets cannot establish an isolated world.
+        # Geometry is advisory; neither failure nor navigation returns stale rows.
+        with suppress(BrowserError, KeyError, ValueError, TimeoutError):
+            async with asyncio.timeout(1):
+                viewport = await self.viewport(page)
+        if epoch != page.epoch:
+            raise BrowserError("Page or frame changed during observation. Observe again.")
         if not page.revision:
             page.revision = secrets.token_hex(12)
         previous = {node: key for key, node in page.elements.items()}
@@ -689,7 +781,7 @@ class Chromium:
             lines.append("Frame coverage is limited to 32 documents.")
         page.elements = current
         page.requires_observation = False
-        return BrowserObservation("\n".join(lines), page.revision, tuple(elements))
+        return BrowserObservation("\n".join(lines), page.revision, tuple(elements), viewport)
 
     async def read(
         self,

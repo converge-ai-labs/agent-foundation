@@ -196,6 +196,7 @@ async def test_selfhost_service_asset_transfer(service, runs_kit, scripted_model
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
 
+    from a13n_harness.capabilities.browser.geometry import ViewportSize
     from a13n_service.distribution import OSS
     from a13n_service.providers.browser.builtins import builtins
     from a13n_service.providers.browser.native import Native
@@ -245,7 +246,7 @@ async def test_selfhost_service_asset_transfer(service, runs_kit, scripted_model
             lease,
             binding,
             SimpleNamespace(tool_call=AsyncMock()),
-            frozenset({"tabs", "observe", "files"}),
+            frozenset({"tabs", "observe", "files", "resize"}),
         ) as backend:
             await backend.tabs("new")
             native = backend.native
@@ -275,13 +276,33 @@ async def test_selfhost_service_asset_transfer(service, runs_kit, scripted_model
                 service.runtime.storage, service.runtime.objects, actor, lease.workspace_id, record["asset_id"]
             )
             assert content == b"download bytes"
+            live_metadata = (await service.client.get(f"{service.api}/browsers/{browser['id']}")).json()
+            if live_metadata["desktop_resize_available"]:
+                width = live_metadata["display_size"]["width"] + 62
+                grown = await backend.resize_viewport(ViewportSize(width=width, height=780))
+                assert grown.status == "ok", grown
+                assert grown.actual.width == width and grown.actual.height == 780
+                assert grown.display.width > width
+                narrow = await backend.resize_viewport(ViewportSize(width=390, height=640))
+                assert narrow.status == "clamped", narrow
+                assert narrow.actual.width > 390 and narrow.actual.height == 640
+                assert narrow.display == grown.display
 
         from urllib.parse import urlsplit
 
         from .http_support import serve_http
         from .test_browsers import command
 
-        await command(service, runs_kit, browser["id"], "takeover", thread_id=lease.thread_id)
+        control = await command(service, runs_kit, browser["id"], "takeover", thread_id=lease.thread_id)
+        geometry_path = f"{service.api}/browsers/{browser['id']}/geometry"
+        desired = {
+            "generation": control["generation"],
+            "episode": control["episode"],
+            "mode": "desktop",
+            "size": {"width": 800, "height": 600},
+        }
+        stale = await service.client.post(geometry_path, json={**desired, "episode": control["episode"] + 1})
+        assert stale.status_code == 409, stale.text
         response = await service.client.post(f"{service.api}/browsers/{browser['id']}/viewer")
         assert response.status_code == 200, response.text
         grant = response.json()
@@ -290,7 +311,21 @@ async def test_selfhost_service_asset_transfer(service, runs_kit, scripted_model
             url = base.replace("http:", "ws:") + urlsplit(grant["url"]).path
             rfb = await blocking(RFB, url, grant["password"], subprotocols=["binary", "a13n.browser." + grant["token"]])
             try:
-                assert (await blocking(rfb.frame))["pixel_bytes"] > 0
+                assert (await blocking(rfb.frame, resize=True))["pixel_bytes"] > 0
+                response = await service.client.post(geometry_path, json=desired)
+                assert response.status_code == 200, response.text
+                resized = response.json()
+                if control["desktop_resize_available"]:
+                    assert resized["result"]["status"] == "ok", resized
+                    assert resized["result"]["actual"] == desired["size"]
+                    assert resized["browser"]["display_size"] == desired["size"]
+                    assert resized["browser"]["geometry_revision"] > control["geometry_revision"]
+                    async with asyncio.timeout(6):
+                        while (rfb.width, rfb.height) != (800, 600):
+                            await blocking(rfb.frame, resize=True)
+                            await asyncio.sleep(0.05)
+                else:
+                    assert resized["result"]["status"] == "unsupported"
                 # Revocation must terminate an already established input connection through the relay.
                 await command(service, runs_kit, browser["id"], "handback")
                 assert await blocking(rfb.closed)

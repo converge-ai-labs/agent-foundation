@@ -2,6 +2,7 @@
 
 from collections.abc import Awaitable, Callable
 
+from a13n_harness.capabilities.browser.geometry import BrowserSize
 from a13n_logging import get_logger
 from anyio import CancelScope
 from anyio.abc import TaskGroup
@@ -27,6 +28,8 @@ class BrowserHandback:
     def __init__(self) -> None:
         self.available = True
         self._episode = 0
+        self._display: BrowserSize | None = None
+        self._viewports: dict[str, BrowserSize] = {}
         self._pending: dict[str, int] = {}
         self._suppressed: set[str] = set()
         self._scheduled: set[str] = set()
@@ -60,7 +63,8 @@ class BrowserHandback:
         self.register(thread_id)
         return BLOCKED
 
-    def released(self) -> None:
+    def released(self, display: BrowserSize | None = None, viewports: dict[str, BrowserSize] | None = None) -> None:
+        self._display, self._viewports = display, viewports or {}
         self.available = True
         for thread_id in self._pending:
             self.retry(thread_id)
@@ -107,7 +111,12 @@ class BrowserHandback:
                     )
 
                 if self.deliver is not None and current():
-                    if await self.deliver(thread_id, HANDBACK, current) and self._pending.get(thread_id) == episode:
+                    message = HANDBACK
+                    if self._display is not None:
+                        message += f" Final desktop: {self._display.width}x{self._display.height} pixels."
+                    if (viewport := self._viewports.get(thread_id)) is not None:
+                        message += f" Selected viewport: {viewport.width}x{viewport.height} CSS pixels."
+                    if await self.deliver(thread_id, message, current) and self._pending.get(thread_id) == episode:
                         self._pending.pop(thread_id, None)
         except Exception:
             get_logger(__name__).warning("Could not deliver browser handback notice: %s", thread_id, exc_info=True)

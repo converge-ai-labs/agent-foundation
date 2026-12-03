@@ -82,4 +82,6 @@ async def test_sway_focus_fails_closed_on_native_command_rejection(monkeypatch, 
     monkeypatch.setattr(browser_display, "sway_request", AsyncMock(return_value=response))
     with pytest.raises(RuntimeError, match="compositor"):
         await browser_display.sway_command({"SWAYSOCK": "/private/sway.sock"}, 42, "focus")
-    browser_display.sway_request.assert_awaited_once_with({"SWAYSOCK": "/private/sway.sock"}, 0, b"[con_id=42] focus")
+    browser_display.sway_request.assert_awaited_once_with(
+        {"SWAYSOCK": "/private/sway.sock"}, 0, b"[con_id=42] focus", authorize_write=None
+    )

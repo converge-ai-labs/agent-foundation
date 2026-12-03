@@ -3340,6 +3340,21 @@
             ],
             "title": "Delete After Seconds"
           },
+          "desktop_resize_available": {
+            "default": false,
+            "title": "Desktop Resize Available",
+            "type": "boolean"
+          },
+          "display_size": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BrowserSize"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "episode": {
             "title": "Episode",
             "type": "integer"
@@ -3369,6 +3384,11 @@
           },
           "generation": {
             "title": "Generation",
+            "type": "integer"
+          },
+          "geometry_revision": {
+            "default": 0,
+            "title": "Geometry Revision",
             "type": "integer"
           },
           "id": {
@@ -3652,6 +3672,76 @@
           "items"
         ],
         "title": "BrowserPage",
+        "type": "object"
+      },
+      "BrowserResizeResult": {
+        "additionalProperties": false,
+        "properties": {
+          "actual": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BrowserSize"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "display": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BrowserSize"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reobserve": {
+            "default": false,
+            "title": "Reobserve",
+            "type": "boolean"
+          },
+          "requested": {
+            "$ref": "#/components/schemas/BrowserSize"
+          },
+          "status": {
+            "enum": [
+              "ok",
+              "clamped",
+              "cannot_fit",
+              "unsupported"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "requested"
+        ],
+        "title": "BrowserResizeResult",
+        "type": "object"
+      },
+      "BrowserSize": {
+        "additionalProperties": false,
+        "properties": {
+          "height": {
+            "exclusiveMinimum": 0.0,
+            "title": "Height",
+            "type": "integer"
+          },
+          "width": {
+            "exclusiveMinimum": 0.0,
+            "title": "Width",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "width",
+          "height"
+        ],
+        "title": "BrowserSize",
         "type": "object"
       },
       "BrowserStatus": {
@@ -8642,6 +8732,31 @@
         "title": "DiskMetrics",
         "type": "object"
       },
+      "DisplaySize": {
+        "additionalProperties": false,
+        "properties": {
+          "height": {
+            "maximum": 2160.0,
+            "minimum": 320.0,
+            "multipleOf": 2.0,
+            "title": "Height",
+            "type": "integer"
+          },
+          "width": {
+            "maximum": 3840.0,
+            "minimum": 320.0,
+            "multipleOf": 2.0,
+            "title": "Width",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "width",
+          "height"
+        ],
+        "title": "DisplaySize",
+        "type": "object"
+      },
       "DynamicSubagents-Input": {
         "additionalProperties": false,
         "description": "Root-only task-specific delegation within the parent's capability boundary.",
@@ -12045,6 +12160,64 @@
           "styles"
         ],
         "title": "FrontendView",
+        "type": "object"
+      },
+      "GeometryChange": {
+        "additionalProperties": false,
+        "properties": {
+          "episode": {
+            "minimum": 1.0,
+            "title": "Episode",
+            "type": "integer"
+          },
+          "generation": {
+            "minimum": 1.0,
+            "title": "Generation",
+            "type": "integer"
+          },
+          "mode": {
+            "enum": [
+              "desktop",
+              "viewport"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "size": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DisplaySize"
+              },
+              {
+                "$ref": "#/components/schemas/ViewportSize"
+              }
+            ],
+            "title": "Size"
+          }
+        },
+        "required": [
+          "generation",
+          "episode",
+          "mode",
+          "size"
+        ],
+        "title": "GeometryChange",
+        "type": "object"
+      },
+      "GeometryResult": {
+        "properties": {
+          "browser": {
+            "$ref": "#/components/schemas/Browser"
+          },
+          "result": {
+            "$ref": "#/components/schemas/BrowserResizeResult"
+          }
+        },
+        "required": [
+          "browser",
+          "result"
+        ],
+        "title": "GeometryResult",
         "type": "object"
       },
       "GitHubSource": {
@@ -32063,6 +32236,33 @@
         "title": "VideoUrlType",
         "type": "string"
       },
+      "ViewportHeight": {
+        "maximum": 2160.0,
+        "minimum": 320.0,
+        "type": "integer"
+      },
+      "ViewportSize": {
+        "additionalProperties": false,
+        "properties": {
+          "height": {
+            "$ref": "#/components/schemas/ViewportHeight"
+          },
+          "width": {
+            "$ref": "#/components/schemas/ViewportWidth"
+          }
+        },
+        "required": [
+          "width",
+          "height"
+        ],
+        "title": "ViewportSize",
+        "type": "object"
+      },
+      "ViewportWidth": {
+        "maximum": 3840.0,
+        "minimum": 320.0,
+        "type": "integer"
+      },
       "VmBackend": {
         "enum": [
           "boxlite",
@@ -36211,6 +36411,85 @@
           "browsers"
         ],
         "x-a13n-mcp": true
+      }
+    },
+    "/api/v1/browsers/{browser_id}/geometry": {
+      "post": {
+        "description": "Resize the managed browser during the current human control episode.",
+        "operationId": "change_browser_geometry",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "browser_id",
+            "required": true,
+            "schema": {
+              "title": "Browser Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden.",
+            "in": "header",
+            "name": "X-Workspace-ID",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 41,
+                  "pattern": "^[a-z][a-z0-9]{1,7}_[0-9a-f]{20,32}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden.",
+              "title": "X-Workspace-Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GeometryChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GeometryResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "apiKey": []
+          },
+          {
+            "csrf": [],
+            "loginSession": []
+          }
+        ],
+        "summary": "Change Browser Geometry",
+        "tags": [
+          "browsers"
+        ],
+        "x-a13n-mcp": false
       }
     },
     "/api/v1/browsers/{browser_id}/handback": {

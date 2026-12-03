@@ -13,22 +13,29 @@ pytestmark = pytest.mark.anyio
 
 @pytest.mark.parametrize("reference_root", [None, "/release-guidance"])
 @pytest.mark.parametrize("host_handback", [False, True])
-async def test_browser_dynamic_guidance_uses_flat_xml_sections(reference_root, host_handback):
+@pytest.mark.parametrize("resizable", [False, True])
+async def test_browser_dynamic_guidance_uses_flat_xml_sections(reference_root, host_handback, resizable):
     from types import SimpleNamespace
     from xml.etree import ElementTree
 
+    backend = AsyncMock(spec=BrowserBackend)
+    if resizable:
+        backend.resize_viewport = AsyncMock()
     owner = BrowserUseCapability(
-        AsyncMock(spec=BrowserBackend),
+        backend,
         on_human_control=AsyncMock() if host_handback else None,
         file_instructions="Upload paths use Host asset IDs.",
     )
     ctx = SimpleNamespace(deps=SimpleNamespace(toolset_instructions=True, instruction_reference_root=reference_root))
-    parts = await owner.get_toolset().get_instructions(ctx)
+    toolset = owner.get_toolset()
+    assert ("browser_resize" in toolset.tools) is resizable
+    parts = await toolset.get_instructions(ctx)
     assert parts is not None and len(parts) == 1
     sections = ElementTree.fromstring(f"<guidance>{parts[0].content}</guidance>")
     assert not (sections.text or "").strip()
     assert all(not section.attrib and not list(section) and not (section.tail or "").strip() for section in sections)
     assert "Upload paths use Host asset IDs." in parts[0].content
+    assert (sections.find("browser-resize") is not None) is resizable
     assert ("Blocked calls return immediately" in parts[0].content) is host_handback
     assert ("Pending tool calls wait" in parts[0].content) is not host_handback
 

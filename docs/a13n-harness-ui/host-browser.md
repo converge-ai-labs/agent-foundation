@@ -47,7 +47,7 @@ Run as non-root with Chromium's sandbox enabled. Root requires an explicit `--br
 
 Preview captures only the exact conversation window created by Harness UI, including the real address bar. Missing permission or capture failure leaves automation available. The viewer stays read-only: it forwards no keyboard, mouse, or clipboard input. Screen Sharing and VNC passwords are unnecessary; old saved VNC credentials and the former password environment variable are unused.
 
-Capture never falls back to the desktop, a personal browser, or another conversation's window. Separate popup windows and native dialogs are outside the preview. A closed or unidentified bound window needs **Reset browser** to establish a new preview. Use local zoom; Viewport presets are disabled and the physical display resolution stays unchanged.
+Capture never falls back to the desktop, a personal browser, or another conversation's window. Separate popup windows and native dialogs are outside the preview. A closed or unidentified bound window needs **Reset browser** to establish a new preview. Use local zoom; Page viewport resizing is available during takeover and the physical display resolution stays unchanged.
 
 ### Detect and select executables
 
@@ -57,7 +57,7 @@ Automatic selection uses installed browsers, preferring Chrome, Chromium, then E
 | -------------------- | -------------------------------------------------- | ----------------------------- |
 | TigerVNC, preferred  | `Xtigervnc` or `Xvnc`                              | Optional RandR/xrandr support |
 | x11vnc               | x11vnc and Xvfb                                    | Fixed desktop                 |
-| WayVNC               | Compatible WayVNC, headless Sway, non-root account | Fixed desktop                 |
+| WayVNC               | Compatible WayVNC, headless Sway, non-root account | Dynamic desktop               |
 
 Automatic discovery prefers a complete adapter in that order. WayVNC needs private Unix sockets and input-disabled viewing support. Linux desktops allocate dedicated private display/runtime directories isolated from any logged-in user desktop. An X11 window manager such as Openbox, Fluxbox, IceWM, or twm supplies window dragging and close controls; basic browsing works without it.
 
@@ -87,7 +87,9 @@ On Linux, click the remote desktop before typing. Local input methods compose on
 
 During Linux human control, focused desktop text clipboards synchronize up to 65,536 characters. HTTPS or localhost and browser clipboard permission are required. Client Command shortcuts map to Linux Ctrl shortcuts. Handback, disconnection, and closing the viewer stop synchronization. The remote clipboard bridge transfers plain text only; file dialogs browse Host files.
 
-On Linux with supported resizing, take control and choose a Viewport preset for responsive layout checks. The dimensions describe the page's CSS viewport; other viewers see the same size. Resizing preserves login and avoids reload. It does not emulate a mobile OS, user agent, or touch device. Close conversation tabs and Reset retain the selection until server restart.
+After taking control, open **Display**. Choose **Page viewport**, then select, rotate, or enter a size in CSS pixels to check a responsive layout. Chromium can have a wider minimum than a phone preset; the viewer reports the actual size. Resizing preserves the page and login, without emulating a phone, user agent, or touch device.
+
+On a resizable Linux display, choose **Desktop** to change the virtual framebuffer. With x11vnc/Xvfb, the framebuffer stays fixed and page viewport adjustments fit within it. **Match panel** uses the viewer area once. **Auto-fit** follows that area after you explicitly enable it during the current control session, without extending the lease. Use **Viewer zoom** to scale only your view, including when watching. The browser settings can set the initial Linux desktop size; in `config.yaml`, set `browser.default_display_size: {width: 1280, height: 800}` and restart after saving.
 
 | Action                                           | What remains                                                                 |
 | ------------------------------------------------ | ---------------------------------------------------------------------------- |

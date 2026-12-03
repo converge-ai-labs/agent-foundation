@@ -21,11 +21,13 @@ description: 为 Service 智能体挂载云端或容器化托管 Chromium 浏览
 3. 打开线程的 **Browser** 面板绑定该浏览器，选择标签页范围（`thread` 仅限本线程创建的标签页，`global` 共享全部标签页）后保存。
 4. 对于 Kubernetes、Docker 或 Native 浏览器，随时点击 **Take control** 在实时画面中人工完成登录，结束后点击 **Return control**（**Hand back to agent**）交回控制权。
 
+在支持尺寸调整的查看器中，接管后打开 **显示**，可匹配面板、设置桌面分辨率或调整所选页面的 CSS 视口。查看器缩放只影响本地。若预设尺寸超出 Chromium 的原生范围，界面会显示实际尺寸。使用旧镜像保留的 Docker 浏览器会继续使用固定桌面。
+
 ## 配置自托管与云提供方
 
 ### Kubernetes
 
-先按 [Helm 指南](configuration.md#kubernetes-browsers)启用 Kubernetes 浏览器，随后在 Console 创建 Kubernetes 浏览器提供方（`cluster: "in-cluster"`，填入 Helm 输出的命名空间）。保持 CDP 与 VNC 仅集群内私网可达，并通过 `NetworkPolicy` 限制浏览器出站访问。
+先按 [Helm 指南](configuration.md#kubernetes-browsers)启用 Kubernetes 浏览器，随后在 Console 创建 Kubernetes 浏览器提供方（`cluster: "in-cluster"`，填入 Helm 输出的命名空间）。保持 CDP 与 VNC 仅集群内私网可达，并通过 `NetworkPolicy` 限制浏览器出站访问。 创建 Browser 时，在 recipe 中填写 `width` 和 `height` 可设置初始桌面分辨率。
 
 ### Docker 与 Native
 

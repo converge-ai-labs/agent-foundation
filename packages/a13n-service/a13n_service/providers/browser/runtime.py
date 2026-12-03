@@ -14,6 +14,7 @@ import importlib.util
 import json
 import os
 import secrets
+import shutil
 import signal
 import subprocess
 import sys
@@ -139,6 +140,28 @@ class Runtime:
             if upstream is not None:
                 upstream.close()
 
+    async def describe(self, info: dict) -> dict:
+        generation = info["viewer_generation"]
+        can_resize = info["desktop_resize_available"]
+        size = info.get("display_size")
+        if can_resize:
+            size = None
+            try:
+                async with asyncio.timeout(2):
+                    reply = await self.guest.call(
+                        self.root / "desktop",
+                        {"protocol_version": 2, "generation": generation, "operation": "geometry"},
+                    )
+                    size = reply.get("result", {}).get("display_size")
+            except (OSError, TimeoutError, ValueError):
+                pass  # Geometry is optional; retain runtime identity and capability.
+        return {
+            "runtime_id": self.nonce,
+            "viewer_generation": generation,
+            "display_size": size,
+            "desktop_resize_available": can_resize,
+        }
+
     @asynccontextmanager
     async def gateway(self, port: int, info: dict):
         if self.args.credential_file is None:
@@ -176,11 +199,11 @@ class Runtime:
                 try:
                     request = json.loads(await asyncio.wait_for(connection.recv(), 5))
                     if request == {"operation": "describe"}:
-                        result = {"runtime_id": self.nonce, "viewer_generation": info["viewer_generation"]}
+                        result = await self.describe(info)
                     elif (
                         isinstance(request, dict)
                         and request.pop("runtime_id", None) == self.nonce
-                        and request.get("operation") in {"ensure", "revoke_browser"}
+                        and request.get("operation") in {"ensure", "revoke_browser", "geometry"}
                     ):
                         result = await self.guest.call(self.root / "desktop", request)
                     else:
@@ -273,24 +296,54 @@ class Runtime:
                 await asyncio.sleep(0.05)
 
     async def run(self, info: dict) -> None:
-        authority = self.root / "Xauthority"
+        authority = (self.root / "Xauthority").resolve()
         cookie = secrets.token_hex(16)
         authority.touch(mode=0o600)
         # The server reads cookie values independently of the display number chosen by -displayfd.
         auth = await self.spawn("xauth", "-f", str(authority), "add", ":0", ".", cookie)
         if await auth.wait() != 0:
             raise RuntimeError("Xauthority setup failed")
+        randr_path = Path(self.args.randr_path) if self.args.randr_path else Path(__file__).with_name("randr.py")
+        xrandr = randr_path.is_file() and shutil.which("xrandr") is not None
+        tiger = shutil.which("Xtigervnc") if xrandr else None
+        geometry = f"{self.args.width}x{self.args.height}"
+        # Recent TigerVNC refuses startup without any RFB endpoint. Keep a
+        # never-used Unix listener inside the private runtime directory. Use a
+        # relative name so long Native profile paths fit the Unix socket limit.
+        unused_rfb = self.root / "private-rfb.sock"
+        if tiger:
+            unused_rfb.unlink(missing_ok=True)
+        display_args = (
+            [
+                tiger,
+                "-geometry",
+                geometry,
+                "-depth",
+                "24",
+                "-rfbport",
+                "-1",
+                "-rfbunixpath",
+                unused_rfb.name,
+                "-rfbunixmode",
+                "0600",
+            ]
+            if tiger
+            else [
+                "Xvfb",
+                "-screen",
+                "0",
+                f"{geometry}x24",
+            ]
+        )
         display = await self.spawn(
-            "Xvfb",
+            *display_args,
             "-displayfd",
             "1",
-            "-screen",
-            "0",
-            f"{self.args.width}x{self.args.height}x24",
             "-nolisten",
             "tcp",
             "-auth",
             str(authority),
+            cwd=self.root,
             stdout=asyncio.subprocess.PIPE,
         )
         assert display.stdout is not None
@@ -319,6 +372,8 @@ class Runtime:
             str(authority),
             "--port",
             str(self.args.viewer_port),
+            *(["--randr-path", str(randr_path)] if xrandr else []),
+            *(["--xrandr-resize"] if tiger else []),
             env=environment,
         )
         endpoint = self.root / "profile" / "DevToolsActivePort"
@@ -343,6 +398,10 @@ class Runtime:
         critical = (display, window_manager, viewer, chromium)
         port, path, description = await self.wait_ready(endpoint, critical)
         info["viewer_generation"] = description["result"]["generation"]
+        info["display_size"] = description["result"].get("display_size")
+        # runtime.json identifies this process and boot geometry. Capability is
+        # set by the launched adapter and survives a failed initial measurement.
+        info["desktop_resize_available"] = tiger is not None
         async with self.gateway(int(port), info) as cdp_port:
             info.update(
                 ready=True,
@@ -370,6 +429,7 @@ def main() -> None:
     parser.add_argument("--viewer-port", type=int, required=True)
     parser.add_argument("--width", type=int, default=1280)
     parser.add_argument("--height", type=int, default=800)
+    parser.add_argument("--randr-path")
     parser.add_argument("--credential-file")
     parser.add_argument("--parent", type=int)
     parser.add_argument("--gate-fd", type=int)

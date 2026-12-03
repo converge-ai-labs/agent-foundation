@@ -464,6 +464,8 @@ function BrowserControl({
           generation={browser.generation}
           episode={browser.episode}
           controlExpiresAt={browser.control_expires_at}
+          desktopSize={browser.display_size}
+          canResizeDesktop={browser.desktop_resize_available ?? false}
         />
       )}
     </section>

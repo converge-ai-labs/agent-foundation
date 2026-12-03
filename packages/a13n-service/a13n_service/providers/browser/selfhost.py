@@ -8,7 +8,7 @@ import secrets
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
@@ -16,10 +16,17 @@ from urllib.parse import urlencode
 
 import anyio
 from a13n_harness.capabilities.browser.cdp import Chromium
+from a13n_harness.capabilities.browser.geometry import BrowserSize, DisplaySize
 from anyio import to_thread
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
-from a13n_service.providers.browser.definition import BrowserProviderError, LiveBrowser, ViewerGrant
+from a13n_service.providers.browser.definition import (
+    BrowserProviderError,
+    DisplayChangeAuthority,
+    LiveBrowser,
+    ViewerGrant,
+    display_description,
+)
 from a13n_service.providers.environment.desktop_guest import private_directory, publish
 
 
@@ -99,7 +106,16 @@ class SelfHosted(ABC):
         async with self.allocation(allocation_id) as allocation:
             if not allocation.record or allocation.record.get("deleted"):
                 return None
-            return await self.observe(allocation)
+            live = await self.observe(allocation)
+            if live is not None and live.status == "ready" and live.desktop_resize_available:
+                display = None
+                with anyio.move_on_after(3):
+                    try:
+                        display, _ = display_description(await self.desktop(allocation, self.geometry_request(live)))
+                    except (BrowserProviderError, OSError, TimeoutError):
+                        pass  # A geometry read cannot turn a live runtime into a lost allocation.
+                return replace(live, display_size=display)
+            return live
 
     async def start(self, allocation_id: str, state: dict[str, JsonValue], *, generation: int) -> LiveBrowser:
         async with self.allocation(allocation_id) as allocation:
@@ -164,6 +180,28 @@ class SelfHosted(ABC):
                 await browser.close()
                 raise
             return browser
+
+    @staticmethod
+    def geometry_request(live: LiveBrowser) -> dict[str, JsonValue]:
+        return {"protocol_version": 2, "generation": live.state["viewer_generation"], "operation": "geometry"}
+
+    async def display_geometry(
+        self,
+        state: dict[str, JsonValue],
+        size: DisplaySize | None = None,
+        *,
+        controller: DisplayChangeAuthority | None = None,
+    ) -> tuple[BrowserSize | None, bool]:
+        async with self.running(state) as (allocation, current):
+            if not current.desktop_resize_available:
+                return current.display_size, False
+            request = self.geometry_request(current)
+            if size is not None:
+                request["size"] = size.model_dump()
+                if controller is not None:
+                    request.update(controller.request())
+            display, resize = display_description(await self.desktop(allocation, request))
+            return display, current.desktop_resize_available if size is None else resize
 
     async def ensure_viewer(
         self, state: dict[str, JsonValue], grant_id: str, *, episode: int, expires_at: datetime
@@ -251,5 +289,8 @@ class SelfHosted(ABC):
 
 def desktop_result(response: dict) -> dict:
     if "error" in response:
-        raise BrowserProviderError("viewer_operation_failed", certainty="known")
+        error = response["error"]
+        raise BrowserProviderError(
+            "viewer_operation_failed", certainty="unknown" if error == "operation_unconfirmed" else "known"
+        )
     return response["result"]

@@ -12,7 +12,7 @@ from docker import DockerClient
 from docker.errors import APIError, ImageNotFound, NotFound
 from pydantic import BaseModel, ConfigDict, Field
 
-from a13n_service.providers.browser.definition import BrowserProviderError, LiveBrowser
+from a13n_service.providers.browser.definition import BrowserProviderError, LiveBrowser, display_description
 from a13n_service.providers.browser.selfhost import Allocation, SelfHosted, blocking, desktop_result
 
 LABEL = "dev.a13n.browser"
@@ -143,7 +143,8 @@ class Docker(SelfHosted):
         if allocation.record.get("runtime_id") != info["runtime_id"]:
             allocation.record["runtime_id"] = info["runtime_id"]
             await allocation.save()
-        return LiveBrowser(state, runtime_id=info["runtime_id"])
+        display, resize = display_description(info)
+        return LiveBrowser(state, runtime_id=info["runtime_id"], display_size=display, desktop_resize_available=resize)
 
     async def halt(self, allocation: Allocation) -> None:
         container = await self.container(allocation)

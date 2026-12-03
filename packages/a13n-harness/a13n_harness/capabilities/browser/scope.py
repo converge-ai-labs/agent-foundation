@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from typing import Literal
 
@@ -21,6 +21,7 @@ from . import (
 )
 from .actions import Action, Clip, Condition
 from .cdp import Chromium, Page
+from .geometry import BrowserResizeResult, ViewportSize
 
 
 class CdpBrowserBackend:
@@ -257,6 +258,15 @@ class CdpBrowserBackend:
                     await backend.close()
             finally:
                 await browser.close()
+
+    async def resize_selected_viewport(
+        self, size: ViewportSize, *, prepare_bounds: Callable[[int, int], Awaitable[None]] | None = None
+    ) -> BrowserResizeResult:
+        """Host calls this under exclusive geometry admission for the live browser."""
+        async with self._operation():
+            page = await self._selected_page()
+            async with self._page_operation(page):
+                return await self.browser.resize_viewport(page, size, prepare_bounds=prepare_bounds)
 
     async def observe(self, query: BrowserQuery | None = None) -> BrowserObservation:
         async with self._operation():

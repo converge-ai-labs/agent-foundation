@@ -1,11 +1,18 @@
 import type RFB from "@novnc/novnc/lib/rfb";
 import { useQueryClient } from "@tanstack/react-query";
-import { Button } from "a13n-ui";
+import {
+  BrowserDisplay,
+  Button,
+  type DisplayScale,
+  type DisplaySize,
+  type ResizeMode,
+} from "a13n-ui";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useClient } from "../../auth/context";
 import { useWorkspace } from "../../layout/workspace";
-import { data } from "../../shared/api";
+import { ApiError } from "../../service-client";
+import { data, type Schema } from "../../shared/api";
 import { ErrorNotice } from "../../shared/feedback";
 
 class BrowserViewerError extends Error {}
@@ -16,17 +23,28 @@ export function BrowserViewer({
   generation,
   episode,
   controlExpiresAt,
+  desktopSize,
+  canResizeDesktop = false,
 }: {
   id: string;
   generation: number;
   episode: number;
   controlExpiresAt: string | null;
+  desktopSize?: DisplaySize | null;
+  canResizeDesktop?: boolean;
 }) {
   const client = useClient();
   const cache = useQueryClient();
   const { workspace } = useWorkspace();
   const { t, i18n } = useTranslation();
   const screen = useRef<HTMLDivElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
+  const [frameSize, setFrameSize] = useState<DisplaySize>();
+  const [scale, setScale] = useState<DisplayScale>("fit");
+  const [pageSize, setPageSize] = useState<DisplaySize | null>();
+  const [painted, setPainted] = useState(false);
+  const [vnc, setVnc] = useState(false);
+  const access = useRef<AbortSignal | undefined>(undefined);
   const [iframe, setIframe] = useState<string>();
   const [connected, setConnected] = useState(false);
   const [error, setError] = useState<unknown>();
@@ -40,9 +58,14 @@ export function BrowserViewer({
     let rfb: RFB | undefined;
     let expiry: ReturnType<typeof setTimeout> | undefined;
     const abort = new AbortController();
+    access.current = abort.signal;
+    let frame = 0;
+    let canvasObserver: MutationObserver | undefined;
     const api = client.workspace(workspace.id);
     const params = { path: { browser_id: id } };
     function disconnect() {
+      cancelAnimationFrame(frame);
+      canvasObserver?.disconnect();
       if (rfb) {
         rfb.viewOnly = true;
         rfb.disconnect();
@@ -52,6 +75,8 @@ export function BrowserViewer({
     function fail(cause: unknown) {
       if (!active) return;
       active = false;
+      abort.abort();
+      setPainted(false);
       clearTimeout(expiry);
       disconnect();
       setIframe(undefined);
@@ -128,6 +153,7 @@ export function BrowserViewer({
               : (value as { default: typeof RFB }).default
           ) as typeof RFB;
           if (!active || !screen.current) return;
+          setVnc(true);
           rfb = new Viewer(screen.current, grant.url, {
             credentials: { password: grant.password ?? "" },
             shared: true,
@@ -140,6 +166,29 @@ export function BrowserViewer({
             if (active) {
               instance.viewOnly = false;
               setConnected(true);
+              const reveal = () => {
+                if (!active) return;
+                const canvas = screen.current?.querySelector("canvas");
+                if (
+                  !canvas?.width ||
+                  !canvas.height ||
+                  canvas.getContext("2d")?.getImageData(0, 0, 1, 1).data[3] !==
+                    255
+                ) {
+                  frame = requestAnimationFrame(reveal);
+                  return;
+                }
+                const measure = () =>
+                  setFrameSize({ width: canvas.width, height: canvas.height });
+                measure();
+                setPainted(true);
+                canvasObserver = new MutationObserver(measure);
+                canvasObserver.observe(canvas, {
+                  attributes: true,
+                  attributeFilter: ["width", "height"],
+                });
+              };
+              frame = requestAnimationFrame(reveal);
             }
           });
           instance.addEventListener("disconnect", () =>
@@ -168,6 +217,32 @@ export function BrowserViewer({
       disconnect();
     };
   }, [client, cache, workspace.id, id, generation, episode]);
+  const changeGeometry = async (mode: ResizeMode, size: DisplaySize) => {
+    const value = await client
+      .workspace(workspace.id)
+      .POST("/api/v1/browsers/{browser_id}/geometry", {
+        params: { path: { browser_id: id } },
+        signal: access.current,
+        body: { mode, size, generation, episode },
+      })
+      .then(data);
+    cache.setQueryData<Schema["Browser"]>(
+      ["browsers", workspace.id, "detail", id],
+      (current) =>
+        current &&
+        (current.generation !== generation ||
+          current.episode !== episode ||
+          current.control !== "human" ||
+          (current.geometry_revision ?? 0) >
+            (value.browser.geometry_revision ?? 0))
+          ? current
+          : value.browser,
+    );
+    setPageSize(mode === "viewport" ? value.result.actual : undefined);
+    return value.result;
+  };
+  const dimensions = desktopSize ?? frameSize;
+  const zoom = scale === "fit" ? 1 : Number(scale) / 100;
   return (
     <div className="flex min-w-0 flex-col gap-3">
       <ErrorNotice
@@ -183,33 +258,61 @@ export function BrowserViewer({
         </p>
       )}
       {!error && connected && (
-        <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-          {deadline && (
-            <span>
-              {t("Control expires: {{time}}", {
-                time: new Date(deadline).toLocaleString(i18n.resolvedLanguage),
-              })}
-            </span>
-          )}
-          {grantDeadline &&
-            deadline &&
-            Date.parse(grantDeadline) < Date.parse(deadline) && (
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 tabular-nums">
+            {deadline && (
               <span>
-                {t("Viewer access expires: {{time}}", {
-                  time: new Date(grantDeadline).toLocaleString(
+                {t("Control expires: {{time}}", {
+                  time: new Date(deadline).toLocaleString(
                     i18n.resolvedLanguage,
                   ),
                 })}
               </span>
             )}
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={renewing}
-            onClick={() => renewRef.current()}
-          >
-            {t("Renew control")}
-          </Button>
+            {grantDeadline &&
+              deadline &&
+              Date.parse(grantDeadline) < Date.parse(deadline) && (
+                <span>
+                  {t("Viewer access expires: {{time}}", {
+                    time: new Date(grantDeadline).toLocaleString(
+                      i18n.resolvedLanguage,
+                    ),
+                  })}
+                </span>
+              )}
+          </div>
+          <div className="flex items-center gap-1.5">
+            {vnc && (
+              <BrowserDisplay
+                t={t}
+                panel={panel}
+                episode={painted ? `${generation}:${episode}` : undefined}
+                painted={painted}
+                desktop={dimensions}
+                viewport={pageSize}
+                canResizeDesktop={canResizeDesktop}
+                canResizeViewport={!!desktopSize}
+                scale={scale}
+                onScale={setScale}
+                onResize={changeGeometry}
+                describeError={(cause) =>
+                  cause instanceof ApiError &&
+                  cause.details.reason === "browser_selection_missing"
+                    ? t("Open or select a page tab to resize its viewport")
+                    : t("Could not resize the browser")
+                }
+                triggerVariant="outline"
+              />
+            )}
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={renewing}
+              onClick={() => renewRef.current()}
+            >
+              {t("Renew control")}
+            </Button>
+          </div>
         </div>
       )}
       {!error &&
@@ -221,11 +324,22 @@ export function BrowserViewer({
             className="aspect-[8/5] w-full rounded-lg border-0"
           />
         ) : (
-          <div className="relative aspect-[8/5] w-full overflow-hidden rounded-lg bg-black">
+          <div
+            ref={panel}
+            className="relative aspect-[8/5] w-full overflow-auto rounded-lg bg-black"
+          >
             <div
               ref={screen}
               aria-label={t("Browser viewer")}
-              className="absolute inset-0"
+              className={scale === "fit" ? "absolute inset-0" : "relative"}
+              style={
+                scale === "fit" || !dimensions
+                  ? undefined
+                  : {
+                      width: dimensions.width * zoom,
+                      height: dimensions.height * zoom,
+                    }
+              }
             />
           </div>
         ))}

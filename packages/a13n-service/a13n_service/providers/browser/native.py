@@ -10,10 +10,11 @@ import stat
 import sys
 from pathlib import Path
 
+from a13n_harness.capabilities.browser import randr
 from pydantic import BaseModel, ConfigDict
 
 from a13n_service.providers.browser import runtime
-from a13n_service.providers.browser.definition import BrowserProviderError, LiveBrowser
+from a13n_service.providers.browser.definition import BrowserProviderError, LiveBrowser, display_description
 from a13n_service.providers.browser.selfhost import Allocation, SelfHosted, blocking, desktop_result
 from a13n_service.providers.environment import desktop_guest
 
@@ -32,9 +33,10 @@ class Native(SelfHosted):
     async def create(self, allocation_id: str, recipe: BaseModel) -> LiveBrowser:
         binaries = [
             await blocking(shutil.which, binary)
-            for binary in (self.chromium, "Xvfb", "openbox", "xauth", "x11vnc", "websockify")
+            for binary in (self.chromium, "openbox", "xauth", "x11vnc", "websockify")
         ]
-        if sys.platform != "linux" or any(binary is None for binary in binaries):
+        tiger = shutil.which("Xtigervnc") and shutil.which("xrandr")
+        if sys.platform != "linux" or any(binary is None for binary in binaries) or not (tiger or shutil.which("Xvfb")):
             raise BrowserProviderError("native_dependencies_missing", certainty="not_dispatched")
         return await super().create(allocation_id, recipe)
 
@@ -104,7 +106,8 @@ class Native(SelfHosted):
             viewer_url=f"ws://127.0.0.1:{info['viewer_port']}",
             viewer_generation=info["viewer_generation"],
         )
-        return LiveBrowser(state, runtime_id=info["runtime_id"])
+        display, resize = display_description(info)
+        return LiveBrowser(state, runtime_id=info["runtime_id"], display_size=display, desktop_resize_available=resize)
 
     async def launch(self, allocation: Allocation) -> LiveBrowser:
         info = await self.information(allocation)
@@ -128,6 +131,8 @@ class Native(SelfHosted):
             str(allocation.root / "data"),
             "--guest",
             str(Path(desktop_guest.__file__)),
+            "--randr-path",
+            str(Path(randr.__file__)),
             "--chromium",
             self.chromium,
             "--viewer-port",

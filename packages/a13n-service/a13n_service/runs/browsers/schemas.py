@@ -3,6 +3,7 @@
 from datetime import datetime
 from typing import Literal
 
+from a13n_harness.capabilities.browser.geometry import BrowserResizeResult, BrowserSize, DisplaySize, ViewportSize
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, SecretStr
 
 from a13n_service.infra.ids import ObjectId
@@ -54,6 +55,9 @@ class Browser(BaseModel):
     control: ControlStatus
     app_id: str | None = Field(default=None, json_schema_extra={"readOnly": True})
     generation: int
+    display_size: BrowserSize | None = None
+    desktop_resize_available: bool = False
+    geometry_revision: int = 0
     episode: int
     control_expires_at: datetime | None
     idle_seconds: int | None
@@ -94,3 +98,16 @@ class Viewer(BaseModel):
     generation: int | None = None
     expires_at: datetime
     episode: int
+
+
+class GeometryChange(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    generation: int = Field(ge=1, strict=True)
+    episode: int = Field(ge=1, strict=True)
+    mode: Literal["desktop", "viewport"]
+    size: DisplaySize | ViewportSize
+
+
+class GeometryResult(BaseModel):
+    browser: Browser
+    result: BrowserResizeResult

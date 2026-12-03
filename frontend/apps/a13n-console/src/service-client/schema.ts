@@ -595,6 +595,26 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v1/browsers/{browser_id}/geometry": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Change Browser Geometry
+     * @description Resize the managed browser during the current human control episode.
+     */
+    post: operations["change_browser_geometry"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v1/browsers/{browser_id}/handback": {
     parameters: {
       query?: never;
@@ -7024,6 +7044,12 @@ export interface components {
       created_at: string;
       /** Delete After Seconds */
       delete_after_seconds: number | null;
+      /**
+       * Desktop Resize Available
+       * @default false
+       */
+      desktop_resize_available?: boolean;
+      display_size?: components["schemas"]["BrowserSize"] | null;
       /** Episode */
       episode: number;
       /** Expires At */
@@ -7032,6 +7058,11 @@ export interface components {
       failure: string | null;
       /** Generation */
       generation: number;
+      /**
+       * Geometry Revision
+       * @default 0
+       */
+      geometry_revision?: number;
       /** Id */
       id: string;
       /** Idle Seconds */
@@ -7129,6 +7160,29 @@ export interface components {
       items: components["schemas"]["Browser"][];
       /** Next Cursor */
       next_cursor?: string | null;
+    };
+    /** BrowserResizeResult */
+    BrowserResizeResult: {
+      actual?: components["schemas"]["BrowserSize"] | null;
+      display?: components["schemas"]["BrowserSize"] | null;
+      /**
+       * Reobserve
+       * @default false
+       */
+      reobserve?: boolean;
+      requested: components["schemas"]["BrowserSize"];
+      /**
+       * Status
+       * @enum {string}
+       */
+      status: "ok" | "clamped" | "cannot_fit" | "unsupported";
+    };
+    /** BrowserSize */
+    BrowserSize: {
+      /** Height */
+      height: number;
+      /** Width */
+      width: number;
     };
     /** @enum {string} */
     BrowserStatus:
@@ -8896,6 +8950,13 @@ export interface components {
       /** Truncated */
       truncated: boolean;
     };
+    /** DisplaySize */
+    DisplaySize: {
+      /** Height */
+      height: number;
+      /** Width */
+      width: number;
+    };
     /**
      * DynamicSubagents
      * @description Root-only task-specific delegation within the parent's capability boundary.
@@ -10303,6 +10364,27 @@ export interface components {
       entry: string;
       /** Styles */
       styles: string[];
+    };
+    /** GeometryChange */
+    GeometryChange: {
+      /** Episode */
+      episode: number;
+      /** Generation */
+      generation: number;
+      /**
+       * Mode
+       * @enum {string}
+       */
+      mode: "desktop" | "viewport";
+      /** Size */
+      size:
+        | components["schemas"]["DisplaySize"]
+        | components["schemas"]["ViewportSize"];
+    };
+    /** GeometryResult */
+    GeometryResult: {
+      browser: components["schemas"]["Browser"];
+      result: components["schemas"]["BrowserResizeResult"];
     };
     /**
      * GitHubSource
@@ -17079,6 +17161,13 @@ export interface components {
      * @enum {string}
      */
     VideoUrlType: "youtube";
+    ViewportHeight: number;
+    /** ViewportSize */
+    ViewportSize: {
+      height: components["schemas"]["ViewportHeight"];
+      width: components["schemas"]["ViewportWidth"];
+    };
+    ViewportWidth: number;
     /**
      * VmBackend
      * @enum {string}
@@ -18606,6 +18695,37 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["Browser"];
+        };
+      };
+      400: components["responses"]["Error"];
+      default: components["responses"]["Error"];
+    };
+  };
+  change_browser_geometry: {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden. */
+        "X-Workspace-ID"?: string | null;
+      };
+      path: {
+        browser_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["GeometryChange"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["GeometryResult"];
         };
       };
       400: components["responses"]["Error"];

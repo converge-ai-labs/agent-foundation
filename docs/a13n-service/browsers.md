@@ -21,11 +21,13 @@ Give an agent a `browser` when a task needs website navigation, JavaScript rende
 3. Open the thread's **Browser** panel, select the browser, choose tab scope (`thread` for this thread's tabs, `global` for existing/shared tabs), and save.
 4. For Kubernetes, Docker, or Native browsers, click **Take control** anytime to log in or solve steps manually in the live viewer, then click **Return control** (**Hand back to agent**).
 
+When the viewer supports resizing, take control and open **Display** to match the panel, set a desktop resolution, or adjust the selected page’s CSS viewport. Viewer zoom is local. If the preset exceeds Chromium’s native limits, the viewer shows the size it actually reached. Retained Docker Browsers created from older images keep a fixed desktop.
+
 ## Configure self-hosted and cloud providers
 
 ### Kubernetes
 
-[Enable Kubernetes Browsers in Helm](configuration.md#kubernetes-browsers), then create a Kubernetes Browser provider in Console (`cluster: "in-cluster"`, using the namespace printed by Helm). Keep CDP and VNC private inside the cluster and restrict egress via `NetworkPolicy`.
+[Enable Kubernetes Browsers in Helm](configuration.md#kubernetes-browsers), then create a Kubernetes Browser provider in Console (`cluster: "in-cluster"`, using the namespace printed by Helm). Keep CDP and VNC private inside the cluster and restrict egress via `NetworkPolicy`. Set `width` and `height` in the Browser recipe to choose its initial desktop size.
 
 ### Docker and Native
 

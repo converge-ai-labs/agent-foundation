@@ -115,7 +115,27 @@ class Grant:
 
 
 class Supervisor:
-    def __init__(self, root: Path, display: str, authority: str | None, port: int, proxy: str):
+    def __init__(
+        self,
+        root: Path,
+        display: str,
+        authority: str | None,
+        port: int,
+        proxy: str,
+        *,
+        randr_path: Path | None = None,
+        xrandr_resize: bool = False,
+    ):
+        self.randr = None
+        self.xrandr_resize = xrandr_resize
+        if randr_path is not None:
+            from importlib.util import module_from_spec, spec_from_file_location
+
+            spec = spec_from_file_location("a13n_display_randr", randr_path)
+            assert spec is not None and spec.loader is not None
+            module = module_from_spec(spec)
+            spec.loader.exec_module(module)
+            self.randr = module.RandrDisplay(self.xrandr)
         self.root, self.display, self.authority = root, display, authority
         self.port, self.proxy = port, proxy
         self.generation = secrets.token_hex(16)
@@ -129,6 +149,75 @@ class Supervisor:
         self.lock = asyncio.Lock()
         self.proxy_process: asyncio.subprocess.Process | None = None
         self.stop = asyncio.Event()
+
+    async def xrandr(self, *arguments: str) -> str:
+        environment = {**os.environ, "DISPLAY": self.display}
+        if self.authority:
+            environment["XAUTHORITY"] = self.authority
+        process = await asyncio.create_subprocess_exec(
+            "xrandr",
+            *arguments,
+            env=environment,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+        )
+        try:
+            output, _ = await asyncio.wait_for(process.communicate(), 2)
+            if process.returncode:
+                raise RuntimeError("RandR command failed")
+            return output.decode()
+        finally:
+            await self.terminate(process)
+
+    async def geometry(self, request: dict[str, Any]) -> dict[str, Any]:
+        requested = request.get("size")
+        if self.randr is None:
+            return {"display_size": None, "desktop_resize_available": False}
+        if requested is not None:
+            if not self.xrandr_resize:
+                raise Refused("display_resize_unsupported")
+            if not isinstance(requested, dict):
+                raise Refused("invalid_display_size")
+            width, height = requested.get("width"), requested.get("height")
+            if (
+                type(width) is not int
+                or type(height) is not int
+                or width % 2
+                or height % 2
+                or not 320 <= width <= 3840
+                or not 320 <= height <= 2160
+            ):
+                raise Refused("invalid_display_size")
+
+            def authorize_write():
+                identity = request.get("id")
+                if identity is not None:
+                    grant = self.grants.get(identity) if isinstance(identity, str) else None
+                    deadline = request.get("expires_at")
+                    if (
+                        grant is None
+                        or grant.state != "active"
+                        or grant.mode != "control"
+                        or grant.remaining() <= 0
+                        or self.browser_grants.get(identity) != request.get("episode")
+                        or self.browser_closed
+                        or self.browser_id != identity
+                        or isinstance(deadline, bool)
+                        or not isinstance(deadline, (int, float))
+                        or not time.time() < deadline <= grant.expires_at
+                    ):
+                        raise Refused("grant_not_active")
+                elif any(grant.mode == "control" and grant.state == "active" for grant in self.grants.values()):
+                    raise Refused("controller_exists")
+
+            authorize_write()
+            width, height = await self.randr.resize(width, height, authorize_write=authorize_write)
+        else:
+            try:
+                width, height = await self.randr.measure()
+            except (OSError, RuntimeError, TimeoutError):
+                return {"display_size": None, "desktop_resize_available": False}
+        return {"display_size": {"width": width, "height": height}, "desktop_resize_available": self.xrandr_resize}
 
     async def spawn(self, *command: str) -> asyncio.subprocess.Process:
         return await asyncio.create_subprocess_exec(
@@ -357,6 +446,8 @@ class Supervisor:
             "-nocmds",
             "-norc",
         ]
+        if self.xrandr_resize:
+            command += ["-xrandr", "resize"]
         if self.authority:
             command += ["-auth", self.authority]
         if mode == "view":
@@ -444,9 +535,12 @@ class Supervisor:
                     "max_ttl_seconds": MAX_TTL,
                     "read_only_enforced": True,
                     "revocation_fences_grants": True,
+                    **(await self.geometry({}) if self.randr is not None else {}),
                 }
             if request.get("generation") != self.generation:
                 raise Refused("stale_generation")
+            if operation == "geometry" and self.randr is not None:
+                return await self.geometry(request)
             if operation == "settle":
                 if any(g.mode == "control" and g.state == "active" for g in self.grants.values()):
                     raise Refused("controller_exists")
@@ -658,10 +752,22 @@ def main() -> None:
     parser.add_argument("--authority")
     parser.add_argument("--port", type=int, default=6081)
     parser.add_argument("--proxy", default="websockify")
+    parser.add_argument("--xrandr-resize", action="store_true")
+    parser.add_argument("--randr-path", type=Path)
     args = parser.parse_args()
     try:
         if args.operation == "serve":
-            asyncio.run(Supervisor(Path(args.root), args.display, args.authority, args.port, args.proxy).serve())
+            asyncio.run(
+                Supervisor(
+                    Path(args.root),
+                    args.display,
+                    args.authority,
+                    args.port,
+                    args.proxy,
+                    randr_path=args.randr_path,
+                    xrandr_resize=args.xrandr_resize,
+                ).serve()
+            )
         elif args.operation == "release-input":
             release_input(args.display, args.authority)
         else:

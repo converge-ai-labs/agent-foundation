@@ -746,5 +746,7 @@
   "Old saved targets without a Session retain their original delivery behavior.": "未指定 Session 的旧目标配置保留原有投递行为。",
   "Exact Thread ID, or an ID prefix within session_id": "完整的 Thread ID，或指定 session_id 内的 Thread ID 前缀",
   "Literal title substring": "按字面匹配的标题子串",
-  "Only Sessions eligible for new-thread connector events": "仅返回可作为 Connector 事件新建线程目标的 Session"
+  "Only Sessions eligible for new-thread connector events": "仅返回可作为 Connector 事件新建线程目标的 Session",
+  "Change Browser Geometry": "调整浏览器显示尺寸",
+  "Resize the managed browser during the current human control episode.": "在当前人工接管期间调整受管浏览器的尺寸。"
 }

@@ -3,7 +3,7 @@ import { apiOrigin } from "../platform";
 import { canConnect, pageLifecycle, type PageState } from "../page-lifecycle";
 
 type Subscription = {
-  stream: "summary" | "focus";
+  stream: "summary" | "focus" | "browser";
   root?: string;
   cursor: () => string | undefined;
   receive: (frame: unknown) => void;
@@ -112,7 +112,7 @@ export class Realtime {
     }
     if (previous.phase === "visible" && state.phase !== "visible") {
       for (const channel of this.channels) {
-        if (channel.stream === "focus") this.detach(channel);
+        if (channel.stream !== "summary") this.detach(channel);
       }
     }
     if (

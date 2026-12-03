@@ -398,6 +398,22 @@ def starting_runtime(tmp_path):
     return instance, endpoint, SimpleNamespace(returncode=None)
 
 
+async def test_runtime_describe_recovers_live_size_without_changing_identity(starting_runtime):
+    instance, _, _ = starting_runtime
+    instance.nonce = "runtime"
+    info = {"viewer_generation": "viewer", "desktop_resize_available": True, "display_size": None}
+    size = {"width": 800, "height": 600}
+    instance.guest.call.side_effect = [
+        {"result": {"display_size": None, "desktop_resize_available": False}},
+        {"result": {"display_size": size, "desktop_resize_available": True}},
+    ]
+    assert await instance.describe(info) == {"runtime_id": "runtime", **info}
+    assert await instance.describe(info) == {"runtime_id": "runtime", **info, "display_size": size}
+    instance.guest.call.assert_awaited_with(
+        instance.root / "desktop", {"protocol_version": 2, "generation": "viewer", "operation": "geometry"}
+    )
+
+
 @pytest.mark.parametrize("failure", [ConnectionRefusedError, FileNotFoundError])
 async def test_runtime_waits_for_viewer_response_not_socket_existence(starting_runtime, failure):
     instance, endpoint, child = starting_runtime

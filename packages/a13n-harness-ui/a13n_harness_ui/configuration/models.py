@@ -13,6 +13,7 @@ from unicodedata import category
 from urllib.parse import unquote_plus, urlsplit
 
 from a13n_harness import RunConfiguration, ToolExecutionConfig
+from a13n_harness.capabilities.browser.geometry import DisplaySize
 from a13n_harness.compaction import BackgroundCompactionPolicy
 from a13n_harness.models.codex_live import CodexLiveVoice
 from a13n_harness.providers.environment.remote_envd.configuration import (
@@ -546,6 +547,7 @@ class BrowserConfiguration(ConfigurationModel):
     mode: Literal["auto", "disabled"] = "auto"
     executable: str | None = Field(default=None, min_length=1, max_length=4096)
     vnc_executable: str | None = Field(default=None, min_length=1, max_length=4096)
+    default_display_size: DisplaySize | None = None
 
     @field_validator("executable", "vnc_executable")
     @classmethod

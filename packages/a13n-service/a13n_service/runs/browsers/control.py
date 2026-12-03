@@ -12,7 +12,7 @@ from a13n_service.infra.errors import ServiceError, conflict, invalid
 from a13n_service.infra.http import require_match
 from a13n_service.infra.ids import new_object_id
 from a13n_service.infra.outbox import enqueue_once
-from a13n_service.providers.browser.definition import BrowserProvider, ViewerGrant
+from a13n_service.providers.browser.definition import BrowserProvider, ResizableBrowserProvider, ViewerGrant
 from a13n_service.resources.providers.service import resolve_provider
 from a13n_service.resources.providers.tables import BrowserProviderRow
 from a13n_service.runs.browsers import lifecycle, service
@@ -252,9 +252,22 @@ async def controller_allowed(session: AsyncSession, runtime: Runtime, row: Brows
 
 async def reconcile(runtime: Runtime, workspace_id: str, browser_id: str, lease: datetime | None = None) -> None:
     claim = new_object_id("bclaim")
+    from a13n_service.runs.browsers.geometry import record
+
     async with transaction(runtime.storage) as session:
         row = await lifecycle.find(session, workspace_id, browser_id, lock=True)
         current = await now(session)
+        if (
+            row.claim_id is not None
+            and row.claim_until is not None
+            and row.claim_until <= current
+            and row.status == "ready"
+            and row.control in {"human", "returning"}
+        ):
+            # A controller's expired claim may have dispatched geometry before exiting.
+            row.claim_id = row.claim_until = None
+            row.observation_epoch += 1
+            record(row, None, row.desktop_resize_available)
         if await lifecycle.expire(session, row):
             return
         if row.control == "automation":
@@ -307,6 +320,7 @@ async def reconcile(runtime: Runtime, workspace_id: str, browser_id: str, lease:
         row.claim_until = current + timedelta(seconds=2 * runtime.settings.providers.operation_seconds + 25)
     granted: ViewerGrant | None = None
     pages: set[str] = set()
+    geometry = None
     failure = None
     try:
         async with lifecycle.open_provider(runtime, selected.account) as provider:
@@ -335,6 +349,12 @@ async def reconcile(runtime: Runtime, workspace_id: str, browser_id: str, lease:
                     await provider.revoke_viewer(selected.state, grant_id, episode=episode)
                     if phase == "returning":
                         pages = await inventory(provider, selected.state)
+                        if isinstance(provider, ResizableBrowserProvider):
+                            with anyio.move_on_after(3):
+                                try:
+                                    geometry = await provider.display_geometry(selected.state)
+                                except Exception:
+                                    pass  # An unavailable measurement does not undo verified input revocation.
     except Exception:
         failure = "browser_viewer_grant_failed" if phase in {"draining", "human"} else "browser_viewer_revoke_failed"
     async with transaction(runtime.storage) as session:
@@ -402,6 +422,8 @@ async def reconcile(runtime: Runtime, workspace_id: str, browser_id: str, lease:
             row.control_due_at = current + timedelta(seconds=runtime.settings.providers.operation_scan_seconds)
             return
         row.viewer_revoked = True
+        if geometry is not None:
+            record(row, *geometry)
         if row.human_baseline is not None and row.controller_thread_id is not None:
             for target_id in pages - set(row.human_baseline):
                 await session.execute(
@@ -447,5 +469,9 @@ async def reconcile(runtime: Runtime, workspace_id: str, browser_id: str, lease:
                 kind="browser_handback",
                 dedupe_key=registration.id,
                 target={"thread_id": registration.thread_id},
-                payload={"registration_id": registration.id},
+                payload={
+                    "registration_id": registration.id,
+                    "display_size": row.display_size,
+                    "geometry_revision": row.geometry_revision,
+                },
             )
