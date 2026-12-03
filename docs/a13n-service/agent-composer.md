@@ -11,6 +11,8 @@ Composer also configures providers and schedules, analyzes recorded model usage 
 
 Open **Ask Composer** below the workspace switcher to chat beside the page you are viewing. The input shows which page or resource your next message will reference. Hover over the reference label or select it to see the fields that will be sent. Remove the reference to ask a general question, or choose **Reference current page** after navigating. The first message starts a conversation. You can answer questions, approve or deny actions, and complete private configuration forms directly in the panel. When each request has a response, choose **Submit responses** to continue on the same page. Closing and reopening the panel returns to the same conversation.
 
+In the panel or a full agent conversation, paste a screenshot into the message field. Hover over the filename for a thumbnail, or select it to open a larger preview. You can send the image on its own or add a question before sending.
+
 To launch Composer, you need workspace `write` permission and at least one configured, enabled model.
 
 1. In Console, navigate to **Agents → Create with AI**.

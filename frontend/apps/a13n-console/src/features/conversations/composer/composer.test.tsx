@@ -6,13 +6,16 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import type { ComponentProps } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { MemoryRouter, Route, Routes, useNavigate } from "react-router";
 import { RealtimeCallProvider, RealtimeComposer } from "../realtime";
 import { Composer } from "./composer";
 
+const can = vi.hoisted(() => vi.fn(() => true));
 const getRun = vi.hoisted(() => vi.fn());
 const ticketRequest = vi.hoisted(() => vi.fn());
 vi.mock("../../../auth/context", () => ({
@@ -25,7 +28,7 @@ vi.mock("../../../layout/workspace", () => ({
   useWorkspace: () => ({
     basePath: "/workspace/design",
     workspace: { id: "workspace" },
-    can: () => true,
+    can,
   }),
 }));
 vi.mock("react-i18next", () => ({
@@ -36,6 +39,7 @@ afterEach(cleanup);
 function mount(
   submit: (input: unknown, key: string) => Promise<void | false>,
   stop?: () => void,
+  props?: Partial<ComponentProps<typeof Composer>>,
 ) {
   render(
     <QueryClientProvider
@@ -43,7 +47,7 @@ function mount(
         new QueryClient({ defaultOptions: { mutations: { retry: false } } })
       }
     >
-      <Composer submit={submit} stop={stop} />
+      <Composer submit={submit} stop={stop} {...props} />
     </QueryClientProvider>,
   );
   return screen.getByRole("textbox", { name: "Message" });
@@ -110,6 +114,146 @@ it("retains message and attachment drafts when closing the attachment dialog", a
     type: "url",
     url: "https://example.com/report.pdf",
   });
+});
+
+it("uploads pasted images in order and retries only the unfinished files", async () => {
+  const submit = vi.fn().mockResolvedValue(undefined);
+  const input = mount(submit);
+  const png = (name: string) =>
+    new File(["image"], name, { type: "image/png" });
+  const files = [png("first.png"), png("second.png")];
+  const uploaded = (name: string) => ({
+    data: { upload_id: name, filename: name },
+  });
+  const asset = (name: string) => ({ data: { id: name, name } });
+  ticketRequest
+    .mockClear()
+    .mockResolvedValueOnce(uploaded("first.png"))
+    .mockResolvedValueOnce(asset("first.png"))
+    .mockRejectedValueOnce(new Error("Upload interrupted"))
+    .mockResolvedValueOnce(uploaded("second.png"))
+    .mockResolvedValueOnce(asset("second.png"));
+  const user = userEvent.setup();
+  await user.click(input);
+  await user.paste("Look at these");
+  expect(
+    fireEvent.paste(input, { clipboardData: { files, getData: () => "" } }),
+  ).toBe(false);
+  await screen.findByText("Upload interrupted", { exact: false });
+  await user.click(screen.getByRole("button", { name: "Reload" }));
+  await screen.findByText("second.png");
+  expect(ticketRequest.mock.calls[2]).toEqual([
+    "/api/v1/uploads",
+    expect.objectContaining({
+      params: ticketRequest.mock.calls[3]![1].params,
+      body: { file: files[1] },
+    }),
+  ]);
+  await user.click(screen.getByRole("button", { name: "Send" }));
+  await waitFor(() => expect(submit).toHaveBeenCalledOnce());
+  expect(submit.mock.calls[0]![0].content).toEqual([
+    { type: "text", text: "Look at these" },
+    { type: "asset", asset_id: "first.png" },
+    { type: "asset", asset_id: "second.png" },
+  ]);
+});
+
+it("previews a pasted image on hover and opens it from the keyboard without sending", async () => {
+  const file = new File(["image"], "chart.png", { type: "image/png" });
+  const create = vi.fn(() => "blob:chart");
+  const revoke = vi.fn();
+  vi.stubGlobal(
+    "URL",
+    class extends URL {
+      static createObjectURL = create;
+      static revokeObjectURL = revoke;
+    },
+  );
+  try {
+    ticketRequest
+      .mockResolvedValueOnce({
+        data: { upload_id: "upload", filename: file.name },
+      })
+      .mockResolvedValueOnce({ data: { id: "asset", name: file.name } });
+    const submit = vi.fn();
+    const input = mount(submit);
+    fireEvent.paste(input, {
+      clipboardData: { files: [file], getData: () => "" },
+    });
+    const chip = await screen.findByRole("button", {
+      name: "Preview {{name}}",
+    });
+    expect(create).not.toHaveBeenCalled();
+    const user = userEvent.setup();
+    await user.hover(chip);
+    const thumbnail = await screen.findByRole("img", { name: file.name });
+    expect(thumbnail.getAttribute("src")).toBe("blob:chart");
+    await user.unhover(chip);
+    await waitFor(() =>
+      expect(screen.queryByRole("img", { name: file.name })).toBeNull(),
+    );
+    chip.focus();
+    await user.keyboard("{Enter}");
+    const dialog = await screen.findByRole("dialog", { name: file.name });
+    expect(
+      within(dialog).getByRole("img", { name: file.name }).getAttribute("src"),
+    ).toBe("blob:chart");
+    await user.keyboard("{Escape}");
+    await user.click(screen.getByRole("button", { name: "Remove attachment" }));
+    await waitFor(() =>
+      expect(revoke.mock.calls.length).toBe(create.mock.calls.length),
+    );
+    expect(create).toHaveBeenCalledWith(file);
+    expect(submit).not.toHaveBeenCalled();
+  } finally {
+    cleanup();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("checks pasted images against the model's count, type and size before uploading", () => {
+  const input = mount(vi.fn(), undefined, {
+    imageTypes: ["image/png"],
+    imageLimit: 1,
+  });
+  const png = new File(["x"], "image.png", { type: "image/png" });
+  const paste = (files: File[]) =>
+    fireEvent.paste(input, { clipboardData: { files, getData: () => "" } });
+  ticketRequest.mockClear();
+  paste([png, png]);
+  expect(screen.getByRole("alert").textContent).toContain(
+    "Image limit per message",
+  );
+  paste([new File(["x"], "image.gif", { type: "image/gif" })]);
+  expect(screen.getByRole("alert").textContent).toContain(
+    "Choose a supported image type.",
+  );
+  paste([
+    new File([new Uint8Array(4 * 1024 * 1024 + 1)], "large.png", {
+      type: "image/png",
+    }),
+  ]);
+  expect(screen.getByRole("alert").textContent).toContain(
+    "Each image must be at most 4 MiB.",
+  );
+  expect(ticketRequest).not.toHaveBeenCalled();
+});
+
+it("leaves paste to the textarea when the workspace denies uploads", () => {
+  const image = new File(["x"], "image.png", { type: "image/png" });
+  ticketRequest.mockClear();
+  can.mockReturnValue(false);
+  try {
+    const input = mount(vi.fn());
+    expect(
+      fireEvent.paste(input, {
+        clipboardData: { files: [image], getData: () => "" },
+      }),
+    ).toBe(true);
+    expect(ticketRequest).not.toHaveBeenCalled();
+  } finally {
+    can.mockReturnValue(true);
+  }
 });
 
 it("leaves Escape to the IME before handling Stop", () => {

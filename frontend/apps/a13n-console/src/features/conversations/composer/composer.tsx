@@ -11,6 +11,7 @@ import {
   type Schema,
 } from "../../../shared/api";
 import { ErrorNotice } from "../../../shared/feedback";
+import { previewFormat } from "../files/preview-data";
 import { AttachmentChip } from "../transcript/attachment";
 import { AttachDialog } from "./attach-dialog";
 import styles from "./composer.module.css";
@@ -19,6 +20,23 @@ import styles from "./composer.module.css";
 interface Attachment {
   part: Schema["AssetPart"] | Schema["UrlPart"];
   label: string;
+  image?: File;
+}
+
+type UploadSelection = { file: File; key: string };
+
+function clipboardImages(data: DataTransfer) {
+  const images = Array.from(data.files).filter((file) =>
+    file.type.startsWith("image/"),
+  );
+  if (images.length) return images;
+  return Array.from(data.items).flatMap((item) => {
+    const file =
+      item.kind === "file" &&
+      item.type.startsWith("image/") &&
+      item.getAsFile();
+    return file ? [file] : [];
+  });
 }
 
 /**
@@ -64,7 +82,7 @@ export function Composer({
   agentName?: string;
   textInput?: boolean;
   attachmentsEnabled?: boolean;
-  /** When present, the attachment picker accepts only these image types. */
+  /** When present, uploads accept only these image types. */
   imageTypes?: readonly string[];
   imageLimit?: number;
   /** Option chips shown beside the attachment control. */
@@ -83,7 +101,7 @@ export function Composer({
 }) {
   const { t } = useTranslation(),
     client = useClient(),
-    { workspace } = useWorkspace();
+    { workspace, can } = useWorkspace();
   const [text, setText] = useState(
     initial?.content
       .flatMap((part) => (part.type === "text" ? [part.text] : []))
@@ -120,33 +138,55 @@ export function Composer({
     return json ? JSON.stringify(json.value, null, 2) : "";
   });
   const structured = attachmentsEnabled && !imageTypes ? structuredDraft : "";
-  const [key, setKey] = useState(crypto.randomUUID()),
-    [uploadFile, setUploadFile] = useState<{ file: File; key: string }>();
+  const [key, setKey] = useState(crypto.randomUUID());
+  const [pendingUploads, setPendingUploads] = useState<UploadSelection[]>([]);
   const [attachmentError, setAttachmentError] = useState("");
   const changed = () => setKey(crypto.randomUUID());
   const upload = useMutation({
-    mutationFn: async (selection: { file: File; key: string }) => {
-      const upload = await createUpload(
-        client,
-        workspace.id,
-        selection.file,
-        selection.key,
-      );
-      // One asset per upload: repeating the call returns the asset it created.
-      return data(
-        await client.workspace(workspace.id).POST("/api/v1/assets", {
-          body: { upload_id: upload.upload_id, name: upload.filename },
-        }),
-      );
-    },
-    onSuccess: (asset) => {
-      attach({
-        part: { type: "asset", asset_id: asset.id },
-        label: asset.name,
-      });
-      setUploadFile(undefined);
+    mutationFn: async (selections: UploadSelection[]) => {
+      for (const [index, { file, key }] of selections.entries()) {
+        // Retrying starts at the failed file and reuses its upload key.
+        setPendingUploads(selections.slice(index));
+        const uploaded = await createUpload(client, workspace.id, file, key);
+        const asset = data(
+          await client.workspace(workspace.id).POST("/api/v1/assets", {
+            body: { upload_id: uploaded.upload_id, name: uploaded.filename },
+          }),
+        );
+        attach({
+          part: { type: "asset", asset_id: asset.id },
+          label: asset.name,
+          image:
+            previewFormat({ name: file.name, content_type: file.type })
+              ?.kind === "image"
+              ? file
+              : undefined,
+        });
+      }
+      setPendingUploads([]);
     },
   });
+  function uploadFiles(selections: UploadSelection[]) {
+    if (!canUpload) return;
+    setAttachmentError("");
+    if (imageTypes) {
+      if (attachments.length + selections.length > imageLimit) {
+        setAttachmentError(
+          t("Image limit per message: {{limit}}.", { limit: imageLimit }),
+        );
+        return;
+      }
+      if (selections.some(({ file }) => !imageTypes.includes(file.type))) {
+        setAttachmentError(t("Choose a supported image type."));
+        return;
+      }
+      if (selections.some(({ file }) => file.size > 4 * 1024 * 1024)) {
+        setAttachmentError(t("Each image must be at most 4 MiB."));
+        return;
+      }
+    }
+    upload.mutate(selections);
+  }
   const mutation = useMutation({
     mutationFn: async () => {
       let structuredContent: Schema["JsonValue"] | undefined;
@@ -179,6 +219,9 @@ export function Composer({
     onSuccess: (submitted) => {
       if (submitted === false) return;
       setText("");
+      setAttachmentError("");
+      setPendingUploads([]);
+      upload.reset();
       if (attachmentsEnabled) {
         setAttachments([]);
         setStructured("");
@@ -191,6 +234,7 @@ export function Composer({
     changed();
   }
   const busy = mutation.isPending || upload.isPending;
+  const canUpload = attachmentsEnabled && can("run") && !disabled && !busy;
   const action = label ?? t("Send");
   const empty =
     (!textInput || !text.trim()) && !attachments.length && !structured.trim();
@@ -207,7 +251,10 @@ export function Composer({
         else if (!empty || !primaryAction) mutation.mutate();
       }}
     >
-      <fieldset disabled={disabled || busy} className={styles.fields}>
+      <fieldset
+        disabled={disabled || mutation.isPending}
+        className={styles.fields}
+      >
         {reference}
         {textInput && (
           <Textarea
@@ -227,6 +274,17 @@ export function Composer({
             onChange={(event) => {
               setText(event.target.value);
               changed();
+            }}
+            onPaste={(event) => {
+              if (!canUpload) return;
+              const images = clipboardImages(event.clipboardData);
+              if (!images.length) return;
+              // Let the textarea insert any accompanying plain text at the caret.
+              if (!event.clipboardData.getData("text/plain"))
+                event.preventDefault();
+              uploadFiles(
+                images.map((file) => ({ file, key: crypto.randomUUID() })),
+              );
             }}
             onKeyDown={(event) => {
               if (
@@ -255,8 +313,13 @@ export function Composer({
           <div className={styles.attachments}>
             {attachments.map((attachment, index) => (
               <AttachmentChip
-                key={index}
+                key={
+                  attachment.image && attachment.part.type === "asset"
+                    ? attachment.part.asset_id
+                    : index
+                }
                 label={attachment.label}
+                image={attachment.image}
                 actions={
                   <Button
                     type="button"
@@ -294,28 +357,15 @@ export function Composer({
             }}
             onAttach={attach}
             onUpload={(file) => {
-              setAttachmentError("");
-              if (file && imageTypes) {
-                if (attachments.length >= imageLimit) return;
-                if (!imageTypes.includes(file.type)) {
-                  setAttachmentError(t("Choose a supported image type."));
-                  return;
-                }
-                if (file.size > 4 * 1024 * 1024) {
-                  setAttachmentError(t("Each image must be at most 4 MiB."));
-                  return;
-                }
+              if (file) uploadFiles([{ file, key: crypto.randomUUID() }]);
+              else {
+                setPendingUploads([]);
+                setAttachmentError("");
+                upload.reset();
               }
-              if (!file) {
-                setUploadFile(undefined);
-                return;
-              }
-              const selection = { file, key: crypto.randomUUID() };
-              setUploadFile(selection);
-              upload.mutate(selection);
             }}
             uploading={upload.isPending}
-            uploadedFile={uploadFile?.file}
+            uploadedFile={pendingUploads[0]?.file}
           />
           {options}
         </div>
@@ -371,10 +421,17 @@ export function Composer({
           )}
         </div>
       )}
+      {attachmentError && (
+        <p role="alert" className="text-sm text-destructive">
+          {attachmentError}
+        </p>
+      )}
       <ErrorNotice error={mutation.error} />
       <ErrorNotice
         error={upload.error}
-        retry={uploadFile ? () => upload.mutate(uploadFile) : undefined}
+        retry={
+          pendingUploads.length ? () => uploadFiles(pendingUploads) : undefined
+        }
       />
     </form>
   );
