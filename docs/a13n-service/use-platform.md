@@ -24,6 +24,8 @@ To change the display language, open your user menu and select **Language → Di
 3. Read the streamed reply. Tool calls and reasoning can appear alongside it.
 4. Follow up with `Make the first step more specific.` The same thread retains the discussion history.
 
+While the agent is working, you can send guidance for the current run or open **Run options** beside the attachment button to prepare your next run. After the current run finishes, send a follow-up to use those settings.
+
 To return later, open **Sessions** and select **Continue thread**. When a session has several possible main threads, choose one; searching by thread ID opens that exact target. Use Chat to continue the conversation and Debug to inspect execution.
 
 ### Talk to an agent
