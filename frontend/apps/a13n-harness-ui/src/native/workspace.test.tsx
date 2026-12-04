@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { createPortal } from "react-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   useContext,
@@ -88,12 +89,19 @@ vi.mock("./file-view", () => ({
   FileView: ({
     path,
     lineJump,
+    toolbarHost,
+    detailsHost,
   }: {
     path: string;
     lineJump?: { line: number };
+    toolbarHost?: HTMLElement | null;
+    detailsHost?: HTMLElement | null;
   }) => (
     <>
       <p>Editor {path}</p>
+      {toolbarHost &&
+        createPortal(<button>File toolbar action</button>, toolbarHost)}
+      {detailsHost && createPortal(<button>File details</button>, detailsHost)}
       {lineJump && <p>Jump to line {lineJump.line}</p>}
     </>
   ),
@@ -1563,6 +1571,9 @@ it.each(["file", "diff"])(
     );
     await screen.findByText("Repository /other-repository - Diff");
     expect(screen.queryByText("Editor /native/first.txt")).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "File toolbar action" }),
+    ).toBeNull();
     expect(screen.queryByText("Patch first.txt")).toBeNull();
     await waitFor(() =>
       expect(focus).toHaveBeenLastCalledWith({
@@ -1913,9 +1924,17 @@ it("switching configured roots from a file view returns to the selected folder i
     ["/native", "/second-root"],
   );
   await screen.findByText("Editor /native/first.txt");
+  const action = screen.getByRole("button", { name: "File toolbar action" });
+  const details = screen.getByRole("button", { name: "File details" });
+  const header = action.closest("header");
+  expect(header).not.toBeNull();
+  expect(details.closest("header")).toBe(header);
+  expect(details.parentElement).not.toBe(action.parentElement);
+  expect(Array.from(header!.querySelectorAll("button")).at(-1)).toBe(details);
   await chooseWorkingFolder("second-root");
   await screen.findByText("Folder /second-root");
   expect(screen.queryByText("Editor /native/first.txt")).toBeNull();
+  expect(screen.queryByRole("button", { name: "File details" })).toBeNull();
   expect(
     screen.queryByRole("navigation", { name: "Current folder" }),
   ).not.toBeNull();

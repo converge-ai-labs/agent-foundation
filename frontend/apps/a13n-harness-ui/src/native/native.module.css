@@ -119,15 +119,21 @@
   flex-direction: column;
 }
 .page,
-.editorPage {
+.filePane,
+.changesDiffPane {
   flex: 1;
   min-width: 0;
   min-height: 0;
-  padding: 16px 24px;
   overflow: auto;
 }
-.editorPage {
-  /* Keep positioned preview descendants inside the file's scroll container. */
+.page {
+  padding: 16px 24px;
+}
+.filePane:has(.fileEditor:not([hidden])) {
+  scrollbar-gutter: auto;
+}
+.filePane,
+.changesDiffPane {
   position: relative;
   display: flex;
   flex-direction: column;
@@ -160,9 +166,8 @@
   width: 100%;
   padding: 32px clamp(24px, 5vw, 64px) 48px;
 }
-/* The drawer keeps one 12px content inset on every row: header and tab
-   controls sit 4px in so their ghost padding lands on the same line, and
-   the editor page trades 6px of padding for its stable scrollbar gutter. */
+/* Header and tab controls sit 4px in so their ghost padding aligns with
+   the drawer’s 12px content inset. */
 .pane {
   view-transition-name: harness-panel;
   grid-column: 1;
@@ -408,8 +413,10 @@
 .pane > .paneBody {
   margin: 0 12px;
 }
-.pane .editorPage {
-  padding: 12px 8px 12px 12px;
+.pane > .location:has(+ .filePane) {
+  margin-inline: 0;
+  padding-inline: 12px;
+  border-bottom: 1px solid var(--a13n-border-soft);
 }
 .terminalPane {
   overflow: hidden;
@@ -565,11 +572,23 @@
 .fileToolbar > .actions {
   margin-left: auto;
 }
+.fileHeaderActions .fileToolbar {
+  gap: 4px;
+}
+.previewStage .fileToolbar {
+  padding: 4px 12px;
+  border-bottom: 1px solid var(--a13n-border-soft);
+}
 .fileHeaderActions,
 .fileHeaderActions .actions {
   display: flex;
   align-items: center;
   gap: 2px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.fileActionsHost {
+  min-width: 0;
 }
 @media (pointer: fine) {
   .pane > .paneHeader .fileHeaderActions button[data-size^="icon"] {
@@ -736,9 +755,29 @@
   min-height: min-content;
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  padding: 0;
   min-width: 0;
+}
+.previewStage:has(.fileEditor:not([hidden])),
+.file:has(> .fileEditor:not([hidden])) {
+  flex: 1 1 0;
+  min-height: 0;
+}
+.fileNotices:not(:empty) {
+  display: grid;
+  flex: none;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--a13n-border-soft);
+}
+.filePreview {
+  flex: 1 0 auto;
+  display: flex;
+  flex-direction: column;
+  padding: 12px;
+  min-width: 0;
+}
+.filePreview > p {
+  margin: 0;
 }
 .unsupportedPreview {
   flex: 1 0 auto;
@@ -815,7 +854,7 @@
   min-height: calc(100% - 48px);
   pointer-events: none;
 }
-.diffHeaderHost {
+.paneActionHost {
   display: inline-flex;
   align-items: center;
 }
@@ -954,29 +993,11 @@
 .changesSidebar[hidden] {
   display: none;
 }
-.pane .changesDiffPane {
-  padding: 0;
+.changesDiffPane {
   overflow: hidden;
 }
 .changesPicker {
   padding-top: 0;
-}
-.fileFooter {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-.editorStatus {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-left: auto;
-  color: var(--a13n-secondary);
-  font-variant-numeric: tabular-nums;
 }
 .shortcuts {
   display: flex;
@@ -1001,36 +1022,48 @@
 .path small {
   display: block;
 }
-.editor {
-  border: 1px solid var(--a13n-border);
-  border-radius: var(--a13n-radius-group);
-  background: var(--a13n-surface);
-  flex: 0 0 auto;
+.fileEditor {
+  flex: 1;
   min-width: 0;
-  overflow: hidden;
+  min-height: 0;
+  background: var(--a13n-surface);
 }
-.editor[hidden] {
+.fileEditor[hidden],
+.filePreview[hidden] {
   display: none;
+}
+.fileEditor :global(.cm-editor) {
+  height: 100%;
+}
+.fileEditor :global(.cm-editor) :global(.cm-scroller) {
+  max-height: none;
+}
+.fileEditor :global(.cm-lineNumbers) :global(.cm-gutterElement) {
+  min-width: calc(5ch + 16px);
+  padding: 0 8px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.fileEditor :global(.cm-editor):has(:global(.cm-content:focus-visible)) {
+  outline: 1px solid var(--a13n-signal);
+  outline-offset: -1px;
 }
 .markdownPreview {
   min-width: 0;
-  padding: 8px 12px 24px;
+  padding-block: 8px 12px;
   width: 100%;
-  max-width: 744px;
+  max-width: 720px;
   margin-inline: auto;
-}
-.file > :not(.editor, .markdownPreview) {
-  flex-shrink: 0;
 }
 .notice {
   padding: 12px;
+  overflow-wrap: anywhere;
   background: var(--a13n-surface);
   border-radius: 6px;
   display: grid;
   gap: 12px;
   font-size: var(--a13n-text-body);
 }
-.notice details,
 .metadata,
 .repo details {
   font-size: var(--a13n-text-body);
@@ -1040,21 +1073,31 @@
   margin: 0 0 4px;
   color: var(--a13n-secondary);
 }
-.notice summary,
 .metadata summary,
 .repo summary {
   cursor: pointer;
   color: var(--a13n-secondary);
   padding: 4px 0;
 }
-.compactCapture {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 32px;
+.fileDetailsCard {
+  width: min(360px, calc(100vw - 24px));
+  font-size: var(--a13n-text-body);
+  overflow-wrap: anywhere;
 }
-.compactCapture small {
+.fileDetailsBody {
+  display: grid;
+  gap: 8px;
+}
+.fileDetailsBody p {
+  margin: 0;
+  line-height: 1.5;
   color: var(--a13n-secondary);
+}
+.fileDetailsBody .fileDetailsPath {
+  font-family: var(--a13n-mono);
+  font-size: calc(var(--a13n-text-body) * 12 / 14);
+  color: var(--a13n-text);
+  user-select: text;
 }
 .empty {
   padding: 16px 4px;
@@ -1166,7 +1209,6 @@
 }
 @media (max-width: 760px) {
   .page,
-  .editorPage,
   .documentPage {
     padding: 16px;
   }
@@ -1480,14 +1522,14 @@
     outline-offset: -1px;
   }
 }
-.diffCaptureAction {
+.captureAction {
   display: inline-flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 4px;
   min-width: 0;
 }
-.diffCaptureFeedback {
+.captureFeedback {
   color: var(--a13n-secondary);
   overflow-wrap: anywhere;
 }
@@ -1507,12 +1549,41 @@
   color: var(--a13n-text);
   box-shadow: var(--a13n-shadow-floating);
 }
+:global(.cm-editor) :global(.cm-tooltip).selectionTooltip {
+  z-index: 2;
+  display: inline-flex;
+  border: 0;
+  background: transparent;
+}
+.selectionTooltip .captureAction > button {
+  border: 1px solid var(--a13n-border);
+  background: var(--a13n-elevated);
+  box-shadow: var(--a13n-shadow);
+}
+.selectionTooltip .captureAction > button:not([data-loading]) {
+  color: var(--a13n-secondary);
+}
+.selectionTooltip .captureAction > button:enabled:hover {
+  color: var(--a13n-text);
+}
+.selectionTooltip .captureAction > button:focus-visible {
+  outline: 1px solid var(--a13n-signal);
+  outline-offset: 1px;
+}
+.captureLabel {
+  display: grid;
+}
+.captureLabel > span {
+  grid-area: 1 / 1;
+}
+.captureLabel > [aria-hidden="true"] {
+  visibility: hidden;
+}
 .diffSelectionTooltip small {
   flex-basis: 100%;
   padding-inline: 6px;
   color: var(--a13n-secondary);
 }
-
 .patchEditor,
 .diffSummary {
   color-scheme: light;

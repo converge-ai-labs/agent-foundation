@@ -36,7 +36,7 @@ import { result } from "../transport/client";
 import { useTransport } from "../transport/context";
 import { ErrorNotice } from "../shell/ui";
 import { DebugOnly } from "../shell/debug";
-import { DiffCaptureAction } from "./capture";
+import { CaptureAction } from "./capture";
 import {
   Changes,
   DiffFileIdentity,
@@ -883,7 +883,7 @@ function DiffCard({
             </Button>
           )}
           {value && patch && (
-            <DiffCaptureAction
+            <CaptureAction
               source={{ diff: value }}
               threadId={threadId}
               disabled={disabled}

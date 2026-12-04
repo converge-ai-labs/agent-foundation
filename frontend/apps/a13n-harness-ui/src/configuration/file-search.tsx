@@ -1,10 +1,11 @@
 import { useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
-import { type EditorView, runScopeHandlers } from "@codemirror/view";
+import { getDialog, type EditorView, runScopeHandlers } from "@codemirror/view";
 import {
   SearchQuery,
   closeSearchPanel,
   findNext,
   findPrevious,
+  gotoLine,
   selectMatches,
   setSearchQuery,
 } from "@codemirror/search";
@@ -39,6 +40,7 @@ export function FileSearch({
 }) {
   const { t } = useTranslation();
   const field = useRef<HTMLInputElement>(null);
+  const lineJumpRequested = useRef(false);
   const doc = view.state.doc;
   const hits = useMemo(() => {
     const matches: { from: number; to: number }[] = [];
@@ -138,7 +140,18 @@ export function FileSearch({
               {hits.length > 999 ? "999+" : hits.length}
             </span>
           )}
-          <Menu>
+          <Menu
+            onOpenChange={(open) => {
+              if (open) lineJumpRequested.current = false;
+            }}
+            onOpenChangeComplete={(open) => {
+              if (open || !lineJumpRequested.current) return;
+              gotoLine(view);
+              getDialog(view, "cm-goto-line")
+                ?.dom.querySelector("input")
+                ?.focus();
+            }}
+          >
             <MenuTrigger
               render={
                 <Button
@@ -158,7 +171,10 @@ export function FileSearch({
             >
               <SlidersHorizontal />
             </MenuTrigger>
-            <MenuPopup align="end">
+            <MenuPopup
+              align="end"
+              finalFocus={() => !lineJumpRequested.current}
+            >
               {(
                 [
                   ["caseSensitive", "Match case"],
@@ -180,6 +196,13 @@ export function FileSearch({
                 onClick={() => selectMatches(view)}
               >
                 {t("Select all matches")}
+              </MenuItem>
+              <MenuItem
+                onClick={() => {
+                  lineJumpRequested.current = true;
+                }}
+              >
+                {t("Go to line")}
               </MenuItem>
             </MenuPopup>
           </Menu>

@@ -27,10 +27,6 @@ vi.mock("../configuration/editor", () => ({
     <textarea aria-label={label} value={value} readOnly />
   ),
 }));
-vi.mock("./capture", () => ({
-  CaptureContext: () => null,
-  downloadBlob: vi.fn(),
-}));
 vi.mock("./file-transfer", async (actual) => ({
   ...(await actual<typeof import("./file-transfer")>()),
   downloadFile: vi.fn(),

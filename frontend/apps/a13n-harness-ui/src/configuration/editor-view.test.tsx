@@ -7,6 +7,7 @@ import {
   render,
   screen,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { EditorView } from "codemirror";
 import { history, undo, undoDepth } from "@codemirror/commands";
 import { Transaction } from "@codemirror/state";
@@ -262,4 +263,27 @@ it("keeps Find inside the file editor and refocuses its existing search field", 
   } finally {
     window.removeEventListener("keydown", fallback);
   }
+});
+
+it("hands focus from Search options to Go to line and jumps on submission", async () => {
+  const user = userEvent.setup();
+  render(
+    <SourceEditor
+      value={"first\nsecond\n"}
+      filename="example.txt"
+      label="File source"
+    />,
+  );
+  const source = screen.getByLabelText("File source");
+  act(() => source.focus());
+  await user.keyboard("{Control>}f{/Control}");
+  await user.click(screen.getByRole("button", { name: "Search options" }));
+  await user.click(await screen.findByRole("menuitem", { name: "Go to line" }));
+  const line = await screen.findByRole("textbox", { name: "Go to line:" });
+  expect(screen.queryByRole("menu")).toBeNull();
+  expect(document.activeElement).toBe(line);
+  await user.clear(line);
+  await user.type(line, "2{Enter}");
+  expect(EditorView.findFromDOM(source)?.state.selection.main.head).toBe(6);
+  expect(document.activeElement).toBe(source);
 });
