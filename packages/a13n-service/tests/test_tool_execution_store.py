@@ -33,6 +33,7 @@ from a13n_service.runs.tool_executions.cleanup import prune, reconcile
 from a13n_service.runs.tool_executions.delivery import tool_results
 from a13n_service.runs.tool_executions.state import SharedCodeActState
 from a13n_service.runs.tool_executions.store import ORIGIN, Store
+from pydantic import JsonValue
 from pydantic_ai import BinaryContent, ToolReturn
 from sqlalchemy import func, select, update
 
@@ -408,6 +409,33 @@ async def test_shared_codeact_late_writes_and_fresh_snapshot_do_not_overwrite_ea
     assert "seed" not in (await b.snapshot()).values
 
 
+async def test_codeact_load_tracks_committed_values_across_owners(service, scripted_model, runs_kit):
+    _, lease = await _origin(service, scripted_model, runs_kit)
+    writer, reader = (SharedCodeActState(service.runtime.storage, lease.thread_id) for _ in range(2))
+    for owner in (writer, reader):
+        await owner.initialize(lease.thread_id, CodeActStoredValues())
+    config = CodeActConfig()
+    value: list[JsonValue] = [1]
+    await writer.store("orders", value, config)
+    value.append(2)
+    assert await writer.load("orders") == [1]
+    loaded = await reader.load("orders")
+    assert isinstance(loaded, list)
+    loaded.append(3)
+    assert await reader.load("orders") == [1]
+    await writer.store("orders", None, config)
+    assert await reader.load("orders") is None
+    await reader.store("cursor", 42, config)
+    assert await writer.keys() == ["cursor", "orders"]
+    with pytest.raises(ValueError, match="max_state_entries"):
+        await writer.store("excess", 1, CodeActConfig(max_state_entries=1))
+    assert await writer.keys() == ["cursor", "orders"]
+    assert await writer.forget("orders")
+    assert await reader.keys() == ["cursor"]
+    with pytest.raises(KeyError):
+        await reader.load("orders")
+
+
 def test_native_payload_preserves_media_order_and_spill_bytes():
     record = _record(SimpleNamespace(thread_id="thread"))
     image = BinaryContent(data=b"\x89PNG\xff", media_type="image/png")
@@ -620,7 +648,7 @@ async def test_whole_codeact_continues_nested_dispatch_after_origin_seals(
             "saved = await memory_file_create(memory='team', path='late.md', content='After the Run')\n"
             f"agents = await {read_name}()\n"
             "await store(key='late', value={'first': first, 'saved': saved, 'agents': agents})\n"
-            "'program completed'"
+            "'program completed' if (await load(key='late'))['first'] else 'missing result'"
         )
         scripted_model.call("run_code", {"code": code}, call_id="whole-program")
         scripted_model.say("Program retained")
