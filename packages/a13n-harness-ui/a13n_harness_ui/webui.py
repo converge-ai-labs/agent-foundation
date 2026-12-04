@@ -2255,8 +2255,10 @@ def create_webui(
         return await app().respond_acp_preset_auth_input(request_id, await _document(request, McpInputResponse))
 
     @server.get("/api/acp-agents/{agent_id}/options", response_model=AcpOptionsPreview)
-    async def acp_agent_options(agent_id: str, project_id: str | None = None) -> AcpOptionsPreview:
-        return await app().acp_agent_options(agent_id, project_id)
+    async def acp_agent_options(
+        agent_id: str, project_id: str | None = None, coordinator_thread_id: str | None = None
+    ) -> AcpOptionsPreview:
+        return await app().acp_agent_options(agent_id, project_id, coordinator_thread_id=coordinator_thread_id)
 
     @server.post(
         "/api/acp-agents/{agent_id}/options",
@@ -2264,9 +2266,14 @@ def create_webui(
         openapi_extra=_body(AcpOptionPreviewChange),
     )
     async def preview_acp_agent_options(
-        agent_id: str, request: Request, project_id: str | None = None
+        agent_id: str, request: Request, project_id: str | None = None, coordinator_thread_id: str | None = None
     ) -> AcpOptionsPreview:
-        return await app().acp_agent_options(agent_id, project_id, await _document(request, AcpOptionPreviewChange))
+        return await app().acp_agent_options(
+            agent_id,
+            project_id,
+            await _document(request, AcpOptionPreviewChange),
+            coordinator_thread_id=coordinator_thread_id,
+        )
 
     @server.post("/api/acp-agents/{agent_id}/auth", response_model=AcpAuthStatus, openapi_extra=_body(AcpAuthRequest))
     async def acp_auth(agent_id: str, request: Request) -> AcpAuthStatus:
@@ -2324,14 +2331,21 @@ def create_webui(
         response_model=ThreadConfigurationResolution,
         openapi_extra=_body(NewThreadDefaults),
     )
-    async def explain_creation(request: Request) -> ThreadConfigurationResolution:
-        return await app().explain_thread_configuration(defaults=await _document(request, NewThreadDefaults))
+    async def explain_creation(
+        request: Request, coordinator_thread_id: str | None = None
+    ) -> ThreadConfigurationResolution:
+        return await app().explain_thread_configuration(
+            defaults=await _document(request, NewThreadDefaults), coordinator_thread_id=coordinator_thread_id
+        )
 
     @server.post("/api/threads/skills-preview", response_model=SkillCatalogView, openapi_extra=_body(NewThreadDefaults))
-    async def preview_skills(request: Request, coordinator: bool = False) -> SkillCatalogView:
+    async def preview_skills(
+        request: Request, coordinator: bool = False, coordinator_thread_id: str | None = None
+    ) -> SkillCatalogView:
         return await app().skill_catalog(
             defaults=await _document(request, NewThreadDefaults),
             coordinator=coordinator,
+            coordinator_thread_id=coordinator_thread_id,
         )
 
     @server.get("/api/threads/{thread_id}/skills", response_model=SkillCatalogView)

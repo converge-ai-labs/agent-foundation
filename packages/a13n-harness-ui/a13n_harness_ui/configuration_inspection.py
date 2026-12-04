@@ -121,6 +121,8 @@ def captured_configuration(composition_id: str, value: ResolvedRunComposition) -
 
 class ThreadConfigurationInspection(SurfaceModel):
     thread_id: str
+    coordinator_thread_id: str | None = None
+    working_directories_available: bool = True
     next_run: ThreadConfigurationResolution
     next_generation_digest: str | None
     next_model_id: str | None

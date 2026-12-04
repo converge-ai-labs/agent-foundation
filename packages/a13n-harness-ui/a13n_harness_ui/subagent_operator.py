@@ -1208,6 +1208,11 @@ class HarnessUiSubagentOperator(SubagentOperator):
         parent = await self._store.threads.get(previous.parent_thread_id)
         child = await self._require_child_thread(previous)
         source = await self._configurations.current()
+        owner_version = retained.scope.composition.coordinator_configuration_version
+        owner = None
+        if owner_version is not None:
+            owner_id = retained.scope.composition.coordinator_thread_id
+            owner = await self._store.threads.get(owner_id) if owner_id is not None else None
         # Automatic continuation uses the admitted delegation ceiling. Changed
         # authority requires an explicit parent resume with a newly resolved plan.
         if (
@@ -1215,6 +1220,7 @@ class HarnessUiSubagentOperator(SubagentOperator):
             or parent.archived
             or parent.configuration.version != retained.scope.composition.thread_configuration_version
             or child.configuration.version != retained.configuration_version
+            or (owner.configuration.version if owner is not None else None) != owner_version
             or source is None
             or source.source_digest != retained.scope.composition.generation_digest
         ):
@@ -1230,6 +1236,7 @@ class HarnessUiSubagentOperator(SubagentOperator):
                 automatic_completion=ChildCompletionGuard(
                     generation_digest=retained.scope.composition.generation_digest,
                     parent_configuration_version=retained.scope.composition.thread_configuration_version,
+                    coordinator_configuration_version=owner_version,
                     child_configuration_version=retained.configuration_version,
                 ),
             )

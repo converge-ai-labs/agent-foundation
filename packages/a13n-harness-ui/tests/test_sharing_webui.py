@@ -742,7 +742,7 @@ async def test_project_guest_cannot_discover_or_focus_hidden_or_visible_app_thre
         child = await app._store.threads.create(
             thread_id=f"thread_{uuid4().hex}",
             parent_thread_id=private[0].thread_id,
-            configuration=record.configuration,
+            configuration=record.configuration.model_copy(update={"working_directory_mode": "custom"}),
             initial_state=record.initial_state,
         )
         created = await app.sharing.create(ShareCreate(scope="project", target_id="project-main"))

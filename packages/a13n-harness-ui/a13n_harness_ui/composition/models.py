@@ -331,6 +331,7 @@ class ResolvedRunComposition(CompositionModel):
     generation_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
     thread_id: str = Field(min_length=1, max_length=80)
     thread_configuration_version: int = Field(ge=1)
+    coordinator_configuration_version: int | None = Field(default=None, ge=1)
     project_id: str | None = Field(default=None, min_length=1, max_length=128)
     project_roots: tuple[str, ...] = Field(default=(), max_length=64)
     memory_organization: bool = Field(default=False, exclude_if=lambda value: not value)

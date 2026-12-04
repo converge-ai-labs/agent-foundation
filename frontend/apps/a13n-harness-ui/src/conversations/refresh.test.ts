@@ -57,6 +57,7 @@ it("coalesces summary and focused transitions, without refetching saved data or 
     "usage",
     "context-usage",
     "acp-options",
+    "skills",
     "history",
     "tasks",
     "children",
@@ -83,6 +84,7 @@ it("coalesces summary and focused transitions, without refetching saved data or 
   refreshThread(client, "one", "checkpoint");
   await vi.advanceTimersByTimeAsync(200);
   expect(reads.get("configuration")).toHaveBeenCalledTimes(3);
+  expect(reads.get("skills")).toHaveBeenCalledTimes(3);
   expect(reads.get("operation")).toHaveBeenCalledTimes(2);
   expect(reads.get("decisions")).toHaveBeenCalledTimes(2);
   expect(reads.get("mcp-inputs")).toHaveBeenCalledTimes(3);

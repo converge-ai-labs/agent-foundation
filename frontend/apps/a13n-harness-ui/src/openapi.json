@@ -6211,6 +6211,22 @@
               ],
               "title": "Project Id"
             }
+          },
+          {
+            "name": "coordinator_thread_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Coordinator Thread Id"
+            }
           }
         ],
         "responses": {
@@ -6263,6 +6279,22 @@
                 }
               ],
               "title": "Project Id"
+            }
+          },
+          {
+            "name": "coordinator_thread_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Coordinator Thread Id"
             }
           }
         ],
@@ -6646,16 +6678,24 @@
       "post": {
         "summary": "Explain Creation",
         "operationId": "explain_creation_api_threads_configuration_preview_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/NewThreadDefaults"
-              }
+        "parameters": [
+          {
+            "name": "coordinator_thread_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Coordinator Thread Id"
             }
-          },
-          "required": true
-        },
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -6664,6 +6704,26 @@
                 "schema": {
                   "$ref": "#/components/schemas/ThreadConfigurationResolution"
                 }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewThreadDefaults"
               }
             }
           }
@@ -6683,6 +6743,22 @@
               "type": "boolean",
               "default": false,
               "title": "Coordinator"
+            }
+          },
+          {
+            "name": "coordinator_thread_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Coordinator Thread Id"
             }
           }
         ],
@@ -16544,6 +16620,7 @@
             "enum": [
               "explicit",
               "project",
+              "coordinator",
               "agent",
               "global",
               "builtin",
@@ -16556,6 +16633,7 @@
             "enum": [
               "explicit",
               "project",
+              "coordinator",
               "agent",
               "global",
               "builtin",
@@ -16568,6 +16646,7 @@
             "enum": [
               "explicit",
               "project",
+              "coordinator",
               "agent",
               "global",
               "builtin",
@@ -16581,6 +16660,7 @@
             "enum": [
               "explicit",
               "project",
+              "coordinator",
               "agent",
               "global",
               "builtin",
@@ -16594,6 +16674,7 @@
             "enum": [
               "explicit",
               "project",
+              "coordinator",
               "agent",
               "global",
               "builtin",
@@ -16606,6 +16687,7 @@
             "enum": [
               "explicit",
               "project",
+              "coordinator",
               "agent",
               "global",
               "builtin",
@@ -16619,6 +16701,7 @@
             "enum": [
               "explicit",
               "project",
+              "coordinator",
               "agent",
               "global",
               "builtin",
@@ -16632,6 +16715,7 @@
             "enum": [
               "explicit",
               "project",
+              "coordinator",
               "agent",
               "global",
               "builtin",
@@ -16644,6 +16728,7 @@
             "enum": [
               "explicit",
               "project",
+              "coordinator",
               "agent",
               "global",
               "builtin",
@@ -16656,6 +16741,7 @@
             "enum": [
               "explicit",
               "project",
+              "coordinator",
               "agent",
               "global",
               "builtin",
@@ -25000,6 +25086,22 @@
               }
             ]
           },
+          "working_directory_mode": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "custom",
+                  "project",
+                  "coordinator"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Working Directory Mode"
+          },
           "default_model_id": {
             "anyOf": [
               {
@@ -25134,10 +25236,10 @@
             "$ref": "#/components/schemas/ProjectDefaultsPatch"
           },
           "current": {
-            "$ref": "#/components/schemas/ThreadConfiguration"
+            "$ref": "#/components/schemas/ResolvedThreadConfiguration"
           },
           "replacement": {
-            "$ref": "#/components/schemas/ThreadConfiguration"
+            "$ref": "#/components/schemas/ResolvedThreadConfiguration"
           }
         },
         "additionalProperties": false,
@@ -25537,6 +25639,118 @@
           "code"
         ],
         "title": "ResetResult"
+      },
+      "ResolvedThreadConfiguration": {
+        "properties": {
+          "local_roots": {
+            "$ref": "#/components/schemas/LocalRoots",
+            "default": []
+          },
+          "environment_bindings": {
+            "items": {
+              "$ref": "#/components/schemas/EnvironmentBindingSelection"
+            },
+            "type": "array",
+            "maxItems": 64,
+            "title": "Environment Bindings",
+            "default": []
+          },
+          "default_environment": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 63,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Environment"
+          },
+          "working_directory_mode": {
+            "type": "string",
+            "enum": [
+              "custom",
+              "project",
+              "coordinator"
+            ],
+            "title": "Working Directory Mode",
+            "default": "custom"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Version"
+          },
+          "project_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project Id"
+          },
+          "agent_source": {
+            "$ref": "#/components/schemas/AgentSource"
+          },
+          "default_model_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Model Id"
+          },
+          "environment_profile_id": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Environment Profile Id"
+          },
+          "harness_plugin_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Harness Plugin Ids",
+            "default": []
+          },
+          "environment_run_extension_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Environment Run Extension Ids",
+            "default": []
+          },
+          "mcp_server_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Mcp Server Ids",
+            "default": []
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "version",
+          "agent_source",
+          "environment_profile_id"
+        ],
+        "title": "ResolvedThreadConfiguration"
       },
       "ResourceHistory": {
         "properties": {
@@ -28971,113 +29185,27 @@
         "title": "ThreadCompletion",
         "type": "object"
       },
-      "ThreadConfiguration": {
-        "properties": {
-          "version": {
-            "type": "integer",
-            "minimum": 1.0,
-            "title": "Version"
-          },
-          "project_id": {
-            "anyOf": [
-              {
-                "type": "string",
-                "maxLength": 128,
-                "minLength": 1
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Project Id"
-          },
-          "agent_source": {
-            "$ref": "#/components/schemas/AgentSource"
-          },
-          "default_model_id": {
-            "anyOf": [
-              {
-                "type": "string",
-                "maxLength": 128,
-                "minLength": 1
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Default Model Id"
-          },
-          "local_roots": {
-            "$ref": "#/components/schemas/LocalRoots",
-            "default": []
-          },
-          "environment_profile_id": {
-            "type": "string",
-            "maxLength": 128,
-            "minLength": 1,
-            "title": "Environment Profile Id"
-          },
-          "environment_bindings": {
-            "items": {
-              "$ref": "#/components/schemas/EnvironmentBindingSelection"
-            },
-            "type": "array",
-            "maxItems": 64,
-            "title": "Environment Bindings",
-            "default": []
-          },
-          "default_environment": {
-            "anyOf": [
-              {
-                "type": "string",
-                "maxLength": 63,
-                "minLength": 1
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Default Environment"
-          },
-          "harness_plugin_ids": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array",
-            "title": "Harness Plugin Ids",
-            "default": []
-          },
-          "environment_run_extension_ids": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array",
-            "title": "Environment Run Extension Ids",
-            "default": []
-          },
-          "mcp_server_ids": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array",
-            "title": "Mcp Server Ids",
-            "default": []
-          }
-        },
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "version",
-          "agent_source",
-          "environment_profile_id"
-        ],
-        "title": "ThreadConfiguration"
-      },
       "ThreadConfigurationInspection": {
         "properties": {
           "thread_id": {
             "type": "string",
             "title": "Thread Id"
+          },
+          "coordinator_thread_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Coordinator Thread Id"
+          },
+          "working_directories_available": {
+            "type": "boolean",
+            "title": "Working Directories Available",
+            "default": true
           },
           "next_run": {
             "$ref": "#/components/schemas/ThreadConfigurationResolution"
@@ -29191,7 +29319,7 @@
       "ThreadConfigurationResolution": {
         "properties": {
           "configuration": {
-            "$ref": "#/components/schemas/ThreadConfiguration"
+            "$ref": "#/components/schemas/ResolvedThreadConfiguration"
           },
           "provenance": {
             "$ref": "#/components/schemas/ConfigurationProvenance"
@@ -29243,6 +29371,21 @@
             ],
             "default": null,
             "title": "Default Model Id"
+          },
+          "working_directory_mode": {
+            "default": "custom",
+            "enum": [
+              "custom",
+              "project",
+              "coordinator"
+            ],
+            "title": "Working Directory Mode",
+            "type": "string"
+          },
+          "working_directories_available": {
+            "default": true,
+            "title": "Working Directories Available",
+            "type": "boolean"
           },
           "local_roots": {
             "$ref": "#/components/schemas/LocalRoots",
@@ -36611,6 +36754,22 @@
               }
             ],
             "title": "Default Model Id"
+          },
+          "working_directory_mode": {
+            "anyOf": [
+              {
+                "enum": [
+                  "custom",
+                  "project",
+                  "coordinator"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Working Directory Mode"
           },
           "local_roots": {
             "anyOf": [

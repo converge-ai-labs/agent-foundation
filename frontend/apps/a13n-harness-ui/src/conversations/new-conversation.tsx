@@ -250,10 +250,16 @@ function NewConversation({
   const [preparing, setPreparing] = useState(false);
   const composerDraft = useDraft(threadId);
   const preview = useQuery({
-    queryKey: ["new-thread-preview", defaults],
+    queryKey: [
+      "new-thread-preview",
+      defaults,
+      ownerId,
+      owner.data?.thread.configuration.version,
+    ],
     queryFn: ({ signal }) =>
       result(
         transport.client.POST("/api/threads/configuration-preview", {
+          params: { query: { coordinator_thread_id: ownerId } },
           body: defaults,
           signal,
         }),
@@ -434,12 +440,16 @@ function NewConversation({
       : undefined;
   const acpEnabled = !!acpAgent && !draft.created;
   const acpProject = effective?.project_id ?? undefined;
-  const acpKey = JSON.stringify([acpAgent, acpProject]);
+  const acpKey = JSON.stringify(
+    ownerId
+      ? [acpAgent, acpProject, ownerId, effective?.local_roots?.[0]]
+      : [acpAgent, acpProject],
+  );
   const activeAcpKey = useRef(acpKey);
   activeAcpKey.current = acpKey;
   const acpParams = {
     path: { agent_id: acpAgent ?? "" },
-    query: { project_id: acpProject },
+    query: { project_id: acpProject, coordinator_thread_id: ownerId },
   };
   const savedAcp = draft.acp?.key === acpKey ? draft.acp.selection : undefined;
   const override = Object.keys(savedAcp?.values ?? {}).length
@@ -880,6 +890,15 @@ function NewConversation({
             acpCommands={acpAgent ? acp.data?.commands : undefined}
             externalAgent={!!acpAgent}
             skillDefaults={defaults}
+            skillCoordinator={
+              ownerId
+                ? {
+                    id: ownerId,
+                    configurationVersion:
+                      owner.data?.thread.configuration.version,
+                  }
+                : undefined
+            }
             prepareThread={(coordinator) => {
               if (
                 !draft.created &&

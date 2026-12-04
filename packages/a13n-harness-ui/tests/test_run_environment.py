@@ -12,7 +12,6 @@ from a13n_harness_ui.browser import Binding
 from a13n_harness_ui.composition import ResolvedRunComposition
 from a13n_harness_ui.environment_bindings import EnvironmentSelectionPatch
 from a13n_harness_ui.errors import CompositionError, RunCoordinationError
-from a13n_harness_ui.root_execution import _selection
 from a13n_harness_ui.storage import ThreadConfigurationMutation, ThreadConfigurationPatch
 from a13n_harness_ui.storage.continuations import read_continuation
 from a13n_harness_ui.surfaces import ExternalToolResult, NewThreadDefaults, RootOperationStatus, ThreadDeferredResponse
@@ -39,8 +38,10 @@ def _write_configuration(tmp_path):
 
 async def _stub_sandbox_runtime(app, thread_id, monkeypatch):
     executor = app._root_runs._executor
+    source = await app.current_configuration()
+    assert source is not None
     native = await executor._compositions.publish(
-        await app.current_configuration(), _selection(await app._threads.get(thread_id))
+        source, await executor._selection(await app._threads.get(thread_id), source)
     )
     prepare = executor._environments.prepare
     captures = []
@@ -270,8 +271,10 @@ async def test_management_state_is_published_before_execution_and_after_partial_
     ) as app:
         thread = await app.create_thread()
         executor = app._root_runs._executor
+        source = await app.current_configuration()
+        assert source is not None
         captured = await executor._compositions.publish(
-            await app.current_configuration(), _selection(await app._threads.get(thread.thread_id))
+            source, await executor._selection(await app._threads.get(thread.thread_id), source)
         )
         composition = captured.value
         profile = composition.environment_profile.model_copy(update={"provider_key": "test_managed"})
@@ -403,8 +406,10 @@ async def test_recovery_prepares_only_captured_target_without_unrelated_roots(tm
     async with open_harness_ui_app(_settings(tmp_path / "state"), configuration_path=path) as app:
         thread = await app.create_thread(defaults=NewThreadDefaults(environment_profile_id=profile))
         executor = app._root_runs._executor
+        source = await app.current_configuration()
+        assert source is not None
         published = await executor._compositions.publish(
-            await app.current_configuration(), _selection(await app._threads.get(thread.thread_id))
+            source, await executor._selection(await app._threads.get(thread.thread_id), source)
         )
         target = tmp_path / "retained"
         target.mkdir()

@@ -130,7 +130,7 @@ async def test_fork_rejects_coordinators_workers_children_and_internal_threads(t
         child = await app._store.threads.create(
             thread_id="thread_child",
             parent_thread_id=worker.thread_id,
-            configuration=source.configuration,
+            configuration=source.configuration.model_copy(update={"working_directory_mode": "custom"}),
             initial_state=source.initial_state,
         )
         memory = await app._threads.memory_thread(scope="global", project_id=None, model_id="model-main")

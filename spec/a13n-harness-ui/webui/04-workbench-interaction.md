@@ -213,6 +213,14 @@ Structured resource editors share the same draft between **Settings** and **YAML
 
 **Save** (or **Create**) and the active editor’s `Mod+S` issue the same command. Invalid fields on another tab bring that tab into view. Discarding edits requires confirmation. A newer saved source leaves the active draft intact and warns that Save will replace the newer content; **Reload saved** confirms discarding the draft before loading the newer content.
 
+### Chat working directories
+
+Chat Details → Configuration shows the working directory source: **Follow Project**, **Follow Coordinator** for owned workers, or **Custom**. Following shows the effective directory bundle read-only; **Custom** starts from the displayed bundle and enables editing. **Local mode** remains independent. The new-worker composer and ACP preview use the Coordinator's effective directories.
+
+Choosing a different Project in Chat Details stages Follow Project and previews its directory bundle before Save. The user can select Custom before saving. A cross-Project sidebar drop applies the destination Project and Follow Project in one versioned mutation, preserving the other chat selections. This affects the next Run, including for an active native chat. ACP retains its inactive-only configuration rule; an incompatible destination shows the backend error and leaves the chat in place.
+
+Project and configuration changes refresh open chat detail and configuration. A Coordinator directory change refreshes its following workers. Files and Changes reconcile against the full effective local root list: an invalid directory or Changes selection re-anchors to a remaining root, and tabs still rooted in an available directory retain their state.
+
 ### External ACP chat settings
 
 Chat configuration follows the selected agent, including an unsaved selection. For a local ACP agent, the Harness default model and plugins are unavailable. The composer’s **Agent & Model** selects ACP models and options. Switching a chat to ACP clears its Harness model override and keeps its saved plugin selection for native agents. Local folders, MCP servers, and environment run extensions remain editable.
@@ -241,7 +249,7 @@ GitHub pull requests, issues and discussions show artifact numbers and, when ava
 
 - **Resource tabs and layouts:** Supporting pane holds one strip of user-opened tabs (New tab chooser for Files, Changes, Browser, Terminal; at most one Terminal and one Browser tab per workspace; private file buffers survive tab close). Dragging the split separator to the left switches to Tabs layout; dragging right collapses the pane. Narrow windows default to Tabs; phones show one view at a time.
 
-- **Files:** Follows the selected chat's Project roots (first root default; breadcrumb folder menu switches roots; inline directory expansion; Reveal in Finder/Explorer when local; **Back to files** restores folder/filter/focus). Renders code with syntax highlighting, wrap, find, and go-to-line; Markdown opens in Preview; PDF/PPTX/spreadsheets/SVG render locally; unsupported types offer download. Moves require inspected revision and never overwrite existing entries.
+- **Files:** Follows the selected chat's effective local roots (first root default; breadcrumb folder menu switches roots; inline directory expansion; Reveal in Finder/Explorer when local; **Back to files** restores folder/filter/focus). Renders code with syntax highlighting, wrap, find, and go-to-line; Markdown opens in Preview; PDF/PPTX/spreadsheets/SVG render locally; unsupported types offer download. Moves require inspected revision and never overwrite existing entries.
 
   The file header's **Add full file to chat** action attaches the whole reviewed file up to 10 MiB to the shared draft, regardless of preview type or text selection. Selecting source text with supported line numbering reveals a floating **Add to chat** action for those lines. Both use [reviewed file capture](02-host-computer-sharing.md#captured-prompt-content), confirm success in place, and report failures in the file pane.
 

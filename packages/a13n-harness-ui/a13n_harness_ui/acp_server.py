@@ -235,7 +235,9 @@ class AcpAgent:
                 raise RequestError.invalid_request({"message": "The Thread already has an active run."})
             roots = thread.configuration.local_roots
             if not roots or Path(roots[0]).resolve() != directory:
-                raise RequestError.invalid_params({"message": "Use the first saved local root as cwd when resuming."})
+                raise RequestError.invalid_params(
+                    {"message": "Use the first selected local root as cwd when resuming."}
+                )
             if detail.deferred_requests:
                 raise RequestError.invalid_request(
                     {"message": "Resolve the Thread's pending decisions before resuming."}

@@ -134,7 +134,7 @@ from a13n_harness_ui.storage import (
 )
 from a13n_harness_ui.storage.checkpoint_lock import checkpoint_lock
 from a13n_harness_ui.storage.continuations import publish_continuation, remove_continuation
-from a13n_harness_ui.storage.contracts import StoredDeferredInput, ThreadReadModel
+from a13n_harness_ui.storage.contracts import DIRECTORY_FIELDS, StoredDeferredInput, ThreadReadModel
 from a13n_harness_ui.storage.display import DisplayArchive, seal_display
 from a13n_harness_ui.storage.read_models import project_continuation
 from a13n_harness_ui.storage.tool_executions import completion_ids, execution_composition, state_completion_ids
@@ -142,7 +142,7 @@ from a13n_harness_ui.subagent_operator import HarnessUiSubagentOperator
 from a13n_harness_ui.surfaces import ApprovalDecision, ExternalToolResult, RunModelOverrides, ThreadDeferredResponse
 from a13n_harness_ui.thread_files import ThreadFiles
 from a13n_harness_ui.thread_projection import build_thread_inspection
-from a13n_harness_ui.thread_service import MessageRewind, ThreadService
+from a13n_harness_ui.thread_service import MessageRewind, ThreadService, resolve_working_directories
 from a13n_harness_ui.thread_work import ThreadWorkService
 from a13n_harness_ui.tool_evidence import ToolEvidenceCollector
 from a13n_harness_ui.tool_executions import ToolExecutions
@@ -503,14 +503,35 @@ class RootRunExecutor:
 
         return prepare
 
+    async def _selection(
+        self, thread: Thread, source: LoadedHarnessUiConfiguration, *, owner_id: str | None = None
+    ) -> ThreadCompositionSelection:
+        configuration = thread.configuration
+        owner = None
+        if configuration.working_directory_mode == "coordinator":
+            owner = (
+                await self._store.threads.get(owner_id)
+                if owner_id is not None
+                else await self._threads.directory_owner(thread.thread_id)
+            )
+        effective = resolve_working_directories(
+            configuration, source, owner=owner.configuration if owner is not None else None
+        )
+        return replace(
+            ThreadCompositionSelection.from_configuration(thread.thread_id, effective),
+            app_key=thread.app_key,
+            coordinator_configuration_version=owner.configuration.version if owner is not None else None,
+        )
+
     async def _prepare_cold_side(self, thread: Thread) -> PrefixSnapshot:
         state, deferred, reference, _, positions, _ = await self._load_run_state(thread)
         if deferred is not None:
             raise ThreadError(
                 "The saved request needs a tool result before it can be replayed.", code="side_prefix_pending"
             )
+        source = await self._required_configuration()
         composition = (
-            await self._compositions.resolve(await self._required_configuration(), _selection(thread))
+            await self._compositions.resolve(source, await self._selection(thread, source))
             if reference is None
             else await self._store.objects.read_model(reference, ResolvedRunComposition)
         )
@@ -581,7 +602,7 @@ class RootRunExecutor:
         source = await self._required_configuration()
         _, _, ref, _, _, _ = await self._load_run_state(thread)
         composition = (
-            await self._compositions.resolve(source, _selection(thread))
+            await self._compositions.resolve(source, await self._selection(thread, source))
             if ref is None
             else await self._store.objects.read_model(ref, ResolvedRunComposition)
         )
@@ -614,7 +635,7 @@ class RootRunExecutor:
         source = await self._required_configuration()
         owner = (await self._store.threads.worker_owners((thread_id,))).get(thread_id)
         selection = replace(
-            _selection(thread),
+            await self._selection(thread, source),
             role="worker"
             if owner is not None
             else "coordinator"
@@ -771,14 +792,12 @@ class RootRunExecutor:
         if deferred_resume is None and accepted is not None:
             deferred_resume = accepted.recover()
         owner = (await self._store.threads.worker_owners((thread_id,))).get(thread_id)
-        selection = replace(
-            _selection(thread),
-            role="worker"
+        role = (
+            "worker"
             if owner is not None
             else "coordinator"
             if await self._store.threads.is_coordinator(thread_id)
-            else "ordinary",
-            coordinator_thread_id=owner,
+            else "ordinary"
         )
         previous = (
             None
@@ -797,21 +816,28 @@ class RootRunExecutor:
                 "The owner must resolve the pending Thread decision before a guest can submit.",
                 code="thread_deferred_pending",
             )
-        captured_environment = None
-        if response is not None:
-            assert previous is not None
-            captured_environment = previous
-        selection = selection.with_environment(
-            environment,
-            captured=captured_environment,
-            patched=frozenset() if mutation is None else frozenset(mutation.patch.model_fields_set),
-        )
         retained_app = thread.app_id is not None and deferred_resume is not None and previous is not None
         if retained_app and restart is None and previous is not None and previous_composition is not None:
             source = await self._configurations.load(previous.generation_digest)
             published = PublishedRunComposition(value=previous, reference=previous_composition)
         elif restart is None:
             source = await self._required_configuration()
+            patched = frozenset() if mutation is None else frozenset(mutation.patch.model_fields_set)
+            if patched & DIRECTORY_FIELDS or "working_directory_mode" in patched:
+                patched |= DIRECTORY_FIELDS
+            # Deferred responses retain the captured directories, even when the
+            # next-run source has since changed. Explicit directory edits opt out.
+            captured_environment = previous if response is not None else None
+            if captured_environment is not None and not patched & DIRECTORY_FIELDS:
+                selection = replace(
+                    ThreadCompositionSelection.from_thread(thread),
+                    coordinator_configuration_version=captured_environment.coordinator_configuration_version,
+                )
+            else:
+                selection = await self._selection(thread, source, owner_id=owner)
+            selection = replace(selection, role=role, coordinator_thread_id=owner).with_environment(
+                environment, captured=captured_environment, patched=patched
+            )
             if thread.app_id is None and model_overrides is None and previous is not None:
                 # Nobody selected a Model for this admission; keep the previous Run's selection.
                 model_overrides = normalize_codex_model_overrides(previous.root.model, previous.model_overrides)
@@ -827,9 +853,7 @@ class RootRunExecutor:
             source = await self._configurations.load(captured.generation_digest)
             # Restart retains the captured dependencies, but coordination belongs to the
             # durable Thread, just as in ordinary/deferred admission.
-            captured = captured.model_copy(
-                update={"role": selection.role, "coordinator_thread_id": selection.coordinator_thread_id}
-            )
+            captured = captured.model_copy(update={"role": role, "coordinator_thread_id": owner})
             envelope = await self._store.objects.publish_model(object_kind=ObjectKind.run_composition, value=captured)
             published = PublishedRunComposition(value=captured, reference=envelope.ref)
         if restart is not None:
@@ -2146,10 +2170,6 @@ def _validate_question_result(arguments: object, value: object) -> dict[str, obj
         if selected and not question.multi_select and len(selected) != 1:
             raise ValueError("single-select question requires exactly one option")
     return answers.model_dump(mode="json", exclude_none=True)
-
-
-def _selection(thread: Thread) -> ThreadCompositionSelection:
-    return ThreadCompositionSelection.from_thread(thread)
 
 
 __all__ = ["RootContinuationSelection", "RootRunExecutor", "RootRunOutcome"]

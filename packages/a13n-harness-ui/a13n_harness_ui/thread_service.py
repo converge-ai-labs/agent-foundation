@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Iterable
 from contextlib import AsyncExitStack
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from enum import Enum
 from pathlib import Path
@@ -30,7 +30,7 @@ from a13n_harness_ui.display_history import (
 from a13n_harness_ui.display_projection import display_turns
 from a13n_harness_ui.environment_bindings import EnvironmentBindingSelection, validate_environment_selection
 from a13n_harness_ui.environment_profiles import FULL_CONTROL_PROFILE_ID, built_in_environment_profile
-from a13n_harness_ui.errors import ThreadError
+from a13n_harness_ui.errors import StoreConflictError, ThreadError
 from a13n_harness_ui.storage import (
     AgentResourceSource,
     Continuation,
@@ -45,11 +45,15 @@ from a13n_harness_ui.storage import (
 from a13n_harness_ui.storage.checkpoint_lock import checkpoint_lock
 from a13n_harness_ui.storage.continuations import publish_continuation, read_continuation
 from a13n_harness_ui.storage.contracts import (
+    DIRECTORY_FIELDS,
     AcpAgentSource,
     AppAgentSource,
     BotAgentSource,
     LiveAgentSource,
     MemoryAgentSource,
+    ResolvedThreadConfiguration,
+    WorkingDirectories,
+    WorkingDirectoryMode,
 )
 from a13n_harness_ui.storage.display import (
     DisplayArchive,
@@ -73,6 +77,11 @@ from a13n_harness_ui.surfaces import (
 )
 from a13n_harness_ui.thread_branch import EditableInput, boundaries, branch_prefix, editable_input
 from a13n_harness_ui.thread_files import ThreadFiles
+from a13n_harness_ui.working_directories import (
+    persisted_configuration,
+    project_working_directories,
+    resolve_working_directories,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -150,12 +159,12 @@ class ThreadService:
         store: LocalStore,
         configurations: CompositionAcceptanceService,
         configuration_root: Path | None = None,
-        local_roots_changed: Callable[[str], Awaitable[None]] | None = None,
+        directories_changed: Callable[[str, bool], Awaitable[None]] | None = None,
     ) -> None:
         self._store = store
         self._configurations = configurations
         self._configuration_root = configuration_root
-        self._local_roots_changed = local_roots_changed
+        self._directories_changed = directories_changed
 
     async def create(
         self,
@@ -172,7 +181,9 @@ class ThreadService:
     ) -> Thread:
         source = await self._required_configuration()
         if app_id is None:
-            configuration = resolve_thread_configuration(source, defaults)
+            resolution = await self.resolve_creation(source, defaults, coordinator_thread_id)
+            resolved = resolution.configuration
+            configuration = persisted_configuration(resolved)
         else:
             project_id = defaults.project_id if defaults else None
             if project_id is not None and project_id not in source.projects:
@@ -185,12 +196,6 @@ class ThreadService:
                 agent_source=AppAgentSource(id=app_id),
                 environment_profile_id=FULL_CONTROL_PROFILE_ID,
             )
-        if coordinator_thread_id is not None:
-            owner = await self.require_interactive(coordinator_thread_id)
-            if owner.archived:
-                raise ThreadError("Restore the Coordinator before adding work.", code="thread_archived")
-            if owner.configuration.project_id not in source.projects:
-                raise ThreadError("The Coordinator's Project is unavailable.", code="thread_project_missing")
         if coordinator and configuration.project_id not in source.projects:
             raise ThreadError("A Coordinator requires an available Project.", code="thread_project_missing")
         acp_state = None
@@ -202,7 +207,8 @@ class ThreadService:
             )
             if resource is None:
                 raise ThreadError("Select an ACP Agent before choosing its options.", code="acp_option_invalid")
-            cwd = self.acp_workspace(configuration)
+            assert app_id is None
+            cwd = self.acp_workspace(resolution.configuration)
             if acp_options.scope != acp_options_scope(resource, cwd):
                 raise ThreadError(
                     "The ACP Agent or workspace changed. Select its options again.", code="acp_option_invalid"
@@ -677,7 +683,9 @@ class ThreadService:
                 if saved_acp is not None and resource is not None:
                     prior_acp = AcpSessionState.model_validate_json(saved_acp)
                     acp_state = AcpSessionState(
-                        digest=acp_options_scope(resource, self.acp_workspace(source.configuration)),
+                        digest=acp_options_scope(
+                            resource, self.acp_workspace(await self.effective_configuration(source, generation=current))
+                        ),
                         thread_id=state.thread_id,
                         prompted=False,
                         commands=prior_acp.commands,
@@ -731,7 +739,9 @@ class ThreadService:
                 resource = source.acp_agents.get(thread.configuration.agent_source.id)
                 if resource is not None:
                     acp_state_json = AcpSessionState(
-                        digest=acp_options_scope(resource, self.acp_workspace(thread.configuration)),
+                        digest=acp_options_scope(
+                            resource, self.acp_workspace(await self.effective_configuration(thread, generation=source))
+                        ),
                         thread_id=thread_id,
                         prompted=False,
                         peer_title=prior_acp.peer_title,
@@ -786,7 +796,7 @@ class ThreadService:
             await self._store.publish_work(thread.thread_id, initial.ref, baseline)
         return thread
 
-    def acp_workspace(self, configuration: ThreadConfiguration) -> str:
+    def acp_workspace(self, configuration: ResolvedThreadConfiguration) -> str:
         if configuration.environment_profile_id != FULL_CONTROL_PROFILE_ID or configuration.environment_bindings:
             raise ThreadError(
                 "Launching a local ACP executable requires Full Control without Device bindings.",
@@ -794,11 +804,62 @@ class ThreadService:
             )
         return configuration.local_roots[0] if configuration.local_roots else str(self._store.settings.data_root)
 
-    async def preview_creation(self, defaults: RootThreadDefaults | None = None) -> ThreadConfiguration:
-        return resolve_thread_configuration(await self._required_configuration(), defaults)
+    async def preview_creation(
+        self, defaults: RootThreadDefaults | None = None, *, coordinator_thread_id: str | None = None
+    ) -> ResolvedThreadConfiguration:
+        return (await self.explain_creation(defaults, coordinator_thread_id=coordinator_thread_id)).configuration
 
-    async def explain_creation(self, defaults: RootThreadDefaults | None = None) -> ThreadConfigurationResolution:
-        return resolve_thread_configuration_details(await self._required_configuration(), defaults)
+    async def explain_creation(
+        self, defaults: RootThreadDefaults | None = None, *, coordinator_thread_id: str | None = None
+    ) -> ThreadConfigurationResolution:
+        return await self.resolve_creation(await self._required_configuration(), defaults, coordinator_thread_id)
+
+    async def resolve_creation(
+        self, source: LoadedHarnessUiConfiguration, defaults: RootThreadDefaults | None, owner_id: str | None
+    ) -> ThreadConfigurationResolution:
+        owner_configuration = None
+        if owner_id is not None:
+            owner = await self.require_interactive(owner_id)
+            if not await self._store.threads.is_coordinator(owner_id):
+                raise ThreadError("Select an available Coordinator.", code="coordinator_worker_invalid")
+            if owner.archived:
+                raise ThreadError("Restore the Coordinator before adding work.", code="thread_archived")
+            if (project_id := owner.configuration.project_id) is None or project_id not in source.projects:
+                raise ThreadError("The Coordinator's Project is unavailable.", code="thread_project_missing")
+            if defaults is not None and defaults.project_id not in (_CreationDefault.global_default, project_id):
+                raise ThreadError("A worker must be in its Coordinator's Project.", code="coordinator_worker_invalid")
+            defaults = replace(defaults or RootThreadDefaults(), project_id=project_id)
+            owner_configuration = owner.configuration
+        return resolve_thread_configuration_details(source, defaults, owner=owner_configuration)
+
+    async def directory_owner(self, thread_id: str) -> Thread | None:
+        owner_id = (await self._store.threads.worker_owners((thread_id,))).get(thread_id)
+        return await self._store.threads.get(owner_id) if owner_id is not None else None
+
+    async def effective_configuration(
+        self, thread: Thread, *, generation: LoadedHarnessUiConfiguration | None = None
+    ) -> ResolvedThreadConfiguration:
+        configuration = thread.configuration
+        if configuration.working_directory_mode == "custom":
+            return configuration
+        owner = (
+            await self.directory_owner(thread.thread_id)
+            if configuration.working_directory_mode == "coordinator"
+            else None
+        )
+        return resolve_working_directories(
+            configuration,
+            generation if generation is not None else await self._configurations.current(),
+            owner=owner.configuration if owner is not None else None,
+        )
+
+    async def preview_mutation(
+        self, source: LoadedHarnessUiConfiguration, thread: Thread, mutation: ThreadConfigurationMutation
+    ) -> ResolvedThreadConfiguration:
+        owner = await self.directory_owner(thread.thread_id) if _uses_owner(thread, mutation) else None
+        owner_configuration = owner.configuration if owner is not None else None
+        replacement = apply_configuration_mutation(source, thread, mutation, owner=owner_configuration)
+        return resolve_working_directories(replacement, source, owner=owner_configuration)
 
     async def preview_project_defaults(
         self, thread_id: str, *, environments_only: bool = False
@@ -812,26 +873,39 @@ class ThreadService:
             raise ThreadError("The Thread has no available Project.", code="thread_project_missing")
         if environments_only:
             patch = ProjectDefaultsPatch(
-                local_roots=tuple(root.path for root in project.roots),
+                working_directory_mode="project",
                 environment_profile_id=(
                     project.defaults.environment_profile
                     or source.document.defaults.environment_profile
                     or FULL_CONTROL_PROFILE_ID
                 ),
-                environment_bindings=project.defaults.environment_bindings or (),
-                default_environment=project.defaults.default_environment,
             )
         else:
             patch = project_defaults_patch(project.defaults)
-        replacement = patch.apply(thread.configuration)
-        _validate_configuration(source, replacement, root=True)
+        current = await self.effective_configuration(thread, generation=source)
+        replacement = (
+            current
+            if patch.is_empty
+            else await self.preview_mutation(
+                source, thread, ThreadConfigurationMutation(expected_version=thread.configuration.version, patch=patch)
+            )
+        )
+        digest = canonical_digest(project.defaults)
+        if patch.working_directory_mode == "project":
+            digest = canonical_digest(
+                {
+                    "defaults": None if environments_only else project.defaults.model_dump(mode="json"),
+                    "directories": project_working_directories(project).model_dump(mode="json"),
+                    "patch": patch.model_dump(mode="json", exclude_unset=True),
+                }
+            )
         return ProjectDefaultsPreview(
             thread_id=thread_id,
             project_id=project.id,
-            defaults_digest=canonical_digest(patch if environments_only else project.defaults),
+            defaults_digest=digest,
             expected_version=thread.configuration.version,
             patch=patch,
-            current=thread.configuration,
+            current=current,
             replacement=replacement,
         )
 
@@ -1026,17 +1100,22 @@ class ThreadService:
     ) -> Thread:
         thread = await self.get(thread_id)
         source = await self._required_configuration()
-        replacement = apply_configuration_mutation(source, thread, mutation)
+        owner = await self.directory_owner(thread_id) if _uses_owner(thread, mutation) else None
+        owner_configuration = owner.configuration if owner is not None else None
+        replacement = apply_configuration_mutation(source, thread, mutation, owner=owner_configuration)
         updated = await self._store.threads.update_configuration(
             thread_id=thread_id,
             expected_version=mutation.expected_version,
             replacement=replacement,
         )
-        if (
-            self._local_roots_changed is not None
-            and thread.configuration.local_roots != updated.configuration.local_roots
-        ):
-            await self._local_roots_changed(thread_id)
+        if self._directories_changed is not None:
+            try:
+                before = resolve_working_directories(thread.configuration, source, owner=owner_configuration)
+            except ThreadError:
+                before = None
+            after = resolve_working_directories(updated.configuration, source, owner=owner_configuration)
+            if before is None or before.directory_values() != after.directory_values():
+                await self._directories_changed(thread_id, before is None or before.local_roots != after.local_roots)
         return updated
 
     async def _required_configuration(self) -> LoadedHarnessUiConfiguration:
@@ -1049,8 +1128,16 @@ class ThreadService:
         return source
 
 
+def _uses_owner(thread: Thread, mutation: ThreadConfigurationMutation) -> bool:
+    return "coordinator" in (thread.configuration.working_directory_mode, mutation.patch.working_directory_mode)
+
+
 def apply_configuration_mutation(
-    source: LoadedHarnessUiConfiguration, thread: Thread, mutation: ThreadConfigurationMutation
+    source: LoadedHarnessUiConfiguration,
+    thread: Thread,
+    mutation: ThreadConfigurationMutation,
+    *,
+    owner: ThreadConfiguration | None = None,
 ) -> ThreadConfiguration:
     """Validate the next configuration without persisting it."""
     if thread.app_id is not None:
@@ -1062,12 +1149,49 @@ def apply_configuration_mutation(
         )
     if thread.configuration.version != mutation.expected_version:
         raise ThreadError("Thread configuration version changed; read it again.", code="thread_configuration_conflict")
-    replacement = mutation.patch.apply(thread.configuration)
+    current = thread.configuration
+    patch = mutation.patch
+    replacement = patch.apply(current)
+    if owner is not None and replacement.project_id != owner.project_id:
+        raise StoreConflictError(
+            "A Coordinator worker cannot move to another Project.", code="coordinator_worker_project_locked"
+        )
+    clearing_project = replacement.project_id is None and current.working_directory_mode == "project"
+    if patch.working_directory_mode == "custom" or patch.model_fields_set & DIRECTORY_FIELDS:
+        directories = (
+            WorkingDirectories()
+            if clearing_project or patch.model_fields_set >= DIRECTORY_FIELDS
+            else resolve_working_directories(current, source, owner=owner)
+        )
+        replacement = replacement.model_copy(
+            update={
+                **directories.directory_values(),
+                **{name: getattr(patch, name) for name in patch.model_fields_set & DIRECTORY_FIELDS},
+                "working_directory_mode": "custom",
+            }
+        )
+    elif clearing_project and patch.working_directory_mode is None:
+        replacement = replacement.model_copy(update={"working_directory_mode": "custom"})
+    elif replacement.working_directory_mode != "custom":
+        replacement = replacement.model_copy(update=WorkingDirectories().directory_values())
+    if replacement.working_directory_mode != "custom" and replacement.project_id is None:
+        raise ThreadError("Following working directories requires a Project.", code="thread_directory_source_invalid")
+    if thread.parent_thread_id is not None and replacement.working_directory_mode != "custom":
+        raise ThreadError("Child Threads own their working directories.", code="thread_directory_source_invalid")
     if mutation.patch.agent_source is not None and isinstance(replacement.agent_source, AcpAgentSource):
         replacement = replacement.model_copy(update={"default_model_id": None})
     if thread.thread_id == BOT_THREAD_ID and replacement.project_id is not None:
         raise ThreadError("Bot belongs to the instance, not a Project.", code="bot_thread_reserved")
-    _validate_configuration(source, replacement, root=thread.parent_thread_id is None)
+    replacement = ThreadConfiguration.model_validate(replacement.model_dump())
+    effective = resolve_working_directories(replacement, source, owner=owner)
+    _validate_configuration(source, effective, root=thread.parent_thread_id is None)
+    if isinstance(effective.agent_source, AcpAgentSource) and (
+        effective.environment_profile_id != FULL_CONTROL_PROFILE_ID or effective.environment_bindings
+    ):
+        raise ThreadError(
+            "Launching a local ACP executable requires Full Control without Device bindings.",
+            code="acp_requires_native_environment",
+        )
     return replacement
 
 
@@ -1083,26 +1207,29 @@ def project_defaults_patch(defaults: ProjectDefaults) -> ProjectDefaultsPatch:
             values["default_model_id"] = None
     for name, value in (
         ("environment_profile_id", defaults.environment_profile),
-        ("environment_bindings", defaults.environment_bindings),
-        ("default_environment", defaults.default_environment),
         ("harness_plugin_ids", defaults.harness_plugins),
         ("environment_run_extension_ids", defaults.environment_run_extensions),
         ("mcp_server_ids", defaults.mcp_servers),
     ):
         if value is not None:
             values[name] = value
+    if defaults.environment_bindings is not None or defaults.default_environment is not None:
+        values["working_directory_mode"] = "project"
     return ProjectDefaultsPatch.model_validate(values)
 
 
 def resolve_thread_configuration(
     source: LoadedHarnessUiConfiguration, defaults: RootThreadDefaults | None = None
-) -> ThreadConfiguration:
+) -> ResolvedThreadConfiguration:
     """Resolve every creation surface through the same ordered, per-axis defaults."""
     return resolve_thread_configuration_details(source, defaults).configuration
 
 
 def resolve_thread_configuration_details(
-    source: LoadedHarnessUiConfiguration, defaults: RootThreadDefaults | None = None
+    source: LoadedHarnessUiConfiguration,
+    defaults: RootThreadDefaults | None = None,
+    *,
+    owner: ThreadConfiguration | None = None,
 ) -> ThreadConfigurationResolution:
     requested = defaults or RootThreadDefaults()
     global_defaults = source.document.defaults
@@ -1157,8 +1284,27 @@ def resolve_thread_configuration_details(
         (None if project_id is None else tuple(root.path for root in source.projects[project_id].roots), "project"),
         ((), "builtin"),
     )
-    configuration = ThreadConfiguration(
+    explicit_directories = (
+        requested.local_roots is not None
+        or requested.environment_bindings is not None
+        or not isinstance(requested.default_environment, _CreationDefault)
+    )
+    mode: WorkingDirectoryMode = "custom"
+    if owner is not None:
+        effective_owner = resolve_working_directories(owner, source)
+        if requested.local_roots is None:
+            roots, roots_origin = effective_owner.local_roots, "coordinator"
+        if requested.environment_bindings is None:
+            bindings, bindings_origin = effective_owner.environment_bindings, "coordinator"
+        if isinstance(requested.default_environment, _CreationDefault):
+            default_environment, default_origin = effective_owner.default_environment, "coordinator"
+        if not explicit_directories:
+            mode = "coordinator"
+    elif project_id is not None and not explicit_directories:
+        mode = "project"
+    configuration = ResolvedThreadConfiguration(
         version=1,
+        working_directory_mode=mode,
         local_roots=roots or (),
         project_id=project_id,
         agent_source=agent_source,
@@ -1197,7 +1343,7 @@ def _first_selection[T](*candidates: tuple[T | None, ConfigurationOrigin]) -> tu
 
 def _validate_configuration(
     source: LoadedHarnessUiConfiguration,
-    value: ThreadConfiguration,
+    value: ResolvedThreadConfiguration,
     *,
     root: bool,
 ) -> None:

@@ -3,6 +3,7 @@ import {
   appTabSearch,
   readAppTab,
   emptyTabs,
+  reanchorWorkspaceTabs,
   workspaceTabs,
   type WorkspaceTab,
 } from "./workspace-tabs";
@@ -199,4 +200,33 @@ it("round-trips App tab links and updates one instance without reopening its sib
     ...updated,
   });
   expect(tabs.items.filter(({ kind }) => kind === "app")).toHaveLength(3);
+});
+
+it("reanchors removed secondary roots without resetting valid tabs or linked worktrees", () => {
+  const current: WorkspaceTab = {
+    id: "secondary",
+    kind: "changes",
+    root: "/docs",
+    selection: null,
+    choices: [],
+  };
+  const primary: WorkspaceTab = {
+    id: "primary",
+    kind: "file",
+    path: "/code/README.md",
+    root: "/code",
+  };
+  const worktree: WorkspaceTab = {
+    id: "linked",
+    kind: "changes",
+    root: "/linked-worktree",
+    selection: null,
+    choices: [],
+  };
+  const original = { items: [current, primary, worktree], active: current.id };
+  const result = reanchorWorkspaceTabs(original, ["/code", "/docs"], ["/code"]);
+  expect(result.active).toBe(current.id);
+  expect(result.items[0]).toEqual({ ...current, root: "/code" });
+  expect(result.items[1]).toBe(primary);
+  expect(result.items[2]).toBe(worktree);
 });

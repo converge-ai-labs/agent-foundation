@@ -52,6 +52,8 @@ from .contracts import (
     ThreadReadModel,
     ThreadReadReceipt,
     ThreadRunOutput,
+    WorkingDirectories,
+    WorkingDirectoryMode,
 )
 from .database import DatabaseSessions, short_session, transaction
 from .models import (
@@ -102,6 +104,7 @@ class ChildCompletionGuard:
     generation_digest: str
     parent_configuration_version: int
     child_configuration_version: int
+    coordinator_configuration_version: int | None = None
 
 
 class ProjectModelPreferenceRepository:
@@ -339,6 +342,61 @@ class ThreadRepository:
             if result is None:
                 raise StoreIntegrityError("Thread does not exist.", code="thread_missing")
 
+    async def has_legacy_working_directories(self) -> bool:
+        async with short_session(self._sessions) as session:
+            return bool(
+                await session.scalar(
+                    select(exists().where(ThreadConfigurationRecord.working_directory_mode == "legacy"))
+                )
+            )
+
+    async def backfill_working_directories(
+        self, *, generation_digest: str | None, projects: dict[str, WorkingDirectories]
+    ) -> bool:
+        async with transaction(self._sessions) as session:
+            current = await session.get(CurrentConfigurationRecord, 1)
+            if (None if current is None else current.generation_digest) != generation_digest:
+                return False
+            records = (
+                await session.execute(
+                    select(
+                        ThreadConfigurationRecord,
+                        ThreadRecord.parent_thread_id,
+                        CoordinatorWorkerRecord.coordinator_thread_id,
+                    )
+                    .join(ThreadRecord, ThreadRecord.thread_id == ThreadConfigurationRecord.thread_id)
+                    .outerjoin(
+                        CoordinatorWorkerRecord,
+                        CoordinatorWorkerRecord.worker_thread_id == ThreadConfigurationRecord.thread_id,
+                    )
+                    .where(ThreadConfigurationRecord.working_directory_mode == "legacy")
+                )
+            ).all()
+            # Resolve owner rows after their own legacy modes have been classified.
+            for record, parent_id, owner_id in sorted(records, key=lambda row: row[2] is not None):
+                record.working_directory_mode = "custom"
+                project = projects.get(record.project_id or "")
+                if project is None or parent_id is not None or record.agent_source_kind not in {"agent", "acp_agent"}:
+                    continue
+                configuration = _configuration_value(record)
+                mode: WorkingDirectoryMode = "project"
+                expected = project
+                if owner_id is not None:
+                    owner = await session.get(ThreadConfigurationRecord, owner_id)
+                    if owner is None or owner.project_id != record.project_id:
+                        continue
+                    mode = "coordinator"
+                    if owner.working_directory_mode == "custom":
+                        expected = WorkingDirectories(**_configuration_value(owner).directory_values())
+                    elif owner.working_directory_mode != "project":
+                        continue
+                if configuration.directory_values() == expected.directory_values():
+                    record.working_directory_mode = mode
+                    record.local_roots_json = "[]"
+                    record.environment_bindings_json = "[]"
+                    record.default_environment = None
+            return True
+
     async def create(
         self,
         *,
@@ -356,6 +414,9 @@ class ThreadRepository:
         app_key: str | None = None,
         hidden: bool = False,
     ) -> Thread:
+        _validate_directory_owner(
+            configuration, parent_thread_id=parent_thread_id, coordinator_thread_id=coordinator_thread_id
+        )
         if coordinator and (
             configuration.project_id is None or parent_thread_id is not None or coordinator_thread_id is not None
         ):
@@ -689,6 +750,15 @@ class ThreadRepository:
     async def is_coordinator(self, thread_id: str) -> bool:
         return thread_id in await self.coordinators((thread_id,))
 
+    async def configurations_for(self, thread_ids: set[str]) -> dict[str, ThreadConfiguration]:
+        if not thread_ids:
+            return {}
+        async with short_session(self._sessions) as session:
+            rows = await session.scalars(
+                select(ThreadConfigurationRecord).where(ThreadConfigurationRecord.thread_id.in_(thread_ids))
+            )
+            return {row.thread_id: _configuration_value(row) for row in rows}
+
     async def worker_owners(self, thread_ids: tuple[str, ...]) -> dict[str, str]:
         if not thread_ids:
             return {}
@@ -744,6 +814,21 @@ class ThreadRepository:
             return tuple(
                 _thread_value(record, _configuration_value(configuration)) for record, configuration in records
             )
+
+    async def directory_followers(self, coordinator_thread_id: str) -> tuple[str, ...]:
+        async with short_session(self._sessions) as session:
+            workers = await session.scalars(
+                select(CoordinatorWorkerRecord.worker_thread_id)
+                .join(
+                    ThreadConfigurationRecord,
+                    ThreadConfigurationRecord.thread_id == CoordinatorWorkerRecord.worker_thread_id,
+                )
+                .where(
+                    CoordinatorWorkerRecord.coordinator_thread_id == coordinator_thread_id,
+                    ThreadConfigurationRecord.working_directory_mode == "coordinator",
+                )
+            )
+            return tuple(workers)
 
     async def coordinator_worker_ids(self, coordinator_thread_id: str) -> tuple[str, ...]:
         async with short_session(self._sessions) as session:
@@ -1381,6 +1466,11 @@ class ThreadRepository:
                 raise StoreConflictError(
                     "A Coordinator worker cannot move to another Project.", code="coordinator_worker_project_locked"
                 )
+            _validate_directory_owner(
+                replacement,
+                parent_thread_id=record.parent_thread_id,
+                coordinator_thread_id=worker.coordinator_thread_id if worker is not None else None,
+            )
             _assign_configuration(configuration, replacement)
             record.updated_at = now
             await session.flush()
@@ -1747,6 +1837,12 @@ class ChildExecutionRepository:
                 parent_config = await session.get(ThreadConfigurationRecord, previous.parent_thread_id)
                 child_config = await session.get(ThreadConfigurationRecord, previous.child_thread_id)
                 source = await session.get(CurrentConfigurationRecord, 1)
+                coordinator_version = None
+                if automatic_completion.coordinator_configuration_version is not None:
+                    owner = await session.get(CoordinatorWorkerRecord, previous.parent_thread_id)
+                    if owner is not None:
+                        owner_config = await session.get(ThreadConfigurationRecord, owner.coordinator_thread_id)
+                        coordinator_version = owner_config.version if owner_config is not None else None
                 if (
                     parent is None
                     or parent.archived
@@ -1754,6 +1850,7 @@ class ChildExecutionRepository:
                     or parent_config.version != automatic_completion.parent_configuration_version
                     or child_config is None
                     or child_config.version != automatic_completion.child_configuration_version
+                    or coordinator_version != automatic_completion.coordinator_configuration_version
                     or source is None
                     or source.generation_digest != automatic_completion.generation_digest
                 ):
@@ -2191,6 +2288,19 @@ def _unarchived_worker_count():
     )
 
 
+def _validate_directory_owner(
+    value: ThreadConfiguration, *, parent_thread_id: str | None, coordinator_thread_id: str | None
+) -> None:
+    if value.working_directory_mode == "custom":
+        return
+    if parent_thread_id is not None or (
+        value.working_directory_mode == "coordinator" and coordinator_thread_id is None
+    ):
+        raise StoreConflictError(
+            "This Thread cannot follow the selected working directories.", code="thread_directory_source_invalid"
+        )
+
+
 def _configuration_record(thread_id: str, value: ThreadConfiguration) -> ThreadConfigurationRecord:
     return ThreadConfigurationRecord(
         thread_id=thread_id,
@@ -2199,6 +2309,7 @@ def _configuration_record(thread_id: str, value: ThreadConfiguration) -> ThreadC
         agent_source_kind=value.agent_source.kind,
         agent_source_id=value.agent_source.id,
         default_model_id=value.default_model_id,
+        working_directory_mode=value.working_directory_mode,
         local_roots_json=_json_list(value.local_roots),
         environment_profile_id=value.environment_profile_id,
         environment_bindings_json=json.dumps([item.model_dump(mode="json") for item in value.environment_bindings]),
@@ -2215,6 +2326,7 @@ def _assign_configuration(record: ThreadConfigurationRecord, value: ThreadConfig
     record.agent_source_kind = value.agent_source.kind
     record.agent_source_id = value.agent_source.id
     record.default_model_id = value.default_model_id
+    record.working_directory_mode = value.working_directory_mode
     record.local_roots_json = _json_list(value.local_roots)
     record.environment_profile_id = value.environment_profile_id
     record.environment_bindings_json = json.dumps([item.model_dump(mode="json") for item in value.environment_bindings])
@@ -2255,6 +2367,10 @@ def _configuration_value(record: ThreadConfigurationRecord) -> ThreadConfigurati
         version=record.version,
         project_id=record.project_id,
         agent_source=source,
+        working_directory_mode=cast(
+            WorkingDirectoryMode,
+            "custom" if record.working_directory_mode == "legacy" else record.working_directory_mode,
+        ),
         local_roots=_parse_list(record.local_roots_json),
         default_model_id=record.default_model_id,
         environment_profile_id=record.environment_profile_id,

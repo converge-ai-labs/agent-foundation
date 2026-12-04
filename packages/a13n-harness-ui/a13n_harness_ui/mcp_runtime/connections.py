@@ -497,6 +497,13 @@ class Connections:
             if mcp_roots_enabled(server.transport, server.expose_roots)
         }
 
+    def root_thread_ids(self) -> frozenset[str]:
+        return frozenset(
+            connection.thread_id
+            for connection in (*self._connections.values(), *self._run_connections)
+            if connection.connected and connection.roots is not None
+        )
+
     async def notify_thread_roots_changed(self, thread_id: str) -> None:
         await asyncio.gather(
             *(
