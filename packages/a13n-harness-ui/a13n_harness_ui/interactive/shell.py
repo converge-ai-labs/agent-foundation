@@ -113,7 +113,7 @@ class CliShell:
         self.status = status or Status(mode=request.display or "concise", mode_explicit=request.display is not None)
         self.status.directory = self.directory.absolute()
         self.renderer = StreamRenderer(self.status)
-        self.side_view = SideViewport(self.status, self._side_footer)
+        self.side_view = SideViewport(self.status, self._side_footer, self._side_bindings())
         self._side_watch: asyncio.Task[None] | None = None
         self._side_action: asyncio.Task[None] | None = None
         self._side_thread: str | None = None
@@ -334,7 +334,7 @@ class CliShell:
         )
         layout.children.append(
             ConditionalContainer(
-                Window(FormattedTextControl(self._side_footer), height=1, style="class:status-bar"),
+                Window(FormattedTextControl(self._side_footer), height=1, style="class:session-selector.hint"),
                 filter=Condition(lambda: self.side_view.side is not None and self._side_modal_active()),
             )
         )
@@ -438,7 +438,7 @@ class CliShell:
             )
         self._side_focus = None
         self.side_view.renderer.transcript.close()
-        self.side_view = SideViewport(self.status, self._side_footer)
+        self.side_view = SideViewport(self.status, self._side_footer, self._side_bindings())
         self.app.invalidate()
 
     async def _act_on_side(self, action: str, question: str = "") -> None:
@@ -1760,6 +1760,41 @@ class CliShell:
                 return
             self._open_async_questions()
 
+        return merge_key_bindings(
+            [
+                ConditionalKeyBindings(
+                    keys,
+                    filter=Condition(
+                        lambda: (
+                            self.question_card is None
+                            and self.history_browser is None
+                            and self.resume_browser is None
+                            and not self._show_side()
+                        )
+                    ),
+                ),
+                ConditionalKeyBindings(browser_keys, filter=Condition(lambda: self.history_browser is not None)),
+                ConditionalKeyBindings(
+                    question_inspection_keys,
+                    filter=Condition(
+                        lambda: (
+                            self.question_card is not None and self.history_browser is None and not self._show_side()
+                        )
+                    ),
+                ),
+                ConditionalKeyBindings(
+                    DynamicKeyBindings(lambda: self.question_card.bindings if self.question_card else KeyBindings()),
+                    filter=Condition(
+                        lambda: (
+                            self.question_card is not None and self.history_browser is None and not self._show_side()
+                        )
+                    ),
+                ),
+                question_shortcuts,
+            ]
+        )
+
+    def _side_bindings(self) -> KeyBindings:
         side_keys = KeyBindings()
 
         @side_keys.add("enter")
@@ -1827,40 +1862,7 @@ class CliShell:
             direction = -1 if event.key_sequence[-1].key == "pageup" else 1
             self.side_view.view.scroll(direction * max(1, self.side_view.view.height - 2))
 
-        return merge_key_bindings(
-            [
-                ConditionalKeyBindings(
-                    keys,
-                    filter=Condition(
-                        lambda: (
-                            self.question_card is None
-                            and self.history_browser is None
-                            and self.resume_browser is None
-                            and not self._show_side()
-                        )
-                    ),
-                ),
-                ConditionalKeyBindings(browser_keys, filter=Condition(lambda: self.history_browser is not None)),
-                ConditionalKeyBindings(
-                    question_inspection_keys,
-                    filter=Condition(
-                        lambda: (
-                            self.question_card is not None and self.history_browser is None and not self._show_side()
-                        )
-                    ),
-                ),
-                ConditionalKeyBindings(
-                    DynamicKeyBindings(lambda: self.question_card.bindings if self.question_card else KeyBindings()),
-                    filter=Condition(
-                        lambda: (
-                            self.question_card is not None and self.history_browser is None and not self._show_side()
-                        )
-                    ),
-                ),
-                question_shortcuts,
-                ConditionalKeyBindings(side_keys, filter=Condition(self._show_side)),
-            ]
-        )
+        return side_keys
 
     def open_resume(self) -> None:
         if self.backend is None or self.resume_browser is not None:

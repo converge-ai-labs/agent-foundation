@@ -4,6 +4,7 @@ from collections.abc import Callable, Generator
 
 from prompt_toolkit.completion import CompleteEvent, Completer, Completion
 from prompt_toolkit.document import Document
+from prompt_toolkit.key_binding import KeyBindingsBase
 from prompt_toolkit.layout import Float, FloatContainer, HSplit, Window
 from prompt_toolkit.layout.controls import FormattedTextControl
 from prompt_toolkit.layout.dimension import Dimension
@@ -28,7 +29,7 @@ class SideCompleter(Completer):
 
 
 class SideViewport:
-    def __init__(self, status: Status, footer: Callable[[], str]) -> None:
+    def __init__(self, status: Status, footer: Callable[[], str], bindings: KeyBindingsBase) -> None:
         self.renderer = StreamRenderer(status)
         self.view = TranscriptControl(self.renderer.transcript)
         self.composer = TextArea(
@@ -53,7 +54,8 @@ class SideViewport:
                     Window(height=1, char="─", style="class:input-area.border"),
                     self.composer,
                     Window(FormattedTextControl(footer), height=1, style="class:status-bar"),
-                ]
+                ],
+                key_bindings=bindings,
             ),
             floats=[Float(xcursor=True, ycursor=True, content=CompletionsMenu(max_height=6))],
         )
