@@ -181,6 +181,22 @@ function FileContent({
       (editorReady ? element : stage).focus({ preventScroll: true });
   }, [hasContent, editorReady]);
   const observed = buffer?.observed;
+  // A capture can outlive its button, but not the file revision or chat
+  // that owns the notice.
+  const captureScope = useMemo(
+    () => ({ active: false }),
+    [path, threadId, observed?.entry.revision],
+  );
+  useLayoutEffect(() => {
+    captureScope.active = true;
+    setCaptureError(null);
+    return () => {
+      captureScope.active = false;
+    };
+  }, [captureScope]);
+  const reportCaptureError = (error: unknown) => {
+    if (captureScope.active) setCaptureError(error);
+  };
   const isText = observed?.presentation === "text";
   const markdown = isText && /\.(?:md|markdown)$/i.test(path);
   const svg = observed?.media_type === "image/svg+xml";
@@ -293,6 +309,7 @@ function FileContent({
               <TooltipTrigger
                 render={<Button size="icon-sm" variant="ghost" />}
                 aria-label={t("Find")}
+                disabled={!editorReady}
                 onClick={() => editor.current?.find()}
               >
                 <MagnifyingGlass />
@@ -334,7 +351,8 @@ function FileContent({
           disabledReason={
             captureTooLarge ? t("An attachment exceeds 10 MiB.") : undefined
           }
-          onError={setCaptureError}
+          onError={reportCaptureError}
+          retainErrorOnUnmount
         />
         {!detailsHost && fileDetails}
       </div>
@@ -538,6 +556,9 @@ function FileContent({
                 disabled={captureDisabled}
                 range={range}
                 selectionKey={selection.key}
+                onError={reportCaptureError}
+                retainErrorOnUnmount
+                floating
                 onAdded={selection.dismissAfterAdd}
               />
             )}

@@ -3090,6 +3090,7 @@
   "Wrap": "换行",
   "Find in patch": "在补丁中查找",
   "Find in file ({{shortcut}} F)": "在文件中查找（{{shortcut}} F）",
+  "Go to line": "转到行",
   "Saved the submitted version. Newer typing is still unsaved.": "已保存提交的版本。之后输入的内容尚未保存。",
   "File saved.": "文件已保存。",
   "Couldn't confirm the save. Refresh and check the file before saving again.": "无法确认是否保存成功。再次保存前请刷新并检查文件。",

@@ -3127,6 +3127,7 @@
   "Wrap": "रैप",
   "Find in patch": "पैच में खोजें",
   "Find in file ({{shortcut}} F)": "फ़ाइल में ढूँढें ({{shortcut}} F)",
+  "Go to line": "पंक्ति पर जाएँ",
   "Saved the submitted version. Newer typing is still unsaved.": "सबमिट किया गया वर्शन सहेजा गया। बाद में टाइप किया गया टेक्स्ट अभी सहेजा नहीं गया है।",
   "File saved.": "फ़ाइल सहेजी गई।",
   "Couldn't confirm the save. Refresh and check the file before saving again.": "सहेजने की पुष्टि नहीं की जा सकी। फिर से सहेजने से पहले रीफ़्रेश करें और फ़ाइल जाँचें।",

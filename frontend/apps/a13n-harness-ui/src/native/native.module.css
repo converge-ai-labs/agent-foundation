@@ -129,6 +129,9 @@
 .page {
   padding: 16px 24px;
 }
+.filePane:has(.fileEditor:not([hidden])) {
+  scrollbar-gutter: auto;
+}
 .filePane,
 .changesDiffPane {
   position: relative;
@@ -1530,8 +1533,10 @@
   color: var(--a13n-secondary);
   overflow-wrap: anywhere;
 }
-.diffSelectionTooltip,
-:global(.cm-editor) :global(.cm-tooltip).selectionTooltip {
+.diffSelectionTooltip {
+  position: fixed;
+  z-index: 5;
+  display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 4px;
@@ -1544,28 +1549,41 @@
   color: var(--a13n-text);
   box-shadow: var(--a13n-shadow-floating);
 }
-.diffSelectionTooltip {
-  position: fixed;
-  z-index: 5;
-  display: flex;
-}
 :global(.cm-editor) :global(.cm-tooltip).selectionTooltip {
   z-index: 2;
   display: inline-flex;
+  border: 0;
+  background: transparent;
+}
+.selectionTooltip .captureAction > button {
+  border: 1px solid var(--a13n-border);
+  background: var(--a13n-elevated);
+  box-shadow: var(--a13n-shadow);
+}
+.selectionTooltip .captureAction > button:not([data-loading]) {
+  color: var(--a13n-secondary);
+}
+.selectionTooltip .captureAction > button:enabled:hover {
+  color: var(--a13n-text);
+}
+.selectionTooltip .captureAction > button:focus-visible {
+  outline: 1px solid var(--a13n-signal);
+  outline-offset: 1px;
+}
+.captureLabel {
+  display: grid;
+}
+.captureLabel > span {
+  grid-area: 1 / 1;
+}
+.captureLabel > [aria-hidden="true"] {
+  visibility: hidden;
 }
 .diffSelectionTooltip small {
   flex-basis: 100%;
   padding-inline: 6px;
   color: var(--a13n-secondary);
 }
-.selectionTooltip > div {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 4px;
-  min-width: 0;
-}
-
 .patchEditor,
 .diffSummary {
   color-scheme: light;

@@ -3113,6 +3113,7 @@
   "Wrap": "Wrap",
   "Find in patch": "Find in patch",
   "Find in file ({{shortcut}} F)": "Find in file ({{shortcut}} F)",
+  "Go to line": "Go to line",
   "Saved the submitted version. Newer typing is still unsaved.": "Saved the submitted version. Newer typing is still unsaved.",
   "File saved.": "File saved.",
   "Couldn't confirm the save. Refresh and check the file before saving again.": "Couldn't confirm the save. Refresh and check the file before saving again.",

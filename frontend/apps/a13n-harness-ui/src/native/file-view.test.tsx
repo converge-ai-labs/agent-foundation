@@ -81,6 +81,7 @@ vi.mock("./file-media", () => ({
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  vi.restoreAllMocks();
   vi.useRealTimers();
 });
 
@@ -359,9 +360,18 @@ async function captureEditor(path: string) {
     configurable: true,
     value: () => new DOMRect(),
   });
-  return EditorView.findFromDOM(
+  const editor = EditorView.findFromDOM(
     await screen.findByLabelText(`File text: ${path}`),
   )!;
+  vi.spyOn(document.documentElement, "clientWidth", "get").mockReturnValue(800);
+  vi.spyOn(document.documentElement, "clientHeight", "get").mockReturnValue(
+    600,
+  );
+  vi.spyOn(editor.scrollDOM, "getBoundingClientRect").mockReturnValue(
+    new DOMRect(50, 50, 400, 300),
+  );
+  vi.spyOn(editor, "coordsAtPos").mockReturnValue(new DOMRect(100, 100, 1, 16));
+  return editor;
 }
 
 async function enabledHeader(toolbar: HTMLElement) {
@@ -385,7 +395,7 @@ it("captures either the whole file from the header or the exact text selection w
     editor.focus();
     editor.dispatch({ selection: { anchor, head } });
   });
-  const action = screen.getByRole("button", { name: "Add to chat" });
+  const action = await screen.findByRole("button", { name: "Add to chat" });
   expect(action.closest(".cm-tooltip")).not.toBeNull();
   expect(
     editor.state
@@ -422,35 +432,140 @@ it("captures either the whole file from the header or the exact text selection w
   expect(editor.state.selection.main).toMatchObject({ anchor, head });
 });
 
-it("dismisses the selection action on Escape, blur, and switching to Markdown Preview", async () => {
+it("dismisses the capture offer on Escape, Wrap, or a real click on Markdown Preview", async () => {
+  const user = userEvent.setup();
   const path = "/code/capture.md";
   const f = captureFixture(
     path,
     file("# Heading\n\nSome text", "reviewed", path),
   );
-  const header = await enabledHeader(f.toolbar);
-  fireEvent.click(within(f.toolbar).getByRole("button", { name: "Text" }));
+  await enabledHeader(f.toolbar);
+  const mode = (name: string) =>
+    within(f.toolbar).getByRole("button", { name });
+  await user.click(mode("Text"));
   const editor = await captureEditor(path);
-  const select = (head: number) =>
+  const select = async (head: number) => {
     act(() => editor.dispatch({ selection: { anchor: 0, head } }));
-  const action = () => screen.queryByRole("button", { name: "Add to chat" });
+    return screen.findByRole("button", { name: "Add to chat" });
+  };
   act(() => editor.focus());
-  select(6);
-  expect(action()).not.toBeNull();
-  fireEvent.keyDown(editor.contentDOM, { key: "Escape" });
-  expect(action()).toBeNull();
-  act(() => header.focus());
-  act(() => editor.focus());
-  expect(action()).toBeNull();
-  select(7);
-  expect(action()).not.toBeNull();
-  act(() => header.focus());
-  expect(action()).toBeNull();
-  act(() => editor.focus());
-  expect(action()).not.toBeNull();
-  fireEvent.click(within(f.toolbar).getByRole("button", { name: "Preview" }));
+  await select(6);
+  await user.keyboard("{Escape}");
+  expect(editor.dom.querySelector(".cm-tooltip")).toBeNull();
+  await select(7);
+  await user.click(mode("Wrap long lines"));
+  expect(document.activeElement).toBe(editor.contentDOM);
+  expect(editor.dom.querySelector(".cm-tooltip")).toBeNull();
+  await select(8);
+  await user.click(mode("Preview"));
   expect(screen.getByRole("heading", { name: "Heading" })).toBeTruthy();
-  expect(action()).toBeNull();
+  await user.click(mode("Text"));
+  act(() => editor.focus());
+  expect(editor.dom.querySelector(".cm-tooltip")).toBeNull();
+  expect(f.post).not.toHaveBeenCalled();
+});
+
+it("preserves an offer on OS blur but dismisses it when page focus leaves", async () => {
+  const path = "/code/capture-focus.txt";
+  const f = captureFixture(path, file("first\nsecond", "reviewed", path));
+  const header = await enabledHeader(f.toolbar);
+  const editor = await captureEditor(path);
+  const pageFocused = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+  const selection = { anchor: 0, head: 4 };
+  act(() => {
+    editor.focus();
+    editor.dispatch({ selection });
+  });
+  const action = await screen.findByRole("button", { name: "Add to chat" });
+  fireEvent.focusOut(editor.contentDOM, { relatedTarget: null });
+  expect(action.isConnected).toBe(true);
+  pageFocused.mockReturnValue(true);
+  act(() => header.focus());
+  expect(action.isConnected).toBe(false);
+  act(() => editor.focus());
+  expect(editor.dom.querySelector(".cm-tooltip")).toBeNull();
+  act(() => editor.dispatch({ selection: { ...selection, head: 5 } }));
+  const again = await screen.findByRole("button", { name: "Add to chat" });
+  fireEvent.focusOut(editor.contentDOM, { relatedTarget: null });
+  expect(again.isConnected).toBe(false);
+  expect(editor.state.selection.main).toMatchObject({ anchor: 0, head: 5 });
+});
+
+it.each(["success", "failure"])(
+  "dismisses when Chat takes focus after capture: %s",
+  async (outcome) => {
+    const user = userEvent.setup();
+    const path = "/code/capture-chat.txt";
+    const f = captureFixture(path, file("first\nsecond", "reviewed", path));
+    await enabledHeader(f.toolbar);
+    const editor = await captureEditor(path);
+    const composer = screen.getByRole("textbox", { name: "Chat composer" });
+    const selection = { anchor: 0, head: 4 };
+    act(() => {
+      editor.focus();
+      editor.dispatch({ selection });
+    });
+    let rejectCapture!: (error: Error) => void;
+    if (outcome === "failure")
+      f.post.mockImplementationOnce(
+        () =>
+          new Promise((_, reject) => {
+            rejectCapture = reject;
+          }),
+      );
+    await user.click(
+      await screen.findByRole("button", { name: "Add to chat" }),
+    );
+    if (outcome === "success")
+      await screen.findByRole("button", { name: "Added" });
+    await user.click(composer);
+    expect(editor.dom.querySelector(".cm-tooltip")).toBeNull();
+    if (outcome === "failure") {
+      await act(async () =>
+        rejectCapture(new ApiError("File changed on disk.", 409)),
+      );
+      const notice = await within(
+        screen.getByRole("region", { name: "File content" }),
+      ).findByRole("alert");
+      expect(notice.textContent).toContain("File changed on disk.");
+    }
+    expect(document.activeElement).toBe(composer);
+    act(() => editor.focus());
+    expect(editor.dom.querySelector(".cm-tooltip")).toBeNull();
+    expect(editor.state.selection.main).toMatchObject(selection);
+    expect(f.post).toHaveBeenCalledOnce();
+    expect(attachmentSelections(f.draft.doc)).toHaveLength(
+      outcome === "success" ? 1 : 0,
+    );
+  },
+);
+
+it("makes the capture offer inert off-screen and returns focus to the code", async () => {
+  const path = "/code/capture-scroll.txt";
+  const f = captureFixture(
+    path,
+    file("a line\n".repeat(200), "reviewed", path),
+  );
+  await enabledHeader(f.toolbar);
+  const editor = await captureEditor(path);
+  act(() => {
+    editor.focus();
+    editor.dispatch({ selection: { anchor: 0, head: 5 } });
+  });
+  const action = await screen.findByRole("button", { name: "Add to chat" });
+  const popup = action.closest(".cm-tooltip")!;
+  act(() => action.focus());
+  vi.mocked(editor.coordsAtPos).mockReturnValue(new DOMRect(100, -20, 1, 16));
+  fireEvent.scroll(editor.scrollDOM);
+  await waitFor(() => expect(popup.hasAttribute("inert")).toBe(true));
+  expect(popup.getAttribute("aria-hidden")).toBe("true");
+  expect(document.activeElement).toBe(editor.contentDOM);
+  vi.mocked(editor.coordsAtPos).mockReturnValue(new DOMRect(100, 100, 1, 16));
+  fireEvent.scroll(editor.scrollDOM);
+  expect(await screen.findByRole("button", { name: "Add to chat" })).toBe(
+    action,
+  );
+  expect(popup.hasAttribute("inert")).toBe(false);
   expect(f.post).not.toHaveBeenCalled();
 });
 
@@ -617,7 +732,7 @@ it("restores a saved range without offering capture while Chat has focus or when
   act(() => editor.focus());
   expect(action()).toBeNull();
   act(() => editor.dispatch({ selection: { anchor: 0, head: 11 } }));
-  expect(action()).not.toBeNull();
+  await screen.findByRole("button", { name: "Add to chat" });
   expect(f.post).not.toHaveBeenCalled();
 });
 
@@ -642,11 +757,11 @@ it("does not capture Find matches or offer to capture the match after closing Fi
   expect(document.activeElement).toBe(editor.contentDOM);
   expect(action()).toBeNull();
   act(() => editor.dispatch({ selection: { anchor: 6, head: 13 } }));
-  expect(action()).not.toBeNull();
+  await screen.findByRole("button", { name: "Add to chat" });
   expect(f.post).not.toHaveBeenCalled();
 });
 
-it("anchors at the downward selection end and keeps a second capture and its error visible past the first timer", async () => {
+it("anchors at the downward selection end and preserves a retry past the first dismiss timer", async () => {
   const path = "/code/capture-down.txt";
   const f = captureFixture(
     path,
@@ -664,10 +779,9 @@ it("anchors at the downward selection end and keeps a second capture and its err
       .facet(showTooltip)
       .flatMap((tooltip) => (tooltip ? [tooltip.pos] : [])),
   ).toEqual([head - 1]);
+  const action = await screen.findByRole("button", { name: "Add to chat" });
   vi.useFakeTimers();
-  await act(async () =>
-    fireEvent.click(screen.getByRole("button", { name: "Add to chat" })),
-  );
+  await act(async () => fireEvent.click(action));
   const added = screen.getByRole<HTMLButtonElement>("button", {
     name: "Added",
   });
@@ -687,6 +801,6 @@ it("anchors at the downward selection end and keeps a second capture and its err
   );
   const alert = screen.getByRole("alert");
   expect(alert.textContent).toContain("File changed on disk.");
-  expect(alert.closest(".cm-tooltip")).toBe(added.closest(".cm-tooltip"));
+  expect(alert.closest(".cm-tooltip")).toBeNull();
   expect(added.disabled).toBe(false);
 });
