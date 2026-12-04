@@ -16,6 +16,12 @@ import {
   type Transport,
 } from "../transport/client";
 import { retainThreadSelections } from "./thread-updates";
+import {
+  isSidebarPaginationFailure,
+  sidebarListFocusRefresh,
+  sidebarListMeta,
+  sidebarLookupMeta,
+} from "./sidebar-read-feedback";
 import { matchingThreadSnapshot } from "./stream";
 
 const pendingRefreshes = new WeakSet<Query>();
@@ -39,7 +45,13 @@ export async function refreshThreadLists(client: QueryClient) {
         }
       }
       // Authentication replacement may have discarded this entire query cache.
-      if (cache.get(query.queryHash) === query) {
+      if (
+        cache.get(query.queryHash) === query &&
+        !(
+          query.meta?.sidebarRead === "list" &&
+          isSidebarPaginationFailure(query)
+        )
+      ) {
         await client.invalidateQueries(
           { queryKey: query.queryKey, exact: true },
           { cancelRefetch: false },
@@ -63,6 +75,7 @@ export function useThreads(
     pinned,
     coordinatorThreadId,
     independentOnly = false,
+    sidebar = false,
   }: {
     scope?: "all" | "projectless" | "unavailable";
     enabled?: boolean;
@@ -73,6 +86,7 @@ export function useThreads(
     pinned?: boolean;
     coordinatorThreadId?: string;
     independentOnly?: boolean;
+    sidebar?: boolean;
   } = {},
 ) {
   const { client } = useTransport();
@@ -91,8 +105,13 @@ export function useThreads(
       coordinatorThreadId,
       independentOnly,
       pinned,
+      sidebar,
     ],
     enabled,
+    ...(sidebar && {
+      meta: sidebarListMeta,
+      refetchOnWindowFocus: sidebarListFocusRefresh,
+    }),
     initialPageParam: undefined as string | undefined,
     queryFn: async ({ pageParam, signal }) => {
       const page = await result(
@@ -204,6 +223,9 @@ export function useThreads(
     get isFetching() {
       return list.isFetching;
     },
+    get isFetchNextPageError() {
+      return list.isFetchNextPageError;
+    },
     get isFetchingNextPage() {
       return list.isFetchingNextPage;
     },
@@ -215,12 +237,10 @@ export function useThreads(
 export function useThreadOwners(ids: string[], enabled: boolean) {
   const { client } = useTransport();
   const owners = [...new Set(ids)].sort();
-  return useQuery<Schema<"ThreadSummary">[]>({
+  const lookup = useQuery<Schema<"ThreadSummary">[]>({
     queryKey: ["threads", "owners", owners],
+    meta: sidebarLookupMeta,
     enabled: enabled && owners.length > 0,
-    // Pagination can change the missing-owner set. Keep known anchors mounted
-    // while fetching the new set; the caller filters them against current IDs.
-    placeholderData: (previous) => previous,
     queryFn: async ({ signal }) => {
       const threads: Schema<"ThreadSummary">[] = [];
       for (let offset = 0; offset < owners.length; offset += 100) {
@@ -235,6 +255,26 @@ export function useThreadOwners(ids: string[], enabled: boolean) {
       return threads;
     },
   });
+  // Each new owner set is a different query. Keep intersecting anchors when it
+  // is pending or fails, without granting them the time of a newer observation.
+  const previous = useRef<{
+    client: typeof client;
+    data: Schema<"ThreadSummary">[];
+    updatedAt: number;
+  }>(undefined);
+  const { data, dataUpdatedAt } = lookup;
+  useEffect(() => {
+    if (data !== undefined)
+      previous.current = { client, data, updatedAt: dataUpdatedAt };
+  }, [client, data, dataUpdatedAt]);
+  if (data !== undefined || previous.current?.client !== client) return lookup;
+  return {
+    ...lookup,
+    data: previous.current.data.filter((thread) =>
+      owners.includes(thread.thread_id),
+    ),
+    dataUpdatedAt: previous.current.updatedAt,
+  };
 }
 
 export function useOperation(threadId: string, receipt?: string | null) {

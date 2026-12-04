@@ -2,7 +2,7 @@ import { useCallback } from "react";
 import { useTranslation } from "../i18n";
 import { Button } from "a13n-ui";
 import type { Schema } from "../transport/client";
-import { ErrorNotice } from "../shell/ui";
+import { SidebarListNotice } from "./sidebar-read-feedback";
 import { useThreads } from "./queries";
 import { CoordinatorEntry } from "./coordinator-entry";
 import { ThreadRow } from "./thread-row";
@@ -39,6 +39,7 @@ export function RecentNavigation({
   );
   const list = useThreads("", undefined, false, {
     enabled,
+    sidebar: true,
     includeActive: true,
     pinned: false,
   });
@@ -47,7 +48,6 @@ export function RecentNavigation({
     anchoredOwnerIds,
     activeWorkerCounts,
     ownersWithObservedWorkers,
-    owners,
   } = useNavigationObservations({
     list,
     enabled,
@@ -92,20 +92,24 @@ export function RecentNavigation({
           <span>{t("Loading chats…")}</span>
         </div>
       )}
-      {list.isSuccess && list.data?.pages[0]?.total === 0 && !rows.length && (
+      {list.data?.pages[0]?.total === 0 && !rows.length && (
         <small className={styles.emptyGroup}>
           {pinnedIds.size > 0 ? t("All chats are pinned") : t("No chats yet")}
         </small>
       )}
-      <ErrorNotice error={owners.error} retry={() => void owners.refetch()} />
-      <ErrorNotice error={list.error} retry={() => void list.refetch()} />
+      <SidebarListNotice
+        active={enabled}
+        list={list}
+        initialMessage={t("Couldn't load chats.")}
+      />
       {list.hasNextPage && (
         <Button
           variant="ghost"
           size="xs"
           className={styles.showMore}
           loading={list.isFetchingNextPage}
-          onClick={() => void list.fetchNextPage()}
+          disabled={list.isFetching}
+          onClick={() => void list.fetchNextPage({ cancelRefetch: false })}
           aria-label={t("Show more recent chats")}
         >
           {t("Show more")}

@@ -121,7 +121,9 @@ When an unread release or visible advisory is active, the sidebar footer renders
 
 ## Feedback Placement
 
-App-wide connection, configuration, and result-tracking notices share one compact top banner; global disconnection suppresses duplicate network notices in dependent views. Missing/inaccessible Threads show one unavailable state with Retry and New chat. In available conversations, live connection/replay handshakes stay quiet for 1.5s before showing status in the Activity/usage row. Actionable recovery feedback (read failures, draft sync, rejected sends, uncertain outcomes, stop recovery) has one home directly above the composer, retaining explicit recovery controls until resolved.
+App-wide connection and configuration notices share one compact top banner; global disconnection suppresses duplicate network notices in dependent views. Missing/inaccessible Threads show one unavailable state with Retry and New chat. In available conversations, live connection/replay handshakes stay quiet for 1.5s before showing status in the Activity/usage row. Actionable recovery feedback (read failures, draft sync, rejected sends, uncertain outcomes, stop recovery) has one home directly above the composer, retaining explicit recovery controls until resolved.
+
+In owner and shared chat navigation, background read failures preserve previously displayed data and share one sidebar refresh notice. Its **Retry** repeats only the currently visible failed navigation reads, including result tracking, without sending read acknowledgements or replaying writes. An initial load failure appears within its unavailable section. A failed page load stays beside its pagination control, which repeats the same page request.
 
 Live and saved root transcripts hide native `finish_silently` and ACP `harness-host` `finish_silently` tool calls and results. A same-named private ACP tool remains visible. Retained execution history keeps the calls and results, and assistant text already shown stays visible.
 
@@ -253,7 +255,7 @@ Each browser access lifetime owns one reachability state: checking, reachable, o
 
 The page lifecycle parks probes while quiesced and wakes pending checks when foregrounded or online. A parked page does not count as an outage. Confirmed loss of reachability retries with bounded backoff; **Retry now** wakes the probe and disconnected delivery channels. One status notice reports browser offline immediately or online reconnection after 1.5 seconds. A sustained outage shows **Reconnected** for 1.5 seconds after verified recovery.
 
-Verified recovery resumes active failed reads and repeats a failed pagination direction with the current reading anchor. Healthy and immutable caches are not swept. A still-reachable listener permits one automatic read retry per failure episode; subsequent failures offer the owning local retry. The shared status hides only connection-owned read errors until their recovery attempt begins or settles. Unread lookup refresh does not replay manual read acknowledgements. Voice settings refresh as a read; reconnect does not start a voice session or acquire the microphone.
+Verified recovery resumes active failed reads and repeats a failed pagination direction with the current reading anchor. Healthy and immutable caches are not swept. A still-reachable listener permits one automatic read retry per failure episode; subsequent failures offer the owning local retry. The shared status hides only connection-owned read errors until their recovery attempt begins or settles. When verified reachability holds, navigation feedback describes the affected read rather than a server outage. Unread lookup refresh does not replay manual read acknowledgements. Voice settings refresh as a read; reconnect does not start a voice session or acquire the microphone.
 
 ## Empty, Disabled, and Failure States
 

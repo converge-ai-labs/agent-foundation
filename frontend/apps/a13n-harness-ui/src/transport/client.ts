@@ -8,8 +8,34 @@ import { apiOrigin } from "../platform";
 export type Schema<K extends keyof components["schemas"]> =
   components["schemas"][K];
 
+type RequestIdentity = { method: string; route?: string };
+export type RequestDiagnostic = RequestIdentity &
+  (
+    | {
+        category: "fetch" | "response_body" | "empty_response";
+        status?: number;
+      }
+    | { category: "http"; status: number; code?: string }
+  );
+
+function diagnosticRoute(pathname: string) {
+  const shared = pathname.match(/^\/api\/shared\/[^/]+(\/.*)$/);
+  const path = shared ? `/api${shared[1]}` : pathname;
+  switch (path) {
+    case "/api/status":
+    case "/api/projects":
+    case "/api/threads":
+    case "/api/threads/activity":
+    case "/api/threads/lookup":
+      return shared ? `/api/shared/{share_id}${shared[1]}` : path;
+  }
+}
+
 export class NetworkError extends Error {
-  constructor(cause: unknown) {
+  constructor(
+    cause: unknown,
+    readonly diagnostic?: RequestDiagnostic,
+  ) {
     super("Unable to reach the server. Check your connection and try again.", {
       cause,
     });
@@ -17,7 +43,7 @@ export class NetworkError extends Error {
 }
 
 export class EmptyResponseError extends Error {
-  constructor() {
+  constructor(readonly diagnostic?: RequestDiagnostic) {
     super("Server returned an empty response.");
   }
 }
@@ -39,11 +65,23 @@ export class ApiError extends Error {
     readonly status: number,
     readonly code?: string,
     readonly localFallback = false,
+    request?: RequestIdentity,
   ) {
     super(message);
+    if (request)
+      this.diagnostic = {
+        ...request,
+        category: "http",
+        status,
+        code: code && /^[a-z][a-z0-9_]{0,63}$/.test(code) ? code : undefined,
+      };
   }
+  readonly diagnostic?: RequestDiagnostic;
 }
-export async function responseError(response: Response): Promise<ApiError> {
+export async function responseError(
+  response: Response,
+  request?: RequestIdentity,
+): Promise<ApiError> {
   let message = `Request failed (${response.status}).`;
   let code: string | undefined;
   let localFallback = true;
@@ -67,8 +105,10 @@ export async function responseError(response: Response): Promise<ApiError> {
     message = "Access expired. Enter the API key printed by this server.";
     localFallback = true;
   }
-  return new ApiError(message, response.status, code, localFallback);
+  return new ApiError(message, response.status, code, localFallback, request);
 }
+const responseRequests = new WeakMap<Response, RequestIdentity>();
+
 export function createTransport(
   key: string,
   onUnauthorized: () => void,
@@ -124,6 +164,10 @@ export function createTransport(
           : new URL(input.toString(), apiOrigin()),
         init,
       );
+      const identity = {
+        method: request.method,
+        route: diagnosticRoute(new URL(request.url).pathname),
+      };
       if (shareId) {
         // A Request used as init exposes its body as a stream. Materialize the
         // bounded JSON/attachment body so URL rewriting also works over HTTP/1.
@@ -162,7 +206,9 @@ export function createTransport(
         response = await fetch(prepared);
       } catch (error) {
         if (!signal.aborted && error instanceof TypeError)
-          throw failed(new NetworkError(error));
+          throw failed(
+            new NetworkError(error, { ...identity, category: "fetch" }),
+          );
         throw error;
       }
       signal.throwIfAborted();
@@ -170,7 +216,7 @@ export function createTransport(
         !response.ok &&
         (ownerAdmission || response.type !== "opaqueredirect")
       ) {
-        const error = await responseError(response);
+        const error = await responseError(response, identity);
         signal.throwIfAborted();
         if (ownerAdmission && response.status === 401 && canConnect()) {
           if (
@@ -196,12 +242,19 @@ export function createTransport(
               return await read();
             } catch (error) {
               if (available && !signal.aborted && error instanceof TypeError)
-                throw failed(new NetworkError(error));
+                throw failed(
+                  new NetworkError(error, {
+                    ...identity,
+                    category: "response_body",
+                    status: response.status,
+                  }),
+                );
               throw error;
             }
           },
         });
       }
+      responseRequests.set(response, identity);
       return response;
     };
   const authenticatedFetch = accessFetch(true);
@@ -228,8 +281,19 @@ export function createTransport(
   };
 }
 export type Transport = ReturnType<typeof createTransport>;
-export async function result<T>(request: Promise<{ data?: T }>): Promise<T> {
-  const response = await request;
-  if (response.data === undefined) throw new EmptyResponseError();
-  return response.data;
+export async function result<T>(
+  request: Promise<{ data?: T; response?: Response }>,
+): Promise<T> {
+  const { data, response } = await request;
+  if (data === undefined) {
+    const identity = response && responseRequests.get(response);
+    throw new EmptyResponseError(
+      identity && {
+        ...identity,
+        category: "empty_response",
+        status: response.status,
+      },
+    );
+  }
+  return data;
 }

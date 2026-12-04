@@ -55,6 +55,8 @@ Reserve space for appearing actions and carets. Hover, loading and expansion nev
 
 A Project's leading folder becomes a small caret only while hovered; pointer leave restores the folder even when expanded, selected or focused. Focus uses the normal ring. Coordinator and ordinary chat titles use the same regular weight and text start, whether or not the Coordinator shows a disclosure. When present, the worker disclosure sits in the icon column; expanded worker titles align with the Coordinator title beside a light section line (see [Coordinator Entry](04-workbench-interaction.md#coordinator-entry)). Coordinator rows follow the same trailing-mark priority and hover-to-actions swap as ordinary chats. Project and Coordinator disclosure carets share the same horizontal center as the folder and navigation icons.
 
+Sidebar read feedback uses a quiet, borderless row aligned with navigation text. One refresh notice sits above the lists; initial and pagination failures align with the affected section or control. Previously loaded rows and open disclosures remain in place. When safe request metadata is available, **Details** expands in ordinary mode and shows localized labels alongside verbatim protocol values.
+
 Rows drag directly without a grip icon. Use a compact preview and thin insertion indicator; surrounding rows stay stationary until drop and dragging does not activate them. [Entry and Navigation](04-workbench-interaction.md#entry-and-navigation) owns ordering, transfer eligibility, keyboard alternatives and resize limits. Narrow layouts use the drawer.
 
 ## Conversation and Composer

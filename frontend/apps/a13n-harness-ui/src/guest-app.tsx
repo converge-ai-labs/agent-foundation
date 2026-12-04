@@ -20,7 +20,7 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { Button, Input, ModalFrame } from "a13n-ui";
+import { Button, Input, ModalFrame, useMediaQuery } from "a13n-ui";
 import {
   CaretDown,
   CaretRight,
@@ -51,6 +51,14 @@ import {
   LiveThreadsProvider,
   useLiveThread,
 } from "./conversations/live-threads";
+import {
+  SidebarListNotice,
+  isSidebarPaginationFailure,
+  sidebarListFocusRefresh,
+  SidebarReadNotice,
+  sidebarListMeta,
+  useSidebarReadFailures,
+} from "./conversations/sidebar-read-feedback";
 import { CoordinatorIcon } from "./conversations/coordinator-icon";
 import { useThread } from "./conversations/queries";
 import { isUnavailableChat } from "./conversations/conversation-unavailable";
@@ -260,6 +268,8 @@ function GuestShell({
   const location = useLocation();
   const [search, setSearch] = useState("");
   const [sidebar, setSidebar] = useState(false);
+  const mobileSidebar = useMediaQuery("(max-width: 700px)");
+  const sidebarActive = !mobileSidebar || sidebar;
   const [profileOpen, setProfileOpen] = useState(false);
   const [profile, setProfile] = useState<Profile>(() => ({
     display_name:
@@ -302,6 +312,16 @@ function GuestShell({
         workerRows.length ||
         coordinator?.unarchived_worker_count)
     );
+  const sidebarFailures = useSidebarReadFailures(showSidebar && sidebarActive);
+  const sidebarRefresh = (
+    <SidebarReadNotice
+      active={showSidebar && sidebarActive}
+      message={t(
+        "Some sidebar items couldn't be refreshed. Existing items are kept.",
+      )}
+      {...sidebarFailures}
+    />
+  );
   const [expandedWorkers, setExpandedWorkers] = useState<
     ReadonlyMap<string, ThreadSummary[]>
   >(new Map());
@@ -490,6 +510,8 @@ function GuestShell({
           <aside
             className={`${styles.sidebar} ${sidebar ? styles.sidebarOpen : ""}`}
             aria-label={t("Project chats")}
+            data-sidebar-read-scope
+            tabIndex={-1}
           >
             <div className={styles.sidebarTop}>
               <h2>{t("Chats")}</h2>
@@ -516,9 +538,12 @@ function GuestShell({
               value={search}
               onChange={(e) => setSearch(e.target.value)}
             />
-            <ErrorNotice
-              errors={[list.error, create.error]}
-              retry={() => void list.refetch()}
+            {sidebarRefresh}
+            <ErrorNotice error={create.error} inline />
+            <SidebarListNotice
+              active={sidebarActive}
+              list={list}
+              initialMessage={t("Couldn't load chats.")}
             />
             {create.isError && (
               <p className={styles.hint}>
@@ -535,6 +560,7 @@ function GuestShell({
                     thread={thread}
                     shareId={access.grant.share_id}
                     selected={selected}
+                    sidebarActive={sidebarActive}
                     register={registerWorkers}
                   />
                 ) : (
@@ -553,7 +579,10 @@ function GuestShell({
                 <Button
                   variant="ghost"
                   loading={list.isFetchingNextPage}
-                  onClick={() => void list.fetchNextPage()}
+                  disabled={list.isFetching}
+                  onClick={() =>
+                    void list.fetchNextPage({ cancelRefetch: false })
+                  }
                 >
                   {t("Show more")}
                 </Button>
@@ -565,7 +594,10 @@ function GuestShell({
           <aside
             className={`${styles.sidebar} ${sidebar ? styles.sidebarOpen : ""}`}
             aria-label={t("Shared coordinator")}
+            data-sidebar-read-scope
+            tabIndex={-1}
           >
+            {sidebarRefresh}
             <nav className={`${styles.threadList} a13n-scrollbar`}>
               <GuestThreadRow
                 thread={
@@ -581,6 +613,7 @@ function GuestShell({
                 workers={workers}
                 rows={workerRows}
                 selected={selected}
+                active={sidebarActive}
               />
             </nav>
           </aside>
@@ -702,12 +735,16 @@ function useSharedThreads(
       previous !== count
     )
       void queries.invalidateQueries(
-        { queryKey: ["shared-threads", coordinatorId] },
+        {
+          queryKey: ["shared-threads", coordinatorId],
+          predicate: (query) => !isSidebarPaginationFailure(query),
+        },
         { cancelRefetch: false },
       );
   }, [coordinatorId, count, queries]);
   return useInfiniteQuery({
     queryKey: ["shared-threads", coordinatorId || null, search],
+    meta: sidebarListMeta,
     enabled,
     initialPageParam: undefined as string | undefined,
     queryFn: ({ pageParam, signal }) =>
@@ -727,7 +764,13 @@ function useSharedThreads(
         }),
       ),
     getNextPageParam: (last) => last.next_cursor ?? undefined,
-    refetchInterval: coordinatorId ? WORKER_REFRESH_MS : 15000,
+    refetchOnWindowFocus: sidebarListFocusRefresh,
+    refetchInterval: (query) =>
+      isSidebarPaginationFailure(query)
+        ? false
+        : coordinatorId
+          ? WORKER_REFRESH_MS
+          : 15000,
   });
 }
 
@@ -812,11 +855,13 @@ function GuestCoordinatorEntry({
   thread,
   shareId,
   selected,
+  sidebarActive,
   register,
 }: {
   thread: ThreadSummary;
   shareId: string;
   selected?: ThreadSummary;
+  sidebarActive: boolean;
   register: (id: string, rows: ThreadSummary[]) => void;
 }) {
   const ownerId = thread.thread_id;
@@ -842,7 +887,7 @@ function GuestCoordinatorEntry({
   const open = expanded && hasWorkers;
   const workers = useSharedThreads(shareId, {
     coordinatorId: ownerId,
-    enabled: open,
+    enabled: open && sidebarActive,
     count: thread.unarchived_worker_count,
   });
   const rows = useMemo(
@@ -868,6 +913,7 @@ function GuestCoordinatorEntry({
           workers={workers}
           rows={rows}
           selected={selected}
+          active={sidebarActive}
         />
       )}
     </>
@@ -879,11 +925,13 @@ function GuestWorkerRows({
   workers,
   rows,
   selected,
+  active,
 }: {
   ownerId: string;
   workers: ReturnType<typeof useSharedThreads>;
   rows: ThreadSummary[];
   selected?: ThreadSummary;
+  active: boolean;
 }) {
   const { t } = useTranslation();
   const visible = [...rows].sort((a, b) => {
@@ -909,13 +957,18 @@ function GuestWorkerRows({
       {workers.isPending && (
         <small role="status">{t("Loading workers…")}</small>
       )}
-      <ErrorNotice error={workers.error} retry={() => void workers.refetch()} />
+      <SidebarListNotice
+        active={active}
+        list={workers}
+        initialMessage={t("Couldn't load workers.")}
+      />
       {workers.hasNextPage && (
         <Button
           variant="ghost"
           size="xs"
           loading={workers.isFetchingNextPage}
-          onClick={() => void workers.fetchNextPage()}
+          disabled={workers.isFetching}
+          onClick={() => void workers.fetchNextPage({ cancelRefetch: false })}
         >
           {t("More workers")}
         </Button>
