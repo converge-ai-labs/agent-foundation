@@ -5311,6 +5311,11 @@
             "title": "Connection Id",
             "type": "string"
           },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
           "name": {
             "title": "Name",
             "type": "string"
@@ -5319,6 +5324,7 @@
         "required": [
           "connection_id",
           "name",
+          "created_at",
           "access"
         ],
         "title": "ConnectionAccess",
@@ -71813,6 +71819,16 @@
                 }
               ],
               "title": "Cursor"
+            }
+          },
+          {
+            "in": "query",
+            "name": "ready_only",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Ready Only",
+              "type": "boolean"
             }
           }
         ],

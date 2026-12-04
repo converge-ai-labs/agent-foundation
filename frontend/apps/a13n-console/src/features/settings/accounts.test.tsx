@@ -102,12 +102,14 @@ it("grants and revokes one connection without changing other connections", async
       items: [
         {
           connection_id: "conn_figma",
+          created_at: "2026-12-02T10:00:00Z",
           name: "Figma",
           access: granted ? "all" : "none",
         },
         {
           connection_id: "conn_other",
-          name: "Existing grant",
+          name: "Figma",
+          created_at: "2026-12-01T10:00:00Z",
           access: "limited",
         },
       ],
@@ -129,8 +131,16 @@ it("grants and revokes one connection without changing other connections", async
       </MemoryRouter>
     </QueryClientProvider>,
   );
-  const box = await screen.findByRole("checkbox", { name: "Figma" });
-  const legacy = screen.getByRole("checkbox", { name: /Existing grant/ });
+  const box = await screen.findByRole("checkbox", { name: "Figma conn_figma" });
+  const legacy = screen.getByRole("checkbox", { name: "Figma conn_other" });
+  expect(http.GET.mock.calls[0][1].params.query.ready_only).toBe(true);
+  for (const id of ["conn_figma", "conn_other"]) {
+    expect(
+      screen
+        .getByRole("link", { name: `Connection details · Figma · ${id}` })
+        .getAttribute("href"),
+    ).toBe(`/workspace/design/connections?connection=${id}`);
+  }
   expect(legacy.getAttribute("aria-checked")).toBe("true");
   for (const allowed of [true, false]) {
     await user.click(box);
