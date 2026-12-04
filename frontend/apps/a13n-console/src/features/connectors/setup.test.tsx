@@ -31,7 +31,8 @@ vi.mock("../../layout/workspace", () => ({
 }));
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
-    t: (key: string) => key,
+    t: (key: string, options?: { total?: number }) =>
+      key.replace("{{total}}", String(options?.total)),
     i18n: { resolvedLanguage: "en" },
   }),
 }));
@@ -167,6 +168,71 @@ it("saves fixed setup options with the configuration before the common browser a
       body: { config: connection.config },
     },
   );
+});
+it("keeps scopes collapsed until inspected and submits the selected configuration", async () => {
+  mount(connection, {
+    app: {
+      ...connector,
+      setup_schema: {
+        ...connector.setup_schema,
+        properties: {
+          toolkit_version: { const: setup.toolkit_version },
+          auth_config_id: {
+            type: "string",
+            oneOf: [
+              {
+                const: "ac_test",
+                title: "OAuth 2.0",
+                description: "Composio managed",
+                "x-config-name": "Team",
+                "x-permission-scopes": ["comments:write", "files:read", "repo"],
+              },
+              {
+                const: "ac_other",
+                title: "OAuth 2.0",
+                description: "Custom app",
+                "x-config-name": "Personal",
+                "x-permission-scopes": ["files:read"],
+              },
+            ],
+          },
+        },
+      },
+    },
+  });
+  const disclosure = await screen.findByRole("button", {
+    name: "Permission scopes (3)",
+  });
+  expect(disclosure.getAttribute("aria-expanded")).toBe("false");
+  await userEvent.click(disclosure);
+  expect(screen.getByText("comments:write")).toBeTruthy();
+  await userEvent.click(
+    screen.getByRole("button", { name: "Read access (1)" }),
+  );
+  expect(screen.getByText("files:read")).toBeTruthy();
+  await userEvent.click(
+    screen.getByRole("button", { name: "Other permissions (1)" }),
+  );
+  expect(screen.getByText("repo")).toBeTruthy();
+  await userEvent.click(
+    screen.getByRole("combobox", { name: "Authorization method" }),
+  );
+  await userEvent.click(
+    screen.getByRole("option", { name: /Custom app.*Personal/ }),
+  );
+  expect(
+    screen
+      .getByRole("button", { name: "Permission scopes (1)" })
+      .getAttribute("aria-expanded"),
+  ).toBe("false");
+  await userEvent.click(
+    screen.getByRole("button", { name: "Authorize connection" }),
+  );
+  await waitFor(() => expect(mocks.start).toHaveBeenCalledOnce());
+  expect(mocks.PATCH.mock.calls[0][1].body.config.setup).toEqual({
+    ...setup,
+    auth_config_id: "ac_other",
+  });
 });
 it("reauthorizes a ready account under its stable connection ID", async () => {
   const ready = { ...connection, status: "ready" as const, version: 7 };

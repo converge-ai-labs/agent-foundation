@@ -5044,5 +5044,13 @@
   "Resizing is unavailable on this Host": "Resizing is unavailable on this Host",
   "Take control to resize the page": "Take control to resize the page",
   "Could not resize the browser": "Could not resize the browser",
-  "Open or select a page tab to resize its viewport": "Open or select a page tab to resize its viewport"
+  "Open or select a page tab to resize its viewport": "Open or select a page tab to resize its viewport",
+  "Authorization method": "Authorization method",
+  "Composio managed": "Composio managed",
+  "Custom app": "Custom app",
+  "Permission scopes ({{total}})": "Permission scopes ({{total}})",
+  "Write access ({{total}})": "Write access ({{total}})",
+  "Read access ({{total}})": "Read access ({{total}})",
+  "Other permissions ({{total}})": "Other permissions ({{total}})",
+  "Basic authentication": "Basic authentication"
 }

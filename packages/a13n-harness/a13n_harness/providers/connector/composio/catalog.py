@@ -222,18 +222,20 @@ def connector_metadata(item: JsonObject, configurations: tuple[AuthConfiguration
     configs = [config for config in configurations if config.toolkit == key]
     choices: list[JsonValue] = []
     for config in configs:
-        label = f"{config.name} · {AUTH_LABELS[config.scheme]}"
+        choice: JsonObject = {"const": config.id, "title": AUTH_LABELS[config.scheme], "x-config-name": config.name}
         if config.scheme == "OAUTH2":
-            label += " · Composio managed" if config.managed else " · Custom app"
+            choice["description"] = "Composio managed" if config.managed else "Custom app"
         if config.scopes:
-            label += f" · Scopes: {config.scopes}"
-        choices.append({"const": config.id, "title": label})
+            choice["x-permission-scopes"] = list(dict.fromkeys(re.findall(r"[^,\s]+", config.scopes)))
+        choices.append(choice)
     for scheme in methods:
         if any(config.scheme == scheme and (config.managed or scheme != "OAUTH2") for config in configs):
             continue
         if scheme == "OAUTH2":
             if scheme in _auth_schemes(item, "composio_managed_auth_schemes"):
-                choices.append({"const": "create:OAUTH2", "title": "Composio managed OAuth 2.0"})
+                choices.append(
+                    {"const": "create:OAUTH2", "title": AUTH_LABELS[scheme], "description": "Composio managed"}
+                )
         elif not _requires_app_credentials(item, scheme):
             choices.append({"const": f"create:{scheme}", "title": AUTH_LABELS[scheme]})
     reason = None
@@ -251,7 +253,7 @@ def connector_metadata(item: JsonObject, configurations: tuple[AuthConfiguration
     if reason is None:
         selection: JsonObject = {
             "type": "string",
-            "title": "Authentication configuration",
+            "title": "Authorization method",
             "oneOf": choices,
             "description": "Choose the application and permissions to use. Account credentials and instance details are entered securely on Composio.",
         }
