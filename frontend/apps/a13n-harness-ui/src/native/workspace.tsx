@@ -1,3 +1,11 @@
+import {
+  OpenSideQuestion,
+  SidePane,
+  sideParentStatus,
+  useSideWorkspace,
+} from "../conversations/side";
+import { useMcpInputRequests } from "../conversations/mcp-inputs";
+import { ChatCircleDots } from "@phosphor-icons/react";
 import { appText, type AppTabTarget } from "../app-plugins/contract";
 import {
   RegisterNativeAppActions,
@@ -192,6 +200,17 @@ export function NativeWorkspace({
   const thread = useThread(
     botMode && !bot.data?.thread ? "" : (threadId ?? ""),
   );
+  const sideChat = useSideWorkspace(conversationId);
+  const sideParent = thread.data?.thread;
+  const sideAllowed =
+    !!conversationId &&
+    !!sideParent &&
+    !sideParent.archived &&
+    !sideParent.memory_scope &&
+    !sideParent.parent_thread_id &&
+    (sideParent.role ?? "ordinary") === "ordinary";
+  const sideVisible = !!sideChat.side;
+  const sideInputs = useMcpInputRequests(conversationId ?? "", sideVisible);
   const composers = useContext(ComposerDrafts);
   const isNew =
     location.pathname === "/" || !!matchPath("/new", location.pathname);
@@ -266,9 +285,13 @@ export function NativeWorkspace({
   const compact = useMediaQuery("(max-width: 700px)");
   const [narrowSidebar, setNarrowSidebar] = useState(false);
   const showOneView = tabLayout || compact || (narrow && !narrowSidebar);
-  const singleView = hasSupportingViews && !sidebarCollapsed && showOneView;
+  const singleView =
+    !sideVisible && hasSupportingViews && !sidebarCollapsed && showOneView;
   const supportingExpanded =
-    hasSupportingViews && !sidebarCollapsed && (!singleView || nativeActive);
+    !sideVisible &&
+    hasSupportingViews &&
+    !sidebarCollapsed &&
+    (!singleView || nativeActive);
   const layoutTransition = useRef<ViewTransition | null>(null);
   const layoutRevision = useRef(0);
   const animateLayout = (
@@ -1406,7 +1429,11 @@ export function NativeWorkspace({
   ];
   const activeView = nativeActive || !singleView ? tabs.active : "conversation";
   const splitLayout =
-    isWorkspace && !singleView && !sidebarCollapsed && hasSupportingViews;
+    !sideVisible &&
+    isWorkspace &&
+    !singleView &&
+    !sidebarCollapsed &&
+    hasSupportingViews;
   const panelToggle = isWorkspace && hasSupportingViews && (
     <Button
       variant="ghost"
@@ -1561,7 +1588,7 @@ export function NativeWorkspace({
         >
           <div
             ref={layoutElement}
-            className={`${styles.layout} ${splitLayout ? styles.splitLayout : ""}`}
+            className={`${styles.layout} ${splitLayout ? styles.splitLayout : ""} ${sideVisible && !narrow ? styles.sideLayout : ""}`}
             style={
               splitLayout
                 ? { gridTemplateColumns: `minmax(0, 1fr) 5px ${width}%` }
@@ -1643,6 +1670,25 @@ export function NativeWorkspace({
                   </Button>
                   <BotActions />
                 </>
+              )}
+              {sideAllowed && conversationId && (
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  aria-label={t("Ask a side question")}
+                  title={t("Ask a side question")}
+                  data-side-trigger=""
+                  onClick={() => {
+                    sideChat.setError("");
+                    void sideChat
+                      .open(conversationId, "")
+                      .catch((error: Error) =>
+                        sideChat.setError(error.message),
+                      );
+                  }}
+                >
+                  <ChatCircleDots />
+                </Button>
               )}
               {threadId && !botMode && !unavailableThread && (
                 <Menu>
@@ -1816,7 +1862,28 @@ export function NativeWorkspace({
                   : undefined
               }
               hidden={isWorkspace && singleView && nativeActive}
+              inert={sideVisible && narrow}
             >
+              {sideChat.error && (
+                <div className={styles.sideError}>
+                  <p role="alert">{sideChat.error}</p>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    aria-label={t("Dismiss")}
+                    title={t("Dismiss")}
+                    onClick={() => {
+                      sideChat.setError("");
+                      layoutElement.current
+                        ?.querySelector<HTMLElement>("[data-side-trigger]")
+                        ?.focus();
+                    }}
+                  >
+                    <X />
+                  </Button>
+                </div>
+              )}
               <div
                 ref={pageElement}
                 tabIndex={-1}
@@ -1827,9 +1894,42 @@ export function NativeWorkspace({
                 }}
                 className={`${styles.page} a13n-scrollbar ${isWorkspace ? styles.chatPage : location.pathname === "/memory" || /^\/(settings|setup|projects)(\/|$)/.test(location.pathname) ? styles.flushPage : !threadId && !memoryMode ? styles.documentPage : ""}`}
               >
-                <OpenHostFile value={openHostFile}>{children}</OpenHostFile>
+                <OpenSideQuestion
+                  value={sideAllowed ? sideChat.open : undefined}
+                >
+                  <OpenHostFile value={openHostFile}>{children}</OpenHostFile>
+                </OpenSideQuestion>
               </div>
             </div>
+            {sideChat.side && conversationId && (
+              <SidePane
+                key={sideChat.side.side_id}
+                side={sideChat.side}
+                threadId={conversationId}
+                parent={sideParentStatus(thread.data, sideInputs.data)}
+                narrow={narrow}
+                focus={sideChat.focus === sideChat.side.side_id}
+                clearFocus={() => sideChat.setFocus(undefined)}
+                remember={sideChat.remember}
+                back={() => {
+                  sideChat.hide(sideChat.side?.side_id);
+                  requestAnimationFrame(() => {
+                    const active = document.activeElement;
+                    if (
+                      active &&
+                      active !== document.body &&
+                      !active.closest("[data-side-trigger]")
+                    )
+                      return;
+                    const editor =
+                      pageElement.current?.querySelector<HTMLElement>(
+                        "[data-main-composer] .cm-content",
+                      );
+                    (editor ?? pageElement.current)?.focus();
+                  });
+                }}
+              />
+            )}
             {isWorkspace && !pane && supportingExpanded && (
               <section
                 className={`${styles.pane} ${styles.newTabPage}`}

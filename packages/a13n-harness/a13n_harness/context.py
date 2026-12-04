@@ -24,6 +24,7 @@ from a13n_harness.input import ModelInputState
 from a13n_harness.model_calls import ModelCallCheck
 from a13n_harness.observation import HarnessObservationContext
 from a13n_harness.recovery import ModelRecoveryState
+from a13n_harness.side_prefix import PrefixObserver
 from a13n_harness.state import AgentContextState, HarnessState, StateStore
 from a13n_harness.storage import RunStorage
 from a13n_harness.tool_execution import ToolExecutionRuntime
@@ -188,6 +189,7 @@ class RunBindings:
     codeact_state: CodeActStateOwner | None = None
     working_state_observer: WorkingStateObserver | None = None
     producer_observer: Callable[[HarnessEvent], None] | None = None
+    prefix_observer: PrefixObserver | None = None
     client_toolsets: tuple[ClientToolsetDefinition, ...] | None = None
     metadata: Mapping[str, JsonValue] = field(default_factory=dict)
     model_context: ModelContextMiddleware | None = None
@@ -502,6 +504,7 @@ class AgentContext:
     tool_execution: ToolExecutionRuntime | None = None
     codeact_state: CodeActStateOwner | None = None
     working_state_observer: WorkingStateObserver | None = None
+    prefix_observer: PrefixObserver | None = None
     client_toolsets: tuple[ClientToolsetDefinition, ...] | None = None
     skill_paths: RunSkillPaths = field(default_factory=RunSkillPaths, compare=False)
     tool_metadata: ToolRuntimeMetadata = field(default_factory=ToolRuntimeMetadata, compare=False)

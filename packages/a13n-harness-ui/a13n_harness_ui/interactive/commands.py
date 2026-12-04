@@ -28,6 +28,14 @@ class Command:
 
 
 COMMANDS = (
+    Command(
+        "btw",
+        "Ask a temporary side question without interrupting the main chat.",
+        "[question]",
+        maximum=1,
+        busy=True,
+        raw_tail=True,
+    ),
     Command("help", "Show command help and keyboard shortcuts.", "[command]", ("?",), maximum=1, busy=True),
     Command(
         "mode",

@@ -26,6 +26,7 @@ import {
   submitDraft,
   submitContinuation,
 } from "./composer";
+import { OpenSideQuestion } from "./side";
 import { ConversationTranscript } from "./transcript";
 import { ThreadDraft, encode, values } from "./draft";
 import { ConnectivityContext } from "../shell/connection";
@@ -3048,4 +3049,57 @@ it("dispatches prompt metadata synchronously with Send, once per source and only
   stopGuest();
   stop();
   draft.doc.destroy();
+});
+
+it("intercepts /btw before Steer and keeps the draft if side admission fails", async () => {
+  const draft = new ThreadDraft();
+  draft.doc.getText("text").insert(0, "/btw who owns the migration?");
+  const query = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  const post = vi.fn();
+  const transport = {
+    client: { GET: vi.fn().mockResolvedValue({ data: {} }), POST: post },
+  } as unknown as Transport;
+  const open = vi
+    .fn()
+    .mockRejectedValueOnce(new Error("Side unavailable"))
+    .mockResolvedValue(undefined);
+  const view = render(
+    <QueryClientProvider client={query}>
+      <TransportContext value={transport}>
+        <ComposerDrafts value={new Map([["thread-one", draft]])}>
+          <OpenSideQuestion value={open}>
+            <Composer
+              threadId="thread-one"
+              local
+              activity={{ state: "running", available_actions: ["cancel"] }}
+              profile={{ display_name: "Alice", color: "#2563eb" }}
+              unauthorized={() => {}}
+              reconcile={() => {}}
+            />
+          </OpenSideQuestion>
+        </ComposerDrafts>
+      </TransportContext>
+    </QueryClientProvider>,
+  );
+  const editor = view.container.querySelector(".cm-content")!;
+  const button = screen.getByRole("button", { name: "Ask a side question" });
+  fireEvent.compositionStart(editor);
+  fireEvent.click(button);
+  expect(open).not.toHaveBeenCalled();
+  fireEvent.compositionEnd(editor);
+  fireEvent.click(button);
+  await screen.findByText("Side unavailable");
+  expect(draft.doc.getText("text").toString()).toBe(
+    "/btw who owns the migration?",
+  );
+  expect(open).toHaveBeenLastCalledWith(
+    "thread-one",
+    "who owns the migration?",
+  );
+  fireEvent.click(button);
+  await waitFor(() => expect(draft.doc.getText("text").toString()).toBe(""));
+  expect(post).not.toHaveBeenCalled();
+  expect(draft.localInputs).toEqual([]);
 });

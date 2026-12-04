@@ -699,6 +699,7 @@ class HarnessRunStream[OutputT](AsyncIterator[HarnessStreamEvent[OutputT]]):
             tool_execution=bindings.tool_execution,
             codeact_state=bindings.codeact_state,
             working_state_observer=bindings.working_state_observer,
+            prefix_observer=bindings.prefix_observer,
             client_toolsets=bindings.client_toolsets,
             tool_result_directory=bindings.tool_result_directory,
             shell_output_directory=bindings.shell_output_directory,

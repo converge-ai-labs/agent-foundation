@@ -2899,6 +2899,74 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/threads/{thread_id}/side": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Open Side */
+        post: operations["open_side_api_threads__thread_id__side_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/threads/{thread_id}/side/{side_id}/turns": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Send Side */
+        post: operations["send_side_api_threads__thread_id__side__side_id__turns_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/threads/{thread_id}/side/{side_id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Cancel Side */
+        post: operations["cancel_side_api_threads__thread_id__side__side_id__cancel_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/threads/{thread_id}/side/{side_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Close Side */
+        delete: operations["close_side_api_threads__thread_id__side__side_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/threads/{thread_id}/fork": {
         parameters: {
             query?: never;
@@ -9394,6 +9462,53 @@ export interface components {
             /** Revoked At */
             revoked_at?: string | null;
         };
+        /** SideFrame */
+        SideFrame: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "side";
+            /** Epoch */
+            epoch: string;
+            /** Revision */
+            revision: number;
+            side: components["schemas"]["SideView"] | null;
+            /**
+             * Accepted
+             * @default null
+             */
+            accepted?: boolean | null;
+        };
+        /** SideMessage */
+        SideMessage: {
+            /**
+             * Role
+             * @enum {string}
+             */
+            role: "user" | "assistant";
+            /** Text */
+            text: string;
+        };
+        /** SideView */
+        SideView: {
+            /** Side Id */
+            side_id: string;
+            /** Turn Id */
+            turn_id: string | null;
+            /** Messages */
+            messages: components["schemas"]["SideMessage"][];
+            /**
+             * Error
+             * @default null
+             */
+            error?: string | null;
+            /**
+             * Cache Read Tokens
+             * @default null
+             */
+            cache_read_tokens?: number | null;
+        };
         /** SkillCatalogItemView */
         SkillCatalogItemView: {
             /** Item Id */
@@ -11418,7 +11533,7 @@ export interface components {
              * @default summary
              * @enum {string}
              */
-            stream?: "summary" | "focus" | "browser";
+            stream?: "summary" | "focus" | "browser" | "side";
             /**
              * Root Thread Id
              * @default null
@@ -11732,6 +11847,26 @@ export interface components {
             /** Event Count */
             event_count: number;
         };
+        /** SideDelta */
+        SideDelta: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            kind: "side_delta";
+            /** Epoch */
+            epoch: string;
+            /** Revision */
+            revision: number;
+            /** Base Revision */
+            base_revision: number;
+            /** Side Id */
+            side_id: string;
+            /** Turn Id */
+            turn_id: string;
+            /** Text */
+            text: string;
+        };
         /** StreamPosition */
         StreamPosition: {
             /** Attempt */
@@ -11857,7 +11992,7 @@ export interface components {
             /** Channel */
             channel: string;
             /** Frame */
-            frame: components["schemas"]["FocusSnapshotFrame"] | components["schemas"]["FocusReplayFrame"] | components["schemas"]["FocusReadyFrame"] | components["schemas"]["FocusEventFrame"] | components["schemas"]["SummaryOpenFrame"] | components["schemas"]["SummaryEventFrame"] | components["schemas"]["BrowserStateFrame"] | components["schemas"]["ResetFrame"];
+            frame: components["schemas"]["FocusSnapshotFrame"] | components["schemas"]["FocusReplayFrame"] | components["schemas"]["FocusReadyFrame"] | components["schemas"]["FocusEventFrame"] | components["schemas"]["SummaryOpenFrame"] | components["schemas"]["SummaryEventFrame"] | components["schemas"]["BrowserStateFrame"] | components["schemas"]["SideFrame"] | components["schemas"]["SideDelta"] | components["schemas"]["ResetFrame"];
         };
         /** RealtimePing */
         RealtimePing: {
@@ -12859,6 +12994,21 @@ export interface components {
             /** Source Id */
             source_id?: string | null;
             selection: components["schemas"]["MessageEditSelection"];
+        };
+        /** SideQuestion */
+        SideQuestion: {
+            /** Question */
+            question?: string | null;
+        };
+        /** SideTurn */
+        SideTurn: {
+            /** Question */
+            question: string;
+        };
+        /** SideCancel */
+        SideCancel: {
+            /** Turn Id */
+            turn_id: string;
         };
         /** ApprovalDecision */
         ApprovalDecision: {
@@ -18816,6 +18966,143 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["MessageEditReceipt"];
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    open_side_api_threads__thread_id__side_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                thread_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SideQuestion"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SideFrame"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    send_side_api_threads__thread_id__side__side_id__turns_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                thread_id: string;
+                side_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SideTurn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SideFrame"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    cancel_side_api_threads__thread_id__side__side_id__cancel_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                thread_id: string;
+                side_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SideCancel"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SideFrame"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    close_side_api_threads__thread_id__side__side_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                thread_id: string;
+                side_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {

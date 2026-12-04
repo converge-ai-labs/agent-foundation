@@ -290,6 +290,19 @@ class ThreadService:
             raise ThreadError("Memory Threads are observation-only.", code="memory_thread_read_only")
         return thread
 
+    async def side_source(self, thread_id: str) -> Thread:
+        try:
+            source = await self._fork_source(thread_id)
+        except ThreadError as exc:
+            if exc.code != "thread_fork_unsupported":
+                raise
+            raise ThreadError(
+                "Only independent ordinary chats support side questions.", code="side_parent_unsupported"
+            ) from exc
+        if source.archived:
+            raise ThreadError("Restore the chat before opening a side question.", code="side_parent_archived")
+        return source
+
     async def _fork_source(self, thread_id: str) -> Thread:
         source = await self.get(thread_id)
         if (

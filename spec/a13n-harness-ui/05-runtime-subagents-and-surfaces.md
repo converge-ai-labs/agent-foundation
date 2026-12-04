@@ -322,6 +322,25 @@ Human response and expiry share the root admission boundary. A matching response
 
 `DecisionBatchView` exposes nullable `expires_at` and `server_time` timestamps and `can_extend`. A null expiry means no automatic timeout is armed in this process. `extend_decisions(thread_id, continuation_id)` (`POST /api/threads/{thread_id}/decisions/extend`, body `{"continuation_id": "…"}`) applies the reset policy under root admission to the matching armed batch. It returns `continuation_id`, `expires_at`, `server_time`, and `can_extend`. An unknown Thread returns 404; an inactive, mismatched, expired, or unarmed batch returns 409.
 
+## Temporary Side Conversations
+
+An independent ordinary Thread can own one process-local `SideSession`. The App serializes its controls by parent Thread and gives each side session and active turn distinct identities. Open returns the current session or creates one with an optional first question; `accepted` distinguishes creation from an existing session. Follow-ups address the current `side_id`, and stop addresses both `side_id` and `turn_id`. A stale or repeated stop cannot cancel a newer turn.
+
+Native side inference freezes the latest usable primary model dispatch boundary at open time. The boundary contains the resolved model route and known account, prepared messages, effective model settings, and request parameters. A suspended provider response is not a new boundary; the accepted final text response completes the latest snapshot. When the App has no warm snapshot, it prepares the first model request from the selected continuation and captured composition without dispatching that preparation request. Missing preparation materials surface as a side error.
+
+The side runner appends a first-turn reference-only instruction and the side question to the inherited prefix, then continues from its side messages. It preserves tool definitions, tool choice, provider-native tools, ordinary provider body settings, and cache affinity, and excludes the parent's provider conversation IDs, previous-response chain, WebSocket lease, and Anthropic container. Function tool requests do not dispatch locally; the side response explains the boundary without entering a tool loop. The instruction is a soft boundary for provider-native tools. See [ACP side conversations](14-agent-client-protocol.md#side-conversations) for the external runner.
+
+The main Run and side turn progress and stop independently. Side usage is observed separately; the side session has no saved Thread, continuation, transcript, title, inbox, memory, or post-run publication. Explicit close, thirty minutes idle, parent deletion, or App shutdown dispose of the session. Observer detachment leaves it open. Separate App processes do not share side state.
+
+| Owner control                                         | Effect                                                    |
+| ----------------------------------------------------- | --------------------------------------------------------- |
+| `POST /api/threads/{thread_id}/side`                  | Open or get; accepts an optional `question`.              |
+| `POST /api/threads/{thread_id}/side/{side_id}/turns`  | Admit a text `question` when the side is idle.            |
+| `POST /api/threads/{thread_id}/side/{side_id}/cancel` | Cancel the selected `turn_id`.                            |
+| `DELETE /api/threads/{thread_id}/side/{side_id}`      | Close the selected session and publish an empty snapshot. |
+
+The owner WebUI subscribes to `side` on `/api/realtime/connect` with the parent as `root_thread_id`. Subscribe and reconnect deliver a `side` snapshot with an App epoch, revision, and nullable `side`. Ordered `side_delta` frames append text to the identified turn when their base revision matches. A newer snapshot can coalesce pending frames; it carries the complete view. Shared guests have no side controls or observation.
+
 ## Harness UI Subagent Operator
 
 The operator explicitly sets `RunBindings.deferred_tools_supported=False` for async child Runs. Harness UI does not expose an async child deferred-feedback or approval-resume lifecycle. Built-in Harness inline execution also disables deferred tools. Other Hosts can enable native child deferred continuation under their own lifecycle. Ordinary async `resume_subagent(execution_id, prompt)` remains available for eligible retained non-pending checkpoints.

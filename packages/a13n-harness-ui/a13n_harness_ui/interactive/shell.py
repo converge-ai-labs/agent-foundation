@@ -6,7 +6,7 @@ import asyncio
 import time
 from collections import Counter
 from collections.abc import Awaitable, Callable, Coroutine, Generator
-from contextlib import suppress
+from contextlib import aclosing, suppress
 from math import ceil
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -15,6 +15,7 @@ from uuid import uuid4
 from anyio import CancelScope
 from prompt_toolkit.application import Application, in_terminal
 from prompt_toolkit.buffer import Buffer
+from prompt_toolkit.clipboard import ClipboardData
 from prompt_toolkit.completion import CompleteEvent, Completer, Completion
 from prompt_toolkit.document import Document
 from prompt_toolkit.filters import Condition
@@ -43,7 +44,8 @@ from prompt_toolkit.widgets import TextArea
 from pydantic import JsonValue
 
 from a13n_harness_ui.environment_profiles import WINDOWS_EXECUTION_NOTICE, local_sandbox_supported
-from a13n_harness_ui.surfaces import ExternalQuestionView, ToolExecutionResponse, ToolExecutionView
+from a13n_harness_ui.side import apply_side_event
+from a13n_harness_ui.surfaces import ApprovalRequestView, ExternalQuestionView, ToolExecutionResponse, ToolExecutionView
 from a13n_harness_ui.thread_files import AttachmentUpload
 
 from .attachments import add_images, clipboard_images, read_attachment
@@ -67,6 +69,7 @@ from .questions import AsyncQuestionDraft, QuestionAnswer, QuestionCard, questio
 from .rendering import Status, StreamRenderer, terminal_text
 from .resume import ResumeBrowser
 from .selection import Choice, Selection, resolve_choice
+from .side_view import SideViewport
 from .skill_references import SkillProcessor, preview_skill_ranges
 from .theme import prompt_toolkit_style_rules, resolve_theme
 from .transcript import TranscriptControl
@@ -110,6 +113,11 @@ class CliShell:
         self.status = status or Status(mode=request.display or "concise", mode_explicit=request.display is not None)
         self.status.directory = self.directory.absolute()
         self.renderer = StreamRenderer(self.status)
+        self.side_view = SideViewport(self.status, self._side_footer)
+        self._side_watch: asyncio.Task[None] | None = None
+        self._side_action: asyncio.Task[None] | None = None
+        self._side_thread: str | None = None
+        self._side_focus: Window | None = None
         self.backend: SessionBackend | None = None
         self._activity_thread: str | None = None
         self._notes_thread: str | None = None
@@ -276,7 +284,10 @@ class CliShell:
         layout = HSplit(
             [
                 ConditionalContainer(
-                    layout, filter=Condition(lambda: self.history_browser is None and self.resume_browser is None)
+                    layout,
+                    filter=Condition(
+                        lambda: self.history_browser is None and self.resume_browser is None and not self._show_side()
+                    ),
                 ),
                 ConditionalContainer(
                     HSplit(
@@ -315,6 +326,18 @@ class CliShell:
                 ),
             ]
         )
+        layout.children.append(
+            ConditionalContainer(
+                DynamicContainer(lambda: self.side_view.container),
+                filter=Condition(self._show_side),
+            )
+        )
+        layout.children.append(
+            ConditionalContainer(
+                Window(FormattedTextControl(self._side_footer), height=1, style="class:status-bar"),
+                filter=Condition(lambda: self.side_view.side is not None and self._side_modal_active()),
+            )
+        )
         self.app: Application[None] = Application(
             clipboard=self.clipboard,
             layout=Layout(layout, focused_element=self.composer),
@@ -323,7 +346,126 @@ class CliShell:
             mouse_support=Condition(lambda: self.mouse),
             style=self._style(),
             min_redraw_interval=1 / 15,
+            before_render=lambda app: self._sync_side_focus(),
         )
+
+    def _side_modal_active(self) -> bool:
+        return (
+            self._async_question_picker
+            or self.menu_handler is not None
+            or self.history_browser is not None
+            or self.resume_browser is not None
+            or (self._editor_task is not None and not self._editor_task.done())
+        )
+
+    def _side_entry_blocked(self) -> bool:
+        return (
+            self._side_modal_active()
+            or self.interaction is not None
+            or self.mcp_input is not None
+            or self.question_card is not None
+        )
+
+    def _show_side(self) -> bool:
+        return self.side_view.side is not None and not self._side_modal_active()
+
+    def _side_footer(self) -> str:
+        if self.mcp_input is not None and self.mcp_input.request.mode == "permission":
+            parent = "needs approval"
+        elif self.interaction is not None and isinstance(self.interaction.request, ApprovalRequestView):
+            parent = "needs approval"
+        elif self.question_card is not None or self.mcp_input is not None or self.interaction is not None:
+            parent = "needs input"
+        elif self.busy:
+            parent = "running"
+        else:
+            parent = "finished"
+        if self._side_modal_active():
+            return f" Side · Main {parent} · Main controls active"
+        side = self.side_view.side
+        suffix = " · Ctrl+C stops answer" if side and side.turn_id else ""
+        return f" Side · Main {parent} · Esc close{suffix}"
+
+    def _sync_side_focus(self) -> None:
+        layout = self.app.layout
+        if self._show_side():
+            if not layout.has_focus(self.side_view.composer):
+                layout.focus(self.side_view.composer)
+        elif layout.has_focus(self.side_view.composer):
+            layout.focus(self.question_card.control if self.question_card else self.composer)
+
+    async def _open_side(self, question: str) -> None:
+        backend = self.backend
+        if backend is None or backend.thread_id is None or not self.ready:
+            raise ValueError("Open a saved chat before asking a side question.")
+        if self._side_entry_blocked():
+            raise ValueError("Finish the active interaction before opening a side question.")
+        thread_id = backend.thread_id
+        initial = await backend.app.open_side(thread_id, question or None)
+        if initial.side is None:
+            raise ValueError("The side conversation closed. Try again.")
+        if question and initial.accepted is False:
+            initial = await backend.app.send_side(thread_id, initial.side.side_id, question)
+        self._detach_side()
+        self._side_focus = self.app.layout.current_window
+        self._side_thread = thread_id
+        self.side_view.renderer.transcript.theme = self.renderer.transcript.theme
+        self.side_view.render(initial)
+        self._sync_side_focus()
+        self._side_watch = self.app.create_background_task(self._observe_side(backend, thread_id))
+        self.app.invalidate()
+
+    async def _observe_side(self, backend: SessionBackend, thread_id: str) -> None:
+        async with aclosing(backend.app.side_events(thread_id)) as events:
+            async for event in events:
+                frame = apply_side_event(self.side_view.frame, event)
+                if frame is None:
+                    continue
+                if frame.side is None or (self.side_view.side and self.side_view.side.side_id != frame.side.side_id):
+                    self._detach_side()
+                    return
+                self.side_view.render(frame)
+                self.app.invalidate()
+
+    def _detach_side(self) -> None:
+        if self._side_watch is not None and self._side_watch is not asyncio.current_task():
+            self._side_watch.cancel()
+        self._side_watch = None
+        self._side_thread = None
+        if self.app.layout.has_focus(self.side_view.composer):
+            self.app.layout.focus(
+                self.question_card.control if self.question_card else self._side_focus or self.composer
+            )
+        self._side_focus = None
+        self.side_view.renderer.transcript.close()
+        self.side_view = SideViewport(self.status, self._side_footer)
+        self.app.invalidate()
+
+    async def _act_on_side(self, action: str, question: str = "") -> None:
+        backend, thread_id, side = self.backend, self._side_thread, self.side_view.side
+        if backend is None or thread_id is None or side is None:
+            return
+        try:
+            if action == "close":
+                await backend.app.close_side(thread_id, side.side_id)
+                if self.side_view.side and self.side_view.side.side_id == side.side_id:
+                    self._detach_side()
+            elif action == "cancel" and side.turn_id is not None:
+                await backend.app.cancel_side(thread_id, side.side_id, side.turn_id)
+            elif action == "send":
+                await backend.app.send_side(thread_id, side.side_id, question.strip())
+                if self.side_view.side and self.side_view.side.side_id == side.side_id:
+                    if self.side_view.composer.text == question:
+                        self.side_view.composer.buffer.reset()
+                    self.side_view.view.latest()
+        except Exception as exc:
+            if self.side_view.side and self.side_view.side.side_id == side.side_id:
+                self.side_view.notice(str(exc))
+                self.app.invalidate()
+
+    def _schedule_side_action(self, action: str, question: str = "") -> None:
+        if self._side_action is None or self._side_action.done():
+            self._side_action = self.app.create_background_task(self._act_on_side(action, question))
 
     def _draft_changed(self, buffer: object) -> None:
         self._last_interrupt = float("-inf")
@@ -702,7 +844,7 @@ class CliShell:
     def _restore_draft(self) -> None:
         self.question_card = None
         self.selection = None
-        if self.history_browser is None and self.resume_browser is None:
+        if self.history_browser is None and self.resume_browser is None and not self._show_side():
             self.app.layout.focus(self.composer)
         if self._saved_draft is not None:
             self.composer.buffer.document = self._saved_draft
@@ -888,7 +1030,8 @@ class CliShell:
             f"MCP input · {pending.server_id} · {pending.thread_id}\n{pending.message}\nDo not enter passwords or access tokens here."
         )
         self.emit(self.mcp_input.prompt())
-        self.app.layout.focus(self.composer)
+        if not self._show_side():
+            self.app.layout.focus(self.composer)
         self.bell()
 
     async def _answer_mcp_input(self, text: str) -> None:
@@ -927,11 +1070,13 @@ class CliShell:
                 submit=self._submit_question,
                 cancel=self._cancel_question,
             )
-            self.app.layout.focus(self.question_card.control)
+            if not self._show_side():
+                self.app.layout.focus(self.question_card.control)
             self.app.invalidate()
             return
         self.question_card = None
-        self.app.layout.focus(self.composer)
+        if not self._show_side():
+            self.app.layout.focus(self.composer)
         self.renderer.finish()
         self.renderer.transcript.append(
             terminal_text(self.interaction.display_prompt()), kind=self.interaction.prompt_kind
@@ -1247,6 +1392,28 @@ class CliShell:
                     return
                 event.current_buffer.complete_state = None
             text = event.current_buffer.text
+            if text.split(maxsplit=1)[:1] == ["/btw"] and text.startswith("/btw"):
+                if self._side_entry_blocked():
+                    self.emit("Finish the active interaction before opening a side question. Your draft is preserved.")
+                    return
+                if self._side_action is not None and not self._side_action.done():
+                    return
+                buffer = event.current_buffer
+                document = buffer.document
+
+                async def open_question() -> None:
+                    try:
+                        if self.inline.tokens(text):
+                            raise ValueError("Side questions accept text only.")
+                        invocation = self.registry.parse(self.pastes.expand(text), busy=self.busy)
+                        await self.command(invocation)
+                        if buffer.document == document:
+                            buffer.reset()
+                    except Exception as exc:
+                        self.emit(str(exc))
+
+                self._side_action = event.app.create_background_task(open_question())
+                return
             if self.mcp_input is not None and not (text.startswith("/") and self.registry.lookup(text) is not None):
                 if self._input_task is None or self._input_task.done():
                     event.current_buffer.reset()
@@ -1593,26 +1760,105 @@ class CliShell:
                 return
             self._open_async_questions()
 
+        side_keys = KeyBindings()
+
+        @side_keys.add("enter")
+        def submit_side(event: KeyPressEvent) -> None:
+            buffer = event.current_buffer
+            if buffer.complete_state is not None:
+                if buffer.complete_state.current_completion is None:
+                    buffer.complete_next()
+                buffer.complete_state = None
+                return
+            text = buffer.text
+            command = text.strip()
+            if command == "/back":
+                self._schedule_side_action("close")
+            elif command == "/help":
+                self.side_view.notice(self.side_view.help())
+                buffer.reset()
+            elif command == "/copy":
+                side = self.side_view.side
+                answer = (
+                    next(
+                        (
+                            message.text
+                            for message in reversed(side.messages)
+                            if message.role == "assistant" and message.text
+                        ),
+                        "",
+                    )
+                    if side
+                    else ""
+                )
+                if answer:
+                    event.app.clipboard.set_data(ClipboardData(answer))
+                self.side_view.notice("Answer copied." if answer else "No answer to copy yet.")
+                buffer.reset()
+            elif command:
+                self._schedule_side_action("send", text)
+
+        @side_keys.add("escape")
+        def close_side(event: KeyPressEvent) -> None:
+            if event.current_buffer.complete_state is not None:
+                event.current_buffer.cancel_completion()
+            else:
+                self._schedule_side_action("close")
+
+        @side_keys.add("c-d")
+        def side_eof(event: KeyPressEvent) -> None:
+            if event.current_buffer.text:
+                event.current_buffer.delete()
+            else:
+                close_side(event)
+
+        @side_keys.add("c-c")
+        def stop_side(event: KeyPressEvent) -> None:
+            self._schedule_side_action("cancel")
+
+        @side_keys.add("c-j")
+        @side_keys.add("escape", "enter")
+        def side_newline(event: KeyPressEvent) -> None:
+            event.current_buffer.insert_text("\n")
+
+        @side_keys.add("pageup")
+        @side_keys.add("pagedown")
+        def side_scroll(event: KeyPressEvent) -> None:
+            direction = -1 if event.key_sequence[-1].key == "pageup" else 1
+            self.side_view.view.scroll(direction * max(1, self.side_view.view.height - 2))
+
         return merge_key_bindings(
             [
                 ConditionalKeyBindings(
                     keys,
                     filter=Condition(
                         lambda: (
-                            self.question_card is None and self.history_browser is None and self.resume_browser is None
+                            self.question_card is None
+                            and self.history_browser is None
+                            and self.resume_browser is None
+                            and not self._show_side()
                         )
                     ),
                 ),
                 ConditionalKeyBindings(browser_keys, filter=Condition(lambda: self.history_browser is not None)),
                 ConditionalKeyBindings(
                     question_inspection_keys,
-                    filter=Condition(lambda: self.question_card is not None and self.history_browser is None),
+                    filter=Condition(
+                        lambda: (
+                            self.question_card is not None and self.history_browser is None and not self._show_side()
+                        )
+                    ),
                 ),
                 ConditionalKeyBindings(
                     DynamicKeyBindings(lambda: self.question_card.bindings if self.question_card else KeyBindings()),
-                    filter=Condition(lambda: self.question_card is not None and self.history_browser is None),
+                    filter=Condition(
+                        lambda: (
+                            self.question_card is not None and self.history_browser is None and not self._show_side()
+                        )
+                    ),
                 ),
                 question_shortcuts,
+                ConditionalKeyBindings(side_keys, filter=Condition(self._show_side)),
             ]
         )
 
@@ -1824,6 +2070,7 @@ class CliShell:
             self.closing = True
             self.close_history()
             self.close_resume()
+            self._detach_side()
             with CancelScope(shield=True):
                 await self.cancel()
                 if self._input_task is not None and not self._input_task.done():
@@ -2383,6 +2630,8 @@ class CliShell:
             else:
                 self.emit(await self.backend.subagents(argument), kind="subagents")
                 await self._refresh_activities()
+        elif name == "btw":
+            await self._open_side(argument or "")
         elif name == "help":
             self.renderer.append(self.registry.help(argument) + "\n", markdown=True, kind="notice")
         elif name == "quit":

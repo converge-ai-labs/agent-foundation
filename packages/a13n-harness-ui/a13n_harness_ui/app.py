@@ -366,6 +366,7 @@ from a13n_harness_ui.setup import (
 )
 from a13n_harness_ui.shared_drafts import CachedInputPrediction, DraftCapture, DraftCommand, DraftSummary, SharedDraft
 from a13n_harness_ui.sharing import Sharing
+from a13n_harness_ui.side import SideEvent, SideFrame, SideSessionManager
 from a13n_harness_ui.skill_input import prepare_skill_input
 from a13n_harness_ui.storage import (
     LocalStore,
@@ -574,6 +575,7 @@ class HarnessUiApp:
         terminal_projections: TerminalProjectionService,
         work: ThreadWorkService,
         root_runs: RootRunCoordinator,
+        root_executor: RootRunExecutor,
         acp_sessions: AcpSessions,
         tool_executions: ToolExecutions,
         thread_files: ThreadFiles,
@@ -671,6 +673,8 @@ class HarnessUiApp:
         self._shared_drafts_lock = Lock()
         self._page_presence = PagePresence()
         self._root_runs = root_runs
+        self._root_executor = root_executor
+        self._sides = SideSessionManager()
         self._delete_stop_seconds = _DELETE_STOP_SECONDS
         self._tool_executions = tool_executions
         tool_executions.deliver = self._deliver_tool_completion
@@ -2395,6 +2399,47 @@ class HarnessUiApp:
         async with self._operation():
             self._apps().close_view(thread_id, view_id)
 
+    async def open_side(self, thread_id: str, question: str | None = None) -> SideFrame:
+        @asynccontextmanager
+        async def idle_acp_source() -> AsyncGenerator[None]:
+            async with self._root_runs.message_branch_source(thread_id) as active:
+                if active is not None:
+                    raise ThreadError("Wait for the main ACP turn to finish before forking.", code="acp_fork_busy")
+                yield
+
+        async with self._operation():
+            thread = await self._threads.side_source(thread_id)
+            frame = await self._sides.open(
+                thread_id, question, prepare=self._root_executor.side_runner_factory(thread, idle_acp_source)
+            )
+            if frame.accepted and frame.side is not None:
+                try:
+                    # Closing an older side can delay admission past parent deletion.
+                    await self._threads.side_source(thread_id)
+                except HarnessUiError:
+                    await self._sides.close(thread_id, frame.side.side_id)
+                    raise
+            return frame
+
+    async def send_side(self, thread_id: str, side_id: str, question: str) -> SideFrame:
+        async with self._operation():
+            return await self._sides.send(thread_id, side_id, question)
+
+    async def cancel_side(self, thread_id: str, side_id: str, turn_id: str) -> SideFrame:
+        async with self._operation():
+            return await self._sides.cancel(thread_id, side_id, turn_id)
+
+    async def close_side(self, thread_id: str, side_id: str) -> None:
+        async with self._operation():
+            await self._sides.close(thread_id, side_id)
+
+    async def side_events(self, thread_id: str) -> AsyncGenerator[SideEvent]:
+        await self._threads.get(thread_id)
+        async with self._sides.subscribe(thread_id) as (initial, queue):
+            yield initial
+            while True:
+                yield await queue.get()
+
     async def get_thread(self, thread_id: str) -> ThreadDetail:
         async with self._operation():
             return await self._projections.detail(thread_id)
@@ -2601,6 +2646,7 @@ class HarnessUiApp:
             return await self._projections.detail(thread_id)
 
     async def _reset_context_runtime(self, thread_id: str) -> None:
+        self._root_executor.forget_side_prefix(thread_id)
         self._root_runs.cancel_prediction(thread_id)
         self._tool_executions.clear_state(thread_id)
         if self._browsers is not None:
@@ -2752,6 +2798,8 @@ class HarnessUiApp:
                             fenced_worker_ids=frozenset(worker_ids),
                         )
                     for removed in deleted:
+                        self._root_executor.forget_side_prefix(removed)
+                        await self._sides.close(removed)
                         await self._acp_sessions.retire(removed)
                         self._root_runs.cancel_prediction(removed)
                         self._tool_executions.forget(removed)
@@ -5065,6 +5113,7 @@ class HarnessUiApp:
             scope.cancel()
 
     async def _close_collaborators(self) -> None:
+        await self._sides.shutdown()
         self.shutdown.begin(self._settings.shutdown_timeout_seconds)
         self._tool_executions.runtime.begin_close(preserve_recoverable=True)
         if self._mcp_inputs is not None:
@@ -5589,6 +5638,7 @@ async def open_harness_ui_app(
                 terminal_projections=terminal_projections,
                 work=work,
                 root_runs=root_runs,
+                root_executor=root_executor,
                 acp_sessions=root_executor.acp_sessions,
                 tool_executions=tool_executions,
                 thread_files=thread_files,

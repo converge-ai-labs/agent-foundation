@@ -38,6 +38,7 @@ from a13n_harness.models.self_healing import SelfHealingModel
 from a13n_harness.pricing import AbstractModelCostCapability, CatalogModelCostCapability
 from a13n_harness.providers.usage import ProviderUsage, UsageMeasure
 from a13n_harness.request_budget import RequestBudget
+from a13n_harness.side_prefix import PrefixSnapshot
 from a13n_harness.usage import (
     TOKEN_COUNTERS,
     BoundedRequestUsage,
@@ -356,12 +357,29 @@ class MeteredModel(WrapperModel):
             if host_budget is not None:
                 host_budget.cancel(call_id)
 
+    def _observe_prefix(
+        self, messages: list[ModelMessage], settings: ModelSettings | None, parameters: ModelRequestParameters
+    ) -> None:
+        owner = self.binding.owner
+        if owner is None or owner.prefix_observer is None or owner._compacting or self.binding.source != "agent":
+            return
+        try:
+            snapshot = PrefixSnapshot.capture(
+                self.wrapped, self.request_context.model_id, messages, settings, parameters, owner.run_id
+            )
+        except Exception:
+            logger.debug("Could not copy model request for a side question", exc_info=True)
+            return
+        if snapshot is not None:
+            owner.prefix_observer(snapshot)
+
     async def request(
         self,
         messages: list[ModelMessage],
         model_settings: ModelSettings | None,
         model_request_parameters: ModelRequestParameters,
     ) -> ModelResponse:
+        self._observe_prefix(messages, model_settings, model_request_parameters)
         call_id, seed, host_budget, breakdown = await self._admit(messages, model_request_parameters)
         started, response, error = datetime.now(UTC), None, None
         try:
@@ -381,6 +399,7 @@ class MeteredModel(WrapperModel):
         model_request_parameters: ModelRequestParameters,
         run_context: RunContext[object] | None = None,
     ) -> AsyncGenerator[StreamedResponse]:
+        self._observe_prefix(messages, model_settings, model_request_parameters)
         call_id, seed, host_budget, breakdown = await self._admit(messages, model_request_parameters)
         started, clock, stream, error = datetime.now(UTC), time.perf_counter(), None, None
         try:

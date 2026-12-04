@@ -81,12 +81,13 @@ export class ApiError extends Error {
 export async function responseError(
   response: Response,
   request?: RequestIdentity,
+  parsedBody?: unknown,
 ): Promise<ApiError> {
   let message = `Request failed (${response.status}).`;
   let code: string | undefined;
   let localFallback = true;
   try {
-    const body: unknown = await response.clone().json();
+    const body: unknown = parsedBody ?? (await response.clone().json());
     if (typeof body === "object" && body !== null && "error" in body) {
       const error = body.error;
       if (typeof error === "object" && error !== null) {

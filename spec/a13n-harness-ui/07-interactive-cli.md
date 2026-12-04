@@ -81,6 +81,12 @@ The status bar shows one primary state slot (`Ready`, active phase/tool, `Waitin
 
 Active-run `Enter` (or `/steer <message>`) sends ordered composer input (including attachments) to the exact captured root receipt; rejected/unconfirmed input restores the draft or exposes `/recover`. Local input echoes immediately correlated by source ID; `a13n.steering-source` notices render as subdued Activity. File-tool summaries display descendants of cwd as relative paths lexically. The task pane (`F2` toggles) starts expanded with up to 5 rows (at most 2 completed) populated from typed task snapshots.
 
+### Side Viewport
+
+`/btw [question]` opens the [temporary side conversation](05-runtime-subagents-and-surfaces.md#temporary-side-conversations) for the current saved chat, including while a native parent Run is active. An existing approval, input request, or modal blocks entry. Approval and input requests arriving while the viewport is open update the footer without taking focus; explicit modals, history, resume, and the external editor take priority. The Side Viewport belongs to the same terminal Application and uses its own input buffer and transcript. The parent draft, cursor, scroll position, and execution remain in place.
+
+The footer shows `Side · Main [running | needs approval | needs input | finished]` and identifies which controls are active. While the Side Viewport has focus, `Ctrl+C` stops only its active turn. `Esc` first dismisses side completions, then closes the side; `Ctrl+D` closes it when its input is empty. Close returns focus to the parent. `/copy` copies the latest side reply, `/back` closes the side, and `/help` lists side-local controls.
+
 ### Observed Thread Usage
 
 The CLI shows `unknown` for incomplete ACP cache counts. The status bar and `/status` show `--` when the cache rate is unavailable; `/usage` omits the percentage next to an unknown cache-read count.

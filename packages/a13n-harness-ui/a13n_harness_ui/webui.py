@@ -12,7 +12,7 @@ import os
 import secrets
 import sys
 from collections.abc import AsyncGenerator, Awaitable, Callable
-from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
+from contextlib import AbstractAsyncContextManager, AsyncExitStack, aclosing, asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Any, Literal
 from urllib.parse import quote, urlsplit
@@ -214,6 +214,7 @@ from a13n_harness_ui.share_models import (
 )
 from a13n_harness_ui.shared_drafts import DraftCapture, DraftCommand, DraftFrame, DraftSummary
 from a13n_harness_ui.sharing import GuestToolEvents, forbidden, guest_transcript
+from a13n_harness_ui.side import SideCancel, SideDelta, SideEvent, SideFrame, SideQuestion, SideTurn
 from a13n_harness_ui.storage.shares import unavailable
 from a13n_harness_ui.storage.usage import ThreadUsageView
 from a13n_harness_ui.storage.usage_analytics import UsageAnalyticsView, UsageQuery
@@ -435,7 +436,7 @@ class RealtimeCommand(SurfaceModel):
     version: Literal[1] = 1
     kind: Literal["subscribe", "unsubscribe", "pong"]
     channel: str = Field(default="", max_length=80)
-    stream: Literal["summary", "focus", "browser"] = "summary"
+    stream: Literal["summary", "focus", "browser", "side"] = "summary"
     root_thread_id: str | None = Field(default=None, min_length=1, max_length=80)
     after: str | None = Field(default=None, max_length=1024)
 
@@ -444,7 +445,7 @@ class RealtimeCommand(SurfaceModel):
         if self.kind != "pong" and not self.channel:
             raise ValueError("A channel identity is required")
         if self.kind == "subscribe" and (self.stream != "summary") != (self.root_thread_id is not None):
-            raise ValueError("Focus and browser subscriptions require a root identity")
+            raise ValueError("Thread subscriptions require a root identity")
         return self
 
 
@@ -464,6 +465,8 @@ class RealtimeFrame(SurfaceModel):
         | SummaryOpenFrame
         | SummaryEventFrame
         | BrowserStateFrame
+        | SideFrame
+        | SideDelta
         | ResetFrame
     ) = Field(discriminator="kind")
 
@@ -883,6 +886,9 @@ def create_webui(
             "thread_edit_stop_failed",
             "thread_delete_stop_timeout",
             "thread_workers_conflict",
+            "side_turn_conflict",
+            "side_session_stale",
+            "side_parent_archived",
         }:
             status = 409
         elif code in {
@@ -2487,6 +2493,29 @@ def create_webui(
         except ValueError as exc:
             raise HarnessUiError(str(exc), code="input_invalid") from exc
 
+    @server.post("/api/threads/{thread_id}/side", response_model=SideFrame, openapi_extra=_body(SideQuestion))
+    async def open_side(thread_id: str, request: Request) -> SideFrame:
+        question = (await _document(request, SideQuestion)).question if await request.body() else None
+        return await app().open_side(thread_id, question)
+
+    @server.post(
+        "/api/threads/{thread_id}/side/{side_id}/turns", response_model=SideFrame, openapi_extra=_body(SideTurn)
+    )
+    async def send_side(thread_id: str, side_id: str, request: Request) -> SideFrame:
+        document = await _document(request, SideTurn)
+        return await app().send_side(thread_id, side_id, document.question)
+
+    @server.post(
+        "/api/threads/{thread_id}/side/{side_id}/cancel", response_model=SideFrame, openapi_extra=_body(SideCancel)
+    )
+    async def cancel_side(thread_id: str, side_id: str, request: Request) -> SideFrame:
+        document = await _document(request, SideCancel)
+        return await app().cancel_side(thread_id, side_id, document.turn_id)
+
+    @server.delete("/api/threads/{thread_id}/side/{side_id}", status_code=204)
+    async def close_side(thread_id: str, side_id: str) -> None:
+        await app().close_side(thread_id, side_id)
+
     @server.post("/api/threads/{thread_id}/fork", response_model=ThreadSummary)
     async def fork_thread(thread_id: str) -> ThreadSummary:
         return await app().fork_thread(thread_id)
@@ -2932,6 +2961,14 @@ def create_webui(
         except HarnessUiError as exc:
             yield ResetFrame(reason=exc.code)
 
+    async def side_frames(thread_id: str) -> AsyncGenerator[SideEvent | ResetFrame]:
+        try:
+            async with aclosing(app().side_events(thread_id)) as events:
+                async for event in events:
+                    yield event
+        except HarnessUiError as exc:
+            yield ResetFrame(reason=exc.code)
+
     @server.websocket("/api/shared/{share_id}/realtime/connect")
     @server.websocket("/api/realtime/connect")
     async def realtime(socket: WebSocket) -> None:
@@ -2952,6 +2989,8 @@ def create_webui(
                         projection = GuestToolEvents() if isinstance(share_id, str) else None
                         if command.stream == "browser" and command.root_thread_id is not None:
                             frames = browser_frames(command.root_thread_id)
+                        elif command.stream == "side" and command.root_thread_id is not None:
+                            frames = side_frames(command.root_thread_id)
                         elif command.root_thread_id is not None:
                             frames = focus_frames(command.root_thread_id, command.after, guest=projection is not None)
                         else:
@@ -3063,7 +3102,7 @@ def create_webui(
                         if command.kind == "subscribe":
                             if "share_id" in socket.path_params:
                                 try:
-                                    if command.root_thread_id is None or command.stream == "browser":
+                                    if command.root_thread_id is None or command.stream in {"browser", "side"}:
                                         raise forbidden()
                                     await guest_check(socket, command.root_thread_id)
                                 except HarnessUiError as exc:

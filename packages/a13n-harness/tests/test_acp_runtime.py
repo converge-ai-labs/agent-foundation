@@ -712,3 +712,27 @@ async def test_windows_local_transport_overlays_environment_case_insensitively(t
     async with local_transport.open():
         pass
     assert captured == {"PATH": "selected", "KEEP": "host"}
+
+
+@pytest.mark.parametrize("supported", [True, False])
+async def test_side_fork_only_uses_advertised_capability_on_a_distinct_connection(tmp_path, supported):
+    flags = ("fork-session", "close-session") if supported else ()
+    chunks = []
+    async with asyncio.timeout(10), AcpSessionRuntime.open(local(tmp_path, "ui")) as parent:
+        parent_id = await parent.open_session(setup(tmp_path))
+        async with AcpSessionRuntime.open(local(tmp_path, "ui", *flags)) as side:
+            if not supported:
+                with pytest.raises(AcpError, match="does not support session forks") as error:
+                    await side.fork_session(parent_id, setup(tmp_path))
+                assert error.value.code == "acp_fork_unsupported" and side.session_id is None
+            else:
+                fork_id = await side.fork_session(parent_id, setup(tmp_path))
+                assert fork_id == side.session_id and fork_id != parent_id
+                response = await side.prompt(
+                    [schema.TextContentBlock(text="side only")], binding=AcpRunBinding(on_update=chunks.append)
+                )
+                assert response.stop_reason == "end_turn"
+                assert any(isinstance(chunk, schema.AgentMessageChunk) for chunk in chunks)
+                assert await side.close_session()
+                assert side.session_id is None
+        assert parent.session_id == parent_id

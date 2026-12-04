@@ -1717,3 +1717,29 @@
   pointer-events: none;
   z-index: 20;
 }
+
+.sideLayout {
+  grid-template-columns: minmax(0, 1fr) minmax(320px, 40%);
+}
+.sideError {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex: none;
+  margin: 4px 16px 8px;
+  padding: 0 4px 0 12px;
+  border: 1px solid
+    color-mix(in srgb, var(--a13n-danger) 20%, var(--a13n-border));
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--a13n-danger) 5%, var(--a13n-surface));
+  color: var(--a13n-danger);
+  font-size: var(--a13n-text-sm);
+}
+.sideError p {
+  margin: 8px 0;
+  overflow-wrap: anywhere;
+}
+.sideError button {
+  flex: none;
+}
