@@ -299,7 +299,7 @@ function WorkbenchContent({
     }
   });
   const updateProfile = (next: Profile) => setProfile(next);
-  const navigation = (
+  const navigation = (active: boolean) => (
     <>
       <div hidden={settingsMode} className={styles.navigationBody}>
         {memoryMode && memoryEnabled ? (
@@ -315,7 +315,7 @@ function WorkbenchContent({
             />
           </>
         ) : (
-          <ConversationNavigation />
+          <ConversationNavigation active={active && !settingsMode} />
         )}
       </div>
       {settingsMode && (
@@ -418,7 +418,7 @@ function WorkbenchContent({
                 </Button>
               </div>
             </header>
-            {navigation}
+            {navigation(!mobileNavigation && !sidebarCollapsed)}
           </WorkbenchSidebar>
           <Sheet open={menu} onOpenChange={setMenu}>
             <SheetPopup
@@ -447,7 +447,7 @@ function WorkbenchContent({
               <header className={styles.mobileNavigationHeader}>
                 <SheetTitle>Harness UI</SheetTitle>
               </header>
-              {navigation}
+              {navigation(mobileNavigation && menu)}
             </SheetPopup>
           </Sheet>
           <div className={styles.workspace}>

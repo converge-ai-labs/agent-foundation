@@ -2644,3 +2644,241 @@ it("shows the sidebar update notice strip, popover, and collapsed-nav indicator 
     within(about).getByRole("link", { name: "v1.10.0 available" }),
   ).toBeTruthy();
 });
+
+it("keeps streaming chat output and one sidebar recovery action when the listener is reachable", async () => {
+  const thread = {
+    thread_id: "active-chat",
+    title: "Active chat",
+    archived: false,
+    role: "ordinary",
+    metadata_version: 1,
+    configuration: {
+      project_id: "atlas",
+      agent_source: { kind: "agent", id: "assistant" },
+    },
+    root_activity: {
+      state: "running",
+      run_id: "run-one",
+      receipt_id: "receipt-one",
+    },
+  };
+  const detail = {
+    thread,
+    continuation_id: null,
+    available_actions: ["cancel"],
+  };
+  window.history.replaceState(null, "", "/threads/active-chat");
+  let focus: Parameters<Realtime["subscribe"]>[0] | undefined;
+  const subscribe = vi.mocked(Realtime.prototype.subscribe);
+  const originalSubscribe = subscribe.getMockImplementation()!;
+  subscribe.mockImplementation(function (this: Realtime, subscription) {
+    if (subscription.stream !== "focus")
+      return originalSubscribe.call(this, subscription);
+    focus = subscription;
+    const emit = () =>
+      queueMicrotask(() => {
+        subscription.receive({
+          kind: "snapshot",
+          resume_cursor: "first",
+          snapshot: {
+            epoch: "epoch-one",
+            cutover_sequence: 100,
+            thread: detail,
+            root_stream: {
+              thread_id: thread.thread_id,
+              run_id: "run-one",
+              base_continuation_id: null,
+              event_count: 0,
+            },
+            children: { executions: [], total: 0 },
+          },
+        });
+        subscription.receive({ kind: "ready", resume_cursor: "ready" });
+      });
+    emit();
+    return Object.assign(() => {}, { retry: emit, restart: emit });
+  });
+  const emit = (sequence: number, delta: string) =>
+    act(() =>
+      focus!.receive({
+        kind: "event",
+        resume_cursor: `cursor-${sequence}`,
+        event: {
+          sequence,
+          epoch: "epoch-one",
+          run_kind: "root",
+          thread_id: thread.thread_id,
+          root_thread_id: thread.thread_id,
+          run_id: "run-one",
+          event_type: "TEXT_MESSAGE_CONTENT",
+          payload: {
+            type: "TEXT_MESSAGE_CONTENT",
+            messageId: "message-one",
+            delta,
+          },
+          payload_omitted: false,
+        },
+      }),
+    );
+  let failing = false;
+  const warn = vi.spyOn(console, "warn");
+  const attempts: string[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (request: Request) => {
+      const { pathname, searchParams } = new URL(request.url);
+      if (pathname === "/api/setup") return json({ needed: false });
+      if (pathname === "/api/threads/active-chat") return json(detail);
+      if (pathname.endsWith("/transcript") || pathname.endsWith("/inputs"))
+        return json({ entries: [], turns: [], next_cursor: null });
+      if (pathname.endsWith("/children"))
+        return json({ executions: [], total: 0 });
+      if (pathname.endsWith("/work"))
+        return json({ tasks: { total: 0 }, notes: { total: 0 } });
+      if (pathname === "/api/operations/receipt-one")
+        return json({
+          receipt: { receipt_id: "receipt-one", thread_id: thread.thread_id },
+          status: "running",
+          run_id: "run-one",
+        });
+      const pinned = searchParams.get("pinned") === "true";
+      const target =
+        pathname === "/api/projects"
+          ? "projects"
+          : pathname === "/api/threads/activity"
+            ? pinned
+              ? "pinned"
+              : "atlas"
+            : undefined;
+      if (target) {
+        attempts.push(target);
+        if (failing && target !== "pinned")
+          throw new TypeError("Isolated request failed");
+      }
+      if (target === "projects")
+        return json([
+          { project_id: "atlas", name: "Atlas", roots: ["/atlas"] },
+        ]);
+      if (target)
+        return json({
+          rows: [
+            {
+              thread: pinned
+                ? {
+                    ...thread,
+                    pinned: true,
+                    root_activity: { state: "inactive" },
+                    thread_id: "pin",
+                    title: "Saved pin",
+                  }
+                : thread,
+              project_name: "Atlas",
+            },
+          ],
+          total: 1,
+          next_cursor: null,
+        });
+      return fixture(request);
+    }),
+  );
+  render(<BrowserApp />);
+  const sidebar = await screen.findByRole("complementary", {
+    name: "Workbench navigation",
+  });
+  const row = await within(sidebar).findByRole("link", { name: /Active chat/ });
+  await within(sidebar).findByRole("link", { name: "Saved pin" });
+  await waitFor(() => expect(focus).toBeDefined());
+  emit(101, "Streaming before the failure");
+  await screen.findByText("Streaming before the failure");
+  row.focus();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 16_000);
+  const failed =
+    "Some sidebar items couldn't be refreshed. Existing items are kept.";
+  try {
+    failing = true;
+    attempts.length = 0;
+    await act(async () => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+    });
+    await within(sidebar).findByText(failed);
+    await waitFor(() =>
+      expect(attempts.toSorted()).toEqual([
+        "atlas",
+        "atlas",
+        "pinned",
+        "projects",
+        "projects",
+      ]),
+    );
+  } finally {
+    clock.mockRestore();
+    focusManager.setFocused(undefined);
+  }
+  emit(102, " and still going");
+  await screen.findByText("Streaming before the failure and still going");
+  expect(within(sidebar).getAllByText(failed)).toHaveLength(1);
+  expect(
+    screen.queryByRole("status", { name: "Server connection" }),
+  ).toBeNull();
+  expect(document.activeElement).toBe(row);
+  expect(
+    within(sidebar)
+      .getByRole("button", { name: "Atlas" })
+      .getAttribute("aria-expanded"),
+  ).toBe("true");
+  failing = false;
+  attempts.length = 0;
+  fireEvent.click(within(sidebar).getByRole("button", { name: "Retry" }));
+  await waitFor(() => expect(within(sidebar).queryByText(failed)).toBeNull());
+  expect(attempts.toSorted()).toEqual(["atlas", "projects"]);
+  const diagnostics = warn.mock.calls.filter(
+    ([label]) => label === "Sidebar read failed",
+  );
+  expect(diagnostics.map(([, diagnostic]) => diagnostic)).toEqual(
+    expect.arrayContaining([
+      { method: "GET", route: "/api/projects", category: "fetch" },
+      { method: "GET", route: "/api/threads/activity", category: "fetch" },
+    ]),
+  );
+  expect(diagnostics).toHaveLength(2);
+});
+
+it("only reads Pinned with mobile chat navigation open, and isolates Settings from its failure", async () => {
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    matches: query === "(max-width: 760px)",
+    addEventListener() {},
+    removeEventListener() {},
+  }));
+  let pinnedReads = 0;
+  vi.mocked(fetch).mockImplementation(async (input) => {
+    const request = input as Request;
+    const url = new URL(request.url);
+    if (
+      url.pathname === "/api/threads/activity" &&
+      url.searchParams.get("pinned") === "true"
+    ) {
+      pinnedReads++;
+      return json({}, 500);
+    }
+    return fixture(request);
+  });
+  render(<BrowserApp />);
+  const open = await screen.findByRole("button", { name: "Open navigation" });
+  expect(pinnedReads).toBe(0);
+  await userEvent.click(open);
+  const drawer = await screen.findByRole("dialog", { name: "Harness UI" });
+  const failure = "Couldn't load pinned chats.";
+  await within(drawer).findByText(failure);
+  expect(screen.getAllByText(failure)).toHaveLength(1);
+  const readsWhileOpen = pinnedReads;
+  await userEvent.click(
+    within(drawer).getByRole("button", { name: "Workspace menu" }),
+  );
+  await userEvent.click(
+    await screen.findByRole("menuitem", { name: "Settings" }),
+  );
+  await waitFor(() => expect(window.location.pathname).toMatch(/^\/settings/));
+  expect(screen.queryByText(failure)).toBeNull();
+  expect(pinnedReads).toBe(readsWhileOpen);
+});

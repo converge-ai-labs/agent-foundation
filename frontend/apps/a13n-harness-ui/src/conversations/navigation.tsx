@@ -41,11 +41,15 @@ import {
   PencilSimpleIcon,
   Check,
   ChatCircle,
-  WarningCircleIcon,
 } from "@phosphor-icons/react";
 import { useProjects, useTransport } from "../transport/context";
 import { result, type Schema } from "../transport/client";
 import { ErrorNotice } from "../shell/ui";
+import {
+  SidebarListNotice,
+  SidebarReadNotice,
+  useSidebarReadFailures,
+} from "./sidebar-read-feedback";
 import { useConnectivity } from "../shell/connection";
 import { useLookupError, useResultTracker } from "./results";
 import {
@@ -92,25 +96,6 @@ type Group = {
   scope?: "projectless" | "unavailable";
 };
 
-function SidebarReadNotice({
-  message,
-  retry,
-}: {
-  message: string;
-  retry: () => void;
-}) {
-  const { t } = useTranslation();
-  return (
-    <div role="alert" className={styles.sidebarReadNotice}>
-      <WarningCircleIcon aria-hidden="true" />
-      <span>{message}</span>
-      <button type="button" className={styles.sidebarRetry} onClick={retry}>
-        {t("Retry")}
-      </button>
-    </div>
-  );
-}
-
 function normalizeIsoUtc(value?: string | null): string {
   if (!value) return "";
   const match =
@@ -139,10 +124,14 @@ function compareIsoDesc(left?: string | null, right?: string | null): number {
   return a === b ? 0 : b < a ? -1 : 1;
 }
 
-export function ConversationNavigation() {
+export function ConversationNavigation({
+  active = true,
+}: {
+  active?: boolean;
+}) {
   const { t } = useTranslation();
   const newChatShortcut = useWorkbenchShortcut("new_chat");
-  const { canSubmit, owns } = useConnectivity();
+  const { canSubmit } = useConnectivity();
   const tracker = useResultTracker();
   const lookupError = useLookupError();
   const projects = useProjects();
@@ -154,7 +143,7 @@ export function ConversationNavigation() {
   const selectedOwnerId = selected?.coordinator_thread_id ?? "";
   const selectedOwnerLookup = useThreadOwners(
     selectedOwnerId ? [selectedOwnerId] : [],
-    !!selectedOwnerId,
+    active && !!selectedOwnerId,
   );
   const selectedOwner = selectedOwnerLookup.data?.find(
     (item) => item.thread_id === selectedOwnerId,
@@ -195,7 +184,8 @@ export function ConversationNavigation() {
     });
   }, []);
   const pinnedList = useThreads("", undefined, false, {
-    enabled: true,
+    enabled: active,
+    sidebar: true,
     limit: 100,
     pinned: true,
     includeActive: true,
@@ -223,7 +213,7 @@ export function ConversationNavigation() {
   );
   const pinnedObservations = useNavigationObservations({
     list: pinnedList,
-    enabled: true,
+    enabled: active,
     belongs: pinnedBelongs,
     selected,
     selectedUpdatedAt: selectedDetail.dataUpdatedAt,
@@ -286,6 +276,20 @@ export function ConversationNavigation() {
     return counts;
   }, [pinnedRows, projectNames]);
   const showPinnedSection = pinnedRows.length > 0;
+  const refreshFailures = useSidebarReadFailures(active, [
+    {
+      error:
+        view === "projects" &&
+        projects.data !== undefined &&
+        !projects.isFetching &&
+        projects.error,
+      retry: () => projects.refetch({ cancelRefetch: false }),
+    },
+    {
+      error: lookupError,
+      retry: () => tracker?.retryLookup() ?? Promise.resolve(),
+    },
+  ]);
   const order = useProjectOrder(
     (projects.data ?? []).map((project) => project.project_id),
   );
@@ -419,7 +423,7 @@ export function ConversationNavigation() {
         moveThread,
       }}
     >
-      <div className={styles.navigation}>
+      <div className={styles.navigation} data-sidebar-read-scope tabIndex={-1}>
         <nav aria-label={t("Chat shortcuts")} className={styles.shortcuts}>
           <NavLink
             to="/new"
@@ -440,25 +444,19 @@ export function ConversationNavigation() {
           <BotNavigation />
           <AppSidebarItems />
         </nav>
-        {!!lookupError && !owns(lookupError) && (
-          <SidebarReadNotice
-            message={t(
-              "New results couldn't be refreshed. Existing reminders are kept.",
-            )}
-            retry={() => void tracker?.refresh()}
-          />
-        )}
+        <SidebarReadNotice
+          active={active}
+          message={t(
+            "Some sidebar items couldn't be refreshed. Existing items are kept.",
+          )}
+          {...refreshFailures}
+        />
         {!showPinnedSection && (
-          <>
-            <ErrorNotice
-              error={pinnedObservations.owners.error}
-              retry={() => void pinnedObservations.owners.refetch()}
-            />
-            <ErrorNotice
-              error={pinnedList.error}
-              retry={() => void pinnedList.refetch()}
-            />
-          </>
+          <SidebarListNotice
+            active={active}
+            list={pinnedList}
+            initialMessage={t("Couldn't load pinned chats.")}
+          />
         )}
         {showPinnedSection && (
           <NavigationDragContext.Provider value={null}>
@@ -486,7 +484,7 @@ export function ConversationNavigation() {
                       hasObservedWorker={pinnedObservations.ownersWithObservedWorkers.has(
                         row.thread.thread_id,
                       )}
-                      enabled
+                      enabled={active}
                       disclosed={pinnedDisclosed.has(row.thread.thread_id)}
                       onDisclosureChange={setPinnedDisclosedGroup}
                       selected={selected}
@@ -503,13 +501,10 @@ export function ConversationNavigation() {
                     />
                   );
                 })}
-                <ErrorNotice
-                  error={pinnedObservations.owners.error}
-                  retry={() => void pinnedObservations.owners.refetch()}
-                />
-                <ErrorNotice
-                  error={pinnedList.error}
-                  retry={() => void pinnedList.refetch()}
+                <SidebarListNotice
+                  active={active}
+                  list={pinnedList}
+                  initialMessage={t("Couldn't load pinned chats.")}
                 />
                 {pinnedList.hasNextPage && (
                   <Button
@@ -517,7 +512,10 @@ export function ConversationNavigation() {
                     size="xs"
                     className={styles.showMore}
                     loading={pinnedList.isFetchingNextPage}
-                    onClick={() => void pinnedList.fetchNextPage()}
+                    disabled={pinnedList.isFetching}
+                    onClick={() =>
+                      void pinnedList.fetchNextPage({ cancelRefetch: false })
+                    }
                     aria-label={t("Show more pinned chats")}
                   >
                     {t("Show more")}
@@ -568,15 +566,23 @@ export function ConversationNavigation() {
             </Button>
           </div>
         </div>
-        <ErrorNotice
-          error={projects.error}
-          retry={() => void projects.refetch()}
+        <SidebarReadNotice
+          active={active && view === "projects"}
+          message={t("Couldn't load projects.")}
+          errors={
+            projects.data === undefined && !projects.isFetching
+              ? [projects.error]
+              : []
+          }
+          retry={() => projects.refetch({ cancelRefetch: false })}
         />
         <div
           className={`${styles.threadGroups} a13n-scrollbar`}
           data-project-scroll
         >
-          {projects.isPending && <p role="status">{t("Loading projects…")}</p>}
+          {view === "projects" && projects.isPending && (
+            <p role="status">{t("Loading projects…")}</p>
+          )}
           <div hidden={view !== "projects"}>
             {groups.map((group) => (
               <ProjectGroup
@@ -585,12 +591,11 @@ export function ConversationNavigation() {
                 expanded={
                   expanded[group.id] ??
                   (activeGroup === group.id ||
-                    (projects.isSuccess &&
-                      !projects.data.length &&
+                    (projects.data?.length === 0 &&
                       group.id === "@projectless"))
                 }
                 toggle={(open) => setExpanded(group.id, open)}
-                enabled={view === "projects"}
+                enabled={active && view === "projects"}
                 selected={activeGroup === group.id ? selected : undefined}
                 selectedUpdatedAt={selectedDetail.dataUpdatedAt}
                 create={() =>
@@ -608,7 +613,7 @@ export function ConversationNavigation() {
           {view === "recent" && (
             <NavigationDragContext.Provider value={null}>
               <RecentNavigation
-                enabled
+                enabled={active}
                 selected={selected}
                 selectedUpdatedAt={selectedDetail.dataUpdatedAt}
                 pinnedIds={pinnedIds}
@@ -714,6 +719,7 @@ function ProjectGroup({
     scope: group.scope,
     enabled: enabled && expanded,
     limit: 5,
+    sidebar: true,
     includeActive: true,
     includeStarred: true,
     pinned: false,
@@ -724,7 +730,6 @@ function ProjectGroup({
     activeWorkerCounts,
     ownersWithObservedWorkers,
     tracker,
-    owners,
   } = useNavigationObservations({
     list,
     enabled: enabled && expanded,
@@ -768,7 +773,7 @@ function ProjectGroup({
   const hasHiddenRows = rows.some((row, index) => !isVisible(row, index));
   const showMore = () => {
     setShowAll(true);
-    if (!hasHiddenRows) void list.fetchNextPage();
+    if (!hasHiddenRows) void list.fetchNextPage({ cancelRefetch: false });
   };
   const markAllRead = async () => {
     if (!tracker || markingRead) return;
@@ -998,8 +1003,9 @@ function ProjectGroup({
         </div>
       </div>
       {markReadFailed && unreadCount > 0 && (
-        <SidebarReadNotice
-          message={t("Some chats couldn't be marked as read.")}
+        <ErrorNotice
+          inline
+          error={t("Some chats couldn't be marked as read.")}
           retry={() => void markAllRead()}
         />
       )}
@@ -1011,7 +1017,6 @@ function ProjectGroup({
         />
       )}
       <div hidden={!expanded} className={styles.groupThreads}>
-        <ErrorNotice error={owners.error} retry={() => void owners.refetch()} />
         <div>
           {enabled &&
             expanded &&
@@ -1061,18 +1066,23 @@ function ProjectGroup({
               <span>{t("Loading chats…")}</span>
             </div>
           )}
-          {list.isSuccess && !list.isPreviousData && !rows.length && (
+          {list.data && !list.isPreviousData && !rows.length && (
             <small className={styles.emptyGroup}>
               {pinnedCount > 0 ? t("All chats are pinned") : t("No chats yet")}
             </small>
           )}
-          <ErrorNotice error={list.error} retry={() => void list.refetch()} />
+          <SidebarListNotice
+            active={enabled && expanded}
+            list={list}
+            initialMessage={t("Couldn't load chats.")}
+          />
           {(hasHiddenRows || list.hasNextPage) && (
             <Button
               variant="ghost"
               size="xs"
               className={styles.showMore}
               loading={list.isFetchingNextPage}
+              disabled={!hasHiddenRows && list.isFetching}
               ref={showMoreRef}
               onClick={showMore}
               aria-label={t("Show more chats in {{name}}", {

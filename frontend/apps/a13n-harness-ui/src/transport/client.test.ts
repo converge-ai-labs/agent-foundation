@@ -2,6 +2,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   ApiError,
   createTransport,
+  EmptyResponseError,
+  result,
   isConnectionError,
   NetworkError,
 } from "./client";
@@ -127,4 +129,86 @@ it("reports actual response-body stream errors without classifying invalid JSON"
     (await transport.fetch("/api/status")).json(),
   ).rejects.toBeInstanceOf(SyntaxError);
   transport.close();
+});
+
+it("keeps diagnostic metadata templated through guest rewriting and body decoding", async () => {
+  const sensitive = "share-or-token-never-displayed";
+  vi.stubGlobal(
+    "fetch",
+    vi
+      .fn()
+      .mockRejectedValueOnce(new TypeError(sensitive))
+      .mockResolvedValueOnce(
+        Response.json(
+          { error: { message: sensitive, code: sensitive } },
+          { status: 422 },
+        ),
+      )
+      .mockResolvedValueOnce(
+        Response.json(
+          { error: { message: sensitive, code: "database_busy" } },
+          { status: 500 },
+        ),
+      )
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.error(new TypeError(sensitive));
+            },
+          }),
+          { status: 200 },
+        ),
+      )
+      .mockRejectedValueOnce(new TypeError(sensitive)),
+  );
+  const transport = createTransport(sensitive, vi.fn(), sensitive);
+  const lookup = () =>
+    result(
+      transport.client.GET("/api/shared/{share_id}/threads", {
+        params: { path: { share_id: sensitive }, query: { query: sensitive } },
+      }),
+    );
+  const request = { method: "GET", route: "/api/shared/{share_id}/threads" };
+  try {
+    await expect(lookup()).rejects.toMatchObject({
+      diagnostic: { ...request, category: "fetch" },
+    });
+    const http = await lookup().catch((error: unknown) => error);
+    expect(http).toBeInstanceOf(ApiError);
+    expect((http as ApiError).diagnostic).toEqual({
+      ...request,
+      category: "http",
+      status: 422,
+      code: undefined,
+    });
+    await expect(lookup()).rejects.toMatchObject({
+      diagnostic: {
+        ...request,
+        category: "http",
+        status: 500,
+        code: "database_busy",
+      },
+    });
+    const empty = await lookup().catch((error: unknown) => error);
+    expect(empty).toBeInstanceOf(EmptyResponseError);
+    expect((empty as EmptyResponseError).diagnostic).toEqual({
+      ...request,
+      category: "empty_response",
+      status: 204,
+    });
+    await expect(lookup()).rejects.toMatchObject({
+      diagnostic: { ...request, category: "response_body", status: 200 },
+    });
+    await expect(
+      transport.fetch(
+        `/api/shared/${sensitive}/threads/${sensitive}?token=${sensitive}`,
+      ),
+    ).rejects.toMatchObject({
+      diagnostic: { method: "GET", route: undefined, category: "fetch" },
+    });
+  } finally {
+    transport.close();
+  }
 });

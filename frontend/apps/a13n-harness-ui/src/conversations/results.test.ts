@@ -349,3 +349,60 @@ it("advances the observation watermark without replacing an unchanged thread or 
   item.observe({ ...one, unread: false, read_state_version: 2 }, 40);
   expect(listener).toHaveBeenCalledOnce();
 });
+
+it("retries a sidebar lookup without flushing failed automatic read receipts", async () => {
+  const discovered = thread("read-me");
+  threads.set(discovered.thread_id, discovered);
+  const results = tracker();
+  await results.refresh();
+  failRead = true;
+  await results.acknowledge(discovered.thread_id, 1, 1);
+  expect(reads).toHaveLength(1);
+  failRead = false;
+  await results.retryLookup();
+  expect(reads).toHaveLength(1);
+  expect(results.isUnread(discovered.thread_id)).toBe(true);
+  await results.refresh();
+  expect(reads).toHaveLength(2);
+});
+
+it("re-arms automatic lookup recovery after success in the same reachability epoch", async () => {
+  const transport = createTransport("test", () => {});
+  const results = new ResultTracker(transport);
+  cleanups.push(() => transport.close());
+  cleanups.push(transport.connectivity.start(async () => () => {}, vi.fn()));
+  const fixture = fetch;
+  let failNext = false;
+  const failures = vi.fn();
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (request: Request) => {
+      if (failNext && new URL(request.url).pathname === "/api/threads") {
+        failNext = false;
+        failures();
+        throw new TypeError("Isolated read failure");
+      }
+      return fixture(request);
+    }),
+  );
+  cleanups.push(results.start());
+  await results.retryLookup();
+  const settled = async () => {
+    const outcome = new Promise<void>((resolve) => {
+      const off = results.subscribe(() => {
+        if (results.getSnapshot().lookupFailed) return;
+        off();
+        resolve();
+      });
+      cleanups.push(off);
+    });
+    failNext = true;
+    await results.retryLookup();
+    await outcome;
+    await results.retryLookup();
+  };
+  await settled();
+  await settled();
+  expect(failures).toHaveBeenCalledTimes(2);
+  expect(transport.connectivity.getSnapshot().recoveryEpoch).toBe(0);
+});

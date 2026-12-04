@@ -260,6 +260,8 @@ export class ResultTracker {
       }, 75);
   };
   refresh = (full = true): Promise<void> => this.refreshLookup(full, true);
+  retryLookup = (): Promise<void> =>
+    this.refreshing ?? this.refreshLookup(true, false);
 
   private refreshLookup(full: boolean, allowReceipts: boolean): Promise<void> {
     this.dirty = true;
@@ -375,6 +377,10 @@ export class ResultTracker {
     const recover = () => {
       if (!connection) return;
       const { phase, recoveryEpoch } = connection.getSnapshot();
+      if (!this.snapshot.lookupFailed) {
+        attemptedEpoch = undefined;
+        return;
+      }
       const error = this.snapshot.lookupError;
       if (phase !== "reachable" || !connection.verified(error)) return;
       if (attemptedEpoch === recoveryEpoch) {
@@ -388,9 +394,9 @@ export class ResultTracker {
             connection.getSnapshot().recoveryEpoch === recoveryEpoch &&
             this.snapshot.lookupError === error
           )
-            void this.refreshLookup(true, false);
+            void this.retryLookup();
         });
-      } else void this.refreshLookup(true, false);
+      } else void this.retryLookup();
     };
     const offRecovery = connection?.subscribe(recover);
     const offResult = this.subscribe(recover);

@@ -90,6 +90,5 @@ export function useNavigationObservations({
     activeWorkerCounts,
     ownersWithObservedWorkers,
     tracker,
-    owners,
   };
 }

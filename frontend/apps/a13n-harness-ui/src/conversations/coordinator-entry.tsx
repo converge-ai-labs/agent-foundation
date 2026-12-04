@@ -2,7 +2,7 @@ import { useTranslation } from "../i18n";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Button } from "a13n-ui";
 import type { Schema } from "../transport/client";
-import { ErrorNotice } from "../shell/ui";
+import { SidebarListNotice } from "./sidebar-read-feedback";
 import { useThreads } from "./queries";
 import { ThreadRow } from "./thread-row";
 import { useResultObservations, type ObservationChange } from "./results";
@@ -55,6 +55,7 @@ export function CoordinatorEntry({
     false,
     {
       enabled: enabled && open,
+      sidebar: true,
       coordinatorThreadId: owner,
       limit: 5,
       includeActive: true,
@@ -153,16 +154,20 @@ export function CoordinatorEntry({
           {workers.isPending && !workers.data && (
             <small role="status">{t("Loading workers…")}</small>
           )}
-          <ErrorNotice
-            error={workers.error}
-            retry={() => void workers.refetch()}
+          <SidebarListNotice
+            active={enabled}
+            list={workers}
+            initialMessage={t("Couldn't load workers.")}
           />
           {workers.hasNextPage && (
             <Button
               variant="ghost"
               size="xs"
               loading={workers.isFetchingNextPage}
-              onClick={() => void workers.fetchNextPage()}
+              disabled={workers.isFetching}
+              onClick={() =>
+                void workers.fetchNextPage({ cancelRefetch: false })
+              }
             >
               {t("More workers")}
             </Button>

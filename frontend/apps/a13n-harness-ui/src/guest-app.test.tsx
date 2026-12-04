@@ -7,7 +7,9 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
+import { focusManager } from "@tanstack/react-query";
 import { BrowserApp } from "./app";
 import { Realtime } from "./transport/realtime";
 
@@ -568,3 +570,120 @@ it("reconciles a Project guest's uncertain New Chat by its reserved ID without a
     "owner-key-untouched",
   );
 }, 10000);
+
+it("keeps a shared chat list after a refresh failure and gives only the read a Retry", async () => {
+  permission = "prompt";
+  scope = "project";
+  const original = fetch;
+  let failRead = false;
+  let creates = 0;
+  let failedReads = 0;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (request: Request) => {
+      const path = new URL(request.url).pathname;
+      if (
+        path === "/api/shared/share-one/threads" &&
+        request.method === "POST"
+      ) {
+        creates++;
+        return json(
+          { error: { message: "This chat could not be created." } },
+          422,
+        );
+      }
+      if (path === "/api/shared/share-one/threads" && failRead) {
+        failedReads++;
+        return json({ error: { message: "Internal list error" } }, 500);
+      }
+      return original(request);
+    }),
+  );
+  render(<BrowserApp />);
+  const sidebar = await screen.findByRole("complementary", {
+    name: "Project chats",
+  });
+  const chat = await within(sidebar).findByRole("link", {
+    name: /Design together/,
+  });
+  fireEvent.click(within(sidebar).getByRole("button", { name: "New chat" }));
+  await within(sidebar).findByText("This chat could not be created.");
+  expect(within(sidebar).queryByRole("button", { name: "Retry" })).toBeNull();
+  failRead = true;
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 16_000);
+  try {
+    await act(async () => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+    });
+    await within(sidebar).findByRole("button", { name: "Retry" });
+  } finally {
+    clock.mockRestore();
+    focusManager.setFocused(undefined);
+  }
+  const retry = within(sidebar).getByRole("button", { name: "Retry" });
+  expect(within(sidebar).getByRole("link", { name: /Design together/ })).toBe(
+    chat,
+  );
+  expect(within(sidebar).queryByText("Internal list error")).toBeNull();
+  expect(
+    within(sidebar).getByText("/api/shared/{share_id}/threads"),
+  ).toBeTruthy();
+  failRead = false;
+  fireEvent.click(retry);
+  await waitFor(() =>
+    expect(within(sidebar).queryByRole("button", { name: "Retry" })).toBeNull(),
+  );
+  expect(failedReads).toBe(1);
+  expect(creates).toBe(1);
+});
+
+it("keeps a shared pagination failure across the polling interval and retries only that cursor", async () => {
+  scope = "project";
+  const original = fetch;
+  const cursors: (string | null)[] = [];
+  let failPage = true;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (request: Request) => {
+      const url = new URL(request.url);
+      if (url.pathname !== "/api/shared/share-one/threads")
+        return original(request);
+      const cursor = url.searchParams.get("cursor");
+      cursors.push(cursor);
+      if (!cursor)
+        return json({ threads: [thread], total: 2, next_cursor: "page-two" });
+      if (failPage) return json({}, 500);
+      return json({
+        threads: [{ ...thread, thread_id: "thread-two", title: "Second chat" }],
+        total: 2,
+      });
+    }),
+  );
+  vi.useFakeTimers();
+  try {
+    render(<BrowserApp />);
+    const sidebar = await vi.waitFor(() =>
+      screen.getByRole("complementary", { name: "Project chats" }),
+    );
+    const more = await vi.waitFor(() =>
+      within(sidebar).getByRole("button", { name: "Show more" }),
+    );
+    fireEvent.click(more);
+    const failed = "Couldn't load more items.";
+    await vi.waitFor(() => within(sidebar).getByText(failed));
+    await act(() => vi.advanceTimersByTimeAsync(16_000));
+    expect(cursors).toEqual([null, "page-two"]);
+    expect(within(sidebar).getByText(failed)).toBeTruthy();
+    expect(within(sidebar).queryByRole("button", { name: "Retry" })).toBeNull();
+    failPage = false;
+    fireEvent.click(more);
+    await vi.waitFor(() =>
+      within(sidebar).getByRole("link", { name: /Second chat/ }),
+    );
+    expect(cursors).toEqual([null, "page-two", "page-two"]);
+    expect(within(sidebar).queryByText(failed)).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});

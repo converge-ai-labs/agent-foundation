@@ -6,6 +6,7 @@ import {
   cleanup,
   fireEvent,
   render,
+  renderHook,
   screen,
   waitFor,
   within,
@@ -16,6 +17,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { parse } from "yaml";
 import { TransportContext } from "../transport/context";
 import { createTransport } from "../transport/client";
+import { useThreadOwners } from "./queries";
 import { ConversationNavigation } from "./navigation";
 import { applyActivityUpdates } from "./activity-updates";
 import { ChatSearchProvider } from "./chat-search";
@@ -568,6 +570,9 @@ afterEach(async () => {
   queryClient.clear();
   vi.unstubAllGlobals();
 });
+const sidebarRefreshFailed =
+  "Some sidebar items couldn't be refreshed. Existing items are kept.";
+
 function LiveNavigation() {
   useLiveWorkbench({ display_name: "Test", color: "#000000" }, false, () => {});
   return <ConversationNavigation />;
@@ -626,15 +631,13 @@ it.each([false, true])(
     await results.refresh(false);
     await i18n.changeLanguage("zh-CN");
     mount("/", false, results, undefined, disconnected);
-    const message = "无法刷新新结果，已有提醒仍会保留。";
+    const message = "部分侧栏内容无法刷新，已有内容已保留。";
     if (disconnected) {
       expect(screen.queryByText(message)).toBeNull();
     } else {
-      const notice = screen
-        .getByText(message)
-        .closest<HTMLElement>("[role='alert']")!;
+      expect(screen.getByText(message).getAttribute("role")).toBe("status");
       failResultLookup = false;
-      await userEvent.click(within(notice).getByRole("button"));
+      await userEvent.click(screen.getByRole("button", { name: "重试" }));
       await waitFor(() => expect(screen.queryByText(message)).toBeNull());
     }
   },
@@ -880,7 +883,7 @@ it("keeps failed pagination local, retries it, and queries projectless and unava
   fireEvent.click(
     screen.getByRole("button", { name: "Show more chats in One" }),
   );
-  await screen.findByText("Page temporarily unavailable");
+  await screen.findByText("Couldn't load more items.");
   expect(screen.getByText("Recent 5")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Two" }));
   await screen.findByText("Other project");
@@ -1172,7 +1175,7 @@ it("keeps rows, title and DOM identity across a failed background refresh", asyn
   expect(screen.getByRole("button", { name: "One" }).textContent).toBe("One");
   expect(scroller.scrollTop).toBe(40);
   await act(async () => release());
-  await screen.findByText("Archive filter unavailable");
+  await screen.findByText(sidebarRefreshFailed);
   expect(screen.getByRole("link", { name: "Recent 1" })).toBe(original);
 });
 
@@ -1686,7 +1689,7 @@ it("reveals workers from a newer selected detail and honors a subsequent zero co
   );
 });
 
-it("shows worker fetch failures without claiming empty and retries inside the disclosure", async () => {
+it("keeps loaded workers mounted and retries their failed refresh at the top of navigation", async () => {
   coordinators = [
     { ...thread("coordinator-one"), role: "coordinator", auto_followup: true },
   ];
@@ -1708,11 +1711,12 @@ it("shows worker fetch failures without claiming empty and retries inside the di
   await within(workers).findByRole("link", { name: "worker" });
   failMore = true;
   await act(() => queryClient.invalidateQueries({ queryKey: ["threads"] }));
-  await screen.findByText("Workers unavailable");
+  await screen.findByText(sidebarRefreshFailed);
+  expect(within(workers).queryByRole("button", { name: "Retry" })).toBeNull();
   failMore = false;
-  fireEvent.click(within(workers).getByRole("button", { name: "Retry" }));
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
   await waitFor(() =>
-    expect(within(workers).queryByText("Workers unavailable")).toBeNull(),
+    expect(screen.queryByText(sidebarRefreshFailed)).toBeNull(),
   );
   expect(within(workers).getByRole("link", { name: "worker" })).toBeTruthy();
 });
@@ -2272,7 +2276,7 @@ it("retains Coordinator summaries during delayed refresh and failed worker disco
   act(() => {
     refresh = queryClient.invalidateQueries({ queryKey: ["threads"] });
   });
-  await screen.findByText("Workers unavailable");
+  await screen.findByText(sidebarRefreshFailed);
   expect(
     screen
       .getByRole("button", { name: "Collapse workers for owner" })
@@ -2690,7 +2694,7 @@ it("switches between project groups and recent chats, retains pages, and changes
       name: "Show more recent chats",
     }),
   );
-  await within(recent).findByText("Recent list unavailable");
+  await within(recent).findByText("Couldn't load more items.");
   expect(within(recent).getByText("Newest chat")).toBeTruthy();
   failMore = false;
   await user.click(
@@ -3170,4 +3174,206 @@ it("orders pinned chats by UTC timestamp across sub-second formats and labels pr
   expect(links[1].querySelector("strong")!.getAttribute("title")).toBe(
     "Whole second · Without a project",
   );
+});
+
+it("preserves sidebar rows and focus, aggregating only currently visible failed refreshes", async () => {
+  const fixture = fetch;
+  const traffic: string[] = [];
+  let fail = false;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (request: Request) => {
+      const url = new URL(request.url);
+      const read =
+        url.pathname === "/api/projects"
+          ? "projects"
+          : url.pathname === "/api/threads/activity"
+            ? (url.searchParams.get("project_id") ??
+              (url.searchParams.get("pinned") === "true" ? "pinned" : "recent"))
+            : undefined;
+      if (read) traffic.push(read);
+      if (fail && read)
+        return Response.json(
+          { error: { message: "Private upstream message" } },
+          { status: read === "projects" ? 422 : 500 },
+        );
+      return fixture(request);
+    }),
+  );
+  pinnedThreads = [{ ...thread("Retained pin"), pinned: true }];
+  mount();
+  const one = await screen.findByRole("button", { name: "One" });
+  const two = screen.getByRole("button", { name: "Two" });
+  fireEvent.click(one);
+  fireEvent.click(two);
+  const retained = await screen.findByRole("link", { name: "Recent 1" });
+  await screen.findByRole("link", { name: "Other project" });
+  await screen.findByRole("link", { name: "Retained pin" });
+  retained.focus();
+  fail = true;
+  await act(() =>
+    Promise.all([
+      queryClient.invalidateQueries({ queryKey: ["projects"] }),
+      queryClient.invalidateQueries({ queryKey: ["threads"] }),
+    ]),
+  );
+  expect(screen.getAllByText(sidebarRefreshFailed)).toHaveLength(1);
+  expect(screen.getAllByRole("button", { name: "Retry" })).toHaveLength(1);
+  expect(document.activeElement).toBe(retained);
+  expect(one.getAttribute("aria-expanded")).toBe("true");
+  expect(screen.queryByText("Private upstream message")).toBeNull();
+  const detail = screen.getByText("Details", {
+    selector: "summary",
+  }).parentElement;
+  expect(detail?.textContent).toContain("/api/projects");
+  expect(detail?.textContent).toContain("GET 422");
+  expect(detail?.textContent).toContain("/api/threads/activity");
+  expect(detail?.textContent).toContain("GET 500");
+  fireEvent.click(two);
+  await userEvent.click(
+    screen.getByRole("button", { name: "Conversation display" }),
+  );
+  await userEvent.click(
+    await screen.findByRole("menuitemradio", { name: "Conversations" }),
+  );
+  await screen.findByRole("region", { name: "Recent chats" });
+  await waitFor(() =>
+    expect(detail?.textContent).not.toContain("/api/projects"),
+  );
+  expect(screen.getAllByText(sidebarRefreshFailed)).toHaveLength(1);
+  await userEvent.click(
+    screen.getByRole("button", { name: "Conversation display" }),
+  );
+  await userEvent.click(
+    await screen.findByRole("menuitemradio", { name: "Projects" }),
+  );
+  await waitFor(() => expect(detail?.textContent).toContain("/api/projects"));
+  await waitFor(() =>
+    expect(queryClient.isFetching({ queryKey: ["threads"] })).toBe(0),
+  );
+  traffic.length = 0;
+  fail = false;
+  const retry = screen.getByRole("button", { name: "Retry" });
+  retry.focus();
+  fireEvent.click(retry);
+  await waitFor(() =>
+    expect(screen.queryByText(sidebarRefreshFailed)).toBeNull(),
+  );
+  expect(traffic.toSorted()).toEqual(["pinned", "project-one", "projects"]);
+  expect(document.activeElement?.hasAttribute("data-sidebar-read-scope")).toBe(
+    true,
+  );
+});
+
+it.each([true, false])(
+  "shows a Pinned initial failure in place (HTTP diagnostics: %s)",
+  async (http) => {
+    const fixture = fetch;
+    let fail = true;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (request: Request) => {
+        const url = new URL(request.url);
+        if (
+          fail &&
+          url.pathname === "/api/threads/activity" &&
+          url.searchParams.get("pinned") === "true"
+        )
+          return http
+            ? Response.json({}, { status: 500 })
+            : new Response("Invalid JSON");
+        return fixture(request);
+      }),
+    );
+    mount();
+    await screen.findByText("Couldn't load pinned chats.");
+    expect(
+      Boolean(screen.queryByText("Details", { selector: "summary" })),
+    ).toBe(http);
+    expect(screen.queryByText(sidebarRefreshFailed)).toBeNull();
+    fail = false;
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() =>
+      expect(screen.queryByText("Couldn't load pinned chats.")).toBeNull(),
+    );
+    expect(screen.queryByRole("region", { name: "Pinned" })).toBeNull();
+  },
+);
+
+it("retries a failed worker page using its existing cursor", async () => {
+  coordinators = [{ ...thread("Lead"), role: "coordinator" }];
+  workerThreads = Array.from({ length: 6 }, (_, index) => ({
+    ...thread(`Worker ${index + 1}`),
+    role: "worker",
+    coordinator_thread_id: "Lead",
+  }));
+  mount();
+  fireEvent.click(await screen.findByRole("button", { name: "One" }));
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Expand workers for Lead" }),
+  );
+  const workers = screen.getByLabelText("Workers for Lead");
+  const more = await within(workers).findByRole("button", {
+    name: "More workers",
+  });
+  failMore = true;
+  fireEvent.click(more);
+  await within(workers).findByText("Couldn't load more items.");
+  expect(screen.queryByText(sidebarRefreshFailed)).toBeNull();
+  expect(within(workers).getByRole("link", { name: "Worker 1" })).toBeTruthy();
+  failMore = false;
+  fireEvent.click(more);
+  await within(workers).findByRole("link", { name: "Worker 6" });
+  expect(
+    activity
+      .filter((url) => url.searchParams.get("coordinator_thread_id") === "Lead")
+      .map((url) => url.searchParams.get("cursor")),
+  ).toEqual([null, "workers-next", "workers-next"]);
+});
+
+it("retains only intersecting owner anchors with their original timestamp until the current key succeeds", async () => {
+  let fail = false;
+  let returned = [thread("one"), thread("two")];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () =>
+      fail
+        ? json({}, 500)
+        : json({ threads: returned, total: returned.length }),
+    ),
+  );
+  const transport = testTransport();
+  const { result, rerender } = renderHook(
+    ({ ids }) => useThreadOwners(ids, true),
+    {
+      initialProps: { ids: ["one", "two"] },
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={queryClient}>
+          <TransportContext value={transport}>{children}</TransportContext>
+        </QueryClientProvider>
+      ),
+    },
+  );
+  await waitFor(() =>
+    expect(result.current.data?.map(({ thread_id }) => thread_id)).toEqual([
+      "one",
+      "two",
+    ]),
+  );
+  const original = result.current.dataUpdatedAt;
+  fail = true;
+  rerender({ ids: ["one", "three"] });
+  await waitFor(() => expect(result.current.error).toBeTruthy());
+  expect(result.current.data?.map(({ thread_id }) => thread_id)).toEqual([
+    "one",
+  ]);
+  expect(result.current.dataUpdatedAt).toBe(original);
+  fail = false;
+  returned = [];
+  await act(() => result.current.refetch());
+  await waitFor(() => expect(result.current.data).toEqual([]));
+  fail = true;
+  rerender({ ids: ["one", "four"] });
+  await waitFor(() => expect(result.current.error).toBeTruthy());
+  expect(result.current.data).toEqual([]);
 });
