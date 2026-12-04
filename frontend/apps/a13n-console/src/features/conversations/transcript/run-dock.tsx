@@ -194,7 +194,7 @@ export function RunDock({
     ) : (
       <PendingRequests pending={waiting.pending} />
     ));
-  const controls = !active &&
+  const controls = (!active || run.trigger !== "realtime") &&
     run.revision_selection !== "snapshot" &&
     !resubmit && (
       <RunOptions

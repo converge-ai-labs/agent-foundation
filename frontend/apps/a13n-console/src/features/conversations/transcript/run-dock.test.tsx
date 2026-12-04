@@ -107,7 +107,7 @@ function mount({
   const posts: { path: string; body: unknown; key: string | null }[] = [];
   const reads: string[] = [];
   const active = status === "running" || status === "accepted";
-  const current = fixtureRun({
+  let current = fixtureRun({
     ...run,
     ...runOverrides,
     status,
@@ -189,13 +189,14 @@ function mount({
           );
         }
         if (path.endsWith("/inbox")) {
-          steered = active;
+          steered =
+            current.status === "running" || current.status === "accepted";
           return Response.json(
             {
               thread,
               entry: entry("inb_new", "Sent", { delivery: "steer" }),
               run:
-                active || resumed
+                steered || resumed
                   ? null
                   : fixtureRun({ ...run, id: "next", status: "accepted" }),
             },
@@ -262,6 +263,10 @@ function mount({
   const result = render(tree(thread));
   return Object.assign(posts, {
     reads,
+    finishRun: () => {
+      current = { ...current, status: "completed" };
+      result.rerender(tree({ ...thread, current_run_id: null }));
+    },
     changeThread: (changes: Partial<Schema["ThreadView"]>) =>
       result.rerender(tree({ ...thread, ...changes })),
   });
@@ -319,13 +324,24 @@ it("continues the completed head with a next-run message and navigates to its Ru
     agent_id: "agent",
   });
 });
-it("steers the active Run and reports when it applied the guidance", async () => {
+it("keeps staged next-run options through active guidance and sends them after completion", async () => {
   const options = { overrides: { model: "text" } };
   const posts = mount({
     status: "running",
-    realtime: true,
     runOverrides: { options },
   });
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "Run options" }));
+  await user.click(
+    screen.getByRole("switch", { name: "Override instructions" }),
+  );
+  fireEvent.change(
+    screen.getByRole("textbox", { name: "Instructions override" }),
+    {
+      target: { value: "Answer briefly." },
+    },
+  );
+  await user.click(screen.getByRole("button", { name: "Apply" }));
   fireEvent.change(screen.getByRole("textbox", { name: "Message" }), {
     target: { value: "Use the smaller scope" },
   });
@@ -339,6 +355,17 @@ it("steers the active Run and reports when it applied the guidance", async () =>
     agent_id: "agent",
   });
   expect(posts[0]?.body).not.toHaveProperty("options");
+
+  posts.finishRun();
+  fireEvent.change(screen.getByRole("textbox", { name: "Message" }), {
+    target: { value: "Summarize the results" },
+  });
+  await user.click(screen.getByRole("button", { name: "Send message" }));
+  await waitFor(() => expect(posts).toHaveLength(2));
+  expect(posts[1].body).toMatchObject({
+    delivery: "next_run",
+    options: { overrides: { instructions: "Answer briefly." } },
+  });
 });
 it("retains rejected guidance and never falls through to a new Run", async () => {
   const posts = mount({ status: "running", reject: true });
