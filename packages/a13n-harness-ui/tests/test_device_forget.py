@@ -39,7 +39,9 @@ async def test_offline_forget_http_checks_graph_references_and_repairs_sticky_se
         projects = await client.get("/api/projects")
         assert projects.status_code == 200, projects.text
         assert projects.json()[0]["roots"] == []
-        created = await client.post("/api/threads", json={"defaults": {"project_id": "project-remote"}})
+        created = await client.post(
+            "/api/threads", json={"defaults": {"project_id": "project-remote", "local_roots": []}}
+        )
         assert created.status_code == 200, created.text
         thread = created.json()
         url = f"/api/threads/{thread['thread_id']}/configuration"
@@ -62,7 +64,10 @@ async def test_offline_forget_http_checks_graph_references_and_repairs_sticky_se
         assert (await client.get("/api/devices")).json() == []
         inspect = await client.get(url)
         assert inspect.status_code == 200, inspect.text
-        assert inspect.json()["next_run"]["configuration"] == thread["configuration"]
+        assert thread["configuration"]["working_directory_mode"] == "custom"
+        assert inspect.json()["next_run"]["configuration"] == {
+            key: value for key, value in thread["configuration"].items() if key != "working_directories_available"
+        }
         provenance = inspect.json()["next_run"]["provenance"]
         assert provenance["environment_bindings"] == "thread"
         assert provenance["default_environment"] == "thread"
@@ -126,7 +131,11 @@ async def test_forget_and_repair_leave_completed_run_capture_and_history_unchang
         await app.delete_configuration(relative_path="devices/build.yaml")
         forgotten = await app.inspect_thread_configuration(thread.thread_id)
         assert forgotten.captured == inspection.captured
-        assert forgotten.next_run.configuration.environment_bindings == (binding(),)
+        assert forgotten.next_run.configuration.working_directory_mode == "project"
+        assert forgotten.next_run.configuration.local_roots == (str(tmp_path),)
+        assert forgotten.next_run.configuration.environment_bindings == ()
+        assert forgotten.next_run.configuration.default_environment is None
+        assert forgotten.next_run.configuration.version == thread.configuration.version
         await app.update_thread_configuration(
             thread_id=thread.thread_id,
             mutation=ThreadConfigurationMutation(
@@ -187,7 +196,10 @@ async def test_forget_local_profile_requires_default_repairs_but_does_not_cascad
         )
         await app.delete_configuration(relative_path="extensions/local.yaml")
         inspect = await app.inspect_thread_configuration(thread.thread_id)
-        assert inspect.next_run.configuration.model_dump() == thread.configuration.model_dump()
+        assert inspect.working_directories_available
+        assert inspect.next_run.configuration.model_dump() == thread.configuration.model_dump(
+            exclude={"working_directories_available"}
+        )
         repaired = await app.update_thread_configuration(
             thread_id=thread.thread_id,
             mutation=ThreadConfigurationMutation(

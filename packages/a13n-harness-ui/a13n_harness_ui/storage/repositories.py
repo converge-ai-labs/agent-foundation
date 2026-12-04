@@ -414,9 +414,6 @@ class ThreadRepository:
         app_key: str | None = None,
         hidden: bool = False,
     ) -> Thread:
-        _validate_directory_owner(
-            configuration, parent_thread_id=parent_thread_id, coordinator_thread_id=coordinator_thread_id
-        )
         if coordinator and (
             configuration.project_id is None or parent_thread_id is not None or coordinator_thread_id is not None
         ):
@@ -431,6 +428,9 @@ class ThreadRepository:
             configuration.agent_source.kind != "app" or configuration.agent_source.id != app_id
         ):
             raise StoreIntegrityError("App Thread owner must match its Agent source.", code="app_thread_source")
+        _validate_directory_owner(
+            configuration, parent_thread_id=parent_thread_id, coordinator_thread_id=coordinator_thread_id
+        )
         _require_kind(initial_state, ObjectKind.thread_initial_state)
         now = _utc(created_at)
         async with transaction(self._sessions) as session:

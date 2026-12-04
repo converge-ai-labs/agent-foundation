@@ -680,7 +680,7 @@ def test_default_model_migration_preserves_populated_configuration(tmp_path: Pat
             assert after.pop("environment_bindings_json") == "[]"
             assert after.pop("local_roots_json") == "[]"
             assert after.pop("default_environment") is None
-            assert after == before
+            assert after == {**before, "working_directory_mode": "legacy"}
             assert connection.execute(text("SELECT initial_state_digest FROM thread")).scalar_one() == "1" * 64
             connection.execute(text("UPDATE thread_configuration SET default_model_id = 'model-secondary'"))
         migrator.upgrade()

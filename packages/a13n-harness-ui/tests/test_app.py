@@ -636,17 +636,8 @@ async def test_environment_run_service_prepares_sandbox_with_canonical_host_path
             )
 
         monkeypatch.setattr(reconstructor, "sandbox_runtime", local_envd_runtime)
-        selection = ThreadCompositionSelection(
-            thread_id=stored.thread_id,
-            version=stored.configuration.version,
-            project_id=stored.configuration.project_id,
-            local_roots=stored.configuration.local_roots,
-            agent_source_kind=stored.configuration.agent_source.kind,
-            agent_source_id=stored.configuration.agent_source.id,
-            environment_profile_id=stored.configuration.environment_profile_id,
-            harness_plugin_ids=stored.configuration.harness_plugin_ids,
-            environment_run_extension_ids=stored.configuration.environment_run_extension_ids,
-            mcp_server_ids=stored.configuration.mcp_server_ids,
+        selection = ThreadCompositionSelection.from_configuration(
+            stored.thread_id, await app._threads.effective_configuration(stored, generation=source)
         )
         published = await executor._compositions.publish(source, selection)
         admitted = await executor._environments.admit(published.value)
@@ -695,17 +686,8 @@ async def test_environment_run_service_directly_prepares_and_finalizes_native_pr
         assert source is not None
         executor = app._root_runs._executor
         assert isinstance(executor._environments, EnvironmentRunService)
-        selection = ThreadCompositionSelection(
-            thread_id=stored.thread_id,
-            version=stored.configuration.version,
-            project_id=stored.configuration.project_id,
-            local_roots=stored.configuration.local_roots,
-            agent_source_kind=stored.configuration.agent_source.kind,
-            agent_source_id=stored.configuration.agent_source.id,
-            environment_profile_id=stored.configuration.environment_profile_id,
-            harness_plugin_ids=stored.configuration.harness_plugin_ids,
-            environment_run_extension_ids=stored.configuration.environment_run_extension_ids,
-            mcp_server_ids=stored.configuration.mcp_server_ids,
+        selection = ThreadCompositionSelection.from_configuration(
+            stored.thread_id, await app._threads.effective_configuration(stored, generation=source)
         )
         published = await executor._compositions.publish(source, selection)
         admitted = await executor._environments.admit(published.value)
@@ -814,17 +796,8 @@ async def test_environment_run_service_mounts_plugin_files_read_write(tmp_path: 
         executor = app._root_runs._executor
         assert isinstance(executor._environments, EnvironmentRunService)
         executor._environments._user_skills_root = user_skills
-        selection = ThreadCompositionSelection(
-            thread_id=stored.thread_id,
-            version=stored.configuration.version,
-            project_id=stored.configuration.project_id,
-            local_roots=stored.configuration.local_roots,
-            agent_source_kind=stored.configuration.agent_source.kind,
-            agent_source_id=stored.configuration.agent_source.id,
-            environment_profile_id=stored.configuration.environment_profile_id,
-            harness_plugin_ids=stored.configuration.harness_plugin_ids,
-            environment_run_extension_ids=stored.configuration.environment_run_extension_ids,
-            mcp_server_ids=stored.configuration.mcp_server_ids,
+        selection = ThreadCompositionSelection.from_configuration(
+            stored.thread_id, await app._threads.effective_configuration(stored, generation=source)
         )
         published = await executor._compositions.publish(source, selection)
         composition = published.value.model_copy(
@@ -901,17 +874,8 @@ async def test_environment_run_service_adds_dedicated_skill_mounts(tmp_path: Pat
         executor = app._root_runs._executor
         assert isinstance(executor._environments, EnvironmentRunService)
         executor._environments._user_skills_root = user_skills
-        selection = ThreadCompositionSelection(
-            thread_id=stored.thread_id,
-            version=stored.configuration.version,
-            project_id=stored.configuration.project_id,
-            local_roots=stored.configuration.local_roots,
-            agent_source_kind=stored.configuration.agent_source.kind,
-            agent_source_id=stored.configuration.agent_source.id,
-            environment_profile_id=stored.configuration.environment_profile_id,
-            harness_plugin_ids=stored.configuration.harness_plugin_ids,
-            environment_run_extension_ids=stored.configuration.environment_run_extension_ids,
-            mcp_server_ids=stored.configuration.mcp_server_ids,
+        selection = ThreadCompositionSelection.from_configuration(
+            stored.thread_id, await app._threads.effective_configuration(stored, generation=source)
         )
         published = await executor._compositions.publish(source, selection)
         plan = await executor._environments.prepare(published.value)
@@ -970,17 +934,8 @@ async def test_native_skills_reuse_a_project_mount_at_the_user_skill_root(
         executor = app._root_runs._executor
         assert isinstance(executor._environments, EnvironmentRunService)
         executor._environments._user_skills_root = user_skills
-        selection = ThreadCompositionSelection(
-            thread_id=stored.thread_id,
-            version=stored.configuration.version,
-            project_id=stored.configuration.project_id,
-            local_roots=stored.configuration.local_roots,
-            agent_source_kind=stored.configuration.agent_source.kind,
-            agent_source_id=stored.configuration.agent_source.id,
-            environment_profile_id=stored.configuration.environment_profile_id,
-            harness_plugin_ids=stored.configuration.harness_plugin_ids,
-            environment_run_extension_ids=stored.configuration.environment_run_extension_ids,
-            mcp_server_ids=stored.configuration.mcp_server_ids,
+        selection = ThreadCompositionSelection.from_configuration(
+            stored.thread_id, await app._threads.effective_configuration(stored, generation=source)
         )
         published = await executor._compositions.publish(source, selection)
         project_roots = (

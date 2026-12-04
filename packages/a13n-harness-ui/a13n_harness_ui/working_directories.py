@@ -1,8 +1,20 @@
 """Resolve the directory bundle without changing the persisted Thread head."""
 
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
 from a13n_harness_ui.configuration.models import LoadedHarnessUiConfiguration, ProjectResource
 from a13n_harness_ui.errors import ThreadError
-from a13n_harness_ui.storage.contracts import ResolvedThreadConfiguration, ThreadConfiguration, WorkingDirectories
+from a13n_harness_ui.storage.contracts import (
+    ResolvedThreadConfiguration,
+    Thread,
+    ThreadConfiguration,
+    WorkingDirectories,
+)
+
+if TYPE_CHECKING:
+    from a13n_harness_ui.storage.repositories import ThreadRepository
 
 
 def project_working_directories(project: ProjectResource) -> WorkingDirectories:
@@ -37,6 +49,23 @@ def resolve_working_directories(
         else project_working_directories(project)
     )
     return ResolvedThreadConfiguration.model_validate(configuration.model_dump() | directories.directory_values())
+
+
+async def directory_owner(threads: ThreadRepository, thread_id: str) -> Thread | None:
+    owner_id = (await threads.worker_owners((thread_id,))).get(thread_id)
+    return await threads.get(owner_id) if owner_id is not None else None
+
+
+async def resolve_thread_working_directories(
+    threads: ThreadRepository, thread: Thread, source: LoadedHarnessUiConfiguration | None
+) -> ResolvedThreadConfiguration:
+    configuration = thread.configuration
+    owner = (
+        await directory_owner(threads, thread.thread_id)
+        if configuration.working_directory_mode == "coordinator"
+        else None
+    )
+    return resolve_working_directories(configuration, source, owner=owner.configuration if owner is not None else None)
 
 
 def persisted_configuration(resolved: ResolvedThreadConfiguration) -> ThreadConfiguration:

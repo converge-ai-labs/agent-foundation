@@ -18,6 +18,7 @@ from fastmcp.client.transports import FastMCPTransport, StdioTransport
 from pydantic_ai.messages import ModelRequest, ToolReturnPart, UserPromptPart
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 
+from .app_test_support import child_configuration
 from .mcp_input_server import create_server
 from .test_app import _settings, _write_configuration
 
@@ -259,7 +260,7 @@ async def test_child_input_scope_and_sticky_retention_are_not_parent_selection(t
         await app._store.threads.create(
             thread_id="child-input",
             parent_thread_id=parent.thread_id,
-            configuration=parent.configuration,
+            configuration=await child_configuration(app, parent),
             initial_state=_initial(),
         )
         connection = await app._mcp_connections.acquire(

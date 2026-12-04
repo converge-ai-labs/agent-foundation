@@ -78,8 +78,10 @@ from a13n_harness_ui.surfaces import (
 from a13n_harness_ui.thread_branch import EditableInput, boundaries, branch_prefix, editable_input
 from a13n_harness_ui.thread_files import ThreadFiles
 from a13n_harness_ui.working_directories import (
+    directory_owner,
     persisted_configuration,
     project_working_directories,
+    resolve_thread_working_directories,
     resolve_working_directories,
 )
 
@@ -833,25 +835,15 @@ class ThreadService:
         return resolve_thread_configuration_details(source, defaults, owner=owner_configuration)
 
     async def directory_owner(self, thread_id: str) -> Thread | None:
-        owner_id = (await self._store.threads.worker_owners((thread_id,))).get(thread_id)
-        return await self._store.threads.get(owner_id) if owner_id is not None else None
+        return await directory_owner(self._store.threads, thread_id)
 
     async def effective_configuration(
         self, thread: Thread, *, generation: LoadedHarnessUiConfiguration | None = None
     ) -> ResolvedThreadConfiguration:
-        configuration = thread.configuration
-        if configuration.working_directory_mode == "custom":
-            return configuration
-        owner = (
-            await self.directory_owner(thread.thread_id)
-            if configuration.working_directory_mode == "coordinator"
-            else None
-        )
-        return resolve_working_directories(
-            configuration,
-            generation if generation is not None else await self._configurations.current(),
-            owner=owner.configuration if owner is not None else None,
-        )
+        if thread.configuration.working_directory_mode == "custom":
+            return thread.configuration
+        source = generation if generation is not None else await self._configurations.current()
+        return await resolve_thread_working_directories(self._store.threads, thread, source)
 
     async def preview_mutation(
         self, source: LoadedHarnessUiConfiguration, thread: Thread, mutation: ThreadConfigurationMutation

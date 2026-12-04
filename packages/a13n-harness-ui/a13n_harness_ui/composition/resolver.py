@@ -126,8 +126,12 @@ class ThreadCompositionSelection:
     coordinator_configuration_version: int | None = None
 
     @classmethod
-    def from_thread(cls, thread: Thread) -> ThreadCompositionSelection:
-        return replace(cls.from_configuration(thread.thread_id, thread.configuration), app_key=thread.app_key)
+    def from_thread(
+        cls, thread: Thread, *, configuration: ResolvedThreadConfiguration | None = None
+    ) -> ThreadCompositionSelection:
+        """Use an effective configuration for followers unless the Run will restore captured directories."""
+        selected = thread.configuration if configuration is None else configuration
+        return replace(cls.from_configuration(thread.thread_id, selected), app_key=thread.app_key)
 
     @classmethod
     def from_configuration(

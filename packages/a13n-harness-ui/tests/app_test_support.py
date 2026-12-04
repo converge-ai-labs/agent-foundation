@@ -7,6 +7,7 @@ from pathlib import Path
 import httpx
 from a13n_harness_ui.app import HarnessUiApp, open_harness_ui_app
 from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
+from a13n_harness_ui.storage import Thread, ThreadConfiguration
 from a13n_harness_ui.webui import create_webui
 
 
@@ -83,3 +84,9 @@ async def asgi_app(
             ) as client,
         ):
             yield client, app
+
+
+async def child_configuration(app: HarnessUiApp, parent: Thread) -> ThreadConfiguration:
+    """Snapshot a parent's effective directories for a synthetic child."""
+    selected = await app._threads.effective_configuration(parent)
+    return ThreadConfiguration.model_validate(selected.model_dump() | {"working_directory_mode": "custom"})
