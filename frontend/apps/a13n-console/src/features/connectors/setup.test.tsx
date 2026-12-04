@@ -1,6 +1,12 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { Schema } from "../../shared/api";
@@ -206,15 +212,14 @@ it("keeps scopes collapsed until inspected and submits the selected configuratio
   });
   expect(disclosure.getAttribute("aria-expanded")).toBe("false");
   await userEvent.click(disclosure);
-  expect(screen.getByText("comments:write")).toBeTruthy();
-  await userEvent.click(
-    screen.getByRole("button", { name: "Read access (1)" }),
-  );
-  expect(screen.getByText("files:read")).toBeTruthy();
-  await userEvent.click(
-    screen.getByRole("button", { name: "Other permissions (1)" }),
-  );
-  expect(screen.getByText("repo")).toBeTruthy();
+  for (const [name, scope] of [
+    ["Write access (1)", "comments:write"],
+    ["Read access (1)", "files:read"],
+    ["Other permissions (1)", "repo"],
+  ]) {
+    const group = screen.getByRole("list", { name });
+    expect(within(group).getByText(scope)).toBeTruthy();
+  }
   await userEvent.click(
     screen.getByRole("combobox", { name: "Authorization method" }),
   );
