@@ -22,6 +22,11 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, useNavigate, useLocation } from "react-router";
 import { TransportContext } from "../transport/context";
 import type { Schema, Transport } from "../transport/client";
+import { appTabSearch } from "./workspace-tabs";
+import {
+  RegisterNativeAppActions,
+  type NativeAppActions,
+} from "../app-plugins/host-scope";
 import { NativeWorkspace } from "./workspace";
 import { FileBuffers, joinPath } from "./buffer";
 import {
@@ -436,21 +441,73 @@ function setup(
       </>
     );
   }
+  let nativeActions: NativeAppActions | undefined;
+  function registerNativeActions(actions: NativeAppActions) {
+    nativeActions = actions;
+    return () => {
+      nativeActions = undefined;
+    };
+  }
   render(
     <MemoryRouter initialEntries={[initial]}>
       <QueryClientProvider client={queries}>
         <TransportContext value={transport}>
           <FileBuffers value={buffers}>
             <WorkbenchShortcutsContext value={shortcuts}>
-              <Page />
+              <RegisterNativeAppActions value={registerNativeActions}>
+                <Page />
+              </RegisterNativeAppActions>
             </WorkbenchShortcutsContext>
           </FileBuffers>
         </TransportContext>
       </QueryClientProvider>
     </MemoryRouter>,
   );
-  return { focus, get, queries, removeLink };
+  return { focus, get, queries, removeLink, nativeActions };
 }
+
+it("opens a native tab on demand outside workspace routes", async () => {
+  const { nativeActions } = setup("/inbox");
+  expect(screen.queryByRole("tabpanel", { name: "Browser" })).toBeNull();
+  await waitFor(() => {
+    act(() => nativeActions!.openNativeTab("browser"));
+    expect(screen.getByRole("tabpanel", { name: "Browser" })).toBeTruthy();
+  });
+  expect(screen.getByTestId("chat").dataset.location).toBe("/inbox");
+  fireEvent.click(screen.getByRole("button", { name: "Open peer resource" }));
+  await waitFor(() =>
+    expect(screen.queryByRole("tabpanel", { name: "Browser" })).toBeNull(),
+  );
+});
+
+it("switches from an App deep link to a native tab in single-view layout", async () => {
+  localStorage.setItem("a13n-harness-ui.native-layout", "tabs");
+  const { nativeActions } = setup(
+    "/threads/current" +
+      appTabSearch("", { appId: "fixture", tabId: "panel-2" }),
+  );
+  await screen.findByRole("tab", { name: "App tab" });
+  act(() => nativeActions!.openNativeTab("files"));
+  const files = await screen.findByRole("tab", { name: "Files" });
+  expect(files.getAttribute("aria-selected")).toBe("true");
+  expect(screen.getByTestId("chat").dataset.location).toBe("/threads/current");
+});
+
+it("does not replay a native deep link when switching away from an App tab", async () => {
+  const tab = appTabSearch("", { appId: "fixture", tabId: "panel-2" });
+  const { nativeActions } = setup(
+    `/threads/current${tab}&native=changes&native_path=%2Fnative`,
+  );
+  await screen.findByRole("tab", { name: "App tab" });
+  act(() => nativeActions!.openNativeTab("browser"));
+  expect(
+    await screen.findByRole("tab", { name: "Browser", selected: true }),
+  ).toBeTruthy();
+  expect(
+    screen.queryByRole("tab", { name: "Changes", selected: true }),
+  ).toBeNull();
+  expect(screen.getByTestId("chat").dataset.location).toBe("/threads/current");
+});
 
 it("shows every linked resource and closes Activity when opening a split-panel tab", async () => {
   const url = "https://github.com/example/repo/pull/42";
@@ -2079,7 +2136,7 @@ it.each(["ordinary", "coordinator", "worker"] as const)(
 );
 
 it.each([
-  [null, "/"],
+  [null, "/new"],
   ["project-removed", "/new?project=project-removed"],
 ])(
   "uses the current chat's Project ID (%s)",
@@ -2094,33 +2151,35 @@ it.each([
   },
 );
 
-it("opens New chat at Home while the current chat's Project is unknown", () => {
+it("opens New chat at /new while the current chat's Project is unknown", () => {
   const { queries } = setupNewChatShortcut("/threads/current");
   expect(queries.getQueryState(["thread", "current", "detail"])?.status).toBe(
     "pending",
   );
 
   fireEvent.keyDown(window, newChatChord);
-  expect(screen.getByTestId("chat").getAttribute("data-location")).toBe("/");
+  expect(screen.getByTestId("chat").getAttribute("data-location")).toBe("/new");
 });
 
 it.each(["/bot", "/memory?project=project-two", "/inbox", "/archived"])(
-  "opens New chat at Home from %s",
+  "opens New chat at /new from %s",
   (initial) => {
     setupNewChatShortcut(initial);
 
     fireEvent.keyDown(window, newChatChord);
-    expect(screen.getByTestId("chat").getAttribute("data-location")).toBe("/");
+    expect(screen.getByTestId("chat").getAttribute("data-location")).toBe(
+      "/new",
+    );
   },
 );
 
-it("opens New chat at Home from Settings without using the retained Project", async () => {
+it("opens New chat at /new from Settings without using the retained Project", async () => {
   setupNewChatShortcut("/threads/current");
   await screen.findByTitle("Current project");
   fireEvent.click(screen.getByRole("button", { name: "Open peer resource" }));
 
   fireEvent.keyDown(window, newChatChord);
-  expect(screen.getByTestId("chat").getAttribute("data-location")).toBe("/");
+  expect(screen.getByTestId("chat").getAttribute("data-location")).toBe("/new");
 });
 
 it.each(["/", "/new", "/new?project=project-one", "/?project="])(

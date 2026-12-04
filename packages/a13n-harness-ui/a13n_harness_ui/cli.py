@@ -8,7 +8,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, BinaryIO
 
 import click
 
@@ -636,8 +636,25 @@ def doctor_command(ctx: click.Context, output_format: str) -> None:
 @click.option("--format", "output_format", type=_FORMAT_CHOICE, default="text")
 @click.pass_context
 def extensions_command(ctx: click.Context, output_format: str) -> None:
-    """List registered extensions and Model Provider diagnostics."""
+    """List registered extensions and App Plugin diagnostics."""
     _execute(_request(ctx, command="extensions", output_format=OutputFormat(output_format)))
+
+
+@cli.group("app-sdk")
+def app_sdk_group() -> None:
+    """Inspect the installed App Plugin browser SDK."""
+
+
+@app_sdk_group.command("types")
+@click.argument("destination", type=click.File("wb", atomic=True))
+def app_sdk_types(destination: BinaryIO) -> None:
+    """Write version-one App Plugin TypeScript declarations to DESTINATION (or -)."""
+    from importlib.resources import files
+
+    artifact = files("a13n_harness_ui").joinpath("static", "app-sdk-v1.d.ts")
+    if not artifact.is_file():
+        raise click.ClickException("App Plugin browser declarations are not bundled in this build.")
+    destination.write(artifact.read_bytes())
 
 
 def _provider_argument(ctx: click.Context, param: click.Parameter, value: str | None) -> str | None:

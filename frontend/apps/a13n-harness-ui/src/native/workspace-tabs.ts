@@ -1,3 +1,4 @@
+import type { AppTabTarget } from "../app-plugins/contract";
 import type { BackgroundTarget } from "../conversations/background-work";
 import type { DiffSelection } from "./changes";
 
@@ -11,6 +12,7 @@ export type FileListPosition = {
 };
 
 export type TabContent =
+  | ({ kind: "app"; title?: string } & AppTabTarget)
   | { kind: "background"; target: BackgroundTarget }
   | { kind: "new" }
   | {
@@ -37,6 +39,7 @@ export type TabAction =
   | { type: "open"; tab: WorkspaceTab; replace: boolean }
   | { type: "select"; id: string }
   | { type: "update"; id: string; content: TabContent }
+  | { type: "set-title"; id: string; title: string }
   | { type: "navigate"; content: TabContent }
   | { type: "close"; id: string; emptyId: string }
   | { type: "restore"; state: WorkspaceTabs };
@@ -48,6 +51,13 @@ export function emptyTabs(id: string): WorkspaceTabs {
 function sameTarget(a: WorkspaceTab, b: WorkspaceTab) {
   if (a.kind !== b.kind) return false;
   switch (a.kind) {
+    case "app":
+      return (
+        b.kind === "app" &&
+        a.appId === b.appId &&
+        a.tabId === b.tabId &&
+        a.instanceKey === b.instanceKey
+      );
     case "background":
       return (
         b.kind === "background" &&
@@ -81,6 +91,17 @@ export function workspaceTabs(
       return state.items.some((tab) => tab.id === action.id)
         ? { ...state, active: action.id }
         : state;
+    case "set-title": {
+      const title = action.title.trim().slice(0, 160) || undefined;
+      const tab = state.items.find(({ id }) => id === action.id);
+      if (tab?.kind !== "app" || tab.title === title) return state;
+      return {
+        ...state,
+        items: state.items.map((item) =>
+          item === tab ? { ...tab, title } : item,
+        ),
+      };
+    }
     case "navigate":
     case "update": {
       const id = action.type === "navigate" ? state.active : action.id;
@@ -104,6 +125,15 @@ export function workspaceTabs(
         return {
           items: state.items.map((tab) =>
             tab.id === existing.id ? { ...action.tab, id: existing.id } : tab,
+          ),
+          active: existing.id,
+        };
+      }
+      if (existing?.kind === "app" && action.tab.kind === "app") {
+        const next = { ...action.tab, id: existing.id, title: existing.title };
+        return {
+          items: state.items.map((tab) =>
+            tab.id === existing.id ? next : tab,
           ),
           active: existing.id,
         };
@@ -143,4 +173,71 @@ export function workspaceTabs(
       };
     }
   }
+}
+
+const appTabId = /^[a-z][a-z0-9]*(?:[-_][a-z0-9]+)*$/;
+export function readAppTab(search: string): AppTabTarget | undefined {
+  const raw = new URLSearchParams(search).get("appTab");
+  if (!raw || raw.length > 8192) return;
+  try {
+    const target = JSON.parse(raw) as AppTabTarget;
+    if (
+      typeof target.appId !== "string" ||
+      target.appId.length > 64 ||
+      !appTabId.test(target.appId) ||
+      typeof target.tabId !== "string" ||
+      target.tabId.length > 64 ||
+      !appTabId.test(target.tabId)
+    )
+      return;
+    if (
+      target.instanceKey !== undefined &&
+      (typeof target.instanceKey !== "string" ||
+        target.instanceKey.length > 128)
+    )
+      return;
+    if (
+      target.params !== undefined &&
+      (!target.params ||
+        typeof target.params !== "object" ||
+        Array.isArray(target.params))
+    )
+      return;
+    return {
+      appId: target.appId,
+      tabId: target.tabId,
+      instanceKey: target.instanceKey,
+      params: target.params,
+    };
+  } catch {
+    return;
+  }
+}
+export function appTabSearch(search: string, target?: AppTabTarget): string {
+  const params = new URLSearchParams(search);
+  // Switching App tabs replaces the supporting pane's previous deep link.
+  if (target || params.has("appTab")) {
+    for (const key of [
+      "native",
+      "native_path",
+      "line",
+      "diff_path",
+      "comparison",
+      "terminal",
+    ])
+      params.delete(key);
+  }
+  if (target)
+    params.set(
+      "appTab",
+      JSON.stringify({
+        appId: target.appId,
+        tabId: target.tabId,
+        instanceKey: target.instanceKey,
+        params: target.params,
+      }),
+    );
+  else params.delete("appTab");
+  const query = params.toString();
+  return query ? `?${query}` : "";
 }

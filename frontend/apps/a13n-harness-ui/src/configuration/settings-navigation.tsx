@@ -1,3 +1,4 @@
+import { AppSettingsLinks } from "../app-plugins/slots";
 import { useContext } from "react";
 import { useTranslation } from "../i18n";
 import { Link, useLocation } from "react-router";
@@ -13,6 +14,7 @@ import {
   Cube,
   Monitor,
   Plug,
+  PuzzlePiece,
   FileCode,
 } from "@phosphor-icons/react";
 import { useSources } from "../transport/context";
@@ -57,6 +59,13 @@ export function SettingsNavigation({
         },
         { path: "/settings/connections", label: t("Connections"), icon: Plug },
       ],
+    },
+    {
+      label: t("Apps"),
+      items: [
+        { path: "/settings/apps", label: t("App Plugins"), icon: PuzzlePiece },
+      ],
+      appGroup: true,
     },
     {
       label: t("Advanced"),
@@ -117,6 +126,7 @@ export function SettingsNavigation({
                   ? sourceSection === path
                   : location.pathname === path ||
                     (path !== "/settings" &&
+                      path !== "/settings/apps" &&
                       location.pathname.startsWith(`${path}/`));
               const diagnostics = path === "/settings/diagnostics";
               return (
@@ -141,6 +151,7 @@ export function SettingsNavigation({
                 </Link>
               );
             })}
+            {group.appGroup && <AppSettingsLinks />}
           </div>
         ))}
       </nav>

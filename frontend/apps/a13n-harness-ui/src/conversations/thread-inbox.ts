@@ -92,9 +92,9 @@ export function useThreadInbox({
           !post.read_at &&
           !post.done_at &&
           (!post.has_transcript ||
-            savedCalls.has(post.tool_call_id) ||
+            (!!post.tool_call_id && savedCalls.has(post.tool_call_id)) ||
             // Older unanchored ACP calls used the turn ID as the call ID.
-            savedTurnIds.has(post.turn_id ?? post.tool_call_id) ||
+            savedTurnIds.has(post.turn_id ?? post.tool_call_id ?? "") ||
             Date.parse(post.created_at) < savedThrough),
       )
       .map((post) => post.item_id);
@@ -153,7 +153,11 @@ export function useThreadInbox({
       shareId || !enabled || !posts
         ? undefined
         : {
-            posts: new Map(posts.map((post) => [post.tool_call_id, post])),
+            posts: new Map(
+              posts.flatMap((post) =>
+                post.tool_call_id ? [[post.tool_call_id, post]] : [],
+              ),
+            ),
             fenceUnread,
           },
     [shareId, enabled, posts, fenceUnread],

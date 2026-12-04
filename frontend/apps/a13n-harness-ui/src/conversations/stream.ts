@@ -1,3 +1,4 @@
+import type { AppCard } from "../app-plugins/contract";
 import type { ContentPart } from "@ag-ui/core";
 import { EventSchema } from "@ag-ui/core/schemas";
 import { readContentParts } from "a13n-ui";
@@ -56,7 +57,9 @@ export type DisplayBlock = {
     | "activity"
     | "media"
     | "task"
-    | "question_receipt";
+    | "question_receipt"
+    | "app_card";
+  card?: AppCard;
   text: string;
   name?: string;
   result?: string;
@@ -139,6 +142,7 @@ export class FocusDisplay {
   constructor(
     private readonly fragmentLimit = 64 * 1024 * 1024,
     readonly processes = new ProcessObservations(),
+    private readonly appCards = true,
   ) {}
   // Previous visible suffix only; never consulted for cursors, controls or activity.
   retainedPresentation?: FocusDisplay;
@@ -368,7 +372,11 @@ export class FocusDisplay {
       // One execution can start another Run after a deferred checkpoint. The
       // root-lineage stream is ordered; never concatenate two Run suffixes.
       this.processes.end(child.display.runId);
-      child.display = new FocusDisplay(128 * 1024, this.processes);
+      child.display = new FocusDisplay(
+        128 * 1024,
+        this.processes,
+        this.appCards,
+      );
       child.display.runId = event.run_id;
       child.display.gap = true;
     }
@@ -380,7 +388,7 @@ export class FocusDisplay {
       child = {
         parentId: event.parent_thread_id,
         threadId: event.thread_id,
-        display: new FocusDisplay(128 * 1024, this.processes),
+        display: new FocusDisplay(128 * 1024, this.processes, this.appCards),
       };
       child.display.runId = event.run_id;
       this.children.set(event.execution_id, child);
@@ -900,6 +908,32 @@ export class FocusDisplay {
   }
   private foldCustom(event: Payload) {
     const name = string(event.name);
+    if (name === "a13n.app.card") {
+      if (!this.appCards) return;
+      const value = object(event.value) ? event.value : undefined;
+      const envelope = value && object(value.event) ? value.event : undefined;
+      const card = envelope?.card;
+      if (
+        !object(card) ||
+        typeof card.id !== "string" ||
+        !/^appcard_[0-9a-f]{32}$/.test(card.id) ||
+        typeof card.app_id !== "string" ||
+        typeof card.kind !== "string" ||
+        !Number.isSafeInteger(card.schema_version) ||
+        !object(card.anchor) ||
+        !("payload" in card)
+      )
+        return;
+      const id = `app-card:${card.id}`;
+      this.blocks.set(id, {
+        id,
+        kind: "app_card",
+        text: "",
+        card: card as AppCard,
+        done: true,
+      });
+      return;
+    }
     if (name === "a13n.display.reset")
       throw new Error(
         "Root display suffix was discarded; reload its snapshot.",
@@ -1569,7 +1603,11 @@ export function watchThread(
         }
         if (frame.kind === "snapshot") {
           display.cursor = undefined;
-          replacement = new FocusDisplay();
+          replacement = new FocusDisplay(
+            undefined,
+            undefined,
+            !transport.shareId,
+          );
         }
         (replacement ?? display).accept(frame);
         if (replacement) {

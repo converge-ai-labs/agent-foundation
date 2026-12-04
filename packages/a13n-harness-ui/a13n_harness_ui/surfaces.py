@@ -14,6 +14,7 @@ from a13n_stream_protocol import ContentMetadata
 from a13n_stream_protocol.citations import Citation
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator, model_validator
 
+from a13n_harness_ui.app_cards import AppCard
 from a13n_harness_ui.configuration.models import DictationConfiguration, ProjectDefaults
 from a13n_harness_ui.conversation import ConversationExcerpt
 from a13n_harness_ui.environment_bindings import EnvironmentBindingSelection, LocalRoots, validate_binding_aliases
@@ -304,7 +305,9 @@ class TranscriptPart(SurfaceModel):
         "retry",
         "media",
         "other",
+        "app_card",
     ]
+    app_card: AppCard | None = None
     text: str | None = None
     tool_name: str | None = None
     tool_call_id: str | None = Field(default=None, max_length=256)

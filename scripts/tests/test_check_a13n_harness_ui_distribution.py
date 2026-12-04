@@ -51,6 +51,9 @@ def _write_wheel(
 ) -> None:
     files = {
         "index.html": index,
+        "app-importmap.json": b'{"imports":{"@a13n/harness-ui":"/assets/app-bridge-v1-fixture.js"}}',
+        "app-sdk-v1.d.ts": b"export declare const bridgeVersion: 1;\n",
+        "assets/app-bridge-v1-fixture.js": b"export const bridgeVersion = 1;\n",
         "assets/main.css": b"body { color: black; }\n",
         "assets/main.js": b"console.log('a13n-harness-ui')\n",
     }

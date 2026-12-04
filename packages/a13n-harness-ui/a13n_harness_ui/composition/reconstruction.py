@@ -43,6 +43,7 @@ from a13n_harness.model_context import (
     ModelContextRequestKind,
 )
 from a13n_harness.plugin_factories import HarnessPluginFactoryCatalog, HarnessPluginFactoryContext
+from a13n_harness.plugins import PluginSource
 from a13n_harness.pricing import PricingCatalog
 from a13n_harness.recovery import DEFAULT_RECOVERY_PROMPT
 from a13n_harness.token_pricing import TokenPricingCapability
@@ -89,9 +90,11 @@ from a13n_harness.capabilities.web import WebBinding, WebCapability
 from a13n_harness.toolsets.web import WebConfiguration
 
 from a13n_harness_ui.acp_execution import AcpTurn
+from a13n_harness_ui.app_plugins import AppPluginCatalog
 from a13n_harness_ui.bot_models import BOT_THREAD_ID
 from a13n_harness_ui.configuration.models import AgentCreationConfiguration, WebProviderResource
 
+from .app_attachments import reconstruct_app_attachments
 from .auxiliary import capability_configuration
 from .models import (
     ResolvedAcpNode,
@@ -321,7 +324,9 @@ class AgentReconstructor:
         mcp_apps: Connections | None = None,
         mcp_connections: HostConnections | None = None,
         mcp_oauth: McpOAuth | None = None,
+        app_plugins: AppPluginCatalog | None = None,
     ) -> None:
+        self._app_plugins = app_plugins
         self._instrumentation: HarnessInstrumentation | Literal["environment"] | None = instrumentation
         self._mcp_apps = mcp_apps
         self._mcp_oauth = mcp_oauth
@@ -436,7 +441,12 @@ class AgentReconstructor:
         if memory is not None:
             root_capabilities = (*root_capabilities, memory)
         plugin_keys = tuple(
-            dict.fromkeys(recipe.plugin_key for node in composition.agent_nodes() for recipe in node.harness_plugins)
+            dict.fromkeys(
+                recipe.plugin_key
+                for node in composition.agent_nodes()
+                for recipe in node.harness_plugins
+                if recipe.app_id is None
+            )
         )
         try:
             plugin_catalog = self._catalog.plugin_catalog(plugin_keys)
@@ -461,6 +471,7 @@ class AgentReconstructor:
             definition = self._definition(
                 node,
                 plugin_catalog=plugin_catalog,
+                app_plugins=reconstruct_app_attachments(self._app_plugins, composition),
                 subagent_capability=subagent_capability,
                 root_capabilities=(*root_capabilities, ToolExecutionCapability(composition.tool_execution)),
                 root=True,
@@ -590,6 +601,7 @@ class AgentReconstructor:
                 usage_limits=UsageLimits(request_limit=12),
             ),
             output_type=str,
+            plugins=reconstruct_app_attachments(self._app_plugins, composition),
             capabilities=(
                 *root_capabilities,
                 memory,
@@ -620,6 +632,7 @@ class AgentReconstructor:
         path_layout: EnvironmentPathLayout,
         model_recipes: dict[str, ResolvedModelRecipe],
         native_default_tools: bool,
+        app_plugins: tuple[PluginSource, ...] = (),
         subagent: bool = False,
         coordinator_skills: bool = False,
         question_mode: Literal["async", "sync"] | None = None,
@@ -780,6 +793,7 @@ class AgentReconstructor:
                 ),
             )
             for item in node.harness_plugins
+            if item.app_id is None
         )
         children = tuple(
             SubagentDefinition(
@@ -813,7 +827,7 @@ class AgentReconstructor:
             output_type=[str, ToolOutput(_finish_silently, name="finish_silently")] if root and not subagent else str,
             definition_id=f"a13n-harness-ui:{node.source_kind}:{node.source_id}",
             capabilities=tuple(capabilities),
-            plugins=plugins,
+            plugins=(*plugins, *app_plugins),
             tool_search=tool_search,
             subagents=children,
             model_recovery=ModelRecoveryPolicy(

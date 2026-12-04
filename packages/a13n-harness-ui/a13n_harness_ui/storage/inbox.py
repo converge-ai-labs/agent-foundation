@@ -26,6 +26,7 @@ def _item(row: Sequence[object]) -> InboxItem:
         item_id=record.item_id,
         thread_id=record.thread_id,
         tool_call_id=record.tool_call_id,
+        sender_app_id=record.sender_app_id,
         kind=record.kind,
         title=record.title,
         message=record.message,
@@ -51,7 +52,15 @@ class InboxRepository:
         self._sessions = sessions
 
     async def post(
-        self, *, item_id: str, thread_id: str, tool_call_id: str, kind: InboxKind, title: str, message: str
+        self,
+        *,
+        item_id: str,
+        thread_id: str,
+        tool_call_id: str | None,
+        kind: InboxKind,
+        title: str,
+        message: str,
+        sender_app_id: str | None = None,
     ) -> tuple[InboxItem, bool]:
         """Insert once per tool call; a replayed call returns the original item."""
         async with transaction(self._sessions) as session:
@@ -61,6 +70,7 @@ class InboxRepository:
                     item_id=item_id,
                     thread_id=thread_id,
                     tool_call_id=tool_call_id,
+                    sender_app_id=sender_app_id,
                     kind=kind,
                     title=title,
                     message=message,
@@ -72,7 +82,9 @@ class InboxRepository:
             created = inserted is not None
             row = (
                 await session.execute(
-                    _joined().where(
+                    _joined().where(InboxItemRecord.item_id == inserted)
+                    if inserted is not None
+                    else _joined().where(
                         InboxItemRecord.thread_id == thread_id, InboxItemRecord.tool_call_id == tool_call_id
                     )
                 )

@@ -296,6 +296,7 @@ class AcpAgent:
                 await self.app.submit_thread(
                     thread_id=session_id,
                     prompt=message,
+                    ingress="acp_client",
                     strict_inputs=inputs,
                     run_capabilities=capabilities,
                     model_overrides=override,

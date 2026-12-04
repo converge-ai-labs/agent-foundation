@@ -1,4 +1,38 @@
 export interface paths {
+    "/api/app-plugins/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** App Plugins */
+        get: operations["app_plugins_api_app_plugins__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/app-plugins/session/clear": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Clear App Asset Session */
+        post: operations["clear_app_asset_session_api_app_plugins_session_clear_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/voice": {
         parameters: {
             query?: never;
@@ -4139,6 +4173,26 @@ export interface components {
         ApiKeyStatus: {
             credential_ref: components["schemas"]["ResourceId"];
         };
+        /** AppCard */
+        AppCard: {
+            /** Id */
+            id: string;
+            /** App Id */
+            app_id: string;
+            /** Kind */
+            kind: string;
+            /** Schema Version */
+            schema_version: number;
+            anchor: components["schemas"]["AppCardAnchor"];
+            payload: components["schemas"]["JsonValue"];
+        };
+        /** AppCardAnchor */
+        AppCardAnchor: {
+            /** Thread Id */
+            thread_id: string;
+            /** Run Id */
+            run_id: string;
+        };
         /** AppContext */
         AppContext: {
             reference: components["schemas"]["AppContextReference"];
@@ -4162,6 +4216,62 @@ export interface components {
             structuredContent?: {
                 [key: string]: components["schemas"]["JsonValue"];
             } | null;
+        };
+        /** AppInventory */
+        AppInventory: {
+            /** Apps */
+            apps: components["schemas"]["AppInventoryEntry"][];
+            /** Surfaces */
+            surfaces: {
+                [key: string]: string;
+            };
+            /** Diagnostics */
+            diagnostics: components["schemas"]["AppPluginDiagnostic"][];
+        };
+        /** AppInventoryEntry */
+        AppInventoryEntry: {
+            /** App Id */
+            app_id: string;
+            /** Name */
+            name: string;
+            /** Version */
+            version: string;
+            /** Enabled */
+            enabled: boolean;
+            /** Harness Plugin */
+            harness_plugin: boolean;
+            /** Origin */
+            origin: string;
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "package" | "local";
+            /**
+             * Surfaces
+             * @default []
+             */
+            surfaces?: ("home" | "notification_presenter")[];
+            /** Native Attachments */
+            native_attachments: number;
+            /**
+             * Backend
+             * @enum {string}
+             */
+            backend: "starting" | "ready" | "degraded" | "failed" | "disabled" | "absent";
+            /** Entry Url */
+            entry_url?: string | null;
+            /**
+             * Styles
+             * @default []
+             */
+            styles?: string[];
+            /**
+             * Bridge
+             * @default 1
+             * @constant
+             */
+            bridge?: 1;
         };
         /** AppMessageReceipt */
         AppMessageReceipt: {
@@ -4220,6 +4330,22 @@ export interface components {
             result?: {
                 [key: string]: components["schemas"]["JsonValue"];
             } | null;
+        };
+        /** AppPluginDiagnostic */
+        AppPluginDiagnostic: {
+            /** App Id */
+            app_id: string;
+            /** Origin */
+            origin: string;
+            /**
+             * Layer
+             * @enum {string}
+             */
+            layer: "discovery" | "harness" | "backend" | "frontend" | "surface";
+            /** Code */
+            code: string;
+            /** Message */
+            message: string;
         };
         /** AppPresentation */
         AppPresentation: {
@@ -4338,6 +4464,11 @@ export interface components {
              * @default []
              */
             capability_warnings?: string[];
+            /**
+             * App Plugin Diagnostics
+             * @default []
+             */
+            app_plugin_diagnostics?: components["schemas"]["AppPluginDiagnostic"][];
             memory_organization?: components["schemas"]["MemoryOrganizationStatus"] | null;
             /**
              * Input Prediction Enabled
@@ -7041,7 +7172,9 @@ export interface components {
             /** Thread Id */
             thread_id: string;
             /** Tool Call Id */
-            tool_call_id: string;
+            tool_call_id: string | null;
+            /** Sender App Id */
+            sender_app_id?: string | null;
             /**
              * Kind
              * @enum {string}
@@ -9963,7 +10096,9 @@ export interface components {
             /** Item Id */
             item_id: string;
             /** Tool Call Id */
-            tool_call_id: string;
+            tool_call_id: string | null;
+            /** Sender App Id */
+            sender_app_id?: string | null;
             /** Has Transcript */
             has_transcript: boolean;
             /** Turn Id */
@@ -10496,7 +10631,8 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "system" | "user" | "assistant" | "thinking" | "tool_call" | "tool_result" | "retry" | "media" | "other";
+            kind: "system" | "user" | "assistant" | "thinking" | "tool_call" | "tool_result" | "retry" | "media" | "other" | "app_card";
+            app_card?: components["schemas"]["AppCard"] | null;
             /** Text */
             text?: string | null;
             /** Tool Name */
@@ -11449,6 +11585,8 @@ export interface components {
             display_position?: components["schemas"]["StreamPosition"] | null;
             /** @default null */
             item?: components["schemas"]["ItemPatch"] | null;
+            /** @default null */
+            app_card?: components["schemas"]["AppCard"] | null;
         };
         /** ResetFrame */
         ResetFrame: {
@@ -12842,6 +12980,44 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    app_plugins_api_app_plugins__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AppInventory"];
+                };
+            };
+        };
+    };
+    clear_app_asset_session_api_app_plugins_session_clear_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     status_api_voice_get: {
         parameters: {
             query?: never;

@@ -1,3 +1,4 @@
+import { AppSurfaceFields } from "../app-plugins/surface-fields";
 import { useTranslation } from "../i18n";
 import { Trans } from "react-i18next";
 import { modifierLabel, usesCommandKey } from "../platform";
@@ -47,7 +48,7 @@ import { DeviceFields } from "./device-fields";
 import { McpAuthorityField } from "./mcp-authority";
 import { UnavailableSettingsRow } from "../shell/settings";
 
-export type RootSettingsGroup = "chats" | "agents" | "bot" | "memory";
+export type RootSettingsGroup = "chats" | "agents" | "bot" | "memory" | "apps";
 
 export function ResourceFields({
   source,
@@ -1018,6 +1019,9 @@ export function ResourceFields({
                 onChange={onChange}
                 showHeading={!group}
               />
+            )}
+            {group === "apps" && (
+              <AppSurfaceFields source={source} onChange={onChange} />
             )}
             {(!group || group === "memory") && (
               <>

@@ -55,11 +55,12 @@ class InboxController:
         self,
         *,
         thread_id: str,
-        tool_call_id: str,
+        tool_call_id: str | None,
         kind: InboxKind,
         title: str,
         message: str,
         run_id: str | None = None,
+        sender_app_id: str | None = None,
     ) -> InboxItem:
         item_id = f"inbox_{token_hex(8)}"
         if run_id is not None:
@@ -67,7 +68,13 @@ class InboxController:
             # so this Run can only claim a row it actually creates.
             self._root_runs.register_inbox_item(thread_id, run_id, item_id)
         item, created = await self._store.inbox.post(
-            item_id=item_id, thread_id=thread_id, tool_call_id=tool_call_id, kind=kind, title=title, message=message
+            item_id=item_id,
+            thread_id=thread_id,
+            tool_call_id=tool_call_id,
+            kind=kind,
+            title=title,
+            message=message,
+            sender_app_id=sender_app_id,
         )
         if not created:
             return item
@@ -109,8 +116,9 @@ class InboxController:
             ThreadInboxPost(
                 item_id=item.item_id,
                 tool_call_id=item.tool_call_id,
-                has_transcript=not item.tool_call_id.startswith(_MCP_CALL_PREFIX),
-                turn_id=acp_host_tool_turn_id(item.tool_call_id),
+                sender_app_id=item.sender_app_id,
+                has_transcript=item.tool_call_id is not None and not item.tool_call_id.startswith(_MCP_CALL_PREFIX),
+                turn_id=acp_host_tool_turn_id(item.tool_call_id) if item.tool_call_id is not None else None,
                 kind=item.kind,
                 title=item.title,
                 message=item.message,
@@ -146,7 +154,7 @@ class InboxController:
 
     async def location(self, item_id: str) -> InboxLocation:
         item = await self._store.inbox.get(item_id)
-        if item.tool_call_id.startswith(_MCP_CALL_PREFIX):
+        if item.tool_call_id is None or item.tool_call_id.startswith(_MCP_CALL_PREFIX):
             return InboxLocation(thread_id=item.thread_id)
         active_run_id = self._root_runs.active_inbox_run(item.thread_id, item.item_id)
         if active_run_id is not None:

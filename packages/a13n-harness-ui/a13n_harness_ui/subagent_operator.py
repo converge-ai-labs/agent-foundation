@@ -517,6 +517,7 @@ class HarnessUiSubagentOperator(SubagentOperator):
                 parent=scope.composition,
                 root=edge.definition,
                 thread_id=state.thread_id,
+                root_thread_id=scope.root_thread_id,
             )
             return await self._prepare_child(
                 scope=scope,
@@ -675,6 +676,7 @@ class HarnessUiSubagentOperator(SubagentOperator):
                 parent=scope.composition,
                 root=root,
                 thread_id=state.thread_id,
+                root_thread_id=scope.root_thread_id,
                 package_prompt_revision=PACKAGE_PROMPT_REVISION,
             )
             return await self._prepare_child(
@@ -1343,6 +1345,7 @@ class HarnessUiSubagentOperator(SubagentOperator):
             _selection(thread.thread_id, thread.configuration),
             parent=scope.composition,
             dynamic_node=retained_root,
+            root_thread_id=scope.root_thread_id,
         )
 
     async def _reconstruct_child(

@@ -276,7 +276,7 @@ def _bounded(content: dict[str, JsonValue], field: str, value: str) -> None:
 
 
 def _json_size(value: JsonValue) -> int:
-    return len(json.dumps(value, separators=(",", ":")))
+    return len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8", errors="surrogatepass"))
 
 
 def _streamed_arguments(event: dict[str, Any]) -> dict[str, Any] | None:
@@ -920,7 +920,12 @@ class DisplayFold:
         ):
             value = _OMITTED
         scope = assembled.get("subagentRunId") or "root"
-        if compaction_id:
+        event = value.get("event") if isinstance(value, dict) and name == "a13n.app.card" else None
+        card = event.get("card") if isinstance(event, dict) else None
+        card_id = card.get("id") if isinstance(card, dict) else None
+        if isinstance(card_id, str):
+            identity = f"{scope}:{name}:{card_id}"
+        elif compaction_id:
             identity = f"{scope}:{name}:{compaction_id}"
         elif name in {"a13n.acp.plan", "a13n.acp.usage"}:
             identity = f"{scope}:{name}"

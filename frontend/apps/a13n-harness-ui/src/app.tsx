@@ -8,6 +8,11 @@ import { LanguageProvider, LanguageChoice } from "./i18n/language";
 import { useTranslation } from "./i18n";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { BrowserRouter } from "react-router";
+import {
+  AppPluginsProvider,
+  clearAppSession,
+  inventoryKey,
+} from "./app-plugins/registry";
 import { GuestApp } from "./guest-app";
 import { DebugProvider } from "./shell/debug";
 import { QueryClientProvider } from "@tanstack/react-query";
@@ -114,6 +119,13 @@ function OwnerApp() {
   const [pushWarning, setPushWarning] = useState("");
   const [connecting, setConnecting] = useState(true);
   const hadAccess = useRef(false);
+  const appModuleLoaded = useRef(false);
+  const revokingAppSession = useRef(false);
+  const [loggingOut, setLoggingOut] = useState(false);
+  const allowAppInventory = useCallback(() => !revokingAppSession.current, []);
+  const markAppModuleLoaded = useCallback(() => {
+    appModuleLoaded.current = true;
+  }, []);
   const [access, setAccess] = useState<"checking" | "login" | "unavailable">(
     "checking",
   );
@@ -142,6 +154,7 @@ function OwnerApp() {
   const [queries] = useState(createQueries);
   const transportRef = useRef<ReturnType<typeof createTransport> | null>(null);
   const unauthorized = useCallback(() => {
+    if (revokingAppSession.current) return;
     void disablePush().catch(() => {
       setPushWarning(PUSH_CLEANUP_WARNING);
     });
@@ -217,20 +230,36 @@ function OwnerApp() {
     };
   }, [transport, key, queries]);
   const forget = async () => {
-    // Keep authentication alive until bounded subscription cleanup finishes.
+    if (revokingAppSession.current) return;
+    revokingAppSession.current = true;
+    setLoggingOut(true);
     setPushWarning("");
-    await disablePush(transport).catch(() => {
-      setPushWarning(PUSH_CLEANUP_WARNING);
-    });
-    transport.close();
-    hadAccess.current = false;
-    retainKey("");
-    setInput("");
-    setKey("");
-    setAccess("login");
-    queries.clear();
-    setStatus(null);
-    setAttempt((value) => value + 1);
+    try {
+      // Stop cookie renewal before revocation, while retaining the owner transport.
+      await queries.cancelQueries({ queryKey: inventoryKey });
+      await Promise.all([
+        disablePush(transport).catch(() =>
+          setPushWarning(PUSH_CLEANUP_WARNING),
+        ),
+        clearAppSession(transport).catch(() => {
+          /* Cookie authorization expires independently. */
+        }),
+      ]);
+      transport.close();
+      hadAccess.current = false;
+      retainKey("");
+      setInput("");
+      setKey("");
+      setAccess("login");
+      queries.clear();
+      setStatus(null);
+      setAttempt((value) => value + 1);
+      if (appModuleLoaded.current) window.location.reload();
+    } finally {
+      // The browser can leave this page open after a canceled beforeunload prompt.
+      revokingAppSession.current = false;
+      setLoggingOut(false);
+    }
   };
   return (
     <QueryClientProvider client={queries}>
@@ -243,15 +272,21 @@ function OwnerApp() {
                   <FileBuffers.Provider value={files.current}>
                     {status ? (
                       <BrowserRouter>
-                        <NotificationsProvider>
-                          <VoiceProvider>
-                            <Workbench
-                              status={status}
-                              forget={forget}
-                              unauthorized={unauthorized}
-                            />
-                          </VoiceProvider>
-                        </NotificationsProvider>
+                        <AppPluginsProvider
+                          markModuleLoaded={markAppModuleLoaded}
+                          enabled={!loggingOut}
+                          allowInventory={allowAppInventory}
+                        >
+                          <NotificationsProvider>
+                            <VoiceProvider>
+                              <Workbench
+                                status={status}
+                                forget={forget}
+                                unauthorized={unauthorized}
+                              />
+                            </VoiceProvider>
+                          </NotificationsProvider>
+                        </AppPluginsProvider>
                       </BrowserRouter>
                     ) : access === "checking" &&
                       attempt === 0 &&

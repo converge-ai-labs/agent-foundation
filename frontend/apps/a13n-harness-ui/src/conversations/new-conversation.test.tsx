@@ -3088,6 +3088,20 @@ it.each([true, false])(
   },
 );
 
+it.each([true, false])(
+  "uses an explicit new-chat Coordinator default (%s)",
+  async (enabled) => {
+    failure = "submit-reject";
+    mount(`${path}&coordinatorMode=${enabled}`, false, !enabled);
+    await fill();
+    await userEvent.click(screen.getByRole("button", { name: "Send" }));
+    await screen.findByText("Chat busy");
+    expect((await writes[0].clone().json()).coordinator).toBe(
+      enabled ? true : undefined,
+    );
+  },
+);
+
 it("does not preselect Coordinator for a projectless draft", async () => {
   failure = "submit-reject";
   mount(newConversationPath(), false, true);

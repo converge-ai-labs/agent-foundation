@@ -1,3 +1,5 @@
+import { AppCardSlot } from "../app-plugins/slots";
+import { useGuestAccess } from "../transport/context";
 import { ActiveLabel } from "./active-label";
 import {
   ExecutionNoticeLinks,
@@ -227,6 +229,7 @@ type Row = {
   | { kind: "app"; reference: Schema<"AppReference">; live?: boolean }
   | { kind: "question"; tool?: ToolView; content?: ReactNode }
   | { kind: "question_receipt"; receipt: AsyncQuestionReceipt }
+  | { kind: "app_card"; card: Schema<"AppCard">; live?: true }
   | { kind: "inbox"; tool: ToolView }
   | {
       kind: "assistant";
@@ -345,6 +348,20 @@ export function savedEntryIdentity(entry: Schema<"TranscriptEntry">) {
   ]);
 }
 
+// Keep the saved position and identity while showing the post-checkpoint payload.
+function refreshAppCards(saved: Row[], live: Row[]): Row[] {
+  const updates = new Map(
+    live.flatMap((row) =>
+      row.kind === "app_card" && row.live ? [[row.id, row.card] as const] : [],
+    ),
+  );
+  if (!updates.size) return saved;
+  return saved.map((row) => {
+    const card = row.kind === "app_card" ? updates.get(row.id) : undefined;
+    return row.kind === "app_card" && card ? { ...row, card, live: true } : row;
+  });
+}
+
 function isQuietCompletionTool(name: string | null | undefined, acp: unknown) {
   return (
     name === "finish_silently" &&
@@ -362,6 +379,7 @@ function savedRows(
 ): Row[] {
   const rows: Row[] = [];
   const seenReceipts = new Set<string>();
+  const appCardIndices = new Map<string, number>();
   for (const entry of entries) {
     const identity = savedEntryIdentity(entry);
     const botInput =
@@ -370,6 +388,21 @@ function savedRows(
         : undefined;
     const start = rows.length;
     entry.parts.forEach((part, index) => {
+      if (part.kind === "app_card") {
+        const card = part.app_card;
+        if (card) {
+          const previous = appCardIndices.get(card.id);
+          if (previous === undefined) {
+            appCardIndices.set(card.id, rows.length);
+            rows.push({ id: `app-card:${card.id}`, kind: "app_card", card });
+          } else {
+            const existing = rows[previous];
+            if (existing?.kind === "app_card")
+              rows[previous] = { ...existing, card };
+          }
+        }
+        return;
+      }
       const receipts = asyncQuestionReceipts(part.metadata);
       if (receipts.length) {
         for (const receipt of receipts) {
@@ -522,6 +555,15 @@ function liveRows(
     }),
   );
   for (const block of blocks) {
+    if (block.kind === "app_card" && block.card) {
+      rows.push({
+        id: `app-card:${block.card.id}`,
+        kind: "app_card",
+        card: block.card,
+        live: true,
+      });
+      continue;
+    }
     if (block.kind === "question_receipt" && !block.subagentRunId) {
       for (const receipt of asyncQuestionReceipts(block.metadata)) {
         const receiptId = `question-receipt:${receipt.execution_id}`;
@@ -953,6 +995,7 @@ function Rows({
   hasFollowingSegment?: boolean;
 }) {
   const { t } = useTranslation();
+  const guest = useGuestAccess();
   const actions = useContext(MessageBranches);
   const key =
     turn?.turn_id.startsWith("entry:") && turn.timestamp != null
@@ -961,7 +1004,9 @@ function Rows({
   const point = key && actions?.points?.[key];
   const notificationTitle = useNoticeLabel();
   const copyText = replyCopy(output, `[${t("Source unavailable")}]`);
-  return groupRows(rows).map((row, index, all) => (
+  return groupRows(
+    guest ? rows.filter((row) => row.kind !== "app_card") : rows,
+  ).map((row, index, all) => (
     <div
       key={row.id}
       data-presence-anchor={row.anchor}
@@ -1007,6 +1052,8 @@ function Rows({
         />
       ) : row.kind === "question" ? (
         (row.content ?? (row.tool && <QuestionInteraction tool={row.tool} />))
+      ) : row.kind === "app_card" ? (
+        <AppCardSlot card={row.card} />
       ) : row.kind === "question_receipt" ? (
         <AsyncQuestionReceiptCard receipt={row.receipt} />
       ) : row.kind === "inbox" ? (
@@ -1117,12 +1164,20 @@ export const SavedEntry = memo(function SavedEntry({
 }) {
   const currentFailureRunId = useContext(CurrentFailureRun);
   const { t } = useTranslation();
+  const guest = useGuestAccess();
+  const visibleEntry =
+    guest && entry.parts.some(({ kind }) => kind === "app_card")
+      ? {
+          ...entry,
+          parts: entry.parts.filter(({ kind }) => kind !== "app_card"),
+        }
+      : entry;
   return (
     <article className={styles.entry} data-position={entry.position}>
       <Rows
         rows={savedRows(
-          [entry],
-          toolGroups ?? savedToolGroups([entry]),
+          [visibleEntry],
+          toolGroups ?? savedToolGroups([visibleEntry]),
           undefined,
           currentFailureRunId,
           threadId,
@@ -1132,7 +1187,7 @@ export const SavedEntry = memo(function SavedEntry({
       />
       <DebugData
         label={t("Transcript entry {{position}}", { position: entry.position })}
-        value={entry}
+        value={visibleEntry}
       />
     </article>
   );
@@ -1283,7 +1338,12 @@ export function ConversationTranscript({
   const live = liveRows(blocks, running, threadId);
   const savedIds = new Set(
     saved
-      .filter((row) => row.kind === "input" || row.kind === "question_receipt")
+      .filter(
+        (row) =>
+          row.kind === "input" ||
+          row.kind === "question_receipt" ||
+          row.kind === "app_card",
+      )
       .map((row) => row.id),
   );
   const local = new Map(
@@ -1291,11 +1351,13 @@ export function ConversationTranscript({
   );
   const observed = new Set([...savedIds]);
   const rows = [
-    ...saved,
+    ...refreshAppCards(saved, live),
     ...live
       .filter(
         (row) =>
-          (row.kind !== "input" && row.kind !== "question_receipt") ||
+          (row.kind !== "input" &&
+            row.kind !== "question_receipt" &&
+            row.kind !== "app_card") ||
           !savedIds.has(row.id),
       )
       .map((row): Row => {
@@ -1611,13 +1673,20 @@ function TurnHistory({
   );
   const savedInputs = new Set(
     saved
-      .filter((row) => row.kind === "input" || row.kind === "question_receipt")
+      .filter(
+        (row) =>
+          row.kind === "input" ||
+          row.kind === "question_receipt" ||
+          row.kind === "app_card",
+      )
       .map((row) => row.id),
   );
   const merged = [
-    ...saved,
+    ...refreshAppCards(saved, rows),
     ...rows.filter(
-      (row) => row.position === undefined && !savedInputs.has(row.id),
+      (row) =>
+        (row.position === undefined || (row.kind === "app_card" && row.live)) &&
+        !savedInputs.has(row.id),
     ),
   ];
   const retry = () => {
@@ -1802,6 +1871,7 @@ function TurnSegments({
   const standalone = (row?: Row) =>
     row?.kind === "question" ||
     row?.kind === "question_receipt" ||
+    row?.kind === "app_card" ||
     row?.kind === "app" ||
     row?.kind === "inbox";
   for (const row of rows) {

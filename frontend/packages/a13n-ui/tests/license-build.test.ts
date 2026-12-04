@@ -6,11 +6,15 @@ import { build, normalizePath } from "vite";
 import { expect, it } from "vitest";
 
 const uiRoot = new URL("../", import.meta.url);
-const consoleBridge = normalizePath(
-  fileURLToPath(
-    new URL(
-      "../../../apps/a13n-console/src/app-plugins/bridge.ts",
-      import.meta.url,
+const bridgeEntries = new Set(
+  ["a13n-console", "a13n-harness-ui"].map((app) =>
+    normalizePath(
+      fileURLToPath(
+        new URL(
+          `../../../apps/${app}/src/app-plugins/bridge.ts`,
+          import.meta.url,
+        ),
+      ),
     ),
   ),
 );
@@ -38,12 +42,12 @@ it.each([
       logLevel: "silent",
       plugins: [
         {
-          name: "stub-console-bridge-entry",
+          name: "stub-app-bridge-entry",
           enforce: "pre",
           load(id) {
             // Keep the real application's extra entry and import map, but do not
-            // compile the Console runtime to test license emission on its chunks.
-            if (id === consoleBridge) return "export const fixture = true;";
+            // compile the Apps' runtimes to test license emission on their chunks.
+            if (bridgeEntries.has(id)) return "export const fixture = true;";
           },
         },
       ],

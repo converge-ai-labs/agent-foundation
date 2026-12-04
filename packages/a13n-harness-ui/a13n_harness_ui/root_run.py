@@ -32,6 +32,8 @@ from pydantic_ai.messages import TextContent
 
 from a13n_harness_ui.acp_execution import AcpTurn
 from a13n_harness_ui.acp_sessions import IDLE_SESSION_LIMIT, AcpOption, AcpOptionChange
+from a13n_harness_ui.app_cards import AppCard, AppCardEvent
+from a13n_harness_ui.app_plugin_types import AppIngress
 from a13n_harness_ui.bot_models import BOT_THREAD_ID
 from a13n_harness_ui.browser_handback import BrowserHandback
 from a13n_harness_ui.diagnostics import exception_feedback
@@ -622,6 +624,7 @@ class RootRunCoordinator:
         on_admitted: Callable[[RootRunReceipt], None] | None = None,
         retain_run: bool = False,
         edit: MessageEditAdmission | None = None,
+        ingress: AppIngress | None = None,
     ) -> RootRunReceipt:
         if thread_id == BOT_THREAD_ID and not (human_input or bot_input):
             raise RunCoordinationError("Bot accepts only user, heartbeat or Connector input.", code="bot_wake_rejected")
@@ -644,6 +647,7 @@ class RootRunCoordinator:
             on_admitted=on_admitted,
             retain_run=retain_run,
             edit=edit,
+            ingress=ingress if ingress is not None or human_input else "system",
         )
 
     async def submit_organization(self, thread_id: str, organization: MemoryOrganizationRun) -> RootRunReceipt:
@@ -703,6 +707,7 @@ class RootRunCoordinator:
         human_input: bool = False,
         task_input: bool = False,
         organization: MemoryOrganizationRun | None = None,
+        ingress: AppIngress | None = None,
         reject_deferred: bool = False,
         authorize: Callable[[], Awaitable[None]] | None = None,
         strict_inputs: StrictRootInputs | None = None,
@@ -787,6 +792,7 @@ class RootRunCoordinator:
                     model_overrides=None if model_overrides is None else model_overrides.model_copy(deep=True),
                     environment=environment,
                     organization=organization,
+                    ingress=ingress,
                     rewind=rewind,
                 )
                 if human_input or task_input:
@@ -906,6 +912,18 @@ class RootRunCoordinator:
             and not operation.cancel_requested
             and self._active_by_thread.get(operation.receipt.thread_id) != receipt_id
         )
+
+    async def emit_app_card(self, card: AppCard) -> None:
+        operation = self._active_operation(card.anchor.thread_id)
+        if (
+            operation is None
+            or operation.stream is None
+            or operation.status is not RootOperationStatus.running
+            or operation.run_id != card.anchor.run_id
+            or operation.settling
+        ):
+            raise RunCoordinationError("App cards require the selected active Run.", code="app_card_run_unavailable")
+        await operation.stream.context.events.emit(AppCardEvent(card=card.model_copy(deep=True)))
 
     def register_inbox_item(self, thread_id: str, run_id: str, item_id: str) -> None:
         operation = self._active_operation(thread_id)

@@ -1,3 +1,4 @@
+import { useAppNotifications } from "../app-plugins/notification-presenter";
 import { canConnect, isStandalone, pageLifecycle } from "../page-lifecycle";
 import { useTranslation } from "../i18n";
 import { SettingsRow, SettingsSection } from "./settings";
@@ -46,20 +47,17 @@ type Background = "disabled" | "checking" | "enabled" | "error";
 type SummaryEvent = Schema<"SummaryInvalidation">;
 type NoticeStatus = Schema<"RootOperationNotice">["status"];
 
-function NoticeTitle({
-  status,
-  name,
-  bot = false,
-  message = false,
-}: {
-  status: NoticeStatus;
-  name?: string;
-  bot?: boolean;
-  message?: boolean;
-}) {
-  const { t } = useTranslation();
-  if (bot && message) return <>{t("New message from Bot")}</>;
-  if (bot && status === "suspended") return <>{t("Bot needs your response")}</>;
+function noticeTitle(
+  t: ReturnType<typeof useTranslation>["t"],
+  {
+    status,
+    name,
+    bot,
+    message,
+  }: { status: NoticeStatus; name?: string; bot: boolean; message: boolean },
+) {
+  if (bot && message) return t("New message from Bot");
+  if (bot && status === "suspended") return t("Bot needs your response");
   const state = {
     completed: t("Task completed"),
     failed: t("Task failed"),
@@ -67,12 +65,21 @@ function NoticeTitle({
     goal_verified: t("Goal verified by the Agent"),
     goal_incomplete: t("Goal not verified"),
   }[status];
+  return `${state} - ${Array.from(name || t("Chat"))
+    .slice(0, 80)
+    .join("")}`;
+}
+
+function NoticeTitle(props: Parameters<typeof noticeTitle>[1]) {
+  const { t } = useTranslation();
+  return <>{noticeTitle(t, props)}</>;
+}
+
+function InboxNoticeTitle({ title }: { title: string }) {
+  const { t } = useTranslation();
   return (
     <>
-      {state} -{" "}
-      {Array.from(name || t("Chat"))
-        .slice(0, 80)
-        .join("")}
+      {t("New in Inbox")} - {Array.from(title).slice(0, 80).join("")}
     </>
   );
 }
@@ -120,6 +127,7 @@ type Notifications = {
   request: () => Promise<void>;
   test: () => void;
   receive: (event: SummaryEvent) => void;
+  presentation?: ReactNode;
 };
 const NotificationsContext = createContext<Notifications | null>(null);
 export const useNotifications = () => useContext(NotificationsContext);
@@ -138,6 +146,7 @@ export function NotificationsProvider({ children }: { children: ReactNode }) {
 function NotificationState({ children }: { children: ReactNode }) {
   const { t, i18n } = useTranslation();
   const language = i18n.resolvedLanguage;
+  const { present, presentation } = useAppNotifications();
   const [audience, updateAudience] = useState(notificationAudience);
   const [scope, updateScope] = useState(notificationScope);
   const frame = useRef<HTMLDivElement>(null);
@@ -389,23 +398,34 @@ function NotificationState({ children }: { children: ReactNode }) {
         const { scope, viewedThread } = current.current;
         if (scope === "bot" && threadId !== "thread_bot") return;
         if (viewedThread === threadId) return;
-        current.current.toast.add({
-          id,
-          title: (
-            <>
-              {translate.current("New in Inbox")} -{" "}
-              {Array.from(item.title).slice(0, 80).join("")}
-            </>
-          ),
-          description: item.brief,
-          type: item.kind === "needs_human" ? "warning" : "info",
-          timeout: item.kind === "needs_human" ? 0 : 8000,
-          actionProps: {
-            children: <NoticeActionLabel message />,
-            onClick: () =>
-              current.current.navigate(inboxTarget(threadId, item.item_id)),
+        const open = () =>
+          current.current.navigate(inboxTarget(threadId, item.item_id));
+        const title = `${translate.current("New in Inbox")} - ${Array.from(item.title).slice(0, 80).join("")}`;
+        present(
+          {
+            id,
+            kind: "inbox",
+            status: item.kind,
+            title,
+            message: item.brief,
+            timeout: item.kind === "needs_human" ? 0 : 8000,
+            open,
           },
-        });
+          (timeout) => {
+            if (!alive.current) return;
+            current.current.toast.add({
+              id,
+              title: <InboxNoticeTitle title={item.title} />,
+              description: item.brief,
+              type: item.kind === "needs_human" ? "warning" : "info",
+              timeout,
+              actionProps: {
+                children: <NoticeActionLabel message />,
+                onClick: open,
+              },
+            });
+          },
+        );
         return;
       }
       if (
@@ -435,33 +455,54 @@ function NotificationState({ children }: { children: ReactNode }) {
       ]);
       const name = detail?.thread.title || detail?.thread.excerpt?.first_input;
       const path = bot ? "/bot" : `/threads/${encodeURIComponent(threadId)}`;
-      current.current.toast.add({
-        id,
-        title: (
-          <NoticeTitle
-            status={notice.status}
-            name={name}
-            bot={bot}
-            message={message}
-          />
-        ),
-        description: notice.brief,
-        type: message
-          ? "info"
-          : notice.status === "failed"
-            ? "error"
-            : notice.status === "suspended" ||
-                notice.status === "goal_incomplete"
-              ? "warning"
-              : "success",
-        timeout: notice.status === "suspended" ? 0 : 8000,
-        actionProps: {
-          children: <NoticeActionLabel message={message} />,
-          onClick: () => current.current.navigate(path),
-        },
+      const open = () => current.current.navigate(path);
+      const title = noticeTitle(translate.current, {
+        status: notice.status,
+        name,
+        bot,
+        message,
       });
+      present(
+        {
+          id,
+          kind: "root_operation",
+          status: notice.status,
+          title,
+          message: notice.brief,
+          timeout: notice.status === "suspended" ? 0 : 8000,
+          open,
+        },
+        (timeout) => {
+          if (!alive.current) return;
+          current.current.toast.add({
+            id,
+            title: (
+              <NoticeTitle
+                status={notice.status}
+                name={name}
+                bot={bot}
+                message={message}
+              />
+            ),
+            description: notice.brief,
+            type: message
+              ? "info"
+              : notice.status === "failed"
+                ? "error"
+                : notice.status === "suspended" ||
+                    notice.status === "goal_incomplete"
+                  ? "warning"
+                  : "success",
+            timeout,
+            actionProps: {
+              children: <NoticeActionLabel message={message} />,
+              onClick: open,
+            },
+          });
+        },
+      );
     },
-    [queries],
+    [queries, present],
   );
   const test = () => {
     setError("");
@@ -517,6 +558,7 @@ function NotificationState({ children }: { children: ReactNode }) {
     request,
     test,
     receive,
+    presentation,
   };
   return (
     <NotificationsContext value={value}>

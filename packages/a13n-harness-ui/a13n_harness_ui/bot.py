@@ -616,6 +616,7 @@ class BotController:
                 thread_id=BOT_THREAD_ID,
                 prompt=prompt,
                 human_input=item.source == "user",
+                ingress="connector" if item.source == "connector" else "system" if item.source != "user" else None,
                 reject_deferred=True,
                 bot_input=True,
             )

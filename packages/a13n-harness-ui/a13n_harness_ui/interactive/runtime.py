@@ -44,5 +44,8 @@ async def _session(
         configuration_path=source.path,
         configuration_error=source.candidate_error,
         mcp_input_enabled=True,
+        app_host="terminal",
     ) as app:
+        if count := app.app_plugins.attention_count:
+            emit(f"App Plugin startup: {count} App(s) need attention. Run 'extensions' for details.")
         yield SessionBackend(app, request, directory, status)

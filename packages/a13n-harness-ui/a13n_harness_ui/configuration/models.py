@@ -37,6 +37,7 @@ from pydantic import (
 )
 from pydantic_ai.messages import Authority
 
+from a13n_harness_ui.app_plugin_types import AppPluginConfiguration
 from a13n_harness_ui.content_plugins import InstalledContentPlugin
 from a13n_harness_ui.environment_bindings import (
     EnvironmentBindingSelection,
@@ -614,6 +615,10 @@ class HarnessUiDocument(ConfigurationModel):
     )
     subagents: SubagentsConfiguration = Field(default_factory=SubagentsConfiguration)
     webui: WebUiConfiguration = Field(default_factory=WebUiConfiguration)
+    app_plugins: AppPluginConfiguration = Field(
+        default_factory=AppPluginConfiguration,
+        exclude_if=lambda value: value == AppPluginConfiguration(),
+    )
     mcp: McpConfiguration = Field(
         default_factory=McpConfiguration,
         exclude_if=lambda value: not value.host_owned_servers and not value.protocol_overrides,

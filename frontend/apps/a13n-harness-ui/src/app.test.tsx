@@ -11,13 +11,66 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { parse } from "yaml";
+import { useContext, useEffect } from "react";
 import { BrowserApp } from "./app";
+import { useHostActions, useHostContext } from "./app-plugins/context";
+import { HostIcon, type AppIcon } from "./app-plugins/icons";
+import type { AppContribution } from "./app-plugins/contract";
+import { NewDraftStore } from "./conversations/new-draft";
+import { FileBuffer, FileBuffers } from "./native/buffer";
 import { ThreadDraft } from "./conversations/draft";
 import { i18n } from "./i18n";
 import { Realtime } from "./transport/realtime";
 import * as push from "./shell/push";
 import { IDBFactory } from "fake-indexeddb";
-import { onlineManager, QueryClient } from "@tanstack/react-query";
+import {
+  focusManager,
+  onlineManager,
+  QueryClient,
+  useQueryClient,
+} from "@tanstack/react-query";
+
+const appLoaders = {
+  module: vi.fn(async () => ({ default: {} as AppContribution })),
+  style: async () => {},
+};
+vi.mock("./app-plugins/registry", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("./app-plugins/registry")>();
+  return {
+    ...actual,
+    AppPluginsProvider: (
+      props: React.ComponentProps<typeof actual.AppPluginsProvider>,
+    ) => <actual.AppPluginsProvider {...props} loaders={appLoaders} />,
+  };
+});
+
+function appInventory(home = "fixture") {
+  return {
+    apps: [
+      {
+        app_id: "fixture",
+        name: "Fixture",
+        version: "1",
+        enabled: true,
+        origin: "local/fixture",
+        source: "local",
+        surfaces: ["home"],
+        harness_plugin: true,
+        native_attachments: 0,
+        backend: "absent",
+        bridge: 1,
+        entry_url: "/api/app-plugins/fixture/assets/1/index.js",
+      },
+    ],
+    diagnostics: [],
+    surfaces: {
+      home,
+      notification_presenter: "core",
+      notification_urgent: "core",
+    },
+  };
+}
 
 const status = {
   api_version: "1",
@@ -76,6 +129,18 @@ function fixture(request: Request): Response | Promise<Response> {
       shared_with_cli: false,
     });
   if (path === "/api/status") return json(status);
+  if (path === "/api/app-plugins/")
+    return json({
+      apps: [],
+      diagnostics: [],
+      surfaces: {
+        home: "core",
+        notification_presenter: "core",
+        notification_urgent: "core",
+      },
+    });
+  if (path === "/api/app-plugins/session/clear")
+    return new Response(null, { status: 204 });
   if (path === "/api/update-notices")
     return json({
       current_version: status.version,
@@ -148,6 +213,7 @@ const geometryDescriptors = geometry.map(([target, key]) =>
 );
 
 beforeEach(() => {
+  appLoaders.module.mockReset();
   vi.spyOn(Realtime.prototype, "subscribe").mockImplementation(
     (subscription) => {
       let active = true;
@@ -897,6 +963,347 @@ it("forgets the retained credential and closes protected views", async () => {
   ).toBeNull();
 });
 
+it("keeps the core draft at bare Home while an App inventory is still loading", async () => {
+  const route = vi.fn(async (request: Request) => {
+    if (new URL(request.url).pathname !== "/api/app-plugins/")
+      return fixture(request);
+    return new Promise<Response>((_, reject) => {
+      request.signal.addEventListener(
+        "abort",
+        () => reject(request.signal.reason),
+        { once: true },
+      );
+    });
+  });
+  vi.stubGlobal("fetch", route);
+  render(<BrowserApp />);
+  await screen.findByRole("heading", { name: "What can I help with?" });
+  expect(window.location.pathname).toBe("/");
+  expect(window.location.search).toBe("");
+});
+
+it("recovers configured App Home after the first inventory request fails", async () => {
+  let available = false;
+  appLoaders.module.mockResolvedValue({
+    default: { home: () => <p>Recovered Home</p> },
+  });
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (request: Request) => {
+      if (new URL(request.url).pathname === "/api/app-plugins/") {
+        return available ? json(appInventory()) : json({}, 500);
+      }
+      return fixture(request);
+    }),
+  );
+  const draft = new NewDraftStore().get(new Map());
+  draft.defaults = { project_id: "project-test" };
+  draft.save();
+  focusManager.setFocused(false);
+  try {
+    render(<BrowserApp />);
+    await screen.findByRole("link", { name: "App inventory unavailable" });
+    await screen.findByRole("heading", { name: "What can I help with?" });
+    expect(window.location.search).toBe("");
+    available = true;
+    await act(async () => focusManager.setFocused(true));
+    expect(await screen.findByText("Recovered Home")).toBeTruthy();
+    expect(window.location.search).toBe("");
+  } finally {
+    focusManager.setFocused(undefined);
+  }
+});
+
+it.each([
+  ["host", "checklist", "checklist"],
+  ["custom", () => <img src="/app-icon.svg" alt="" />, undefined],
+  [
+    "failed",
+    () => {
+      throw new Error("App icon failed");
+    },
+    "puzzle",
+  ],
+] as const)(
+  "uses the %s icon in the App launcher and opened tab",
+  async (_, icon: AppIcon, expected) => {
+    window.history.replaceState(null, "", "/new");
+    appLoaders.module.mockResolvedValue({
+      default: {
+        workbenchTabs: [
+          {
+            id: "panel",
+            label: "Fixture panel",
+            component: () => <p>App pane contents</p>,
+            icon,
+          },
+        ],
+      },
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (request: Request) => {
+        if (new URL(request.url).pathname === "/api/app-plugins/")
+          return json(appInventory("core"));
+        return fixture(request);
+      }),
+    );
+    render(
+      <>
+        <BrowserApp />
+        {expected && (
+          <HostIcon name={expected} data-testid="expected-app-icon" />
+        )}
+      </>,
+      {
+        onCaughtError() {},
+      },
+    );
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Open supporting panel" }),
+    );
+    const launcher = await screen.findByRole("button", {
+      name: "Fixture panel",
+    });
+    function assertIcon(container: HTMLElement) {
+      if (expected) {
+        expect(container.querySelector("svg")?.innerHTML).toBe(
+          screen.getByTestId("expected-app-icon").innerHTML,
+        );
+      } else {
+        expect(container.querySelector("img")?.getAttribute("src")).toBe(
+          "/app-icon.svg",
+        );
+      }
+    }
+    assertIcon(launcher);
+    await userEvent.click(launcher);
+    assertIcon(
+      await screen.findByRole("tab", { name: "Fixture panel", selected: true }),
+    );
+    expect(await screen.findByText("App pane contents")).toBeTruthy();
+    await userEvent.click(
+      screen.getByRole("button", { name: "Close tab: Fixture panel" }),
+    );
+    expect(screen.queryByRole("tab", { name: "Fixture panel" })).toBeNull();
+  },
+);
+
+it("keeps App Home mounted through supporting tab changes and a failed setup refresh", async () => {
+  const unmounted = vi.fn();
+  let queries!: QueryClient;
+  let failSetup = false;
+  function Home() {
+    const { openWorkbenchTab } = useHostActions();
+    queries = useQueryClient();
+    useEffect(() => unmounted, []);
+    return (
+      <button
+        onClick={() => openWorkbenchTab({ appId: "fixture", tabId: "panel" })}
+      >
+        Open fixture panel
+      </button>
+    );
+  }
+  appLoaders.module.mockResolvedValue({
+    default: {
+      home: Home,
+      workbenchTabs: [
+        {
+          id: "panel",
+          label: "Fixture panel",
+          component: () => <p>Fixture pane contents</p>,
+        },
+      ],
+    },
+  });
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (request: Request) => {
+      const path = new URL(request.url).pathname;
+      if (path === "/api/app-plugins/") return json(appInventory());
+      if (path === "/api/setup" && failSetup) return json({}, 503);
+      return fixture(request);
+    }),
+  );
+  render(<BrowserApp />);
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Open fixture panel" }),
+  );
+  expect(await screen.findByText("Fixture pane contents")).toBeTruthy();
+  failSetup = true;
+  await act(async () => queries.invalidateQueries({ queryKey: ["setup"] }));
+  expect(queries.getQueryState(["setup"])?.status).toBe("error");
+  expect(
+    screen.getByRole("button", { name: "Open fixture panel" }),
+  ).toBeTruthy();
+  expect(unmounted).not.toHaveBeenCalled();
+  expect(new URLSearchParams(window.location.search).has("appTab")).toBe(true);
+});
+
+it("keeps core New Chat available when first-use setup cannot be read", async () => {
+  let failSetup!: (response: Response) => void;
+  const setup = new Promise<Response>((resolve) => {
+    failSetup = resolve;
+  });
+  appLoaders.module.mockResolvedValue({
+    default: { home: () => <p>Fixture Home</p> },
+  });
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (request: Request) => {
+      const path = new URL(request.url).pathname;
+      if (path === "/api/app-plugins/") return json(appInventory());
+      if (path === "/api/setup") return setup;
+      return fixture(request);
+    }),
+  );
+  render(<BrowserApp />);
+  await waitFor(() => expect(appLoaders.module).toHaveBeenCalled());
+  expect(screen.getByText("Checking setup…")).toBeTruthy();
+  expect(screen.queryByText("Fixture Home")).toBeNull();
+  await act(async () =>
+    failSetup(json({ message: "Setup is not ready" }, 503)),
+  );
+  expect(
+    await screen.findByRole("heading", { name: "What can I help with?" }),
+  ).toBeTruthy();
+  expect(screen.queryByText("Fixture Home")).toBeNull();
+});
+
+it("restores the saved draft Project URL when Home is core", async () => {
+  const draft = new NewDraftStore().get(new Map());
+  draft.defaults = { project_id: "project-test" };
+  draft.save();
+  render(<BrowserApp />);
+  await waitFor(() =>
+    expect(window.location.search).toBe("?project=project-test"),
+  );
+  expect(
+    screen.getByRole("heading", { name: "What can I help with?" }),
+  ).toBeTruthy();
+});
+
+it("provides the active Bot thread to App views on /bot", async () => {
+  const thread = {
+    thread_id: "thread_bot",
+    title: "Fixture Bot",
+    root_activity: { state: "inactive" },
+    configuration: {
+      version: 1,
+      agent_source: { kind: "bot", id: "bot" },
+      local_roots: [],
+    },
+  };
+  function BotContext() {
+    const { activeThread, activeThreadId } = useHostContext();
+    return (
+      <p>
+        {activeThreadId}: {activeThread?.title}
+      </p>
+    );
+  }
+  appLoaders.module.mockResolvedValue({
+    default: { overlays: [{ id: "context", component: BotContext }] },
+  });
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (request: Request) => {
+      const path = new URL(request.url).pathname;
+      if (path === "/api/app-plugins/") return json(appInventory("core"));
+      if (path === "/api/bot")
+        return json({
+          thread,
+          thread_id: thread.thread_id,
+          state: { activated: false, paused: false },
+          available: true,
+          enabled: true,
+          heartbeat_enabled: false,
+          interval_seconds: 3600,
+          messages: [],
+          inputs: [],
+        });
+      if (path === "/api/threads/thread_bot")
+        return json({ thread, available_actions: [], deferred_requests: [] });
+      if (path === "/api/bot/messages")
+        return json({ messages: [], next_cursor: null });
+      if (path === "/api/threads/thread_bot/children")
+        return json({ executions: [], total: 0 });
+      if (path === "/api/threads/thread_bot/transcript")
+        return json({ entries: [], turns: [], total: 0 });
+      if (path === "/api/threads/thread_bot/work")
+        return json({ tasks: { completed: 0, total: 0 }, notes: { total: 0 } });
+      return fixture(request);
+    }),
+  );
+  window.history.replaceState(null, "", "/bot");
+  render(<BrowserApp />);
+  expect(await screen.findByText("thread_bot: Fixture Bot")).toBeTruthy();
+});
+
+it("allows another login and logout if unsaved files keep the App document open", async () => {
+  function DirtyFile() {
+    const files = useContext(FileBuffers);
+    useEffect(() => {
+      const path = "/fixture.txt";
+      const buffer = new FileBuffer({
+        entry: {
+          path,
+          kind: "file",
+          revision: "1",
+          modified_ns: 0,
+          size: 0,
+          mode: 0,
+        },
+        resolved_path: path,
+        presentation: "text",
+        text: "",
+      });
+      buffer.value = "Unsaved edit";
+      files.set(path, buffer);
+    }, [files]);
+    return <p>App with an unsaved file</p>;
+  }
+  appLoaders.module.mockResolvedValue({ default: { home: DirtyFile } });
+  const revocations: (string | null)[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (request: Request) => {
+      const path = new URL(request.url).pathname;
+      const credential = request.headers.get("Authorization");
+      if (!credential) return json({}, 401);
+      if (path === "/api/app-plugins/") return json(appInventory());
+      if (path === "/api/app-plugins/session/clear")
+        revocations.push(credential);
+      return fixture(request);
+    }),
+  );
+  localStorage.setItem("a13n-harness-ui.api-key", "first-key");
+  render(<BrowserApp />);
+  await screen.findByText("App with an unsaved file");
+  const beforeUnload = new Event("beforeunload", { cancelable: true });
+  window.dispatchEvent(beforeUnload);
+  expect(beforeUnload.defaultPrevented).toBe(true);
+  async function logout() {
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Workspace menu" }),
+    );
+    await userEvent.click(
+      await screen.findByRole("menuitem", { name: "Log out" }),
+    );
+    await screen.findByRole("heading", { name: "Log in to Harness UI" });
+  }
+  // jsdom keeps the document alive when reload is requested.
+  await logout();
+  fireEvent.change(screen.getByLabelText("Instance API key"), {
+    target: { value: "second-key" },
+  });
+  await userEvent.click(screen.getByRole("button", { name: "Log in" }));
+  await screen.findByText("App with an unsaved file");
+  await logout();
+  expect(revocations).toEqual(["Bearer first-key", "Bearer second-key"]);
+});
+
 it("keeps logout cleanup authenticated and warns when background delivery cannot be disabled", async () => {
   localStorage.setItem("a13n-harness-ui.api-key", "remembered");
   const cleanupPush = vi
@@ -911,9 +1318,30 @@ it("keeps logout cleanup authenticated and warns when background delivery cannot
       expect(response.status).toBe(204);
       throw new Error("Browser and server cleanup could not be confirmed");
     });
+  let inventorySignal: AbortSignal | undefined;
+  const clearApp = vi.fn();
   vi.stubGlobal(
     "fetch",
     vi.fn(async (request: Request) => {
+      const path = new URL(request.url).pathname;
+      if (path === "/api/app-plugins/") {
+        inventorySignal = request.signal;
+        return new Promise<Response>((_, reject) => {
+          request.signal.addEventListener(
+            "abort",
+            () => reject(request.signal.reason),
+            { once: true },
+          );
+        });
+      }
+      if (path === "/api/app-plugins/session/clear") {
+        expect(inventorySignal?.aborted).toBe(true);
+        expect(request.method).toBe("POST");
+        expect(request.headers.get("Authorization")).toBe("Bearer remembered");
+        expect(request.signal.aborted).toBe(false);
+        clearApp();
+        return new Response(null, { status: 204 });
+      }
       if (request.method === "DELETE") {
         expect(request.headers.get("Authorization")).toBe("Bearer remembered");
         expect(request.signal.aborted).toBe(false);
@@ -929,6 +1357,7 @@ it("keeps logout cleanup authenticated and warns when background delivery cannot
     await screen.findByRole("button", { name: "Workspace menu" }),
   );
   await screen.findByRole("menuitem", { name: "Settings" });
+  await waitFor(() => expect(inventorySignal).toBeDefined());
   fireEvent.click(screen.getByRole("menuitem", { name: "Log out" }));
   await screen.findByRole("heading", { name: "Log in to Harness UI" });
   expect(await screen.findByRole("alert")).toHaveProperty(
@@ -939,6 +1368,7 @@ it("keeps logout cleanup authenticated and warns when background delivery cannot
   );
   expect(localStorage.getItem("a13n-harness-ui.api-key")).toBeNull();
   expect(cleanupPush).toHaveBeenCalled();
+  expect(clearApp).toHaveBeenCalledOnce();
 });
 
 it("retains dirty source fields through navigation and external invalidation", async () => {

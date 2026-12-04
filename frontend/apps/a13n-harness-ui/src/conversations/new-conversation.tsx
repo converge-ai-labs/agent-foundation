@@ -169,17 +169,29 @@ export function NewConversationPage(props: {
   profile: Profile;
   unauthorized: () => void;
   coordinatorByDefault?: boolean;
+  preserveHomeUrl?: boolean;
 }) {
   const drafts = useContext(NewConversationDrafts);
   const composers = useContext(ComposerDrafts);
-  const { key } = useLocation();
+  const { key, search } = useLocation();
+  const mode = new URLSearchParams(search).get("coordinatorMode");
+  const coordinatorOverride =
+    mode === "true" ? true : mode === "false" ? false : undefined;
+  const defaultMode = coordinatorOverride ?? props.coordinatorByDefault;
   // A new navigation can leave a retired composer behind after a successful
   // Send whose saved-page read failed; ordinary rerenders must not replace it.
   const draft = useMemo(
-    () => drafts.get(composers, props.coordinatorByDefault),
-    [drafts, composers, key, props.coordinatorByDefault],
+    () => drafts.get(composers, defaultMode),
+    [drafts, composers, key, defaultMode],
   );
-  return <NewConversation key={draft.threadId} draft={draft} {...props} />;
+  return (
+    <NewConversation
+      key={draft.threadId}
+      draft={draft}
+      {...props}
+      coordinatorOverride={coordinatorOverride}
+    />
+  );
 }
 
 function NewConversation({
@@ -187,9 +199,13 @@ function NewConversation({
   profile,
   unauthorized,
   coordinatorByDefault = false,
+  coordinatorOverride,
+  preserveHomeUrl = false,
 }: {
   draft: NewDraft;
+  coordinatorOverride?: boolean;
   coordinatorByDefault?: boolean;
+  preserveHomeUrl?: boolean;
   profile: Profile;
   unauthorized: () => void;
 }) {
@@ -303,6 +319,10 @@ function NewConversation({
   const requestedProject = search.get("project");
   const requestedOwner = search.get("coordinator");
   useEffect(() => {
+    // A ready Home App can still replace this initial draft. Keep the bare
+    // route eligible until the user explicitly selects a Project or leaves it.
+    if (preserveHomeUrl && requestedProject === null && requestedOwner === null)
+      return;
     // Home resumes the slot; explicit creation links select Project and ownership.
     if (
       (requestedProject === null && requestedOwner === null) ||
@@ -344,6 +364,7 @@ function NewConversation({
   }, [
     requestedProject,
     requestedOwner,
+    preserveHomeUrl,
     choicesDisabled,
     draft,
     composerDraft,
@@ -842,7 +863,9 @@ function NewConversation({
                     ...coordinatorAvailability(
                       effective?.project_id,
                       Boolean(preview.error),
-                      draft.retainedCoordinatorDefault ?? coordinatorByDefault,
+                      coordinatorOverride ??
+                        draft.retainedCoordinatorDefault ??
+                        coordinatorByDefault,
                     ),
                     locked: draft.attempted,
                   }

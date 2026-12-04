@@ -1,5 +1,11 @@
 import { expect, it } from "vitest";
-import { emptyTabs, workspaceTabs, type WorkspaceTab } from "./workspace-tabs";
+import {
+  appTabSearch,
+  readAppTab,
+  emptyTabs,
+  workspaceTabs,
+  type WorkspaceTab,
+} from "./workspace-tabs";
 
 const file: WorkspaceTab = {
   id: "first",
@@ -64,6 +70,36 @@ it.each([
   },
 );
 
+it("applies an App title without restoring the parameters captured by an older render", () => {
+  const tab: WorkspaceTab = {
+    id: "app",
+    kind: "app",
+    appId: "fixture",
+    tabId: "panel",
+    params: { line: 1 },
+  };
+  const updated = workspaceTabs(
+    { items: [tab, file], active: tab.id },
+    {
+      type: "open",
+      tab: { ...tab, id: "unused", params: { line: 2 } },
+      replace: false,
+    },
+  );
+  const action = {
+    type: "set-title",
+    id: tab.id,
+    title: "  Renamed  ",
+  } as const;
+  const renamed = workspaceTabs(updated, action);
+  expect(renamed.items).toEqual([
+    { ...tab, params: { line: 2 }, title: "Renamed" },
+    file,
+  ]);
+  expect(renamed.active).toBe(tab.id);
+  expect(workspaceTabs(renamed, action)).toBe(renamed);
+});
+
 it("closing an inactive tab leaves the current tab selected; closing the active one selects its neighbor", () => {
   const state = {
     items: [file, second, { id: "browser", kind: "browser" } as const],
@@ -113,4 +149,54 @@ it("retains a Changes selection and restores a Project's tab state", () => {
   expect(workspaceTabs(emptyTabs("other"), { type: "restore", state })).toBe(
     state,
   );
+});
+
+it("round-trips App tab links and updates one instance without reopening its siblings", () => {
+  const singleton = {
+    appId: "fixture-2",
+    tabId: "editor-2",
+    params: { line: 1 },
+  };
+  const open = (
+    state: ReturnType<typeof emptyTabs>,
+    id: string,
+    target = singleton,
+  ) =>
+    workspaceTabs(state, {
+      type: "open",
+      tab: { kind: "app", id, ...target },
+      replace: false,
+    });
+  const keyed = (key: string) => ({ ...singleton, instanceKey: key });
+  let tabs = open(emptyTabs("new"), "one", singleton);
+  tabs = open(tabs, "second", keyed("two"));
+  tabs = open(tabs, "third", keyed("three"));
+  tabs = workspaceTabs(tabs, {
+    type: "set-title",
+    id: "one",
+    title: "Updated title",
+  });
+  const updated = { ...singleton, params: { line: 9 } };
+  const query = appTabSearch(
+    "?project=project-one&native=changes&native_path=%2Fwork&diff_path=note.txt&comparison=staged",
+    updated,
+  );
+  expect(readAppTab(query)).toEqual(updated);
+  expect(appTabSearch(query)).toBe("?project=project-one");
+  expect(
+    appTabSearch(`${query}&native=files&native_path=%2Fnote.txt&line=9`),
+  ).toBe("?project=project-one");
+  expect(readAppTab(appTabSearch(query, keyed("three")))).toEqual(
+    keyed("three"),
+  );
+  expect(readAppTab("?appTab=broken")).toBeUndefined();
+  tabs = open(tabs, "discarded", updated);
+  expect(tabs.active).toBe("one");
+  expect(tabs.items.find(({ id }) => id === "one")).toEqual({
+    id: "one",
+    kind: "app",
+    title: "Updated title",
+    ...updated,
+  });
+  expect(tabs.items.filter(({ kind }) => kind === "app")).toHaveLength(3);
 });

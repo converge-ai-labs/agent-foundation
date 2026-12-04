@@ -123,6 +123,9 @@ def _validate_assets(read: Callable[[str], bytes], names: set[str], prefix: Pure
     files = manifest.get("files")
     if not isinstance(files, dict) or "index.html" not in files:
         raise DistributionError("Harness UI asset manifest does not describe index.html")
+    for sdk_asset in ("app-importmap.json", "app-sdk-v1.d.ts"):
+        if sdk_asset not in files:
+            raise DistributionError(f"Harness UI asset manifest does not describe {sdk_asset}")
 
     declared_assets: set[str] = set()
     for relative_name, expected_digest in files.items():

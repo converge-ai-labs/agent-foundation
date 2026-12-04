@@ -28,11 +28,21 @@ from a13n_harness.providers.environment.remote_envd.pairing import (
     credential_digest,
 )
 from a13n_logging import get_logger
-from anyio import CancelScope, Event, create_task_group, current_time, fail_after, move_on_after, run_process, sleep
+from anyio import (
+    CancelScope,
+    Event,
+    create_task_group,
+    current_time,
+    fail_after,
+    move_on_after,
+    run_process,
+    sleep,
+    to_thread,
+)
 from anyio.abc import TaskStatus
 from fastapi import APIRouter, Depends, FastAPI, Query, Request, WebSocket
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field, JsonValue, ValidationError, model_validator
 from starlette.requests import HTTPConnection
 from starlette.types import ASGIApp, Receive, Scope, Send
@@ -51,6 +61,7 @@ from a13n_harness_ui.acp_sessions import (
     acp_presets,
 )
 from a13n_harness_ui.app import AppState, AppStatus, HarnessUiApp
+from a13n_harness_ui.app_plugin_web import AppAssetSessions, AppInventory, AppWebRuntime, import_map_csp
 from a13n_harness_ui.bot import BotSnapshot
 from a13n_harness_ui.bot_models import (
     BOT_THREAD_ID,
@@ -180,7 +191,6 @@ from a13n_harness_ui.model_authoring import (
 )
 from a13n_harness_ui.model_catalog import ModelCatalogSnapshot
 from a13n_harness_ui.model_controls import ModelControlSelection
-from a13n_harness_ui.notification_origin import browser_submission
 from a13n_harness_ui.page_presence import (
     PRESENCE_REFRESH_SECONDS,
     PRESENCE_TIMEOUT_SECONDS,
@@ -265,6 +275,7 @@ from a13n_harness_ui.thread_files import (
 from a13n_harness_ui.thread_link_models import ThreadLinksView, UnlinkThreadResource
 from a13n_harness_ui.update_notices import UpdateChecker, UpdateNotices
 from a13n_harness_ui.voice_transport import VoiceCommand, VoiceOwner, VoicePing, register_voice_routes
+from a13n_harness_ui.web_notification_origin import browser_submission
 from a13n_harness_ui.web_providers import WebProviderCatalogView
 from a13n_harness_ui.webui_lifecycle import ErrorResponse, RequestLog, WebUIServer
 
@@ -510,12 +521,14 @@ class AccessBoundary:
         allowed_hosts: frozenset[str],
         allowed_origins: Callable[[], frozenset[str]],
         file_transfers: FileTransfers | None = None,
+        app_assets: AppAssetSessions | None = None,
     ) -> None:
         self.app = app
         self.api_key = api_key
         self.allowed_hosts = allowed_hosts
         self.allowed_origins = allowed_origins
         self.file_transfers = file_transfers
+        self.app_assets = app_assets
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] not in {"http", "websocket"}:
@@ -569,6 +582,7 @@ class AccessBoundary:
                 and not (scope["path"] == PAIRING_PATH and scope["method"] == "POST")
                 and self.api_key is not None
                 and not (self.file_transfers is not None and self.file_transfers.admits(request))
+                and not (self.app_assets is not None and self.app_assets.admits(request))
                 and not hmac.compare_digest(authorization.encode(), f"Bearer {self.api_key}".encode())
             ):
                 await _error("authentication_required", "Enter the API key printed by this server.", 401)(
@@ -624,6 +638,7 @@ def create_webui(
     sandbox_error: str | None = None
     stopping = stopping if stopping is not None else Event()
     file_transfers = FileTransfers()
+    app_assets = AppAssetSessions()
 
     @asynccontextmanager
     async def lifespan(_server: FastAPI) -> AsyncGenerator[None]:
@@ -658,8 +673,11 @@ def create_webui(
             )
             await checker.load()
             owner = opened
+            plugins = AppWebRuntime(opened, api_key=api_key, configuration_root=opened.configuration_root)
             try:
-                async with mcp_app.lifespan(mcp_app), create_task_group() as tasks:
+                async with plugins.open(), mcp_app.lifespan(mcp_app), create_task_group() as tasks:
+                    opened.app_runtime = plugins
+                    await plugins.inventory()  # Resolve surface diagnostics before the initial status read.
                     if checker.enabled:
                         tasks.start_soon(checker.run)
                     try:
@@ -667,6 +685,8 @@ def create_webui(
                     finally:
                         tasks.cancel_scope.cancel()
             finally:
+                opened.app_runtime = None
+                app_assets.revoke_all()
                 owner = None
                 checker = None
                 allowed_origins = frozenset()
@@ -695,9 +715,49 @@ def create_webui(
         allowed_hosts=hosts,
         allowed_origins=lambda: allowed_origins,
         file_transfers=file_transfers,
+        app_assets=app_assets,
     )
     server.add_middleware(RequestLog)
     server.mount("/api/automation", mcp_app)
+
+    def plugin_runtime() -> AppWebRuntime:
+        runtime = app().app_runtime
+        if runtime is None:
+            raise HarnessUiError("The App Plugin runtime is not ready.", code="app_not_ready")
+        return runtime
+
+    async def dispatch_plugin(scope: Scope, receive: Receive, send: Send) -> None:
+        await plugin_runtime().dispatch(scope, receive, send)
+
+    server.mount("/api/apps", dispatch_plugin)
+
+    @server.get("/api/app-plugins", response_class=RedirectResponse, status_code=307, include_in_schema=False)
+    async def app_plugins_redirect() -> RedirectResponse:
+        # The trailing slash is part of the deliberately narrow cookie path.
+        return RedirectResponse("app-plugins/")
+
+    @server.get("/api/app-plugins/", response_model=AppInventory)
+    async def app_plugins(request: Request, response: Response) -> AppInventory:
+        inventory = await plugin_runtime().inventory()
+        response.headers["Cache-Control"] = "private, no-store"
+        if api_key is not None:
+            app_assets.issue(request, response)
+        return inventory
+
+    @server.post("/api/app-plugins/session/clear", status_code=204)
+    async def clear_app_asset_session(request: Request) -> Response:
+        response = Response(status_code=204, headers={"Cache-Control": "private, no-store"})
+        app_assets.clear(request, response)
+        return response
+
+    @server.api_route(
+        "/api/app-plugins/{app_id}/assets/{version}/{filename:path}", methods=["GET", "HEAD"], include_in_schema=False
+    )
+    async def app_asset(app_id: str, version: str, filename: str, request: Request) -> Response:
+        if api_key is not None and not app_assets.admits(request):
+            return _error("authentication_required", "Open an owner App asset session first.", 401)
+        return plugin_runtime().asset(app_id, version, filename)
+
     register_voice_routes(server, lambda: app().voice(), api_key)
     from a13n_harness_ui.connectors.api import register_connector_routes
 
@@ -788,7 +848,9 @@ def create_webui(
         response = await call_next(request)
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
-        if request.url.path.startswith("/api"):
+        if request.url.path == "/api/app-plugins" or request.url.path.startswith("/api/app-plugins/"):
+            response.headers["Cache-Control"] = "private, no-store"
+        elif request.url.path.startswith("/api"):
             response.headers["Cache-Control"] = "no-store"
         return response
 
@@ -2750,6 +2812,7 @@ def create_webui(
                 model_overrides=overrides,
                 skill_references=document.skill_references,
                 input_surface="webui",
+                ingress="owner_browser",
                 draft=document.draft,
             )
         except ValueError as exc:
@@ -3128,7 +3191,11 @@ def create_webui(
             raise forbidden()
         await app().sharing.thread(share_id, thread_id, prompt=True)
         return await app().submit_thread(
-            thread_id=thread_id, prompt=document.input(), draft=document.draft, input_surface="webui"
+            thread_id=thread_id,
+            prompt=document.input(),
+            draft=document.draft,
+            input_surface="webui",
+            ingress="guest_prompt",
         )
 
     @guest.get("/operations/{receipt_id}", response_model=RootOperationView)
@@ -3212,7 +3279,7 @@ def create_webui(
         return JSONResponse(openapi_document(server))
 
     @server.get("/{path:path}", include_in_schema=False, response_model=None)
-    async def static(path: str) -> FileResponse | JSONResponse:
+    async def static(path: str) -> Response:
         install_assets = {
             "manifest.webmanifest": "application/manifest+json",
             "sw.js": "text/javascript",
@@ -3253,11 +3320,15 @@ def create_webui(
             "settings/runtime",
             "settings/connections",
             "settings/diagnostics",
+            "settings/apps",
             "archived",
             "inbox",
             "memory",
             "usage",
         } or (len(segments) == 2 and segments[0] in {"threads", "projects"} and bool(segments[1]))
+        recognized = recognized or (
+            len(segments) >= 3 and all(segments[:3]) and (segments[0] == "apps" or segments[:2] == ["settings", "apps"])
+        )
         recognized = recognized or (
             segments[0] == "share"
             and len(segments) in {2, 4}
@@ -3273,25 +3344,42 @@ def create_webui(
                 "Bundled browser assets are unavailable. Build frontend/apps/a13n-harness-ui before source development.",
                 503,
             )
-        return FileResponse(
-            index,
-            headers={
-                "Cache-Control": "no-cache",
-                "Content-Security-Policy": (
-                    "default-src 'self'; connect-src 'self'; "
-                    # Remote image origins used by a13n-ui's brand registry.
-                    # Script, connection and sandbox policies remain unchanged.
-                    "img-src 'self' data: blob: https://cdn.jsdelivr.net https://svgl.app "
-                    "https://cdn.simpleicons.org https://deepwiki.com https://composio.dev "
-                    "https://parallel.ai https://serpapi.com https://www.tinyfish.ai https://specstream.ai "
-                    "https://e2b.dev https://modal.com https://framerusercontent.com "
-                    f"https://docs.runloop.ai https://fly.io {model_logo_origins}; media-src 'self' blob:; "
-                    "style-src 'self' 'unsafe-inline'; "
-                    # The bundled Mermaid renderer is loaded in an opaque sandboxed iframe.
-                    "script-src 'self'; frame-ancestors 'none'; base-uri 'none'; frame-src 'self'"
-                    + (f" {origin(sandbox_url.removesuffix('/sandbox.html'))}" if sandbox_url is not None else "")
-                ),
-            },
+        import_map = static_root / "app-importmap.json"
+        shell: bytes | None = None
+        script_hash = ""
+        if segments[0] != "share" and import_map.is_file():
+
+            def add_import_map() -> tuple[bytes | None, str]:
+                data = import_map.read_bytes()
+                html = index.read_bytes()
+                # Insert a build-owned map before every module script. Never embed plugin-provided strings.
+                if b"</script" in data.lower() or b"<head>" not in html:
+                    return None, ""
+                script = b'<script type="importmap">' + data + b"</script>"
+                return html.replace(b"<head>", b"<head>" + script, 1), " " + import_map_csp(data)
+
+            shell, script_hash = await to_thread.run_sync(add_import_map)
+        headers = {
+            "Cache-Control": "no-cache",
+            "Content-Security-Policy": (
+                "default-src 'self'; connect-src 'self'; "
+                # Remote image origins used by a13n-ui's brand registry.
+                # Script, connection and sandbox policies remain unchanged.
+                "img-src 'self' data: blob: https://cdn.jsdelivr.net https://svgl.app "
+                "https://cdn.simpleicons.org https://deepwiki.com https://composio.dev "
+                "https://parallel.ai https://serpapi.com https://www.tinyfish.ai https://specstream.ai "
+                "https://e2b.dev https://modal.com https://framerusercontent.com "
+                f"https://docs.runloop.ai https://fly.io {model_logo_origins}; media-src 'self' blob:; "
+                "style-src 'self' 'unsafe-inline'; "
+                # The bundled Mermaid renderer is loaded in an opaque sandboxed iframe.
+                f"script-src 'self'{script_hash}; frame-ancestors 'none'; base-uri 'none'; frame-src 'self'"
+                + (f" {origin(sandbox_url.removesuffix('/sandbox.html'))}" if sandbox_url is not None else "")
+            ),
+        }
+        return (
+            Response(shell, headers=headers, media_type="text/html")
+            if shell is not None
+            else FileResponse(index, headers=headers)
         )
 
     return server

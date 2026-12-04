@@ -239,6 +239,7 @@ class InboxItemRecord(Base):
     __table_args__ = (
         CheckConstraint("kind IN ('result', 'needs_human', 'milestone')", name="kind"),
         UniqueConstraint("thread_id", "tool_call_id", name="uq_inbox_item_tool_call"),
+        CheckConstraint("(tool_call_id IS NULL) <> (sender_app_id IS NULL)", name="sender"),
         Index("ix_inbox_item_open", "done_at", "created_at", "item_id"),
     )
 
@@ -246,7 +247,8 @@ class InboxItemRecord(Base):
     thread_id: Mapped[str] = mapped_column(
         String(80), ForeignKey("thread.thread_id", ondelete="CASCADE"), nullable=False
     )
-    tool_call_id: Mapped[str] = mapped_column(String(_ID), nullable=False)
+    tool_call_id: Mapped[str | None] = mapped_column(String(_ID), nullable=True)
+    sender_app_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     kind: Mapped[Literal["result", "needs_human", "milestone"]] = mapped_column(String(16), nullable=False)
     title: Mapped[str] = mapped_column(String(120), nullable=False)
     message: Mapped[str] = mapped_column(Text, nullable=False)

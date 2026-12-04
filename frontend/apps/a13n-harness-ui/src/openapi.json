@@ -5,6 +5,35 @@
     "version": "1"
   },
   "paths": {
+    "/api/app-plugins/": {
+      "get": {
+        "summary": "App Plugins",
+        "operationId": "app_plugins_api_app_plugins__get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AppInventory"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/app-plugins/session/clear": {
+      "post": {
+        "summary": "Clear App Asset Session",
+        "operationId": "clear_app_asset_session_api_app_plugins_session_clear_post",
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          }
+        }
+      }
+    },
     "/api/voice": {
       "get": {
         "summary": "Status",
@@ -12437,6 +12466,72 @@
         ],
         "title": "ApiKeyStatus"
       },
+      "AppCard": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^appcard_[0-9a-f]{32}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "app_id": {
+            "maxLength": 64,
+            "pattern": "^[a-z][a-z0-9]*(?:[-_][a-z0-9]+)*$",
+            "title": "App Id",
+            "type": "string"
+          },
+          "kind": {
+            "pattern": "^[a-z][a-z0-9_.-]{0,63}$",
+            "title": "Kind",
+            "type": "string"
+          },
+          "schema_version": {
+            "maximum": 2147483647,
+            "minimum": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "anchor": {
+            "$ref": "#/components/schemas/AppCardAnchor"
+          },
+          "payload": {
+            "$ref": "#/components/schemas/JsonValue"
+          }
+        },
+        "required": [
+          "id",
+          "app_id",
+          "kind",
+          "schema_version",
+          "anchor",
+          "payload"
+        ],
+        "title": "AppCard",
+        "type": "object"
+      },
+      "AppCardAnchor": {
+        "additionalProperties": false,
+        "properties": {
+          "thread_id": {
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Thread Id",
+            "type": "string"
+          },
+          "run_id": {
+            "maxLength": 80,
+            "minLength": 1,
+            "title": "Run Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "thread_id",
+          "run_id"
+        ],
+        "title": "AppCardAnchor",
+        "type": "object"
+      },
       "AppContext": {
         "properties": {
           "reference": {
@@ -12506,6 +12601,140 @@
         },
         "title": "AppContextUpdate",
         "type": "object"
+      },
+      "AppInventory": {
+        "properties": {
+          "apps": {
+            "items": {
+              "$ref": "#/components/schemas/AppInventoryEntry"
+            },
+            "type": "array",
+            "title": "Apps"
+          },
+          "surfaces": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Surfaces"
+          },
+          "diagnostics": {
+            "items": {
+              "$ref": "#/components/schemas/AppPluginDiagnostic"
+            },
+            "type": "array",
+            "title": "Diagnostics"
+          }
+        },
+        "type": "object",
+        "required": [
+          "apps",
+          "surfaces",
+          "diagnostics"
+        ],
+        "title": "AppInventory"
+      },
+      "AppInventoryEntry": {
+        "properties": {
+          "app_id": {
+            "type": "string",
+            "title": "App Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "version": {
+            "type": "string",
+            "title": "Version"
+          },
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled"
+          },
+          "harness_plugin": {
+            "type": "boolean",
+            "title": "Harness Plugin"
+          },
+          "origin": {
+            "type": "string",
+            "title": "Origin"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "package",
+              "local"
+            ],
+            "title": "Source"
+          },
+          "surfaces": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "home",
+                "notification_presenter"
+              ]
+            },
+            "type": "array",
+            "title": "Surfaces",
+            "default": []
+          },
+          "native_attachments": {
+            "type": "integer",
+            "title": "Native Attachments"
+          },
+          "backend": {
+            "type": "string",
+            "enum": [
+              "starting",
+              "ready",
+              "degraded",
+              "failed",
+              "disabled",
+              "absent"
+            ],
+            "title": "Backend"
+          },
+          "entry_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Entry Url"
+          },
+          "styles": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Styles",
+            "default": []
+          },
+          "bridge": {
+            "type": "integer",
+            "const": 1,
+            "title": "Bridge",
+            "default": 1
+          }
+        },
+        "type": "object",
+        "required": [
+          "app_id",
+          "name",
+          "version",
+          "enabled",
+          "harness_plugin",
+          "origin",
+          "source",
+          "native_attachments",
+          "backend"
+        ],
+        "title": "AppInventoryEntry"
       },
       "AppMessageReceipt": {
         "properties": {
@@ -12682,6 +12911,47 @@
           "status"
         ],
         "title": "AppOperation"
+      },
+      "AppPluginDiagnostic": {
+        "properties": {
+          "app_id": {
+            "type": "string",
+            "title": "App Id"
+          },
+          "origin": {
+            "type": "string",
+            "title": "Origin"
+          },
+          "layer": {
+            "type": "string",
+            "enum": [
+              "discovery",
+              "harness",
+              "backend",
+              "frontend",
+              "surface"
+            ],
+            "title": "Layer"
+          },
+          "code": {
+            "type": "string",
+            "title": "Code"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "app_id",
+          "origin",
+          "layer",
+          "code",
+          "message"
+        ],
+        "title": "AppPluginDiagnostic"
       },
       "AppPresentation": {
         "properties": {
@@ -12980,6 +13250,14 @@
             },
             "type": "array",
             "title": "Capability Warnings",
+            "default": []
+          },
+          "app_plugin_diagnostics": {
+            "items": {
+              "$ref": "#/components/schemas/AppPluginDiagnostic"
+            },
+            "type": "array",
+            "title": "App Plugin Diagnostics",
             "default": []
           },
           "memory_organization": {
@@ -20780,8 +21058,26 @@
             "title": "Thread Id"
           },
           "tool_call_id": {
-            "type": "string",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Tool Call Id"
+          },
+          "sender_app_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sender App Id"
           },
           "kind": {
             "type": "string",
@@ -28837,8 +29133,26 @@
             "title": "Item Id"
           },
           "tool_call_id": {
-            "type": "string",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Tool Call Id"
+          },
+          "sender_app_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sender App Id"
           },
           "has_transcript": {
             "type": "boolean",
@@ -30171,9 +30485,20 @@
               "tool_result",
               "retry",
               "media",
-              "other"
+              "other",
+              "app_card"
             ],
             "title": "Kind"
+          },
+          "app_card": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AppCard"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "text": {
             "anyOf": [
@@ -32558,6 +32883,17 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/ItemPatch"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "app_card": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AppCard"
               },
               {
                 "type": "null"
