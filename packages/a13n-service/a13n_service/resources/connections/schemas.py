@@ -23,6 +23,8 @@ from a13n_service.providers.tools.mcp import MAX_HEADERS, McpConfig, ToolName
 from a13n_service.resources.connections.headers import normalize_headers
 from a13n_service.resources.connections.tables import ConnectionAuth, ConnectionStatus, OperationKind
 
+type ConnectionArchiveView = Literal["unarchived", "archived", "all"]
+
 ActionName = Annotated[str, StringConstraints(min_length=1, max_length=128)]
 
 
@@ -102,6 +104,7 @@ class ConnectionUpdate(BaseModel):
     client_secret: ClientSecret | None = Field(default=None, repr=False, json_schema_extra={"writeOnly": True})
     # A disabled connection is listed and refuses new use.
     enabled: bool | None = None
+    archived: bool | None = None
 
 
 class ConnectionFailure(BaseModel):
@@ -141,6 +144,7 @@ class Connection(BaseModel):
     # The latest test; recording it keeps the version.
     last_test: ConnectionTestOutcome | None
     enabled: bool
+    archived: bool
     version: int
     created_by_id: str
     updated_by_id: str

@@ -5165,6 +5165,10 @@
       },
       "Connection": {
         "properties": {
+          "archived": {
+            "title": "Archived",
+            "type": "boolean"
+          },
           "auth": {
             "$ref": "#/components/schemas/ConnectionAuth"
           },
@@ -5280,6 +5284,7 @@
           "authorization_pending",
           "last_test",
           "enabled",
+          "archived",
           "version",
           "created_by_id",
           "updated_by_id",
@@ -5745,6 +5750,17 @@
       "ConnectionUpdate": {
         "additionalProperties": false,
         "properties": {
+          "archived": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Archived"
+          },
           "auth": {
             "anyOf": [
               {
@@ -23045,6 +23061,10 @@
       },
       "RevokedConnection": {
         "properties": {
+          "archived": {
+            "title": "Archived",
+            "type": "boolean"
+          },
           "auth": {
             "$ref": "#/components/schemas/ConnectionAuth"
           },
@@ -23169,6 +23189,7 @@
           "authorization_pending",
           "last_test",
           "enabled",
+          "archived",
           "version",
           "created_by_id",
           "updated_by_id",
@@ -38783,6 +38804,21 @@
                 }
               ],
               "title": "Cursor"
+            }
+          },
+          {
+            "in": "query",
+            "name": "archive_view",
+            "required": false,
+            "schema": {
+              "default": "unarchived",
+              "enum": [
+                "unarchived",
+                "archived",
+                "all"
+              ],
+              "title": "Archive View",
+              "type": "string"
             }
           },
           {

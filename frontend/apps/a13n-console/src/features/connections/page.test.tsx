@@ -238,6 +238,58 @@ it("shows a revoked connection as not authorized and filters authorization progr
   cache.clear();
 });
 
+it("shows archived connections only in the Archived status, including during search", async () => {
+  const user = userEvent.setup();
+  const active = {
+    id: "conn_active",
+    name: "Shared search active",
+    config: { url: "https://example.com/mcp" },
+    type: "mcp",
+    status: "ready",
+    enabled: true,
+    archived: false,
+    updated_at: "2026-11-01T00:00:00Z",
+  };
+  const archived = {
+    ...active,
+    id: "conn_archived",
+    name: "Shared search archive",
+    archived: true,
+  };
+  http.GET.mockImplementation(async (path, options) => ({
+    data: {
+      items:
+        path === "/api/v1/connections"
+          ? [active, archived].filter(
+              (row) =>
+                row.archived ===
+                (options.params.query.archive_view === "archived"),
+            )
+          : [],
+      next_cursor: null,
+    },
+    response: new Response(),
+  }));
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <MemoryRouter>
+        <ConnectionsPage />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  await screen.findByText(active.name);
+  await user.type(
+    screen.getByRole("searchbox", { name: "Search connections" }),
+    "Shared search",
+  );
+  expect(screen.queryByText(archived.name)).toBeNull();
+  await user.click(screen.getByRole("combobox", { name: /Status/ }));
+  await user.click(await screen.findByRole("option", { name: "Archived" }));
+  const archivedRow = (await screen.findByText(archived.name)).closest("tr")!;
+  expect(within(archivedRow).getByText("Archived")).toBeTruthy();
+  expect(screen.queryByText(active.name)).toBeNull();
+});
+
 it("refreshes an active authorization until it expires, then stops polling", async () => {
   const connection = {
     id: "connection_expiring",

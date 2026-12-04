@@ -52,6 +52,7 @@ it("uses the saved app and refreshed version for reconnect after authorization f
     authorization_pending: false,
     last_test: null,
     enabled: true,
+    archived: false,
     version: 1,
     created_by_id: "usr_test",
     updated_by_id: "usr_test",

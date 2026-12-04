@@ -58,6 +58,7 @@ export function ConnectionsPage() {
   const [query, setQuery] = useState("");
   const [state, setState] = useState("all");
   const term = query.trim().toLocaleLowerCase();
+  const readiness = state === "all" || state === "archived" ? undefined : state;
   const filtered = !!term || state !== "all";
   const page = useCursor({ term, state });
   const connections = useQuery<{
@@ -78,12 +79,19 @@ export function ConnectionsPage() {
           client
             .workspace(workspace.id)
             .GET("/api/v1/connections", {
-              params: { query: { cursor, limit } },
+              params: {
+                query: {
+                  cursor,
+                  limit,
+                  archive_view:
+                    state === "archived" ? "archived" : "unarchived",
+                },
+              },
               signal,
             })
             .then(data),
         page.cursor,
-        filtered
+        term || readiness
           ? (connection) =>
               matchesSearch(
                 term,
@@ -92,7 +100,7 @@ export function ConnectionsPage() {
                   ? connection.config.app
                   : connection.config.url,
               ) &&
-              (state === "all" || connectionState(connection) === state)
+              (!readiness || connectionState(connection) === readiness)
           : undefined,
       ),
   });
@@ -138,6 +146,7 @@ export function ConnectionsPage() {
                   value,
                   label,
                 })),
+                { value: "archived", label: t("Archived") },
               ]}
             />
           }
@@ -193,7 +202,7 @@ export function ConnectionsPage() {
       <ErrorNotice error={connections.error} />
       {connections.isLoading ? (
         <Loading variant="table" columns={5} />
-      ) : rows.length ? (
+      ) : rows.length || page.previous ? (
         <>
           <ResourceTable
             items={rows}

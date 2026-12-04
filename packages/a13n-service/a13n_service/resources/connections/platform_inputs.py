@@ -57,6 +57,7 @@ class ConnectionChanges(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
     name: str | None = Field(default=None, min_length=1, max_length=128)
     enabled: bool | None = None
+    archived: bool | None = None
     auth: ConnectionAuth | None = None
     url: str | None = Field(default=None, min_length=1, max_length=2048)
     tools: Annotated[tuple[ToolName, ...], Field(min_length=1, max_length=MAX_TOOLS)] | None = None
@@ -77,7 +78,7 @@ class ConnectionChanges(BaseModel):
 def apply_changes(current: Connection, changes: ConnectionChanges, expected_version: str) -> ConnectionUpdate:
     require_match(expected_version, current.id, current.version)
     supplied = changes.model_fields_set
-    result = {name: getattr(changes, name) for name in supplied & {"name", "enabled", "auth"}}
+    result = {name: getattr(changes, name) for name in supplied & {"name", "enabled", "archived", "auth"}}
     configuration_fields = {"url", "tools", "header_names", "oauth", "forward_context_headers", "app", "actions"}
     if supplied & configuration_fields:
         config = dict(current.config)
@@ -99,6 +100,7 @@ class SafeConnection(BaseModel):
     connector_provider_id: str | None
     status: str
     enabled: bool
+    archived: bool
     version: int
     credential_configured: bool
     client_secret_configured: bool
@@ -121,6 +123,7 @@ def safe_connection(value: Connection) -> SafeConnection:
         connector_provider_id=value.connector_provider_id,
         status=value.status,
         enabled=value.enabled,
+        archived=value.archived,
         version=value.version,
         credential_configured=value.credential_configured,
         client_secret_configured=value.client_secret_configured,

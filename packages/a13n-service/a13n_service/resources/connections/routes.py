@@ -20,6 +20,7 @@ from a13n_service.resources.connections.schemas import (
     AuthorizationResult,
     CallbackOutcome,
     Connection,
+    ConnectionArchiveView,
     ConnectionCreate,
     ConnectionPage,
     ConnectionTest,
@@ -130,8 +131,11 @@ async def list_connections(
     runtime: CurrentRuntime,
     limit: PageLimit = 50,
     cursor: str | None = None,
+    archive_view: ConnectionArchiveView = "unarchived",
 ) -> ConnectionPage:
-    return await service.list_connections(runtime.storage, actor, workspace_id, limit=limit, cursor=cursor)
+    return await service.list_connections(
+        runtime.storage, actor, workspace_id, limit=limit, cursor=cursor, archive_view=archive_view
+    )
 
 
 @router.get(ITEM, response_model=Connection, openapi_extra=platform_operation("connections", "read"))

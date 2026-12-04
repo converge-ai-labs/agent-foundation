@@ -2,6 +2,8 @@
 
 Use `list_connections` and `get_connection` to read non-secret settings, readiness and version. `create_connection` takes `type`, `name`, typed `configuration`, `auth` and, for a connector, `connector_provider_id`. MCP configuration contains its URL, tool selection, header names and OAuth client settings; connector configuration names an app and action selection. An explicit empty `actions` list exposes no tools and allows an event-only connection. Credentials, client secrets and connector-specific setup values are never model arguments.
 
+`list_connections` defaults to unarchived connections. Use `archive_view: "archived"` for archived connections or `"all"` to include both. Set `archived` through `update_connection` to hide or restore a connection in the directory. Existing agent calls and event subscriptions retain their access.
+
 `update_connection` takes `connection_id`, the observed `expected_version` and only intended non-secret changes. Omitted settings and credentials survive. Changing the server, authentication binding or app can invalidate authorization under the existing resource rules. Check the returned readiness after every change. `revoke_connection` returns local state and the remote revocation outcome; do not infer that upstream access ended when it reports failure or skipped work.
 
 When creation or an update returns `setup_required`, direct the user to the existing Connections page; this Host does not collect secrets or start browser OAuth on the Agent's behalf. Creation that needs provider-specific setup returns the non-secret proposal and no resource ID; no partial connection was saved. After the user completes setup, reread the connection. Never report authorization success without observed evidence.

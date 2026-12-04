@@ -1,4 +1,6 @@
 import {
+  ArchiveIcon,
+  ArrowCounterClockwiseIcon,
   DotsThreeOutlineVerticalIcon,
   PowerIcon,
   ProhibitIcon,
@@ -242,6 +244,50 @@ export function ConnectionMenuItems({
             {t(connection.enabled ? "Disable" : "Enable")}
           </MenuItem>
         }
+      />
+      <Confirm
+        subject={connection.name}
+        title={t(connection.archived ? "Unarchive" : "Archive")}
+        description={t(
+          connection.archived
+            ? "Show this connection in the default list again."
+            : "Hide this connection from the default list. Agents and event subscriptions can keep using it.",
+        )}
+        triggerElement={
+          <MenuItem closeOnClick={false}>
+            {connection.archived ? (
+              <ArrowCounterClockwiseIcon size={14} />
+            ) : (
+              <ArchiveIcon size={14} />
+            )}
+            {t(connection.archived ? "Unarchive" : "Archive")}
+          </MenuItem>
+        }
+        retry={() =>
+          void cache.invalidateQueries({
+            queryKey: ["connections", connection.workspace_id],
+          })
+        }
+        action={async () => {
+          data(
+            await client
+              .workspace(connection.workspace_id)
+              .PATCH("/api/v1/connections/{connection_id}", {
+                params: { path: { connection_id: connection.id } },
+                headers: ifMatch(rowTag(connection)),
+                body: { archived: !connection.archived },
+              }),
+          );
+        }}
+        onSuccess={() => {
+          void cache.invalidateQueries({
+            queryKey: ["connections", connection.workspace_id],
+          });
+          void cache.invalidateQueries({
+            queryKey: ["agent-choices", connection.workspace_id, "connections"],
+          });
+          onDone();
+        }}
       />
       {removal && (
         <>
