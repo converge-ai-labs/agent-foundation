@@ -712,3 +712,75 @@ async def test_guest_can_read_model_display_and_usage_only_within_scope(tmp_path
             await client.get(f"{prefix}/threads/{lead.thread_id}/configuration", headers=headers)
         ).status_code == 404
         assert (await client.get(f"{prefix}/selectors", headers=headers)).status_code == 404
+
+
+async def test_project_guest_cannot_discover_or_focus_hidden_or_visible_app_threads(tmp_path):
+    import json
+
+    from a13n_harness_ui.errors import HarnessUiError
+    from a13n_harness_ui.share_models import ShareCreate
+    from a13n_harness_ui.thread_service import RootThreadDefaults
+    from websockets.asyncio.client import connect
+
+    from .protocol_test_support import frame_until, listener_with_app
+
+    configuration = coordinator_configuration(tmp_path)
+    async with listener_with_app(tmp_path, configuration_path=configuration) as (http, ws, app):
+        defaults = RootThreadDefaults(project_id="project-main")
+        ordinary = await app.create_thread(defaults=defaults, title="Project scope example")
+        private = [
+            await app.create_thread(defaults=defaults, title="Project scope private", app_id="companion", hidden=hidden)
+            for hidden in (False, True)
+        ]
+        for thread in private:
+            with pytest.raises(HarnessUiError) as direct:
+                await app.sharing.create(ShareCreate(scope="thread", target_id=thread.thread_id))
+            assert direct.value.code == "share_unavailable"
+
+        record = await app._store.threads.get(ordinary.thread_id)
+        assert record is not None
+        child = await app._store.threads.create(
+            thread_id=f"thread_{uuid4().hex}",
+            parent_thread_id=private[0].thread_id,
+            configuration=record.configuration,
+            initial_state=record.initial_state,
+        )
+        created = await app.sharing.create(ShareCreate(scope="project", target_id="project-main"))
+        share = f"/api/shared/{created.grant.share_id}"
+        guest = {"Authorization": f"Bearer {created.key}"}
+        async with httpx.AsyncClient(base_url=http, trust_env=False) as client:
+            for params in ({}, {"query": "Project scope"}, {"query": "Project scope", "limit": 1}):
+                result = await client.get(share + "/threads", params=params, headers=guest)
+                assert result.status_code == 200, result.text
+                body = result.json()
+                assert [row["thread_id"] for row in body["threads"]] == [ordinary.thread_id]
+                assert body["total"] == 1 and body["next_cursor"] is None
+            assert (await client.get("/api/host-activity", headers=guest)).status_code == 401
+            owner = {"Authorization": "Bearer test-only-key"}
+            snapshot = await client.get("/api/host-activity", headers=owner)
+            assert snapshot.status_code == 200 and snapshot.json() == {
+                "state": "idle",
+                "running_count": 0,
+                "waiting_count": 0,
+                "running_threads": [],
+                "waiting_threads": [],
+            }
+            for thread in [*private, child]:
+                url = f"/threads/{thread.thread_id}"
+                assert (await client.get(share + url, headers=guest)).status_code == 401
+                assert (await client.get("/api" + url, headers=owner)).status_code == 200
+
+        async with connect(ws + share + "/realtime/connect", proxy=None, origin=http) as socket:
+            await socket.send(json.dumps({"api_key": created.key}))
+            for thread in [*private, child, ordinary]:
+                channel = thread.thread_id
+                await socket.send(
+                    json.dumps({"kind": "subscribe", "channel": channel, "stream": "focus", "root_thread_id": channel})
+                )
+                frame = (await frame_until(socket, lambda message, channel=channel: message.get("channel") == channel))[
+                    "frame"
+                ]
+                if thread.thread_id == ordinary.thread_id:
+                    assert frame["snapshot"]["thread"]["thread"]["thread_id"] == channel
+                else:
+                    assert frame["reason"] == "share_unavailable"

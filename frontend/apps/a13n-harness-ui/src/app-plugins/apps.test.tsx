@@ -9,11 +9,13 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
 import { createTransport, type Schema } from "../transport/client";
 import { GuestAccessContext, TransportContext } from "../transport/context";
 import { ConversationTranscript } from "../conversations/transcript";
+import { LiveThreadsProvider } from "../conversations/live-threads";
 import type { DisplayBlock } from "../conversations/stream";
 import { createPortal } from "react-dom";
 import { HostIcon, hostIconNames } from "./bridge";
@@ -22,10 +24,14 @@ import type {
   AppContribution,
   AppNotification,
   AppCard,
+  HostContext,
   Json,
 } from "./contract";
-import { useApp, useWorkbenchTab } from "./context";
+import { HostViewContext, useApp, useWorkbenchTab } from "./context";
 import { useAppNotifications } from "./notification-presenter";
+import { useHostNotifications } from "./host-events";
+import { focusedPhase, useHostActivity } from "./host-activity";
+import { AgentPicker, ModelPicker } from "./resource-pickers";
 import {
   AppPluginsProvider,
   createPeer,
@@ -652,7 +658,12 @@ it.each([
   "urgent-core",
   "urgent-presenter",
 ] as const)("routes foreground notices: %s", async (mode) => {
-  const fallback = vi.fn();
+  const fallback =
+    vi.fn<(remaining: number, notice: AppNotification) => void>();
+  const open = vi.fn();
+  let presenterNotice: AppNotification | undefined;
+  const listener = vi.fn();
+  const another = vi.fn();
   const error = vi.spyOn(console, "error").mockImplementation(() => {});
   const urgent = mode.startsWith("urgent");
   const { wrap } = harness({
@@ -670,6 +681,7 @@ it.each([
             decline(): void;
             portalTarget: HTMLElement;
           }) => {
+            presenterNotice = notice;
             if (mode === "throw") throw Error("private failure");
             if (mode === "temporarily-empty") return null;
             const control = (
@@ -695,6 +707,8 @@ it.each([
   function Receive() {
     const ready = useAppRegistry().apps.length > 0;
     const { present, presentation } = useAppNotifications();
+    useHostNotifications(listener);
+    useHostNotifications(another);
     const [shown, setShown] = useState(true);
     return (
       <>
@@ -709,7 +723,10 @@ it.each([
                 title: "Test",
                 message: "From App",
                 timeout: urgent ? 0 : mode === "expiry" ? 100 : 8000,
-                open: vi.fn(),
+                threadId: "thread-notice",
+                projectId: "project-notice",
+                inboxItemId: "inbox-notice",
+                open,
               },
               fallback,
             )
@@ -728,12 +745,29 @@ it.each([
   }) as HTMLButtonElement;
   await waitFor(() => expect(publish.disabled).toBe(false));
   fireEvent.click(publish);
+  expect(listener).toHaveBeenCalledExactlyOnceWith({
+    type: "arrived",
+    notice: expect.objectContaining({
+      id: "one",
+      threadId: "thread-notice",
+      projectId: "project-notice",
+      inboxItemId: "inbox-notice",
+      urgent,
+    }),
+  });
+  expect(listener.mock.calls[0]?.[0].notice).not.toHaveProperty("open");
   if (mode === "expiry") {
     await screen.findByRole("button", { name: "From App" });
     await waitFor(() =>
       expect(screen.queryByRole("button", { name: "From App" })).toBeNull(),
     );
     expect(fallback).not.toHaveBeenCalled();
+    expect(listener.mock.calls.map(([event]) => event.type)).toEqual([
+      "arrived",
+      "dismissed",
+    ]);
+    expect(another.mock.calls).toEqual(listener.mock.calls);
+    expect(open).not.toHaveBeenCalled();
     return;
   }
   if (mode === "temporarily-empty") {
@@ -755,7 +789,25 @@ it.each([
     else fireEvent.click(presenter);
   }
   await waitFor(() => expect(fallback).toHaveBeenCalledOnce());
-  const remaining = fallback.mock.calls[0]![0] as number;
+  const [remaining, coreNotice] = fallback.mock.calls[0]!;
+  act(() => {
+    presenterNotice?.dismiss();
+    presenterNotice?.open();
+  });
+  expect(open).not.toHaveBeenCalled();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(coreNotice.expiresAt + 1);
+  act(() => {
+    coreNotice.open();
+    coreNotice.dismiss();
+    coreNotice.open();
+  });
+  clock.mockRestore();
+  expect(open).toHaveBeenCalledOnce();
+  expect(listener.mock.calls.map(([event]) => event.type)).toEqual([
+    "arrived",
+    "opened",
+  ]);
+  expect(another.mock.calls).toEqual(listener.mock.calls);
   if (urgent) expect(remaining).toBe(0);
   else expect(remaining).toBeGreaterThan(0);
   expect(remaining).toBeLessThanOrEqual(8000);
@@ -864,4 +916,155 @@ it("runs READY peer calls with detached JSON, version negotiation, cancellation 
   expect(await call("caller", "target", "echo", 1, input)).toEqual({
     status: "unavailable",
   });
+});
+
+it("reuses a single initial host activity snapshot and reports unknown then focused waiting", async () => {
+  const { wrap, requests } = harness({ modules: {} });
+  let reply!: (value: Response) => void;
+  const initial = new Promise<Response>((resolve) => {
+    reply = resolve;
+  });
+  const request = requests.getMockImplementation()!;
+  requests.mockImplementation(async (input) => {
+    switch (new URL(input.url).pathname) {
+      case "/api/host-activity":
+        return initial;
+      case "/api/inbox":
+        return Response.json({ unread_count: 3 });
+      case "/api/threads/thread-focused":
+        return new Promise(() => {});
+      default:
+        return request(input);
+    }
+  });
+  function Probe() {
+    const activity = useHostActivity();
+    return (
+      <p>
+        {activity.freshness}/{activity.state ?? "unknown"}/
+        {activity.activePhase ?? "unknown"}/{activity.unreadInboxCount}
+      </p>
+    );
+  }
+  render(
+    wrap(
+      <HostViewContext
+        value={{ activeThreadId: "thread-focused" } as HostContext}
+      >
+        <LiveThreadsProvider>
+          <Probe />
+          <Probe />
+        </LiveThreadsProvider>
+      </HostViewContext>,
+    ),
+  );
+  expect(screen.getAllByText(/^loading\/unknown\/unknown\//)).toHaveLength(2);
+  act(() => window.dispatchEvent(new Event("pagehide")));
+  expect(screen.getAllByText(/^unavailable\/unknown\/unknown\//)).toHaveLength(
+    2,
+  );
+  act(() => window.dispatchEvent(new Event("pageshow")));
+  reply(
+    Response.json({
+      state: "busy",
+      running_count: 1,
+      waiting_count: 1,
+      running_threads: ["thread-running"],
+      waiting_threads: ["thread-focused"],
+    }),
+  );
+  expect(await screen.findAllByText("fresh/busy/waiting_input/3")).toHaveLength(
+    2,
+  );
+  expect(
+    requests.mock.calls.filter(
+      ([input]) =>
+        !input.signal.aborted &&
+        new URL(input.url).pathname === "/api/host-activity",
+    ),
+  ).toHaveLength(1);
+  act(() => window.dispatchEvent(new Event("pagehide")));
+  expect(screen.getAllByText("stale/busy/waiting_input/3")).toHaveLength(2);
+  act(() => window.dispatchEvent(new Event("pageshow")));
+});
+
+it("projects focused activity without mistaking preparation or tool work for streaming", () => {
+  const thread = (state: "preparing" | "running" | "inactive") =>
+    ({ root_activity: { state } }) as Schema<"ThreadSummary">;
+  expect(focusedPhase(undefined, "focused", undefined, [])).toEqual({});
+  expect(focusedPhase(undefined, "focused", thread("preparing"), [])).toEqual({
+    activePhase: "preparing",
+  });
+  expect(focusedPhase(undefined, "focused", thread("running"), [])).toEqual({
+    activePhase: "thinking",
+  });
+  expect(
+    focusedPhase(undefined, "focused", thread("running"), [
+      { id: "tool", kind: "tool", name: "review", text: "" },
+    ]),
+  ).toEqual({ activePhase: "running_tool", activeToolName: "review" });
+  expect(
+    focusedPhase(undefined, "focused", thread("running"), [
+      { id: "text", kind: "assistant", text: "Reply" },
+    ]),
+  ).toEqual({ activePhase: "streaming" });
+  expect(focusedPhase(undefined, "focused", thread("inactive"), [])).toEqual({
+    activePhase: "idle",
+  });
+});
+
+it("uses one selectors request for controlled Model and native Agent pickers", async () => {
+  const { wrap, requests } = harness({ modules: {} });
+  const fetch = requests.getMockImplementation()!;
+  requests.mockImplementation(async (input) =>
+    new URL(input.url).pathname === "/api/selectors"
+      ? Response.json({
+          models: Array.from({ length: 7 }, (_, n) => ({
+            model_id: `model-${n}`,
+            name: `Model ${n}`,
+            provider: "openai",
+          })),
+          agents: [
+            { kind: "agent", agent_id: "agent-review", name: "Review agent" },
+            {
+              kind: "acp_agent",
+              agent_id: "acp-external",
+              name: "External agent",
+            },
+          ],
+        })
+      : fetch(input),
+  );
+  function Pickers() {
+    const [model, setModel] = useState<string | null>("model-missing");
+    const [agent, setAgent] = useState<string | null>(null);
+    return (
+      <>
+        <ModelPicker value={model} onValueChange={setModel} />
+        <AgentPicker value={agent} onValueChange={setAgent} />
+        <output>
+          {model}/{agent}
+        </output>
+      </>
+    );
+  }
+  render(wrap(<Pickers />));
+  const model = () => screen.getByRole("combobox", { name: "Model" });
+  await waitFor(() => expect(model().textContent).toContain("model-missing"));
+  fireEvent.click(model());
+  const search = await screen.findByPlaceholderText("Workspace default");
+  fireEvent.change(search, { target: { value: "Model 6" } });
+  fireEvent.click(await screen.findByRole("option", { name: "Model 6" }));
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("combobox", { name: "Agent" }));
+  expect(screen.queryByRole("option", { name: "External agent" })).toBeNull();
+  await user.click(await screen.findByRole("option", { name: "Review agent" }));
+  expect(screen.getByText("model-6/agent-review")).toBeTruthy();
+  expect(
+    requests.mock.calls.filter(
+      ([input]) =>
+        !input.signal.aborted &&
+        new URL(input.url).pathname === "/api/selectors",
+    ),
+  ).toHaveLength(1);
 });

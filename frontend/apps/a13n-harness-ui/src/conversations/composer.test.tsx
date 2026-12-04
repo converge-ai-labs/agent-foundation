@@ -32,6 +32,8 @@ import { ConnectivityContext } from "../shell/connection";
 import { ConnectivityStore } from "../transport/connectivity";
 import { SendShortcutContext } from "./send-shortcut";
 import { TransportContext } from "../transport/context";
+import { observePrompts, promptSubmitted } from "../app-plugins/host-events";
+import type { PromptSubmitted } from "../app-plugins/contract";
 import {
   ApiError,
   isConnectionError,
@@ -2991,3 +2993,59 @@ it.each(["submission", "queued input"])(
     query.clear();
   },
 );
+
+it("dispatches prompt metadata synchronously with Send, once per source and only for the Owner", async () => {
+  const draft = new ThreadDraft();
+  draft.doc.getText("text").insert(0, "Private message text");
+  draft.receive({
+    draft_id: "draft-one",
+    participant_id: "participant-one",
+    participants: {},
+    update_base64: encode(Y.encodeStateAsUpdate(draft.doc)),
+  });
+  const listener = vi.fn<(event: PromptSubmitted) => void>();
+  const post = vi.fn(
+    async (_route: string, request: { body: { source_id: string } }) => {
+      expect(listener).toHaveBeenCalledExactlyOnceWith({
+        type: "prompt_submitted",
+        threadId: "thread-one",
+        projectId: "project-one",
+        sourceId: request.body.source_id,
+      });
+      return { data: { thread_id: "thread-one", receipt_id: "receipt-one" } };
+    },
+  );
+  const transport = { client: { POST: post } } as unknown as Transport;
+  const stop = observePrompts(transport, listener);
+  expect(listener).not.toHaveBeenCalled();
+  const accepted = await submitDraft(
+    draft,
+    transport,
+    "thread-one",
+    "send",
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    false,
+    undefined,
+    undefined,
+    () => "project-one",
+  );
+  expect(accepted).toBe(true);
+  const { sourceId } = listener.mock.calls[0]![0];
+  promptSubmitted(transport, { threadId: "thread-one", sourceId });
+  expect(listener).toHaveBeenCalledOnce();
+  const guest = { ...transport, shareId: "share-guest" };
+  const stopGuest = observePrompts(guest, listener);
+  promptSubmitted(guest, { threadId: "thread-one", sourceId: "guest-input" });
+  expect(listener).toHaveBeenCalledOnce();
+  stopGuest();
+  stop();
+  draft.doc.destroy();
+});

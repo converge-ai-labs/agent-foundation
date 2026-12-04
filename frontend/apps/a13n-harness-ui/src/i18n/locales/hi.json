@@ -4248,5 +4248,11 @@
   "Urgent alerts": "ज़रूरी सूचनाएँ",
   "{{app}} (unavailable)": "{{app}} (अनुपलब्ध)",
   "{{count}} Apps need attention_one": "{{count}} App पर ध्यान देना ज़रूरी है",
-  "{{count}} Apps need attention_other": "{{count}} Apps पर ध्यान देना ज़रूरी है"
+  "{{count}} Apps need attention_other": "{{count}} Apps पर ध्यान देना ज़रूरी है",
+  "Built-in · conversation only": "बिल्ट-इन · केवल बातचीत",
+  "Workspace default": "वर्कस्पेस की डिफ़ॉल्ट सेटिंग",
+  "From {{agent}}": "{{agent}} से",
+  "{{app}} model profile": "{{app}} की मॉडल प्रोफ़ाइल",
+  "Use an Agent for its tools and execution settings.": "चुने गए एजेंट के टूल और निष्पादन सेटिंग का उपयोग करें।",
+  "Appends to the App's default instructions and applies to the next run.": "ये निर्देश ऐप के डिफ़ॉल्ट निर्देशों के बाद जुड़ते हैं और अगले रन से लागू होते हैं।"
 }

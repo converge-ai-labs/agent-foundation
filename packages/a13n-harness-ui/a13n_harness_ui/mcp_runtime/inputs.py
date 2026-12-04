@@ -392,6 +392,9 @@ class Inputs:
     def thread_ids(self) -> set[str]:
         return {item.view.thread_id for item in self._requests.values()}
 
+    def pending_thread_ids(self) -> set[str]:
+        return {item.view.thread_id for item in self._requests.values() if item.project().state == "pending"}
+
     def requests(self, thread_ids: set[str]) -> tuple[McpInputRequestView, ...]:
         return tuple(item.project() for item in self._requests.values() if item.view.thread_id in thread_ids)
 

@@ -87,8 +87,16 @@ class BotAgentSource(StoredContract):
     id: Literal["bot"] = "bot"
 
 
+class AppAgentSource(StoredContract):
+    """An App-owned root whose execution profile is resolved at Run admission."""
+
+    kind: Literal["app"] = "app"
+    id: str = Field(min_length=1, max_length=64)
+
+
 type AgentSource = (
-    AgentResourceSource
+    AppAgentSource
+    | AgentResourceSource
     | AcpAgentSource
     | MarkdownSubagentSource
     | MemoryAgentSource
@@ -221,6 +229,9 @@ class ThreadReadModel(StoredContract):
 
 class Thread(StoredContract):
     memory_scope: str | None = None
+    app_id: str | None = None
+    app_key: str | None = None
+    hidden: bool = False
     thread_id: str = Field(min_length=1, max_length=80)
     parent_thread_id: str | None = Field(default=None, min_length=1, max_length=80)
     created_at: datetime

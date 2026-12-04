@@ -15,13 +15,25 @@ export function appText(text: AppText, language: string): string {
         "");
 }
 export type AppCard = components["schemas"]["AppCard"];
+export type PromptSubmitted = {
+  type: "prompt_submitted";
+  threadId: string;
+  projectId?: string;
+  sourceId: string;
+};
 export type HostEvent =
-  components["schemas"]["SummaryInvalidation"] | undefined;
+  components["schemas"]["SummaryInvalidation"] | PromptSubmitted | undefined;
+export type ActiveWorkbenchTab =
+  | { kind: "file"; path: string }
+  | { kind: "changes"; path?: string }
+  | { kind: "files" | "terminal" | "browser" }
+  | { kind: "app"; appId: string; tabId: string; instanceKey?: string };
 export type HostProject = components["schemas"]["ProjectSummary"];
 export type HostContext = {
   activeProject?: HostProject;
   activeProjectId?: string;
   activeThreadId?: string;
+  activeWorkbenchTab?: ActiveWorkbenchTab;
   activeThread?: components["schemas"]["ThreadSummary"];
   projects: readonly HostProject[];
   theme: "light" | "dark";
@@ -128,8 +140,16 @@ export type AppNotification = {
   title: string;
   message: string;
   expiresAt: number;
+  threadId?: string;
+  projectId?: string;
+  inboxItemId?: string;
+  urgent: boolean;
   dismiss(): void;
   open(): void;
+};
+export type HostNotificationEvent = {
+  type: "arrived" | "opened" | "dismissed";
+  notice: Readonly<Omit<AppNotification, "open" | "dismiss">>;
 };
 export type NotificationPresenter = {
   accepts?(notice: AppNotification): boolean;

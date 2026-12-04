@@ -86,7 +86,7 @@ function ClampedMessage({ text }: { text: string }) {
   );
 }
 
-function useInboxUnread() {
+export function useInboxUnread() {
   const { client, shareId } = useTransport();
   return useQuery({
     queryKey: ["inbox", "unread"],

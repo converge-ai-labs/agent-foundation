@@ -977,3 +977,344 @@ def test_built_app_bridge_csp_and_owner_asset_tree(tmp_path: Path) -> None:
         cookie = inventory.headers["set-cookie"].split(";", 1)[0]
         assert client.post("/api/app-plugins/session/clear", headers=_OWNER).status_code == 204
         assert client.get(root + "index.js", headers={"Cookie": cookie}).status_code == 401
+
+
+owned_runtime = (
+    *runtime,
+    AttachRule(
+        attachment_id="companion",
+        factory=MarkerFactory,
+        selector=AttachSelector(purposes=frozenset({"app_thread"})),
+        filter=_filter,
+    ),
+)
+
+
+@pytest.mark.anyio
+async def test_keyed_app_threads_are_concurrent_and_isolated(tmp_path: Path) -> None:
+    from a13n_harness_ui.app_plugin_web import AppWebRuntime
+    from a13n_harness_ui.errors import HarnessUiError
+    from a13n_harness_ui.surfaces import ThreadSummary
+    from anyio import create_task_group
+
+    config = _write_configuration(tmp_path)
+    for app_id in ("companion", "other"):
+        _manifest(tmp_path, app_id)
+    settings = HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data"), pricing_auto_update=False)
+    async with (
+        open_harness_ui_app(settings, configuration_path=config, host_mode="webui", instrumentation=None) as app,
+        create_task_group() as tasks,
+    ):
+        web = AppWebRuntime(app, api_key=None, configuration_root=tmp_path)
+        companion = AppPluginContext(web, web.apps["companion"], tasks)
+        other = AppPluginContext(web, web.apps["other"], tasks)
+        release = Event()
+        results: list[ThreadSummary] = []
+
+        async def ensure(number: int) -> None:
+            await release.wait()
+            results.append(
+                await companion.ensure_thread(
+                    "room/key", project_id="project-main", title=f"Search example {number}", hidden=number % 2 == 0
+                )
+            )
+
+        async with create_task_group() as writers:
+            for index in range(12):
+                writers.start_soon(ensure, index)
+            release.set()
+        assert len(results) == 12
+        assert len({(item.thread_id, item.title, item.hidden) for item in results}) == 1
+        (winner,) = (await companion.list_threads()).threads
+        assert winner.thread_id == results[0].thread_id
+        assert winner.configuration.agent_source.kind == "app"
+        assert (
+            await companion.ensure_thread("room/key", project_id="not-a-project", title="ignored")
+        ).title == winner.title
+        other_root = await other.ensure_thread("room/key")
+        assert other_root.thread_id != winner.thread_id
+        ordinary = await companion.create_thread(title="Search example ordinary")
+        assert ordinary.app_id is None
+        with pytest.raises(HarnessUiError) as foreign:
+            await other.submit(winner.thread_id, "Forbidden")
+        assert foreign.value.code == "thread_missing"
+        hidden = await companion.update_thread(
+            winner.thread_id, expected_metadata_version=winner.metadata_version, hidden=True
+        )
+        assert hidden.hidden
+        assert (await companion.get_thread(winner.thread_id)).thread.hidden
+        assert (await companion.list_threads(include_hidden=False)).total == 0
+        assert {item.thread_id for item in (await app.list_threads(query="Search example")).threads} == {
+            ordinary.thread_id
+        }
+        visible = await companion.update_thread(
+            hidden.thread_id, expected_metadata_version=hidden.metadata_version, hidden=False
+        )
+        assert (await app.list_threads(query="Search example")).total == 2
+        assert (await companion.list_threads(include_hidden=False)).total == 1
+        tools = app.thread_tools()
+        listed = await tools.list_threads(
+            source_thread_id=ordinary.thread_id, query="Search example", cursor=None, limit=20
+        )
+        assert [item["thread_id"] for item in listed["threads"]] == [ordinary.thread_id]
+        with pytest.raises(HarnessUiError) as direct:
+            await tools.get_thread(
+                source_thread_id=ordinary.thread_id, thread_id=visible.thread_id, history_cursor=None, history_limit=5
+            )
+        assert direct.value.code == "thread_access_denied"
+        with pytest.raises(HarnessUiError) as copy:
+            await app.fork_thread(visible.thread_id)
+        assert copy.value.code == "thread_fork_unsupported"
+        with pytest.raises(HarnessUiError) as promotion:
+            await app.promote_coordinator(visible.thread_id)
+        assert promotion.value.code == "app_thread_role"
+        await companion.delete_thread(visible.thread_id, expected_metadata_version=visible.metadata_version)
+        recreated = await companion.ensure_thread("room/key", title="New", hidden=True)
+        assert recreated.thread_id != visible.thread_id
+        assert recreated.title == "New"
+
+
+@pytest.mark.anyio
+async def test_app_profile_and_attachment_capture_follow_current_configuration(tmp_path: Path) -> None:
+    from a13n_harness_ui.thread_service import RootThreadDefaults
+
+    config = _write_configuration(tmp_path, instructions="Native persona stays out.")
+    for app_id in ("companion", "other"):
+        manifest = _manifest(tmp_path, app_id, native=f"{__name__}:owned_runtime") / "app.toml"
+        with manifest.open("a") as file:
+            file.write('[model_profile]\ndefault_instructions = "Companion defaults."\n')
+    (tmp_path / "models" / "secondary.yaml").write_text(
+        (tmp_path / "models" / "primary.yaml").read_text().replace("model-primary", "model-secondary")
+    )
+    original = config.read_text()
+    settings = HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data"), pricing_auto_update=False)
+    async with open_harness_ui_app(settings, configuration_path=config, host_mode="webui", instrumentation=None) as app:
+        thread = await app.create_thread(
+            defaults=RootThreadDefaults(project_id="project-main"), app_id="companion", app_key="chat", hidden=True
+        )
+        executor = app._root_runs._executor
+        _seen.clear()
+        first = (await executor.capture(thread_id=thread.thread_id, prompt="Start")).published.value
+        root = first.require_native_root()
+        assert root.source_kind == "app" and root.source_id == "companion"
+        assert root.model.model_id == "model-primary" and root.base_agent_id is None
+        assert root.instructions == ("Companion defaults.",)
+        assert not root.capabilities and not root.mcp_servers
+        assert [recipe.plugin_id for recipe in root.harness_plugins] == ["app.companion.companion"]
+        child = await executor._compositions.derive_child(
+            parent=first,
+            root=root.model_copy(update={"source_kind": "dynamic", "source_id": "draft"}),
+            thread_id="thread_child",
+            root_thread_id=thread.thread_id,
+        )
+        assert child.owner_app_id == "companion" and child.app_key == "chat"
+        assert [recipe.plugin_id for recipe in child.require_native_root().harness_plugins] == [
+            "app.companion.companion"
+        ]
+        assert [(item.role, item.purpose, item.owner_app_id, item.app_key) for item in _seen] == [
+            ("ordinary", "app_thread", "companion", "chat"),
+            ("subagent", "app_thread", "companion", "chat"),
+        ]
+        config.write_text(
+            original + "app_plugins: {apps: {companion: {agent: agent-assistant, instructions: 'Owner addition.'}}}\n"
+        )
+        await app.reload_configuration()
+        second = (
+            await executor.capture(thread_id=thread.thread_id, prompt="Next")
+        ).published.value.require_native_root()
+        assert second.model.model_id == "model-primary" and second.base_agent_id == "agent-assistant"
+        assert second.instructions == ("Companion defaults.", "Owner addition.")
+        config.write_text(
+            original + "app_plugins: {apps: {companion: {agent: agent-assistant, model: model-secondary}}}\n"
+        )
+        await app.reload_configuration()
+        third = (
+            await executor.capture(thread_id=thread.thread_id, prompt="Next")
+        ).published.value.require_native_root()
+        assert third.model.model_id == "model-secondary" and third.base_agent_id == "agent-assistant"
+        assert (await app.get_thread(thread.thread_id)).thread.configuration.agent_source.kind == "app"
+        assert first.require_native_root().model.model_id == "model-primary"
+
+
+@pytest.mark.anyio
+async def test_deferred_app_run_keeps_profile_and_activity_across_hot_edit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from a13n_harness_ui.errors import HarnessUiError
+    from a13n_harness_ui.model_runtime import HarnessUiModelResolver
+    from a13n_harness_ui.surfaces import (
+        ApprovalDecision,
+        BranchRequest,
+        DecisionResponseBatch,
+        MessageEditSelection,
+        RootOperationStatus,
+    )
+    from a13n_harness_ui.thread_files import ComposerInput
+    from a13n_harness_ui.thread_service import RootThreadDefaults
+    from pydantic_ai import Tool
+    from pydantic_ai.capabilities import Capability
+    from pydantic_ai.models.function import DeltaToolCall, FunctionModel
+
+    entered, release = Event(), Event()
+    model_ids: list[str] = []
+    prompts: list[str] = []
+    effects: list[str] = []
+
+    async def confirm() -> str:
+        effects.append("approved")
+        return "confirmed"
+
+    def capabilities(self):
+        return (Capability(id="app-approval", tools=[Tool(confirm, requires_approval=True)]),)
+
+    async def stream(messages, _info):
+        prompts.append(str(messages))
+        if len(prompts) == 1:
+            entered.set()
+            await release.wait()
+            yield {0: DeltaToolCall(name="confirm", json_args="{}", tool_call_id="companion-approval")}
+        else:
+            yield "Done."
+
+    async def resolve(self, _context, model_id):
+        model_ids.append(self.configured_models[model_id].model_id)
+        return FunctionModel(stream_function=stream)
+
+    monkeypatch.setattr(MarkerPlugin, "get_capabilities", capabilities)
+    monkeypatch.setattr(HarnessUiModelResolver, "__call__", resolve)
+    config = _write_configuration(tmp_path)
+    original = config.read_text()
+    config.write_text(original + "app_plugins: {apps: {companion: {instructions: 'Original companion profile.'}}}\n")
+    _manifest(tmp_path, "companion", native=f"{__name__}:owned_runtime")
+    (tmp_path / "models" / "secondary.yaml").write_text(
+        (tmp_path / "models" / "primary.yaml").read_text().replace("model-primary", "model-secondary")
+    )
+    settings = HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data"), pricing_auto_update=False)
+    async with open_harness_ui_app(settings, configuration_path=config, host_mode="webui", instrumentation=None) as app:
+        thread = await app.create_thread(
+            defaults=RootThreadDefaults(project_id="project-main"), app_id="companion", app_key="approval", hidden=True
+        )
+        assert (await app.host_activity()).state == "idle"
+        run = await app.submit_thread(thread_id=thread.thread_id, prompt="Request approval")
+        try:
+            with fail_after(10):
+                await entered.wait()
+            busy = await app.host_activity()
+            assert (busy.state, busy.running_count, busy.running_threads) == ("busy", 1, (thread.thread_id,))
+        finally:
+            release.set()
+        stopped = await app.wait_root_operation(run.receipt_id, timeout_seconds=10)
+        assert stopped.status is RootOperationStatus.suspended, stopped.failure
+        waiting = await app.host_activity()
+        assert (waiting.state, waiting.waiting_count, waiting.waiting_threads) == ("waiting", 1, (thread.thread_id,))
+        config.write_text(
+            original
+            + "app_plugins: {apps: {companion: {model: model-secondary, instructions: 'New companion profile.'}}}\n"
+        )
+        await app.reload_configuration()
+        detail = await app.get_thread(thread.thread_id)
+        assert detail.continuation_id is not None
+        resumed = await app.respond_decisions(
+            thread_id=thread.thread_id,
+            response=DecisionResponseBatch(
+                expected_continuation_id=detail.continuation_id,
+                responses=(ApprovalDecision(request_id="companion-approval", approved=True),),
+            ),
+        )
+        done = await app.wait_root_operation(resumed.receipt_id, timeout_seconds=10)
+        assert done.status is RootOperationStatus.completed, done.failure
+        assert (await app.host_activity()).state == "idle"
+        latest = await app.submit_thread(
+            thread_id=thread.thread_id,
+            prompt=ComposerInput(("Next independent prompt",), source_id="input_" + "f" * 32),
+        )
+        done = await app.wait_root_operation(latest.receipt_id, timeout_seconds=10)
+        assert done.status is RootOperationStatus.completed, done.failure
+        assert model_ids == ["model-primary", "model-primary", "model-secondary"]
+        assert effects == ["approved"]
+        assert all("New companion profile." not in prompt for prompt in prompts[:2])
+        assert "New companion profile." in prompts[-1]
+        points = await app.branch_points(thread.thread_id)
+        transcript = await app.get_thread_transcript(thread_id=thread.thread_id)
+        turn_key = transcript.turns[-1].turn_id
+        assert points.points[turn_key].edit
+        assert not any(point.branch for point in points.points.values())
+        with pytest.raises(HarnessUiError) as fork:
+            await app.branch_thread(
+                thread.thread_id,
+                BranchRequest(expected_continuation_id=points.edit_source, turn_key=turn_key, side="after"),
+            )
+        assert fork.value.code == "thread_fork_unsupported"
+        edited = await app.edit_thread_message(
+            thread_id=thread.thread_id,
+            selection=MessageEditSelection(expected_source=points.edit_source, turn_key=turn_key),
+            prompt=ComposerInput(("Corrected companion prompt",)),
+        )
+        edited_run = await app.wait_root_operation(edited.receipt.receipt_id, timeout_seconds=10)
+        assert edited_run.status is RootOperationStatus.completed, edited_run.failure
+        updated = await app.get_thread(thread.thread_id)
+        assert updated.thread.app_id == "companion" and updated.thread.hidden
+        assert "Corrected companion prompt" in prompts[-1]
+
+
+@pytest.mark.anyio
+async def test_missing_app_profile_references_do_not_block_other_saves(tmp_path: Path) -> None:
+    from a13n_harness_ui.configuration import ResourceMutationRequest
+    from a13n_harness_ui.errors import HarnessUiError
+
+    config = _write_configuration(tmp_path)
+    with config.open("a") as source:
+        source.write("app_plugins: {apps: {bad-agent: {agent: agent-missing}, bad-model: {model: model-missing}}}\n")
+    for app_id in ("bad-agent", "bad-model"):
+        _manifest(tmp_path, app_id)
+    settings = HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data"), pricing_auto_update=False)
+    async with open_harness_ui_app(settings, configuration_path=config, host_mode="webui", instrumentation=None) as app:
+        relative_path = "projects/main.yaml"
+        content = (tmp_path / relative_path).read_text().replace("name: Main", "name: Renamed")
+        await app.mutate_configuration(relative_path=relative_path, request=ResourceMutationRequest(content=content))
+        assert (await app.projects())[0].name == "Renamed"
+        for app_id, code in (("bad-agent", "app_agent_missing"), ("bad-model", "app_model_required")):
+            thread = await app.create_thread(app_id=app_id, hidden=True)
+            with pytest.raises(HarnessUiError) as rejected:
+                await app._root_runs._executor.capture(thread_id=thread.thread_id, prompt="Start")
+            assert rejected.value.code == code
+
+
+@pytest.mark.anyio
+async def test_bare_profile_only_exposes_its_explicit_app_tools(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from a13n_harness_ui.model_runtime import HarnessUiModelResolver
+    from a13n_harness_ui.surfaces import RootOperationStatus
+    from pydantic_ai import Tool
+    from pydantic_ai.capabilities import Capability
+    from pydantic_ai.models.function import FunctionModel
+
+    async def companion_tool() -> str:
+        return "companion"
+
+    def capabilities(self):
+        return (Capability(id="companion-test", tools=[Tool(companion_tool)]),)
+
+    visible_tools: list[set[str]] = []
+
+    async def stream(_messages, info):
+        visible_tools.append({tool.name for tool in info.function_tools})
+        yield "Done."
+
+    async def resolve(*_args, **_kwargs):
+        return FunctionModel(stream_function=stream)
+
+    monkeypatch.setattr(MarkerPlugin, "get_capabilities", capabilities)
+    monkeypatch.setattr(HarnessUiModelResolver, "__call__", resolve)
+    config = _write_configuration(tmp_path)
+    with config.open("a") as source:
+        source.write("subagents: {include: [explorer], dynamic: {enabled: true}}\n")
+    _manifest(tmp_path, "companion", native=f"{__name__}:owned_runtime")
+    settings = HarnessUiSettings(storage=StorageSettings(data_root=tmp_path / "data"), pricing_auto_update=False)
+    async with open_harness_ui_app(settings, configuration_path=config, host_mode="webui", instrumentation=None) as app:
+        thread = await app.create_thread(app_id="companion", hidden=True)
+        receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="Hello")
+        done = await app.wait_root_operation(receipt.receipt_id)
+        assert done.status is RootOperationStatus.completed, done.failure
+        assert visible_tools == [{"companion_tool"}]

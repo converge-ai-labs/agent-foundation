@@ -45,19 +45,23 @@ const expires = (value: string, locale: string | undefined) =>
     minute: "2-digit",
   });
 
+export function canShareThread(thread: Schema<"ThreadSummary"> | undefined) {
+  return (
+    !!thread &&
+    !thread.app_id &&
+    !thread.memory_scope &&
+    thread.thread_id !== BOT_THREAD_ID &&
+    thread.configuration?.agent_source.kind !== "live"
+  );
+}
+
 export function ShareButton() {
   const { t } = useTranslation();
   const location = useLocation();
   const [search, setSearch] = useSearchParams();
   const threadId = /^\/threads\/([^/]+)\/?$/.exec(location.pathname)?.[1];
   const detail = useThread(threadId ?? "");
-  if (
-    !threadId ||
-    threadId === BOT_THREAD_ID ||
-    isUnavailableChat(detail.error) ||
-    detail.data?.thread.memory_scope ||
-    detail.data?.thread.configuration.agent_source.kind === "live"
-  )
+  if (isUnavailableChat(detail.error) || !canShareThread(detail.data?.thread))
     return null;
   return (
     <Button

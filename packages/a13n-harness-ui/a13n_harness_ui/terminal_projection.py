@@ -255,7 +255,7 @@ class TerminalProjectionService:
 
     async def lookup_thread_activity(self, thread_ids: tuple[str, ...]) -> tuple[ThreadActivityView, ...]:
         source = await self._required_configuration()
-        records = await self._threads.lookup_thread_records(thread_ids)
+        records = await self._threads.lookup_thread_records(thread_ids, include_hidden=False)
         return await self._activity_rows(records, source)
 
     async def _activity_rows(

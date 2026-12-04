@@ -63,3 +63,39 @@ def test_navigation_migration_preserves_order_old_writers_and_incoming_reference
         migrator.verify_current()
     finally:
         engine.dispose()
+
+
+def test_app_migration_refreshes_partial_navigation_plans(tmp_path):
+    path = tmp_path / "metadata.sqlite3"
+    migrator = DatabaseMigrator(path)
+    migrator.upgrade()
+    migrator.verify_current()
+    engine = create_engine(f"sqlite:///{path}")
+    with engine.begin() as connection:
+        rows = connection.execute(
+            text("SELECT name, sql FROM sqlite_master WHERE tbl_name = 'thread' AND type = 'index'")
+        )
+        indexes = {name: ddl for name, ddl in rows}
+        common = "+memory_scope IS NULL AND +parent_thread_id IS NULL AND hidden IS 0"
+        cases = {
+            "ix_thread_root_touched": (
+                f"WHERE {common} ORDER BY coalesce(touched_at, created_at) DESC, thread_id DESC LIMIT 20"
+            ),
+            "ix_thread_pinned": (
+                f"WHERE {common} AND pinned_at IS NOT NULL AND archived IS 0 ORDER BY pinned_at DESC, thread_id DESC LIMIT 20"
+            ),
+            "ix_thread_unread": (
+                "WHERE memory_scope IS NULL AND unread = 1 AND parent_thread_id IS NULL AND archived IS 0 "
+                "AND hidden IS 0 ORDER BY updated_at DESC, thread_id DESC LIMIT 20"
+            ),
+            "uq_thread_app_key": "WHERE app_id = 'companion' AND app_key = 'room'",
+        }
+        for index, suffix in cases.items():
+            plan = [
+                row.detail
+                for row in connection.execute(text(f"EXPLAIN QUERY PLAN SELECT thread_id FROM thread {suffix}"))
+            ]
+            assert any(index in detail for detail in plan), (index, plan)
+            expected = "app_id IS NOT NULL AND app_key IS NOT NULL" if index == "uq_thread_app_key" else "hidden IS 0"
+            assert expected in indexes[index]
+    engine.dispose()

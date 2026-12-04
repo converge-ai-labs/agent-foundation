@@ -146,6 +146,13 @@ export function useLiveWorkbench(
           results?.invalidate();
           refresh((query) => query.queryKey[0] === "connectors");
         }
+        if (
+          !event ||
+          event.kind === "thread" ||
+          event.kind === "root_operation" ||
+          event.kind === "child_execution"
+        )
+          refresh((query) => query.queryKey[0] === "host-activity");
         if (!event || event.kind === "inbox")
           refresh((query) => query.queryKey[0] === "inbox");
         if (event?.kind === "inbox") return;
@@ -267,9 +274,13 @@ export function useLiveWorkbench(
       scheduleRefresh(
         queries,
         (query) =>
-          ["bot", "thread", "threads", "unsent-drafts"].includes(
-            String(query.queryKey[0]),
-          ),
+          [
+            "bot",
+            "thread",
+            "threads",
+            "unsent-drafts",
+            "host-activity",
+          ].includes(String(query.queryKey[0])),
         200,
         "observation",
       );

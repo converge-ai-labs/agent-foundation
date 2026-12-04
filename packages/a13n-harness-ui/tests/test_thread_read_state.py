@@ -115,7 +115,7 @@ async def test_duplicate_reads_never_enter_writer_and_batches_use_one_update(tmp
             plan = (
                 await connection.execute(
                     text(
-                        "EXPLAIN QUERY PLAN SELECT thread_id FROM thread WHERE unread = 1 AND memory_scope IS NULL AND parent_thread_id IS NULL AND archived IS 0 ORDER BY updated_at DESC, thread_id DESC LIMIT 100"
+                        "EXPLAIN QUERY PLAN SELECT thread_id FROM thread WHERE unread = 1 AND memory_scope IS NULL AND parent_thread_id IS NULL AND archived IS 0 AND hidden IS 0 ORDER BY updated_at DESC, thread_id DESC LIMIT 100"
                     )
                 )
             ).all()
@@ -350,7 +350,7 @@ async def test_coordinator_workers_are_excluded_from_shared_unread_state(tmp_pat
                     text(
                         "EXPLAIN QUERY PLAN SELECT thread_id FROM thread "
                         "WHERE unread = 1 AND memory_scope IS NULL AND parent_thread_id IS NULL AND archived IS 0 "
-                        "AND thread_id NOT IN (SELECT worker_thread_id FROM coordinator_worker) "
+                        "AND hidden IS 0 AND thread_id NOT IN (SELECT worker_thread_id FROM coordinator_worker) "
                         "ORDER BY updated_at DESC, thread_id DESC LIMIT 100"
                     )
                 )

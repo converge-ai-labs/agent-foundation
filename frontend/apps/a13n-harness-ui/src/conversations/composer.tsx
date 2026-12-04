@@ -79,6 +79,7 @@ import {
 } from "./composer-editor";
 import { CoordinatorIcon } from "./coordinator-icon";
 import { useCoordinatorMutation } from "./coordinator-settings";
+import { promptSubmitted } from "../app-plugins/host-events";
 import { ClearContext } from "./clear-context";
 import { TaskOptions } from "./task-options";
 import { useStopOperation } from "./stop-operation";
@@ -220,6 +221,7 @@ export async function submitDraft(
   externalAgent = false,
   acpCommands?: readonly Schema<"AcpCommand">[],
   routeForModel?: (id?: string | null) => string | undefined,
+  projectId?: () => string | null | undefined,
 ) {
   if (
     draft.submission.kind === "pending" ||
@@ -343,6 +345,12 @@ export async function submitDraft(
       const headers = await browserSubmissionHeaders();
       signal?.throwIfAborted();
       transport.connectivity?.assertCanSubmit();
+      if (!preset)
+        promptSubmitted(transport, {
+          threadId,
+          projectId: projectId?.() ?? undefined,
+          sourceId: input.id,
+        });
       const accepted = await result(
         transport.client.POST("/api/threads/{thread_id}/submit", {
           headers,
@@ -1245,6 +1253,12 @@ export function Composer({
         externalAgent,
         acpCommands,
         routeForModel,
+        () =>
+          queries.getQueryData<Schema<"ThreadDetail">>([
+            "thread",
+            threadId,
+            "detail",
+          ])?.thread.configuration?.project_id ?? skillDefaults?.project_id,
       );
       reconcile();
       if (submitted && !controller.signal.aborted) await onSubmitted?.();

@@ -397,6 +397,7 @@ from a13n_harness_ui.surfaces import (
     DecisionResponseBatch,
     EnvironmentProfileSummary,
     ExternalToolResult,
+    HostActivitySnapshot,
     LaunchProjectResolution,
     McpInputDeadlineView,
     MemoryFileEntry,
@@ -1875,6 +1876,9 @@ class HarnessUiApp:
         coordinator_thread_id: str | None = None,
         coordinator: bool = False,
         acp_options: AcpOptionSelection | None = None,
+        app_id: str | None = None,
+        app_key: str | None = None,
+        hidden: bool = False,
     ) -> ThreadSummary:
         async with self._operation():
             selected = (
@@ -1882,8 +1886,15 @@ class HarnessUiApp:
                 if isinstance(defaults, NewThreadDefaults)
                 else defaults
             )
+            if app_id is not None and app_key is not None:
+                existing = await self._store.threads.app_thread(app_id, app_key)
+                if existing is not None:
+                    return await self._projections.get_thread(existing.thread_id)
             thread = await self._threads.create(
                 defaults=selected,
+                app_id=app_id,
+                app_key=app_key,
+                hidden=hidden,
                 acp_options=acp_options,
                 title=title,
                 thread_id=thread_id,
@@ -2393,6 +2404,9 @@ class HarnessUiApp:
         *,
         memory: bool = False,
         projectless: bool = False,
+        include_hidden: bool = False,
+        exclude_app_threads: bool = False,
+        app_id: str | None = None,
         query: str | None = None,
         project_id: str | None = None,
         include_archived: bool = False,
@@ -2408,6 +2422,9 @@ class HarnessUiApp:
             return await self._projections.list_threads(
                 memory=memory,
                 projectless=projectless,
+                include_hidden=include_hidden,
+                exclude_app_threads=exclude_app_threads,
+                app_id=app_id,
                 query=query,
                 project_id=project_id,
                 include_archived=include_archived,
@@ -3893,6 +3910,28 @@ class HarnessUiApp:
     async def get_root_operation(self, receipt_id: str) -> RootOperationView:
         async with self._operation():
             return await self._root_runs.get(receipt_id)
+
+    async def host_activity(self) -> HostActivitySnapshot:
+        async with self._operation():
+            deferred = set(await self._store.threads.waiting_root_ids())
+            blocked: set[str] = set()
+            if self._mcp_inputs is not None:
+                for candidate in self._mcp_inputs.pending_thread_ids():
+                    thread = await self._store.threads.get(candidate)
+                    while thread is not None and thread.parent_thread_id is not None:
+                        thread = await self._store.threads.get(thread.parent_thread_id)
+                    if thread is not None:
+                        blocked.add(thread.thread_id)
+            active = set(await self._root_runs.active_thread_ids())
+            running = tuple(sorted(active - blocked))
+            waiting = tuple(sorted((deferred - active) | blocked))
+            return HostActivitySnapshot(
+                state="busy" if running else "waiting" if waiting else "idle",
+                running_count=len(running),
+                waiting_count=len(waiting),
+                running_threads=running,
+                waiting_threads=waiting,
+            )
 
     async def active_root_thread_ids(self) -> tuple[str, ...]:
         """Lightweight process-local observation capacity, without Thread projections."""

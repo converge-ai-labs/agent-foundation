@@ -103,6 +103,12 @@ async def test_input_completes_same_receipt_across_runs(tmp_path: Path, monkeypa
             receipt = await app.submit_thread(thread_id=thread.thread_id, prompt="Confirm")
             request = await pending(app, thread.thread_id)
             assert request.run_id and request.tool_call_id == "confirm-one"
+            activity = await app.host_activity()
+            assert (activity.state, activity.running_count, activity.waiting_threads) == (
+                "waiting",
+                0,
+                (thread.thread_id,),
+            )
             active = await app.active_root_operation(thread.thread_id)
             assert active is not None and active.receipt.receipt_id == receipt.receipt_id
             async with app.watch_thread(root_thread_id=thread.thread_id) as watch:

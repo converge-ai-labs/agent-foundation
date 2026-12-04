@@ -12,9 +12,9 @@ AppId = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9]*(?:[-_][a-z0-9
 AppSurface = Literal["home", "notification_presenter"]
 AppHost = Literal["webui", "terminal", "cli", "acp_stdio", "embedded"]
 AppIngress = Literal["owner_browser", "guest_prompt", "terminal", "cli", "acp_client", "connector", "system", "app"]
-AppPurpose = Literal["conversation", "bot", "live_executor", "memory_organization"]
+AppPurpose = Literal["conversation", "bot", "live_executor", "memory_organization", "app_thread"]
 AppRunRole = Literal["ordinary", "coordinator", "worker", "subagent"]
-AppAgentKind = Literal["agent", "markdown", "dynamic", "bot", "live", "memory"]
+AppAgentKind = Literal["agent", "markdown", "dynamic", "bot", "live", "memory", "app"]
 
 
 class _Value(BaseModel):
@@ -26,6 +26,15 @@ class AppOptions(_Value):
     harness_plugin: bool = True
     configuration: dict[str, JsonValue] = Field(default_factory=dict)
     development_assets: str | None = None
+    model: str | None = Field(default=None, min_length=1, max_length=128)
+    agent: str | None = Field(default=None, min_length=1, max_length=128)
+    instructions: str = Field(default="", max_length=1024 * 1024)
+
+
+class AppModelProfile(_Value):
+    default_instructions: str = Field(default="", max_length=1024 * 1024)
+    label: str | None = Field(default=None, min_length=1, max_length=128)
+    description: str | None = Field(default=None, min_length=1, max_length=2048)
 
 
 class AppSurfaces(_Value):
@@ -63,6 +72,7 @@ class AppPluginDefinition(_Value):
     runtime_ref: str | None = None
     web_ref: str | None = None
     frontend: FrontendAssets | None = None
+    model_profile: AppModelProfile | None = None
 
     @field_validator("app_id")
     @classmethod
@@ -89,6 +99,8 @@ class AttachTarget:
     coordinator_thread_id: str | None = None
     base_agent_id: str | None = None
     roster_name: str | None = None
+    owner_app_id: AppId | None = None
+    app_key: str | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

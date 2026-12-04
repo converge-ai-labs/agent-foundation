@@ -44,7 +44,13 @@ from a13n_harness_ui.storage import (
 )
 from a13n_harness_ui.storage.checkpoint_lock import checkpoint_lock
 from a13n_harness_ui.storage.continuations import publish_continuation, read_continuation
-from a13n_harness_ui.storage.contracts import AcpAgentSource, BotAgentSource, LiveAgentSource, MemoryAgentSource
+from a13n_harness_ui.storage.contracts import (
+    AcpAgentSource,
+    AppAgentSource,
+    BotAgentSource,
+    LiveAgentSource,
+    MemoryAgentSource,
+)
 from a13n_harness_ui.storage.display import (
     DisplayArchive,
     crop_display_archive,
@@ -160,9 +166,25 @@ class ThreadService:
         coordinator_thread_id: str | None = None,
         coordinator: bool = False,
         acp_options: AcpOptionSelection | None = None,
+        app_id: str | None = None,
+        app_key: str | None = None,
+        hidden: bool = False,
     ) -> Thread:
         source = await self._required_configuration()
-        configuration = resolve_thread_configuration(source, defaults)
+        if app_id is None:
+            configuration = resolve_thread_configuration(source, defaults)
+        else:
+            project_id = defaults.project_id if defaults else None
+            if project_id is not None and project_id not in source.projects:
+                raise ThreadError("The selected Project is unavailable.", code="thread_project_missing")
+            if app_key is not None and not 1 <= len(app_key) <= 128:
+                raise ValueError("App Thread key must contain between 1 and 128 characters")
+            configuration = ThreadConfiguration(
+                version=1,
+                project_id=project_id,
+                agent_source=AppAgentSource(id=app_id),
+                environment_profile_id=FULL_CONTROL_PROFILE_ID,
+            )
         if coordinator_thread_id is not None:
             owner = await self.require_interactive(coordinator_thread_id)
             if owner.archived:
@@ -193,6 +215,9 @@ class ThreadService:
             )
         return await self._create(
             configuration=configuration,
+            app_id=app_id,
+            app_key=app_key,
+            hidden=hidden,
             acp_state=acp_state,
             title=title,
             thread_id=thread_id,
@@ -271,7 +296,7 @@ class ThreadService:
             thread_id == BOT_THREAD_ID
             or source.parent_thread_id is not None
             or source.memory_scope is not None
-            or source.configuration.agent_source.kind not in {"agent", "acp_agent"}
+            or source.configuration.agent_source.kind not in {"agent", "acp_agent", "app"}
             or await self._store.threads.is_coordinator(thread_id)
             or await self._store.threads.worker_owners((thread_id,))
         ):
@@ -404,7 +429,7 @@ class ThreadService:
             projected = {
                 key: BranchPoint(
                     edit=can_edit and (key, "before") in points,
-                    branch=(key, "after") in points,
+                    branch=thread.app_id is None and (key, "after") in points,
                 )
                 for key, _ in points
             }
@@ -592,6 +617,8 @@ class ThreadService:
         """Copy the saved continuation, or start fresh from a selected message prefix."""
         async with checkpoint_lock(self._store.layout.root, thread_id):
             source = await self._fork_source(thread_id)
+            if source.app_id is not None:
+                raise ThreadError("App Threads cannot be copied.", code="thread_fork_unsupported")
             branch_source = active.thread if active else source
             ref = branch_source.continuation or branch_source.initial_state
             if branch and self._source_id(ref) != branch.expected_continuation_id:
@@ -717,6 +744,9 @@ class ThreadService:
         coordinator_thread_id: str | None = None,
         coordinator: bool = False,
         memory_scope: str | None = None,
+        app_id: str | None = None,
+        app_key: str | None = None,
+        hidden: bool = False,
         acp_state: AcpSessionState | None = None,
     ) -> Thread:
         baseline = HarnessState.new(thread_id=thread_id)
@@ -727,6 +757,9 @@ class ThreadService:
         thread = await self._store.threads.create(
             thread_id=baseline.thread_id,
             memory_scope=memory_scope,
+            app_id=app_id,
+            app_key=app_key,
+            hidden=hidden,
             configuration=configuration,
             initial_state=initial.ref,
             acp_state_json=acp_state.model_dump_json() if acp_state is not None else None,
@@ -734,7 +767,8 @@ class ThreadService:
             coordinator_thread_id=coordinator_thread_id,
             coordinator=coordinator,
         )
-        await self._store.publish_work(thread.thread_id, initial.ref, baseline)
+        if thread.thread_id == baseline.thread_id:
+            await self._store.publish_work(thread.thread_id, initial.ref, baseline)
         return thread
 
     def acp_workspace(self, configuration: ThreadConfiguration) -> str:
@@ -966,6 +1000,7 @@ class ThreadService:
             archived=archived,
             starred=patch.starred,
             pinned=patch.pinned,
+            hidden=patch.hidden,
         )
 
     async def update_configuration(
@@ -1003,6 +1038,8 @@ def apply_configuration_mutation(
     source: LoadedHarnessUiConfiguration, thread: Thread, mutation: ThreadConfigurationMutation
 ) -> ThreadConfiguration:
     """Validate the next configuration without persisting it."""
+    if thread.app_id is not None:
+        raise ThreadError("Configure the App executor in App Plugins settings.", code="app_thread_reserved")
     if thread.configuration.agent_source.kind in {"live", "bot"}:
         kind = thread.configuration.agent_source.kind
         raise ThreadError(

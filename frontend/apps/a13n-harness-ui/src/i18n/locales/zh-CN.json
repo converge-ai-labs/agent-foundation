@@ -4209,5 +4209,11 @@
   "The App failed in this browser surface.": "此 App 在浏览器的这个界面中未能运行。",
   "Urgent alerts": "紧急提醒",
   "{{app}} (unavailable)": "{{app}}（不可用）",
-  "{{count}} Apps need attention_other": "{{count}} 个 App 需要处理"
+  "{{count}} Apps need attention_other": "{{count}} 个 App 需要处理",
+  "Built-in · conversation only": "内置 · 仅对话",
+  "Workspace default": "工作区默认设置",
+  "From {{agent}}": "继承自 {{agent}}",
+  "{{app}} model profile": "{{app}} 模型配置",
+  "Use an Agent for its tools and execution settings.": "使用所选智能体的工具和执行设置。",
+  "Appends to the App's default instructions and applies to the next run.": "追加到应用的默认指令，并在下次运行时生效。"
 }

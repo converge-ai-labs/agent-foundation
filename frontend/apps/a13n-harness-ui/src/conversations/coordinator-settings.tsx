@@ -14,6 +14,7 @@ export function canPromoteCoordinator(
 ) {
   return (
     thread.role === "ordinary" &&
+    !thread.app_id &&
     !!thread.configuration.project_id &&
     !thread.archived &&
     thread.root_activity.state === "inactive" &&

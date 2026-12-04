@@ -1,10 +1,15 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import { pageLifecycle } from "../page-lifecycle";
+import { TransportContext } from "../transport/context";
+import { publishHostNotification } from "./host-events";
 import type { AppNotification } from "./contract";
 import { AppSlot, useAppRegistry, type LoadedApp } from "./registry";
 import styles from "./slots.module.css";
 
-type Incoming = Omit<AppNotification, "expiresAt" | "dismiss" | "open"> & {
+type Incoming = Omit<
+  AppNotification,
+  "expiresAt" | "dismiss" | "open" | "urgent"
+> & {
   timeout: number;
   open(): void;
 };
@@ -16,11 +21,15 @@ type Presentation = {
 
 export function useAppNotifications() {
   const registry = useAppRegistry();
+  const transport = useContext(TransportContext);
   const latest = useRef(registry);
   latest.current = registry;
   const [notices, setNotices] = useState<Presentation[]>([]);
   const present = useCallback(
-    (input: Incoming, core: (remaining: number) => void) => {
+    (
+      input: Incoming,
+      core: (remaining: number, notice: AppNotification) => void,
+    ) => {
       const { apps, inventory, report } = latest.current;
       const app = apps.find(
         ({ entry }) =>
@@ -30,56 +39,81 @@ export function useAppNotifications() {
       const presenter = app?.contribution.notificationPresenter;
       const urgent =
         input.status === "needs_human" || input.status === "suspended";
+      const expiresAt = input.timeout
+        ? Date.now() + input.timeout
+        : Number.POSITIVE_INFINITY;
+      const { timeout: _timeout, open: _open, ...content } = input;
+      const observed = Object.freeze({ ...content, urgent, expiresAt });
+      let owner: "presenter" | "core" | "finished" = "presenter";
+      const complete = (outcome: "dismiss" | "open") => {
+        if (owner === "finished") return;
+        owner = "finished";
+        setNotices((previous) =>
+          previous.filter(({ notice }) => notice.id !== input.id),
+        );
+        if (transport)
+          publishHostNotification(transport, {
+            type: outcome === "open" ? "opened" : "dismissed",
+            notice: observed,
+          });
+        if (outcome === "open") input.open();
+      };
+      const presenterAction: Presentation["complete"] = (outcome) => {
+        if (owner !== "presenter") return;
+        const remaining = expiresAt - Date.now();
+        if (outcome === "fallback" && remaining > 0) {
+          owner = "core";
+          setNotices((previous) =>
+            previous.filter(({ notice }) => notice.id !== input.id),
+          );
+          core(Number.isFinite(remaining) ? remaining : 0, {
+            ...observed,
+            dismiss: () => complete("dismiss"),
+            // Once handed off, the core toast owns its hover/focus-paused timer.
+            open: () => complete("open"),
+          });
+          return;
+        }
+        complete(outcome === "open" && remaining > 0 ? "open" : "dismiss");
+      };
+      const notice: AppNotification = {
+        ...observed,
+        dismiss: () => presenterAction("dismiss"),
+        open: () => presenterAction("open"),
+      };
+      if (transport)
+        publishHostNotification(transport, {
+          type: "arrived",
+          notice: observed,
+        });
       if (
         !app ||
         !presenter ||
         (urgent && inventory?.surfaces.notification_urgent !== "presenter") ||
         document.visibilityState === "hidden"
       )
-        return core(input.timeout);
-      const expiresAt = input.timeout
-        ? Date.now() + input.timeout
-        : Number.POSITIVE_INFINITY;
-      let finished = false;
-      const complete: Presentation["complete"] = (outcome) => {
-        if (finished) return;
-        finished = true;
-        setNotices((previous) =>
-          previous.filter(({ notice }) => notice.id !== input.id),
-        );
-        const remaining = expiresAt - Date.now();
-        if (remaining <= 0) return;
-        if (outcome === "fallback")
-          core(Number.isFinite(remaining) ? remaining : 0);
-        if (outcome === "open") input.open();
-      };
-      const notice: AppNotification = {
-        id: input.id,
-        kind: input.kind,
-        status: input.status,
-        title: input.title,
-        message: input.message,
-        expiresAt,
-        dismiss: () => complete("dismiss"),
-        open: () => complete("open"),
-      };
+        return presenterAction("fallback");
       try {
-        if (presenter.accepts?.(notice) === false) return complete("fallback");
+        if (presenter.accepts?.(notice) === false)
+          return presenterAction("fallback");
       } catch {
         report(app.entry.app_id, "notification-presenter");
-        return complete("fallback");
+        return presenterAction("fallback");
       }
-      if (!finished)
-        setNotices((previous) => [...previous, { app, notice, complete }]);
+      if (owner === "presenter")
+        setNotices((previous) => [
+          ...previous,
+          { app, notice, complete: presenterAction },
+        ]);
     },
-    [],
+    [transport],
   );
   const activeId = registry.inventory?.surfaces.notification_presenter;
   const fallback = notices.filter(
     ({ app, notice }) =>
       app.entry.app_id !== activeId ||
       !registry.apps.includes(app) ||
-      ((notice.status === "needs_human" || notice.status === "suspended") &&
+      (notice.urgent &&
         registry.inventory?.surfaces.notification_urgent !== "presenter"),
   );
   useEffect(() => {

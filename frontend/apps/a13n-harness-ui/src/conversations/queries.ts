@@ -446,6 +446,33 @@ export function rewindHistory(
   };
 }
 
+export function useRecentHistory(
+  threadId: string,
+  continuation: string | null | undefined,
+  enabled: boolean,
+) {
+  const { client } = useTransport();
+  return useQuery({
+    queryKey: ["thread", threadId, "app-recent", continuation],
+    enabled,
+    staleTime: Infinity,
+    retry: retryHistoryRead,
+    queryFn: ({ signal }) =>
+      result(
+        client.GET("/api/threads/{thread_id}/transcript", {
+          params: {
+            path: { thread_id: threadId },
+            query: {
+              expected_continuation_id: continuation ?? undefined,
+              limit: 30,
+            },
+          },
+          signal: historySignal(signal),
+        }),
+      ),
+  });
+}
+
 export function useHistory(
   threadId: string,
   continuation: string | null | undefined,

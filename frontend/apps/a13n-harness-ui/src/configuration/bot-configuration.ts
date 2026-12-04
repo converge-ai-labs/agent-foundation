@@ -1,7 +1,7 @@
-import type { useSelectors } from "../transport/context";
+import type { Schema } from "../transport/client";
 import type { readDocument } from "./documents";
 
-type Selectors = NonNullable<ReturnType<typeof useSelectors>["data"]>;
+type Selectors = Schema<"ThreadSelectorCatalog">;
 
 export function botSetupChoices(
   document: ReturnType<typeof readDocument>,

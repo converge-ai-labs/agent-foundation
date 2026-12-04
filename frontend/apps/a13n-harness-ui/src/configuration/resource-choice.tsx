@@ -17,6 +17,7 @@ export function ResourceChoice({
   disabled = false,
   row = true,
   actions,
+  searchThreshold,
 }: {
   label: string;
   value: string;
@@ -28,6 +29,7 @@ export function ResourceChoice({
   disabled?: boolean;
   row?: boolean;
   actions?: ReactNode;
+  searchThreshold?: number;
 }) {
   const { t } = useTranslation();
   const id = useId();
@@ -43,6 +45,7 @@ export function ResourceChoice({
   const control = (
     <SearchPicker
       id={id}
+      searchThreshold={searchThreshold}
       label={label}
       placeholder={
         placeholder ??

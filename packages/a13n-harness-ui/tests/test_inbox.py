@@ -39,10 +39,16 @@ async def test_items_are_posted_once_per_call_paged_and_track_read_and_done(tmp_
     root = _write_configuration(tmp_path)
     async with open_harness_ui_app(_settings(tmp_path / "data"), configuration_path=root, host_mode="webui") as app:
         inbox = app.inbox()
-        thread = await app.create_thread(title="Release")
-        first = await inbox.post(
-            thread_id=thread.thread_id, tool_call_id="call-1", kind="result", title="Shipped", message="Done."
-        )
+        thread = await app.create_thread(defaults=NewThreadDefaults(project_id="project-main"), title="Release")
+        async with app.summary_events() as events:
+            first = await inbox.post(
+                thread_id=thread.thread_id, tool_call_id="call-1", kind="result", title="Shipped", message="Done."
+            )
+            with fail_after(2):
+                notice = await events.receive()
+            assert notice.thread_id == thread.thread_id
+            assert notice.inbox is not None
+            assert (notice.inbox.item_id, notice.inbox.project_id) == (first.item_id, "project-main")
         replay = await inbox.post(
             thread_id=thread.thread_id, tool_call_id="call-1", kind="milestone", title="Other", message="Other."
         )

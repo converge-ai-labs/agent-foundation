@@ -31,6 +31,7 @@ import { readDocument } from "./configuration/documents";
 import { WorkspaceSettingsPage } from "./configuration/settings";
 import { DebugProvider } from "./shell/debug";
 import { recordAudio } from "./conversations/dictation-audio";
+import { observePrompts } from "./app-plugins/host-events";
 import conversationStyles from "./conversations/conversation.module.css";
 
 vi.mock("./conversations/dictation-audio", () => ({
@@ -574,6 +575,8 @@ it("submits human input while busy or paused through Bot admission only", async 
 });
 
 it("retains drafts and uncertain exact commands across navigation without automatic retry", async () => {
+  const observed = vi.fn();
+  const stop = observePrompts(transport, observed);
   reject = true;
   mount();
   await screen.findByRole("textbox", { name: "Shared prompt" });
@@ -600,6 +603,12 @@ it("retains drafts and uncertain exact commands across navigation without automa
   fireEvent.click(screen.getByRole("button", { name: "Retry exactly" }));
   await waitFor(() => expect(requests).toHaveLength(2));
   expect(requests[1]).toEqual(requests[0]);
+  expect(observed).toHaveBeenCalledExactlyOnceWith({
+    type: "prompt_submitted",
+    threadId: BOT_THREAD_ID,
+    sourceId: requests[0]!.input_id,
+  });
+  stop();
 });
 it("acknowledges the rendered completion, preserves a scrolled-up reader, and exposes human decisions", async () => {
   snapshot = {

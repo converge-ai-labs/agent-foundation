@@ -368,6 +368,9 @@ class ThreadRecord(Base):
     __tablename__ = "thread"
 
     memory_scope: Mapped[str | None] = mapped_column(String(256), nullable=True, unique=True)
+    app_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    app_key: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    hidden: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=text("0"))
     thread_id: Mapped[str] = mapped_column(String(80), primary_key=True)
     parent_thread_id: Mapped[str | None] = mapped_column(
         String(80), ForeignKey("thread.thread_id", ondelete="CASCADE"), nullable=True, index=True
@@ -405,10 +408,18 @@ class ThreadRecord(Base):
 
 
 Index(
+    "uq_thread_app_key",
+    ThreadRecord.app_id,
+    ThreadRecord.app_key,
+    unique=True,
+    sqlite_where=text("app_id IS NOT NULL AND app_key IS NOT NULL"),
+)
+
+Index(
     "ix_thread_root_touched",
     func.coalesce(ThreadRecord.touched_at, ThreadRecord.created_at).desc(),
     ThreadRecord.thread_id.desc(),
-    sqlite_where=text("+memory_scope IS NULL AND +parent_thread_id IS NULL"),
+    sqlite_where=text("+memory_scope IS NULL AND +parent_thread_id IS NULL AND hidden IS 0"),
 )
 
 Index(
@@ -419,7 +430,9 @@ Index(
     ThreadRecord.archived,
     ThreadRecord.updated_at,
     ThreadRecord.thread_id,
-    sqlite_where=text("unread = 1 AND memory_scope IS NULL AND parent_thread_id IS NULL AND archived IS 0"),
+    sqlite_where=text(
+        "unread = 1 AND memory_scope IS NULL AND parent_thread_id IS NULL AND archived IS 0 AND hidden IS 0"
+    ),
 )
 
 Index(
@@ -427,7 +440,7 @@ Index(
     ThreadRecord.pinned_at.desc(),
     ThreadRecord.thread_id.desc(),
     sqlite_where=text(
-        "pinned_at IS NOT NULL AND +memory_scope IS NULL AND +parent_thread_id IS NULL AND archived IS 0"
+        "pinned_at IS NOT NULL AND +memory_scope IS NULL AND +parent_thread_id IS NULL AND archived IS 0 AND hidden IS 0"
     ),
 )
 
@@ -553,7 +566,7 @@ class ThreadConfigurationRecord(Base):
     __table_args__ = (
         CheckConstraint("version >= 1", name="version"),
         CheckConstraint(
-            "agent_source_kind IN ('agent', 'markdown', 'memory', 'live', 'bot', 'dynamic', 'acp_agent')",
+            "agent_source_kind IN ('agent', 'markdown', 'memory', 'live', 'bot', 'dynamic', 'acp_agent', 'app')",
             name="agent_source_kind",
         ),
     )

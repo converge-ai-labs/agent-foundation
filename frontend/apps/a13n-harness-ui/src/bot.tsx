@@ -32,6 +32,7 @@ import {
 import { RunActivity } from "./conversations/run-activity";
 import type { PublishedMessage } from "./conversations/transcript";
 import { useConnectivity } from "./shell/connection";
+import { promptSubmitted } from "./app-plugins/host-events";
 import { SubmissionOfflineError } from "./transport/connectivity";
 import { botConversationError } from "./bot-conversation";
 import { useDebug } from "./shell/debug";
@@ -162,7 +163,8 @@ type BotSubmission = {
 };
 
 function useBotComposer() {
-  const { client } = useTransport();
+  const transport = useTransport();
+  const { client } = transport;
   const { canSubmit, canSubmitNow, recoveryEpoch } = useConnectivity();
   const queries = useQueryClient();
   const results = useResultTracker();
@@ -195,6 +197,10 @@ function useBotComposer() {
     }) => {
       const headers = await browserSubmissionHeaders();
       if (!canSubmitNow()) throw new SubmissionOfflineError();
+      promptSubmitted(transport, {
+        threadId: BOT_THREAD_ID,
+        sourceId: value.command.input_id,
+      });
       return result(
         client.POST("/api/bot/inputs", { headers, body: value.command }),
       );

@@ -12,9 +12,9 @@ import {
   within,
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { createTransport } from "./transport/client";
+import { createTransport, type Schema } from "./transport/client";
 import { TransportContext } from "./transport/context";
-import { SharePanel } from "./sharing";
+import { canShareThread, SharePanel } from "./sharing";
 import { i18n } from "./i18n";
 
 const disposals: (() => void)[] = [];
@@ -741,4 +741,19 @@ it("keeps the keyboard on a management action if creation finishes in the backgr
   await screen.findByRole("heading", { name: "Link created" });
   expect(document.activeElement).toBe(cancel);
   expect(writes).toHaveLength(1);
+});
+
+it("excludes both hidden and visible App Threads from Thread sharing", () => {
+  const thread = {
+    thread_id: "thread-one",
+    configuration: { agent_source: { kind: "agent" } },
+  } as Schema<"ThreadSummary">;
+  expect(canShareThread(thread)).toBe(true);
+  for (const hidden of [false, true]) {
+    expect(canShareThread({ ...thread, app_id: "fixture", hidden })).toBe(
+      false,
+    );
+  }
+  expect(canShareThread({ ...thread, memory_scope: "global" })).toBe(false);
+  expect(canShareThread({ ...thread, thread_id: "thread_bot" })).toBe(false);
 });
