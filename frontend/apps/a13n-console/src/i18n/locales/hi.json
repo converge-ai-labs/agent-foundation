@@ -2128,6 +2128,7 @@
   "Manage connections": "कनेक्शन प्रबंधित करें",
   "Manage skills": "Skills प्रबंधित करें",
   "No connections attached.": "कोई कनेक्शन जुड़ा नहीं है।",
+  "No active connections in this workspace.": "इस कार्यस्थान में कोई सक्रिय कनेक्शन नहीं है।",
   "No connections in this workspace yet.": "इस वर्कस्पेस में अभी कोई कनेक्शन नहीं है।",
   "No matches": "कोई मिलान नहीं",
   "No skills in this workspace yet.": "इस वर्कस्पेस में अभी कोई Skill नहीं है।",

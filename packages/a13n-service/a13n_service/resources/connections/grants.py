@@ -1,5 +1,6 @@
 """Workspace administrators choose which connections a service account can call directly."""
 
+from datetime import datetime
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
@@ -10,6 +11,7 @@ from a13n_service.infra import cursors
 from a13n_service.infra.audit import record
 from a13n_service.infra.errors import not_found
 from a13n_service.resources.connections.tables import ConnectionRow
+from a13n_service.resources.providers.tables import ConnectorProviderRow
 from a13n_service.resources.rows import find_row
 from a13n_service.resources.runtime import Runtime
 from a13n_service.tenancy.access import administering_workspace, require_login_session
@@ -23,6 +25,7 @@ type AccessMode = Literal["all", "limited", "none"]
 class ConnectionAccess(BaseModel):
     connection_id: str
     name: str
+    created_at: datetime
     access: AccessMode
 
 
@@ -50,7 +53,7 @@ async def permits(session: AsyncSession, runtime: Runtime, account_id: str, conn
 
 
 async def list_access(
-    runtime: Runtime, actor: Principal, ws: str, account_id: str, *, limit: int, cursor: str | None
+    runtime: Runtime, actor: Principal, ws: str, account_id: str, *, limit: int, cursor: str | None, ready_only: bool
 ) -> ConnectionAccessPage:
     async with administering_workspace(
         runtime.storage, runtime.access, actor, ws, action="service_account.connections.read", reading=True
@@ -64,27 +67,37 @@ async def list_access(
         )
         if not account:
             raise not_found("service_account", account_id)
-        kind = "service_account_connections"
+        kind = "ready_service_account_connections" if ready_only else "service_account_connections"
         after = cursors.id_position(cursor, kind, account_id)
-        rows = (
-            await session.execute(
-                select(ConnectionRow.id, ConnectionRow.name, AccountConnectionRow.allowed)
-                .outerjoin(
-                    AccountConnectionRow,
-                    and_(
-                        AccountConnectionRow.account_id == account_id,
-                        AccountConnectionRow.connection_id == ConnectionRow.id,
-                    ),
-                )
-                .where(ConnectionRow.workspace_id == scope.workspace_id, ConnectionRow.id > after)
-                .order_by(ConnectionRow.id)
-                .limit(limit + 1)
+        query = (
+            select(ConnectionRow.id, ConnectionRow.name, ConnectionRow.created_at, AccountConnectionRow.allowed)
+            .outerjoin(
+                AccountConnectionRow,
+                and_(
+                    AccountConnectionRow.account_id == account_id,
+                    AccountConnectionRow.connection_id == ConnectionRow.id,
+                ),
             )
-        ).all()
+            .where(ConnectionRow.workspace_id == scope.workspace_id, ConnectionRow.id > after)
+        )
+        if ready_only:
+            enabled_providers = select(ConnectorProviderRow.id).where(
+                ConnectorProviderRow.workspace_id == ws, ConnectorProviderRow.enabled
+            )
+            query = query.where(
+                ConnectionRow.status == "ready",
+                ConnectionRow.enabled,
+                ~ConnectionRow.archived,
+                ConnectionRow.connector_provider_id.is_(None)
+                | ConnectionRow.connector_provider_id.in_(enabled_providers),
+            )
+        rows = (await session.execute(query.order_by(ConnectionRow.id).limit(limit + 1))).all()
         configured = runtime.settings.providers.direct_tool_grants.get(account_id, {})
         items = [
-            ConnectionAccess(connection_id=cid, name=name, access=_mode(allowed, configured.get(cid, ())))
-            for cid, name, allowed in rows[:limit]
+            ConnectionAccess(
+                connection_id=cid, name=name, created_at=created_at, access=_mode(allowed, configured.get(cid, ()))
+            )
+            for cid, name, created_at, allowed in rows[:limit]
         ]
         return ConnectionAccessPage(
             items=items,
@@ -120,4 +133,6 @@ async def set_access(
                 target_id=account_id,
                 details={"connection_id": connection_id, "access": after},
             )
-        return ConnectionAccess(connection_id=connection_id, name=connection.name, access=after)
+        return ConnectionAccess(
+            connection_id=connection_id, name=connection.name, created_at=connection.created_at, access=after
+        )

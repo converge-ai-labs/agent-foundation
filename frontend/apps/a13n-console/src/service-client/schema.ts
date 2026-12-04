@@ -7838,6 +7838,11 @@ export interface components {
       access: components["schemas"]["AccessMode"];
       /** Connection Id */
       connection_id: string;
+      /**
+       * Created At
+       * Format: date-time
+       */
+      created_at: string;
       /** Name */
       name: string;
     };
@@ -30499,6 +30504,7 @@ export interface operations {
       query?: {
         limit?: number;
         cursor?: string | null;
+        ready_only?: boolean;
       };
       header?: never;
       path: {

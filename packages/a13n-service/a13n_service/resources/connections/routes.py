@@ -341,9 +341,12 @@ async def list_service_account_connections(
     runtime: CurrentRuntime,
     limit: PageLimit = 50,
     cursor: str | None = None,
+    ready_only: bool = False,
 ) -> grants.ConnectionAccessPage:
     """List the workspace connections and their direct access for this service account."""
-    return await grants.list_access(runtime, actor, workspace_id, account_id, limit=limit, cursor=cursor)
+    return await grants.list_access(
+        runtime, actor, workspace_id, account_id, limit=limit, cursor=cursor, ready_only=ready_only
+    )
 
 
 @router.put(ACCOUNT_CONNECTIONS + "/{connection_id}", response_model=grants.ConnectionAccess)

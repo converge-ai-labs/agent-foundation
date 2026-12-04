@@ -2128,6 +2128,7 @@
   "Manage connections": "Manage connections",
   "Manage skills": "Manage skills",
   "No connections attached.": "No connections attached.",
+  "No active connections in this workspace.": "No active connections in this workspace.",
   "No connections in this workspace yet.": "No connections in this workspace yet.",
   "No matches": "No matches",
   "No skills in this workspace yet.": "No skills in this workspace yet.",

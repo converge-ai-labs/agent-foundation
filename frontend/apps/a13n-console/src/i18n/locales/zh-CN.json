@@ -2383,6 +2383,7 @@
   "Manage connections": "管理连接",
   "Manage skills": "管理技能",
   "No connections attached.": "未附加连接。",
+  "No active connections in this workspace.": "当前工作区没有已连接且已启用的连接。",
   "No connections in this workspace yet.": "此工作区还没有连接。",
   "No matches": "无匹配项",
   "No skills in this workspace yet.": "此工作区还没有技能。",

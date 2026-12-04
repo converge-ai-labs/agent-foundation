@@ -1789,10 +1789,13 @@ async def test_direct_connection_calls(connection_http, monkeypatch, caplog, pro
         first = await service.client.post(path, headers=headers, json=body)
         choices = f"{accounts}/{sa['id']}/connections"
         choice = f"{choices}/{conn['id']}"
+        assert (await service.client.get(choices, params={"ready_only": True})).json()["items"][0][
+            "connection_id"
+        ] == conn["id"]
         assert (await service.client.get(choices, headers=headers)).status_code == 403
         assert (await service.client.put(choice, headers=headers, json={"allowed": True})).status_code == 403
         assert (await service.client.get(choices)).json()["items"] == [
-            {"connection_id": conn["id"], "name": conn["name"], "access": "limited"}
+            {"connection_id": conn["id"], "name": conn["name"], "created_at": conn["created_at"], "access": "limited"}
         ]
         assert (await service.client.put(choice, json={"allowed": False})).json()["access"] == "none"
         assert (await service.client.post(path, headers=headers, json=body)).status_code == 403
@@ -1831,3 +1834,34 @@ async def test_direct_connection_calls(connection_http, monkeypatch, caplog, pro
         # A stale deployment grant must not undo the administrator's explicit revocation.
         grant[sa["id"]] = {conn["id"]: (tool,)}
         assert (await service.client.post(path, headers=headers, json=body)).status_code == 403
+
+        if provider == "composio":
+            provider_url = f"{service.api}/connector-providers/{conn['connector_provider_id']}"
+            current = await service.client.get(provider_url)
+            changed = await service.client.patch(
+                provider_url, headers={"If-Match": current.headers["etag"]}, json={"enabled": False}
+            )
+            assert changed.status_code == 200
+            assert (await service.client.get(choices, params={"ready_only": True})).json()["items"] == []
+
+
+async def test_service_account_connected_picker_filters_before_pagination(connection_http) -> None:  # type: ignore[no-untyped-def]
+    service = connection_http
+    accounts = f"{service.workspace}/service-accounts"
+    account = (await service.client.post(accounts, json={"name": "Studio"})).json()
+    choices = f"{accounts}/{account['id']}/connections"
+    body = {"name": "Figma", "config": {"url": "http://127.0.0.1:9/mcp"}, "auth": "none"}
+    first, disabled, archived, last = sorted([await create(service, body) for _ in range(4)], key=lambda c: c["id"])
+    await patch(service, disabled, {"enabled": False})
+    await patch(service, archived, {"archived": True})
+    pending = await create(service, {**body, "auth": "bearer"})
+    assert pending["status"] != "ready"
+    page = (await service.client.get(choices, params={"ready_only": True, "limit": 1})).json()
+    assert [item["connection_id"] for item in page["items"]] == [first["id"]]
+    cursor = page["next_cursor"]
+    assert cursor
+    next_page = (await service.client.get(choices, params={"ready_only": True, "cursor": cursor})).json()
+    assert [item["connection_id"] for item in next_page["items"]] == [last["id"]]
+    assert next_page["next_cursor"] is None
+    assert (await service.client.get(choices, params={"cursor": cursor})).status_code == 400
+    assert len((await service.client.get(choices)).json()["items"]) == 5

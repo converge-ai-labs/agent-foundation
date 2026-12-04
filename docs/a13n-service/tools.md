@@ -86,7 +86,7 @@ auth = "oauth"
 
 ## Call a tool from a backend
 
-In Console, open **Workspace settings → Service accounts**, select the account, and use **Connection access** to check the connections the application needs. The change takes effect immediately and covers all tools the connection exposes, including write tools. Clear a checkbox to revoke direct access. Existing deployment grants for individual tools appear as **Configured tools only**. They keep their original scope until you change the connection.
+In Console, open **Workspace settings → Service accounts**, select the account, and use **Connection access** to check the connections the application needs. The list shows connected, enabled connections that are not archived. Use the ID, creation time, or **Details** link to identify connections with the same name. The change takes effect immediately and covers all tools the connection exposes, including write tools. Clear a checkbox to revoke direct access. Existing deployment grants for individual tools appear as **Configured tools only**. They keep their original scope until you change the connection.
 
 Use the account's workspace API key. It needs the run verb and the connection must expose the tool. Call `POST /api/v1/connections/{connection_id}/tools/{tool_name}/execute` with a JSON body such as `{"arguments":{"project_id":"123"}}`. Control supplies the upstream credentials.
 
