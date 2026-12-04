@@ -2093,6 +2093,25 @@
       ],
       "workspace_scoped": true
     },
+    "execute_connection_tool": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "POST",
+      "node": [
+        "connections",
+        "{connection_id}",
+        "tools",
+        "{tool_name}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/connections/{connection_id}/tools/{tool_name}/execute",
+      "retry": "none",
+      "sdk_method": "execute",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": true
+    },
     "fork_run": {
       "idempotency_key": true,
       "if_match": "none",

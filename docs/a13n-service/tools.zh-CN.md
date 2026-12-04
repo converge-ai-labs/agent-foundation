@@ -83,3 +83,11 @@ description = "Internal company wiki and documentation search"
 url = "https://mcp.internal.corp/handbook"
 auth = "oauth"
 ```
+
+## 从业务后端调用连接工具
+
+在 Service 配置中用 `providers.direct_tool_grants` 按服务账号 ID、连接 ID 和工具原名授予直接调用权限。例如 `[providers.direct_tool_grants.sa_example]` 下的 `conn_example = ["FIGMA_GET_FILES_IN_A_PROJECT"]` 授予一个工具。请替换为真实 ID。工作空间服务账号需要 run 权限，连接也要开放对应工具。
+
+业务后端用该服务账号的 API key 请求 `POST /api/v1/connections/{connection_id}/tools/{tool_name}/execute`，请求体例如 `{"arguments":{"project_id":"123"}}`。Control 使用连接已有的凭据调用 Composio 或 Remote MCP 工具。
+
+每次请求独立执行，同步返回 call_id 和状态。Composio 结果在 result.data，MCP 结果在 result.data 和 result.content。结果超过 8 MiB 时返回 result_too_large。可以用 call_id 查执行日志。日志只包含调用标识、工作空间、调用方、连接、工具名、状态和原因。写操作结果未知时，请先检查上游状态，再决定是否重新发起调用。

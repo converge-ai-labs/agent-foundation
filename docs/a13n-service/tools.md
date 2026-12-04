@@ -83,3 +83,16 @@ description = "Internal company wiki and documentation search"
 url = "https://mcp.internal.corp/handbook"
 auth = "oauth"
 ```
+
+## Call a tool from a backend
+
+Control can execute a synchronous connection tool for a workspace service account. Grant exact tool names on the deployment, using the actual service account and connection IDs in your Service configuration:
+
+```toml
+[providers.direct_tool_grants.sa_example]
+conn_example = ["FIGMA_GET_FILES_IN_A_PROJECT"]
+```
+
+Use the account's workspace API key. It needs the run verb and the connection must expose the tool. Call `POST /api/v1/connections/{connection_id}/tools/{tool_name}/execute` with a JSON body such as `{"arguments":{"project_id":"123"}}`. Control supplies the upstream credentials.
+
+Each request executes once and returns a call ID and status. Successful Composio responses carry the provider result under `result.data`; MCP structured results and content blocks are in `result.data` and `result.content`. Results over 8 MiB return `result_too_large`. Use the call ID to find the execution log. Control logs identifiers, the tool name, status and reason. Arguments and results are excluded. Sending the request again starts a new call. Check the external system after an uncertain write before issuing another.

@@ -224,3 +224,9 @@ Console exposes this catalog in the Agent editor's Plugins section. Users add na
 - It performs I/O only within its caller's deadline and response bound, and reports classified errors. The Service records only a code or fixed text, never an upstream body, and treats an error it cannot classify as an unknown outcome, never as safe to repeat.
 - It may use Redis only for the discovery caches above. It creates no tables in the core schema; a distribution's provider that needs durable rows contributes its own tables and migrations ([09](09-runtime.md#extension-points)), and no core table references them.
 - Adding a backend type is adding its definition to the distribution's `providers`; no core schema or CHECK constraint changes, because rows store the `type` string.
+
+### Direct connection tool calls
+
+A workspace service account with the run verb and an explicit deployment grant for an exact connection and tool can execute a synchronous tool through `POST /api/v1/connections/{connection_id}/tools/{tool_name}/execute`. The request carries an API key and an arguments object. Agent permissions, approvals and platform credentials do not grant this capability. The connection must still expose the tool and be enabled and ready. Control uses its stored credentials and the provider's tool declaration, checks argument shape and rechecks authorization before sending. MCP calls issue one protocol request with no continuation or task negotiation.
+
+Each HTTP request is a fresh synchronous invocation with its own call ID. The endpoint is ineligible for automatic retries. A timeout after dispatch gives an unknown outcome. Callers must reconcile uncertain writes with the external system. Control emits an execution log containing the call, workspace, principal and connection IDs, tool name, status and reason. It does not persist call arguments, results or replay records.

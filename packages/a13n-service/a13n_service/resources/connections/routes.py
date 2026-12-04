@@ -13,7 +13,7 @@ from a13n_service.infra.http import IfMatch, PageLimit, tagged
 from a13n_service.infra.platform import platform_operation
 from a13n_service.providers.tools import mcp_catalog
 from a13n_service.resources import catalog_reads
-from a13n_service.resources.connections import authorization, discovery, service
+from a13n_service.resources.connections import authorization, direct, discovery, service
 from a13n_service.resources.connections.authorization import CALLBACK_PATH, Callback, callback_url, flow_cookie
 from a13n_service.resources.connections.schemas import (
     AuthorizationRequest,
@@ -30,7 +30,7 @@ from a13n_service.resources.connections.schemas import (
     ToolPage,
 )
 from a13n_service.resources.requests import CurrentRuntime
-from a13n_service.tenancy.requests import Actor, WorkspaceId, limit_guessing
+from a13n_service.tenancy.requests import Actor, Credential, WorkspaceId, limit_guessing
 
 router = APIRouter(prefix="/api/v1", tags=["connections"])
 COLLECTION = "/connections"
@@ -315,3 +315,16 @@ async def define_connection_tools(
         version=version,
         query=query,
     )
+
+
+@router.post(ITEM + "/tools/{tool_name}/execute", response_model=direct.DirectResult)
+async def execute_connection_tool(
+    workspace_id: WorkspaceId,
+    connection_id: str,
+    tool_name: str,
+    body: direct.DirectArguments,
+    credential: Credential,
+    runtime: CurrentRuntime,
+) -> direct.DirectResult:
+    """Execute one explicitly granted connection tool synchronously."""
+    return await direct.execute(runtime, credential, workspace_id, connection_id, tool_name, body.arguments)

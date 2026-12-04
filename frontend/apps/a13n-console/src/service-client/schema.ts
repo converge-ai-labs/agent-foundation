@@ -1292,6 +1292,26 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v1/connections/{connection_id}/tools/{tool_name}/execute": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Execute Connection Tool
+     * @description Execute one explicitly granted connection tool synchronously.
+     */
+    post: operations["execute_connection_tool"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v1/connector-events": {
     parameters: {
       query?: never;
@@ -8897,6 +8917,29 @@ export interface components {
       resources: components["schemas"]["ResourceObservation"][];
       /** Stage */
       stage: string;
+    };
+    /** DirectArguments */
+    DirectArguments: {
+      /** Arguments */
+      arguments: {
+        [key: string]: components["schemas"]["JsonValue"];
+      };
+    };
+    /** DirectResult */
+    DirectResult: {
+      /** Call Id */
+      call_id: string;
+      /** Reason */
+      reason?: string | null;
+      /** Result */
+      result?: {
+        [key: string]: components["schemas"]["JsonValue"];
+      } | null;
+      /**
+       * Status
+       * @enum {string}
+       */
+      status: "succeeded" | "failed" | "outcome_unknown";
     };
     /** DisabledSandbox */
     DisabledSandbox: {
@@ -19946,6 +19989,38 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["CatalogIndex"];
+        };
+      };
+      400: components["responses"]["Error"];
+      default: components["responses"]["Error"];
+    };
+  };
+  execute_connection_tool: {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden. */
+        "X-Workspace-ID"?: string | null;
+      };
+      path: {
+        connection_id: string;
+        tool_name: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["DirectArguments"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["DirectResult"];
         };
       };
       400: components["responses"]["Error"];

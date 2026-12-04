@@ -805,6 +805,8 @@ class Providers(Section):
     )
     forward_model_context_headers: bool = True
     forward_mcp_context_headers: bool = True
+    # Exact service account ID -> connection ID -> original tool names allowed outside Agent runs.
+    direct_tool_grants: dict[str, dict[str, tuple[str, ...]]] = Field(default_factory=dict)
 
     http_origins: tuple[str, ...] = ()
     require_https: bool = True

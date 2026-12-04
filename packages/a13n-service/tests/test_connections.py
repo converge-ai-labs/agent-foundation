@@ -1756,3 +1756,61 @@ def test_overlong_header_value_reports_its_size_without_echoing_the_value() -> N
     with pytest.raises(ValueError, match="at most 4096 ASCII bytes") as error:
         normalize_headers({"x-api-key": "s" * 4097})
     assert "s" * 100 not in str(error.value)
+
+
+@pytest.mark.parametrize("provider", ["mcp", "composio"])
+async def test_direct_connection_calls(connection_http, monkeypatch, caplog, provider: str) -> None:  # type: ignore[no-untyped-def]
+    from contextlib import AsyncExitStack
+
+    service = connection_http
+    caplog.set_level("INFO", logger="a13n_service.resources.connections.direct")
+    accounts = f"{service.workspace}/service-accounts"
+    sa = (await service.client.post(accounts, json={"name": "Studio"})).json()
+    issued = (await service.client.post(f"{accounts}/{sa['id']}/keys", json={"name": "Studio"})).json()
+    headers = {"authorization": "Bearer " + issued["secret"]}
+    async with AsyncExitStack() as stack:
+        if provider == "mcp":
+            server = await stack.enter_async_context(remote())
+            conn = await create(service, {"config": {"url": server.url + "/mcp"}, "auth": "none"})
+            tool, arguments, calls = "echo", {"text": "hello"}, server.echoed
+        else:
+            endpoint, conn = await stack.enter_async_context(composio_connection(service, monkeypatch))
+            await post(service, f"/connections/{conn['id']}/authorize", {}, **{"If-Match": etag(conn)})
+            await complete_account(service, endpoint)
+            tool, arguments, calls = "GITHUB_CREATE", {"title": "hello"}, endpoint.executed
+        path = f"{service.api}/connections/{conn['id']}/tools/{tool}/execute"
+        body = {"arguments": arguments}
+        assert (await service.client.post(path, headers=headers, json=body)).status_code == 403
+        grant = service.runtime.settings.providers.direct_tool_grants
+        grant[sa["id"]] = {conn["id"]: (tool,)}
+        assert (
+            await service.client.post(path, headers={**headers, "x-workspace-id": new_object_id("ws")}, json=body)
+        ).status_code == 403
+        first, second = [await service.client.post(path, headers=headers, json=body) for _ in range(2)]
+        assert first.status_code == second.status_code == 200
+        assert first.json()["call_id"] != second.json()["call_id"]
+        assert all(r.json()["status"] == "succeeded" and r.json()["result"] for r in (first, second))
+        assert len(calls) == 2
+        logged = [record for record in caplog.records if record.getMessage() == "Direct connection call finished"]
+        assert {record.call_id for record in logged if record.status == "succeeded"} == {
+            first.json()["call_id"],
+            second.json()["call_id"],
+        }
+        for record in logged:
+            assert record.connection_id == conn["id"] and record.tool == tool
+            assert "arguments" not in vars(record) and "result" not in vars(record)
+        if provider == "composio":
+            from a13n_service.resources.connections import direct
+
+            original = direct.execute_connector_tool
+
+            async def lost_reply(*args, **kwargs):  # type: ignore[no-untyped-def]
+                await original(*args, **kwargs)
+                raise TimeoutError
+
+            monkeypatch.setattr(direct, "execute_connector_tool", lost_reply)
+            lost = (await service.client.post(path, headers=headers, json=body)).json()
+            assert lost["status"] == "outcome_unknown"
+            assert len(calls) == 3
+        grant.clear()
+        assert (await service.client.post(path, headers=headers, json=body)).status_code == 403
