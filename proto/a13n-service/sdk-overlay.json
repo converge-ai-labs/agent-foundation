@@ -4752,6 +4752,47 @@
       ],
       "workspace_scoped": true
     },
+    "list_service_account_connections": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "GET",
+      "node": [
+        "workspaces",
+        "{workspace_id}",
+        "service_accounts",
+        "{account_id}",
+        "connections"
+      ],
+      "pagination": "cursor",
+      "path": "/api/v1/workspaces/{workspace_id}/service-accounts/{account_id}/connections",
+      "retry": "safe_read",
+      "sdk_method": "list",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": false
+    },
+    "set_service_account_connection_access": {
+      "idempotency_key": false,
+      "if_match": "none",
+      "method": "PUT",
+      "node": [
+        "workspaces",
+        "{workspace_id}",
+        "service_accounts",
+        "{account_id}",
+        "connections",
+        "{connection_id}"
+      ],
+      "pagination": "none",
+      "path": "/api/v1/workspaces/{workspace_id}/service-accounts/{account_id}/connections/{connection_id}",
+      "retry": "none",
+      "sdk_method": "set_access",
+      "success_statuses": [
+        200
+      ],
+      "workspace_scoped": false
+    },
     "list_service_account_keys": {
       "idempotency_key": false,
       "if_match": "none",

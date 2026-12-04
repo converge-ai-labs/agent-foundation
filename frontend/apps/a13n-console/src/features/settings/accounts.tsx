@@ -47,6 +47,7 @@ import { CopyableId, IconTile } from "../../shared/identity";
 import { FormActions } from "../../shared/forms";
 import styles from "../../shared/shared.module.css";
 import settings from "./settings.module.css";
+import { AccountConnections } from "./account-connections";
 import { ApiKeys } from "./keys";
 
 function accountsPath(basePath: string) {
@@ -316,6 +317,7 @@ export function ServiceAccountDetail({ accountId }: { accountId: string }) {
           </div>
         </dl>
       </div>
+      <AccountConnections key={account.id} accountId={account.id} />
       <ApiKeys accountId={account.id} actions="inline" />
     </div>
   );

@@ -13,7 +13,7 @@ from a13n_service.infra.http import IfMatch, PageLimit, tagged
 from a13n_service.infra.platform import platform_operation
 from a13n_service.providers.tools import mcp_catalog
 from a13n_service.resources import catalog_reads
-from a13n_service.resources.connections import authorization, direct, discovery, service
+from a13n_service.resources.connections import authorization, direct, discovery, grants, service
 from a13n_service.resources.connections.authorization import CALLBACK_PATH, Callback, callback_url, flow_cookie
 from a13n_service.resources.connections.schemas import (
     AuthorizationRequest,
@@ -328,3 +328,32 @@ async def execute_connection_tool(
 ) -> direct.DirectResult:
     """Execute one explicitly granted connection tool synchronously."""
     return await direct.execute(runtime, credential, workspace_id, connection_id, tool_name, body.arguments)
+
+
+ACCOUNT_CONNECTIONS = "/workspaces/{workspace_id}/service-accounts/{account_id}/connections"
+
+
+@router.get(ACCOUNT_CONNECTIONS, response_model=grants.ConnectionAccessPage)
+async def list_service_account_connections(
+    workspace_id: str,
+    account_id: str,
+    actor: Actor,
+    runtime: CurrentRuntime,
+    limit: PageLimit = 50,
+    cursor: str | None = None,
+) -> grants.ConnectionAccessPage:
+    """List the workspace connections and their direct access for this service account."""
+    return await grants.list_access(runtime, actor, workspace_id, account_id, limit=limit, cursor=cursor)
+
+
+@router.put(ACCOUNT_CONNECTIONS + "/{connection_id}", response_model=grants.ConnectionAccess)
+async def set_service_account_connection_access(
+    workspace_id: str,
+    account_id: str,
+    connection_id: str,
+    body: grants.ConnectionAccessUpdate,
+    actor: Actor,
+    runtime: CurrentRuntime,
+) -> grants.ConnectionAccess:
+    """Allow or revoke direct calls to the tools exposed by one connection."""
+    return await grants.set_access(runtime, actor, workspace_id, account_id, connection_id, body.allowed)

@@ -1,4 +1,7 @@
 {
+  "Connection access": "कनेक्शन का ऐक्सेस",
+  "Allow this account to call all tools exposed by the selected connections.": "इस खाते को चुने गए कनेक्शन के सभी उपलब्ध टूल इस्तेमाल करने दें।",
+  "Configured tools only": "केवल कॉन्फ़िगर किए गए टूल",
   "Drop an image here or choose one to upload ({{formats}}).": "कोई चित्र यहाँ छोड़ें या अपलोड के लिए चुनें ({{formats}})।",
   "Alpha": "अल्फ़ा",
   "WebRTC": "WebRTC",
@@ -453,6 +456,8 @@
   "audit.schedule.create": "शेड्यूल बनाया गया",
   "audit.schedule.delete": "शेड्यूल मिटाया गया",
   "audit.schedule.update": "शेड्यूल अपडेट किया गया",
+  "audit.service_account.connections.read": "सेवा खाते की कनेक्शन पहुँच देखी",
+  "audit.service_account.connections.update": "सेवा खाते की कनेक्शन पहुँच बदली",
   "audit.service_account.create": "सेवा खाता बनाया गया",
   "audit.service_account.delete": "सेवा खाता मिटाया गया",
   "audit.service_account.disable": "सेवा खाता बंद किया गया",

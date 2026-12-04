@@ -1,4 +1,7 @@
 {
+  "Connection access": "连接访问权限",
+  "Allow this account to call all tools exposed by the selected connections.": "允许此服务账号调用所选连接开放的全部工具。",
+  "Configured tools only": "仅限配置中指定的工具",
   "Drop an image here or choose one to upload ({{formats}}).": "拖放图片到这里，或选择图片上传（{{formats}}）。",
   "Alpha": "Alpha",
   "WebRTC": "WebRTC",
@@ -575,6 +578,8 @@
   "audit.schedule.create": "创建计划",
   "audit.schedule.delete": "删除计划",
   "audit.schedule.update": "更新计划",
+  "audit.service_account.connections.read": "查看了服务账号的连接权限",
+  "audit.service_account.connections.update": "更新了服务账号的连接权限",
   "audit.service_account.create": "创建服务账号",
   "audit.service_account.delete": "删除服务账号",
   "audit.service_account.disable": "停用服务账号",

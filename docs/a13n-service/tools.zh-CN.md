@@ -86,7 +86,7 @@ auth = "oauth"
 
 ## 从业务后端调用连接工具
 
-在 Service 配置中用 `providers.direct_tool_grants` 按服务账号 ID、连接 ID 和工具原名授予直接调用权限。例如 `[providers.direct_tool_grants.sa_example]` 下的 `conn_example = ["FIGMA_GET_FILES_IN_A_PROJECT"]` 授予一个工具。请替换为真实 ID。工作空间服务账号需要 run 权限，连接也要开放对应工具。
+在 Console 的「工作空间设置 → 服务账号」打开目标账号，在「连接访问权限」勾选需要的连接。保存立即生效，授权覆盖连接开放的全部工具，包括写入工具。取消勾选即可撤销。已有的逐工具部署授权会显示为「仅限配置中指定的工具」，修改前继续按原范围生效。服务账号仍需拥有工作空间运行权限。
 
 业务后端用该服务账号的 API key 请求 `POST /api/v1/connections/{connection_id}/tools/{tool_name}/execute`，请求体例如 `{"arguments":{"project_id":"123"}}`。Control 使用连接已有的凭据调用 Composio 或 Remote MCP 工具。
 
