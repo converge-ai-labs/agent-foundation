@@ -83,3 +83,16 @@ description = "Internal company wiki and documentation search"
 url = "https://mcp.internal.corp/handbook"
 auth = "oauth"
 ```
+
+## Call a tool from a backend
+
+Control can execute a synchronous connection tool for a workspace service account. Grant exact tool names on the deployment, using the actual service account and connection IDs in your Service configuration:
+
+```toml
+[providers.direct_tool_grants.sa_example]
+conn_example = ["FIGMA_GET_FILES_IN_A_PROJECT"]
+```
+
+Use the account's workspace API key. It needs the run verb. The connection must also expose the tool. Call `POST /api/v1/connections/{connection_id}/tools/{tool_name}/execute` with a JSON body such as `{"arguments":{"project_id":"123"}}` and an `Idempotency-Key` header. The same interface also calls synchronous Remote MCP tools. Control supplies the upstream credentials.
+
+A receipt contains a call ID, status, and optional result or reason. Successful Composio responses retain the provider envelope under `result.data`; MCP structured results and content blocks are in `result.data` and `result.content`. HTTP 202 means the original call is running. Repeat the identical request and key for its current receipt. An uncertain outcome requires checking the external system before another write. A successful operation with a result over 8 MiB returns the reason `result_too_large` without a result body. Control retains receipts for 24 hours. Interactive continuations and background tasks require an Agent run.

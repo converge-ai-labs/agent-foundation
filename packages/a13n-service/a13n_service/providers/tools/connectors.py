@@ -14,6 +14,7 @@ from a13n_harness.providers.connector.contracts import (
     ConnectorConnectionRuntime,
     ConnectorProviderError,
     ConnectorProviderRuntime,
+    ConnectorToolOutcome,
     ToolCatalog,
 )
 from a13n_harness.providers.connector.definition import ConnectorProviderDefinition
@@ -92,18 +93,25 @@ def connector_toolset(
     )
 
 
+async def execute_connector_tool(
+    account: ConnectorConnectionRuntime, tool: ToolInfo, arguments: dict[str, JsonValue], request_id: str
+) -> ConnectorToolOutcome:
+    if tool.provider_version is None:
+        raise ValueError("Connector tools execute at their catalogue version")
+    return await account.execute_tool(
+        tool_key=tool.name, provider_version=tool.provider_version, arguments=arguments, request_id=request_id
+    )
+
+
 def _tool(connection_id: str, account: ConnectorConnectionRuntime, tool: ToolInfo) -> Tool[AgentContext]:
     if tool.provider_version is None:
         raise ValueError("Connector tools execute at their catalogue version")
-    version = tool.provider_version
 
     async def call(ctx: RunContext[AgentContext], **arguments: JsonValue) -> JsonValue:
         # Stable across retries of one call, so the provider can deduplicate a resent request.
         request_id = hashlib.sha256(f"{connection_id}:{ctx.deps.run_id}:{ctx.tool_call_id}".encode()).hexdigest()
         try:
-            outcome = await account.execute_tool(
-                tool_key=tool.name, provider_version=version, arguments=arguments, request_id=request_id
-            )
+            outcome = await execute_connector_tool(account, tool, arguments, request_id)
         except ConnectorProviderError as error:
             rejected = rejected_tool_outcome(error, request_id=request_id)
             if rejected is None or rejected.error is None:

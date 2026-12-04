@@ -1292,6 +1292,26 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v1/connections/{connection_id}/tools/{tool_name}/execute": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Execute Connection Tool
+     * @description Execute one explicitly granted connection tool. Repeat the same request and key to read its receipt.
+     */
+    post: operations["execute_connection_tool"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v1/connector-events": {
     parameters: {
       query?: never;
@@ -8898,6 +8918,27 @@ export interface components {
       /** Stage */
       stage: string;
     };
+    /** DirectArguments */
+    DirectArguments: {
+      /** Arguments */
+      arguments: {
+        [key: string]: components["schemas"]["JsonValue"];
+      };
+    };
+    /** DirectReceipt */
+    DirectReceipt: {
+      /** Call Id */
+      call_id: string;
+      /** Reason */
+      reason?: string | null;
+      /** Result */
+      result?: {
+        [key: string]: components["schemas"]["JsonValue"];
+      } | null;
+      status: components["schemas"]["DirectStatus"];
+    };
+    /** @enum {string} */
+    DirectStatus: "running" | "succeeded" | "failed" | "outcome_unknown";
     /** DisabledSandbox */
     DisabledSandbox: {
       /**
@@ -19946,6 +19987,48 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["CatalogIndex"];
+        };
+      };
+      400: components["responses"]["Error"];
+      default: components["responses"]["Error"];
+    };
+  };
+  execute_connection_tool: {
+    parameters: {
+      query?: never;
+      header: {
+        "Idempotency-Key": string;
+        /** @description The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden. */
+        "X-Workspace-ID"?: string | null;
+      };
+      path: {
+        connection_id: string;
+        tool_name: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["DirectArguments"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["DirectReceipt"];
+        };
+      };
+      /** @description Accepted */
+      202: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["DirectReceipt"];
         };
       };
       400: components["responses"]["Error"];
