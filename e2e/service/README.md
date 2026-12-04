@@ -58,7 +58,6 @@ The credential journeys are included in the `docker` selection and require the c
 | `modal`   | `MODAL_TOKEN_ID`, `MODAL_TOKEN_SECRET`, `MODAL_ENVD_IMAGE`; optional `MODAL_WORKSPACE`. The journey deploys an empty App for its sandboxes and stops it |
 | `vercel`  | `VERCEL_TOKEN`, `VERCEL_TEAM_ID`, `VERCEL_PROJECT_ID`                                                                                                   |
 | `sprites` | `SPRITES_TOKEN`, `SPRITES_ORGANIZATION`; the token must permit creation with ownership labels (restricted tokens reject labels)                         |
-| `runloop` | `RUNLOOP_API_KEY`; optional `RUNLOOP_ORGANIZATION`                                                                                                      |
 | `boxd`    | `BOXD_API_KEY`, `BOXD_REGION` (`fra` or `nyc`); optional `BOXD_ORGANIZATION`. The journey uses a 1 vCPU / 4 GiB machine                                 |
 
 ```sh

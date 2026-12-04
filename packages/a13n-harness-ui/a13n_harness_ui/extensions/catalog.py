@@ -341,12 +341,28 @@ class HarnessUiExtensionCatalog:
         return build_harness_plugin_factory_catalog(plugin_keys=selected, explicit_factories=explicit)
 
     def provider_catalog(self, keys: tuple[str, ...]) -> ProviderCatalog[EnvironmentProviderDefinition]:
-        for key in keys:
+        definitions: list[EnvironmentProviderDefinition] = []
+        for key in dict.fromkeys(keys):
             self._require_unambiguous("environment_provider", key)
-        return ProviderCatalog(self._providers[key] for key in dict.fromkeys(keys))
+            definition = self._providers.get(key)
+            if definition is None:
+                raise self._missing_environment_provider(key)
+            definitions.append(definition)
+        return ProviderCatalog(definitions)
 
     def provider_reference(self, key: str) -> CatalogReference:
-        return next(item for item in self.references if item.kind == "environment_provider" and item.key == key)
+        for item in self.references:
+            if item.kind == "environment_provider" and item.key == key:
+                return item
+        raise self._missing_environment_provider(key)
+
+    @staticmethod
+    def _missing_environment_provider(key: str) -> CompositionError:
+        return CompositionError(
+            "The selected Environment Provider is not registered.",
+            code="environment_provider_missing",
+            details={"provider_key": key},
+        )
 
     def run_extension_catalog(self, keys: tuple[str, ...]) -> EnvironmentRunExtensionFactoryCatalog:
         for key in keys:

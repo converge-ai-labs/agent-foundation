@@ -174,7 +174,6 @@ export const STACK: StackRow[] = [
       "Modal",
       "Vercel Sandbox",
       "Fly.io Sprites",
-      "Runloop",
     ],
   },
   {

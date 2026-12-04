@@ -26,7 +26,6 @@ CONFIG: dict[tuple[str, str], Json] = {
     ("environment", "boxd"): {"region": "nyc"},
     ("environment", "daytona"): {"organization_id": "northstar-fictional"},
     ("environment", "modal"): {"workspace": "northstar-fictional", "app_name": "a13n-fictional"},
-    ("environment", "runloop"): {"organization": "northstar-fictional"},
     ("environment", "sprites"): {"organization": "northstar-fictional"},
     ("environment", "vercel"): {"team_id": "team_fictional", "project_id": "prj_fictional"},
 }

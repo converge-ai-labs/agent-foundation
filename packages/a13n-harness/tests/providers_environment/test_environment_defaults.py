@@ -14,7 +14,6 @@ from a13n_harness.providers.environment.boxd.shared import BoxdEnvironmentConfig
 from a13n_harness.providers.environment.direct_local.configuration import DirectLocalEnvironmentConfiguration
 from a13n_harness.providers.environment.direct_local.execution import DirectLocalExecution
 from a13n_harness.providers.environment.native.commands import NativeCommands
-from a13n_harness.providers.environment.runloop.shared import RunloopEnvironmentConfiguration
 from a13n_harness.providers.environment.sprites.shared import SpritesEnvironmentConfiguration
 from a13n_harness.providers.environment.vercel.shared import VercelEnvironmentConfiguration
 
@@ -70,7 +69,6 @@ async def test_local_defaults_override_unset_children_and_host_isolation(tmp_pat
     "model",
     [
         SpritesEnvironmentConfiguration,
-        RunloopEnvironmentConfiguration,
         VercelEnvironmentConfiguration,
         BoxdEnvironmentConfiguration,
     ],

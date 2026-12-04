@@ -23,7 +23,8 @@ from a13n_harness_ui.configuration.models import (
     StrictModel,
 )
 from a13n_harness_ui.configuration.setup import preview_setup, publish_setup
-from a13n_harness_ui.errors import EnvironmentLifecycleError, HarnessUiError
+from a13n_harness_ui.errors import CompositionError, EnvironmentLifecycleError, HarnessUiError
+from a13n_harness_ui.extensions import LOCAL_ENVD_ADAPTER_KEY
 from a13n_harness_ui.file_context import GitContextSource
 from a13n_harness_ui.model_accounts.api_keys import ApiKeyInput, ApiKeyStore
 from a13n_harness_ui.storage.objects import ObjectKind
@@ -130,6 +131,36 @@ async def test_startup_uses_loaded_configuration_instead_of_stale_accepted_snaps
         assert await store.objects.read(historical.ref) == historical
         assert await store.configurations.resources(source.source_digest)
     assert root.read_bytes() == original_yaml
+
+
+async def test_missing_environment_provider_rejects_candidate_on_reload_and_startup(tmp_path):
+    root = _write_configuration(tmp_path)
+    settings = _settings(tmp_path / "state").model_copy(update={"pricing_auto_update": False})
+    async with open_harness_ui_app(settings, configuration_path=root) as app:
+        accepted = await app.current_configuration()
+        assert accepted is not None
+        profile = tmp_path / "extensions/sandbox.yaml"
+        profile.parent.mkdir(exist_ok=True)
+        profile.write_text(
+            f'schema_version: "1"\nkind: environment_profile\nid: environment-custom\nname: Custom sandbox\n'
+            f"provider_key: absent_provider\nadapter_key: {LOCAL_ENVD_ADAPTER_KEY}\n"
+        )
+        assert await app.reload_configuration() == accepted
+        status = await app.status()
+        assert status.candidate_error_code == "environment_provider_missing"
+        assert status.accepted_generation_digest == accepted.source_digest
+
+    async with open_harness_ui_app(settings, configuration_path=root) as app:
+        status = await app.status()
+        assert status.candidate_error_code == "environment_provider_missing"
+        assert status.accepted_generation_digest == accepted.source_digest
+
+    fresh_settings = _settings(tmp_path / "fresh-state").model_copy(update={"pricing_auto_update": False})
+    with pytest.raises(CompositionError) as missing:
+        async with open_harness_ui_app(fresh_settings, configuration_path=root):
+            pytest.fail("Accepted an unregistered Environment Provider")
+    assert missing.value.code == "environment_provider_missing"
+    assert missing.value.details == {"provider_key": "absent_provider"}
 
 
 async def test_legacy_run_composition_reads_context_window_without_rewriting_object(tmp_path):

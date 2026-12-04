@@ -20,7 +20,7 @@ def test_invalid_acknowledgement_certainty_without_replay(body, method):
             calls.append(request.method)
             return httpx2.Response(200, content=body)
 
-        transport = NativeHTTP("runloop", "https://fixture.invalid", "fixture", 1)
+        transport = NativeHTTP("fixture", "https://fixture.invalid", "fixture", 1)
         await transport.client.aclose()
         transport.client = httpx2.AsyncClient(base_url="https://fixture.invalid", transport=httpx2.MockTransport(reply))
         try:

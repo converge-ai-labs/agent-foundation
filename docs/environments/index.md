@@ -26,7 +26,7 @@ Follow the [Environment quickstart](getting-started.md) to open a workspace, wri
 
 Environments offers two execution pathways:
 
-- **Native execution:** Uses backend-native file and shell APIs (`direct_local`, `docker`, `e2b`, `vercel`, `sprites`, `runloop`, `boxd`).
+- **Native execution:** Uses backend-native file and shell APIs (`direct_local`, `docker`, `e2b`, `vercel`, `sprites`, `boxd`).
 - **Envd execution:** Connects over the Environment Interaction Protocol (EIP) to `a13n-envd`—unlocking OS sandboxing, controlled network egress, desktop Computer Use, and live telemetry.
 
 | Provider         | Execution type | Backend mechanism                                               |
@@ -39,7 +39,6 @@ Environments offers two execution pathways:
 | `modal`          | Envd           | Runs inside a serverless Modal sandbox                          |
 | `vercel`         | Native / Envd  | Runs inside a Vercel Sandbox                                    |
 | `sprites`        | Native / Envd  | Runs inside a Fly.io Sprite                                     |
-| `runloop`        | Native         | Runs inside a Runloop Devbox                                    |
 | `boxd`           | Native         | Runs inside an isolated boxd VM                                 |
 | `http_envd`      | Envd           | Connects to an existing remote Envd daemon over HTTP(S)         |
 | `websocket_envd` | Envd           | Connects to an Envd daemon reverse-tunneled over WebSocket      |

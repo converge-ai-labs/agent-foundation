@@ -206,11 +206,6 @@ const curatedBrands: Record<string, Brand> = {
       "https://framerusercontent.com/images/cCvSUNbGejoZpWVg0tUGLSqxGC8.png",
     hosts: ["daytona.io", "app.daytona.io"],
   },
-  runloop: {
-    icon: "https://docs.runloop.ai/favicon.svg",
-    invertInDark: true,
-    hosts: ["runloop.ai", "platform.runloop.ai"],
-  },
   flyio: {
     icon: "https://fly.io/static/images/brand/brandmark.svg",
     aliases: ["fly", "fly.io", "sprites"],

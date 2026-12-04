@@ -631,7 +631,9 @@ async def _refusal(
     try:
         identity = provider_identity(runtime.registry, provider)
     except ServiceError as error:
-        return Fault("environment_provider_unavailable", error.message, "not_dispatched", permanent=True)
+        # A missing registration suspends dispatch without making preparation terminal.
+        registered = provider.type in runtime.registry.environments
+        return Fault("environment_provider_unavailable", error.message, "not_dispatched", permanent=registered)
     if environment.status in {"creating", "starting"} and not provider.enabled:
         return Fault("environment_provider_disabled", "The environment provider is disabled", "not_dispatched", True)
     if environment.handle is None:

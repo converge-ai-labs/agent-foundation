@@ -40,10 +40,6 @@ from a13n_harness.providers.environment.remote_envd.configuration import (
     RemoteEnvdEnvironmentConfiguration,
     WebSocketEnvdConnectionConfiguration,
 )
-from a13n_harness.providers.environment.runloop.provider import (
-    RunloopConnectionConfiguration,
-    RunloopEnvironmentConfiguration,
-)
 from a13n_harness.providers.environment.sprites.shared import (
     SpritesConnectionConfiguration,
     SpritesEnvironmentConfiguration,
@@ -181,7 +177,6 @@ ENVIRONMENT_CONFIGURATION_MODELS = (
     ModalEnvironmentConfiguration,
     VercelEnvironmentConfiguration,
     SpritesEnvironmentConfiguration,
-    RunloopEnvironmentConfiguration,
     BoxdEnvironmentConfiguration,
     RemoteEnvdEnvironmentConfiguration,
     HostLocalProviderConfiguration,
@@ -193,7 +188,6 @@ ENVIRONMENT_CONFIGURATION_MODELS = (
     ModalCredential,
     VercelConnectionConfiguration,
     SpritesConnectionConfiguration,
-    RunloopConnectionConfiguration,
     BoxdConnectionConfiguration,
     TokenCredential,
     HttpEnvdConnectionConfiguration,
@@ -226,10 +220,9 @@ Choose the execution column for a fixed-target Harness connector, or the managem
 | Modal | [ModalEnvironmentConfiguration](#modalenvironmentconfiguration) | [ModalRecipe](#modalrecipe) | [ModalConnectionConfiguration](#modalconnectionconfiguration) | [ModalCredential](#modalcredential) |
 | Vercel Sandbox | [VercelEnvironmentConfiguration](#vercelenvironmentconfiguration) | [VercelRecipe](#vercelrecipe) | [VercelConnectionConfiguration](#vercelconnectionconfiguration) | [TokenCredential](#tokencredential) |
 | Fly.io Sprites | [SpritesEnvironmentConfiguration](#spritesenvironmentconfiguration) | [SpritesRecipe](#spritesrecipe) | [SpritesConnectionConfiguration](#spritesconnectionconfiguration) | [TokenCredential](#tokencredential) |
-| Runloop | [RunloopEnvironmentConfiguration](#runloopenvironmentconfiguration) | [RunloopEnvironmentConfiguration](#runloopenvironmentconfiguration) | [RunloopConnectionConfiguration](#runloopconnectionconfiguration) | [TokenCredential](#tokencredential) |
 | boxd | [BoxdEnvironmentConfiguration](#boxdenvironmentconfiguration) | [BoxdEnvironmentConfiguration](#boxdenvironmentconfiguration) | [BoxdConnectionConfiguration](#boxdconnectionconfiguration) | [TokenCredential](#tokencredential) |
 
-Runloop and boxd use the same configuration model for execution and management; they have no separate Service desktop recipe.
+boxd uses the same configuration model for execution and management and has no separate Service desktop recipe.
 
 """
     emitted: set[str] = set()

@@ -29,7 +29,7 @@ For custom defaults or locally built images, see [workspace provisioning configu
 
 Add an environment provider under **Workspace settings → Providers → Environment** (requires workspace `write` permission):
 
-1. Choose a runtime (Docker, E2B, Daytona, Modal, Vercel, Sprites, Runloop, boxd, or Local) and enter its credentials.
+1. Choose a runtime (Docker, E2B, Daytona, Modal, Vercel, Sprites, boxd, or Local) and enter its credentials.
 2. Save and leave the provider enabled.
 3. For Docker, click **Test connection** to verify Engine access.
 

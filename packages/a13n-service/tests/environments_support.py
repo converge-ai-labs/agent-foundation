@@ -339,6 +339,21 @@ async def new_thread(env: SimpleNamespace, text: str, **fields: object) -> httpx
     )
 
 
+async def expiring_template(env: SimpleNamespace, **provider: object) -> str:
+    """A template of the expiring type, on its own provider."""
+    created = await env.client.post(
+        f"{env.api}/environment-providers",
+        json={"type": "expiring", "name": "Expiring", **provider},
+    )
+    assert created.status_code == 201, created.text
+    template = await env.client.post(
+        f"{env.api}/environment-templates",
+        json={"name": "Expiring", "provider_id": created.json()["id"]},
+    )
+    assert template.status_code == 201, template.text
+    return template.json()["id"]
+
+
 async def reserve(env: SimpleNamespace, template_id: str, **fields: object) -> dict:
     """A managed sandbox reserved from a template, in `creating` until maintenance creates it."""
     response = await env.client.post(f"{env.api}/environments", json={"template_id": template_id, **fields})

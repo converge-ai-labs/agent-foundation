@@ -23,7 +23,6 @@ const cloudServices = new Set([
   "e2b",
   "daytona",
   "modal",
-  "runloop",
   "sprites",
   "vercel",
 ]);

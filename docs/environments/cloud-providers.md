@@ -1,14 +1,14 @@
 ---
 title: Cloud Provider setup and limits
 sidebarTitle: Cloud Providers
-description: Configure E2B, Daytona, Modal, Vercel, Sprites, Runloop, and boxd cloud sandboxes with native or Envd execution paths and custom desktop images.
+description: Configure E2B, Daytona, Modal, Vercel, Sprites, and boxd cloud sandboxes with native or Envd execution paths and custom desktop images.
 ---
 
 Choose a cloud backend in the [Environment overview](index.md#choose-a-backend), manage input ownership via [Configuration](configuration.md), and persist returned targets via [Lifecycle](lifecycle.md).
 
 ## Cloud Providers
 
-Daytona and Modal run through Envd; E2B, Vercel, and Sprites support both Native Files & Shell and Envd; Runloop and boxd provide Native Files & Shell only. Store API keys in your credential store and keep recipes and saved `EnvironmentState` free of secrets:
+Daytona and Modal run through Envd; E2B, Vercel, and Sprites support both Native Files & Shell and Envd; boxd provides Native Files & Shell only. Store API keys in your credential store and keep recipes and saved `EnvironmentState` free of secrets:
 
 | Provider       | Backend settings                                                                 | Credential fields          | Common recipe settings                                                                                              |
 | -------------- | -------------------------------------------------------------------------------- | -------------------------- | ------------------------------------------------------------------------------------------------------------------- |
@@ -17,7 +17,6 @@ Daytona and Modal run through Envd; E2B, Vercel, and Sprites support both Native
 | Modal          | optional `workspace`, `app_name` (`a13n-sandboxes`), `environment_name` (`main`) | `token_id`, `token_secret` | `image` (`"auto"` or image ID), `desktop`, `desktop_assistance`, `cpu`, `memory` (MiB), `timeout_seconds`           |
 | Vercel Sandbox | `team_id`, `project_id`                                                          | `api_key` (access token)   | `execution`, `snapshot` (`"auto"` or ID), `desktop`, `runtime`, `vcpus`, `timeout_seconds`                          |
 | Fly.io Sprites | `organization`                                                                   | `api_key` (Sprites token)  | `region`, `execution`, `desktop`                                                                                    |
-| Runloop        | `organization`                                                                   | `api_key`                  | `blueprint_id`, `resource_size`, `idle_timeout_seconds`                                                             |
 | boxd           | `region` (`fra` or `nyc`), optional `organization`                               | `api_key`                  | `size` (`1x4`–`8x32`), `volumes`, `from_snapshot`, `auto_suspend_timeout_seconds`, `auto_hibernate_timeout_seconds` |
 
 ### Reconnection and lifecycle
@@ -31,7 +30,6 @@ Create or start a target through management, persist the returned `EnvironmentSt
 | Modal          | Filesystem snapshot on stop; `start()` creates new sandbox | No               | Max 24h running TTL; snapshots have no expiry and are cleaned up on resume/destroy       |
 | Vercel Sandbox | Named native stop/resume preserves disk                    | No               | Bounded session timeout renewed up to total limit; stop snapshots do not expire          |
 | Fly.io Sprites | No explicit `stop()`; idle Sprites auto-sleep and wake     | Not promised     | Durable disk survives sleep; destroy explicitly when done                                |
-| Runloop        | Native suspend/resume preserves disk                       | No               | Idle policy suspends Devbox; keepalive extends active intervals                          |
 | boxd           | Native hibernate/wake preserves disk and RAM               | Yes              | No hard expiry; optional `auto_hibernate_timeout_seconds` stops until explicit `start()` |
 
 ### E2B runtime
@@ -100,10 +98,6 @@ Use `execution: "native"` (`/vercel/sandbox`) for Native Files & Shell, or `{"ex
 
 Sprites defaults to `/home/sprite` for Native execution, or installs headless Envd when `execution="envd_http"` (`desktop=false`). Enable Desktop in Service for [automatic Sprites desktops](../a13n-service/computer-use.md#automatic-sprites-desktops). Sprites sleep automatically when idle and wake on execution—do not call `stop()`.
 
-### Runloop
-
-Runloop Devboxes run Native Files & Shell at `/home/user` with guest `python3` and idle suspension managed via `idle_timeout_seconds`.
-
 ### boxd
 
 Each Environment provisions an isolated [boxd](https://boxd.sh?ref=agent-foundation) VM at `/home/boxd` (`pip install a13n-harness[boxd]`, API key via `boxd auth keys create <name>`). `stop()` hibernates disk, memory, and processes; `start()` wakes the machine.
@@ -137,4 +131,4 @@ A13N_TEST_CLOUD_PROVIDERS=daytona make test \
   PYTHON_TEST_DIRS=packages/a13n-service/tests/environment_providers/test_cloud_live.py
 ```
 
-Vendor SDK docs: [E2B](https://e2b.dev/docs), [Daytona](https://www.daytona.io/docs/en/python-sdk/async/async-sandbox/), [Modal](https://modal.com/docs/guide/sandbox-snapshots), [Vercel Sandbox](https://github.com/vercel/sandbox), [Sprites](https://docs.sprites.dev/api/dev-latest/exec/), [Runloop](https://runloopai.github.io/api-client-python/sdk/async/devbox.html), and [boxd](https://docs.boxd.sh/reference/python-sdk?ref=agent-foundation).
+Vendor SDK docs: [E2B](https://e2b.dev/docs), [Daytona](https://www.daytona.io/docs/en/python-sdk/async/async-sandbox/), [Modal](https://modal.com/docs/guide/sandbox-snapshots), [Vercel Sandbox](https://github.com/vercel/sandbox), [Sprites](https://docs.sprites.dev/api/dev-latest/exec/), and [boxd](https://docs.boxd.sh/reference/python-sdk?ref=agent-foundation).

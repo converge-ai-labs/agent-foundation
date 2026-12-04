@@ -1,14 +1,14 @@
 ---
 title: 云端环境提供方配置与限制
 sidebarTitle: 云端提供方
-description: 配置 E2B、Daytona、Modal、Vercel、Sprites、Runloop 与 boxd 云沙箱，选择原生或 Envd 执行路径并构建自定义桌面镜像。
+description: 配置 E2B、Daytona、Modal、Vercel、Sprites 与 boxd 云沙箱，选择原生或 Envd 执行路径并构建自定义桌面镜像。
 ---
 
 请先在[环境总览](index.md#choose-a-backend)中选择云端后端，结合[环境配置](configuration.md)管理输入归属，并按[环境生命周期](lifecycle.md)持久化运行状态。
 
 ## 云端提供方概览
 
-Daytona 与 Modal 统一通过 Envd 执行；E2B、Vercel 与 Sprites 同时支持原生文件/Shell 路径与显式 Envd 路径；Runloop 与 boxd 仅提供原生文件与 Shell。请将 API 密钥保存在凭据存储中，确保配方（Recipe）与 `EnvironmentState` 不含敏感密钥：
+Daytona 与 Modal 统一通过 Envd 执行；E2B、Vercel 与 Sprites 同时支持原生文件/Shell 路径与显式 Envd 路径；boxd 仅提供原生文件与 Shell。请将 API 密钥保存在凭据存储中，确保配方（Recipe）与 `EnvironmentState` 不含敏感密钥：
 
 | 提供方         | 后端连接配置                                                                   | 凭据字段                   | 常用配方参数                                                                                                         |
 | -------------- | ------------------------------------------------------------------------------ | -------------------------- | -------------------------------------------------------------------------------------------------------------------- |
@@ -17,7 +17,6 @@ Daytona 与 Modal 统一通过 Envd 执行；E2B、Vercel 与 Sprites 同时支�
 | Modal          | 可选 `workspace`、`app_name`（`a13n-sandboxes`）、`environment_name`（`main`） | `token_id`、`token_secret` | `image`（`"auto"` 或镜像 ID）、`desktop`、`desktop_assistance`、`cpu`、`memory`（MiB）、`timeout_seconds`            |
 | Vercel Sandbox | `team_id`、`project_id`                                                        | `api_key`（访问令牌）      | `execution`、`snapshot`（`"auto"` 或 ID）、`desktop`、`runtime`、`vcpus`、`timeout_seconds`                          |
 | Fly.io Sprites | `organization`                                                                 | `api_key`（Sprites 令牌）  | `region`、`execution`、`desktop`                                                                                     |
-| Runloop        | `organization`                                                                 | `api_key`                  | `blueprint_id`、`resource_size`、`idle_timeout_seconds`                                                              |
 | boxd           | `region`（`fra` 或 `nyc`）、可选 `organization`                                | `api_key`                  | `size`（`1x4`–`8x32`）、`volumes`、`from_snapshot`、`auto_suspend_timeout_seconds`、`auto_hibernate_timeout_seconds` |
 
 ### 重连与生命周期
@@ -31,7 +30,6 @@ Daytona 与 Modal 统一通过 Envd 执行；E2B、Vercel 与 Sprites 同时支�
 | Modal          | 停止时创建文件系统快照；`start()` 从快照拉起新沙箱 | 否       | 单次运行最长 24 小时；停止快照不过期，成功恢复或销毁后自动清理                 |
 | Vercel Sandbox | 具名原生停止/恢复并保留文件系统                    | 否       | 会话超时可在上限内续期；原生停止快照不过期                                     |
 | Fly.io Sprites | 无显式 `stop()`；空闲自动休眠并在执行时唤醒        | 不保证   | 持久化磁盘跨休眠保留；不再使用时显式销毁                                       |
-| Runloop        | 原生挂起/恢复并保留磁盘                            | 否       | 按空闲策略挂起 Devbox；保活用于刷新活跃空闲窗口                                |
 | boxd           | 原生休眠（Hibernate）/唤醒，保留磁盘与内存         | 是       | 无硬性过期；配置 `auto_hibernate_timeout_seconds` 后休眠直至显式调用 `start()` |
 
 ### E2B 运行时
@@ -100,10 +98,6 @@ uv run --locked python examples/environment-provider/modal_desktop_image.py \
 
 Sprites 原生执行默认根目录为 `/home/sprite`；配置 `execution="envd_http"`（`desktop=false`）可安装无头 Envd，开启 Desktop 则由 Service [自动安装桌面环境](../a13n-service/computer-use.md#automatic-sprites-desktops)。Sprites 空闲时自动休眠并在执行时唤醒，请勿调用显式 `stop()`。
 
-### Runloop
-
-Runloop Devbox 在 `/home/user` 下结合客体机 `python3` 提供原生文件与 Shell，并通过 `idle_timeout_seconds` 管理空闲挂起。
-
 ### boxd
 
 每个环境分配一台网络隔离的 [boxd](https://boxd.sh?ref=agent-foundation) 虚拟机，默认目录为 `/home/boxd`（安装 `a13n-harness[boxd]`，通过 `boxd auth keys create <name>` 创建密钥）。`stop()` 会连同内存与进程一起休眠，`start()` 唤醒恢复。
@@ -137,4 +131,4 @@ A13N_TEST_CLOUD_PROVIDERS=daytona make test \
   PYTHON_TEST_DIRS=packages/a13n-service/tests/environment_providers/test_cloud_live.py
 ```
 
-上游 SDK 参考：[E2B](https://e2b.dev/docs)、[Daytona](https://www.daytona.io/docs/en/python-sdk/async/async-sandbox/)、[Modal](https://modal.com/docs/guide/sandbox-snapshots)、[Vercel Sandbox](https://github.com/vercel/sandbox)、[Sprites](https://docs.sprites.dev/api/dev-latest/exec/)、[Runloop](https://runloopai.github.io/api-client-python/sdk/async/devbox.html) 与 [boxd](https://docs.boxd.sh/reference/python-sdk?ref=agent-foundation)。
+上游 SDK 参考：[E2B](https://e2b.dev/docs)、[Daytona](https://www.daytona.io/docs/en/python-sdk/async/async-sandbox/)、[Modal](https://modal.com/docs/guide/sandbox-snapshots)、[Vercel Sandbox](https://github.com/vercel/sandbox)、[Sprites](https://docs.sprites.dev/api/dev-latest/exec/) 与 [boxd](https://docs.boxd.sh/reference/python-sdk?ref=agent-foundation)。

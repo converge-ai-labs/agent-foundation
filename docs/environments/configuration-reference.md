@@ -13,18 +13,17 @@ These tables are generated from the selected built-in models in `scripts/docs/re
 
 Choose the execution column for a fixed-target Harness connector, or the management column for a Service template. A Service recipe's automatic image or snapshot is resolved before execution. See [cloud setup and limits](cloud-providers.md) for preparation and valid desktop combinations.
 
-| Provider       | Harness execution                                                   | Service management                                                  | Account                                                           | Credential                          |
-| -------------- | ------------------------------------------------------------------- | ------------------------------------------------------------------- | ----------------------------------------------------------------- | ----------------------------------- |
-| Docker         | [DockerEnvironmentConfiguration](#dockerenvironmentconfiguration)   | [DockerRecipe](#dockerrecipe)                                       | [DockerConnectionConfiguration](#dockerconnectionconfiguration)   | Engine authentication               |
-| E2B            | [E2BEnvironmentConfiguration](#e2benvironmentconfiguration)         | [E2BRecipe](#e2brecipe)                                             | [E2BConnectionConfiguration](#e2bconnectionconfiguration)         | [E2BCredential](#e2bcredential)     |
-| Daytona        | [DaytonaEnvironmentConfiguration](#daytonaenvironmentconfiguration) | [DaytonaRecipe](#daytonarecipe)                                     | [DaytonaConnectionConfiguration](#daytonaconnectionconfiguration) | [TokenCredential](#tokencredential) |
-| Modal          | [ModalEnvironmentConfiguration](#modalenvironmentconfiguration)     | [ModalRecipe](#modalrecipe)                                         | [ModalConnectionConfiguration](#modalconnectionconfiguration)     | [ModalCredential](#modalcredential) |
-| Vercel Sandbox | [VercelEnvironmentConfiguration](#vercelenvironmentconfiguration)   | [VercelRecipe](#vercelrecipe)                                       | [VercelConnectionConfiguration](#vercelconnectionconfiguration)   | [TokenCredential](#tokencredential) |
-| Fly.io Sprites | [SpritesEnvironmentConfiguration](#spritesenvironmentconfiguration) | [SpritesRecipe](#spritesrecipe)                                     | [SpritesConnectionConfiguration](#spritesconnectionconfiguration) | [TokenCredential](#tokencredential) |
-| Runloop        | [RunloopEnvironmentConfiguration](#runloopenvironmentconfiguration) | [RunloopEnvironmentConfiguration](#runloopenvironmentconfiguration) | [RunloopConnectionConfiguration](#runloopconnectionconfiguration) | [TokenCredential](#tokencredential) |
-| boxd           | [BoxdEnvironmentConfiguration](#boxdenvironmentconfiguration)       | [BoxdEnvironmentConfiguration](#boxdenvironmentconfiguration)       | [BoxdConnectionConfiguration](#boxdconnectionconfiguration)       | [TokenCredential](#tokencredential) |
+| Provider       | Harness execution                                                   | Service management                                            | Account                                                           | Credential                          |
+| -------------- | ------------------------------------------------------------------- | ------------------------------------------------------------- | ----------------------------------------------------------------- | ----------------------------------- |
+| Docker         | [DockerEnvironmentConfiguration](#dockerenvironmentconfiguration)   | [DockerRecipe](#dockerrecipe)                                 | [DockerConnectionConfiguration](#dockerconnectionconfiguration)   | Engine authentication               |
+| E2B            | [E2BEnvironmentConfiguration](#e2benvironmentconfiguration)         | [E2BRecipe](#e2brecipe)                                       | [E2BConnectionConfiguration](#e2bconnectionconfiguration)         | [E2BCredential](#e2bcredential)     |
+| Daytona        | [DaytonaEnvironmentConfiguration](#daytonaenvironmentconfiguration) | [DaytonaRecipe](#daytonarecipe)                               | [DaytonaConnectionConfiguration](#daytonaconnectionconfiguration) | [TokenCredential](#tokencredential) |
+| Modal          | [ModalEnvironmentConfiguration](#modalenvironmentconfiguration)     | [ModalRecipe](#modalrecipe)                                   | [ModalConnectionConfiguration](#modalconnectionconfiguration)     | [ModalCredential](#modalcredential) |
+| Vercel Sandbox | [VercelEnvironmentConfiguration](#vercelenvironmentconfiguration)   | [VercelRecipe](#vercelrecipe)                                 | [VercelConnectionConfiguration](#vercelconnectionconfiguration)   | [TokenCredential](#tokencredential) |
+| Fly.io Sprites | [SpritesEnvironmentConfiguration](#spritesenvironmentconfiguration) | [SpritesRecipe](#spritesrecipe)                               | [SpritesConnectionConfiguration](#spritesconnectionconfiguration) | [TokenCredential](#tokencredential) |
+| boxd           | [BoxdEnvironmentConfiguration](#boxdenvironmentconfiguration)       | [BoxdEnvironmentConfiguration](#boxdenvironmentconfiguration) | [BoxdConnectionConfiguration](#boxdconnectionconfiguration)       | [TokenCredential](#tokencredential) |
 
-Runloop and boxd use the same configuration model for execution and management; they have no separate Service desktop recipe.
+boxd uses the same configuration model for execution and management and has no separate Service desktop recipe.
 
 ## `DirectLocalEnvironmentConfiguration`
 
@@ -598,23 +597,6 @@ Optional outer-daemon sampling; independent of Session execution policy.
 | `execution`               | false    | "native", "envd_http", "envd_ws" | default="native"                                       |
 | `desktop`                 | false    | boolean                          | default=false                                          |
 
-## `RunloopEnvironmentConfiguration`
-
-| Field                     | Required | Type / choices                                   | Constraints and default                                |
-| ------------------------- | -------- | ------------------------------------------------ | ------------------------------------------------------ |
-| `environment`             | false    | EnvironmentVariables                             | —; default from model factory                          |
-| `envd`                    | false    | EnvdSettings                                     | —; default from model factory                          |
-| `root`                    | false    | string                                           | default="/home/user"                                   |
-| `python`                  | false    | string                                           | default="python3"                                      |
-| `shell`                   | false    | string                                           | default="/bin/bash"                                    |
-| `request_timeout_seconds` | false    | number                                           | maximum=600; exclusiveMinimum=0; default=120           |
-| `max_file_bytes`          | false    | integer                                          | maximum=67108864; exclusiveMinimum=0; default=16777216 |
-| `max_query_entries`       | false    | integer                                          | maximum=100000; exclusiveMinimum=0; default=10000      |
-| `max_output_bytes`        | false    | integer                                          | maximum=16777216; exclusiveMinimum=0; default=1048576  |
-| `blueprint_id`            | false    | string or null                                   | maxLength=128; default=null                            |
-| `resource_size`           | false    | "X_SMALL", "SMALL", "MEDIUM", "LARGE", "X_LARGE" | default="SMALL"                                        |
-| `idle_timeout_seconds`    | false    | integer                                          | minimum=300; maximum=172800; default=3600              |
-
 ## `BoxdEnvironmentConfiguration`
 
 | Field                            | Required | Type / choices                       | Constraints and default                                |
@@ -716,12 +698,6 @@ Optional outer-daemon sampling; independent of Session execution policy.
 | `project_id` | true     | string         | minLength=1; maxLength=128 |
 
 ## `SpritesConnectionConfiguration`
-
-| Field          | Required | Type / choices | Constraints and default    |
-| -------------- | -------- | -------------- | -------------------------- |
-| `organization` | true     | string         | minLength=1; maxLength=128 |
-
-## `RunloopConnectionConfiguration`
 
 | Field          | Required | Type / choices | Constraints and default    |
 | -------------- | -------- | -------------- | -------------------------- |

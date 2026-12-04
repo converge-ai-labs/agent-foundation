@@ -3369,7 +3369,7 @@ def create_webui(
                 "https://cdn.simpleicons.org https://deepwiki.com https://composio.dev "
                 "https://parallel.ai https://serpapi.com https://www.tinyfish.ai https://specstream.ai "
                 "https://e2b.dev https://modal.com https://framerusercontent.com "
-                f"https://docs.runloop.ai https://fly.io {model_logo_origins}; media-src 'self' blob:; "
+                f"https://fly.io {model_logo_origins}; media-src 'self' blob:; "
                 "style-src 'self' 'unsafe-inline'; "
                 # The bundled Mermaid renderer is loaded in an opaque sandboxed iframe.
                 f"script-src 'self'{script_hash}; frame-ancestors 'none'; base-uri 'none'; frame-src 'self'"

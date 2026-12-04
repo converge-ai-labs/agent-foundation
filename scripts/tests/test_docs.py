@@ -211,7 +211,7 @@ def test_service_generated_references_match_current_definitions() -> None:
         "ModalEnvironmentConfiguration",
         "VercelEnvironmentConfiguration",
         "SpritesEnvironmentConfiguration",
-        "RunloopEnvironmentConfiguration",
+        "BoxdEnvironmentConfiguration",
     ):
         assert f"## `{model}`" in environment_reference
 
