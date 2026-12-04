@@ -12,12 +12,17 @@ import { createPortal } from "react-dom";
 import {
   Button,
   FileTypeIcon,
+  Popover,
+  PopoverPopup,
+  PopoverTitle,
+  PopoverTrigger,
   Tooltip,
   TooltipTrigger,
   TooltipPopup,
 } from "a13n-ui";
 import {
   ArrowClockwise,
+  DotsThree,
   DownloadSimple,
   MagnifyingGlass,
   ArrowBendDownLeft,
@@ -25,15 +30,18 @@ import {
 import { result } from "../transport/client";
 import { useTransport } from "../transport/context";
 import { SourceEditor } from "../configuration/editor";
-import type {
-  EditorCursor,
-  SourceEditorHandle,
-} from "../configuration/editor-view";
+import type { SourceEditorHandle } from "../configuration/editor-view";
 import { ErrorNotice } from "../shell/ui";
 import { DebugOnly } from "../shell/debug";
 import { MessageText } from "../conversations/message-text";
-import { basename, FileBuffer, FileBuffers, type LineRange } from "./buffer";
-import { CaptureContext } from "./capture";
+import {
+  basename,
+  FileBuffer,
+  FileBuffers,
+  supportsLineRanges,
+} from "./buffer";
+import { canCaptureThread, CaptureAction } from "./capture";
+import { SelectionTooltip, useSelectionTooltip } from "./selection-tooltip";
 import { DocumentPreview } from "./document-preview";
 import {
   documentKind,
@@ -47,8 +55,11 @@ import { modifierLabel } from "../platform";
 import { isFindShortcut } from "../platform/find-shortcut";
 import styles from "./native.module.css";
 
+const MAX_CAPTURE_BYTES = 10 * 1024 * 1024;
+
 type FileViewProps = {
   toolbarHost?: HTMLDivElement | null;
+  detailsHost?: HTMLDivElement | null;
   path: string;
   threadId?: string;
   open: (path: string) => void;
@@ -88,6 +99,7 @@ function editorLineForGitLine(text: string, target: number) {
 
 function FileContent({
   toolbarHost,
+  detailsHost,
   path,
   threadId,
   open,
@@ -101,11 +113,11 @@ function FileContent({
   const [wrap, setWrap] = useState(() => /\.(?:md|markdown|txt)$/i.test(path));
   const editor = useRef<SourceEditorHandle>(null);
   const preview = useRef<HTMLElement>(null);
-  const [cursor, setCursor] = useState<EditorCursor>();
+  const [editorReady, setEditorReady] = useState(false);
   const [imageAttempt, setImageAttempt] = useState(0);
   const [chosenMode, setMode] = useState<"preview" | "text">();
   const [textOpened, setTextOpened] = useState(false);
-  const [selection, setSelection] = useState<LineRange>();
+  const [captureError, setCaptureError] = useState<unknown>(null);
   useEffect(() => {
     if (lineJump) {
       setMode("text");
@@ -158,7 +170,6 @@ function FileContent({
     [lineJump, text],
   );
   const hasContent = !!buffer;
-  const editorReady = cursor !== undefined;
   useLayoutEffect(() => {
     const element = preview.current;
     const stage = element?.parentElement;
@@ -169,21 +180,34 @@ function FileContent({
     if (active === element.ownerDocument.body || active === stage)
       (editorReady ? element : stage).focus({ preventScroll: true });
   }, [hasContent, editorReady]);
-  if (!buffer)
-    return (
-      <>
-        <ErrorNotice error={read.error} retry={() => void read.refetch()} />
-        {read.isPending && <span hidden data-file-pending="" />}
-      </>
-    );
-  const symlink = buffer.observed.resolved_path !== path;
+  const observed = buffer?.observed;
+  const isText = observed?.presentation === "text";
+  const markdown = isText && /\.(?:md|markdown)$/i.test(path);
+  const svg = observed?.media_type === "image/svg+xml";
+  const media =
+    observed && (svg ? "image" : !isText ? mediaKind(observed.media_type) : null);
+  const mode =
+    chosenMode ?? ((markdown || svg) && !lineJump ? "preview" : "text");
+  const captureSource = observed && {
+    file: { ...observed, entry: { ...observed.entry, path } },
+  };
+  const captureTooLarge =
+    observed != null && observed.entry.size > MAX_CAPTURE_BYTES;
+  const captureDisabled = read.isFetching || !!read.error || captureTooLarge;
+  const selection = useSelectionTooltip({
+    enabled:
+      canCaptureThread(threadId) &&
+      isText &&
+      supportsLineRanges(observed.text ?? ""),
+  });
   const download = async () => {
+    if (!observed) return;
     setError(null);
     try {
       const access = await fileTransfer(
         transport,
         path,
-        buffer.observed.entry.revision,
+        observed.entry.revision,
         "attachment",
       );
       downloadFile(access.url);
@@ -191,26 +215,55 @@ function FileContent({
       setError(failure);
     }
   };
-  const isText = buffer.observed.presentation === "text";
-  const markdown = isText && /\.(?:md|markdown)$/i.test(path);
-  const unsupported = unavailablePreview(buffer.observed.resolved_path);
-  const svg = buffer.observed.media_type === "image/svg+xml";
-  const mode =
-    chosenMode ?? ((markdown || svg) && !lineJump ? "preview" : "text");
-  const document = documentKind(buffer.observed.resolved_path);
-  const media = svg
-    ? "image"
-    : !isText
-      ? mediaKind(buffer.observed.media_type)
-      : null;
   const refreshContent = async () => {
-    const revision = buffer.observed.entry.revision;
+    const revision = observed?.entry.revision;
     const next = await read.refetch();
     // A changed revision already replaces the preview; an unchanged one must
     // still allow retrying a failed fetch or decode.
     if (next.isSuccess && next.data.entry.revision === revision)
       setImageAttempt((value) => value + 1);
   };
+  const fileDetails = (
+    <Popover>
+      <PopoverTrigger
+        render={
+          <Button variant="ghost" size="icon-sm" disabled={!observed} />
+        }
+        aria-label={t("File details")}
+        title={t("File details")}
+      >
+        <DotsThree />
+      </PopoverTrigger>
+      {observed && (
+        <PopoverPopup align="end" className={styles.fileDetailsCard}>
+          <PopoverTitle>{t("File details")}</PopoverTitle>
+          <p className={styles.fileDetailsPath}>{path}</p>
+          <p>
+            {t("{{size}} bytes - {{type}}", {
+              size: observed.entry.size.toLocaleString(),
+              type:
+                media ??
+                (observed.presentation ?? "binary").replace("_", " "),
+            })}
+          </p>
+          {observed.resolved_path !== path && (
+            <p className={styles.fileDetailsPath}>
+              {t("Resolved path: {{path}}", {
+                path: observed.resolved_path,
+              })}
+            </p>
+          )}
+          <DebugOnly>
+            <p>
+              {t("Server file - version {{revision}}", {
+                revision: observed.entry.revision,
+              })}
+            </p>
+          </DebugOnly>
+        </PopoverPopup>
+      )}
+    </Popover>
+  );
   const toolbar = (
     <div className={styles.fileToolbar}>
       <div className={styles.actions} aria-label={t("File actions")}>
@@ -267,10 +320,24 @@ function FileContent({
           aria-label={t("Download")}
           title={t("Download file")}
           onClick={() => void download()}
-          disabled={read.isFetching || !!read.error}
+          disabled={!observed || read.isFetching || !!read.error}
         >
           <DownloadSimple />
         </Button>
+        <CaptureAction
+          source={captureSource}
+          threadId={threadId}
+          disabled={captureDisabled}
+          iconOnly
+          label={t("Add full file to chat")}
+          title={
+            captureTooLarge
+              ? t("An attachment exceeds 10 MiB.")
+              : t("Add full file to chat")
+          }
+          onError={setCaptureError}
+        />
+        {!detailsHost && fileDetails}
       </div>
       {isText && (markdown || svg) && (
         <div className={styles.viewControls} aria-label={t("File view")}>
@@ -278,7 +345,10 @@ function FileContent({
             variant={mode === "preview" ? "secondary" : "ghost"}
             size="sm"
             aria-pressed={mode === "preview"}
-            onClick={() => setMode("preview")}
+            onClick={() => {
+              selection.dismiss();
+              setMode("preview");
+            }}
           >
             {t("Preview")}
           </Button>
@@ -297,6 +367,28 @@ function FileContent({
       )}
     </div>
   );
+  const actions = (
+    <>
+      {toolbarHost ? createPortal(toolbar, toolbarHost) : toolbar}
+      {detailsHost ? createPortal(fileDetails, detailsHost) : null}
+    </>
+  );
+  if (!buffer || !observed)
+    return (
+      <>
+        {actions}
+        <div className={styles.fileNotices}>
+          <ErrorNotice error={read.error} retry={() => void read.refetch()} />
+        </div>
+        {read.isPending && <span hidden data-file-pending="" />}
+      </>
+    );
+
+  const symlink = observed.resolved_path !== path;
+  const unsupported = unavailablePreview(observed.resolved_path);
+  const document = documentKind(observed.resolved_path);
+  const showEditor = isText && (textOpened || mode === "text") && !unsupported;
+  const range = selection.popup?.tooltip.range;
   return (
     <section
       ref={preview}
@@ -318,189 +410,138 @@ function FileContent({
         editor.current.find();
       }}
     >
-      {symlink && (
-        <div className={styles.notice}>
-          {t("Resolved path: {{path}}", {
-            path: buffer.observed.resolved_path,
-          })}
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => open(buffer.observed.resolved_path)}
-          >
-            {t("Open target")}
-          </Button>
-        </div>
-      )}
-      {toolbarHost ? createPortal(toolbar, toolbarHost) : toolbar}
-      <ErrorNotice
-        errors={[error, read.error]}
-        retry={() => void read.refetch()}
-      />
-      {unsupported ||
-      (!media && !document && buffer.observed.presentation === "binary") ? (
-        <div className={styles.unsupportedPreview} role="status">
-          <span className={styles.previewFileMark}>
-            <FileTypeIcon name={path} size={26} />
-          </span>
-          <strong>{t("Preview not supported")}</strong>
-          <span>{t("Download the original to open it in another app.")}</span>
-        </div>
-      ) : isText ? (
-        <>
-          {mode === "preview" && markdown && (
-            <article
-              className={styles.markdownPreview}
-              aria-label={t("Markdown preview")}
+      {actions}
+      <div className={styles.fileNotices}>
+        {symlink && (
+          <div className={styles.notice}>
+            {t("Resolved path: {{path}}", {
+              path: observed.resolved_path,
+            })}
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => open(observed.resolved_path)}
             >
-              <MessageText text={buffer.observed.text ?? ""} />
-            </article>
-          )}
-          {mode === "preview" && svg && (
-            <FileMedia
-              key={buffer.observed.entry.revision + imageAttempt}
-              kind="image"
-              svg={true}
-              svgText={buffer.observed.text ?? ""}
-              path={path}
-              revision={buffer.observed.entry.revision}
-              retry={() => void refreshContent()}
-            />
-          )}
-          {(textOpened || mode === "text") && (
-            <div className={styles.editor} hidden={mode !== "text"}>
-              <SourceEditor
-                ref={editor}
-                onCursor={setCursor}
-                value={buffer.observed.text ?? ""}
-                language="plain"
-                filename={path}
-                lineJump={editorJump}
-                wrap={wrap}
-                position={buffer.position}
-                onPosition={(position) => {
-                  buffer.position = position;
-                }}
-                label={t("File text: {{path}}", { path })}
-                fill
-                readOnly
-                onSelection={setSelection}
+              {t("Open target")}
+            </Button>
+          </div>
+        )}
+        <ErrorNotice
+          errors={[error, read.error]}
+          retry={() => void read.refetch()}
+        />
+        <ErrorNotice inline error={captureError} />
+      </div>
+      <div
+        className={styles.filePreview}
+        hidden={showEditor && mode === "text"}
+      >
+        {unsupported ||
+        (!media && !document && observed.presentation === "binary") ? (
+          <div className={styles.unsupportedPreview} role="status">
+            <span className={styles.previewFileMark}>
+              <FileTypeIcon name={path} size={26} />
+            </span>
+            <strong>{t("Preview not supported")}</strong>
+            <span>{t("Download the original to open it in another app.")}</span>
+          </div>
+        ) : isText ? (
+          <>
+            {mode === "preview" && markdown && (
+              <article
+                className={styles.markdownPreview}
+                aria-label={t("Markdown preview")}
+              >
+                <MessageText text={observed.text ?? ""} />
+              </article>
+            )}
+            {mode === "preview" && svg && (
+              <FileMedia
+                key={observed.entry.revision + imageAttempt}
+                kind="image"
+                svg={true}
+                svgText={observed.text ?? ""}
+                path={path}
+                revision={observed.entry.revision}
+                retry={() => void refreshContent()}
               />
+            )}
+          </>
+        ) : document ? (
+          observed.entry.size <= documentLimit ? (
+            <DocumentPreview
+              key={path + observed.entry.revision + imageAttempt}
+              path={path}
+              revision={observed.entry.revision}
+              kind={document}
+            />
+          ) : (
+            <p>{t("Document exceeds the 16 MiB preview limit.")}</p>
+          )
+        ) : media ? (
+          media !== "image" || observed.entry.size <= MAX_MEDIA_BYTES ? (
+            <FileMedia
+              key={`${path}:${observed.entry.revision}:${imageAttempt}`}
+              path={path}
+              revision={observed.entry.revision}
+              retry={() => void refreshContent()}
+              kind={media}
+              svg={svg}
+            />
+          ) : (
+            <div className={styles.empty}>
+              <h3>{t("Image exceeds the preview limit")}</h3>
+              <p>
+                {t(
+                  "Image too large to preview. Download it to view. The preview limit is 10 MiB.",
+                )}
+              </p>
             </div>
-          )}
-        </>
-      ) : document ? (
-        buffer.observed.entry.size <= documentLimit ? (
-          <DocumentPreview
-            key={path + buffer.observed.entry.revision + imageAttempt}
-            path={path}
-            revision={buffer.observed.entry.revision}
-            kind={document}
-          />
-        ) : (
-          <p>{t("Document exceeds the 16 MiB preview limit.")}</p>
-        )
-      ) : media ? (
-        media !== "image" || buffer.observed.entry.size <= MAX_MEDIA_BYTES ? (
-          <FileMedia
-            key={`${path}:${buffer.observed.entry.revision}:${imageAttempt}`}
-            path={path}
-            revision={buffer.observed.entry.revision}
-            retry={() => void refreshContent()}
-            kind={media}
-            svg={svg}
-          />
+          )
         ) : (
           <div className={styles.empty}>
-            <h3>{t("Image exceeds the preview limit")}</h3>
+            <h3>{t("File exceeds the text preview limit")}</h3>
             <p>
               {t(
-                "Image too large to preview. Download it to view. The preview limit is 10 MiB.",
+                "Preview UTF-8 text files up to 512 KiB, without NUL characters. Upload or attach files up to 10 MiB. Download larger files to view them.",
               )}
             </p>
           </div>
-        )
-      ) : (
-        <div className={styles.empty}>
-          <h3>{t("File exceeds the text preview limit")}</h3>
-          <p>
-            {t(
-              "Preview UTF-8 text files up to 512 KiB, without NUL characters. Upload or attach files up to 10 MiB. Download larger files to view them.",
+        )}
+      </div>
+      {showEditor && (
+        <div className={styles.fileEditor} hidden={mode !== "text"}>
+          <SourceEditor
+            ref={editor}
+            onCursor={() => setEditorReady(true)}
+            value={observed.text ?? ""}
+            language="plain"
+            filename={path}
+            lineJump={editorJump}
+            wrap={wrap}
+            position={buffer.position}
+            onPosition={(position) => {
+              buffer.position = position;
+            }}
+            label={t("File text: {{path}}", { path })}
+            fill
+            readOnly
+            extensions={selection.extensions}
+          />
+          <SelectionTooltip popup={mode === "text" ? selection.popup : null}>
+            {range && (
+              <CaptureAction
+                source={captureSource}
+                threadId={threadId}
+                disabled={captureDisabled}
+                range={range}
+                selectionKey={selection.key}
+                onAdded={selection.dismissAfterAdd}
+              />
             )}
-          </p>
+          </SelectionTooltip>
         </div>
       )}
-      <footer className={styles.fileFooter}>
-        <CaptureContext
-          key={`${path}:${buffer.observed.entry.revision}`}
-          source={{
-            file: {
-              ...buffer.observed,
-              entry: { ...buffer.observed.entry, path },
-            },
-          }}
-          threadId={threadId}
-          selection={mode === "text" ? selection : undefined}
-          disabled={
-            read.isFetching ||
-            !!read.error ||
-            buffer.observed.entry.size > 10 * 1024 * 1024
-          }
-        />
-        {isText && mode === "text" && (
-          <div className={styles.editorStatus}>
-            {cursor && (
-              <Button
-                variant="ghost"
-                size="sm"
-                aria-label={t(
-                  "Go to line, current line {{line}}, column {{column}}",
-                  { line: cursor.line, column: cursor.column },
-                )}
-                title={t("Go to line ({{shortcut}} G)", {
-                  shortcut: modifierLabel(),
-                })}
-                onClick={() => editor.current?.goToLine()}
-              >
-                {t("Ln {{line}}, Col {{column}}", {
-                  line: cursor.line,
-                  column: cursor.column,
-                })}
-                {cursor.selected > 0 &&
-                  t(" - {{selected}} selected", {
-                    selected: cursor.selected.toLocaleString(),
-                  })}
-              </Button>
-            )}
-          </div>
-        )}
-      </footer>
-      <details className={styles.metadata}>
-        <summary>{t("File details")}</summary>
-        <p>
-          {t("{{size}} bytes - {{type}}", {
-            size: buffer.observed.entry.size.toLocaleString(),
-            type:
-              media ??
-              (buffer.observed.presentation ?? "binary").replace("_", " "),
-          })}
-        </p>
-        <p>{path}</p>
-        {buffer.observed.resolved_path !== path && (
-          <p>
-            {t("Resolved path: {{path}}", {
-              path: buffer.observed.resolved_path,
-            })}
-          </p>
-        )}
-        <DebugOnly>
-          <p>
-            {t("Server file - version {{revision}}", {
-              revision: buffer.observed.entry.revision,
-            })}
-          </p>
-        </DebugOnly>
-      </details>
     </section>
   );
 }

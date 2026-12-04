@@ -17,7 +17,7 @@ import { TransportContext } from "../transport/context";
 import { ApiError, type Schema, type Transport } from "../transport/client";
 import { ComposerDrafts } from "../conversations/composer";
 import { ThreadDraft, values } from "../conversations/draft";
-import { CaptureContext } from "./capture";
+import { CaptureAction } from "./capture";
 import { i18n } from "../i18n";
 import { FileBuffers, FileBuffer } from "./buffer";
 import { FileView } from "./file-view";
@@ -171,13 +171,12 @@ it("adds only acknowledged attachment metadata to the original destination when 
       }),
   );
   f.a.doc.getText("text").insert(0, "My prompt");
-  const view = render(
-    <CaptureContext source={{ file }} threadId="thread-a" />,
-    { wrapper: f.Wrapper },
-  );
+  const view = render(<CaptureAction source={{ file }} threadId="thread-a" />, {
+    wrapper: f.Wrapper,
+  });
   fireEvent.click(screen.getByText("Add to chat"));
   expect(values(f.a.doc).attachment_ids).toEqual([]);
-  view.rerender(<CaptureContext source={{ file }} threadId="thread-b" />);
+  view.rerender(<CaptureAction source={{ file }} threadId="thread-b" />);
   acknowledge({
     data: { attachment, prompt_text: "must not be inserted twice" },
   });
@@ -197,7 +196,7 @@ it("adds only acknowledged attachment metadata to the original destination when 
 it("a stale capture or replaced draft never silently selects context", async () => {
   const f = fixture();
   f.post.mockRejectedValue(new ApiError("Source changed; refresh.", 409));
-  render(<CaptureContext source={{ file }} threadId="thread-a" />, {
+  render(<CaptureAction source={{ file }} threadId="thread-a" />, {
     wrapper: f.Wrapper,
   });
   fireEvent.click(screen.getByText("Add to chat"));
@@ -1574,25 +1573,6 @@ it("keeps the review sequence when filtering the picker and restores focus in a 
   );
 });
 
-it("captures the whole file when editor line numbers cannot represent its separators", async () => {
-  const f = fixture();
-  f.post.mockResolvedValue({ data: { attachment } });
-  render(
-    <CaptureContext
-      source={{ file: { ...file, text: "first\fcontinued\nsecond\n" } }}
-      threadId="thread-a"
-      selection={{ start_line: 2, end_line: 2 }}
-    />,
-    { wrapper: f.Wrapper },
-  );
-  fireEvent.click(screen.getByRole("button", { name: "Add to chat" }));
-  await waitFor(() => expect(f.post).toHaveBeenCalled());
-  expect(f.post.mock.calls[0][1].body).toEqual({
-    path: "/code/file.txt",
-    expected_revision: "first",
-  });
-});
-
 it.each(["/code", "C:\\code"])(
   "renames and moves within %s using the inspected revision",
   async (directory) => {
@@ -1666,38 +1646,6 @@ it("raw replacement uses the inspected revision and does not replay an unknown w
   expect(done).not.toHaveBeenCalled();
   fireEvent.click(screen.getByText("Replace file"));
   expect(f.transport.fetch).toHaveBeenCalledOnce();
-});
-
-it("adds the exact editor selection in one deliberate action without sending a message", async () => {
-  const f = fixture();
-  f.post.mockResolvedValue({ data: { attachment } });
-  render(
-    <CaptureContext
-      source={{ file }}
-      threadId="thread-a"
-      selection={{ start_line: 2, end_line: 3 }}
-    />,
-    { wrapper: f.Wrapper },
-  );
-  expect(f.post).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: "Add to chat" }));
-  await waitFor(() =>
-    expect(values(f.a.doc).attachment_ids).toEqual([attachment.attachment_id]),
-  );
-  expect(f.post.mock.calls).toEqual([
-    [
-      "/api/threads/{thread_id}/host-file-captures",
-      {
-        params: { path: { thread_id: "thread-a" } },
-        body: {
-          path: "/code/file.txt",
-          expected_revision: "first",
-          start_line: 2,
-          end_line: 3,
-        },
-      },
-    ],
-  ]);
 });
 
 it("switches file-operation language without losing the destination or changing request paths", async () => {

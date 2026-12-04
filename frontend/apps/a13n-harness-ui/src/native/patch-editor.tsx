@@ -18,7 +18,7 @@ import { useTranslation } from "../i18n";
 import { isFindShortcut } from "../platform/find-shortcut";
 import type { Schema } from "../transport/client";
 import type { TokenRange } from "../configuration/highlight-service";
-import { canCaptureThread, DiffCaptureAction, downloadBlob } from "./capture";
+import { canCaptureThread, CaptureAction, downloadBlob } from "./capture";
 import {
   MAX_DISPLAY_CHARS,
   hunkLabel,
@@ -904,7 +904,7 @@ function PatchDocument({
           onMouseDown={(event) => event.preventDefault()}
         >
           {canCapture && (
-            <DiffCaptureAction
+            <CaptureAction
               source={{ diff: value }}
               threadId={threadId}
               disabled={disabled}

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { createPortal } from "react-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   useContext,
@@ -88,12 +89,16 @@ vi.mock("./file-view", () => ({
   FileView: ({
     path,
     lineJump,
+    toolbarHost,
   }: {
     path: string;
     lineJump?: { line: number };
+    toolbarHost?: HTMLElement | null;
   }) => (
     <>
       <p>Editor {path}</p>
+      {toolbarHost &&
+        createPortal(<button>File toolbar action</button>, toolbarHost)}
       {lineJump && <p>Jump to line {lineJump.line}</p>}
     </>
   ),
@@ -1563,6 +1568,9 @@ it.each(["file", "diff"])(
     );
     await screen.findByText("Repository /other-repository - Diff");
     expect(screen.queryByText("Editor /native/first.txt")).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "File toolbar action" }),
+    ).toBeNull();
     expect(screen.queryByText("Patch first.txt")).toBeNull();
     await waitFor(() =>
       expect(focus).toHaveBeenLastCalledWith({
@@ -1913,6 +1921,8 @@ it("switching configured roots from a file view returns to the selected folder i
     ["/native", "/second-root"],
   );
   await screen.findByText("Editor /native/first.txt");
+  const action = screen.getByRole("button", { name: "File toolbar action" });
+  expect(action.closest("header")).not.toBeNull();
   await chooseWorkingFolder("second-root");
   await screen.findByText("Folder /second-root");
   expect(screen.queryByText("Editor /native/first.txt")).toBeNull();

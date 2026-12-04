@@ -1,7 +1,24 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { useImperativeHandle, useLayoutEffect, type Ref } from "react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import {
+  useImperativeHandle,
+  useLayoutEffect,
+  type ComponentProps,
+  type Ref,
+} from "react";
+import { EditorView } from "@codemirror/view";
+import { ComposerDrafts } from "../conversations/composer";
+import { ThreadDraft } from "../conversations/draft";
+import { attachmentSelections } from "../conversations/inline-attachments";
 import type {
   EditorCursor,
   SourceEditorHandle,
@@ -9,13 +26,14 @@ import type {
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { TransportContext } from "../transport/context";
-import type { Schema, Transport } from "../transport/client";
+import { ApiError, type Schema, type Transport } from "../transport/client";
 import { FileBuffer, FileBuffers } from "./buffer";
 import { FileView } from "./file-view";
 
 const find = vi.hoisted(() => vi.fn());
-vi.mock("../configuration/editor", () => ({
-  SourceEditor: ({
+vi.mock("../configuration/editor", async (load) => {
+  const actual = await load<typeof import("../configuration/editor")>();
+  function StubEditor({
     value,
     label,
     ref,
@@ -27,7 +45,7 @@ vi.mock("../configuration/editor", () => ({
     ref?: Ref<SourceEditorHandle>;
     onCursor?: (cursor: EditorCursor) => void;
     lineJump?: { line: number };
-  }) => {
+  }) {
     useImperativeHandle(ref, () => ({
       find,
       closeFind: () => false,
@@ -46,18 +64,23 @@ vi.mock("../configuration/editor", () => ({
         readOnly
       />
     );
-  },
-}));
-vi.mock("./capture", () => ({
-  CaptureContext: () => null,
-  downloadBlob: vi.fn(),
-}));
+  }
+  return {
+    SourceEditor: (props: ComponentProps<typeof actual.SourceEditor>) =>
+      props.filename?.startsWith("/code/capture") ? (
+        <actual.SourceEditor {...props} />
+      ) : (
+        <StubEditor {...props} label={props.label ?? "YAML source"} />
+      ),
+  };
+});
 vi.mock("./file-media", () => ({
   FileMedia: () => <div data-testid="media-preview" />,
 }));
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  vi.useRealTimers();
 });
 
 function file(
@@ -269,3 +292,258 @@ it.each([false, true])(
     }
   },
 );
+
+const wholeFile = "Add full file to chat";
+const threadId = "thread-capture";
+const attachment = { attachment_id: "attachment-one" };
+
+function captureFixture(
+  path: string,
+  value: Schema<"FileText"> & { media_type?: string },
+  chat: string | null = threadId,
+) {
+  const queries = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  const get = vi.fn(async () => ({ data: value }));
+  const post = vi.fn(async () => ({ data: { attachment } }));
+  const draft = new ThreadDraft();
+  draft.draftId = "draft-one";
+  vi.spyOn(draft, "synchronized", "get").mockReturnValue(true);
+  const { container } = render(<div />);
+  const toolbar = container.querySelector("div")!;
+  const view = render(
+    <QueryClientProvider client={queries}>
+      <TransportContext
+        value={{ client: { GET: get, POST: post } } as unknown as Transport}
+      >
+        <ComposerDrafts value={new Map([[threadId, draft]])}>
+          <FileBuffers value={new Map()}>
+            <FileView
+              path={path}
+              threadId={chat ?? undefined}
+              toolbarHost={toolbar}
+              open={vi.fn()}
+            />
+          </FileBuffers>
+        </ComposerDrafts>
+      </TransportContext>
+    </QueryClientProvider>,
+  );
+  return { get, post, draft, toolbar, view };
+}
+
+async function captureEditor(path: string) {
+  // CodeMirror reads DOM Range geometry even though jsdom does no layout.
+  Object.defineProperty(Range.prototype, "getClientRects", {
+    configurable: true,
+    value: () => [],
+  });
+  Object.defineProperty(Range.prototype, "getBoundingClientRect", {
+    configurable: true,
+    value: () => new DOMRect(),
+  });
+  return EditorView.findFromDOM(
+    await screen.findByLabelText(`File text: ${path}`),
+  )!;
+}
+
+async function enabledHeader(toolbar: HTMLElement) {
+  const header = () =>
+    within(toolbar).getByRole<HTMLButtonElement>("button", { name: wholeFile });
+  await waitFor(() => expect(header().disabled).toBe(false));
+  return header();
+}
+
+it("captures either the whole file from the header or the exact text selection without changing it", async () => {
+  const path = "/code/capture-link.txt";
+  const f = captureFixture(
+    path,
+    file("first\nsecond\nthird\nfourth", "reviewed", "/code/target.txt"),
+  );
+  const header = await enabledHeader(f.toolbar);
+  const editor = await captureEditor(path);
+  const anchor = editor.state.doc.line(4).from;
+  const head = editor.state.doc.line(2).from + 1;
+  act(() => {
+    editor.focus();
+    editor.dispatch({ selection: { anchor, head } });
+  });
+  const action = screen.getByRole("button", { name: "Add to chat" });
+  expect(action.closest(".cm-tooltip")).not.toBeNull();
+  const request = {
+    params: { path: { thread_id: threadId } },
+    body: { path, expected_revision: "reviewed" },
+  };
+  const endpoint = "/api/threads/{thread_id}/host-file-captures";
+  expect(f.post).not.toHaveBeenCalled();
+  fireEvent.click(header);
+  await within(f.toolbar).findByText("Added to chat.");
+  expect(within(f.toolbar).getByRole("button", { name: wholeFile })).toBe(
+    header,
+  );
+  expect(f.post).toHaveBeenNthCalledWith(1, endpoint, request);
+  expect(attachmentSelections(f.draft.doc)).toHaveLength(1);
+
+  vi.useFakeTimers();
+  expect(fireEvent.mouseDown(action)).toBe(false);
+  act(() => action.focus());
+  await act(async () => fireEvent.click(action));
+  expect(document.activeElement).toBe(editor.contentDOM);
+  const popup = action.closest<HTMLElement>(".cm-tooltip")!;
+  expect(within(popup).getByRole("button", { name: "Added" })).toBe(action);
+  expect(f.post).toHaveBeenNthCalledWith(2, endpoint, {
+    ...request,
+    body: { ...request.body, start_line: 2, end_line: 3 },
+  });
+  await act(async () => vi.advanceTimersByTime(1200));
+  expect(popup.isConnected).toBe(false);
+  expect(editor.state.selection.main).toMatchObject({ anchor, head });
+});
+
+it("dismisses the selection action on Escape, blur, and switching to Markdown Preview", async () => {
+  const path = "/code/capture.md";
+  const f = captureFixture(
+    path,
+    file("# Heading\n\nSome text", "reviewed", path),
+  );
+  const header = await enabledHeader(f.toolbar);
+  fireEvent.click(within(f.toolbar).getByRole("button", { name: "Text" }));
+  const editor = await captureEditor(path);
+  const select = (head: number) =>
+    act(() => editor.dispatch({ selection: { anchor: 0, head } }));
+  const action = () => screen.queryByRole("button", { name: "Add to chat" });
+  act(() => editor.focus());
+  select(6);
+  expect(action()).not.toBeNull();
+  fireEvent.keyDown(editor.contentDOM, { key: "Escape" });
+  expect(action()).toBeNull();
+  select(7);
+  expect(action()).not.toBeNull();
+  act(() => header.focus());
+  expect(action()).toBeNull();
+  act(() => editor.focus());
+  expect(action()).not.toBeNull();
+  fireEvent.click(within(f.toolbar).getByRole("button", { name: "Preview" }));
+  expect(screen.getByRole("heading", { name: "Heading" })).toBeTruthy();
+  expect(action()).toBeNull();
+  expect(f.post).not.toHaveBeenCalled();
+});
+
+it("keeps whole-file capture available when editor line numbers cannot represent the separators", async () => {
+  const path = "/code/capture.txt";
+  const f = captureFixture(
+    path,
+    file("first\fcontinued\nsecond\n", "reviewed", path),
+  );
+  const header = await enabledHeader(f.toolbar);
+  const editor = await captureEditor(path);
+  act(() => editor.dispatch({ selection: { anchor: 0, head: 6 } }));
+  expect(screen.queryByRole("button", { name: "Add to chat" })).toBeNull();
+  fireEvent.click(header);
+  await within(f.toolbar).findByText("Added to chat.");
+  expect(f.post.mock.calls).toEqual([
+    [
+      "/api/threads/{thread_id}/host-file-captures",
+      {
+        params: { path: { thread_id: threadId } },
+        body: { path, expected_revision: "reviewed" },
+      },
+    ],
+  ]);
+});
+
+it("keeps the header action stable through read and capture failures", async () => {
+  const path = "/code/raw.bin";
+  const value = {
+    ...file("data", "reviewed", path),
+    presentation: "binary" as const,
+    text: null,
+  };
+  const f = captureFixture(path, value);
+  expect(
+    within(f.toolbar).getByRole<HTMLButtonElement>("button", {
+      name: wholeFile,
+    }).disabled,
+  ).toBe(true);
+  const button = await enabledHeader(f.toolbar);
+  f.post.mockRejectedValue(new ApiError("File changed on disk.", 409));
+  fireEvent.click(button);
+  const alert = await screen.findByRole("alert");
+  expect(alert.textContent).toContain("File changed on disk.");
+  expect(f.toolbar.contains(alert)).toBe(false);
+  expect(f.toolbar.contains(button)).toBe(true);
+  expect(attachmentSelections(f.draft.doc)).toHaveLength(0);
+  let failRead!: (error: Error) => void;
+  f.get.mockImplementationOnce(
+    () =>
+      new Promise((_, reject) => {
+        failRead = reject;
+      }),
+  );
+  fireEvent.click(within(f.toolbar).getByRole("button", { name: "Refresh" }));
+  await waitFor(() => expect(button.disabled).toBe(true));
+  failRead(new ApiError("File is unavailable.", 404));
+  await screen.findByText("File is unavailable.");
+  expect(button.disabled).toBe(true);
+});
+
+it.each([
+  ["/code/image.png", "image/png", 10 * 1024 * 1024, threadId, "enabled"],
+  ["/code/image.png", "image/png", 10 * 1024 * 1024 + 1, threadId, "disabled"],
+  ["/code/image.png", "image/png", 10, "thread_bot", "hidden"],
+  ["/code/image.png", "image/png", 10, null, "hidden"],
+] as const)(
+  "shows whole-file capture for %s (%s, %i, %s) as %s",
+  async (path, media_type, size, chat, expected) => {
+    const value = file("", "reviewed", path);
+    const f = captureFixture(
+      path,
+      {
+        ...value,
+        entry: { ...value.entry, size },
+        media_type,
+        presentation: "binary",
+        text: null,
+      },
+      chat,
+    );
+    await waitFor(() =>
+      expect(
+        within(f.toolbar).getByRole<HTMLButtonElement>("button", {
+          name: "File details",
+        }).disabled,
+      ).toBe(false),
+    );
+    const button = within(f.toolbar).queryByRole<HTMLButtonElement>("button", {
+      name: wholeFile,
+    });
+    if (expected === "hidden") expect(button).toBeNull();
+    else expect(button?.disabled).toBe(expected === "disabled");
+  },
+);
+
+it("opens file details from the header popover without a bottom status bar", async () => {
+  const path = "/code/notes/example.ts";
+  const value = {
+    ...file("const answer = 42;\n", "rev-1", path),
+    entry: {
+      ...file("const answer = 42;\n", "rev-1", path).entry,
+      size: 1234,
+    },
+  };
+  const f = captureFixture(path, value);
+  const detailsButton = await waitFor(() => {
+    const button = within(f.toolbar).getByRole<HTMLButtonElement>("button", {
+      name: "File details",
+    });
+    expect(button.disabled).toBe(false);
+    return button;
+  });
+  expect(document.querySelector("footer")).toBeNull();
+  expect(screen.queryByText(/Ln \d+, Col \d+/)).toBeNull();
+  fireEvent.click(detailsButton);
+  const dialog = await screen.findByRole("dialog");
+  expect(within(dialog).getByText(path)).toBeTruthy();
+  expect(within(dialog).getByText("1,234 bytes - text")).toBeTruthy();
+});

@@ -96,7 +96,6 @@ export function SourceEditor({
   label = "YAML source",
   readOnly = false,
   language = "yaml",
-  onSelection,
   fill = false,
   extensions,
   wrap = true,
@@ -123,9 +122,6 @@ export function SourceEditor({
   onSave?: () => void;
   ref?: Ref<SourceEditorHandle>;
   onCursor?: (cursor: EditorCursor) => void;
-  onSelection?: (
-    range: { start_line: number; end_line: number } | undefined,
-  ) => void;
 }) {
   const [panel, setPanel] = useState<{
     view: EditorView;
@@ -167,8 +163,6 @@ export function SourceEditor({
   change.current = onChange;
   const newline = useRef("\n");
   newline.current = value.match(/\r\n|\r|\n/)?.[0] ?? "\n";
-  const selection = useRef(onSelection);
-  selection.current = onSelection;
   useEffect(() => {
     if (!host.current) return;
     const reportCursor = (state: EditorState) => {
@@ -257,20 +251,8 @@ export function SourceEditor({
                 newline.current,
               ),
             );
-          if (update.selectionSet || update.docChanged) {
+          if (update.selectionSet || update.docChanged)
             reportCursor(update.state);
-            const range = update.state.selection.main;
-            selection.current?.(
-              range.empty
-                ? undefined
-                : {
-                    start_line: update.state.doc.lineAt(range.from).number,
-                    end_line: update.state.doc.lineAt(
-                      Math.max(range.from, range.to - 1),
-                    ).number,
-                  },
-            );
-          }
         }),
         EditorView.theme({
           "&": {

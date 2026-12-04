@@ -15,11 +15,7 @@ import { attachmentSelections } from "../conversations/inline-attachments";
 import { result, type Schema, type Transport } from "../transport/client";
 import { useTransport } from "../transport/context";
 import { ErrorNotice } from "../shell/ui";
-import {
-  supportsLineRanges,
-  type FileObservation,
-  type LineRange,
-} from "./buffer";
+import { type FileObservation, type LineRange } from "./buffer";
 import styles from "./native.module.css";
 
 class CaptureError extends Error {}
@@ -65,7 +61,7 @@ export function captureSource(
     }),
   );
 }
-function useCaptureContext(source: CaptureSource, threadId?: string) {
+function useCaptureContext(source?: CaptureSource, threadId?: string) {
   const { t } = useTranslation();
   const transport = useTransport();
   const currentThread = useRef(threadId);
@@ -76,24 +72,18 @@ function useCaptureContext(source: CaptureSource, threadId?: string) {
   const [error, setError] = useState<unknown>(null);
   const [added, setAdded] = useState(false);
   useEffect(() => {
-    setAdded(false);
-    setError(null);
-  }, [threadId]);
-  useEffect(() => {
     if (!added) return;
     const timer = window.setTimeout(() => setAdded(false), ADDED_FEEDBACK_MS);
     return () => window.clearTimeout(timer);
   }, [added]);
-  const available = canCaptureThread(threadId);
   const capture = async (range?: LineRange) => {
-    if (!threadId || !available || pending) return false;
+    if (!canCaptureThread(threadId) || !source || pending) return;
     const draft = drafts.get(threadId);
-    if (!draft) return false;
     setPending(true);
     setError(null);
     setAdded(false);
     try {
-      if (!draft.synchronized || draft.replacement)
+      if (!draft?.synchronized || draft.replacement)
         throw new CaptureError(
           "Reconnect the chat's shared input before capturing context.",
         );
@@ -119,14 +109,9 @@ function useCaptureContext(source: CaptureSource, threadId?: string) {
         attachment,
       );
       draft.addAttachment(attachment.attachment_id);
-      if (currentThread.current === threadId) {
-        setAdded(true);
-        return true;
-      }
-      return false;
+      if (currentThread.current === threadId) setAdded(true);
     } catch (failure) {
       if (currentThread.current === threadId) setError(failure);
-      return false;
     } finally {
       setPending(false);
     }
@@ -152,31 +137,37 @@ function useCaptureContext(source: CaptureSource, threadId?: string) {
       ? new Error(localErrors[error.message])
       : error;
   }, [error, t]);
-  return { available, pending, added, displayedError, capture };
+  return { pending, added, displayedError, capture };
 }
 
-type DiffCaptureProps = {
-  source: { diff: Schema<"GitDiff"> };
+type CaptureActionProps = {
+  source?: CaptureSource;
   threadId?: string;
   disabled?: boolean;
   range?: LineRange;
   selectionKey?: string;
   title?: string;
+  label?: string;
   iconOnly?: boolean;
   onError?: (error: unknown) => void;
   onAdded?: () => void;
 };
 
-export function DiffCaptureAction(props: DiffCaptureProps) {
+export function CaptureAction(props: CaptureActionProps) {
   const { source, threadId, range, selectionKey } = props;
-  if (!canCaptureThread(threadId) || source.diff.presentation !== "text")
+  if (
+    !canCaptureThread(threadId) ||
+    (source && "diff" in source && source.diff.presentation !== "text")
+  )
     return null;
+  const entry = source && ("file" in source ? source.file.entry : source.diff);
   // Reset feedback when the thread, reviewed revision, or exact selection changes.
   return (
-    <DiffCaptureButton
+    <CaptureButton
       key={JSON.stringify([
         threadId,
-        source.diff.revision,
+        entry?.path,
+        entry?.revision,
         selectionKey ?? [range?.start_line, range?.end_line],
       ])}
       {...props}
@@ -184,16 +175,17 @@ export function DiffCaptureAction(props: DiffCaptureProps) {
   );
 }
 
-function DiffCaptureButton({
+function CaptureButton({
   source,
   threadId,
   disabled,
   range,
   title,
+  label,
   iconOnly = false,
   onError,
   onAdded,
-}: DiffCaptureProps) {
+}: CaptureActionProps) {
   const { t } = useTranslation();
   const { pending, added, displayedError, capture } = useCaptureContext(
     source,
@@ -205,19 +197,21 @@ function DiffCaptureButton({
     errorCallback.current?.(displayedError);
   }, [displayedError]);
   useEffect(() => () => errorCallback.current?.(null), []);
-  const handleCapture = async () => {
-    if (await capture(range)) onAdded?.();
-  };
+  const addedCallback = useRef(onAdded);
+  addedCallback.current = onAdded;
+  useEffect(() => {
+    if (added) addedCallback.current?.();
+  }, [added]);
   return (
-    <div className={styles.diffCaptureAction}>
+    <div className={styles.captureAction}>
       <Button
         size={iconOnly ? "icon-sm" : "sm"}
         variant="ghost"
-        aria-label={iconOnly ? t("Add to chat") : undefined}
+        aria-label={iconOnly ? (label ?? t("Add to chat")) : undefined}
         title={title ?? (iconOnly ? t("Add to chat") : undefined)}
-        disabled={disabled || pending}
+        disabled={disabled || pending || !source}
         loading={pending}
-        onClick={() => void handleCapture()}
+        onClick={() => void capture(range)}
       >
         {iconOnly ? (
           added ? (
@@ -241,52 +235,11 @@ function DiffCaptureButton({
         {added ? t("Added to chat.") : ""}
       </span>
       {!onError && displayedError != null && (
-        <div className={styles.diffCaptureFeedback}>
+        <div className={styles.captureFeedback}>
           <ErrorNotice inline error={displayedError} />
         </div>
       )}
     </div>
-  );
-}
-
-export function CaptureContext({
-  source,
-  threadId,
-  disabled,
-  selection,
-}: {
-  source: { file: FileObservation };
-  threadId?: string;
-  disabled?: boolean;
-  selection?: LineRange;
-}) {
-  const { t } = useTranslation();
-  const { available, pending, added, displayedError, capture } =
-    useCaptureContext(source, threadId);
-  const range =
-    source.file.presentation === "text" &&
-    supportsLineRanges(source.file.text ?? "")
-      ? selection
-      : undefined;
-  if (threadId && !available) return null;
-  return (
-    <section
-      className={styles.compactCapture}
-      aria-label={t("Capture reviewed context")}
-    >
-      <Button
-        variant="outline"
-        size="sm"
-        disabled={!available || disabled || pending}
-        onClick={() => void capture(range)}
-        loading={pending}
-      >
-        {added ? <Check aria-hidden /> : <ChatCircleText aria-hidden />}
-        {t("Add to chat")}
-      </Button>
-      {added && <small role="status">{t("Added to chat.")}</small>}
-      <ErrorNotice error={displayedError} />
-    </section>
   );
 }
 

@@ -119,15 +119,18 @@
   flex-direction: column;
 }
 .page,
-.editorPage {
+.filePane,
+.changesDiffPane {
   flex: 1;
   min-width: 0;
   min-height: 0;
-  padding: 16px 24px;
   overflow: auto;
 }
-.editorPage {
-  /* Keep positioned preview descendants inside the file's scroll container. */
+.page {
+  padding: 16px 24px;
+}
+.filePane,
+.changesDiffPane {
   position: relative;
   display: flex;
   flex-direction: column;
@@ -408,8 +411,10 @@
 .pane > .paneBody {
   margin: 0 12px;
 }
-.pane .editorPage {
-  padding: 12px 8px 12px 12px;
+.pane > .location:has(+ .filePane) {
+  margin-inline: 0;
+  padding-inline: 12px;
+  border-bottom: 1px solid var(--a13n-border-soft);
 }
 .terminalPane {
   overflow: hidden;
@@ -564,6 +569,13 @@
 }
 .fileToolbar > .actions {
   margin-left: auto;
+}
+.fileHeaderActions .fileToolbar {
+  gap: 4px;
+}
+.previewStage .fileToolbar {
+  padding: 4px 12px;
+  border-bottom: 1px solid var(--a13n-border-soft);
 }
 .fileHeaderActions,
 .fileHeaderActions .actions {
@@ -736,9 +748,29 @@
   min-height: min-content;
   display: flex;
   flex-direction: column;
-  gap: 12px;
-  padding: 0;
   min-width: 0;
+}
+.previewStage:has(.fileEditor:not([hidden])),
+.file:has(> .fileEditor:not([hidden])) {
+  flex: 1 1 0;
+  min-height: 0;
+}
+.fileNotices:not(:empty) {
+  display: grid;
+  flex: none;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--a13n-border-soft);
+}
+.filePreview {
+  flex: 1 0 auto;
+  display: flex;
+  flex-direction: column;
+  padding: 12px;
+  min-width: 0;
+}
+.filePreview > p {
+  margin: 0;
 }
 .unsupportedPreview {
   flex: 1 0 auto;
@@ -954,29 +986,11 @@
 .changesSidebar[hidden] {
   display: none;
 }
-.pane .changesDiffPane {
-  padding: 0;
+.changesDiffPane {
   overflow: hidden;
 }
 .changesPicker {
   padding-top: 0;
-}
-.fileFooter {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-.editorStatus {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-left: auto;
-  color: var(--a13n-secondary);
-  font-variant-numeric: tabular-nums;
 }
 .shortcuts {
   display: flex;
@@ -1001,36 +1015,48 @@
 .path small {
   display: block;
 }
-.editor {
-  border: 1px solid var(--a13n-border);
-  border-radius: var(--a13n-radius-group);
-  background: var(--a13n-surface);
-  flex: 0 0 auto;
+.fileEditor {
+  flex: 1;
   min-width: 0;
-  overflow: hidden;
+  min-height: 0;
+  background: var(--a13n-surface);
 }
-.editor[hidden] {
+.fileEditor[hidden],
+.filePreview[hidden] {
   display: none;
+}
+.fileEditor :global(.cm-editor) {
+  height: 100%;
+}
+.fileEditor :global(.cm-editor) :global(.cm-scroller) {
+  max-height: none;
+}
+.fileEditor :global(.cm-lineNumbers) :global(.cm-gutterElement) {
+  min-width: calc(5ch + 16px);
+  padding: 0 8px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.fileEditor :global(.cm-editor):has(:global(.cm-content:focus-visible)) {
+  outline: 1px solid var(--a13n-signal);
+  outline-offset: -1px;
 }
 .markdownPreview {
   min-width: 0;
-  padding: 8px 12px 24px;
+  padding-block: 8px 12px;
   width: 100%;
-  max-width: 744px;
+  max-width: 720px;
   margin-inline: auto;
-}
-.file > :not(.editor, .markdownPreview) {
-  flex-shrink: 0;
 }
 .notice {
   padding: 12px;
+  overflow-wrap: anywhere;
   background: var(--a13n-surface);
   border-radius: 6px;
   display: grid;
   gap: 12px;
   font-size: var(--a13n-text-body);
 }
-.notice details,
 .metadata,
 .repo details {
   font-size: var(--a13n-text-body);
@@ -1040,21 +1066,29 @@
   margin: 0 0 4px;
   color: var(--a13n-secondary);
 }
-.notice summary,
 .metadata summary,
 .repo summary {
   cursor: pointer;
   color: var(--a13n-secondary);
   padding: 4px 0;
 }
-.compactCapture {
-  display: flex;
-  align-items: center;
+.fileDetailsCard {
+  width: min(360px, calc(100vw - 24px));
+  display: grid;
   gap: 8px;
-  min-height: 32px;
+  font-size: var(--a13n-text-body);
+  overflow-wrap: anywhere;
 }
-.compactCapture small {
+.fileDetailsCard p {
+  margin: 0;
+  line-height: 1.5;
   color: var(--a13n-secondary);
+}
+.fileDetailsCard .fileDetailsPath {
+  font-family: var(--a13n-mono);
+  font-size: calc(var(--a13n-text-body) * 12 / 14);
+  color: var(--a13n-text);
+  user-select: text;
 }
 .empty {
   padding: 16px 4px;
@@ -1166,7 +1200,6 @@
 }
 @media (max-width: 760px) {
   .page,
-  .editorPage,
   .documentPage {
     padding: 16px;
   }
@@ -1480,21 +1513,19 @@
     outline-offset: -1px;
   }
 }
-.diffCaptureAction {
+.captureAction {
   display: inline-flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 4px;
   min-width: 0;
 }
-.diffCaptureFeedback {
+.captureFeedback {
   color: var(--a13n-secondary);
   overflow-wrap: anywhere;
 }
-.diffSelectionTooltip {
-  position: fixed;
-  z-index: 5;
-  display: flex;
+.diffSelectionTooltip,
+:global(.cm-editor) :global(.cm-tooltip).selectionTooltip {
   align-items: center;
   flex-wrap: wrap;
   gap: 4px;
@@ -1507,10 +1538,26 @@
   color: var(--a13n-text);
   box-shadow: var(--a13n-shadow-floating);
 }
+.diffSelectionTooltip {
+  position: fixed;
+  z-index: 5;
+  display: flex;
+}
+:global(.cm-editor) :global(.cm-tooltip).selectionTooltip {
+  z-index: 2;
+  display: inline-flex;
+}
 .diffSelectionTooltip small {
   flex-basis: 100%;
   padding-inline: 6px;
   color: var(--a13n-secondary);
+}
+.selectionTooltip > div {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
 }
 
 .patchEditor,

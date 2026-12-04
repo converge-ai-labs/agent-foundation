@@ -335,6 +335,9 @@ export function NativeWorkspace({
   const [fileActionsHost, setFileActionsHost] = useState<HTMLDivElement | null>(
     null,
   );
+  const [fileDetailsHost, setFileDetailsHost] = useState<HTMLDivElement | null>(
+    null,
+  );
   const [diffActionsHost, setDiffActionsHost] = useState<HTMLDivElement | null>(
     null,
   );
@@ -2120,6 +2123,7 @@ export function NativeWorkspace({
                             : undefined;
                         }}
                       />
+                      {view === "file" && <div ref={setFileDetailsHost} />}
                       {view !== "file" && (
                         <Button
                           variant="ghost"
@@ -2199,13 +2203,14 @@ export function NativeWorkspace({
                     <div
                       ref={editorElement}
                       tabIndex={-1}
-                      className={`${styles.editorPage} a13n-scrollbar`}
+                      className={`${styles.filePane} a13n-scrollbar`}
                       onFocusCapture={() => setFocusedArea("native")}
                       onPointerDown={() => setFocusedArea("native")}
                     >
                       <OpenHostFile value={openHostFile}>
                         <FileView
                           toolbarHost={fileActionsHost}
+                          detailsHost={fileDetailsHost}
                           key={path}
                           path={path}
                           lineJump={fileJump}
@@ -2302,7 +2307,7 @@ export function NativeWorkspace({
                         <div
                           ref={editorElement}
                           tabIndex={-1}
-                          className={`${styles.editorPage} ${styles.changesDiffPane}`}
+                          className={styles.changesDiffPane}
                           onFocusCapture={() => setFocusedArea("native")}
                           onPointerDown={() => setFocusedArea("native")}
                         >
