@@ -129,17 +129,21 @@ function PermissionScopes({ scopes }: { scopes: string[] }) {
       groups.read.push(scope);
     else groups.other.push(scope);
   }
-  function list(items: string[]) {
+  function group(title: string, items: string[]) {
+    if (!items.length) return null;
     return (
-      <ul className="grid gap-1">
-        {items.map((scope) => (
-          <li key={scope}>
-            <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs wrap-anywhere">
-              {scope}
-            </code>
-          </li>
-        ))}
-      </ul>
+      <div className="grid gap-1.5">
+        <h4 className="text-xs font-medium text-muted-foreground">{title}</h4>
+        <ul aria-label={title} className="grid gap-1">
+          {items.map((scope) => (
+            <li key={scope}>
+              <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs wrap-anywhere">
+                {scope}
+              </code>
+            </li>
+          ))}
+        </ul>
+      </div>
     );
   }
   return (
@@ -147,29 +151,17 @@ function PermissionScopes({ scopes }: { scopes: string[] }) {
       className="min-w-0 rounded-lg border border-border px-3 py-1"
       title={t("Permission scopes ({{total}})", { total: scopes.length })}
     >
-      {groups.write.length > 0 && (
-        <div className="grid gap-1.5">
-          <span className="text-xs text-muted-foreground">
-            {t("Write access ({{total}})", { total: groups.write.length })}
-          </span>
-          {list(groups.write)}
-        </div>
+      {group(
+        t("Write access ({{total}})", { total: groups.write.length }),
+        groups.write,
       )}
-      {groups.read.length > 0 && (
-        <DisclosureSection
-          title={t("Read access ({{total}})", { total: groups.read.length })}
-        >
-          {list(groups.read)}
-        </DisclosureSection>
+      {group(
+        t("Read access ({{total}})", { total: groups.read.length }),
+        groups.read,
       )}
-      {groups.other.length > 0 && (
-        <DisclosureSection
-          title={t("Other permissions ({{total}})", {
-            total: groups.other.length,
-          })}
-        >
-          {list(groups.other)}
-        </DisclosureSection>
+      {group(
+        t("Other permissions ({{total}})", { total: groups.other.length }),
+        groups.other,
       )}
     </DisclosureSection>
   );
