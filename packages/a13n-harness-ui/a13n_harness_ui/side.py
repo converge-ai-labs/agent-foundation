@@ -38,6 +38,7 @@ _IDLE_SECONDS = 1800
 
 class SideQuestion(BaseModel):
     question: str | None = Field(default=None, max_length=32000)
+    fresh: bool = False
 
 
 class SideTurn(BaseModel):
@@ -57,6 +58,7 @@ class SideView(BaseModel):
     side_id: str
     turn_id: str | None
     messages: tuple[SideMessage, ...]
+    forked_continuation_id: str | None = None
     error: str | None = None
     cache_read_tokens: int | None = None
 
@@ -114,6 +116,7 @@ class SideSession:
     expiry_task: asyncio.Task[None] | None = None
     side_id: str = field(default_factory=lambda: f"side-{uuid4().hex}")
     messages: list[SideMessage] = field(default_factory=list)
+    forked_continuation_id: str | None = None
     turn_id: str | None = None
     task: asyncio.Task[None] | None = None
     expire: asyncio.TimerHandle | None = None
@@ -132,6 +135,7 @@ class SideSession:
             side_id=self.side_id,
             turn_id=self.turn_id,
             messages=tuple(self.messages),
+            forked_continuation_id=self.forked_continuation_id,
             error=self.error,
             cache_read_tokens=self.cache_read_tokens,
         )
@@ -161,11 +165,11 @@ class SideSessionManager:
     def _frame(self, parent: _Parent) -> SideFrame:
         return SideFrame(epoch=self._epoch, revision=parent.revision, side=parent.side.view() if parent.side else None)
 
-    def _publish(self, parent: _Parent, *, text: str | None = None) -> None:
+    def _publish(self, parent: _Parent, *, text: str | None = None, accepted: bool | None = None) -> None:
         base = parent.revision
         self._revision += 1
         parent.revision = self._revision
-        snapshot = self._frame(parent)
+        snapshot = self._frame(parent).model_copy(update={"accepted": accepted})
         event: SideEvent = snapshot
         if text is not None and (side := parent.side) is not None and side.turn_id is not None:
             event = SideDelta(
@@ -202,7 +206,13 @@ class SideSessionManager:
                 del self._parents[parent_id]
 
     async def open(
-        self, parent_id: str, question: str | None, *, prepare: Callable[[SideSession], Awaitable[SideRunner]]
+        self,
+        parent_id: str,
+        question: str | None,
+        *,
+        prepare: Callable[[SideSession], Awaitable[SideRunner]],
+        fresh: bool = False,
+        forked_continuation_id: str | None = None,
     ) -> SideFrame:
         while True:
             parent = self._parents.setdefault(parent_id, _Parent(revision=self._revision))
@@ -210,15 +220,29 @@ class SideSessionManager:
                 # A close without observers can retire this entry while open waits.
                 if self._parents.get(parent_id) is not parent:
                     continue
-                created = parent.side is None
-                if created:
-                    side = parent.side = SideSession(prepare=prepare)
-                    if question and question.strip():
-                        self._send(parent_id, parent, side, question.strip())
-                    else:
-                        self._schedule_expiry(parent_id, side)
+                previous = parent.side
+                if previous is not None:
+                    if not fresh:
+                        return self._frame(parent).model_copy(update={"accepted": False})
+                    if previous.task is not None:
+                        raise HarnessUiError("This side question is still running.", code="side_turn_conflict")
+                    previous.closing = True
+                    if previous.expire is not None:
+                        previous.expire.cancel()
+                    try:
+                        if previous.runner is not None and previous.runner.close is not None:
+                            await previous.runner.close()
+                    except BaseException:
+                        parent.side = None
                         self._publish(parent)
-                return self._frame(parent).model_copy(update={"accepted": created})
+                        raise
+                side = parent.side = SideSession(prepare=prepare, forked_continuation_id=forked_continuation_id)
+                if question and question.strip():
+                    self._send(parent_id, parent, side, question.strip(), accepted=True if fresh else None)
+                else:
+                    self._schedule_expiry(parent_id, side)
+                    self._publish(parent, accepted=True if fresh else None)
+                return self._frame(parent).model_copy(update={"accepted": True})
 
     async def send(self, parent_id: str, side_id: str, question: str) -> SideFrame:
         parent, side = self._select(parent_id, side_id)
@@ -227,7 +251,9 @@ class SideSessionManager:
             self._send(parent_id, parent, side, question)
             return self._frame(parent)
 
-    def _send(self, parent_id: str, parent: _Parent, side: SideSession, question: str) -> None:
+    def _send(
+        self, parent_id: str, parent: _Parent, side: SideSession, question: str, *, accepted: bool | None = None
+    ) -> None:
         if side.closing or side.task is not None:
             raise HarnessUiError("This side question is still running.", code="side_turn_conflict")
         if not question.strip():
@@ -268,7 +294,7 @@ class SideSessionManager:
                 self._publish(parent)
 
         task.add_done_callback(done)
-        self._publish(parent)
+        self._publish(parent, accepted=accepted)
 
     def _schedule_expiry(self, parent_id: str, side: SideSession) -> None:
         def expire() -> None:

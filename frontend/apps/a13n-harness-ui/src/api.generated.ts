@@ -9499,6 +9499,11 @@ export interface components {
             /** Messages */
             messages: components["schemas"]["SideMessage"][];
             /**
+             * Forked Continuation Id
+             * @default null
+             */
+            forked_continuation_id?: string | null;
+            /**
              * Error
              * @default null
              */
@@ -12999,6 +13004,11 @@ export interface components {
         SideQuestion: {
             /** Question */
             question?: string | null;
+            /**
+             * Fresh
+             * @default false
+             */
+            fresh?: boolean;
         };
         /** SideTurn */
         SideTurn: {

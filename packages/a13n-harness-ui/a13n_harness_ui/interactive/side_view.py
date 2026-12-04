@@ -16,7 +16,13 @@ from a13n_harness_ui.side import SideFrame
 from .rendering import Status, StreamRenderer, terminal_text
 from .transcript import TranscriptControl
 
-_SIDE_HELP = {"/copy": "Copy the latest answer", "/back": "Close the side conversation", "/help": "Show side commands"}
+_SIDE_HELP = {
+    "/new": "Start a fresh side conversation; optionally ask a question",
+    "/btw": "Start a fresh side conversation; optionally ask a question",
+    "/copy": "Copy the latest answer",
+    "/back": "Close the side conversation",
+    "/help": "Show side commands",
+}
 
 
 class SideCompleter(Completer):
@@ -39,6 +45,7 @@ class SideViewport:
             complete_while_typing=True,
             height=Dimension(min=1, max=6),
         )
+        self.composer.control.key_bindings = bindings
         self.frame: SideFrame | None = None
         self._blocks: list[int] = []
         self.container = FloatContainer(
@@ -54,8 +61,7 @@ class SideViewport:
                     Window(height=1, char="─", style="class:input-area.border"),
                     self.composer,
                     Window(FormattedTextControl(footer), height=1, style="class:status-bar"),
-                ],
-                key_bindings=bindings,
+                ]
             ),
             floats=[Float(xcursor=True, ycursor=True, content=CompletionsMenu(max_height=6))],
         )

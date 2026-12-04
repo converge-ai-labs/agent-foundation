@@ -1172,7 +1172,7 @@ export function Composer({
       sidePending.current = true;
       setError("");
       try {
-        await openSideQuestion(threadId, question);
+        await openSideQuestion(threadId, question, !!question);
         if (draft.doc === doc && text.toString() === source)
           text.delete(0, text.length);
       } catch (cause) {
@@ -1997,6 +1997,12 @@ export function Composer({
           >
             <AnnotationChip />
             <ComposerEditor
+              sideAllowed={
+                !!openSideQuestion &&
+                !transport.shareId &&
+                !queuedInput &&
+                !prepareThread
+              }
               autoFocus={autoFocus}
               local={local}
               skillContext={skillContext}

@@ -2399,7 +2399,7 @@ class HarnessUiApp:
         async with self._operation():
             self._apps().close_view(thread_id, view_id)
 
-    async def open_side(self, thread_id: str, question: str | None = None) -> SideFrame:
+    async def open_side(self, thread_id: str, question: str | None = None, *, fresh: bool = False) -> SideFrame:
         @asynccontextmanager
         async def idle_acp_source() -> AsyncGenerator[None]:
             async with self._root_runs.message_branch_source(thread_id) as active:
@@ -2410,7 +2410,11 @@ class HarnessUiApp:
         async with self._operation():
             thread = await self._threads.side_source(thread_id)
             frame = await self._sides.open(
-                thread_id, question, prepare=self._root_executor.side_runner_factory(thread, idle_acp_source)
+                thread_id,
+                question,
+                prepare=self._root_executor.side_runner_factory(thread, idle_acp_source),
+                fresh=fresh,
+                forked_continuation_id=thread.continuation.logical_digest if thread.continuation else None,
             )
             if frame.accepted and frame.side is not None:
                 try:

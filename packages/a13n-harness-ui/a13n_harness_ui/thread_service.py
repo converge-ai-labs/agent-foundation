@@ -299,6 +299,8 @@ class ThreadService:
             raise ThreadError(
                 "Only independent ordinary chats support side questions.", code="side_parent_unsupported"
             ) from exc
+        if source.app_id is not None:
+            raise ThreadError("App-owned chats do not support side questions.", code="side_parent_unsupported")
         if source.archived:
             raise ThreadError("Restore the chat before opening a side question.", code="side_parent_archived")
         return source

@@ -205,6 +205,7 @@ export function NativeWorkspace({
   const sideAllowed =
     !!conversationId &&
     !!sideParent &&
+    !sideParent.app_id &&
     !sideParent.archived &&
     !sideParent.memory_scope &&
     !sideParent.parent_thread_id &&
@@ -1678,6 +1679,7 @@ export function NativeWorkspace({
                   aria-label={t("Ask a side question")}
                   title={t("Ask a side question")}
                   data-side-trigger=""
+                  aria-pressed={sideChat.hasActiveSide}
                   onClick={() => {
                     sideChat.setError("");
                     void sideChat
@@ -1907,6 +1909,15 @@ export function NativeWorkspace({
                 side={sideChat.side}
                 threadId={conversationId}
                 parent={sideParentStatus(thread.data, sideInputs.data)}
+                mainUpdated={
+                  !!thread.data &&
+                  sideParentStatus(thread.data, sideInputs.data) ===
+                    "finished" &&
+                  (thread.data.continuation_id ?? null) !==
+                    (sideChat.side.forked_continuation_id ?? null)
+                }
+                startFresh={() => sideChat.open(conversationId, "", true)}
+                conflict={sideChat.conflict}
                 narrow={narrow}
                 focus={sideChat.focus === sideChat.side.side_id}
                 clearFocus={() => sideChat.setFocus(undefined)}

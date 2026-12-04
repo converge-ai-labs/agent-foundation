@@ -2495,8 +2495,8 @@ def create_webui(
 
     @server.post("/api/threads/{thread_id}/side", response_model=SideFrame, openapi_extra=_body(SideQuestion))
     async def open_side(thread_id: str, request: Request) -> SideFrame:
-        question = (await _document(request, SideQuestion)).question if await request.body() else None
-        return await app().open_side(thread_id, question)
+        document = await _document(request, SideQuestion) if await request.body() else SideQuestion()
+        return await app().open_side(thread_id, document.question, fresh=document.fresh)
 
     @server.post(
         "/api/threads/{thread_id}/side/{side_id}/turns", response_model=SideFrame, openapi_extra=_body(SideTurn)

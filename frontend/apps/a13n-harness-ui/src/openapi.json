@@ -27342,6 +27342,18 @@
             "title": "Messages",
             "type": "array"
           },
+          "forked_continuation_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Forked Continuation Id"
+          },
           "error": {
             "anyOf": [
               {
@@ -36893,6 +36905,11 @@
               }
             ],
             "title": "Question"
+          },
+          "fresh": {
+            "default": false,
+            "title": "Fresh",
+            "type": "boolean"
           }
         },
         "title": "SideQuestion",

@@ -44,7 +44,7 @@ from prompt_toolkit.widgets import TextArea
 from pydantic import JsonValue
 
 from a13n_harness_ui.environment_profiles import WINDOWS_EXECUTION_NOTICE, local_sandbox_supported
-from a13n_harness_ui.side import apply_side_event
+from a13n_harness_ui.side import SideFrame, apply_side_event
 from a13n_harness_ui.surfaces import ApprovalRequestView, ExternalQuestionView, ToolExecutionResponse, ToolExecutionView
 from a13n_harness_ui.thread_files import AttachmentUpload
 
@@ -115,6 +115,9 @@ class CliShell:
         self.renderer = StreamRenderer(self.status)
         self.side_view = SideViewport(self.status, self._side_footer, self._side_bindings())
         self._side_watch: asyncio.Task[None] | None = None
+        self._side_parent_watch: asyncio.Task[None] | None = None
+        self._side_parent_continuation: str | None = None
+        self._side_parent_running = False
         self._side_action: asyncio.Task[None] | None = None
         self._side_thread: str | None = None
         self._side_focus: Window | None = None
@@ -376,15 +379,19 @@ class CliShell:
             parent = "needs approval"
         elif self.question_card is not None or self.mcp_input is not None or self.interaction is not None:
             parent = "needs input"
-        elif self.busy:
+        elif self.busy or self._side_parent_running:
             parent = "running"
+        elif (
+            side := self.side_view.side
+        ) is not None and self._side_parent_continuation != side.forked_continuation_id:
+            parent = "updated"
         else:
             parent = "finished"
         if self._side_modal_active():
             return f" Side · Main {parent} · Main controls active"
         side = self.side_view.side
-        suffix = " · Ctrl+C stops answer" if side and side.turn_id else ""
-        return f" Side · Main {parent} · Esc close{suffix}"
+        action = "stop" if side and side.turn_id else "close · /new fresh"
+        return f" Side · Main {parent} · Esc {action}"
 
     def _sync_side_focus(self) -> None:
         layout = self.app.layout
@@ -401,19 +408,41 @@ class CliShell:
         if self._side_entry_blocked():
             raise ValueError("Finish the active interaction before opening a side question.")
         thread_id = backend.thread_id
-        initial = await backend.app.open_side(thread_id, question or None)
+        initial = await backend.app.open_side(thread_id, question or None, fresh=bool(question))
         if initial.side is None:
             raise ValueError("The side conversation closed. Try again.")
-        if question and initial.accepted is False:
-            initial = await backend.app.send_side(thread_id, initial.side.side_id, question)
         self._detach_side()
         self._side_focus = self.app.layout.current_window
         self._side_thread = thread_id
-        self.side_view.renderer.transcript.theme = self.renderer.transcript.theme
-        self.side_view.render(initial)
-        self._sync_side_focus()
+        self._side_parent_continuation = initial.side.forked_continuation_id
+        self._render_side(initial)
         self._side_watch = self.app.create_background_task(self._observe_side(backend, thread_id))
+        self._side_parent_watch = self.app.create_background_task(self._watch_side_parent(backend, thread_id))
+
+    def _render_side(self, frame: SideFrame) -> None:
+        if self.side_view.side and frame.side and self.side_view.side.side_id != frame.side.side_id:
+            self.side_view.renderer.transcript.close()
+            self.side_view = SideViewport(self.status, self._side_footer, self._side_bindings())
+        self.side_view.renderer.transcript.theme = self.renderer.transcript.theme
+        self.side_view.render(frame)
+        self._sync_side_focus()
         self.app.invalidate()
+
+    async def _watch_side_parent(self, backend: SessionBackend, thread_id: str) -> None:
+        async def refresh() -> None:
+            from a13n_harness_ui.errors import HarnessUiError
+
+            with suppress(HarnessUiError):
+                detail = await backend.app.get_thread(thread_id)
+                self._side_parent_continuation = detail.continuation_id
+                self._side_parent_running = detail.thread.root_activity.state != "inactive"
+                self.app.invalidate()
+
+        async with backend.app.summary_events() as events:
+            await refresh()
+            async for event in events:
+                if event.thread_id == thread_id or event.root_thread_id == thread_id:
+                    await refresh()
 
     async def _observe_side(self, backend: SessionBackend, thread_id: str) -> None:
         async with aclosing(backend.app.side_events(thread_id)) as events:
@@ -421,16 +450,20 @@ class CliShell:
                 frame = apply_side_event(self.side_view.frame, event)
                 if frame is None:
                     continue
-                if frame.side is None or (self.side_view.side and self.side_view.side.side_id != frame.side.side_id):
+                if frame.side is None:
                     self._detach_side()
                     return
-                self.side_view.render(frame)
-                self.app.invalidate()
+                self._render_side(frame)
 
     def _detach_side(self) -> None:
         if self._side_watch is not None and self._side_watch is not asyncio.current_task():
             self._side_watch.cancel()
         self._side_watch = None
+        if self._side_parent_watch is not None:
+            self._side_parent_watch.cancel()
+        self._side_parent_watch = None
+        self._side_parent_continuation = None
+        self._side_parent_running = False
         self._side_thread = None
         if self.app.layout.has_focus(self.side_view.composer):
             self.app.layout.focus(
@@ -452,6 +485,10 @@ class CliShell:
                     self._detach_side()
             elif action == "cancel" and side.turn_id is not None:
                 await backend.app.cancel_side(thread_id, side.side_id, side.turn_id)
+            elif action == "fresh":
+                frame = await backend.app.open_side(thread_id, question or None, fresh=True)
+                if self._side_thread == thread_id and (current := apply_side_event(self.side_view.frame, frame)):
+                    self._render_side(current)
             elif action == "send":
                 await backend.app.send_side(thread_id, side.side_id, question.strip())
                 if self.side_view.side and self.side_view.side.side_id == side.side_id:
@@ -1807,6 +1844,7 @@ class CliShell:
                 return
             text = buffer.text
             command = text.strip()
+            parts = command.split(maxsplit=1)
             if command == "/back":
                 self._schedule_side_action("close")
             elif command == "/help":
@@ -1830,13 +1868,20 @@ class CliShell:
                     event.app.clipboard.set_data(ClipboardData(answer))
                 self.side_view.notice("Answer copied." if answer else "No answer to copy yet.")
                 buffer.reset()
+            elif parts and parts[0] in {"/new", "/btw"}:
+                if self.side_view.side and self.side_view.side.turn_id:
+                    self.side_view.notice("Stop the current side answer first with Esc or Ctrl+C.")
+                else:
+                    self._schedule_side_action("fresh", parts[1] if len(parts) > 1 else "")
             elif command:
                 self._schedule_side_action("send", text)
 
         @side_keys.add("escape")
-        def close_side(event: KeyPressEvent) -> None:
+        def side_escape(event: KeyPressEvent) -> None:
             if event.current_buffer.complete_state is not None:
                 event.current_buffer.cancel_completion()
+            elif self.side_view.side and self.side_view.side.turn_id:
+                self._schedule_side_action("cancel")
             else:
                 self._schedule_side_action("close")
 
@@ -1845,7 +1890,7 @@ class CliShell:
             if event.current_buffer.text:
                 event.current_buffer.delete()
             else:
-                close_side(event)
+                self._schedule_side_action("close")
 
         @side_keys.add("c-c")
         def stop_side(event: KeyPressEvent) -> None:

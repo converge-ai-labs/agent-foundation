@@ -3097,6 +3097,7 @@ it("intercepts /btw before Steer and keeps the draft if side admission fails", a
   expect(open).toHaveBeenLastCalledWith(
     "thread-one",
     "who owns the migration?",
+    true,
   );
   fireEvent.click(button);
   await waitFor(() => expect(draft.doc.getText("text").toString()).toBe(""));

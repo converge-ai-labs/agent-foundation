@@ -262,9 +262,10 @@ function setup(
     worktree_mode_available: false,
   },
   threadRole?: Schema<"ThreadSummary">["role"],
+  narrow = false,
 ) {
-  vi.stubGlobal("matchMedia", () => ({
-    matches: false,
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    matches: narrow && /max-width/.test(query),
     addEventListener() {},
     removeEventListener() {},
   }));
@@ -380,8 +381,10 @@ function setup(
     links = { ...links, urls: [] };
     return { response: new Response(null, { status: 204 }) };
   });
+  const post = vi.fn();
   const transport = {
     client: {
+      POST: post,
       GET: (url: string, options?: Parameters<typeof get>[1]) =>
         url === "/api/threads/{thread_id}/links"
           ? Promise.resolve({ data: links })
@@ -467,7 +470,7 @@ function setup(
       </QueryClientProvider>
     </MemoryRouter>,
   );
-  return { focus, get, queries, removeLink, nativeActions, activeTab };
+  return { focus, get, post, queries, removeLink, nativeActions, activeTab };
 }
 
 it("opens a native tab on demand outside workspace routes", async () => {
@@ -2708,4 +2711,44 @@ it("reports only the visible active workspace tab to Apps", async () => {
   });
   fireEvent.click(screen.getByRole("button", { name: "New tab" }));
   expect(activeTab).toHaveBeenLastCalledWith(undefined);
+});
+
+it("reports an active side in the header even after Back to main", async () => {
+  const { post } = setup(
+    "/threads/current",
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    true,
+  );
+  post.mockResolvedValue({
+    data: {
+      kind: "side",
+      epoch: "process",
+      revision: 1,
+      side: { side_id: "side-one", turn_id: null, messages: [] },
+    },
+  });
+  const header = await screen.findByRole("button", {
+    name: "Ask a side question",
+  });
+  expect(header.getAttribute("aria-pressed")).toBe("false");
+  fireEvent.click(header);
+  fireEvent.click(await screen.findByRole("button", { name: "Back to main" }));
+  expect(header.getAttribute("aria-pressed")).toBe("true");
+  expect(screen.queryByRole("textbox", { name: "Side question" })).toBeNull();
+  fireEvent.click(header);
+  await screen.findByRole("textbox", { name: "Side question" });
+  expect(post).toHaveBeenCalledTimes(2);
+  expect(post.mock.calls[1]?.[1].body).toEqual({
+    question: null,
+    fresh: false,
+  });
 });

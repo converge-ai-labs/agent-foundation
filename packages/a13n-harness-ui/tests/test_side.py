@@ -134,6 +134,51 @@ async def test_open_during_in_flight_close_admits_a_fresh_side():
 
 
 @pytest.mark.anyio
+async def test_fresh_is_atomic_rejects_active_turn_and_closes_idle_runner():
+    manager = SideSessionManager()
+    waiting, release, closing, closed = (asyncio.Event() for _ in range(4))
+
+    async def send(question, emit):
+        emit(question)
+        waiting.set()
+        await release.wait()
+
+    async def close():
+        closing.set()
+        await closed.wait()
+
+    async def prepare(side):
+        return SideRunner(send, close)
+
+    async with asyncio.timeout(5), manager.subscribe("main") as (_, queue):
+        old = await manager.open("main", "old question", prepare=prepare, forked_continuation_id="old-main")
+        assert old.side and old.side.forked_continuation_id == "old-main"
+        await waiting.wait()
+        with pytest.raises(HarnessUiError, match="still running"):
+            await manager.open("main", "new question", prepare=prepare, fresh=True)
+        revealed = await manager.open("main", None, prepare=prepare, forked_continuation_id="new-main")
+        assert not revealed.accepted and revealed.side and revealed.side.side_id == old.side.side_id
+        assert revealed.side.forked_continuation_id == "old-main"
+        release.set()
+        while (event := await queue.get()).kind != "side" or event.side.turn_id is not None:
+            pass
+        replacement = asyncio.create_task(
+            manager.open("main", None, prepare=prepare, fresh=True, forked_continuation_id="new-main")
+        )
+        try:
+            await closing.wait()
+            assert not replacement.done() and queue.empty()
+        finally:
+            closed.set()
+        fresh = await replacement
+        assert fresh.accepted and fresh.side and fresh.side.side_id != old.side.side_id
+        assert fresh.side.forked_continuation_id == "new-main" and not fresh.side.messages
+        event = await queue.get()
+        assert event.kind == "side" and event.accepted and event.side == fresh.side and queue.empty()
+    await manager.shutdown()
+
+
+@pytest.mark.anyio
 async def test_idle_side_expiry_and_parent_deletion_publish_close(tmp_path, monkeypatch):
     path = _write_configuration(tmp_path)
     monkeypatch.setattr(side_module, "_IDLE_SECONDS", 0.05)
@@ -196,6 +241,23 @@ async def test_warm_side_cancels_independently_and_cold_side_uses_saved_history(
         release.set()
         assert (await app.wait_root_operation(receipt.receipt_id)).status is RootOperationStatus.completed
         before = await app.get_thread(root)
+        assert before.continuation_id is not None and side.forked_continuation_id != before.continuation_id
+        with create_pipe_input(), create_app_session(output=DummyOutput()):
+            shell = CliShell(CliRequest(), directory=tmp_path)
+            shell.backend = SessionBackend(app, shell.request, tmp_path, shell.status)
+            shell.backend.thread_id = root
+            shell.ready = True
+            try:
+                await shell.command(shell.registry.parse("/btw", busy=False))
+                async with asyncio.timeout(5):
+                    while "Main updated" not in shell._side_footer():
+                        await asyncio.sleep(0.01)
+                assert shell.side_view.side.side_id == side.side_id
+                await shell._act_on_side("fresh")
+                assert shell.side_view.side.forked_continuation_id == before.continuation_id
+                assert "Main finished" in shell._side_footer()
+            finally:
+                shell._detach_side()
         assert (await app.thread_usage(thread_id=root)).combined.model_requests == 1
 
     async with open_harness_ui_app(settings, configuration_path=path, instrumentation=None) as app:
@@ -361,6 +423,8 @@ def test_websocket_side_late_join_stream_detach_and_explicit_close(tmp_path, mon
                     started = receive_side(right)
                     assert started == receive_side(other)
                     assert started["side"]["turn_id"] is not None
+                    conflict = client.post(url, json={"question": "Fresh", "fresh": True})
+                    assert conflict.status_code == 409 and conflict.json()["error"]["code"] == "side_turn_conflict"
                     first.set()
                     delta = receive_side(right)
                     assert delta == receive_side(other)
@@ -373,7 +437,12 @@ def test_websocket_side_late_join_stream_detach_and_explicit_close(tmp_path, mon
                     settled_frame = receive_side(socket)
                     assert settled_frame["side"]["turn_id"] is None
                     assert settled_frame["side"]["messages"][-1]["text"] == "First chunk"
-                assert client.delete(f"{url}/{side}").status_code == 204
+                fresh = client.post(url, json={"fresh": True})
+                assert fresh.status_code == 200 and fresh.json()["accepted"]
+                opened = receive_side(right)
+                assert opened == receive_side(other) and opened["accepted"]
+                assert opened["side"]["side_id"] != side and not opened["side"]["messages"]
+                assert client.delete(f"{url}/{opened['side']['side_id']}").status_code == 204
                 closed = receive_side(right)
                 assert closed == receive_side(other)
                 assert closed["side"] is None and closed["revision"] > settled_frame["revision"]
@@ -452,7 +521,17 @@ async def test_terminal_side_keys_own_only_side_turn_and_buffer(tmp_path, monkey
                 pipe.send_text("\x1b")
                 await until(lambda: buffer.complete_state is None)
                 assert shell._show_side()
-                pipe.send_text("\x03")
+                buffer.text = "/new"
+                pipe.send_text("\r")
+                await until(
+                    lambda: any(
+                        "Stop the current" in block.source
+                        for block in shell.side_view.renderer.transcript.blocks.values()
+                    )
+                )
+                assert shell.side_view.side.turn_id is not None
+                buffer.text = "/co"
+                pipe.send_text("\x1b")
                 await until(lambda: shell.side_view.side.turn_id is None)
                 assert not shell.job.done() and buffer.text == "/co"
                 shell.interaction = DecisionInteraction(
@@ -477,6 +556,23 @@ async def test_terminal_side_keys_own_only_side_turn_and_buffer(tmp_path, monkey
                 pipe.send_text("\r")
                 await until(lambda: not buffer.text)
                 assert any("/back" in block.source for block in shell.side_view.renderer.transcript.blocks.values())
+                old_side = shell.side_view.side.side_id
+                buffer.text = "/new"
+                pipe.send_text("\r")
+                await until(lambda: shell.side_view.side.side_id != old_side)
+                assert not shell.side_view.side.messages
+                assert shell.app.layout.has_focus(shell.side_view.composer)
+                await until(lambda: shell._side_action.done())
+                old_side = shell.side_view.side.side_id
+                buffer = shell.side_view.composer.buffer
+                buffer.text = "/btw Fresh question"
+                pipe.send_text("\r")
+                await until(lambda: shell.side_view.side.side_id != old_side)
+                assert shell.side_view.side.messages[0].text == "Fresh question"
+                await until(lambda: shell._side_action.done())
+                pipe.send_text("\x03")
+                await until(lambda: shell.side_view.side.turn_id is None)
+                buffer = shell.side_view.composer.buffer
                 buffer.document = Document("xy", 0)
                 pipe.send_text("\x04")
                 await until(lambda: buffer.text == "y")
@@ -519,5 +615,13 @@ async def test_acp_side_fork_keeps_the_selected_parent_session(tmp_path, support
             assert "side question" in side.messages[-1].text
         else:
             assert side.error and "does not support session forks" in side.error
+        assert side.forked_continuation_id == (await app.get_thread(root)).continuation_id
+        if supported:
+            runner = app._sides._parents[root].side.runner
+            assert runner and runner.close
+            replacement = await app.open_side(root, "another question", fresh=True)
+            assert replacement.accepted and replacement.side and replacement.side.side_id != side.side_id
+            side = await settled(app, root)
+            assert side.error is None and "another question" in side.messages[-1].text
         await app.close_side(root, side.side_id)
         assert (await app._root_executor._read_acp_state(root)).session_id == original.session_id

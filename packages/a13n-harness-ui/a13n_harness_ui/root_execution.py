@@ -230,6 +230,11 @@ class _WarmSidePrefix:
     snapshot: PrefixSnapshot
     resolver: HarnessUiModelResolver | None
     account: MainAccountSelection | None
+    continuation_id: str | None = None
+
+
+def _continuation_id(thread: Thread) -> str | None:
+    return thread.continuation.logical_digest if thread.continuation else None
 
 
 class RootRunExecutor:
@@ -453,6 +458,8 @@ class RootRunExecutor:
         self, thread: Thread, idle_acp_source: Callable[[], AbstractAsyncContextManager[None]]
     ) -> Callable[[SideSession], Awaitable[SideRunner]]:
         warm = self._side_prefixes.get(thread.thread_id)
+        if warm is not None and warm.continuation_id != _continuation_id(thread):
+            warm = None
 
         async def prepare(side: SideSession) -> SideRunner:
             if thread.configuration.agent_source.kind == "acp_agent":
@@ -584,6 +591,11 @@ class RootRunExecutor:
 
         async def fork(runtime: AcpSessionRuntime) -> None:
             async with idle_acp_source():
+                current = await self._threads.side_source(thread.thread_id)
+                if _continuation_id(current) != _continuation_id(thread):
+                    raise AcpError(
+                        "acp_fork_unavailable", "The main ACP chat has advanced. Start a fresh side conversation."
+                    )
                 saved = await self._read_acp_state(thread.thread_id)
                 if saved is None or saved.session_id is None:
                     raise AcpError("acp_fork_unavailable", "Start the main ACP session before asking a side question.")
@@ -1249,7 +1261,9 @@ class RootRunExecutor:
             def observe_prefix(snapshot: PrefixSnapshot) -> None:
                 nonlocal side_run_id
                 side_run_id = snapshot.run_id
-                self._remember_side_prefix(thread_id, _WarmSidePrefix(snapshot, side_resolver, side_account))
+                self._remember_side_prefix(
+                    thread_id, _WarmSidePrefix(snapshot, side_resolver, side_account, _continuation_id(thread))
+                )
 
             bindings = RunBindings(
                 unattended=self._unattended,
@@ -1625,7 +1639,14 @@ class RootRunExecutor:
                         messages = result.new_messages()
                         if messages and isinstance(reply := messages[-1], ModelResponse):
                             self._remember_side_prefix(
-                                thread_id, replace(warm, snapshot=warm.snapshot.with_reply(reply))
+                                thread_id,
+                                replace(
+                                    warm,
+                                    snapshot=warm.snapshot.with_reply(reply),
+                                    continuation_id=continuation.reference.logical_digest
+                                    if continuation.reference
+                                    else None,
+                                ),
                             )
                 if on_checkpoint is not None:
                     on_checkpoint(continuation)

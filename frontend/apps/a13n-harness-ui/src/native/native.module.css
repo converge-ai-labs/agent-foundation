@@ -1721,6 +1721,10 @@
 .sideLayout {
   grid-template-columns: minmax(0, 1fr) minmax(320px, 40%);
 }
+.workToolbar [data-side-trigger][aria-pressed="true"] {
+  background: var(--a13n-surface);
+  color: var(--a13n-text);
+}
 .sideError {
   display: flex;
   align-items: center;

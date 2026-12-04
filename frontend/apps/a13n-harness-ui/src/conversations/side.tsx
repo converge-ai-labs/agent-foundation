@@ -3,6 +3,7 @@ import {
   ArrowUp,
   Check,
   CopySimple,
+  Plus,
   Square,
   X,
 } from "@phosphor-icons/react";
@@ -31,7 +32,8 @@ type SideEvent = SideFrame | Schema<"SideDelta">;
 type ParentStatus = "approval" | "input" | "running" | "finished";
 
 export const OpenSideQuestion = createContext<
-  ((threadId: string, question: string) => Promise<void>) | undefined
+  | ((threadId: string, question: string, fresh?: boolean) => Promise<void>)
+  | undefined
 >(undefined);
 
 export function sideCommand(text: string): string | undefined {
@@ -103,6 +105,7 @@ export function useSideWorkspace(root?: string) {
   const [hidden, setHidden] = useState<string>();
   const [focus, setFocus] = useState<string>();
   const [error, setError] = useState("");
+  const [conflict, setConflict] = useState(false);
   const activeRoot = useRef(root);
   activeRoot.current = root;
   const current = observation?.root === root ? observation?.frame : undefined;
@@ -118,6 +121,7 @@ export function useSideWorkspace(root?: string) {
   };
   useEffect(() => {
     setError("");
+    setConflict(false);
     setFocus(undefined);
     setHidden(undefined);
     if (!root || transport.shareId || !realtime) return;
@@ -144,38 +148,51 @@ export function useSideWorkspace(root?: string) {
     });
     return close;
   }, [root, realtime, transport.shareId]);
-  const open = async (threadId: string, question: string) => {
+  const open = async (
+    threadId: string,
+    question: string,
+    fresh = !!question,
+  ) => {
     if (transport.shareId || root !== threadId)
       throw new Error("Open an ordinary chat first.");
     const origin = document.activeElement;
-    const known = current?.side;
-    const next =
-      known && !question
-        ? current!
-        : await result(
-            client.POST("/api/threads/{thread_id}/side", {
-              params: { path: { thread_id: threadId } },
-              body: { question: question || null },
-            }),
-          );
-    if (!next.side) throw new Error("The side conversation closed. Try again.");
-    remember(threadId, next);
-    if (question && next.accepted === false) {
-      const sent = await result(
-        client.POST("/api/threads/{thread_id}/side/{side_id}/turns", {
-          params: { path: { thread_id: threadId, side_id: next.side.side_id } },
-          body: { question },
+    try {
+      const next = await result(
+        client.POST("/api/threads/{thread_id}/side", {
+          params: { path: { thread_id: threadId } },
+          body: { question: question || null, fresh },
         }),
       );
-      remember(threadId, sent);
+      if (!next.side)
+        throw new Error("The side conversation closed. Try again.");
+      remember(threadId, next);
+      if (activeRoot.current !== threadId) return;
+      setHidden(undefined);
+      if (
+        document.activeElement === origin ||
+        (fresh &&
+          !origin?.isConnected &&
+          document.activeElement === document.body)
+      )
+        setFocus(next.side.side_id);
+      setError("");
+      setConflict(false);
+    } catch (cause) {
+      if (
+        activeRoot.current === threadId &&
+        cause instanceof ApiError &&
+        cause.code === "side_turn_conflict"
+      ) {
+        setHidden(undefined);
+        setConflict(true);
+      }
+      throw cause;
     }
-    if (activeRoot.current !== threadId) return;
-    setHidden(undefined);
-    if (document.activeElement === origin) setFocus(next.side.side_id);
-    setError("");
   };
   return {
     side: current?.side?.side_id === hidden ? undefined : current?.side,
+    hasActiveSide: !!current?.side,
+    conflict: conflict && !!current?.side?.turn_id,
     focus,
     setFocus,
     open,
@@ -190,6 +207,9 @@ export function SidePane({
   side,
   threadId,
   parent,
+  mainUpdated = false,
+  startFresh,
+  conflict = false,
   narrow,
   focus,
   clearFocus,
@@ -199,6 +219,9 @@ export function SidePane({
   side: Schema<"SideView">;
   threadId: string;
   parent: ParentStatus;
+  mainUpdated?: boolean;
+  startFresh?: () => Promise<void>;
+  conflict?: boolean;
   narrow: boolean;
   focus: boolean;
   clearFocus: () => void;
@@ -304,12 +327,17 @@ export function SidePane({
       );
     });
   };
-  const label = {
-    approval: t("Main needs approval"),
-    input: t("Main needs input"),
-    running: t("Main running"),
-    finished: t("Main finished"),
-  }[parent];
+  const reset = () => {
+    if (!live && startFresh) void act(startFresh);
+  };
+  const label = mainUpdated
+    ? t("Main updated")
+    : {
+        approval: t("Main needs approval"),
+        input: t("Main needs input"),
+        running: t("Main running"),
+        finished: t("Main finished"),
+      }[parent];
   return (
     <section
       aria-labelledby={title}
@@ -325,7 +353,8 @@ export function SidePane({
         if (event.key === "Escape") {
           event.stopPropagation();
           event.preventDefault();
-          close();
+          if (live) stop();
+          else close();
         }
       }}
     >
@@ -334,23 +363,53 @@ export function SidePane({
           <h2 id={title}>{t("Side conversation")}</h2>
           <span className={styles.badge}>{t("Temporary")}</span>
         </div>
-        <Button
-          size="icon"
-          variant="ghost"
-          type="button"
-          className={styles.headerClose}
-          aria-label={t("Close side conversation")}
-          title={t("Close side conversation")}
-          onClick={close}
-          disabled={pending}
-        >
-          <X />
-        </Button>
+        <div className={styles.headerActions}>
+          {startFresh && (side.messages.length > 0 || mainUpdated) && (
+            <Button
+              size="icon"
+              variant="ghost"
+              type="button"
+              className={styles.headerAction}
+              aria-label={t("New side conversation")}
+              title={t("New side conversation")}
+              disabled={live || pending}
+              onClick={reset}
+            >
+              <Plus />
+            </Button>
+          )}
+          <Button
+            size="icon"
+            variant="ghost"
+            type="button"
+            className={styles.headerAction}
+            aria-label={t("Close side conversation")}
+            title={t("Close side conversation")}
+            onClick={close}
+            disabled={pending}
+          >
+            <X />
+          </Button>
+        </div>
       </header>
       <div className={styles.parent}>
-        <span role="status" data-status={parent}>
-          {label}
-        </span>
+        <div className={styles.parentStatus}>
+          <span role="status" data-status={mainUpdated ? "updated" : parent}>
+            {label}
+          </span>
+          {mainUpdated && startFresh && (
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              className={styles.startFresh}
+              disabled={live || pending}
+              onClick={reset}
+            >
+              {t("Start fresh")}
+            </Button>
+          )}
+        </div>
         {narrow && (
           <Button
             size="sm"
@@ -426,7 +485,14 @@ export function SidePane({
           send();
         }}
       >
-        {(error || side.error) && <p role="alert">{error || side.error}</p>}
+        {(error || conflict || side.error) && (
+          <p role="alert">
+            {error ||
+              (conflict
+                ? t("This side question is still running.")
+                : side.error)}
+          </p>
+        )}
         <div className={styles.input}>
           <textarea
             ref={editor}

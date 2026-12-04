@@ -31,6 +31,19 @@
   padding-inline: 16px 12px;
   border-bottom: 1px solid var(--a13n-border);
 }
+.headerActions,
+.parentStatus {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.parentStatus {
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+.parentStatus .startFresh {
+  min-height: 26px;
+}
 .heading {
   min-width: 0;
 }
@@ -72,7 +85,7 @@
   color: var(--a13n-text);
   font-weight: 500;
 }
-.header > .headerClose,
+.headerActions > .headerAction,
 .input > .turnControl {
   width: 32px;
   height: 32px;
@@ -179,10 +192,11 @@
   color: var(--harness-placeholder);
 }
 @media (pointer: coarse) {
-  .header > .headerClose,
+  .headerActions > .headerAction,
   .input > .turnControl,
   .messageActions > .copy,
-  .parent > .back {
+  .parent > .back,
+  .parentStatus .startFresh {
     min-width: 44px;
     min-height: 44px;
   }
