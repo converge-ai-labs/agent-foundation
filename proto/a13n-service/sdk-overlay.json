@@ -2094,7 +2094,7 @@
       "workspace_scoped": true
     },
     "execute_connection_tool": {
-      "idempotency_key": true,
+      "idempotency_key": false,
       "if_match": "none",
       "method": "POST",
       "node": [
@@ -2105,11 +2105,10 @@
       ],
       "pagination": "none",
       "path": "/api/v1/connections/{connection_id}/tools/{tool_name}/execute",
-      "retry": "idempotent_keyed_post",
+      "retry": "none",
       "sdk_method": "execute",
       "success_statuses": [
-        200,
-        202
+        200
       ],
       "workspace_scoped": true
     },

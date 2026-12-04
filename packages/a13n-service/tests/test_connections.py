@@ -1759,14 +1759,15 @@ def test_overlong_header_value_reports_its_size_without_echoing_the_value() -> N
 
 
 @pytest.mark.parametrize("provider", ["mcp", "composio"])
-async def test_direct_connection_calls(connection_http, monkeypatch, provider: str) -> None:  # type: ignore[no-untyped-def]
+async def test_direct_connection_calls(connection_http, monkeypatch, caplog, provider: str) -> None:  # type: ignore[no-untyped-def]
     from contextlib import AsyncExitStack
 
     service = connection_http
+    caplog.set_level("INFO", logger="a13n_service.resources.connections.direct")
     accounts = f"{service.workspace}/service-accounts"
     sa = (await service.client.post(accounts, json={"name": "Studio"})).json()
     issued = (await service.client.post(f"{accounts}/{sa['id']}/keys", json={"name": "Studio"})).json()
-    headers = {"authorization": "Bearer " + issued["secret"], "Idempotency-Key": "direct-1"}
+    headers = {"authorization": "Bearer " + issued["secret"]}
     async with AsyncExitStack() as stack:
         if provider == "mcp":
             server = await stack.enter_async_context(remote())
@@ -1785,12 +1786,19 @@ async def test_direct_connection_calls(connection_http, monkeypatch, provider: s
         assert (
             await service.client.post(path, headers={**headers, "x-workspace-id": new_object_id("ws")}, json=body)
         ).status_code == 403
-        first, second = await asyncio.gather(*(service.client.post(path, headers=headers, json=body) for _ in range(2)))
-        assert first.json()["call_id"] == second.json()["call_id"]
-        receipt = (await service.client.post(path, headers=headers, json=body)).json()
-        assert receipt["status"] == "succeeded", receipt
-        assert receipt["result"] and len(calls) == 1
-        assert (await service.client.post(path, headers=headers, json={"arguments": {}})).status_code == 409
+        first, second = [await service.client.post(path, headers=headers, json=body) for _ in range(2)]
+        assert first.status_code == second.status_code == 200
+        assert first.json()["call_id"] != second.json()["call_id"]
+        assert all(r.json()["status"] == "succeeded" and r.json()["result"] for r in (first, second))
+        assert len(calls) == 2
+        logged = [record for record in caplog.records if record.getMessage() == "Direct connection call finished"]
+        assert {record.call_id for record in logged if record.status == "succeeded"} == {
+            first.json()["call_id"],
+            second.json()["call_id"],
+        }
+        for record in logged:
+            assert record.connection_id == conn["id"] and record.tool == tool
+            assert "arguments" not in vars(record) and "result" not in vars(record)
         if provider == "composio":
             from a13n_service.resources.connections import direct
 
@@ -1801,10 +1809,8 @@ async def test_direct_connection_calls(connection_http, monkeypatch, provider: s
                 raise TimeoutError
 
             monkeypatch.setattr(direct, "execute_connector_tool", lost_reply)
-            lost_key = {**headers, "Idempotency-Key": "lost-reply"}
-            lost = (await service.client.post(path, headers=lost_key, json=body)).json()
+            lost = (await service.client.post(path, headers=headers, json=body)).json()
             assert lost["status"] == "outcome_unknown"
-            assert (await service.client.post(path, headers=lost_key, json=body)).json() == lost
-            assert len(calls) == 2
+            assert len(calls) == 3
         grant.clear()
         assert (await service.client.post(path, headers=headers, json=body)).status_code == 403

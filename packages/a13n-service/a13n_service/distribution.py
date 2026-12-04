@@ -36,10 +36,9 @@ from a13n_service.resources.agents.tables import AgentRevisionRow, AgentRow
 from a13n_service.resources.assets.routes import router as assets_router
 from a13n_service.resources.assets.routes import storage_router
 from a13n_service.resources.assets.tables import AssetRow
-from a13n_service.resources.connections.direct import prune as prune_direct_calls
 from a13n_service.resources.connections.operations import recover_operations
 from a13n_service.resources.connections.routes import router as connections_router
-from a13n_service.resources.connections.tables import ConnectionRow, DirectCallRow
+from a13n_service.resources.connections.tables import ConnectionRow
 from a13n_service.resources.connector_providers.routes import router as connector_providers_router
 from a13n_service.resources.dashboards.routes import router as dashboards_router
 from a13n_service.resources.dashboards.tables import DashboardRow
@@ -326,15 +325,6 @@ def _poll_mcp_tasks(runtime: Runtime) -> Sweep:
     )
 
 
-def _prune_direct_calls(runtime: Runtime) -> Sweep:
-    return Sweep(
-        name="prune_direct_calls",
-        every=300,
-        run=partial(prune_direct_calls, runtime.storage, limit=runtime.settings.control.sweep_batch),
-        timeout=60,
-    )
-
-
 def _prune_tool_results(runtime: Runtime) -> Sweep:
     return Sweep(
         name="prune_tool_results",
@@ -473,7 +463,6 @@ OSS = Distribution(
         EgressCredentialRow,
         SessionCredentialRow,
         ConnectionRow,
-        DirectCallRow,
         SubscriptionRow,
         DataSourceRow,
         DashboardRow,
@@ -582,7 +571,6 @@ OSS = Distribution(
         _clean_thread_objects,
         _reconcile_tool_executions,
         _poll_mcp_tasks,
-        _prune_direct_calls,
         _prune_tool_results,
         desktop_control_sweep,
         browser_sweep,

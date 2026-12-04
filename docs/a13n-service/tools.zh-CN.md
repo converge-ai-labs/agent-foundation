@@ -88,6 +88,6 @@ auth = "oauth"
 
 在 Service 配置中用 `providers.direct_tool_grants` 按服务账号 ID、连接 ID 和工具原名授予直接调用权限。例如 `[providers.direct_tool_grants.sa_example]` 下的 `conn_example = ["FIGMA_GET_FILES_IN_A_PROJECT"]` 授予一个工具。请替换为真实 ID。工作空间服务账号需要 run 权限，连接也要开放对应工具。
 
-业务后端用该服务账号的 API key 请求 `POST /api/v1/connections/{connection_id}/tools/{tool_name}/execute`，提交 `{"arguments":{"project_id":"123"}}`，并在 Idempotency-Key 请求头传入本次操作的唯一标识。Control 使用连接已有的凭据，支持同步的 Composio 和 Remote MCP 工具。
+业务后端用该服务账号的 API key 请求 `POST /api/v1/connections/{connection_id}/tools/{tool_name}/execute`，请求体例如 `{"arguments":{"project_id":"123"}}`。Control 使用连接已有的凭据调用 Composio 或 Remote MCP 工具。
 
-响应包含 call_id 和 status。Composio 原始响应在 result.data，MCP 返回 result.data 和 result.content。HTTP 202 表示调用仍在进行，使用同一组参数和相同的 key 查询执行结果。结果不确定时应先查询上游状态。结果超过 8 MiB 时，已成功执行的操作会返回 result_too_large。记录保留 24 小时。需要交互确认或后台任务的场景可使用 Agent run。
+每次请求独立执行，同步返回 call_id 和状态。Composio 结果在 result.data，MCP 结果在 result.data 和 result.content。结果超过 8 MiB 时返回 result_too_large。可以用 call_id 查执行日志。日志只包含调用标识、工作空间、调用方、连接、工具名、状态和原因。写操作结果未知时，请先检查上游状态，再决定是否重新发起调用。

@@ -1303,7 +1303,7 @@ export interface paths {
     put?: never;
     /**
      * Execute Connection Tool
-     * @description Execute one explicitly granted connection tool. Repeat the same request and key to read its receipt.
+     * @description Execute one explicitly granted connection tool synchronously.
      */
     post: operations["execute_connection_tool"];
     delete?: never;
@@ -8925,8 +8925,8 @@ export interface components {
         [key: string]: components["schemas"]["JsonValue"];
       };
     };
-    /** DirectReceipt */
-    DirectReceipt: {
+    /** DirectResult */
+    DirectResult: {
       /** Call Id */
       call_id: string;
       /** Reason */
@@ -8935,10 +8935,12 @@ export interface components {
       result?: {
         [key: string]: components["schemas"]["JsonValue"];
       } | null;
-      status: components["schemas"]["DirectStatus"];
+      /**
+       * Status
+       * @enum {string}
+       */
+      status: "succeeded" | "failed" | "outcome_unknown";
     };
-    /** @enum {string} */
-    DirectStatus: "running" | "succeeded" | "failed" | "outcome_unknown";
     /** DisabledSandbox */
     DisabledSandbox: {
       /**
@@ -19996,8 +19998,7 @@ export interface operations {
   execute_connection_tool: {
     parameters: {
       query?: never;
-      header: {
-        "Idempotency-Key": string;
+      header?: {
         /** @description The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden. */
         "X-Workspace-ID"?: string | null;
       };
@@ -20019,16 +20020,7 @@ export interface operations {
           [name: string]: unknown;
         };
         content: {
-          "application/json": components["schemas"]["DirectReceipt"];
-        };
-      };
-      /** @description Accepted */
-      202: {
-        headers: {
-          [name: string]: unknown;
-        };
-        content: {
-          "application/json": components["schemas"]["DirectReceipt"];
+          "application/json": components["schemas"]["DirectResult"];
         };
       };
       400: components["responses"]["Error"];

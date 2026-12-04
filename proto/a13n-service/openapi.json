@@ -8550,7 +8550,7 @@
         "title": "DirectArguments",
         "type": "object"
       },
-      "DirectReceipt": {
+      "DirectResult": {
         "properties": {
           "call_id": {
             "title": "Call Id",
@@ -8582,24 +8582,21 @@
             "title": "Result"
           },
           "status": {
-            "$ref": "#/components/schemas/DirectStatus"
+            "enum": [
+              "succeeded",
+              "failed",
+              "outcome_unknown"
+            ],
+            "title": "Status",
+            "type": "string"
           }
         },
         "required": [
           "call_id",
           "status"
         ],
-        "title": "DirectReceipt",
+        "title": "DirectResult",
         "type": "object"
-      },
-      "DirectStatus": {
-        "enum": [
-          "running",
-          "succeeded",
-          "failed",
-          "outcome_unknown"
-        ],
-        "type": "string"
       },
       "DisabledSandbox": {
         "additionalProperties": false,
@@ -39970,7 +39967,7 @@
     },
     "/api/v1/connections/{connection_id}/tools/{tool_name}/execute": {
       "post": {
-        "description": "Execute one explicitly granted connection tool. Repeat the same request and key to read its receipt.",
+        "description": "Execute one explicitly granted connection tool synchronously.",
         "operationId": "execute_connection_tool",
         "parameters": [
           {
@@ -39988,18 +39985,6 @@
             "required": true,
             "schema": {
               "title": "Tool Name",
-              "type": "string"
-            }
-          },
-          {
-            "in": "header",
-            "name": "Idempotency-Key",
-            "required": true,
-            "schema": {
-              "maxLength": 512,
-              "minLength": 1,
-              "pattern": "^[!-~]+$",
-              "title": "Idempotency-Key",
               "type": "string"
             }
           },
@@ -40039,21 +40024,11 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/DirectReceipt"
+                  "$ref": "#/components/schemas/DirectResult"
                 }
               }
             },
             "description": "Successful Response"
-          },
-          "202": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/DirectReceipt"
-                }
-              }
-            },
-            "description": "Accepted"
           },
           "400": {
             "$ref": "#/components/responses/Error"
@@ -40074,8 +40049,7 @@
         "summary": "Execute Connection Tool",
         "tags": [
           "connections"
-        ],
-        "x-a13n-safe-repeat": true
+        ]
       }
     },
     "/api/v1/connector-events": {

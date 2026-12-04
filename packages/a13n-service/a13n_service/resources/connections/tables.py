@@ -119,30 +119,3 @@ class ConnectionRow(Stamped, Base):
     archived: Mapped[bool] = mapped_column(server_default=text("false"))
     created_by_id: Mapped[str] = mapped_column(ForeignKey("principals.id"))
     updated_by_id: Mapped[str] = mapped_column(ForeignKey("principals.id"))
-
-
-type DirectStatus = Literal["running", "succeeded", "failed", "outcome_unknown"]
-
-
-class DirectCallRow(Base):
-    """One non-agent execution receipt. Arguments are fingerprinted, never stored."""
-
-    __tablename__ = "direct_connection_calls"
-    __table_args__ = (
-        UniqueConstraint("workspace_id", "principal_id", "key_digest"),
-        Index("ix_direct_connection_calls_expiry", "expires_at"),
-    )
-
-    id: Mapped[str] = mapped_column(String(72), primary_key=True)
-    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspaces.id"))
-    principal_id: Mapped[str] = mapped_column(ForeignKey("principals.id"))
-    key_digest: Mapped[str] = mapped_column(String(64))
-    fingerprint: Mapped[str] = mapped_column(String(64))
-    connection_id: Mapped[str] = mapped_column(ForeignKey("connections.id"))
-    connection_version: Mapped[int]
-    tool: Mapped[str]
-    status: Mapped[DirectStatus] = mapped_column(String)
-    result: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
-    reason: Mapped[str | None]
-    deadline: Mapped[datetime] = mapped_column(DateTime(timezone=True))
-    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

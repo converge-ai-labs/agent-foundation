@@ -9,7 +9,7 @@ from fastapi import APIRouter, Query, Request, Response
 from fastapi.responses import JSONResponse, RedirectResponse
 
 from a13n_service.infra import reads
-from a13n_service.infra.http import IdempotencyKey, IfMatch, PageLimit, tagged
+from a13n_service.infra.http import IfMatch, PageLimit, tagged
 from a13n_service.infra.platform import platform_operation
 from a13n_service.providers.tools import mcp_catalog
 from a13n_service.resources import catalog_reads
@@ -317,25 +317,14 @@ async def define_connection_tools(
     )
 
 
-@router.post(
-    ITEM + "/tools/{tool_name}/execute",
-    response_model=direct.DirectReceipt,
-    responses={202: {"model": direct.DirectReceipt}},
-)
+@router.post(ITEM + "/tools/{tool_name}/execute", response_model=direct.DirectResult)
 async def execute_connection_tool(
-    response: Response,
     workspace_id: WorkspaceId,
     connection_id: str,
     tool_name: str,
     body: direct.DirectArguments,
-    idempotency_key: IdempotencyKey,
     credential: Credential,
     runtime: CurrentRuntime,
-) -> direct.DirectReceipt:
-    """Execute one explicitly granted connection tool. Repeat the same request and key to read its receipt."""
-    receipt = await direct.execute(
-        runtime, credential, workspace_id, connection_id, tool_name, body.arguments, idempotency_key
-    )
-    if receipt.status == "running":
-        response.status_code = 202
-    return receipt
+) -> direct.DirectResult:
+    """Execute one explicitly granted connection tool synchronously."""
+    return await direct.execute(runtime, credential, workspace_id, connection_id, tool_name, body.arguments)
