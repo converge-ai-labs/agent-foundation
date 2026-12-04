@@ -85,6 +85,9 @@ def older_package(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path
             connection.execute(text("ALTER TABLE thread ADD COLUMN unread BOOLEAN NOT NULL DEFAULT 0"))
             connection.execute(text("ALTER TABLE thread ADD COLUMN read_state_version INTEGER NOT NULL DEFAULT 0"))
             connection.execute(text("ALTER TABLE thread ADD COLUMN acp_state_json TEXT"))
+            connection.execute(text("ALTER TABLE thread ADD COLUMN app_id VARCHAR(64)"))
+            connection.execute(text("ALTER TABLE thread ADD COLUMN app_key VARCHAR(128)"))
+            connection.execute(text("ALTER TABLE thread ADD COLUMN hidden BOOLEAN NOT NULL DEFAULT 0"))
             connection.execute(text("CREATE INDEX ix_thread_touched_at ON thread (touched_at)"))
             connection.execute(text("DROP TABLE thread_usage"))
             # Keep unrelated query/push tables on both sides of this comment-only fixture.
@@ -261,6 +264,9 @@ def test_comment_retirement_preserves_threads_and_requires_backup_for_rollback(t
                 "read_state_version": 0,
                 "acp_state_json": None,
                 "pinned_at": None,
+                "app_id": None,
+                "app_key": None,
+                "hidden": 0,
             }
             assert "output_comment" not in inspect(connection).get_table_names()
             assert "output_comment_tombstone" not in inspect(connection).get_table_names()
@@ -315,6 +321,9 @@ async def test_memory_migration_preserves_existing_threads_and_enforces_scope_id
                 "read_state_version": 0,
                 "acp_state_json": None,
                 "pinned_at": None,
+                "app_id": None,
+                "app_key": None,
+                "hidden": 0,
             }
             assert connection.execute(text("SELECT * FROM thread_configuration")).mappings().one() == before_config
         async with open_harness_ui_app(settings, configuration_path=configuration) as app:

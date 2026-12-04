@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from hashlib import sha256
 from importlib.resources import as_file, files
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, cast
+from typing import TYPE_CHECKING, Literal, TypedDict, Unpack, cast
 from urllib.parse import quote
 
 from a13n_logging import get_logger
@@ -30,19 +30,24 @@ from starlette.routing import get_route_path
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from a13n_harness_ui.app_cards import AppCard, AppCardAnchor
-from a13n_harness_ui.app_plugin_types import AppPluginDiagnostic, AppSurface
+from a13n_harness_ui.app_plugin_types import AppModelProfile, AppPluginDiagnostic, AppSurface
 from a13n_harness_ui.app_plugins import AppInstallation, load_app_reference
-from a13n_harness_ui.errors import LivePresentationError
+from a13n_harness_ui.errors import LivePresentationError, ThreadError
 from a13n_harness_ui.inbox_models import InboxItem, InboxKind, InboxMessage, InboxTitle
 from a13n_harness_ui.interactive_transport import authenticate_interactive
 from a13n_harness_ui.live import LiveCursor, LiveEvent, SummaryCursor, SummaryInvalidation
 from a13n_harness_ui.surfaces import (
+    HostActivitySnapshot,
     ProjectSummary,
+    RootControlResult,
     RootOperationView,
     RootRunReceipt,
     ThreadDetail,
+    ThreadMetadataMutation,
+    ThreadMetadataPatch,
     ThreadPage,
     ThreadSummary,
+    TranscriptPage,
 )
 from a13n_harness_ui.thread_service import RootThreadDefaults
 
@@ -81,6 +86,7 @@ class AppInventoryEntry(BaseModel):
     entry_url: str | None = None
     styles: tuple[str, ...] = ()
     bridge: Literal[1] = 1
+    model_profile: AppModelProfile | None = None
 
 
 class AppInventory(BaseModel):
@@ -208,6 +214,12 @@ class AppEvents:
             yield AppEventGap(exc.code)
 
 
+class _AppThreadPatch(TypedDict, total=False):
+    title: str | None
+    archived: bool
+    hidden: bool
+
+
 class AppPluginContext:
     """Owner-installed App access to the WebUI runtime and its typed helpers."""
 
@@ -250,11 +262,96 @@ class AppPluginContext:
     async def thread(self, thread_id: str) -> ThreadDetail:
         return await self._host.get_thread(thread_id)
 
-    async def create_thread(self, *, project_id: str | None = None, title: str | None = None) -> ThreadSummary:
+    async def ensure_thread(
+        self, key: str, *, project_id: str | None = None, title: str | None = None, hidden: bool = True
+    ) -> ThreadSummary:
+        return await self._host.create_thread(
+            defaults=RootThreadDefaults(project_id=project_id),
+            title=title,
+            app_id=self.app_id,
+            app_key=key,
+            hidden=hidden,
+        )
+
+    async def create_thread(
+        self, *, project_id: str | None = None, title: str | None = None, hidden: bool | None = None
+    ) -> ThreadSummary:
         defaults = RootThreadDefaults(project_id=project_id) if project_id is not None else None
-        return await self._host.create_thread(defaults=defaults, title=title)
+        return await self._host.create_thread(
+            defaults=defaults,
+            title=title,
+            app_id=self.app_id if hidden is not None else None,
+            hidden=bool(hidden),
+        )
+
+    async def list_threads(
+        self, *, include_hidden: bool = True, cursor: str | None = None, limit: int = 20
+    ) -> ThreadPage:
+        return await self._host.list_threads(
+            app_id=self.app_id, include_hidden=include_hidden, include_archived=True, cursor=cursor, limit=limit
+        )
+
+    async def get_thread(self, thread_id: str) -> ThreadDetail:
+        detail = await self._host.get_thread(thread_id)
+        if detail.thread.app_id != self.app_id:
+            raise ThreadError("This App Thread is unavailable.", code="thread_missing")
+        return detail
+
+    async def get_transcript(
+        self,
+        thread_id: str,
+        *,
+        cursor: str | None = None,
+        limit: int = 50,
+        expected_continuation_id: str | None = None,
+        turn_id: str | None = None,
+    ) -> TranscriptPage:
+        await self.get_thread(thread_id)
+        return await self._host.get_thread_transcript(
+            thread_id=thread_id,
+            cursor=cursor,
+            limit=limit,
+            expected_continuation_id=expected_continuation_id,
+            turn_id=turn_id,
+        )
+
+    async def update_thread(
+        self, thread_id: str, *, expected_metadata_version: int, **changes: Unpack[_AppThreadPatch]
+    ) -> ThreadSummary:
+        await self.get_thread(thread_id)
+        return await self._host.update_thread_metadata(
+            thread_id=thread_id,
+            mutation=ThreadMetadataMutation(
+                expected_version=expected_metadata_version, patch=ThreadMetadataPatch(**changes)
+            ),
+        )
+
+    async def clear_context(self, thread_id: str, *, expected_continuation_id: str) -> ThreadDetail:
+        await self.get_thread(thread_id)
+        return await self._host.clear_thread_context(
+            thread_id=thread_id, expected_continuation_id=expected_continuation_id
+        )
+
+    async def delete_thread(
+        self, thread_id: str, *, expected_metadata_version: int, stop_active: bool = False
+    ) -> tuple[str, ...]:
+        await self.get_thread(thread_id)
+        return await self._host.delete_thread(
+            thread_id=thread_id, expected_version=expected_metadata_version, stop_active=stop_active
+        )
+
+    async def cancel(self, receipt_id: str) -> RootControlResult:
+        operation = await self._host.get_root_operation(receipt_id)
+        await self.get_thread(operation.receipt.thread_id)
+        return await self._host.cancel_root_operation(receipt_id)
+
+    async def activity(self) -> HostActivitySnapshot:
+        return await self._host.host_activity()
 
     async def submit(self, thread_id: str, prompt: str) -> RootRunReceipt:
+        detail = await self._host.get_thread(thread_id)
+        if detail.thread.app_id not in (None, self.app_id):
+            raise ThreadError("This App Thread is unavailable.", code="thread_missing")
         return await self._host.submit_thread(thread_id=thread_id, prompt=prompt, ingress="app")
 
     async def operation(self, receipt_id: str) -> RootOperationView:
@@ -567,6 +664,7 @@ class AppWebRuntime:
                     harness_plugin=app.installation.options.harness_plugin,
                     native_attachments=sum(item.app is app.installation for item in catalog.attachments.values()),
                     backend=app.status,
+                    model_profile=app.installation.definition.model_profile,
                     entry_url=app.entry_url,
                     styles=app.styles,
                 )

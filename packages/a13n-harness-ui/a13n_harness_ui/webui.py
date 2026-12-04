@@ -227,6 +227,7 @@ from a13n_harness_ui.surfaces import (
     DecisionDeadlineView,
     DecisionExtension,
     DecisionResponseBatch,
+    HostActivitySnapshot,
     McpInputDeadlineView,
     MemoryFileEntry,
     MemoryFileText,
@@ -2509,6 +2510,10 @@ def create_webui(
         document = await _document(request, DecisionExtension)
         return await app().extend_decisions(thread_id, document.continuation_id)
 
+    @server.get("/api/host-activity", response_model=HostActivitySnapshot)
+    async def host_activity() -> HostActivitySnapshot:
+        return await app().host_activity()
+
     @server.get("/api/selectors", response_model=ThreadSelectorCatalog)
     async def selectors() -> ThreadSelectorCatalog:
         return await app().thread_selectors()
@@ -3137,6 +3142,7 @@ def create_webui(
                 await app().sharing.thread(share_id, coordinator_thread_id)
             return await app().list_threads(
                 project_id=grant.target_id if grant.scope == "project" else None,
+                exclude_app_threads=True,
                 coordinator_thread_id=coordinator_thread_id,
                 independent_only=independent_only,
                 query=query,
@@ -3148,7 +3154,12 @@ def create_webui(
             detail = await app().sharing.thread(share_id, grant.target_id)
             return ThreadPage(threads=(detail.thread,), total=1)
         return await app().list_threads(
-            project_id=grant.target_id, query=query, independent_only=independent_only, cursor=cursor, limit=limit
+            project_id=grant.target_id,
+            query=query,
+            independent_only=independent_only,
+            cursor=cursor,
+            limit=limit,
+            exclude_app_threads=True,
         )
 
     @guest.post(

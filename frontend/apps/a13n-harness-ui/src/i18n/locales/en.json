@@ -4256,5 +4256,11 @@
   "Urgent alerts": "Urgent alerts",
   "{{app}} (unavailable)": "{{app}} (unavailable)",
   "{{count}} Apps need attention_one": "{{count}} App needs attention",
-  "{{count}} Apps need attention_other": "{{count}} Apps need attention"
+  "{{count}} Apps need attention_other": "{{count}} Apps need attention",
+  "Built-in · conversation only": "Built-in · conversation only",
+  "Workspace default": "Workspace default",
+  "From {{agent}}": "From {{agent}}",
+  "{{app}} model profile": "{{app}} model profile",
+  "Use an Agent for its tools and execution settings.": "Use an Agent for its tools and execution settings.",
+  "Appends to the App's default instructions and applies to the next run.": "Appends to the App's default instructions and applies to the next run."
 }

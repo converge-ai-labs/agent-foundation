@@ -155,6 +155,7 @@ class Sharing:
             thread = detail.thread
             if (
                 thread.parent_thread_id is None
+                and thread.app_id is None
                 and thread.memory_scope is None
                 and thread.configuration.agent_source.kind not in {"live", "bot"}
             ):
@@ -198,7 +199,11 @@ class Sharing:
                 root = (await self._app.get_thread(root.parent_thread_id)).thread
         except HarnessUiError:
             raise unavailable() from None
-        if root.memory_scope is not None or root.configuration.agent_source.kind in {"live", "bot"}:
+        if (
+            root.app_id is not None
+            or root.memory_scope is not None
+            or root.configuration.agent_source.kind in {"live", "bot"}
+        ):
             raise unavailable()
         allowed = (
             grant.target_id in (root.thread_id, root.coordinator_thread_id)

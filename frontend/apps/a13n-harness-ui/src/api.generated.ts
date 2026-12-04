@@ -2951,6 +2951,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/host-activity": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Host Activity */
+        get: operations["host_activity_api_host_activity_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/selectors": {
         parameters: {
             query?: never;
@@ -4045,14 +4062,14 @@ export interface components {
             /** Id */
             id: string;
         };
-        AgentSource: components["schemas"]["AgentResourceSource"] | components["schemas"]["AcpAgentSource"] | components["schemas"]["MarkdownSubagentSource"] | components["schemas"]["MemoryAgentSource"] | components["schemas"]["LiveAgentSource"] | components["schemas"]["BotAgentSource"] | components["schemas"]["DynamicAgentSource"];
+        AgentSource: components["schemas"]["AppAgentSource"] | components["schemas"]["AgentResourceSource"] | components["schemas"]["AcpAgentSource"] | components["schemas"]["MarkdownSubagentSource"] | components["schemas"]["MemoryAgentSource"] | components["schemas"]["LiveAgentSource"] | components["schemas"]["BotAgentSource"] | components["schemas"]["DynamicAgentSource"];
         /** AgentSourceView */
         AgentSourceView: {
             /**
              * Kind
              * @enum {string}
              */
-            kind: "agent" | "acp_agent" | "markdown" | "memory" | "live" | "bot" | "dynamic";
+            kind: "agent" | "acp_agent" | "markdown" | "memory" | "live" | "bot" | "dynamic" | "app";
             /** Id */
             id: string;
         };
@@ -4173,6 +4190,20 @@ export interface components {
         ApiKeyStatus: {
             credential_ref: components["schemas"]["ResourceId"];
         };
+        /**
+         * AppAgentSource
+         * @description An App-owned root whose execution profile is resolved at Run admission.
+         */
+        AppAgentSource: {
+            /**
+             * Kind
+             * @default app
+             * @constant
+             */
+            kind?: "app";
+            /** Id */
+            id: string;
+        };
         /** AppCard */
         AppCard: {
             /** Id */
@@ -4272,6 +4303,7 @@ export interface components {
              * @constant
              */
             bridge?: 1;
+            model_profile?: components["schemas"]["AppModelProfile"] | null;
         };
         /** AppMessageReceipt */
         AppMessageReceipt: {
@@ -4302,6 +4334,18 @@ export interface components {
             /** Content */
             content: components["schemas"]["TextContent"][];
             context?: components["schemas"]["AppContextReference"] | null;
+        };
+        /** AppModelProfile */
+        AppModelProfile: {
+            /**
+             * Default Instructions
+             * @default
+             */
+            default_instructions?: string;
+            /** Label */
+            label?: string | null;
+            /** Description */
+            description?: string | null;
         };
         /** AppOperation */
         AppOperation: {
@@ -5085,7 +5129,7 @@ export interface components {
              * Source Kind
              * @enum {string}
              */
-            source_kind: "agent" | "markdown" | "memory" | "live" | "bot" | "dynamic" | "acp_agent";
+            source_kind: "agent" | "markdown" | "memory" | "live" | "bot" | "dynamic" | "acp_agent" | "app";
             /** Source Id */
             source_id: string;
             /** Base Agent Id */
@@ -7114,6 +7158,22 @@ export interface components {
             cgroup_memory_bytes?: components["schemas"]["Gauge"] | null;
             tcp_connections?: components["schemas"]["Gauge"] | null;
             udp_sockets?: components["schemas"]["Gauge"] | null;
+        };
+        /** HostActivitySnapshot */
+        HostActivitySnapshot: {
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "idle" | "busy" | "waiting";
+            /** Running Count */
+            running_count: number;
+            /** Waiting Count */
+            waiting_count: number;
+            /** Running Threads */
+            running_threads: string[];
+            /** Waiting Threads */
+            waiting_threads: string[];
         };
         /**
          * ImageInputPolicy
@@ -10209,6 +10269,21 @@ export interface components {
              */
             memory_scope?: string | null;
             /**
+             * App Id
+             * @default null
+             */
+            app_id?: string | null;
+            /**
+             * App Key
+             * @default null
+             */
+            app_key?: string | null;
+            /**
+             * Hidden
+             * @default false
+             */
+            hidden?: boolean;
+            /**
              * Role
              * @default ordinary
              * @enum {string}
@@ -11433,6 +11508,11 @@ export interface components {
         /** InboxNotice */
         InboxNotice: {
             /**
+             * Project Id
+             * @default null
+             */
+            project_id?: string | null;
+            /**
              * Origin Browser Id
              * @default null
              */
@@ -11600,6 +11680,11 @@ export interface components {
         };
         /** RootOperationNotice */
         RootOperationNotice: {
+            /**
+             * Project Id
+             * @default null
+             */
+            project_id?: string | null;
             /**
              * Origin Browser Id
              * @default null
@@ -12911,6 +12996,8 @@ export interface components {
             starred?: boolean | null;
             /** Pinned */
             pinned?: boolean | null;
+            /** Hidden */
+            hidden?: boolean | null;
         };
         /** ThreadMetadataMutation */
         ThreadMetadataMutation: {
@@ -18871,6 +18958,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    host_activity_api_host_activity_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HostActivitySnapshot"];
                 };
             };
         };

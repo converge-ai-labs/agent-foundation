@@ -284,6 +284,7 @@ class ThreadToolController:
         owner = source.coordinator_thread_id if source is not None else None
         coordinator_id = source_thread_id if source is not None and source.role == "coordinator" else None
         page = await self._projections.list_threads(
+            exclude_app_threads=True,
             query=query,
             cursor=cursor,
             limit=limit,
@@ -632,6 +633,8 @@ class ThreadToolController:
             raise ThreadError("This Thread is not accessible from your conversation.", code="thread_access_denied")
         if source_thread_id == thread_id:
             return
+        if target.app_id is not None:
+            raise ThreadError("This Thread is not accessible from your conversation.", code="thread_access_denied")
         owners = await self._threads.worker_owners((source_thread_id, thread_id))
         source_owner, target_owner = owners.get(source_thread_id), owners.get(thread_id)
         if source_owner is not None:

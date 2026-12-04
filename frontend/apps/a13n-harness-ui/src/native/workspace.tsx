@@ -1,13 +1,14 @@
 import { appText, type AppTabTarget } from "../app-plugins/contract";
 import {
   RegisterNativeAppActions,
+  ReportNativeAppTab,
   type NativeAppActions,
 } from "../app-plugins/host-scope";
 import { HostIcon } from "../app-plugins/icons";
 import { useAppRegistry } from "../app-plugins/registry";
 import { AppSlotIcon } from "../app-plugins/slot-icon";
 import { AppWorkbenchPanel } from "../app-plugins/workbench-tab";
-import { ShareButton } from "../sharing";
+import { canShareThread, ShareButton } from "../sharing";
 import { BackgroundScope } from "../conversations/background-context";
 import {
   BackgroundCard,
@@ -167,6 +168,7 @@ export function NativeWorkspace({
   const { t, i18n } = useTranslation();
   const { apps } = useAppRegistry();
   const registerAppActions = useContext(RegisterNativeAppActions);
+  const reportAppTab = useContext(ReportNativeAppTab);
   const { client } = useTransport();
   const projects = useProjects();
   const status = useStatus();
@@ -353,6 +355,53 @@ export function NativeWorkspace({
   const [tabs, dispatchTabs] = useReducer(workspaceTabs, emptyTabs("new-0"));
   const activeTab = tabs.items.find((tab) => tab.id === tabs.active)!;
   const activeTabId = activeTab.id;
+  const reportKind =
+    isWorkspace && supportingExpanded && !projectLoading
+      ? activeTab.kind
+      : undefined;
+  const reportPath =
+    activeTab.kind === "file"
+      ? activeTab.path
+      : activeTab.kind === "changes"
+        ? activeTab.selection?.path
+        : undefined;
+  const reportApp = activeTab.kind === "app" ? activeTab.appId : undefined;
+  const reportTab = activeTab.kind === "app" ? activeTab.tabId : undefined;
+  const reportInstance =
+    activeTab.kind === "app" ? activeTab.instanceKey : undefined;
+  useEffect(() => {
+    switch (reportKind) {
+      case "file":
+        reportAppTab?.({ kind: reportKind, path: reportPath! });
+        break;
+      case "changes":
+        reportAppTab?.({ kind: reportKind, path: reportPath });
+        break;
+      case "files":
+      case "terminal":
+      case "browser":
+        reportAppTab?.({ kind: reportKind });
+        break;
+      case "app":
+        reportAppTab?.({
+          kind: reportKind,
+          appId: reportApp!,
+          tabId: reportTab!,
+          instanceKey: reportInstance,
+        });
+        break;
+      default:
+        reportAppTab?.(undefined);
+    }
+  }, [
+    reportAppTab,
+    reportKind,
+    reportPath,
+    reportApp,
+    reportTab,
+    reportInstance,
+  ]);
+  useEffect(() => () => reportAppTab?.(undefined), [reportAppTab]);
   const setAppTabTitle = useCallback(
     (title: string) =>
       dispatchTabs({ type: "set-title", id: activeTabId, title }),
@@ -1613,7 +1662,10 @@ export function NativeWorkspace({
                     )
                       .filter(
                         ([action]) =>
-                          threadId !== BOT_THREAD_ID || action === "details",
+                          (threadId !== BOT_THREAD_ID ||
+                            action === "details") &&
+                          (action !== "share" ||
+                            canShareThread(thread.data?.thread)),
                       )
                       .map(([action, label, Icon]) => (
                         <MenuItem

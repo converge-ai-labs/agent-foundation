@@ -352,6 +352,9 @@ class ThreadRepository:
         coordinator: bool = False,
         memory_scope: str | None = None,
         acp_state_json: str | None = None,
+        app_id: str | None = None,
+        app_key: str | None = None,
+        hidden: bool = False,
     ) -> Thread:
         if coordinator and (
             configuration.project_id is None or parent_thread_id is not None or coordinator_thread_id is not None
@@ -359,6 +362,14 @@ class ThreadRepository:
             raise StoreConflictError(
                 "Only an independent Project root can become a Coordinator.", code="coordinator_promotion_invalid"
             )
+        if app_id is not None and (
+            parent_thread_id is not None or coordinator_thread_id is not None or coordinator or memory_scope is not None
+        ):
+            raise StoreConflictError("An App Thread must be an independent root.", code="app_thread_role")
+        if (app_id is not None or configuration.agent_source.kind == "app") and (
+            configuration.agent_source.kind != "app" or configuration.agent_source.id != app_id
+        ):
+            raise StoreIntegrityError("App Thread owner must match its Agent source.", code="app_thread_source")
         _require_kind(initial_state, ObjectKind.thread_initial_state)
         now = _utc(created_at)
         async with transaction(self._sessions) as session:
@@ -387,8 +398,11 @@ class ThreadRepository:
                 )
             if parent_thread_id is not None and await session.get(ThreadRecord, parent_thread_id) is None:
                 raise StoreIntegrityError("Parent Thread does not exist.", code="thread_parent_missing")
-            record = ThreadRecord(
+            values = dict(
                 memory_scope=memory_scope,
+                app_id=app_id,
+                app_key=app_key,
+                hidden=hidden,
                 thread_id=thread_id,
                 parent_thread_id=parent_thread_id,
                 metadata_version=1,
@@ -404,8 +418,21 @@ class ThreadRepository:
                 continuation_schema_version=None,
                 continuation_digest=None,
             )
-            session.add(record)
-            await session.flush()
+            if app_key is not None:
+                statement = insert(ThreadRecord).values(**values)
+                record = await session.scalar(
+                    statement.on_conflict_do_nothing(
+                        index_elements=(ThreadRecord.app_id, ThreadRecord.app_key),
+                        index_where=and_(ThreadRecord.app_id.is_not(None), ThreadRecord.app_key.is_not(None)),
+                    ).returning(ThreadRecord)
+                )
+                if record is None:
+                    row = (await session.execute(self._app_thread_query(app_id, app_key))).one()
+                    return _thread_value(row[0], _configuration_value(row[1]))
+            else:
+                record = ThreadRecord(**values)
+                session.add(record)
+                await session.flush()
             session.add(_configuration_record(thread_id, configuration))
             if coordinator:
                 session.add(CoordinatorRecord(thread_id=thread_id))
@@ -415,6 +442,34 @@ class ThreadRepository:
                 )
             await session.flush()
             return _thread_value(record, configuration)
+
+    @staticmethod
+    def _app_thread_query(app_id: str | None, app_key: str):
+        return (
+            select(ThreadRecord, ThreadConfigurationRecord)
+            .join(ThreadConfigurationRecord, ThreadRecord.thread_id == ThreadConfigurationRecord.thread_id)
+            .where(ThreadRecord.app_id == app_id, ThreadRecord.app_key == app_key)
+        )
+
+    async def waiting_root_ids(self) -> tuple[str, ...]:
+        async with short_session(self._sessions) as session:
+            return tuple(
+                await session.scalars(
+                    select(ThreadRecord.thread_id).where(
+                        ThreadRecord.parent_thread_id.is_(None),
+                        ThreadRecord.memory_scope.is_(None),
+                        ThreadRecord.archived.is_(False),
+                        ThreadRecord.read_model_digest == ThreadRecord.continuation_digest,
+                        ThreadRecord.read_model_schema_version == ThreadRecord.continuation_schema_version,
+                        func.json_type(ThreadRecord.read_model_json, "$.deferred_requests") == "object",
+                    )
+                )
+            )
+
+    async def app_thread(self, app_id: str, app_key: str) -> Thread | None:
+        async with short_session(self._sessions) as session:
+            row = (await session.execute(self._app_thread_query(app_id, app_key))).one_or_none()
+            return None if row is None else _thread_value(row[0], _configuration_value(row[1]))
 
     async def links(self, thread_id: str) -> tuple[ThreadLink, ...]:
         async with short_session(self._sessions) as session:
@@ -575,6 +630,8 @@ class ThreadRepository:
             thread = await session.get(ThreadRecord, thread_id)
             configuration = await session.get(ThreadConfigurationRecord, thread_id)
             worker = await session.get(CoordinatorWorkerRecord, thread_id)
+            if thread is not None and thread.app_id is not None:
+                raise StoreConflictError("An App Thread must be an independent root.", code="app_thread_role")
             if thread is None or configuration is None:
                 raise StoreIntegrityError("Thread does not exist.", code="thread_missing")
             if worker is not None or thread.parent_thread_id is not None or configuration.project_id is None:
@@ -1145,6 +1202,9 @@ class ThreadRepository:
         sort: Literal["updated", "activity", "touched", "pinned"] = "updated",
         thread_ids: tuple[str, ...] | None = None,
         exclude_thread_ids: tuple[str, ...] = (),
+        include_hidden: bool = False,
+        exclude_app_threads: bool = False,
+        app_id: str | None = None,
         coordinator_thread_id: str | None = None,
         independent_only: bool = False,
         before: tuple[datetime, str] | None = None,
@@ -1207,6 +1267,12 @@ class ThreadRepository:
             if not include_children:
                 scope.append(root_parent_scope if explicit_ids else ThreadRecord.parent_thread_id.is_(None))
             predicates: list[ColumnElement[bool]] = []
+            if not include_hidden:
+                predicates.append(ThreadRecord.hidden.is_(False))
+            if exclude_app_threads:
+                predicates.append(ThreadRecord.app_id.is_(None))
+            if app_id is not None:
+                predicates.append(ThreadRecord.app_id == app_id)
             workers = select(CoordinatorWorkerRecord.worker_thread_id)
             coordinator_workers = (
                 workers.where(CoordinatorWorkerRecord.coordinator_thread_id == coordinator_thread_id)
@@ -1344,6 +1410,7 @@ class ThreadRepository:
         archived: bool,
         starred: bool | None = None,
         pinned: bool | None = None,
+        hidden: bool | None = None,
         updated_at: datetime | None = None,
     ) -> Thread:
         now = _utc(updated_at)
@@ -1356,9 +1423,13 @@ class ThreadRepository:
                 _conflict("thread_metadata_conflict", expected_version, record.metadata_version)
             selected_starred = record.starred if starred is None else starred
             selected_pinned = (record.pinned_at is not None) if pinned is None else pinned
+            if hidden is not None and record.app_id is None:
+                raise StoreConflictError("Visibility is available only for App Threads.", code="app_thread_required")
+            selected_hidden = record.hidden if hidden is None else hidden
             if (
                 record.title == title
                 and record.archived is archived
+                and record.hidden is selected_hidden
                 and record.starred is selected_starred
                 and (record.pinned_at is not None) is selected_pinned
             ):
@@ -1368,6 +1439,7 @@ class ThreadRepository:
             record.search_text = _search_text(record)
             record.archived = archived
             record.starred = selected_starred
+            record.hidden = selected_hidden
             if pinned is True and record.pinned_at is None:
                 record.pinned_at = now
             elif pinned is False:
@@ -1387,6 +1459,7 @@ class ThreadRepository:
                     ThreadRecord.thread_id == thread_id,
                     ThreadRecord.parent_thread_id.is_(None),
                     ThreadRecord.memory_scope.is_(None),
+                    ThreadRecord.hidden.is_(False),
                     ThreadRecord.thread_id.not_in(workers),
                 )
                 .values(unread=True, read_state_version=ThreadRecord.read_state_version + 1)
@@ -1400,6 +1473,7 @@ class ThreadRepository:
             ThreadRecord.unread == True,  # noqa: E712 - literal matches the partial index
             ThreadRecord.parent_thread_id.is_(None),
             ThreadRecord.memory_scope.is_(None),
+            ThreadRecord.hidden.is_(False),
             ThreadRecord.thread_id.not_in(workers),
             or_(
                 *(
@@ -1497,7 +1571,7 @@ class ThreadRepository:
                     func.max(ThreadRecord.updated_at),
                 )
                 .join(ThreadRecord, ThreadRecord.thread_id == ThreadConfigurationRecord.thread_id)
-                .where(ThreadRecord.memory_scope.is_(None))
+                .where(ThreadRecord.memory_scope.is_(None), ThreadRecord.hidden.is_(False))
                 .where(true() if include_archived else ThreadRecord.archived.is_(False))
                 .group_by(ThreadConfigurationRecord.project_id)
             )
@@ -2151,7 +2225,14 @@ def _assign_configuration(record: ThreadConfigurationRecord, value: ThreadConfig
 
 
 def _configuration_value(record: ThreadConfigurationRecord) -> ThreadConfiguration:
-    from .contracts import AcpAgentSource, BotAgentSource, DynamicAgentSource, LiveAgentSource, MemoryAgentSource
+    from .contracts import (
+        AcpAgentSource,
+        AppAgentSource,
+        BotAgentSource,
+        DynamicAgentSource,
+        LiveAgentSource,
+        MemoryAgentSource,
+    )
 
     source = (
         MemoryAgentSource()
@@ -2160,6 +2241,8 @@ def _configuration_value(record: ThreadConfigurationRecord) -> ThreadConfigurati
         if record.agent_source_kind == "live"
         else BotAgentSource()
         if record.agent_source_kind == "bot"
+        else AppAgentSource(id=record.agent_source_id)
+        if record.agent_source_kind == "app"
         else DynamicAgentSource(id=record.agent_source_id)
         if record.agent_source_kind == "dynamic"
         else AgentResourceSource(id=record.agent_source_id)
@@ -2204,6 +2287,9 @@ def _thread_value(record: ThreadRecord, configuration: ThreadConfiguration) -> T
         )
     return Thread(
         memory_scope=record.memory_scope,
+        app_id=record.app_id,
+        app_key=record.app_key,
+        hidden=record.hidden,
         read_model=_read_model(record),
         completion=completion,
         last_execution=(

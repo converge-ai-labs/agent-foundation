@@ -269,6 +269,12 @@ class AppPluginCatalog:
         selected = []
         for attachment in self.attachments.values():
             rule = attachment.rule
+            if target.purpose == "app_thread" and (
+                attachment.app.definition.app_id != target.owner_app_id
+                or rule.selector.purposes is None
+                or "app_thread" not in rule.selector.purposes
+            ):
+                continue
             try:
                 if rule.selector.matches(target) and (rule.filter is None or rule.filter(target) is True):
                     selected.append(attachment)

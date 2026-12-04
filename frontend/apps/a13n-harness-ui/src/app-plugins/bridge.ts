@@ -97,6 +97,7 @@ export {
   type AppIconName,
 } from "./icons";
 export type {
+  ActiveWorkbenchTab,
   AppCard,
   AppComposerAction,
   AppComposerContext,
@@ -109,6 +110,8 @@ export type {
   HostActions,
   HostContext,
   HostEvent,
+  HostNotificationEvent,
+  PromptSubmitted,
   HostProject,
   Json,
   NotificationPresenter,
@@ -124,4 +127,17 @@ export {
   useHostEvents,
   useWorkbenchTab,
 } from "./context";
+export {
+  useModels,
+  useAgents,
+  ModelPicker,
+  AgentPicker,
+} from "./resource-pickers";
+export { useAppThread, type AppThreadMessage } from "./app-thread";
+export {
+  useHostActivity,
+  type HostActivity,
+  type ActivePhase,
+} from "./host-activity";
+export { useHostNotifications } from "./host-events";
 export const bridgeVersion = 1;

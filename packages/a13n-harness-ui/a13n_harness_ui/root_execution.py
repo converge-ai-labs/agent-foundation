@@ -359,6 +359,12 @@ class RootRunExecutor:
             await self._summary_hub.publish(kind="thread", thread_id=thread_id)
 
     async def _capture_browser(self, composition: ResolvedRunComposition) -> tuple[str | None, str]:
+        if (
+            isinstance(composition.root, ResolvedAgentNode)
+            and composition.root.source_kind == "app"
+            and composition.root.base_agent_id is None
+        ):
+            return None, "This App uses the built-in conversation profile."
         if composition.environment_profile.profile_id != FULL_CONTROL_PROFILE_ID:
             return None, "Host browser requires this Run to use Full Control."
         if self._browsers is None:
@@ -375,6 +381,12 @@ class RootRunExecutor:
         local: bool = True,
     ) -> tuple[AbstractCapability[AgentContext], ...]:
         thread_id = composition.thread_id
+        if (
+            isinstance(composition.root, ResolvedAgentNode)
+            and composition.root.source_kind == "app"
+            and composition.root.base_agent_id is None
+        ):
+            return ()
         capabilities: list[AbstractCapability[AgentContext]] = []
         browsers = self._browsers
         backend = browsers.backend(thread_id, browser_binding) if browsers is not None and browser_binding else None
@@ -597,9 +609,13 @@ class RootRunExecutor:
             captured=captured_environment,
             patched=frozenset() if mutation is None else frozenset(mutation.patch.model_fields_set),
         )
-        if restart is None:
+        retained_app = thread.app_id is not None and deferred_resume is not None and previous is not None
+        if retained_app and restart is None and previous is not None and previous_composition is not None:
+            source = await self._configurations.load(previous.generation_digest)
+            published = PublishedRunComposition(value=previous, reference=previous_composition)
+        elif restart is None:
             source = await self._required_configuration()
-            if model_overrides is None and previous is not None:
+            if thread.app_id is None and model_overrides is None and previous is not None:
                 # Nobody selected a Model for this admission; keep the previous Run's selection.
                 model_overrides = normalize_codex_model_overrides(previous.root.model, previous.model_overrides)
             published = await self._compositions.publish(
@@ -622,6 +638,8 @@ class RootRunExecutor:
         if restart is not None:
             await self._environments.validate_admission(published.value)
             previous_state = await self._store.usage.restore(thread_id=thread_id, state=previous_state)
+        elif retained_app:
+            await self._environments.validate_admission(published.value)
         else:
             captured = await self._environments.admit(published.value)
             browser_id = (

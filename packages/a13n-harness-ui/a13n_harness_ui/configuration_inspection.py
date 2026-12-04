@@ -18,7 +18,7 @@ from a13n_harness_ui.surfaces import SurfaceModel, ThreadConfigurationResolution
 
 class CapturedAgentSelection(SurfaceModel):
     name: str
-    source_kind: Literal["agent", "markdown", "memory", "live", "bot", "dynamic", "acp_agent"]
+    source_kind: Literal["agent", "markdown", "memory", "live", "bot", "dynamic", "acp_agent", "app"]
     source_id: str
     base_agent_id: str | None = None
     model_id: str | None

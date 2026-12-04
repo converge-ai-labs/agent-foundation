@@ -25,6 +25,7 @@ import type { Schema, Transport } from "../transport/client";
 import { appTabSearch } from "./workspace-tabs";
 import {
   RegisterNativeAppActions,
+  ReportNativeAppTab,
   type NativeAppActions,
 } from "../app-plugins/host-scope";
 import { NativeWorkspace } from "./workspace";
@@ -448,6 +449,7 @@ function setup(
       nativeActions = undefined;
     };
   }
+  const activeTab = vi.fn();
   render(
     <MemoryRouter initialEntries={[initial]}>
       <QueryClientProvider client={queries}>
@@ -455,7 +457,9 @@ function setup(
           <FileBuffers value={buffers}>
             <WorkbenchShortcutsContext value={shortcuts}>
               <RegisterNativeAppActions value={registerNativeActions}>
-                <Page />
+                <ReportNativeAppTab value={activeTab}>
+                  <Page />
+                </ReportNativeAppTab>
               </RegisterNativeAppActions>
             </WorkbenchShortcutsContext>
           </FileBuffers>
@@ -463,7 +467,7 @@ function setup(
       </QueryClientProvider>
     </MemoryRouter>,
   );
-  return { focus, get, queries, removeLink, nativeActions };
+  return { focus, get, queries, removeLink, nativeActions, activeTab };
 }
 
 it("opens a native tab on demand outside workspace routes", async () => {
@@ -2680,4 +2684,28 @@ it("keeps single-column Changes on narrow panes and retains the last selected fi
   expect(
     screen.getByTestId("mock-changes").getAttribute("data-highlighted"),
   ).toBe("second.txt");
+});
+
+it("reports only the visible active workspace tab to Apps", async () => {
+  const { activeTab } = setup(
+    "/threads/current?native=files&native_path=%2Fnative%2Ffirst.txt",
+  );
+  await screen.findByText("Editor /native/first.txt");
+  expect(activeTab).toHaveBeenLastCalledWith({
+    kind: "file",
+    path: "/native/first.txt",
+  });
+  fireEvent.click(
+    screen.getByRole("button", { name: "Close supporting panel" }),
+  );
+  expect(activeTab).toHaveBeenLastCalledWith(undefined);
+  fireEvent.click(
+    screen.getByRole("button", { name: "Open supporting panel" }),
+  );
+  expect(activeTab).toHaveBeenLastCalledWith({
+    kind: "file",
+    path: "/native/first.txt",
+  });
+  fireEvent.click(screen.getByRole("button", { name: "New tab" }));
+  expect(activeTab).toHaveBeenLastCalledWith(undefined);
 });

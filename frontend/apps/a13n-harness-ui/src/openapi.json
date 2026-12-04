@@ -8118,6 +8118,24 @@
         }
       }
     },
+    "/api/host-activity": {
+      "get": {
+        "summary": "Host Activity",
+        "operationId": "host_activity_api_host_activity_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostActivitySnapshot"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/selectors": {
       "get": {
         "summary": "Selectors",
@@ -12119,6 +12137,9 @@
       "AgentSource": {
         "anyOf": [
           {
+            "$ref": "#/components/schemas/AppAgentSource"
+          },
+          {
             "$ref": "#/components/schemas/AgentResourceSource"
           },
           {
@@ -12152,7 +12173,8 @@
               "memory",
               "live",
               "bot",
-              "dynamic"
+              "dynamic",
+              "app"
             ],
             "title": "Kind",
             "type": "string"
@@ -12466,6 +12488,29 @@
         ],
         "title": "ApiKeyStatus"
       },
+      "AppAgentSource": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "app",
+            "title": "Kind",
+            "default": "app"
+          },
+          "id": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Id"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "title": "AppAgentSource",
+        "description": "An App-owned root whose execution profile is resolved at Run admission."
+      },
       "AppCard": {
         "additionalProperties": false,
         "properties": {
@@ -12720,6 +12765,16 @@
             "const": 1,
             "title": "Bridge",
             "default": 1
+          },
+          "model_profile": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AppModelProfile"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object",
@@ -12831,6 +12886,45 @@
         ],
         "title": "AppMessageRequest",
         "type": "object"
+      },
+      "AppModelProfile": {
+        "properties": {
+          "default_instructions": {
+            "type": "string",
+            "maxLength": 1048576,
+            "title": "Default Instructions",
+            "default": ""
+          },
+          "label": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2048,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "AppModelProfile"
       },
       "AppOperation": {
         "properties": {
@@ -14766,7 +14860,8 @@
               "live",
               "bot",
               "dynamic",
-              "acp_agent"
+              "acp_agent",
+              "app"
             ],
             "title": "Source Kind"
           },
@@ -20987,6 +21082,53 @@
           "segment"
         ],
         "title": "HistoryPoint"
+      },
+      "HostActivitySnapshot": {
+        "properties": {
+          "state": {
+            "type": "string",
+            "enum": [
+              "idle",
+              "busy",
+              "waiting"
+            ],
+            "title": "State"
+          },
+          "running_count": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Running Count"
+          },
+          "waiting_count": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Waiting Count"
+          },
+          "running_threads": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Running Threads"
+          },
+          "waiting_threads": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Waiting Threads"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "state",
+          "running_count",
+          "waiting_count",
+          "running_threads",
+          "waiting_threads"
+        ],
+        "title": "HostActivitySnapshot"
       },
       "ImageInputPolicy": {
         "properties": {
@@ -29461,6 +29603,35 @@
             "default": null,
             "title": "Memory Scope"
           },
+          "app_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "App Id"
+          },
+          "app_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "App Key"
+          },
+          "hidden": {
+            "default": false,
+            "title": "Hidden",
+            "type": "boolean"
+          },
           "role": {
             "default": "ordinary",
             "enum": [
@@ -32486,6 +32657,18 @@
       "InboxNotice": {
         "additionalProperties": false,
         "properties": {
+          "project_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Project Id"
+          },
           "origin_browser_id": {
             "anyOf": [
               {
@@ -32939,6 +33122,18 @@
       "RootOperationNotice": {
         "additionalProperties": false,
         "properties": {
+          "project_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Project Id"
+          },
           "origin_browser_id": {
             "anyOf": [
               {
@@ -36744,6 +36939,17 @@
               }
             ],
             "title": "Pinned"
+          },
+          "hidden": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Hidden"
           }
         },
         "title": "ThreadMetadataPatch",

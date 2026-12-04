@@ -907,6 +907,7 @@ class SummaryCursor(_StreamModel):
 
 
 class RootOperationNotice(_StreamModel):
+    project_id: str | None = None
     origin_browser_id: BrowserId | None = None
     receipt_id: str = Field(min_length=1, max_length=128)
     message_id: str | None = Field(default=None, min_length=1, max_length=256)
@@ -915,6 +916,7 @@ class RootOperationNotice(_StreamModel):
 
 
 class InboxNotice(_StreamModel):
+    project_id: str | None = None
     origin_browser_id: BrowserId | None = None
     item_id: str = Field(min_length=1, max_length=80)
     kind: Literal["result", "needs_human", "milestone"]

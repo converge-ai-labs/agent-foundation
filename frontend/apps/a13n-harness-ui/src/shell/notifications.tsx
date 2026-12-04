@@ -408,20 +408,24 @@ function NotificationState({ children }: { children: ReactNode }) {
             status: item.kind,
             title,
             message: item.brief,
+            threadId,
+            projectId: item.project_id ?? undefined,
+            inboxItemId: item.item_id,
             timeout: item.kind === "needs_human" ? 0 : 8000,
             open,
           },
-          (timeout) => {
-            if (!alive.current) return;
+          (timeout, notice) => {
+            if (!alive.current) return notice.dismiss();
             current.current.toast.add({
               id,
               title: <InboxNoticeTitle title={item.title} />,
               description: item.brief,
               type: item.kind === "needs_human" ? "warning" : "info",
               timeout,
+              onClose: notice.dismiss,
               actionProps: {
                 children: <NoticeActionLabel message />,
-                onClick: open,
+                onClick: notice.open,
               },
             });
           },
@@ -469,11 +473,13 @@ function NotificationState({ children }: { children: ReactNode }) {
           status: notice.status,
           title,
           message: notice.brief,
+          threadId,
+          projectId: notice.project_id ?? undefined,
           timeout: notice.status === "suspended" ? 0 : 8000,
           open,
         },
-        (timeout) => {
-          if (!alive.current) return;
+        (timeout, delivery) => {
+          if (!alive.current) return delivery.dismiss();
           current.current.toast.add({
             id,
             title: (
@@ -494,9 +500,10 @@ function NotificationState({ children }: { children: ReactNode }) {
                   ? "warning"
                   : "success",
             timeout,
+            onClose: delivery.dismiss,
             actionProps: {
               children: <NoticeActionLabel message={message} />,
-              onClick: open,
+              onClick: delivery.open,
             },
           });
         },

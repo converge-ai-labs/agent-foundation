@@ -227,7 +227,7 @@ class ResolvedEnvironmentTarget(CompositionModel):
 
 
 class ResolvedAgentNode(CompositionModel):
-    source_kind: Literal["agent", "markdown", "memory", "live", "bot", "dynamic"]
+    source_kind: Literal["agent", "markdown", "memory", "live", "bot", "dynamic", "app"]
     source_id: str = Field(min_length=1, max_length=128)
     roster_name: str = Field(min_length=1, max_length=128)
     # Bot retains its built-in identity while recording its execution-policy source.
@@ -363,6 +363,8 @@ class ResolvedRunComposition(CompositionModel):
 
     role: Literal["ordinary", "coordinator", "worker"] | None = None
     coordinator_thread_id: str | None = None
+    owner_app_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    app_key: str | None = Field(default=None, exclude_if=lambda value: value is None)
     app_host: AppHost | None = Field(default=None, exclude_if=lambda value: value is None)
     app_ingress: AppIngress | None = Field(default=None, exclude_if=lambda value: value is None)
     app_coordinator_thread_id: str | None = Field(default=None, exclude_if=lambda value: value is None)

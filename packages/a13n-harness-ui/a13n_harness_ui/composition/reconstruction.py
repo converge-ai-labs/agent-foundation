@@ -414,8 +414,11 @@ class AgentReconstructor:
             )
         from a13n_harness_ui.subagent_tools import SubagentTools, guidance
 
-        dynamic = not subagent and composition.subagents.dynamic.enabled
-        has_children = bool(_eligible_children(composition.root, composition.agent_creation)) or dynamic
+        bare_app = composition.owner_app_id is not None and composition.root.base_agent_id is None and not subagent
+        dynamic = not subagent and not bare_app and composition.subagents.dynamic.enabled
+        has_children = not bare_app and (
+            bool(_eligible_children(composition.root, composition.agent_creation)) or dynamic
+        )
         subagent_capability = None
         if has_children:
             if subagent_operator is None:
@@ -468,19 +471,21 @@ class AgentReconstructor:
                 ),
             )
             model_recipes = {model_recipe_id(recipe): recipe for recipe in composition.media_understanding.values()}
+            execution_capabilities = () if bare_app else (ToolExecutionCapability(composition.tool_execution),)
             definition = self._definition(
                 node,
                 plugin_catalog=plugin_catalog,
                 app_plugins=reconstruct_app_attachments(self._app_plugins, composition),
                 subagent_capability=subagent_capability,
-                root_capabilities=(*root_capabilities, ToolExecutionCapability(composition.tool_execution)),
+                root_capabilities=(*root_capabilities, *execution_capabilities),
                 root=True,
                 subagent=subagent,
                 agent_creation=composition.agent_creation,
                 path_layout=path_layout,
                 model_recipes=model_recipes,
                 native_default_tools=(
-                    environment_profile.profile_id == FULL_CONTROL_PROFILE.profile_id
+                    not (node.source_kind == "app" and node.base_agent_id is None)
+                    and environment_profile.profile_id == FULL_CONTROL_PROFILE.profile_id
                     and environment_profile.provider_key == FULL_CONTROL_PROFILE.provider_key
                     and environment_profile.adapter_key == FULL_CONTROL_PROFILE.adapter_key
                 ),
@@ -491,6 +496,7 @@ class AgentReconstructor:
                     and not unattended
                     and composition.coordinator_thread_id is None
                     and node.source_kind not in {"bot", "memory"}
+                    and not (node.source_kind == "app" and node.base_agent_id is None)
                     and composition.role != "worker"
                     else None
                 ),

@@ -1,3 +1,4 @@
+import { AppModelProfiles } from "../app-plugins/model-profile-fields";
 import { AppSurfaceFields } from "../app-plugins/surface-fields";
 import { useTranslation } from "../i18n";
 import { Trans } from "react-i18next";
@@ -1021,7 +1022,10 @@ export function ResourceFields({
               />
             )}
             {group === "apps" && (
-              <AppSurfaceFields source={source} onChange={onChange} />
+              <>
+                <AppModelProfiles source={source} onChange={onChange} />
+                <AppSurfaceFields source={source} onChange={onChange} />
+              </>
             )}
             {(!group || group === "memory") && (
               <>

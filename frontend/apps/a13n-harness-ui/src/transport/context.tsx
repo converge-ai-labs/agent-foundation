@@ -77,10 +77,13 @@ export function useWebProviders(enabled = true) {
       result(client.GET("/api/web-providers", { signal })),
   });
 }
-export function useSelectors() {
+export function useSelectors<T = Schema<"ThreadSelectorCatalog">>(
+  select?: (catalog: Schema<"ThreadSelectorCatalog">) => T,
+) {
   const { client, shareId } = useTransport();
   return useQuery({
     queryKey: ["selectors"],
+    select,
     enabled: !shareId,
     queryFn: ({ signal }) => result(client.GET("/api/selectors", { signal })),
   });

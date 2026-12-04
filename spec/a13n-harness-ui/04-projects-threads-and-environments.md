@@ -73,6 +73,8 @@ Without an explicitly selected Environment default, the default working mount is
 
 ## Thread Identity
 
+[App-owned Threads](15-app-plugins.md#app-owned-threads) are owner-only independent roots with an intrinsic App source and optional navigation hiding.
+
 ```python
 class ThreadMetadata(BaseModel):
     version: int

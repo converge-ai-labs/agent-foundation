@@ -105,6 +105,7 @@ class _RootOperation:
     stream: HarnessRunStream[Any] | None = None
     acp_turn: AcpTurn | None = None
     is_acp: bool = False
+    project_id: str | None = None
     coordinator_thread_id: str | None = None
     input_files: RootInputFiles | None = None
     branch_source: Thread | None = None
@@ -819,6 +820,7 @@ class RootRunCoordinator:
                 if human_input and admission.prompt is not None and not operation.continuing_turn:
                     operation.editable_input = editable_input(content_items(admission.prompt))
                 operation.composition = admission.published.reference
+                operation.project_id = admission.published.value.project_id
                 operation.is_acp = admission.published.value.root.source_kind == "acp_agent"
                 operation.coordinator_thread_id = admission.published.value.coordinator_thread_id
                 if (
@@ -1587,6 +1589,8 @@ class RootRunCoordinator:
         ready: bool = False,
         coordinator_activity_changed: bool = False,
     ) -> None:
+        if notice is not None:
+            notice = notice.model_copy(update={"project_id": operation.project_id})
         if notice is not None and self._notify is not None:
             try:
                 self._notify(operation.receipt.thread_id, notice)

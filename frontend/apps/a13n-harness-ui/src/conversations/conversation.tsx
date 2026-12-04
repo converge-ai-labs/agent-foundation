@@ -41,7 +41,7 @@ import {
   useStatus,
   useTransport,
 } from "../transport/context";
-import { SharePanel } from "../sharing";
+import { canShareThread, SharePanel } from "../sharing";
 import coordinatorStyles from "./coordinator.module.css";
 import { ErrorNotice } from "../shell/ui";
 import type { Profile } from "../shell/presence";
@@ -1198,6 +1198,7 @@ function ConversationContent({
       : undefined,
   );
   const worktreeAvailable =
+    !thread?.app_id &&
     isFullControl &&
     (useSelectedRoot ? selectedRootGit : !!links.data?.worktree_mode_available);
   const runChoices = useComposerRunChoices(
@@ -1639,6 +1640,7 @@ function ConversationContent({
                       !thread.parent_thread_id &&
                       !thread.memory_scope &&
                       (thread.configuration.agent_source.kind === "agent" ||
+                        thread.configuration.agent_source.kind === "app" ||
                         thread.configuration.agent_source.kind ===
                           "acp_agent") &&
                       !thread.archived
@@ -1857,7 +1859,7 @@ function ConversationContent({
             }
             owner={composerOwner}
             coordinator={
-              thread && thread.role !== "worker"
+              thread && !thread.app_id && thread.role !== "worker"
                 ? guest
                   ? thread.role === "coordinator"
                     ? { active: true, available: false }
@@ -1900,6 +1902,8 @@ function ConversationContent({
               guest ? undefined : thread?.configuration.agent_source.kind ===
                 "live" ? (
                 <Link to="/settings#live">{t("Live settings")}</Link>
+              ) : thread?.app_id ? (
+                <Link to="/settings/apps">{t("App Plugins")}</Link>
               ) : (
                 <RunEnvironments
                   catalog={selectors.data}
@@ -1925,7 +1929,8 @@ function ConversationContent({
                     thread?.configuration.agent_source.kind === "acp_agent"
                   }
                 />
-              ) : thread?.configuration.agent_source.kind === "live" ? null : (
+              ) : thread?.configuration.agent_source.kind === "live" ||
+                thread?.app_id ? null : (
                 <ThreadRunChoices
                   catalog={selectors.data}
                   agentId={thread?.configuration.agent_source.id ?? ""}
@@ -2006,7 +2011,7 @@ function ConversationContent({
               )}
             </p>
           )}
-        {!guest && !readOnly && !isBot && (
+        {!guest && canShareThread(thread) && (
           <SharePanel
             open={dialog === "share"}
             onClose={closeDialog}

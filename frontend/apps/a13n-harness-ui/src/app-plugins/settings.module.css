@@ -98,3 +98,29 @@
   font-size: 12px;
   line-height: 1.5;
 }
+
+.profileNote,
+.instructions p {
+  margin: 0;
+  color: var(--a13n-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.profileNote {
+  padding-block: 10px 4px;
+}
+
+.instructions {
+  padding-block: 10px 12px;
+  min-width: 0;
+}
+
+.instructions summary {
+  cursor: pointer;
+  font-weight: 500;
+}
+
+.instructions p {
+  margin-block: 0.375rem 0.625rem;
+}

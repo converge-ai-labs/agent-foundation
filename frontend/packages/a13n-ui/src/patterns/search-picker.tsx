@@ -58,6 +58,7 @@ export function SearchPicker({
   onSearchChange,
   footer,
   popupClassName,
+  searchThreshold = 8,
   id,
   "aria-describedby": describedBy,
 }: {
@@ -75,6 +76,7 @@ export function SearchPicker({
   onSearchChange?: (value: string) => void;
   footer?: ReactNode;
   popupClassName?: string;
+  searchThreshold?: number;
   id?: string;
   "aria-describedby"?: string;
 }) {
@@ -88,7 +90,7 @@ export function SearchPicker({
       .flatMap((group) => group.items)
       .find((option) => option.value === value) ?? null;
   const options = items.flatMap((group) => group.items);
-  if (!onSearchChange && options.length <= 8) {
+  if (!onSearchChange && options.length <= searchThreshold) {
     return (
       <Select
         open={open}

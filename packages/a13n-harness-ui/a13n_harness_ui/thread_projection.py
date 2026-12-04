@@ -123,6 +123,9 @@ class _ThreadFilters(TypedDict, total=False):
     coordinator_thread_id: str | None
     independent_only: bool
     visible_thread_ids: tuple[str, ...] | None
+    include_hidden: bool
+    exclude_app_threads: bool
+    app_id: str | None
     sort: Literal["updated", "activity", "touched", "pinned"]
     active_only: bool | None
     active_thread_ids: tuple[str, ...]
@@ -149,6 +152,9 @@ class _ThreadCursor(SurfaceModel):
     coordinator_thread_id: str | None = None
     independent_only: bool = False
     visible_thread_ids: tuple[str, ...] | None = None
+    include_hidden: bool = False
+    exclude_app_threads: bool = False
+    app_id: str | None = None
     sort: Literal["updated", "activity", "touched", "pinned"] = "updated"
     include_archived: bool
     archived_only: bool = False
@@ -242,6 +248,9 @@ class ThreadProjectionService:
         coordinator_thread_id: str | None = None,
         independent_only: bool = False,
         visible_thread_ids: tuple[str, ...] | None = None,
+        include_hidden: bool = False,
+        exclude_app_threads: bool = False,
+        app_id: str | None = None,
         sort: Literal["updated", "activity", "touched", "pinned"] = "updated",
         active_only: bool | None = None,
         active_thread_ids: tuple[str, ...] = (),
@@ -282,6 +291,9 @@ class ThreadProjectionService:
                 or decoded.coordinator_thread_id != coordinator_thread_id
                 or decoded.independent_only != independent_only
                 or decoded.visible_thread_ids != visible_thread_ids
+                or decoded.include_hidden is not include_hidden
+                or decoded.exclude_app_threads is not exclude_app_threads
+                or decoded.app_id != app_id
                 or decoded.sort != sort
                 or decoded.active_only != active_only
             ):
@@ -307,6 +319,9 @@ class ThreadProjectionService:
                 else visible_thread_ids
             ),
             exclude_thread_ids=active_thread_ids if active_only is False else (),
+            include_hidden=include_hidden,
+            exclude_app_threads=exclude_app_threads,
+            app_id=app_id,
             before=before,
             limit=limit + 1,
             count=count,
@@ -338,18 +353,28 @@ class ThreadProjectionService:
                     coordinator_thread_id=coordinator_thread_id,
                     independent_only=independent_only,
                     visible_thread_ids=visible_thread_ids,
+                    include_hidden=include_hidden,
+                    exclude_app_threads=exclude_app_threads,
+                    app_id=app_id,
                     sort=sort,
                     thread_id=last.thread_id,
                 )
             )
         return _ThreadRecordPage(threads=visible, total=total, next_cursor=next_cursor)
 
-    async def lookup_thread_records(self, thread_ids: tuple[str, ...], *, memory: bool = False) -> tuple[Thread, ...]:
+    async def lookup_thread_records(
+        self, thread_ids: tuple[str, ...], *, memory: bool = False, include_hidden: bool = True
+    ) -> tuple[Thread, ...]:
         """Bounded root lookup, including archived and off-page conversations; no history hydration."""
         if not 1 <= len(thread_ids) <= 100 or any(not item or len(item) > 80 for item in thread_ids):
             raise ThreadError("Thread lookup is outside supported bounds.", code="thread_page_invalid")
         stored, _ = await self._store.threads.list(
-            memory=memory, thread_ids=tuple(set(thread_ids)), include_archived=True, limit=100, count="none"
+            memory=memory,
+            thread_ids=tuple(set(thread_ids)),
+            include_archived=True,
+            include_hidden=include_hidden,
+            limit=100,
+            count="none",
         )
         return stored
 
@@ -765,6 +790,9 @@ class ThreadProjectionService:
             )
         return ThreadSummary(
             memory_scope=thread.memory_scope,
+            app_id=thread.app_id,
+            app_key=thread.app_key,
+            hidden=thread.hidden,
             role="coordinator" if coordinator else "worker" if owner is not None else "ordinary",
             auto_followup=coordinator.auto_followup if coordinator else None,
             unarchived_worker_count=worker_count,

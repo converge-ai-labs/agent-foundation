@@ -42,6 +42,7 @@ from a13n_harness_ui.configuration.models import (
     CapabilitySelection,
     MarkdownSubagentSelection,
     PluginSubscriptionAuthentication,
+    SubagentsConfiguration,
     SubscriptionGroupMember,
     SubscriptionGroupResource,
 )
@@ -108,7 +109,7 @@ class ThreadCompositionSelection:
     thread_id: str
     version: int
     project_id: str | None
-    agent_source_kind: Literal["agent", "acp_agent", "markdown", "live", "bot", "dynamic"]
+    agent_source_kind: Literal["agent", "acp_agent", "markdown", "live", "bot", "dynamic", "app"]
     agent_source_id: str
     environment_profile_id: str
     harness_plugin_ids: tuple[str, ...]
@@ -120,10 +121,11 @@ class ThreadCompositionSelection:
     default_environment: str | None = None
     role: Literal["ordinary", "coordinator", "worker"] = "ordinary"
     coordinator_thread_id: str | None = None
+    app_key: str | None = None
 
     @classmethod
     def from_thread(cls, thread: Thread) -> ThreadCompositionSelection:
-        return cls.from_configuration(thread.thread_id, thread.configuration)
+        return replace(cls.from_configuration(thread.thread_id, thread.configuration), app_key=thread.app_key)
 
     @classmethod
     def from_configuration(cls, thread_id: str, configuration: ThreadConfiguration) -> ThreadCompositionSelection:
@@ -312,6 +314,8 @@ class AgentCompositionResolver:
                     "mcp_servers": self._mcp_recipes(source, selection.mcp_server_ids),
                 }
             )
+        if selection.agent_source_kind == "app":
+            raise CompositionError("Use the App model profile to resolve this Thread.", code="app_profile_required")
         if selection.agent_source_kind == "live":
             return self._live_node(source)
         self._validate_selection(source, selection)
@@ -362,6 +366,7 @@ class AgentCompositionResolver:
         dynamic_node: ResolvedAgentNode | None = None,
         model_overrides: RunModelOverrides | None = None,
         run_configuration: RunConfiguration | None = None,
+        app_root: ResolvedAgentNode | None = None,
     ) -> ResolvedRunComposition:
         """Resolve one exact Thread head against one accepted source generation."""
         creation = source.document.agent_creation
@@ -413,7 +418,10 @@ class AgentCompositionResolver:
                 root=self._live_node(source),
                 environment_profile=self.environment_profile(source, FULL_CONTROL_PROFILE_ID),
             )
-        if selection.agent_source_kind == "acp_agent":
+        bare_app = app_root is not None and app_root.base_agent_id is None
+        if app_root is not None:
+            root = app_root
+        elif selection.agent_source_kind == "acp_agent":
             self._validate_selection(source, selection)
             model_overrides = None
             resource = source.acp_agents[selection.agent_source_id]
@@ -474,11 +482,15 @@ class AgentCompositionResolver:
             thread_id=selection.thread_id,
             thread_configuration_version=selection.version,
             project_id=selection.project_id,
-            memory_enabled=source.document.memory.enabled,
-            inbox_enabled=source.document.inbox.enabled,
-            can_create_threads=can_create_threads,
+            owner_app_id=app_root.source_id if app_root is not None else None,
+            app_key=selection.app_key,
+            memory_enabled=source.document.memory.enabled and not bare_app,
+            inbox_enabled=source.document.inbox.enabled and not bare_app,
+            can_create_threads=can_create_threads and not bare_app,
             new_run_summary_reminder=(
-                source.document.webui.new_run_summary_reminder and not isinstance(root, ResolvedAcpNode)
+                source.document.webui.new_run_summary_reminder
+                and not isinstance(root, ResolvedAcpNode)
+                and not bare_app
             ),
             background_compaction=source.document.background_compaction.model_copy(update={"enabled": False})
             if isinstance(root, ResolvedAcpNode)
@@ -489,7 +501,7 @@ class AgentCompositionResolver:
             agent_creation=creation,
             creation_agents=creation_agents,
             creation_models=creation_models(root.model.model_id if isinstance(root, ResolvedAgentNode) else None),
-            subagents=source.document.subagents,
+            subagents=SubagentsConfiguration() if bare_app else source.document.subagents,
             role=selection.role,
             coordinator_thread_id=selection.coordinator_thread_id,
             model_overrides=model_overrides if model_overrides is not None and model_overrides.carry_forward else None,
@@ -518,6 +530,35 @@ class AgentCompositionResolver:
             environment_targets=targets,
             environment_run_extensions=run_extensions,
             dependencies=tuple(sorted(unique.values(), key=lambda item: (item.kind, item.key))),
+        )
+
+    def resolve_app_agent(
+        self,
+        source: LoadedHarnessUiConfiguration,
+        selection: ThreadCompositionSelection,
+        *,
+        app_id: str,
+        model_id: str,
+        instructions: tuple[str, ...],
+    ) -> ResolvedAgentNode:
+        if selection.agent_source_kind == "app":
+            return ResolvedAgentNode(
+                source_kind="app",
+                source_id=app_id,
+                roster_name=app_id,
+                system_prompt=(PACKAGE_SYSTEM_PROMPT,),
+                instructions=instructions,
+                global_guidance=source.global_guidance,
+                model=self.model_recipe(source.models[model_id], source),
+            )
+        node = self.resolve_agent(source, selection, model_overrides=RunModelOverrides(model_id=model_id))
+        return node.model_copy(
+            update={
+                "source_kind": "app",
+                "source_id": app_id,
+                "base_agent_id": node.source_id,
+                "instructions": instructions,
+            }
         )
 
     def _bot_environment_targets(

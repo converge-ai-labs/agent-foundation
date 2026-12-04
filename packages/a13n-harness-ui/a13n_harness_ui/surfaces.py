@@ -71,7 +71,7 @@ class ContextUsageView(SurfaceModel):
 
 
 class AgentSourceView(SurfaceModel):
-    kind: Literal["agent", "acp_agent", "markdown", "memory", "live", "bot", "dynamic"]
+    kind: Literal["agent", "acp_agent", "markdown", "memory", "live", "bot", "dynamic", "app"]
     id: str = Field(min_length=1, max_length=128)
 
     @classmethod
@@ -127,6 +127,14 @@ class ThreadConfigurationResolution(SurfaceModel):
     provenance: ConfigurationProvenance
 
 
+class HostActivitySnapshot(SurfaceModel):
+    state: Literal["idle", "busy", "waiting"]
+    running_count: int = Field(ge=0)
+    waiting_count: int = Field(ge=0)
+    running_threads: tuple[str, ...]
+    waiting_threads: tuple[str, ...]
+
+
 class RootActivityState(StrEnum):
     inactive = "inactive"
     preparing = "preparing"
@@ -156,6 +164,9 @@ ThreadRole = Literal["ordinary", "coordinator", "worker"]
 
 class ThreadSummary(SurfaceModel):
     memory_scope: str | None = None
+    app_id: str | None = None
+    app_key: str | None = None
+    hidden: bool = False
     role: ThreadRole = "ordinary"
     auto_followup: bool | None = None
     unarchived_worker_count: int | None = Field(default=None, ge=0)
@@ -225,6 +236,7 @@ class ThreadMetadataPatch(SurfaceModel):
     archived: bool | None = None
     starred: bool | None = None
     pinned: bool | None = None
+    hidden: bool | None = None
 
     @model_validator(mode="after")
     def _valid_patch(self) -> Self:
@@ -236,6 +248,8 @@ class ThreadMetadataPatch(SurfaceModel):
             raise ValueError("starred cannot be null when supplied")
         if "pinned" in self.model_fields_set and self.pinned is None:
             raise ValueError("pinned cannot be null when supplied")
+        if "hidden" in self.model_fields_set and self.hidden is None:
+            raise ValueError("hidden cannot be null when supplied")
         return self
 
 

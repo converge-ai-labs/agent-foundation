@@ -207,6 +207,11 @@ export function ConversationConfiguration({
                 })}
               </p>
             </section>
+          ) : data.next_run.configuration.agent_source.kind === "app" ? (
+            <section>
+              <h3>{data.next_run.configuration.agent_source.id}</h3>
+              <Link to="/settings/apps">{t("App Plugins")}</Link>
+            </section>
           ) : readOnly ? (
             <section>
               <h3>{t("Automatic organization")}</h3>

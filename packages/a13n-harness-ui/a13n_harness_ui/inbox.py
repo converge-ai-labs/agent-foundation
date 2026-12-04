@@ -79,6 +79,7 @@ class InboxController:
         if not created:
             return item
         notice = InboxNotice(
+            project_id=item.project_id,
             origin_browser_id=origin_browser.get(),
             item_id=item.item_id,
             kind=kind,

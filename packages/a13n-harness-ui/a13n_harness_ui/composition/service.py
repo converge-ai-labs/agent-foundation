@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from a13n_logging import get_logger
 from anyio import Lock, to_thread
 from pydantic import BaseModel
 
-from a13n_harness_ui.app_plugin_types import AppIngress
+from a13n_harness_ui.app_plugin_types import AppIngress, AppOptions
 from a13n_harness_ui.app_plugins import AppPluginCatalog
 from a13n_harness_ui.configuration import LoadedHarnessUiConfiguration, canonical_digest
 from a13n_harness_ui.connectors.models import Capture as ConnectorCapture
@@ -207,10 +207,63 @@ class RunCompositionService:
         *,
         model_overrides: RunModelOverrides | None = None,
     ) -> ResolvedRunComposition:
-        value = self._resolver.resolve_run(source, selection, model_overrides=model_overrides)
-        if self.connector_capture is not None and value.root.source_kind not in {"live", "memory"}:
+        app_root = None
+        if selection.agent_source_kind == "app":
+            selection, app_root = self._resolve_app(source, selection)
+            model_overrides = None
+        value = self._resolver.resolve_run(source, selection, model_overrides=model_overrides, app_root=app_root)
+        if (
+            self.connector_capture is not None
+            and value.root.source_kind not in {"live", "memory"}
+            and (app_root is None or app_root.base_agent_id is not None)
+        ):
             value = value.model_copy(update={"connectors": await self.connector_capture()})
         return await self._bind_oauth(value)
+
+    def _resolve_app(
+        self, source: LoadedHarnessUiConfiguration, selection: ThreadCompositionSelection
+    ) -> tuple[ThreadCompositionSelection, ResolvedAgentNode]:
+        from a13n_harness_ui.thread_service import RootThreadDefaults, resolve_thread_configuration
+
+        app_id = selection.agent_source_id
+        installation = self.app_plugins.installations.get(app_id) if self.app_plugins is not None else None
+        if installation is None or not installation.options.enabled:
+            raise CompositionError("The owning App is unavailable.", code="app_unavailable")
+        options = source.document.app_plugins.apps.get(app_id, AppOptions())
+        profile = installation.definition.model_profile
+        agent = source.agents.get(options.agent) if options.agent is not None else None
+        if options.agent is not None and agent is None:
+            raise CompositionError("The App's selected Agent is unavailable.", code="app_agent_missing")
+        defaults = source.document.defaults
+        default_project = source.projects.get(defaults.project) if defaults.project is not None else None
+        default_agent_id = (default_project.defaults.agent if default_project is not None else None) or defaults.agent
+        default_agent = source.agents.get(default_agent_id) if default_agent_id is not None else None
+        model_id = (
+            options.model
+            or (agent.model if agent is not None else None)
+            or (default_agent.model if default_agent is not None else None)
+        )
+        if model_id is None or model_id not in source.models:
+            raise CompositionError("Select a Model for this App in Settings → App Plugins.", code="app_model_required")
+        if agent is not None:
+            policy = resolve_thread_configuration(
+                source, RootThreadDefaults(project_id=selection.project_id, agent_id=agent.id)
+            )
+            selection = replace(
+                ThreadCompositionSelection.from_configuration(selection.thread_id, policy),
+                version=selection.version,
+                app_key=selection.app_key,
+            )
+        elif selection.project_id is not None and selection.project_id not in source.projects:
+            raise CompositionError("The Thread Project is unavailable.", code="project_missing")
+        instructions = tuple(
+            item
+            for item in (profile.default_instructions if profile is not None else "", options.instructions)
+            if item.strip()
+        )
+        return selection, self._resolver.resolve_app_agent(
+            source, selection, app_id=app_id, model_id=model_id, instructions=instructions
+        )
 
     async def resolve_child_resume(
         self,

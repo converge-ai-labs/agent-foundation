@@ -56,6 +56,8 @@ def capture_app_attachments(
     elif node.source_kind == "live":
         purpose = "live_executor"
     lineage = parent or composition
+    if lineage.owner_app_id is not None:
+        purpose = "app_thread"
     coordinator_id = lineage.app_coordinator_thread_id or lineage.coordinator_thread_id
     if coordinator_id is None and lineage.role == "coordinator":
         coordinator_id = lineage.thread_id
@@ -73,6 +75,8 @@ def capture_app_attachments(
         project_id=composition.project_id,
         parent_thread_id=parent.thread_id if parent is not None else None,
         coordinator_thread_id=coordinator_id,
+        owner_app_id=lineage.owner_app_id,
+        app_key=lineage.app_key,
     )
     recipes = [item for item in node.harness_plugins if item.app_id is None]
     dependencies = [item for item in composition.dependencies if item.kind != "app_attachment"]
@@ -103,6 +107,8 @@ def capture_app_attachments(
             "app_host": catalog.host,
             "app_ingress": ingress,
             "app_coordinator_thread_id": coordinator_id,
+            "owner_app_id": lineage.owner_app_id,
+            "app_key": lineage.app_key,
         }
     )
 

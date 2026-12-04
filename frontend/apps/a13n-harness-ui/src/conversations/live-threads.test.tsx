@@ -20,6 +20,9 @@ import {
   useLiveThreadControl,
 } from "./live-threads";
 import { useHistory, useThread } from "./queries";
+import { BrowserAppContext } from "../app-plugins/context";
+import type { AppContext } from "../app-plugins/contract";
+import { useAppThread } from "../app-plugins/app-thread";
 
 vi.mock("./stream", async (original) => ({
   ...(await original<typeof import("./stream")>()),
@@ -39,6 +42,8 @@ let maxConnections: number;
 function thread(id: string): Schema<"ThreadSummary"> {
   return {
     thread_id: id,
+    app_id: id.startsWith("companion") ? "fixture" : undefined,
+    hidden: id === "companion",
     parent_thread_id: null,
     created_at: "2026-09-01",
     updated_at: "2026-09-01",
@@ -352,3 +357,150 @@ it("renders the live reader, but not the control subscriber, on token-only updat
     expect(screen.getByLabelText("Reconnects").textContent).toBe("1"),
   );
 });
+
+it("streams an App-owned hidden thread and releases the focus pin on close", async () => {
+  function Companion() {
+    const chat = useAppThread("companion");
+    return (
+      <output aria-label="Companion transcript">
+        {chat.messages.map(({ id, text, streaming }) => (
+          <span key={id}>
+            {text}
+            {streaming && "…"}
+          </span>
+        ))}
+      </output>
+    );
+  }
+  function Overlay() {
+    const [open, setOpen] = useState(true);
+    const app = { appId: "fixture" } as AppContext;
+    return (
+      <BrowserAppContext value={app}>
+        <button onClick={() => setOpen(false)}>Close companion</button>
+        {open && <Companion />}
+      </BrowserAppContext>
+    );
+  }
+  mount("one", [], <Overlay />);
+  await waitFor(() => expect(watches.has("companion")).toBe(true));
+  expect(watches.has("one")).toBe(true);
+  const watch = watches.get("companion")!;
+  act(() => {
+    const display = watch.args[2];
+    display.runId = "companion-run";
+    display.baseContinuation = "C0-companion";
+    display.blocks.set("epilogue", {
+      id: "epilogue",
+      kind: "user",
+      text: "Internal guidance",
+      metadata: { display: false },
+    });
+    output("companion", "Live companion reply");
+  });
+  await waitFor(() =>
+    expect(screen.getByLabelText("Companion transcript").textContent).toBe(
+      "Live companion reply…",
+    ),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Close companion" }));
+  await waitFor(() => expect(watch.close).toHaveBeenCalledOnce());
+  expect(watches.has("one")).toBe(true);
+});
+
+it.each(["send", "clear"] as const)(
+  "settles %s against the originally selected App Thread",
+  async (action) => {
+    const a = "companion-a";
+    const b = "companion-b";
+    const fetcher = vi.mocked(fetch);
+    const read = fetcher.getMockImplementation()!;
+    let finish!: (response: Response) => void;
+    const pending = new Promise<Response>((resolve) => {
+      finish = resolve;
+    });
+    const writes: { path: string; body: Record<string, unknown> }[] = [];
+    fetcher.mockImplementation(async (input, init) => {
+      const request = input as Request;
+      if (request.method !== "POST") return read(input, init);
+      writes.push({
+        path: new URL(request.url).pathname,
+        body: await request.json(),
+      });
+      return pending;
+    });
+    let complete: Promise<unknown> | undefined;
+    function Overlay() {
+      const [selected, select] = useState(a);
+      return (
+        <BrowserAppContext value={{ appId: "fixture" } as AppContext}>
+          <button onClick={() => select(b)}>Switch to B</button>
+          <Probe id={selected} />
+        </BrowserAppContext>
+      );
+    }
+    function Probe({ id }: { id: string }) {
+      const chat = useAppThread(id, { live: false });
+      return (
+        <>
+          <output aria-label="Selection">
+            {chat.thread?.thread_id}/{chat.isRunning ? "running" : "inactive"}
+          </output>
+          <button
+            disabled={!chat.thread}
+            onClick={() => {
+              complete =
+                action === "send" ? chat.send("Hi") : chat.clearContext();
+            }}
+          >
+            Mutate
+          </button>
+        </>
+      );
+    }
+    mount("one", [], <Overlay />);
+    await waitFor(() =>
+      expect(screen.getByLabelText("Selection").textContent).toBe(
+        `${a}/inactive`,
+      ),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Mutate" }));
+    await waitFor(() => expect(writes).toHaveLength(1));
+    expect(writes[0]!.path).toBe(
+      `/api/threads/${a}/${action === "send" ? "submit" : "clear-context"}`,
+    );
+    if (action === "clear")
+      expect(writes[0]!.body.expected_continuation_id).toBe(`C0-${a}`);
+    fireEvent.click(screen.getByRole("button", { name: "Switch to B" }));
+    await waitFor(() =>
+      expect(screen.getByLabelText("Selection").textContent).toBe(
+        `${b}/inactive`,
+      ),
+    );
+    await act(async () => {
+      finish(
+        Response.json(
+          action === "send"
+            ? { thread_id: a, receipt_id: "receipt-a" }
+            : { thread: thread(a), continuation_id: "cleared-a" },
+        ),
+      );
+      await complete;
+    });
+    const detail = (id: string) =>
+      queries.getQueryData<Schema<"ThreadDetail">>(["thread", id, "detail"]);
+    expect(detail(b)?.thread.thread_id).toBe(b);
+    expect(detail(b)?.thread.root_activity.state).toBe("inactive");
+    if (action === "clear")
+      expect(detail(a)?.continuation_id).toBe("cleared-a");
+    else expect(detail(a)?.thread.root_activity.receipt_id).toBe("receipt-a");
+    expect(
+      queries
+        .getQueryCache()
+        .find({ queryKey: ["thread", b, "app-recent", `C0-${b}`] }),
+    ).toBeDefined();
+    expect(
+      queries.getQueryCache().findAll({ queryKey: ["thread", b, "history"] }),
+    ).toHaveLength(0);
+  },
+);

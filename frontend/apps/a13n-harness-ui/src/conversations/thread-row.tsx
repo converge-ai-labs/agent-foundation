@@ -1,3 +1,4 @@
+import { canShareThread } from "../sharing";
 import type { TFunction } from "i18next";
 import { useTranslation } from "../i18n";
 import { memo, useContext, useId, useRef, useState } from "react";
@@ -466,20 +467,24 @@ function ThreadRowView({
                 ["share", t("Share chat"), t("Share"), ShareNetwork],
                 ["details", t("Chat details"), t("Details"), SlidersHorizontal],
               ] as const
-            ).map(([action, label, caption, Icon]) => (
-              <MenuItem
-                key={action}
-                aria-label={label}
-                onClick={() =>
-                  navigate(
-                    `/threads/${encodeURIComponent(row.thread.thread_id)}?dialog=${action}`,
-                  )
-                }
-              >
-                <Icon />
-                {caption}
-              </MenuItem>
-            ))}
+            )
+              .filter(
+                ([action]) => action !== "share" || canShareThread(row.thread),
+              )
+              .map(([action, label, caption, Icon]) => (
+                <MenuItem
+                  key={action}
+                  aria-label={label}
+                  onClick={() =>
+                    navigate(
+                      `/threads/${encodeURIComponent(row.thread.thread_id)}?dialog=${action}`,
+                    )
+                  }
+                >
+                  <Icon />
+                  {caption}
+                </MenuItem>
+              ))}
             {row.thread.role === "ordinary" &&
               !row.thread.parent_thread_id &&
               !row.thread.memory_scope &&
