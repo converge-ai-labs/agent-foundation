@@ -27,6 +27,7 @@ NOT_OBJECT_KEYED = {
     "realtime_calls",
     "realtime_tickets",
     "run_item_pages",
+    "service_account_connections",
     "memory_space_organizations",
     "memory_file_organizations",
     "memory_organization_progress",
@@ -51,6 +52,10 @@ def test_rows_have_object_ids_unless_keyed_by_another_owner() -> None:
         and table.c.id.type.length == 72
     }
     assert set(metadata.tables) - keyed == NOT_OBJECT_KEYED
+    assert list(metadata.tables["service_account_connections"].primary_key.columns.keys()) == [
+        "account_id",
+        "connection_id",
+    ]
     assert list(metadata.tables["realtime_calls"].primary_key.columns.keys()) == ["run_id"]
     assert list(metadata.tables["realtime_tickets"].primary_key.columns.keys()) == ["digest"]
     assert list(metadata.tables["client_environment_settings"].primary_key.columns.keys()) == ["environment_id"]

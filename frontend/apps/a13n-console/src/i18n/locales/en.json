@@ -1,4 +1,7 @@
 {
+  "Connection access": "Connection access",
+  "Allow this account to call all tools exposed by the selected connections.": "Allow this account to call all tools exposed by the selected connections.",
+  "Configured tools only": "Configured tools only",
   "Drop an image here or choose one to upload ({{formats}}).": "Drop an image here or choose one to upload ({{formats}}).",
   "Alpha": "Alpha",
   "WebRTC": "WebRTC",
@@ -452,6 +455,8 @@
   "audit.schedule.create": "Created schedule",
   "audit.schedule.delete": "Deleted schedule",
   "audit.schedule.update": "Updated schedule",
+  "audit.service_account.connections.read": "Viewed service account connection access",
+  "audit.service_account.connections.update": "Updated service account connection access",
   "audit.service_account.create": "Created service account",
   "audit.service_account.delete": "Deleted service account",
   "audit.service_account.disable": "Disabled service account",

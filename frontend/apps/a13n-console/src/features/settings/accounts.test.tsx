@@ -1,12 +1,20 @@
 // @vitest-environment jsdom
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import {
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { AccountConnections } from "./account-connections";
 import { MemoryRouter } from "react-router";
 import { afterEach, expect, it, vi } from "vitest";
 import { ServiceAccounts } from "./accounts";
 import { ApiKeys } from "./keys";
 
-const http = vi.hoisted(() => ({ GET: vi.fn() }));
+const http = vi.hoisted(() => ({ GET: vi.fn(), PUT: vi.fn() }));
 vi.mock("../../auth/context", () => ({
   useClient: () => ({ http, workspace: () => http }),
 }));
@@ -83,4 +91,65 @@ it("offers key creation only in the empty state for a service account", async ()
   expect(screen.getAllByRole("button", { name: "Create key" })).toEqual([
     within(empty).getByRole("button", { name: "Create key" }),
   ]);
+});
+
+it("grants and revokes one connection without changing other connections", async () => {
+  const user = userEvent.setup();
+  let granted = false;
+  const response = (data: unknown) => ({ data, response: new Response() });
+  http.GET.mockImplementation(async () =>
+    response({
+      items: [
+        {
+          connection_id: "conn_figma",
+          name: "Figma",
+          access: granted ? "all" : "none",
+        },
+        {
+          connection_id: "conn_other",
+          name: "Existing grant",
+          access: "limited",
+        },
+      ],
+      next_cursor: null,
+    }),
+  );
+  http.PUT.mockImplementation(async (_, options) => {
+    granted = options.body.allowed;
+    return response({
+      connection_id: "conn_figma",
+      name: "Figma",
+      access: granted ? "all" : "none",
+    });
+  });
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <MemoryRouter>
+        <AccountConnections accountId="sa_studio" />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  const box = await screen.findByRole("checkbox", { name: "Figma" });
+  const legacy = screen.getByRole("checkbox", { name: /Existing grant/ });
+  expect(legacy.getAttribute("aria-checked")).toBe("true");
+  for (const allowed of [true, false]) {
+    await user.click(box);
+    await waitFor(() =>
+      expect(box.getAttribute("aria-checked")).toBe(String(allowed)),
+    );
+    expect(http.PUT).toHaveBeenLastCalledWith(
+      "/api/v1/workspaces/{workspace_id}/service-accounts/{account_id}/connections/{connection_id}",
+      {
+        params: {
+          path: {
+            workspace_id: "ws_design",
+            account_id: "sa_studio",
+            connection_id: "conn_figma",
+          },
+        },
+        body: { allowed },
+      },
+    );
+    expect(legacy.getAttribute("aria-checked")).toBe("true");
+  }
 });

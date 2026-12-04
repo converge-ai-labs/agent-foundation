@@ -190,6 +190,7 @@ from a13n_service.tenancy.member_routes import router as member_router
 from a13n_service.tenancy.organization_routes import router as organization_router
 from a13n_service.tenancy.routes import router as tenancy_router
 from a13n_service.tenancy.tables import (
+    AccountConnectionRow,
     ApiKeyRow,
     GrantRow,
     InvitationRow,
@@ -439,6 +440,7 @@ OSS = Distribution(
         GrantRow,
         InvitationRow,
         OIDCGrantRow,
+        AccountConnectionRow,
         ApiKeyRow,
         TokenRow,
         AuditEventRow,

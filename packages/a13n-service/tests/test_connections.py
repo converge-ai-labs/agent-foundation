@@ -1786,7 +1786,19 @@ async def test_direct_connection_calls(connection_http, monkeypatch, caplog, pro
         assert (
             await service.client.post(path, headers={**headers, "x-workspace-id": new_object_id("ws")}, json=body)
         ).status_code == 403
-        first, second = [await service.client.post(path, headers=headers, json=body) for _ in range(2)]
+        first = await service.client.post(path, headers=headers, json=body)
+        choices = f"{accounts}/{sa['id']}/connections"
+        choice = f"{choices}/{conn['id']}"
+        assert (await service.client.get(choices, headers=headers)).status_code == 403
+        assert (await service.client.put(choice, headers=headers, json={"allowed": True})).status_code == 403
+        assert (await service.client.get(choices)).json()["items"] == [
+            {"connection_id": conn["id"], "name": conn["name"], "access": "limited"}
+        ]
+        assert (await service.client.put(choice, json={"allowed": False})).json()["access"] == "none"
+        assert (await service.client.post(path, headers=headers, json=body)).status_code == 403
+        assert (await service.client.put(choice, json={"allowed": True})).json()["access"] == "all"
+        grant.clear()  # Calls now use the persisted connection choice for both providers.
+        second = await service.client.post(path, headers=headers, json=body)
         assert first.status_code == second.status_code == 200
         assert first.json()["call_id"] != second.json()["call_id"]
         assert all(r.json()["status"] == "succeeded" and r.json()["result"] for r in (first, second))
@@ -1812,5 +1824,10 @@ async def test_direct_connection_calls(connection_http, monkeypatch, caplog, pro
             lost = (await service.client.post(path, headers=headers, json=body)).json()
             assert lost["status"] == "outcome_unknown"
             assert len(calls) == 3
-        grant.clear()
+        assert (await service.client.get(choices)).json()["items"][0]["access"] == "all"
+        for _ in range(2):
+            assert (await service.client.put(choice, json={"allowed": False})).json()["access"] == "none"
+        assert (await service.client.put(f"{choices}/conn_missing", json={"allowed": True})).status_code == 404
+        # A stale deployment grant must not undo the administrator's explicit revocation.
+        grant[sa["id"]] = {conn["id"]: (tool,)}
         assert (await service.client.post(path, headers=headers, json=body)).status_code == 403

@@ -5874,6 +5874,46 @@ export interface paths {
     patch: operations["update_service_account"];
     trace?: never;
   };
+  "/api/v1/workspaces/{workspace_id}/service-accounts/{account_id}/connections": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * List Service Account Connections
+     * @description List the workspace connections and their direct access for this service account.
+     */
+    get: operations["list_service_account_connections"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/workspaces/{workspace_id}/service-accounts/{account_id}/connections/{connection_id}": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    /**
+     * Set Service Account Connection Access
+     * @description Allow or revoke direct calls to the tools exposed by one connection.
+     */
+    put: operations["set_service_account_connection_access"];
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v1/workspaces/{workspace_id}/service-accounts/{account_id}/keys": {
     parameters: {
       query?: never;
@@ -5937,6 +5977,8 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
   schemas: {
+    /** @enum {string} */
+    AccessMode: "all" | "limited" | "none";
     /** AccountDisable */
     AccountDisable: {
       /**
@@ -7790,6 +7832,26 @@ export interface components {
       version: number;
       /** Workspace Id */
       workspace_id: string;
+    };
+    /** ConnectionAccess */
+    ConnectionAccess: {
+      access: components["schemas"]["AccessMode"];
+      /** Connection Id */
+      connection_id: string;
+      /** Name */
+      name: string;
+    };
+    /** ConnectionAccessPage */
+    ConnectionAccessPage: {
+      /** Items */
+      items: components["schemas"]["ConnectionAccess"][];
+      /** Next Cursor */
+      next_cursor: string | null;
+    };
+    /** ConnectionAccessUpdate */
+    ConnectionAccessUpdate: {
+      /** Allowed */
+      allowed: boolean;
     };
     /** @enum {string} */
     ConnectionAuth: "none" | "bearer" | "headers" | "oauth" | "account";
@@ -30426,6 +30488,64 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["ServiceAccount"];
+        };
+      };
+      400: components["responses"]["Error"];
+      default: components["responses"]["Error"];
+    };
+  };
+  list_service_account_connections: {
+    parameters: {
+      query?: {
+        limit?: number;
+        cursor?: string | null;
+      };
+      header?: never;
+      path: {
+        workspace_id: string;
+        account_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ConnectionAccessPage"];
+        };
+      };
+      400: components["responses"]["Error"];
+      default: components["responses"]["Error"];
+    };
+  };
+  set_service_account_connection_access: {
+    parameters: {
+      query?: never;
+      header?: never;
+      path: {
+        workspace_id: string;
+        account_id: string;
+        connection_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["ConnectionAccessUpdate"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["ConnectionAccess"];
         };
       };
       400: components["responses"]["Error"];

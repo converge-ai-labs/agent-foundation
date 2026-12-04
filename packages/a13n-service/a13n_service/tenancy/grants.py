@@ -8,7 +8,7 @@ grant there and the service accounts homed in one of its workspaces.
 from typing import Literal
 
 from pydantic import JsonValue
-from sqlalchemy import ColumnElement, SQLColumnExpression, exists, false, literal, or_, select
+from sqlalchemy import ColumnElement, SQLColumnExpression, exists, false, literal, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from a13n_service.infra import cursors
@@ -35,7 +35,7 @@ from a13n_service.tenancy.schemas import (
     MemberPage,
     PrincipalSummary,
 )
-from a13n_service.tenancy.tables import GrantRow, OIDCGrantRow, PrincipalRow, WorkspaceRow
+from a13n_service.tenancy.tables import AccountConnectionRow, GrantRow, OIDCGrantRow, PrincipalRow, WorkspaceRow
 
 
 def _grant_view(grant: GrantRow, principal: PrincipalSummary, *, overrides_sso: bool = False) -> GrantView:
@@ -339,6 +339,12 @@ async def retire_ungranted_account(session: AsyncSession, principal: PrincipalRo
         return
     if await session.scalar(select(GrantRow.id).where(GrantRow.principal_id == principal.id).limit(1)):
         return
+    # Explicit grants must not return if an administrator later restores this retired account.
+    await session.execute(
+        update(AccountConnectionRow)
+        .where(AccountConnectionRow.account_id == principal.id, AccountConnectionRow.allowed.is_(True))
+        .values(allowed=False)
+    )
     revoked = await revoke_api_keys(session, principal.id)
     if principal.status == "disabled" and not revoked:
         return

@@ -82,6 +82,16 @@ class PrincipalRow(Stamped, Base):
     image: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
 
 
+class AccountConnectionRow(Base):
+    """Explicit choices override deployment grants, including a persistent denial on revocation."""
+
+    __tablename__ = "service_account_connections"
+    __table_args__ = (Index("ix_service_account_connections_connection_id", "connection_id"),)
+    account_id: Mapped[str] = mapped_column(ForeignKey("principals.id", ondelete="CASCADE"), primary_key=True)
+    connection_id: Mapped[str] = mapped_column(ForeignKey("connections.id", ondelete="CASCADE"), primary_key=True)
+    allowed: Mapped[bool]
+
+
 class OIDCGrantRow(Base):
     """One provider's synchronized role at an organization or workspace, independent of manual grants."""
 

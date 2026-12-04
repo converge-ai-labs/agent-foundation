@@ -18,6 +18,7 @@ from a13n_service.infra.ids import new_object_id
 from a13n_service.providers.tools import ToolDispatch
 from a13n_service.providers.tools.connectors import execute_connector_tool
 from a13n_service.providers.tools.mcp import mcp_client, task_dispatch
+from a13n_service.resources.connections import grants
 from a13n_service.resources.connections.access import ConnectorConnection, ResolvedConnection, resolve_connection
 from a13n_service.resources.connections.account import open_account
 from a13n_service.resources.connections.discovery import list_tools
@@ -43,10 +44,9 @@ class DirectResult(BaseModel):
 
 
 async def _authorized(runtime: Runtime, actor: Principal, ws: str, cid: str, tool: str) -> ResolvedConnection:
-    grants = runtime.settings.providers.direct_tool_grants
-    if tool not in grants.get(actor.id, {}).get(cid, ()):
-        raise ServiceError("forbidden", "Direct execution is not granted for this tool")
     async with short_session(runtime.storage) as session:
+        if not await grants.permits(session, runtime, actor.id, cid, tool):
+            raise ServiceError("forbidden", "Direct execution is not granted for this connection tool")
         actor = await principal_for(session, runtime.access, actor.id, confinement=actor.confinement)
         scope = await workspace_scope(session, actor, ws, "run")
         connection = await resolve_connection(session, actor, scope, cid, verb="run")
