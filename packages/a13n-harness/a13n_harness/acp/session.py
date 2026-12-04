@@ -471,6 +471,36 @@ class AcpSessionRuntime:
             self._wire.instructions = ()
             self.client.opening_updates = None
 
+    async def fork_session(self, source_session_id: str, setup: AcpSessionSetup) -> str:
+        """Open a peer-owned fork on this fresh connection."""
+        if self.session_id is not None or self._initializing:
+            raise AcpError("acp_session_exists", "This ACP connection already owns a session.")
+        capabilities = self.capabilities.session_capabilities
+        if capabilities is None or capabilities.fork is None:
+            raise AcpError("acp_fork_unsupported", "This ACP agent does not support session forks.")
+        self._initializing = True
+        self.client.opening_updates = updates = {}
+        try:
+            response = await self.connection.fork_session(
+                session_id=source_session_id,
+                cwd=setup.cwd,
+                mcp_servers=list(setup.mcp_servers),
+                additional_directories=list(setup.additional_directories)
+                if capabilities.additional_directories
+                else None,
+            )
+            if not response.session_id or response.session_id == source_session_id:
+                raise AcpError("acp_fork_invalid", "The ACP agent did not return a distinct session.")
+            self._wire.session_id = self.client.session_id = response.session_id
+            self.client.config_options = list(response.config_options or ())
+            for (session_id, _), update in updates.items():
+                if session_id == response.session_id:
+                    self.client._remember_session_update(update)
+            return response.session_id
+        finally:
+            self._initializing = False
+            self.client.opening_updates = None
+
     async def close_session(self) -> bool:
         """Close this idle session without closing its connection, if advertised."""
         session_id = self._idle_session()

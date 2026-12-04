@@ -1384,3 +1384,36 @@ it("merges peer ACP commands and Harness UI skills on slash and shows skills on 
   await screen.findByRole("option", { name: /Worktree Pr/ });
   expect(screen.queryByRole("option", { name: /\/plan/ })).toBeNull();
 });
+
+it("suggests the temporary /btw command and accepts completion before Send", async () => {
+  const { acceptCompletion } = await import("@codemirror/autocomplete");
+  const editor = { current: null as EditorView | null };
+  const submit = vi.fn();
+  render(
+    <ComposerEditor
+      sideAllowed
+      draft={new ThreadDraft()}
+      editor={editor}
+      submit={submit}
+      profile={{ display_name: "Test", color: "#000000" }}
+      presence={() => {}}
+    />,
+  );
+  act(() => {
+    editor.current!.focus();
+    editor.current!.dispatch({
+      changes: { from: 0, insert: "/" },
+      selection: { anchor: 1 },
+      userEvent: "input.type",
+    });
+  });
+  await screen.findByRole("option", { name: /\/btw/ });
+  expect(screen.getByText("Ask a temporary side question")).toBeTruthy();
+  await waitFor(() => {
+    act(() => {
+      acceptCompletion(editor.current!);
+    });
+    expect(editor.current!.state.doc.toString()).toBe("/btw ");
+  });
+  expect(submit).not.toHaveBeenCalled();
+});

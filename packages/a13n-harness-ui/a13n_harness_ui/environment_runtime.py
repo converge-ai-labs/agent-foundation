@@ -15,6 +15,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import MappingProxyType
 from typing import Literal
+from uuid import uuid4
 from weakref import WeakValueDictionary
 
 from a13n_envd_client import EIPDeviceConnection
@@ -415,11 +416,9 @@ class EnvironmentRunService:
         return await self._assemble(composition, thread_root=thread_root, preview=False)
 
     @asynccontextmanager
-    async def preview(
-        self, composition: ResolvedRunComposition
-    ) -> AsyncIterator[tuple[BoundEnvironment, EnvironmentPathLayout]]:
-        """Bind an ephemeral Environment without admitting or publishing a Run."""
-        with TemporaryDirectory(prefix="a13n-skill-preview-") as directory:
+    async def side_preparation(self, composition: ResolvedRunComposition) -> AsyncIterator[EnvironmentRunPlan]:
+        """Prepare request context without allocating a saved Thread workspace."""
+        with TemporaryDirectory(prefix="a13n-side-") as directory:
             thread_root = Path(directory)
             (thread_root / "tmp").mkdir()
             profile = composition.environment_profile
@@ -427,10 +426,17 @@ class EnvironmentRunService:
                 roots = await normalize_project_roots(composition.project_roots) if composition.project_roots else ()
                 profile = await self._reconstructor.envd.session_profile(profile, roots, thread_files_root=thread_root)
                 composition = composition.model_copy(update={"environment_profile": profile})
-            plan = await self._assemble(composition, thread_root=thread_root, preview=True)
+            yield await self._assemble(composition, thread_root=thread_root, preview=True)
+
+    @asynccontextmanager
+    async def preview(
+        self, composition: ResolvedRunComposition
+    ) -> AsyncIterator[tuple[BoundEnvironment, EnvironmentPathLayout]]:
+        """Bind an ephemeral Environment without admitting or publishing a Run."""
+        async with self.side_preparation(composition) as plan:
             async with plan.runtime.bind(
                 thread_id=composition.thread_id,
-                run_id=f"skill-preview-{thread_root.name}",
+                run_id=f"skill-preview-{uuid4().hex}",
                 instance=AgentInstanceContext(
                     identity=AgentIdentityRef(issuer="harness-ui", subject="skill-preview"),
                     agent_instance_id="skill-preview",

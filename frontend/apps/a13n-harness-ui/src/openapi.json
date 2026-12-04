@@ -7919,6 +7919,212 @@
         }
       }
     },
+    "/api/threads/{thread_id}/side": {
+      "post": {
+        "summary": "Open Side",
+        "operationId": "open_side_api_threads__thread_id__side_post",
+        "parameters": [
+          {
+            "name": "thread_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Thread Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SideFrame"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SideQuestion"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/threads/{thread_id}/side/{side_id}/turns": {
+      "post": {
+        "summary": "Send Side",
+        "operationId": "send_side_api_threads__thread_id__side__side_id__turns_post",
+        "parameters": [
+          {
+            "name": "thread_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Thread Id"
+            }
+          },
+          {
+            "name": "side_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Side Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SideFrame"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SideTurn"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/threads/{thread_id}/side/{side_id}/cancel": {
+      "post": {
+        "summary": "Cancel Side",
+        "operationId": "cancel_side_api_threads__thread_id__side__side_id__cancel_post",
+        "parameters": [
+          {
+            "name": "thread_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Thread Id"
+            }
+          },
+          {
+            "name": "side_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Side Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SideFrame"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SideCancel"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/threads/{thread_id}/side/{side_id}": {
+      "delete": {
+        "summary": "Close Side",
+        "operationId": "close_side_api_threads__thread_id__side__side_id__delete",
+        "parameters": [
+          {
+            "name": "thread_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Thread Id"
+            }
+          },
+          {
+            "name": "side_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Side Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/threads/{thread_id}/fork": {
       "post": {
         "summary": "Fork Thread",
@@ -27043,6 +27249,144 @@
         ],
         "title": "ShareGrant"
       },
+      "SideFrame": {
+        "properties": {
+          "kind": {
+            "const": "side",
+            "default": "side",
+            "title": "Kind",
+            "type": "string"
+          },
+          "epoch": {
+            "title": "Epoch",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "side": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SideView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "accepted": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Accepted"
+          }
+        },
+        "required": [
+          "epoch",
+          "revision",
+          "side"
+        ],
+        "title": "SideFrame",
+        "type": "object"
+      },
+      "SideMessage": {
+        "properties": {
+          "role": {
+            "enum": [
+              "user",
+              "assistant"
+            ],
+            "title": "Role",
+            "type": "string"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "role",
+          "text"
+        ],
+        "title": "SideMessage",
+        "type": "object"
+      },
+      "SideView": {
+        "properties": {
+          "side_id": {
+            "title": "Side Id",
+            "type": "string"
+          },
+          "turn_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Turn Id"
+          },
+          "messages": {
+            "items": {
+              "$ref": "#/components/schemas/SideMessage"
+            },
+            "title": "Messages",
+            "type": "array"
+          },
+          "forked_continuation_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Forked Continuation Id"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Error"
+          },
+          "cache_read_tokens": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cache Read Tokens"
+          }
+        },
+        "required": [
+          "side_id",
+          "turn_id",
+          "messages"
+        ],
+        "title": "SideView",
+        "type": "object"
+      },
       "SkillCatalogItemView": {
         "properties": {
           "item_id": {
@@ -32451,7 +32795,8 @@
             "enum": [
               "summary",
               "focus",
-              "browser"
+              "browser",
+              "side"
             ],
             "title": "Stream",
             "type": "string"
@@ -33271,6 +33616,50 @@
         "title": "RootStreamSummary",
         "type": "object"
       },
+      "SideDelta": {
+        "properties": {
+          "kind": {
+            "const": "side_delta",
+            "default": "side_delta",
+            "title": "Kind",
+            "type": "string"
+          },
+          "epoch": {
+            "title": "Epoch",
+            "type": "string"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "base_revision": {
+            "title": "Base Revision",
+            "type": "integer"
+          },
+          "side_id": {
+            "title": "Side Id",
+            "type": "string"
+          },
+          "turn_id": {
+            "title": "Turn Id",
+            "type": "string"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "epoch",
+          "revision",
+          "base_revision",
+          "side_id",
+          "turn_id",
+          "text"
+        ],
+        "title": "SideDelta",
+        "type": "object"
+      },
       "StreamPosition": {
         "additionalProperties": false,
         "properties": {
@@ -33606,6 +33995,8 @@
                 "ready": "#/components/schemas/FocusReadyFrame",
                 "reset": "#/components/schemas/ResetFrame",
                 "root_stream": "#/components/schemas/FocusReplayFrame",
+                "side": "#/components/schemas/SideFrame",
+                "side_delta": "#/components/schemas/SideDelta",
                 "snapshot": "#/components/schemas/FocusSnapshotFrame"
               },
               "propertyName": "kind"
@@ -33631,6 +34022,12 @@
               },
               {
                 "$ref": "#/components/schemas/BrowserStateFrame"
+              },
+              {
+                "$ref": "#/components/schemas/SideFrame"
+              },
+              {
+                "$ref": "#/components/schemas/SideDelta"
               },
               {
                 "$ref": "#/components/schemas/ResetFrame"
@@ -36493,6 +36890,57 @@
           "selection"
         ],
         "title": "MessageEditRequest",
+        "type": "object"
+      },
+      "SideQuestion": {
+        "properties": {
+          "question": {
+            "anyOf": [
+              {
+                "maxLength": 32000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Question"
+          },
+          "fresh": {
+            "default": false,
+            "title": "Fresh",
+            "type": "boolean"
+          }
+        },
+        "title": "SideQuestion",
+        "type": "object"
+      },
+      "SideTurn": {
+        "properties": {
+          "question": {
+            "maxLength": 32000,
+            "minLength": 1,
+            "title": "Question",
+            "type": "string"
+          }
+        },
+        "required": [
+          "question"
+        ],
+        "title": "SideTurn",
+        "type": "object"
+      },
+      "SideCancel": {
+        "properties": {
+          "turn_id": {
+            "title": "Turn Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "turn_id"
+        ],
+        "title": "SideCancel",
         "type": "object"
       },
       "ApprovalDecision": {

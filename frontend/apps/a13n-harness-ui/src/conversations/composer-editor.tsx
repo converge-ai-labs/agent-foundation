@@ -169,6 +169,7 @@ export function ComposerEditor({
   disconnected = false,
   onSkillLoadError,
   acpCommands,
+  sideAllowed = false,
   prediction,
   onComposition,
 }: {
@@ -186,6 +187,7 @@ export function ComposerEditor({
   disconnected?: boolean;
   onSkillLoadError?: (message: string | null) => void;
   acpCommands?: readonly Schema<"AcpCommand">[];
+  sideAllowed?: boolean;
   prediction?: { text: string; dismiss: () => void };
   onComposition?: (composing: boolean) => void;
 }) {
@@ -225,9 +227,16 @@ export function ComposerEditor({
   const load = useRef(loadSkills);
   const skillLoading = useRef({ submitting, onSkillLoadError });
   skillLoading.current = { submitting, onSkillLoadError };
-  const commands = useRef(acpCommands);
-  commands.current = acpCommands;
-  const externalCommands = !!acpCommands?.length;
+  const commands = useRef<readonly Schema<"AcpCommand">[]>([]);
+  commands.current = sideAllowed
+    ? [
+        { name: "btw", description: t("Ask a temporary side question") },
+        ...(acpCommands ?? []).filter(
+          ({ name }) => name.toLowerCase() !== "btw",
+        ),
+      ]
+    : (acpCommands ?? []);
+  const externalCommands = !!commands.current.length;
   load.current = loadSkills;
   const currentView = useRef<EditorView | null>(null);
   const refreshEditor = useRef(() => {});

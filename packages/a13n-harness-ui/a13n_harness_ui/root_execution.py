@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import errno
+from collections import OrderedDict
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
-from contextlib import asynccontextmanager, nullcontext
+from contextlib import AbstractAsyncContextManager, asynccontextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from functools import partial
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any, Literal
 from uuid import uuid4
 
@@ -27,15 +30,17 @@ from a13n_harness import (
     RunModelResolver,
 )
 from a13n_harness import __version__ as harness_version
-from a13n_harness.acp import AcpError, AcpRunBinding, AcpSessionSetup
+from a13n_harness.acp import AcpError, AcpRunBinding, AcpSessionRuntime, AcpSessionSetup
 from a13n_harness.capabilities import AskUserQuestionRequest, UserQuestionAnswers
 from a13n_harness.capabilities.browser import BrowserUseCapability
 from a13n_harness.capabilities.skills import BoundSkillCatalog, SkillCatalogResolvedEvent, SkillsCapability
 from a13n_harness.context import AgentContext
 from a13n_harness.environment.dynamic import DynamicEnvironmentCapability
+from a13n_harness.errors import HarnessError, ModelResolutionError
 from a13n_harness.input import RunInputFactory, RunInputValue, RunPreparationContext
 from a13n_harness.observation import record_span_metadata
 from a13n_harness.pricing import get_current_pricing_catalog
+from a13n_harness.side_prefix import PrefixSnapshot
 from a13n_harness.usage import UsageDeltaReporter, UsageReporter, UsageSnapshot
 from a13n_logging import get_logger
 from acp import RequestError
@@ -43,11 +48,25 @@ from anyio import CancelScope, fail_after, get_cancelled_exc_class, to_thread
 from opentelemetry.trace import StatusCode
 from pydantic_ai import RunContext, ToolDenied, ToolFailed
 from pydantic_ai.capabilities import AbstractCapability
-from pydantic_ai.messages import AgentStreamEvent, FunctionToolResultEvent, ModelMessage
+from pydantic_ai.messages import (
+    AgentStreamEvent,
+    FunctionToolResultEvent,
+    ModelMessage,
+    ModelRequest,
+    ModelResponse,
+    UserPromptPart,
+)
 from pydantic_ai.tools import DeferredToolApprovalResult, ToolApproved
 
 from a13n_harness_ui.acp_execution import AcpTurn
-from a13n_harness_ui.acp_sessions import AcpOption, AcpOptionChange, AcpSessions, AcpSessionState, acp_session_digest
+from a13n_harness_ui.acp_sessions import (
+    AcpOption,
+    AcpOptionChange,
+    AcpSessions,
+    AcpSessionState,
+    acp_session_digest,
+    local_transport,
+)
 from a13n_harness_ui.app_plugin_types import AppIngress
 from a13n_harness_ui.bot_environments import BotEnvironmentsCapability
 from a13n_harness_ui.bot_models import BOT_THREAD_ID
@@ -78,7 +97,7 @@ from a13n_harness_ui.display_history import (
 from a13n_harness_ui.environment_bindings import EnvironmentSelectionPatch
 from a13n_harness_ui.environment_profiles import FULL_CONTROL_PROFILE_ID
 from a13n_harness_ui.environment_runtime import EnvironmentFinalization, EnvironmentRunService
-from a13n_harness_ui.errors import RunCoordinationError, ThreadError
+from a13n_harness_ui.errors import HarnessUiError, RunCoordinationError, ThreadError
 from a13n_harness_ui.extensions.catalog import create_skill_manager
 from a13n_harness_ui.external_context import ExternalContext
 from a13n_harness_ui.goal import GoalCapability, GoalView, saved_goal, with_goal
@@ -103,6 +122,7 @@ from a13n_harness_ui.restart_models import RestartItem
 from a13n_harness_ui.root_checkpoint import RootCheckpointCapability
 from a13n_harness_ui.root_input import RootInputFiles, detach_input
 from a13n_harness_ui.root_inputs import StrictRootInputs
+from a13n_harness_ui.side import SideRunner, SideSession, acp_side_runner, native_runner
 from a13n_harness_ui.storage import (
     Continuation,
     LocalStore,
@@ -201,6 +221,22 @@ class RootRunAdmission:
         )
 
 
+class _SideBoundaryReached(HarnessError):
+    pass
+
+
+@dataclass(frozen=True, slots=True)
+class _WarmSidePrefix:
+    snapshot: PrefixSnapshot
+    resolver: HarnessUiModelResolver | None
+    account: MainAccountSelection | None
+    continuation_id: str | None = None
+
+
+def _continuation_id(thread: Thread) -> str | None:
+    return thread.continuation.logical_digest if thread.continuation else None
+
+
 class RootRunExecutor:
     """Execute one coordinator-admitted root input with fresh native collaborators."""
 
@@ -229,6 +265,7 @@ class RootRunExecutor:
         input_prediction: InputPredictionPlugin | None = None,
         acp_inputs: Inputs | None = None,
     ) -> None:
+        self._side_prefixes: OrderedDict[str, _WarmSidePrefix] = OrderedDict()
         self._acp_inputs = acp_inputs
         self.acp_sessions = AcpSessions(on_options_change=self._publish_acp_options)
         self._unattended = unattended
@@ -407,6 +444,166 @@ class RootRunExecutor:
         if local and self._root_capability_factory is not None:
             capabilities.append(self._root_capability_factory(composition))
         return tuple(capabilities)
+
+    def forget_side_prefix(self, thread_id: str) -> None:
+        self._side_prefixes.pop(thread_id, None)
+
+    def _remember_side_prefix(self, thread_id: str, warm: _WarmSidePrefix) -> None:
+        self._side_prefixes[thread_id] = warm
+        self._side_prefixes.move_to_end(thread_id)
+        if len(self._side_prefixes) > 64:
+            self._side_prefixes.popitem(last=False)
+
+    def side_runner_factory(
+        self, thread: Thread, idle_acp_source: Callable[[], AbstractAsyncContextManager[None]]
+    ) -> Callable[[SideSession], Awaitable[SideRunner]]:
+        warm = self._side_prefixes.get(thread.thread_id)
+        if warm is not None and warm.continuation_id != _continuation_id(thread):
+            warm = None
+
+        async def prepare(side: SideSession) -> SideRunner:
+            if thread.configuration.agent_source.kind == "acp_agent":
+                try:
+                    return await self._prepare_acp_side(thread, idle_acp_source)
+                except AcpError as exc:
+                    raise ThreadError(str(exc), code=exc.code) from exc
+                except (RequestError, ConnectionError, TimeoutError) as exc:
+                    raise ThreadError("Could not fork this ACP session.", code="acp_fork_failed") from exc
+            if warm is None:
+                try:
+                    prefix = await self._prepare_cold_side(thread)
+                except (HarnessUiError, HarnessError) as exc:
+                    raise ThreadError(
+                        f"Could not prepare the saved conversation for a side question: {exc}",
+                        code="side_prefix_unavailable",
+                    ) from exc
+            else:
+                prefix = warm.snapshot
+                if warm.resolver is not None and prefix.model_id is not None:
+                    account = warm.account
+                    model = None
+                    if account is not None:
+                        try:
+                            model = await warm.resolver.resolve(
+                                prefix.model_id,
+                                thread_id=thread.thread_id,
+                                prediction=True,
+                                prediction_account=account.account_id,
+                                notify_selection=False,
+                            )
+                        except ModelResolutionError as exc:
+                            if exc.code != "subscription_group_unavailable":
+                                raise
+                    if model is None:
+                        model = await warm.resolver.resolve(
+                            prefix.model_id, thread_id=thread.thread_id, notify_selection=False
+                        )
+                    prefix = replace(prefix, model=model)
+            return native_runner(side, prefix, prepared_turn=warm is None)
+
+        return prepare
+
+    async def _prepare_cold_side(self, thread: Thread) -> PrefixSnapshot:
+        state, deferred, reference, _, positions, _ = await self._load_run_state(thread)
+        if deferred is not None:
+            raise ThreadError(
+                "The saved request needs a tool result before it can be replayed.", code="side_prefix_pending"
+            )
+        composition = (
+            await self._compositions.resolve(await self._required_configuration(), _selection(thread))
+            if reference is None
+            else await self._store.objects.read_model(reference, ResolvedRunComposition)
+        )
+        reconstructed = self._agents.reconstruct(
+            composition,
+            subagent_operator=self._subagent_operator,
+            root_capabilities=self._conversation_capabilities(composition, None, "Unavailable in side preparation."),
+            subscription_sources=self._subscription_sources,
+            memory_positions=positions,
+        )
+        captured: PrefixSnapshot | None = None
+
+        async def resolve(context, model_id: str):
+            return await reconstructed.model_resolver.resolve(
+                model_id, thread_id=context.deps.thread_id, notify_selection=False
+            )
+
+        marker = "Prepare the side question boundary."
+
+        def observe(prefix: PrefixSnapshot) -> None:
+            nonlocal captured
+            # The real side request supplies its own user turn.
+            tail = prefix.messages[-1]
+            if not isinstance(tail, ModelRequest):
+                return
+            parts = [part for part in tail.parts if not isinstance(part, UserPromptPart) or part.content != marker]
+            captured = replace(prefix, messages=(*prefix.messages[:-1], replace(tail, parts=parts)))
+            raise _SideBoundaryReached("Side prefix prepared.", code="side_prefix_prepared")
+
+        async with self._environments.side_preparation(composition) as environment:
+            with TemporaryDirectory(prefix="a13n-side-context-") as data_root:
+                bindings = production_run_bindings(
+                    RunBindings(
+                        instance=AgentInstanceContext(
+                            identity=AgentIdentityRef(issuer="a13n-harness-ui", subject=thread.thread_id),
+                            agent_instance_id=f"side-preparation-{uuid4().hex}",
+                        ),
+                        configuration=reconstructed.run_configuration,
+                        environment=environment.runtime,
+                        instruction_reference_root=environment.instruction_reference_root,
+                        tool_result_directory=environment.tool_result_directory,
+                        retained_history_directory=environment.retained_history_directory,
+                        model_resolver=resolve,
+                        prefix_observer=observe,
+                        unattended=True,
+                    ),
+                    reconstructed.definition_capability_ids,
+                    web=reconstructed.fresh_web_binding(),
+                    data_root=Path(data_root),
+                    thread_id=thread.thread_id,
+                    object_store_policy=self._store.settings.object_store,
+                )
+                try:
+                    async with reconstructed.executable.stream(
+                        marker, bindings=bindings, previous_state=state
+                    ) as stream:
+                        async for _ in stream:
+                            pass
+                except _SideBoundaryReached:
+                    pass
+        if captured is None:
+            raise ThreadError("The agent did not prepare a model request.", code="side_prefix_unavailable")
+        return captured
+
+    async def _prepare_acp_side(
+        self, thread: Thread, idle_acp_source: Callable[[], AbstractAsyncContextManager[None]]
+    ) -> SideRunner:
+        source = await self._required_configuration()
+        _, _, ref, _, _, _ = await self._load_run_state(thread)
+        composition = (
+            await self._compositions.resolve(source, _selection(thread))
+            if ref is None
+            else await self._store.objects.read_model(ref, ResolvedRunComposition)
+        )
+        if not isinstance(composition.root, ResolvedAcpNode):
+            raise ThreadError("The selected continuation has no ACP agent.", code="acp_fork_unavailable")
+        turn = self._acp_turn(composition, source, None)
+
+        async def fork(runtime: AcpSessionRuntime) -> None:
+            async with idle_acp_source():
+                current = await self._threads.side_source(thread.thread_id)
+                if _continuation_id(current) != _continuation_id(thread):
+                    raise AcpError(
+                        "acp_fork_unavailable", "The main ACP chat has advanced. Start a fresh side conversation."
+                    )
+                saved = await self._read_acp_state(thread.thread_id)
+                if saved is None or saved.session_id is None:
+                    raise AcpError("acp_fork_unavailable", "Start the main ACP session before asking a side question.")
+                await runtime.fork_session(saved.session_id, turn.setup)
+
+        return await acp_side_runner(
+            lambda: AcpSessionRuntime.open(local_transport(turn.resource, turn.setup.cwd)), fork
+        )
 
     async def prepare_acp_options(self, thread_id: str, change: AcpOptionChange | None) -> tuple[AcpOption, ...]:
         thread = await self._threads.require_interactive(thread_id)
@@ -888,6 +1085,25 @@ class RootRunExecutor:
                 reconstruct = partial(reconstruct, root_plugins=(prediction,))
             if acp_turn is not None:
                 reconstruct = partial(reconstruct, acp_turn=acp_turn)
+            side_eligible = (
+                acp_turn is None
+                and admission.organization is None
+                and published.value.role == "ordinary"
+                and thread.configuration.agent_source.kind == "agent"
+                and thread.parent_thread_id is None
+            )
+            side_account: MainAccountSelection | None = None
+            side_run_id: str | None = None
+
+            async def observe_account(account: MainAccountSelection) -> None:
+                nonlocal side_account
+                side_account = account
+                if warm := self._side_prefixes.get(thread_id):
+                    if warm.snapshot.run_id == side_run_id:
+                        self._remember_side_prefix(thread_id, replace(warm, account=account))
+                if on_main_account is not None:
+                    await on_main_account(account)
+
             reconstructed = reconstruct(
                 published.value,
                 background_compaction=self._compaction,
@@ -903,7 +1119,15 @@ class RootRunExecutor:
                     for item in deferred_resume.requests.calls
                 ),
                 root_capabilities=(
-                    *((MainAccountCapability(node.model.model_id, on_main_account),) if node.model is not None else ()),
+                    *(
+                        (
+                            MainAccountCapability(
+                                node.model.model_id, observe_account if side_eligible else on_main_account
+                            ),
+                        )
+                        if node.model is not None
+                        else ()
+                    ),
                     *(
                         (
                             BotEnvironmentsCapability(
@@ -1030,6 +1254,17 @@ class RootRunExecutor:
                     on_skill_catalog(item.event.catalog)
                 display.observe(item)
 
+            side_resolver = (
+                reconstructed.model_resolver.fresh() if side_eligible and reconstructed.model_resolver else None
+            )
+
+            def observe_prefix(snapshot: PrefixSnapshot) -> None:
+                nonlocal side_run_id
+                side_run_id = snapshot.run_id
+                self._remember_side_prefix(
+                    thread_id, _WarmSidePrefix(snapshot, side_resolver, side_account, _continuation_id(thread))
+                )
+
             bindings = RunBindings(
                 unattended=self._unattended,
                 metadata=admission.external_context.model_copy(deep=True).metadata,
@@ -1051,6 +1286,7 @@ class RootRunExecutor:
                 usage_reporter=usage_reporter,
                 model_call_check=model_call_check,
                 producer_observer=observe_production,
+                prefix_observer=observe_prefix if side_eligible else None,
                 file_media_understanding=reconstructed.file_media_understanding(previous_state.thread_id),
                 working_state_observer=(
                     partial(self._work.observe, thread_id, base_continuation_id=base_continuation_id)
@@ -1392,6 +1628,26 @@ class RootRunExecutor:
                         )
                 else:
                     continuation = RootContinuationSelection(status="not_available")
+                if (
+                    side_eligible
+                    and continuation.status == "selected"
+                    and result is not None
+                    and result.status == "completed"
+                ):
+                    warm = self._side_prefixes.get(thread_id)
+                    if warm is not None and warm.snapshot.run_id == side_run_id:
+                        messages = result.new_messages()
+                        if messages and isinstance(reply := messages[-1], ModelResponse):
+                            self._remember_side_prefix(
+                                thread_id,
+                                replace(
+                                    warm,
+                                    snapshot=warm.snapshot.with_reply(reply),
+                                    continuation_id=continuation.reference.logical_digest
+                                    if continuation.reference
+                                    else None,
+                                ),
+                            )
                 if on_checkpoint is not None:
                     on_checkpoint(continuation)
                 try:

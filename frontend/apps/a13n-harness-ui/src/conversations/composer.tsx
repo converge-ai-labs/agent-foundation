@@ -1,3 +1,4 @@
+import { OpenSideQuestion, sideCommand } from "./side";
 import { AppComposerActions } from "../app-plugins/composer-actions";
 import {
   pageVisible as isPageVisible,
@@ -696,6 +697,8 @@ export function Composer({
   const canRun = !runBlock;
   const { t } = useTranslation();
   const sendShortcut = useComposerSendShortcut();
+  const openSideQuestion = useContext(OpenSideQuestion);
+  const sidePending = useRef(false);
   const draft = useDraft(threadId);
   const [dictating, setDictating] = useState(false);
   const {
@@ -1014,8 +1017,14 @@ export function Composer({
     !unknown &&
     valid &&
     !!activity.available_actions?.includes("steer");
+  const sideText = draft.doc.getText("text").toString();
+  const sideIntent =
+    !transport.shareId && !queuedInput && sideCommand(sideText) !== undefined;
   const stopAction =
-    !transport.shareId && busy && (!hasInput || cancellation.retryable);
+    !sideIntent &&
+    !transport.shareId &&
+    busy &&
+    (!hasInput || cancellation.retryable);
   const canSend =
     canSubmit &&
     canRun &&
@@ -1029,15 +1038,24 @@ export function Composer({
     !unknown &&
     valid;
   const sendDisabled =
-    disconnected || (stopAction ? !canStop : busy ? !canSteer : !canSend);
+    disconnected ||
+    (sideIntent
+      ? preparing || pending || unknown
+      : stopAction
+        ? !canStop
+        : busy
+          ? !canSteer
+          : !canSend);
   const sendHint = disconnected
     ? t("Waiting for the connection…")
-    : t(
-        busy
-          ? "Steer current operation - {{shortcut}}"
-          : "Send message - {{shortcut}}",
-        { shortcut: sendShortcut.label },
-      );
+    : sideIntent
+      ? t("Ask a side question")
+      : t(
+          busy
+            ? "Steer current operation - {{shortcut}}"
+            : "Send message - {{shortcut}}",
+          { shortcut: sendShortcut.label },
+        );
   const activeBlock: ComposerBlock | null =
     !preparing &&
     !pending &&
@@ -1127,6 +1145,47 @@ export function Composer({
       </Button>
     );
   const submit = async (action: "send" | "steer") => {
+    if (composing.current || editor.current?.composing) return;
+    const doc = draft.doc;
+    const text = doc.getText("text");
+    const source = text.toString();
+    const question =
+      !transport.shareId && !queuedInput ? sideCommand(source) : undefined;
+    if (question !== undefined) {
+      if (
+        sidePending.current ||
+        preparation.current ||
+        !canSubmitNow() ||
+        dictating ||
+        pending ||
+        unknown
+      )
+        return;
+      if (!openSideQuestion || prepareThread) {
+        setError(t("Open an ordinary chat before asking a side question."));
+        return;
+      }
+      if (attachmentSelections(doc).length || draft.annotations.length) {
+        setError(t("Side questions accept text only."));
+        return;
+      }
+      sidePending.current = true;
+      setError("");
+      try {
+        await openSideQuestion(threadId, question, !!question);
+        if (draft.doc === doc && text.toString() === source)
+          text.delete(0, text.length);
+      } catch (cause) {
+        setError(
+          cause instanceof Error
+            ? cause.message
+            : t("Could not open a side conversation."),
+        );
+      } finally {
+        sidePending.current = false;
+      }
+      return;
+    }
     if (
       !canSubmitNow() ||
       dictating ||
@@ -1727,6 +1786,7 @@ export function Composer({
   return (
     <section
       className={styles.composer}
+      data-main-composer=""
       aria-label={busy ? t("Next message") : t("Message composer")}
     >
       <div className={styles.composerFeedback}>
@@ -1937,6 +1997,12 @@ export function Composer({
           >
             <AnnotationChip />
             <ComposerEditor
+              sideAllowed={
+                !!openSideQuestion &&
+                !transport.shareId &&
+                !queuedInput &&
+                !prepareThread
+              }
               autoFocus={autoFocus}
               local={local}
               skillContext={skillContext}
@@ -2226,9 +2292,11 @@ export function Composer({
                     ? t("Submitting")
                     : preparing
                       ? t("Preparing")
-                      : busy
-                        ? t("Steer")
-                        : t("Send")
+                      : sideIntent
+                        ? t("Ask a side question")
+                        : busy
+                          ? t("Steer")
+                          : t("Send")
               }
               title={
                 disconnected

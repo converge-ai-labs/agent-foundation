@@ -1,0 +1,206 @@
+.side {
+  grid-column: 2;
+  grid-row: 1 / -1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--a13n-canvas);
+  border-left: 1px solid var(--a13n-border);
+  z-index: 1;
+}
+.side[data-sheet] {
+  grid-column: 1 / -1;
+  grid-row: 3;
+  border-left: 0;
+}
+.header,
+.parent,
+.heading,
+.input {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.header,
+.parent {
+  justify-content: space-between;
+}
+.header {
+  min-height: var(--work-header-height);
+  padding-inline: 16px 12px;
+  border-bottom: 1px solid var(--a13n-border);
+}
+.headerActions,
+.parentStatus {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.parentStatus {
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+.parentStatus .startFresh {
+  min-height: 26px;
+}
+.heading {
+  min-width: 0;
+}
+.heading h2 {
+  margin: 0;
+  font-size: var(--a13n-text-body);
+  font-weight: 500;
+}
+.badge {
+  border-radius: 999px;
+  padding: 2px 8px;
+  background: var(--a13n-surface);
+  color: var(--a13n-secondary);
+  font-size: var(--a13n-text-2xs);
+}
+.parent {
+  min-height: 30px;
+  padding-inline: 16px 12px;
+  color: var(--a13n-secondary);
+  font-size: var(--a13n-text-xs);
+}
+.side[data-sheet] .parent {
+  min-height: 40px;
+}
+.parent [data-status] {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.parent [data-status]:not([data-status="finished"])::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.parent [data-status="approval"],
+.parent [data-status="input"] {
+  color: var(--a13n-text);
+  font-weight: 500;
+}
+.headerActions > .headerAction,
+.input > .turnControl {
+  width: 32px;
+  height: 32px;
+  flex: none;
+}
+.transcript {
+  flex: 1;
+  overflow: auto;
+  padding: 16px 20px;
+  scrollbar-gutter: stable;
+  overflow-wrap: anywhere;
+}
+.empty,
+.answering {
+  margin: 0;
+  color: var(--a13n-secondary);
+  font-size: var(--a13n-text-sm);
+}
+.message {
+  font-size: var(--harness-prose-size);
+  line-height: var(--harness-prose-leading);
+}
+.message + .message {
+  margin-top: 8px;
+}
+.message[data-role="user"] {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+}
+.bubble {
+  width: fit-content;
+  max-width: 88%;
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--a13n-surface) 98%, var(--a13n-text));
+  white-space: pre-wrap;
+}
+.messageActions {
+  display: flex;
+  margin-top: 4px;
+  color: var(--a13n-secondary);
+}
+.message[data-role="user"] .messageActions {
+  justify-content: flex-end;
+}
+@media (pointer: fine) {
+  .messageActions > .copy {
+    width: 24px;
+    height: 24px;
+  }
+}
+@media (hover: hover) and (pointer: fine) {
+  .messageActions {
+    opacity: 0;
+  }
+  .message:hover .messageActions,
+  .message:focus-within .messageActions,
+  .messageActions[data-copied] {
+    opacity: 1;
+  }
+}
+.form {
+  padding: 10px 16px max(12px, env(safe-area-inset-bottom));
+}
+.form > p {
+  margin: 0 0 8px;
+  font-size: var(--a13n-text-sm);
+  color: var(--a13n-danger);
+}
+.input {
+  align-items: flex-end;
+  border: 1px solid var(--a13n-input-border);
+  border-radius: var(--harness-radius-composer);
+  padding: 6px;
+  background: var(--card);
+  transition:
+    border-color 120ms ease,
+    box-shadow 120ms ease;
+}
+.input:focus-within {
+  border-color: color-mix(in srgb, var(--a13n-text) 24%, transparent);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--a13n-text) 4%, transparent);
+}
+.input > .turnControl {
+  border-radius: 50%;
+}
+.input textarea {
+  resize: none;
+  display: block;
+  width: 100%;
+  min-width: 0;
+  background: transparent;
+  color: var(--a13n-text);
+  font: inherit;
+  font-size: var(--a13n-text-body);
+  line-height: 1.5;
+  border: 0;
+  outline: 0;
+  padding: 4px 8px;
+}
+.input textarea::placeholder {
+  color: var(--harness-placeholder);
+}
+@media (pointer: coarse) {
+  .headerActions > .headerAction,
+  .input > .turnControl,
+  .messageActions > .copy,
+  .parent > .back,
+  .parentStatus .startFresh {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .input textarea {
+    font-size: max(16px, var(--a13n-text-body));
+  }
+}

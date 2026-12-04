@@ -3,7 +3,7 @@ import { apiOrigin } from "../platform";
 import { canConnect, pageLifecycle, type PageState } from "../page-lifecycle";
 
 type Subscription = {
-  stream: "summary" | "focus" | "browser";
+  stream: "summary" | "focus" | "browser" | "side";
   root?: string;
   cursor: () => string | undefined;
   receive: (frame: unknown) => void;

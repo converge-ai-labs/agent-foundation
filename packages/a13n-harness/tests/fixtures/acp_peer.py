@@ -238,6 +238,7 @@ for line in sys.stdin.buffer:
         "initialize",
         "session/new",
         "session/close",
+        "session/fork",
         "session/set_config_option",
         "session/resume",
         "session/load",
@@ -269,6 +270,8 @@ for line in sys.stdin.buffer:
             caps["_meta"] = {"antigravity": {"systemPrompt": {"append": True}}}
         if STEERING:
             caps["sessionCapabilities"] = {"resume": {}, "systemPrompt": {}, "additionalDirectories": {}}
+        if "fork-session" in FLAGS:
+            caps.setdefault("sessionCapabilities", {})["fork"] = {}
         if "close-session" in FLAGS:
             caps.setdefault("sessionCapabilities", {})["close"] = {}
         send(
@@ -471,6 +474,11 @@ for line in sys.stdin.buffer:
         assert {entry["name"] for entry in mcp("tools/list")["tools"]} == set(CATALOG)
         assert mcp("tools/call", {"name": "identify"}, expect_error=True)["data"]["code"] == "acp_run_inactive"
         send(id=ident, result={})
+    elif method == "session/fork" and "fork-session" in FLAGS:
+        assert params["sessionId"] != ""
+        assert params["cwd"] == str(Path.cwd())
+        SESSION = f"fork-{os.getpid()}-{next(IDS)}"
+        send(id=ident, result={"sessionId": SESSION})
     elif method == "session/prompt":
         if STEER_JOURNAL is not None:
             assert PENDING is None, "Overlapping session/prompt calls"

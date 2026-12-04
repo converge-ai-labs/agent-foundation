@@ -209,7 +209,13 @@ class HarnessUiModelResolver:
         return await self.resolve(model_id, thread_id=context.deps.thread_id)
 
     async def resolve(
-        self, model_id: str, *, thread_id: str, prediction_account: str | None = None, prediction: bool = False
+        self,
+        model_id: str,
+        *,
+        thread_id: str,
+        prediction_account: str | None = None,
+        prediction: bool = False,
+        notify_selection: bool = True,
     ) -> Model:
         """Construct a captured Model for either primary or auxiliary inference."""
         recipe = self._recipes.get(model_id)
@@ -246,6 +252,7 @@ class HarnessUiModelResolver:
                 prediction=prediction,
                 prediction_account=prediction_account,
                 registration=plugin_source.registration,
+                notify_selection=notify_selection,
             )
         if self.configuration.allowed_hosts is not None:
             raise ModelResolutionError(
@@ -255,7 +262,12 @@ class HarnessUiModelResolver:
         managed = self._subscription_sources.get(authentication.kind)
         if isinstance(managed, ManagedSubscriptionSource):
             return await self._managed_model(
-                recipe, managed, thread_id=thread_id, prediction=prediction, prediction_account=prediction_account
+                recipe,
+                managed,
+                thread_id=thread_id,
+                prediction=prediction,
+                prediction_account=prediction_account,
+                notify_selection=notify_selection,
             )
         if isinstance(authentication, ChatGPTSubscriptionAuthentication):
             from pydantic_ai.models.openai import OpenAIResponsesModel
@@ -309,6 +321,7 @@ class HarnessUiModelResolver:
         prediction: bool,
         prediction_account: str | None,
         registration: Registration | None = None,
+        notify_selection: bool = True,
     ) -> Model:
         from a13n_harness.providers.model.oauth import build_grok_model
 
@@ -366,7 +379,9 @@ class HarnessUiModelResolver:
             if source.selected is not None:
                 source.selected(thread_id, recipe.model_id, event)
 
-        return SubscriptionGroupModel(group, source.accounts, source.usage, factory, selected=selected)
+        return SubscriptionGroupModel(
+            group, source.accounts, source.usage, factory, selected=selected if notify_selection else None
+        )
 
     async def _api_key_model(
         self, recipe: ResolvedModelRecipe, authentication: ApiKeyAuthentication, *, retry_http: bool = True
