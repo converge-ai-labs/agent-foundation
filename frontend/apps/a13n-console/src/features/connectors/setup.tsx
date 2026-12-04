@@ -14,7 +14,8 @@ import { useWorkspace } from "../../layout/workspace";
 import { data, ifMatch, rowTag, type Schema } from "../../shared/api";
 import { ErrorNotice, Loading } from "../../shared/feedback";
 import { FormActions } from "../../shared/forms";
-import { SchemaFields, withSchemaValues } from "../../shared/forms";
+import { AuthorizationFields } from "./authorization-fields";
+import { withSchemaValues } from "../../shared/forms";
 import { startBrowserAuthorization } from "../connections/authorization-context";
 import styles from "../../shared/shared.module.css";
 import local from "./connectors.module.css";
@@ -213,7 +214,7 @@ export function ConnectionSetup({
           {!definition.data.unavailable_reason && (
             <>
               <fieldset disabled={launch.isPending}>
-                <SchemaFields
+                <AuthorizationFields
                   schema={definition.data.setup_schema}
                   value={setup}
                   onChange={setSetup}

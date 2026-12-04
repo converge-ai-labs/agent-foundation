@@ -5044,5 +5044,13 @@
   "Resizing is unavailable on this Host": "इस होस्ट पर आकार बदलना उपलब्ध नहीं है",
   "Take control to resize the page": "पेज का आकार बदलने के लिए नियंत्रण लें",
   "Could not resize the browser": "ब्राउज़र का आकार नहीं बदला जा सका",
-  "Open or select a page tab to resize its viewport": "पेज व्यूपोर्ट का आकार बदलने के लिए कोई टैब खोलें या चुनें"
+  "Open or select a page tab to resize its viewport": "पेज व्यूपोर्ट का आकार बदलने के लिए कोई टैब खोलें या चुनें",
+  "Authorization method": "प्राधिकरण विधि",
+  "Composio managed": "Composio द्वारा प्रबंधित",
+  "Custom app": "कस्टम ऐप",
+  "Permission scopes ({{total}})": "अनुमतियाँ ({{total}})",
+  "Write access ({{total}})": "लिखने की अनुमति ({{total}})",
+  "Read access ({{total}})": "पढ़ने की अनुमति ({{total}})",
+  "Other permissions ({{total}})": "अन्य अनुमतियाँ ({{total}})",
+  "Basic authentication": "बुनियादी प्रमाणीकरण"
 }

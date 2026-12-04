@@ -49,9 +49,15 @@ def test_explicit_configs_preserve_management_scopes_and_require_choice():
     selection = app.setup_schema["properties"]["auth_config_id"]
     assert "default" not in selection
     assert [choice["const"] for choice in selection["oneOf"]] == ["ac_one", "ac_two"]
-    assert "Composio managed" in selection["oneOf"][0]["title"]
-    assert "Custom app" in selection["oneOf"][1]["title"]
-    assert "repo" in selection["oneOf"][1]["title"]
+    assert selection["oneOf"][0] == {
+        "const": "ac_one",
+        "title": "OAuth 2.0",
+        "description": "Composio managed",
+        "x-config-name": "Personal",
+        "x-permission-scopes": ["read:user"],
+    }
+    assert selection["oneOf"][1]["description"] == "Custom app"
+    assert selection["oneOf"][1]["x-permission-scopes"] == ["repo"]
 
 
 def test_hosted_credentials_and_instance_fields_do_not_enter_local_schema():
@@ -228,7 +234,10 @@ async def test_catalog_projects_scopes_without_app_or_account_credentials():
         )
         values = await catalog.configurations("github")
         encoded = connector_metadata(toolkit(), values).model_dump_json()
-    assert "read:user, repo" in encoded
+    assert json.loads(encoded)["setup_schema"]["properties"]["auth_config_id"]["oneOf"][0]["x-permission-scopes"] == [
+        "read:user",
+        "repo",
+    ]
     assert not any(secret in encoded for secret in ("must-not-escape", "also-secret", "provider-secret"))
 
 

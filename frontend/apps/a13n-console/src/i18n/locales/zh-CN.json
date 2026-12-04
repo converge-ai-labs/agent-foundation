@@ -5044,5 +5044,13 @@
   "Resizing is unavailable on this Host": "当前 Host 不支持调整尺寸",
   "Take control to resize the page": "接管后可调整页面尺寸",
   "Could not resize the browser": "无法调整浏览器尺寸",
-  "Open or select a page tab to resize its viewport": "打开或选中页面标签页后再调整视口尺寸"
+  "Open or select a page tab to resize its viewport": "打开或选中页面标签页后再调整视口尺寸",
+  "Authorization method": "授权方式",
+  "Composio managed": "Composio 托管",
+  "Custom app": "自定义应用",
+  "Permission scopes ({{total}})": "权限范围（{{total}} 项）",
+  "Write access ({{total}})": "可写入（{{total}} 项）",
+  "Read access ({{total}})": "可读取（{{total}} 项）",
+  "Other permissions ({{total}})": "其他权限（{{total}} 项）",
+  "Basic authentication": "基本身份验证"
 }
