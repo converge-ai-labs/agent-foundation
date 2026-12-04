@@ -257,6 +257,32 @@ async def test_reconstruction_run_defaults_for_root_and_children(tmp_path: Path)
         assert executable._agent._max_output_retries == 3
 
 
+async def test_environment_selection_and_reference_report_missing_provider(tmp_path: Path):
+    from a13n_harness_ui.configuration.models import EnvironmentProfileResource
+
+    source = await load_harness_ui_configuration(_write_source(tmp_path))
+    profile = EnvironmentProfileResource(
+        schema_version="1",
+        kind="environment_profile",
+        id="environment-custom",
+        name="Custom sandbox",
+        provider_key="absent_provider",
+        adapter_key=LOCAL_ENVD_ADAPTER_KEY,
+    )
+    source = source.model_copy(update={"environment_profiles": {profile.id: profile}})
+    selection = replace(_selection(), environment_profile_id=profile.id)
+    catalog = _catalog()
+    with pytest.raises(CompositionError) as missing:
+        AgentCompositionResolver(catalog).resolve_run(source, selection)
+    assert missing.value.code == "environment_provider_missing"
+    assert missing.value.details == {"provider_key": profile.provider_key}
+
+    with pytest.raises(CompositionError) as missing:
+        catalog.provider_reference(profile.provider_key)
+    assert missing.value.code == "environment_provider_missing"
+    assert missing.value.details == {"provider_key": profile.provider_key}
+
+
 @pytest.mark.parametrize("callable_instance", [False, True])
 async def test_environment_provenance_identifies_function_and_callable_factories(tmp_path: Path, callable_instance):
     class Factory:

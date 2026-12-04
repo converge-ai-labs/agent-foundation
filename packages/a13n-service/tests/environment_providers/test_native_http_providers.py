@@ -5,7 +5,6 @@ import json
 import shlex
 import sys
 import tarfile
-from datetime import UTC, datetime, timedelta
 from email import policy
 from email.parser import BytesParser
 from io import BytesIO
@@ -28,7 +27,6 @@ pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="Fixture execute
 BACKENDS = {
     "daytona": {"organization_id": "org-fixture"},
     "vercel": {"team_id": "team-fixture", "project_id": "project-fixture"},
-    "runloop": {"organization": "org-fixture"},
 }
 
 
@@ -98,12 +96,12 @@ class NativeCloud:
             return httpx2.Response(
                 200, content=Path(body["path"]).read_bytes(), headers={"content-type": "application/octet-stream"}
             )
-        if path.endswith("/process/execute") or path.endswith("/execute_sync") or path.endswith("/cmd"):
+        if path.endswith("/process/execute") or path.endswith("/cmd"):
             argv = [body["command"], *body["args"]] if self.key == "vercel" else shlex.split(body["command"])
             process = await asyncio.create_subprocess_exec(
                 *argv, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
             )
-            stdout, stderr = await process.communicate()
+            stdout, _ = await process.communicate()
 
             if self.key == "vercel":
                 data = [
@@ -116,14 +114,8 @@ class NativeCloud:
                     content="\n".join(json.dumps(item) for item in data),
                     headers={"content-type": "application/x-ndjson"},
                 )
-            if self.key == "runloop":
-                return httpx2.Response(
-                    200, json={"exit_status": process.returncode, "stdout": stdout.decode(), "stderr": stderr.decode()}
-                )
             return httpx2.Response(200, json={"exitCode": process.returncode, "result": stdout.decode()})
-        if path == "/v1/devboxes" and request.method == "GET":
-            return httpx2.Response(200, json={"devboxes": [self.target] if self.target else [], "has_more": False})
-        if request.method == "POST" and path in {"/api/sandbox", "/v1/devboxes", "/v2/sandboxes"}:
+        if request.method == "POST" and path in {"/api/sandbox", "/v2/sandboxes"}:
             assert self.target is None
             self.count += 1
             self.session += 1
@@ -145,12 +137,12 @@ class NativeCloud:
             return httpx2.Response(201, json=self.view())
         if self.target is None:
             return httpx2.Response(404)
-        if path.endswith("/stop") or path.endswith("/suspend"):
-            self.target.update(status="suspended" if self.key == "runloop" else "stopped", state="stopped")
-        elif path.endswith("/start") or path.endswith("/resume") or request.url.params.get("resume") == "true":
+        if path.endswith("/stop"):
+            self.target.update(status="stopped", state="stopped")
+        elif path.endswith("/start") or request.url.params.get("resume") == "true":
             self.target.update(status="running", state="started")
             self.session += 1
-        elif request.method == "DELETE" or path.endswith("/shutdown"):
+        elif request.method == "DELETE":
             if self.delete_pending or self.delete_error:
                 self.deleting = True
                 self.target.update(state="destroying", status="shutting_down")
@@ -160,9 +152,9 @@ class NativeCloud:
         return httpx2.Response(200, json=self.view())
 
 
-@pytest.mark.parametrize("key", [key for key in BACKENDS if key != "daytona"])
-def test_native_http_lifecycle_and_operations(key, tmp_path, monkeypatch):
-    async def scenario(key):
+def test_vercel_native_http_lifecycle_and_operations(tmp_path, monkeypatch):
+    async def scenario():
+        key = "vercel"
         cloud = NativeCloud(key)
 
         def transport_init(self, provider_key, url, token, timeout, **kwargs):
@@ -196,7 +188,7 @@ def test_native_http_lifecycle_and_operations(key, tmp_path, monkeypatch):
             )
 
         state = await manage("create")
-        assert cloud.target["environment_variables" if key == "runloop" else "env"] == {"APP_MODE": "agent-default"}
+        assert cloud.target["env"] == {"APP_MODE": "agent-default"}
         assert "fixture-private-token" not in state.model_dump_json()
         state = EnvironmentState.model_validate_json(state.model_dump_json())
         before = list(cloud.calls)
@@ -225,13 +217,6 @@ def test_native_http_lifecycle_and_operations(key, tmp_path, monkeypatch):
             )
         )
         assert failed.status.exit_code == 7
-        if key == "runloop":
-            cloud.target["launch_parameters"]["after_idle"]["idle_time_seconds"] = 600
-            with pytest.raises(EnvironmentProviderError) as exc:
-                await manage("keepalive", state, deadline=datetime.now(UTC) + timedelta(seconds=900))
-            assert exc.value.code == "provider_keepalive_limit"
-            deadline = datetime.now(UTC) + timedelta(seconds=300)
-            assert await manage("keepalive", state, deadline=deadline) >= deadline
         old_identity = first.descriptor.backing_identity
         await first.close()
         state = await manage("stop", state)
@@ -298,7 +283,7 @@ def test_native_http_lifecycle_and_operations(key, tmp_path, monkeypatch):
         async with await input.open() as execution:
             assert execution.state == state
 
-    asyncio.run(scenario(key))
+    asyncio.run(scenario())
 
 
 @pytest.mark.parametrize("key", [key for key in BACKENDS if key != "daytona"])
@@ -327,7 +312,7 @@ def test_native_delete_keeps_state_until_terminal_evidence(key, poll_failure, tm
             assert exc.value.certainty.value == "unknown"
             assert exc.value.code == "provider_delete_unconfirmed"
             assert observed_environment_state(exc.value, None) == state
-            mutations = [call for call in cloud.calls if call[0] == "DELETE" or call[1].endswith("/shutdown")]
+            mutations = [call for call in cloud.calls if call[0] == "DELETE"]
             assert len(mutations) == 1
 
     asyncio.run(scenario())

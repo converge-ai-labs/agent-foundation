@@ -112,7 +112,7 @@ const regions: Region[] = [
     entries: [
       ["E2B", "e2b", "/environments/cloud-providers#e2b-runtime"],
       ["Daytona", "daytona", "/environments/cloud-providers#daytona"],
-      ["Runloop", "runloop", "/environments/cloud-providers#runloop"],
+      ["boxd", "boxd", "/environments/cloud-providers#boxd"],
       ["Docker", "docker", "/environments/providers#docker-runtime"],
       ["Modal", "modal", "/environments/cloud-providers#modal"],
       ["Vercel", "vercel", "/environments/cloud-providers#vercel-sandbox"],

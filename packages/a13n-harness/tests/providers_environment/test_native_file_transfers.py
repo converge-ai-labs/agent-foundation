@@ -10,8 +10,6 @@ import sys
 import tarfile
 import tempfile
 import tracemalloc
-from email import policy
-from email.parser import BytesParser
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
@@ -22,18 +20,14 @@ import pytest
 from a13n_harness.environment.errors import EnvironmentProviderError
 from a13n_harness.environment.models import EnvironmentError
 from a13n_harness.providers.environment.native.commands import NativeCommands
-from a13n_harness.providers.environment.native.configuration import NamedTargetState, TargetState, TokenCredential
+from a13n_harness.providers.environment.native.configuration import NamedTargetState, TokenCredential
 from a13n_harness.providers.environment.native.environment import NativeRuntime
-from a13n_harness.providers.environment.native.transfers import CHUNK_BYTES, file_chunks, gzip_file, multipart_file
-from a13n_harness.providers.environment.runloop.execution import RunloopExecution
-from a13n_harness.providers.environment.runloop.shared import (
-    RunloopConnectionConfiguration,
-    RunloopEnvironmentConfiguration,
-)
+from a13n_harness.providers.environment.native.transfers import CHUNK_BYTES, file_chunks, gzip_file
 from a13n_harness.providers.environment.sprites.execution import SpritesExecution
 from a13n_harness.providers.environment.sprites.shared import (
     SpritesConnectionConfiguration,
     SpritesEnvironmentConfiguration,
+    SpritesTargetState,
 )
 from a13n_harness.providers.environment.vercel.execution import VercelExecution
 from a13n_harness.providers.environment.vercel.shared import (
@@ -67,26 +61,41 @@ class ResponseStream(httpx2.AsyncByteStream):
         self.closed = True
 
 
-@pytest.fixture(params=["sprites", "vercel", "runloop"])
+@pytest.fixture(params=["sprites", "vercel"])
 async def peer(request, tmp_path):
     kind, root_name = request.param if isinstance(request.param, tuple) else (request.param, "")
     root = tmp_path / root_name
     root.mkdir(exist_ok=True)
-    config_type, connection_type, execution_type = {
-        "sprites": (SpritesEnvironmentConfiguration, SpritesConnectionConfiguration, SpritesExecution),
-        "vercel": (VercelEnvironmentConfiguration, VercelConnectionConfiguration, VercelExecution),
-        "runloop": (RunloopEnvironmentConfiguration, RunloopConnectionConfiguration, RunloopExecution),
-    }[kind]
-    config = config_type(root=str(root), python=sys.executable)
-    connection = connection_type(
-        **({"team_id": "team", "project_id": "project"} if kind == "vercel" else {"organization": "test"})
-    )
-    execution = execution_type(config, "env-test", None, NativeRuntime(connection, TokenCredential(api_key="test")))
-    state = dict(target_id="target-test", environment_id="env-test", configuration_fingerprint=config.fingerprint)
-    execution.target = (
-        TargetState(**state) if kind == "runloop" else NamedTargetState(**state, backing_id="backing-test")
-    )
-    if kind == "vercel":
+    credential = TokenCredential(api_key="test")
+    environment_id = "env-test"
+    if kind == "sprites":
+        sprites = SpritesEnvironmentConfiguration(root=str(root), python=sys.executable)
+        execution = SpritesExecution(
+            sprites,
+            environment_id,
+            None,
+            NativeRuntime(SpritesConnectionConfiguration(organization="test"), credential),
+        )
+        execution.target = SpritesTargetState(
+            target_id="target-test",
+            environment_id=environment_id,
+            configuration_fingerprint=sprites.fingerprint,
+            backing_id="backing-test",
+        )
+    else:
+        vercel = VercelEnvironmentConfiguration(root=str(root), python=sys.executable)
+        execution = VercelExecution(
+            vercel,
+            environment_id,
+            None,
+            NativeRuntime(VercelConnectionConfiguration(team_id="team", project_id="project"), credential),
+        )
+        execution.target = NamedTargetState(
+            target_id="target-test",
+            environment_id=environment_id,
+            configuration_fingerprint=vercel.fingerprint,
+            backing_id="backing-test",
+        )
         execution.session = Session(id="session-test", status="running", timeout=3600)
     peer = SimpleNamespace(
         kind=kind,
@@ -128,7 +137,7 @@ async def peer(request, tmp_path):
                 assert request.headers["content-type"] == "application/octet-stream"
                 with path.open("wb") as destination:
                     shutil.copyfileobj(body, destination, CHUNK_BYTES)
-            elif kind == "vercel":
+            else:
                 assert request.headers["content-type"] == "application/gzip"
                 with tarfile.open(fileobj=body, mode="r:gz") as archive:
                     members = archive.getmembers()
@@ -136,18 +145,11 @@ async def peer(request, tmp_path):
                     assert not Path(members[0].name).is_absolute()
                     path = Path(request.headers["x-cwd"]) / members[0].name
                     assert path.is_relative_to(root)
-                    with archive.extractfile(members[0]) as content, path.open("wb") as destination:
+                    payload = archive.extractfile(members[0])
+                    assert payload is not None
+                    with payload as content, path.open("wb") as destination:
                         shutil.copyfileobj(content, destination, CHUNK_BYTES)
                     path.chmod(members[0].mode)
-            else:
-                assert request.headers["content-type"].startswith("multipart/form-data; boundary=")
-                message = BytesParser(policy=policy.default).parsebytes(
-                    ("Content-Type: " + request.headers["content-type"] + "\r\nMIME-Version: 1.0\r\n\r\n").encode()
-                    + body.read()
-                )
-                parts = {part.get_param("name", header="content-disposition"): part for part in message.iter_parts()}
-                path = Path(parts["path"].get_payload(decode=True).decode())
-                path.write_bytes(parts["file"].get_payload(decode=True))
         return httpx2.Response(peer.status, json={})
 
     transport = execution.transport()
@@ -328,17 +330,19 @@ async def test_sprites_limit_is_explicit_and_does_not_fallback(peer, tmp_path):
 
 
 async def test_missing_native_transport_is_unsupported_without_content_exec():
-    commands = NativeCommands(AsyncMock(), SpritesEnvironmentConfiguration(), "generation", "exec")
+    execute = AsyncMock()
+    commands = NativeCommands(execute, SpritesEnvironmentConfiguration(), "generation", "exec")
     with pytest.raises(EnvironmentError) as caught:
         await commands.write_stream("/candidate", BytesIO(b"secret"))
     assert caught.value.code == "environment_unsupported"
-    commands.execute.assert_not_awaited()
+    execute.assert_not_awaited()
 
 
-@pytest.mark.parametrize("kind", ["raw", "gzip", "multipart"])
+@pytest.mark.parametrize("kind", ["raw", "gzip"])
 async def test_request_body_memory_and_backpressure_are_bounded(kind):
-    class Source:
+    class Source(BytesIO):
         def __init__(self):
+            super().__init__()
             self.position = 0
             self.reads = 0
 
@@ -349,7 +353,7 @@ async def test_request_body_memory_and_backpressure_are_bounded(kind):
             self.position = SIZE if whence == 2 else offset
             return self.position
 
-        def read(self, size):
+        def read(self, size=-1):
             assert 0 < size <= CHUNK_BYTES
             self.reads += 1
             count = min(size, SIZE - self.position)
@@ -357,13 +361,7 @@ async def test_request_body_memory_and_backpressure_are_bounded(kind):
             return os.urandom(count)
 
     source = Source()
-    stream = (
-        file_chunks(source)
-        if kind == "raw"
-        else gzip_file("/candidate", source, 0o640)
-        if kind == "gzip"
-        else multipart_file("/candidate", source)[1]
-    )
+    stream = file_chunks(source) if kind == "raw" else gzip_file("/candidate", source, 0o640)
     assert source.reads == 0
     tracemalloc.start()
     try:

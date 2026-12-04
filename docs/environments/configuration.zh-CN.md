@@ -75,10 +75,6 @@ Docker 目标配置、镜像要求和共享 Engine 客户端集中在 [Docker �
 
 设置步骤和后端限制见[Fly.io Sprites](cloud-providers.md#flyio-sprites)。
 
-### Runloop
-
-设置步骤和后端限制见[Runloop](cloud-providers.md#runloop)。
-
 ### boxd
 
 设置步骤和后端限制见[boxd](cloud-providers.md#boxd)。

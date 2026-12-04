@@ -12,7 +12,6 @@ from a13n_harness.providers.environment.local_envd.provider import LOCAL_ENVD
 from a13n_harness.providers.environment.modal.provider import MODAL
 from a13n_harness.providers.environment.remote_envd.http import HTTP_ENVD
 from a13n_harness.providers.environment.remote_envd.websocket import WEBSOCKET_ENVD
-from a13n_harness.providers.environment.runloop.provider import RUNLOOP
 from a13n_harness.providers.environment.sprites.provider import SPRITES
 from a13n_harness.providers.environment.vercel.provider import VERCEL
 
@@ -25,7 +24,6 @@ BUILT_IN_ENVIRONMENT_PROVIDERS: tuple[EnvironmentProviderDefinition, ...] = (
     MODAL,
     VERCEL,
     SPRITES,
-    RUNLOOP,
     BOXD,
     HTTP_ENVD,
     WEBSOCKET_ENVD,

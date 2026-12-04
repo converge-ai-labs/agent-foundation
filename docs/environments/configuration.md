@@ -75,10 +75,6 @@ For setup and backend limits, see [Vercel Sandbox](cloud-providers.md#vercel-san
 
 For setup and backend limits, see [Fly.io Sprites](cloud-providers.md#flyio-sprites).
 
-### Runloop
-
-For setup and backend limits, see [Runloop](cloud-providers.md#runloop).
-
 ### boxd
 
 For setup and backend limits, see [boxd](cloud-providers.md#boxd).

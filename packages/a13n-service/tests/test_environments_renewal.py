@@ -11,6 +11,7 @@ from a13n_harness.environment.errors import EnvironmentProviderErrorCategory, pr
 from a13n_service.distribution import OSS
 from a13n_service.infra.audit import AuditEventRow
 from a13n_service.infra.db import now, transaction
+from a13n_service.providers.registry import Registry
 from a13n_service.runs.environments import lifecycle, mounts, renewal
 from a13n_service.runs.environments.lifecycle import advance
 from a13n_service.runs.environments.maintenance import maintain_environments, renew_environments, renewal_sweep
@@ -20,9 +21,12 @@ from sqlalchemy import func, select, text, update
 from .environments_support import (
     BACKEND,
     DEFAULT_SESSION,
+    EXPIRING,
+    FAKE,
     act,
     backdate,
     environment,
+    expiring_template,
     follow_up,
     interrupt,
     reason,
@@ -38,21 +42,6 @@ pytestmark = pytest.mark.anyio
 @pytest.fixture
 async def env(service) -> SimpleNamespace:  # type: ignore[no-untyped-def]
     return await with_fake_providers(service)
-
-
-async def expiring_template(env: SimpleNamespace, **provider: object) -> str:
-    """A template of the expiring type, on its own provider."""
-    created = await env.client.post(
-        f"{env.api}/environment-providers",
-        json={"type": "expiring", "name": "Expiring", **provider},
-    )
-    assert created.status_code == 201, created.text
-    template = await env.client.post(
-        f"{env.api}/environment-templates",
-        json={"name": "Expiring", "provider_id": created.json()["id"]},
-    )
-    assert template.status_code == 201, template.text
-    return template.json()["id"]
 
 
 async def ready_sandbox(env: SimpleNamespace, **provider: object) -> str:
@@ -154,6 +143,33 @@ async def test_renewals_have_their_own_sweep_and_fall_due_halfway_to_the_expiry(
     await restart(env, expiring)
     await renew_environments(env.runtime)
     assert BACKEND.renewals == [expiring] * 3
+
+
+async def test_unregistered_provider_does_not_starve_the_renewal_batch(env) -> None:
+    missing = (await reserve(env, env.template["id"]))["id"]
+    healthy = (await reserve(env, await expiring_template(env)))["id"]
+    registry = Registry.of((*OSS.providers, replace(FAKE, requires_keepalive=True), EXPIRING))
+    await maintain_environments(replace(env.runtime, registry=registry), owner="prepare")
+    await backdate(env, missing, renew_at=timedelta(minutes=2))
+    await due_now(env, healthy)
+    saved = await schedule(env, missing)
+    assert saved[0] is not None
+    limited = replace(
+        env.runtime,
+        settings=env.runtime.settings.model_copy(
+            update={"environments": env.runtime.settings.environments.model_copy(update={"batch": 1})}
+        ),
+        registry=Registry.of((*OSS.providers, EXPIRING)),
+    )
+
+    await renew_environments(limited)
+    assert BACKEND.renewals == [healthy]
+    assert await schedule(env, missing) == saved
+    assert (await environment(env, missing))["failure"] is None
+
+    await renew_environments(replace(limited, registry=registry))
+    assert BACKEND.renewals == [healthy, missing]
+    assert await schedule(env, missing) != saved
 
 
 async def test_an_unclassified_renewal_error_is_locatable_without_leaking_its_payload(env, caplog) -> None:  # type: ignore[no-untyped-def]

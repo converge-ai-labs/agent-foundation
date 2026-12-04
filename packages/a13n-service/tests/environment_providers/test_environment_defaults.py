@@ -14,7 +14,6 @@ INPUTS = {
     "e2b": {},
     "daytona": {"snapshot": "custom-envd"},
     "modal": {"image": "im-custom", "startup_command": ["/usr/local/bin/start-envd"]},
-    "runloop": {},
     "boxd": {},
     "cloudflare": {},
     "sprites": {},

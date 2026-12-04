@@ -13,18 +13,17 @@ description: 从模型生成的 Harness 执行输入、Service 管理 recipe、�
 
 固定目标的 Harness connector 使用执行列；Service 模板使用管理列。Service recipe 中的自动镜像或快照会在执行前解析。准备步骤与有效桌面组合见[云端设置与限制](cloud-providers.md)。
 
-| Provider       | Harness 执行                                                        | Service 管理                                                        | 账号                                                              | 凭据                                |
-| -------------- | ------------------------------------------------------------------- | ------------------------------------------------------------------- | ----------------------------------------------------------------- | ----------------------------------- |
-| Docker         | [DockerEnvironmentConfiguration](#dockerenvironmentconfiguration)   | [DockerRecipe](#dockerrecipe)                                       | [DockerConnectionConfiguration](#dockerconnectionconfiguration)   | Engine 认证                         |
-| E2B            | [E2BEnvironmentConfiguration](#e2benvironmentconfiguration)         | [E2BRecipe](#e2brecipe)                                             | [E2BConnectionConfiguration](#e2bconnectionconfiguration)         | [E2BCredential](#e2bcredential)     |
-| Daytona        | [DaytonaEnvironmentConfiguration](#daytonaenvironmentconfiguration) | [DaytonaRecipe](#daytonarecipe)                                     | [DaytonaConnectionConfiguration](#daytonaconnectionconfiguration) | [TokenCredential](#tokencredential) |
-| Modal          | [ModalEnvironmentConfiguration](#modalenvironmentconfiguration)     | [ModalRecipe](#modalrecipe)                                         | [ModalConnectionConfiguration](#modalconnectionconfiguration)     | [ModalCredential](#modalcredential) |
-| Vercel Sandbox | [VercelEnvironmentConfiguration](#vercelenvironmentconfiguration)   | [VercelRecipe](#vercelrecipe)                                       | [VercelConnectionConfiguration](#vercelconnectionconfiguration)   | [TokenCredential](#tokencredential) |
-| Fly.io Sprites | [SpritesEnvironmentConfiguration](#spritesenvironmentconfiguration) | [SpritesRecipe](#spritesrecipe)                                     | [SpritesConnectionConfiguration](#spritesconnectionconfiguration) | [TokenCredential](#tokencredential) |
-| Runloop        | [RunloopEnvironmentConfiguration](#runloopenvironmentconfiguration) | [RunloopEnvironmentConfiguration](#runloopenvironmentconfiguration) | [RunloopConnectionConfiguration](#runloopconnectionconfiguration) | [TokenCredential](#tokencredential) |
-| boxd           | [BoxdEnvironmentConfiguration](#boxdenvironmentconfiguration)       | [BoxdEnvironmentConfiguration](#boxdenvironmentconfiguration)       | [BoxdConnectionConfiguration](#boxdconnectionconfiguration)       | [TokenCredential](#tokencredential) |
+| Provider       | Harness 执行                                                        | Service 管理                                                  | 账号                                                              | 凭据                                |
+| -------------- | ------------------------------------------------------------------- | ------------------------------------------------------------- | ----------------------------------------------------------------- | ----------------------------------- |
+| Docker         | [DockerEnvironmentConfiguration](#dockerenvironmentconfiguration)   | [DockerRecipe](#dockerrecipe)                                 | [DockerConnectionConfiguration](#dockerconnectionconfiguration)   | Engine 认证                         |
+| E2B            | [E2BEnvironmentConfiguration](#e2benvironmentconfiguration)         | [E2BRecipe](#e2brecipe)                                       | [E2BConnectionConfiguration](#e2bconnectionconfiguration)         | [E2BCredential](#e2bcredential)     |
+| Daytona        | [DaytonaEnvironmentConfiguration](#daytonaenvironmentconfiguration) | [DaytonaRecipe](#daytonarecipe)                               | [DaytonaConnectionConfiguration](#daytonaconnectionconfiguration) | [TokenCredential](#tokencredential) |
+| Modal          | [ModalEnvironmentConfiguration](#modalenvironmentconfiguration)     | [ModalRecipe](#modalrecipe)                                   | [ModalConnectionConfiguration](#modalconnectionconfiguration)     | [ModalCredential](#modalcredential) |
+| Vercel Sandbox | [VercelEnvironmentConfiguration](#vercelenvironmentconfiguration)   | [VercelRecipe](#vercelrecipe)                                 | [VercelConnectionConfiguration](#vercelconnectionconfiguration)   | [TokenCredential](#tokencredential) |
+| Fly.io Sprites | [SpritesEnvironmentConfiguration](#spritesenvironmentconfiguration) | [SpritesRecipe](#spritesrecipe)                               | [SpritesConnectionConfiguration](#spritesconnectionconfiguration) | [TokenCredential](#tokencredential) |
+| boxd           | [BoxdEnvironmentConfiguration](#boxdenvironmentconfiguration)       | [BoxdEnvironmentConfiguration](#boxdenvironmentconfiguration) | [BoxdConnectionConfiguration](#boxdconnectionconfiguration)       | [TokenCredential](#tokencredential) |
 
-Runloop 和 boxd 的执行与管理使用同一配置模型，没有独立的 Service 桌面 recipe。
+boxd 的执行与管理使用同一配置模型，没有独立的 Service 桌面 recipe。
 
 ## `DirectLocalEnvironmentConfiguration`
 
@@ -598,23 +597,6 @@ Agent 命令的默认变量。它们是可读取的普通配置，不用于存�
 | `execution`               | false | "native" / "envd_http" | default="native"                                       |
 | `desktop`                 | false | boolean                | default=false                                          |
 
-## `RunloopEnvironmentConfiguration`
-
-| 字段                      | 必填  | 类型 / 可选值                                    | 约束与默认值                                           |
-| ------------------------- | ----- | ------------------------------------------------ | ------------------------------------------------------ |
-| `environment`             | false | EnvironmentVariables                             | —; 默认值由模型工厂计算                                |
-| `envd`                    | false | EnvdSettings                                     | —; 默认值由模型工厂计算                                |
-| `root`                    | false | string                                           | default="/home/user"                                   |
-| `python`                  | false | string                                           | default="python3"                                      |
-| `shell`                   | false | string                                           | default="/bin/bash"                                    |
-| `request_timeout_seconds` | false | number                                           | maximum=600; exclusiveMinimum=0; default=120           |
-| `max_file_bytes`          | false | integer                                          | maximum=67108864; exclusiveMinimum=0; default=16777216 |
-| `max_query_entries`       | false | integer                                          | maximum=100000; exclusiveMinimum=0; default=10000      |
-| `max_output_bytes`        | false | integer                                          | maximum=16777216; exclusiveMinimum=0; default=1048576  |
-| `blueprint_id`            | false | string 或 null                                   | maxLength=128; default=null                            |
-| `resource_size`           | false | "X_SMALL", "SMALL", "MEDIUM", "LARGE", "X_LARGE" | default="SMALL"                                        |
-| `idle_timeout_seconds`    | false | integer                                          | minimum=300; maximum=172800; default=3600              |
-
 ## `BoxdEnvironmentConfiguration`
 
 | Field                            | Required | Type / choices                       | Constraints and default                                |
@@ -716,12 +698,6 @@ Agent 命令的默认变量。它们是可读取的普通配置，不用于存�
 | `project_id` | true | string        | minLength=1; maxLength=128 |
 
 ## `SpritesConnectionConfiguration`
-
-| 字段           | 必填 | 类型 / 可选值 | 约束与默认值               |
-| -------------- | ---- | ------------- | -------------------------- |
-| `organization` | true | string        | minLength=1; maxLength=128 |
-
-## `RunloopConnectionConfiguration`
 
 | 字段           | 必填 | 类型 / 可选值 | 约束与默认值               |
 | -------------- | ---- | ------------- | -------------------------- |

@@ -68,7 +68,6 @@ async def test_workbench_deep_links_and_api_not_found_remain_distinct(tmp_path: 
                     "https://e2b.dev",
                     "https://modal.com",
                     "https://framerusercontent.com",
-                    "https://docs.runloop.ai",
                     "https://fly.io",
                 },
                 "media-src": {"'self'", "blob:"},

@@ -104,10 +104,6 @@ Continue to [cloud Provider setup and limits](cloud-providers.md#vercel-sandbox)
 
 Continue to [cloud Provider setup and limits](cloud-providers.md#flyio-sprites).
 
-### Runloop
-
-Continue to [cloud Provider setup and limits](cloud-providers.md#runloop).
-
 ### boxd
 
 Continue to [cloud Provider setup and limits](cloud-providers.md#boxd).

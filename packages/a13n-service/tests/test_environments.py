@@ -46,10 +46,12 @@ from .conftest import domain_http
 from .environments_support import (
     BACKEND,
     DEFAULT_SESSION,
+    EXPIRING,
     FAKE,
     act,
     backdate,
     environment,
+    expiring_template,
     follow_up,
     interrupt,
     new_thread,
@@ -2227,6 +2229,45 @@ async def test_retained_failure_does_not_starve_the_maintenance_batch(env):
     await maintain_environments(limited, owner="delete-next")
     assert (await environment(env, other["id"]))["status"] == "deleted"
     assert (await environment(env, failed["id"]))["status"] == "creating"
+
+
+@pytest.mark.parametrize("unsettled", [False, True])
+async def test_unregistered_provider_does_not_starve_the_maintenance_batch(env, unsettled):
+    await reclamation_template(env, preparation_seconds=600)
+    missing = await reserve(env, env.template["id"])
+    if unsettled:
+        BACKEND.lose_response = True
+        await dispatch_pending(env.runtime, missing["id"], owner="initial")
+        unresolved = await environment(env, missing["id"])
+        assert unresolved["failure"]["certainty"] == "unknown"
+    dispatched = [missing["operation_id"]] if unsettled else []
+    limited = replace(
+        env.runtime,
+        settings=env.runtime.settings.model_copy(
+            update={"environments": env.runtime.settings.environments.model_copy(update={"batch": 1})}
+        ),
+        registry=Registry.of((*OSS.providers, EXPIRING)),
+    )
+
+    await maintain_environments(limited, owner="record-unavailable")
+    refused = await environment(env, missing["id"])
+    assert refused["status"] == "creating" and refused["operation_id"] == missing["operation_id"]
+    assert refused["failure"]["code"] == "environment_provider_unavailable"
+    assert refused["failure"]["certainty"] == ("unknown" if unsettled else "not_dispatched")
+    assert not refused["failure"]["permanent"]
+    assert BACKEND.preparations == dispatched
+
+    # A new candidate sorts after the older failure; that failure must not consume the only slot.
+    healthy = await reserve(env, await expiring_template(env))
+    await maintain_environments(limited, owner="prepare-next")
+    assert (await environment(env, healthy["id"]))["status"] == "ready"
+    assert (await environment(env, missing["id"]))["failure"] == refused["failure"]
+    assert BACKEND.preparations == [*dispatched, healthy["operation_id"]]
+
+    await maintain_environments(replace(limited, registry=env.runtime.registry), owner="reconcile")
+    restored = await environment(env, missing["id"])
+    assert restored["status"] == "ready" and restored["failure"] is None
+    assert BACKEND.preparations == [*dispatched, healthy["operation_id"], missing["operation_id"]]
 
 
 async def test_native_transport_rejects_session_configuration(env):

@@ -26,7 +26,7 @@ Environments 随 `a13n-harness` 发布，也可在不接入大模型的情况下
 
 Environments 支持两条互补的执行路径：
 
-- **原生执行（Native）：** 直接调用底层后端的原生文件与 Shell 接口（支持 `direct_local`、`docker`、`e2b`、`vercel`、`sprites`、`runloop`、`boxd`）。
+- **原生执行（Native）：** 直接调用底层后端的原生文件与 Shell 接口（支持 `direct_local`、`docker`、`e2b`、`vercel`、`sprites`、`boxd`）。
 - **Envd 守护进程执行（Envd）：** 基于环境交互协议（EIP）与 `a13n-envd` 通信，支持原生内核沙箱隔离、受控出站网络（Controlled Egress）、桌面图形操控（Computer Use）与实时设备监控。
 
 | 提供方           | 执行路径    | 底层机制                                           |
@@ -39,7 +39,6 @@ Environments 支持两条互补的执行路径：
 | `modal`          | Envd        | 在 Serverless Modal 沙箱中运行                     |
 | `vercel`         | 原生 / Envd | 在 Vercel Sandbox 中运行                           |
 | `sprites`        | 原生 / Envd | 在 Fly.io Sprite 实例中运行                        |
-| `runloop`        | 原生        | 在 Runloop Devbox 中运行                           |
 | `boxd`           | 原生        | 在网络隔离的 boxd 虚拟机中运行                     |
 | `http_envd`      | Envd        | 通过 HTTP(S) 连接已部署的远程 Envd 守护进程        |
 | `websocket_envd` | Envd        | 通过反向 WebSocket 隧道连接内网 Envd 守护进程      |

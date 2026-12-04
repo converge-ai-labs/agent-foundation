@@ -17,7 +17,6 @@ RECIPES = [
     ("modal", {"image": "envd-image", "startup_command": ["a13n-envd"]}),
     ("sprites", {}),
     ("vercel", {}),
-    ("runloop", {}),
     ("local", {"root": {"path": "/workspace"}}),
 ]
 
