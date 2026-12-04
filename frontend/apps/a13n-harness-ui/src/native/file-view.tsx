@@ -185,7 +185,8 @@ function FileContent({
   const markdown = isText && /\.(?:md|markdown)$/i.test(path);
   const svg = observed?.media_type === "image/svg+xml";
   const media =
-    observed && (svg ? "image" : !isText ? mediaKind(observed.media_type) : null);
+    observed &&
+    (svg ? "image" : !isText ? mediaKind(observed.media_type) : null);
   const mode =
     chosenMode ?? ((markdown || svg) && !lineJump ? "preview" : "text");
   const captureSource = observed && {
@@ -226,9 +227,7 @@ function FileContent({
   const fileDetails = (
     <Popover>
       <PopoverTrigger
-        render={
-          <Button variant="ghost" size="icon-sm" disabled={!observed} />
-        }
+        render={<Button variant="ghost" size="icon-sm" disabled={!observed} />}
         aria-label={t("File details")}
         title={t("File details")}
       >
@@ -236,30 +235,32 @@ function FileContent({
       </PopoverTrigger>
       {observed && (
         <PopoverPopup align="end" className={styles.fileDetailsCard}>
-          <PopoverTitle>{t("File details")}</PopoverTitle>
-          <p className={styles.fileDetailsPath}>{path}</p>
-          <p>
-            {t("{{size}} bytes - {{type}}", {
-              size: observed.entry.size.toLocaleString(),
-              type:
-                media ??
-                (observed.presentation ?? "binary").replace("_", " "),
-            })}
-          </p>
-          {observed.resolved_path !== path && (
-            <p className={styles.fileDetailsPath}>
-              {t("Resolved path: {{path}}", {
-                path: observed.resolved_path,
-              })}
-            </p>
-          )}
-          <DebugOnly>
+          <div className={styles.fileDetailsBody}>
+            <PopoverTitle>{t("File details")}</PopoverTitle>
+            <p className={styles.fileDetailsPath}>{path}</p>
             <p>
-              {t("Server file - version {{revision}}", {
-                revision: observed.entry.revision,
+              {t("{{size}} bytes - {{type}}", {
+                size: observed.entry.size.toLocaleString(),
+                type:
+                  media ??
+                  (observed.presentation ?? "binary").replace("_", " "),
               })}
             </p>
-          </DebugOnly>
+            {observed.resolved_path !== path && (
+              <p className={styles.fileDetailsPath}>
+                {t("Resolved path: {{path}}", {
+                  path: observed.resolved_path,
+                })}
+              </p>
+            )}
+            <DebugOnly>
+              <p>
+                {t("Server file - version {{revision}}", {
+                  revision: observed.entry.revision,
+                })}
+              </p>
+            </DebugOnly>
+          </div>
         </PopoverPopup>
       )}
     </Popover>
@@ -330,10 +331,8 @@ function FileContent({
           disabled={captureDisabled}
           iconOnly
           label={t("Add full file to chat")}
-          title={
-            captureTooLarge
-              ? t("An attachment exceeds 10 MiB.")
-              : t("Add full file to chat")
+          disabledReason={
+            captureTooLarge ? t("An attachment exceeds 10 MiB.") : undefined
           }
           onError={setCaptureError}
         />
@@ -528,7 +527,10 @@ function FileContent({
             readOnly
             extensions={selection.extensions}
           />
-          <SelectionTooltip popup={mode === "text" ? selection.popup : null}>
+          <SelectionTooltip
+            popup={mode === "text" ? selection.popup : null}
+            onCaptureStart={selection.cancelDismiss}
+          >
             {range && (
               <CaptureAction
                 source={captureSource}

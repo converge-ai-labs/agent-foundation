@@ -90,15 +90,18 @@ vi.mock("./file-view", () => ({
     path,
     lineJump,
     toolbarHost,
+    detailsHost,
   }: {
     path: string;
     lineJump?: { line: number };
     toolbarHost?: HTMLElement | null;
+    detailsHost?: HTMLElement | null;
   }) => (
     <>
       <p>Editor {path}</p>
       {toolbarHost &&
         createPortal(<button>File toolbar action</button>, toolbarHost)}
+      {detailsHost && createPortal(<button>File details</button>, detailsHost)}
       {lineJump && <p>Jump to line {lineJump.line}</p>}
     </>
   ),
@@ -1922,10 +1925,16 @@ it("switching configured roots from a file view returns to the selected folder i
   );
   await screen.findByText("Editor /native/first.txt");
   const action = screen.getByRole("button", { name: "File toolbar action" });
-  expect(action.closest("header")).not.toBeNull();
+  const details = screen.getByRole("button", { name: "File details" });
+  const header = action.closest("header");
+  expect(header).not.toBeNull();
+  expect(details.closest("header")).toBe(header);
+  expect(details.parentElement).not.toBe(action.parentElement);
+  expect(Array.from(header!.querySelectorAll("button")).at(-1)).toBe(details);
   await chooseWorkingFolder("second-root");
   await screen.findByText("Folder /second-root");
   expect(screen.queryByText("Editor /native/first.txt")).toBeNull();
+  expect(screen.queryByRole("button", { name: "File details" })).toBeNull();
   expect(
     screen.queryByRole("navigation", { name: "Current folder" }),
   ).not.toBeNull();

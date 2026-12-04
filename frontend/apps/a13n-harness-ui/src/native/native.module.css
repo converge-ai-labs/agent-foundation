@@ -163,9 +163,8 @@
   width: 100%;
   padding: 32px clamp(24px, 5vw, 64px) 48px;
 }
-/* The drawer keeps one 12px content inset on every row: header and tab
-   controls sit 4px in so their ghost padding lands on the same line, and
-   the editor page trades 6px of padding for its stable scrollbar gutter. */
+/* Header and tab controls sit 4px in so their ghost padding aligns with
+   the drawer’s 12px content inset. */
 .pane {
   view-transition-name: harness-panel;
   grid-column: 1;
@@ -582,6 +581,11 @@
   display: flex;
   align-items: center;
   gap: 2px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.fileActionsHost {
+  min-width: 0;
 }
 @media (pointer: fine) {
   .pane > .paneHeader .fileHeaderActions button[data-size^="icon"] {
@@ -847,7 +851,7 @@
   min-height: calc(100% - 48px);
   pointer-events: none;
 }
-.diffHeaderHost {
+.paneActionHost {
   display: inline-flex;
   align-items: center;
 }
@@ -1074,17 +1078,19 @@
 }
 .fileDetailsCard {
   width: min(360px, calc(100vw - 24px));
-  display: grid;
-  gap: 8px;
   font-size: var(--a13n-text-body);
   overflow-wrap: anywhere;
 }
-.fileDetailsCard p {
+.fileDetailsBody {
+  display: grid;
+  gap: 8px;
+}
+.fileDetailsBody p {
   margin: 0;
   line-height: 1.5;
   color: var(--a13n-secondary);
 }
-.fileDetailsCard .fileDetailsPath {
+.fileDetailsBody .fileDetailsPath {
   font-family: var(--a13n-mono);
   font-size: calc(var(--a13n-text-body) * 12 / 14);
   color: var(--a13n-text);

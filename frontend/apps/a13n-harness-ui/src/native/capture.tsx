@@ -3,6 +3,7 @@ import {
   createContext,
   useContext,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -148,6 +149,7 @@ type CaptureActionProps = {
   selectionKey?: string;
   title?: string;
   label?: string;
+  disabledReason?: string;
   iconOnly?: boolean;
   onError?: (error: unknown) => void;
   onAdded?: () => void;
@@ -182,11 +184,13 @@ function CaptureButton({
   range,
   title,
   label,
+  disabledReason,
   iconOnly = false,
   onError,
   onAdded,
 }: CaptureActionProps) {
   const { t } = useTranslation();
+  const reasonId = useId();
   const { pending, added, displayedError, capture } = useCaptureContext(
     source,
     threadId,
@@ -203,12 +207,13 @@ function CaptureButton({
     if (added) addedCallback.current?.();
   }, [added]);
   return (
-    <div className={styles.captureAction}>
+    <div className={styles.captureAction} title={disabledReason}>
       <Button
         size={iconOnly ? "icon-sm" : "sm"}
         variant="ghost"
         aria-label={iconOnly ? (label ?? t("Add to chat")) : undefined}
-        title={title ?? (iconOnly ? t("Add to chat") : undefined)}
+        title={disabledReason ? undefined : (title ?? label)}
+        aria-describedby={disabledReason ? reasonId : undefined}
         disabled={disabled || pending || !source}
         loading={pending}
         onClick={() => void capture(range)}
@@ -231,6 +236,11 @@ function CaptureButton({
           </>
         )}
       </Button>
+      {disabledReason && (
+        <span id={reasonId} className={styles.srOnly}>
+          {disabledReason}
+        </span>
+      )}
       <span role="status" className={styles.srOnly}>
         {added ? t("Added to chat.") : ""}
       </span>

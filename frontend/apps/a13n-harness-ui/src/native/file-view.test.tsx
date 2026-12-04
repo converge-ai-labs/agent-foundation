@@ -15,9 +15,10 @@ import {
   type ComponentProps,
   type Ref,
 } from "react";
-import { EditorView } from "@codemirror/view";
+import { EditorView, showTooltip } from "@codemirror/view";
 import { ComposerDrafts } from "../conversations/composer";
 import { ThreadDraft } from "../conversations/draft";
+import { DebugProvider } from "../shell/debug";
 import { attachmentSelections } from "../conversations/inline-attachments";
 import type {
   EditorCursor,
@@ -301,6 +302,7 @@ function captureFixture(
   path: string,
   value: Schema<"FileText"> & { media_type?: string },
   chat: string | null = threadId,
+  buffers = new Map<string, FileBuffer>(),
 ) {
   const queries = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -310,27 +312,41 @@ function captureFixture(
   const draft = new ThreadDraft();
   draft.draftId = "draft-one";
   vi.spyOn(draft, "synchronized", "get").mockReturnValue(true);
-  const { container } = render(<div />);
-  const toolbar = container.querySelector("div")!;
+  const { container } = render(
+    <>
+      <div data-host="toolbar" />
+      <div data-host="details" />
+      <textarea aria-label="Chat composer" />
+    </>,
+  );
+  const toolbar = container.querySelector<HTMLDivElement>(
+    '[data-host="toolbar"]',
+  )!;
+  const details = container.querySelector<HTMLDivElement>(
+    '[data-host="details"]',
+  )!;
   const view = render(
     <QueryClientProvider client={queries}>
       <TransportContext
         value={{ client: { GET: get, POST: post } } as unknown as Transport}
       >
         <ComposerDrafts value={new Map([[threadId, draft]])}>
-          <FileBuffers value={new Map()}>
-            <FileView
-              path={path}
-              threadId={chat ?? undefined}
-              toolbarHost={toolbar}
-              open={vi.fn()}
-            />
+          <FileBuffers value={buffers}>
+            <DebugProvider>
+              <FileView
+                path={path}
+                threadId={chat ?? undefined}
+                toolbarHost={toolbar}
+                detailsHost={details}
+                open={vi.fn()}
+              />
+            </DebugProvider>
           </FileBuffers>
         </ComposerDrafts>
       </TransportContext>
     </QueryClientProvider>,
   );
-  return { get, post, draft, toolbar, view };
+  return { get, post, draft, toolbar, details, view };
 }
 
 async function captureEditor(path: string) {
@@ -371,6 +387,11 @@ it("captures either the whole file from the header or the exact text selection w
   });
   const action = screen.getByRole("button", { name: "Add to chat" });
   expect(action.closest(".cm-tooltip")).not.toBeNull();
+  expect(
+    editor.state
+      .facet(showTooltip)
+      .flatMap((tooltip) => (tooltip ? [tooltip.pos] : [])),
+  ).toEqual([head]);
   const request = {
     params: { path: { thread_id: threadId } },
     body: { path, expected_revision: "reviewed" },
@@ -417,6 +438,9 @@ it("dismisses the selection action on Escape, blur, and switching to Markdown Pr
   select(6);
   expect(action()).not.toBeNull();
   fireEvent.keyDown(editor.contentDOM, { key: "Escape" });
+  expect(action()).toBeNull();
+  act(() => header.focus());
+  act(() => editor.focus());
   expect(action()).toBeNull();
   select(7);
   expect(action()).not.toBeNull();
@@ -510,7 +534,7 @@ it.each([
     );
     await waitFor(() =>
       expect(
-        within(f.toolbar).getByRole<HTMLButtonElement>("button", {
+        within(f.details).getByRole<HTMLButtonElement>("button", {
           name: "File details",
         }).disabled,
       ).toBe(false),
@@ -520,30 +544,149 @@ it.each([
     });
     if (expected === "hidden") expect(button).toBeNull();
     else expect(button?.disabled).toBe(expected === "disabled");
+    if (expected === "disabled") {
+      const reason = "An attachment exceeds 10 MiB.";
+      expect(
+        within(f.toolbar).getByRole("button", {
+          name: wholeFile,
+          description: reason,
+        }),
+      ).toBe(button);
+      expect(within(f.toolbar).getByTitle(reason).contains(button!)).toBe(true);
+      fireEvent.click(button!);
+      expect(f.post).not.toHaveBeenCalled();
+    }
   },
 );
 
-it("opens file details from the header popover without a bottom status bar", async () => {
-  const path = "/code/notes/example.ts";
-  const value = {
-    ...file("const answer = 42;\n", "rev-1", path),
-    entry: {
-      ...file("const answer = 42;\n", "rev-1", path).entry,
-      size: 1234,
-    },
-  };
-  const f = captureFixture(path, value);
-  const detailsButton = await waitFor(() => {
-    const button = within(f.toolbar).getByRole<HTMLButtonElement>("button", {
-      name: "File details",
-    });
-    expect(button.disabled).toBe(false);
-    return button;
+it("portals file details separately from the main toolbar and gates revision on Debug mode", async () => {
+  const path = "/code/link.txt";
+  const target = "/code/notes/example.txt";
+  const fileText = file("const answer = 42;\n", "rev-1", target);
+  const f = captureFixture(path, {
+    ...fileText,
+    entry: { ...fileText.entry, size: 1234 },
   });
+  await enabledHeader(f.toolbar);
+  expect(
+    within(f.toolbar).queryByRole("button", { name: "File details" }),
+  ).toBeNull();
   expect(document.querySelector("footer")).toBeNull();
-  expect(screen.queryByText(/Ln \d+, Col \d+/)).toBeNull();
+  const detailsButton = within(f.details).getByRole("button", {
+    name: "File details",
+  });
   fireEvent.click(detailsButton);
-  const dialog = await screen.findByRole("dialog");
-  expect(within(dialog).getByText(path)).toBeTruthy();
-  expect(within(dialog).getByText("1,234 bytes - text")).toBeTruthy();
+  const dialog = within(
+    await screen.findByRole("dialog", { name: "File details" }),
+  );
+  expect(dialog.getByText(path)).toBeTruthy();
+  expect(dialog.getByText("1,234 bytes - text")).toBeTruthy();
+  expect(dialog.getByText(`Resolved path: ${target}`)).toBeTruthy();
+  expect(dialog.queryByText("Server file - version rev-1")).toBeNull();
+  try {
+    fireEvent.keyDown(window, {
+      code: "KeyD",
+      ctrlKey: true,
+      metaKey: true,
+      altKey: true,
+    });
+    expect(dialog.getByText("Server file - version rev-1")).toBeTruthy();
+  } finally {
+    fireEvent.keyDown(window, {
+      code: "KeyD",
+      ctrlKey: true,
+      metaKey: true,
+      altKey: true,
+    });
+  }
+});
+
+it("restores a saved range without offering capture while Chat has focus or when the editor receives focus", async () => {
+  const path = "/code/capture-restored.txt";
+  const observed = file("first\nsecond\nthird", "reviewed", path);
+  const buffer = new FileBuffer(observed);
+  buffer.position = { anchor: 0, head: 10, top: 0, left: 0 };
+  const f = captureFixture(path, observed, threadId, new Map([[path, buffer]]));
+  const composer = screen.getByRole("textbox", { name: "Chat composer" });
+  act(() => composer.focus());
+  const editor = await captureEditor(path);
+  expect(editor.state.selection.main).toMatchObject({ anchor: 0, head: 10 });
+  expect(document.activeElement).toBe(composer);
+  const action = () => screen.queryByRole("button", { name: "Add to chat" });
+  expect(action()).toBeNull();
+  act(() => editor.focus());
+  expect(action()).toBeNull();
+  act(() => editor.dispatch({ selection: { anchor: 0, head: 11 } }));
+  expect(action()).not.toBeNull();
+  expect(f.post).not.toHaveBeenCalled();
+});
+
+it("does not capture Find matches or offer to capture the match after closing Find with Escape", async () => {
+  const path = "/code/capture-find.txt";
+  const f = captureFixture(
+    path,
+    file("first\nsecond\nthird", "reviewed", path),
+  );
+  await enabledHeader(f.toolbar);
+  const editor = await captureEditor(path);
+  act(() => editor.focus());
+  fireEvent.click(within(f.toolbar).getByRole("button", { name: "Find" }));
+  const find = await screen.findByRole("textbox", { name: "Find" });
+  fireEvent.change(find, { target: { value: "second" } });
+  fireEvent.keyDown(find, { key: "Enter" });
+  expect(editor.state.selection.main).toMatchObject({ from: 6, to: 12 });
+  const action = () => screen.queryByRole("button", { name: "Add to chat" });
+  expect(action()).toBeNull();
+  fireEvent.keyDown(find, { key: "Escape" });
+  expect(screen.queryByRole("textbox", { name: "Find" })).toBeNull();
+  expect(document.activeElement).toBe(editor.contentDOM);
+  expect(action()).toBeNull();
+  act(() => editor.dispatch({ selection: { anchor: 6, head: 13 } }));
+  expect(action()).not.toBeNull();
+  expect(f.post).not.toHaveBeenCalled();
+});
+
+it("anchors at the downward selection end and keeps a second capture and its error visible past the first timer", async () => {
+  const path = "/code/capture-down.txt";
+  const f = captureFixture(
+    path,
+    file("a line\n".repeat(400), "reviewed", path),
+  );
+  await enabledHeader(f.toolbar);
+  const editor = await captureEditor(path);
+  const head = editor.state.doc.line(300).from;
+  act(() => {
+    editor.focus();
+    editor.dispatch({ selection: { anchor: 0, head } });
+  });
+  expect(
+    editor.state
+      .facet(showTooltip)
+      .flatMap((tooltip) => (tooltip ? [tooltip.pos] : [])),
+  ).toEqual([head - 1]);
+  vi.useFakeTimers();
+  await act(async () =>
+    fireEvent.click(screen.getByRole("button", { name: "Add to chat" })),
+  );
+  const added = screen.getByRole<HTMLButtonElement>("button", {
+    name: "Added",
+  });
+  let rejectCapture!: (error: Error) => void;
+  f.post.mockImplementationOnce(
+    () =>
+      new Promise((_, reject) => {
+        rejectCapture = reject;
+      }),
+  );
+  await act(async () => fireEvent.click(added));
+  await act(async () => vi.advanceTimersByTime(1200));
+  expect(added.disabled).toBe(true);
+  expect(added.closest(".cm-tooltip")?.isConnected).toBe(true);
+  await act(async () =>
+    rejectCapture(new ApiError("File changed on disk.", 409)),
+  );
+  const alert = screen.getByRole("alert");
+  expect(alert.textContent).toContain("File changed on disk.");
+  expect(alert.closest(".cm-tooltip")).toBe(added.closest(".cm-tooltip"));
+  expect(added.disabled).toBe(false);
 });

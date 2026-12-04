@@ -2105,11 +2105,16 @@ export function NativeWorkspace({
                           : styles.actions
                       }
                     >
-                      {view === "file" && <div ref={setFileActionsHost} />}
+                      {view === "file" && (
+                        <div
+                          ref={setFileActionsHost}
+                          className={styles.fileActionsHost}
+                        />
+                      )}
                       {pane === "changes" && view === "diff" && (
                         <div
                           ref={setDiffActionsHost}
-                          className={styles.diffHeaderHost}
+                          className={styles.paneActionHost}
                         />
                       )}
                       <ViewLink
@@ -2123,7 +2128,12 @@ export function NativeWorkspace({
                             : undefined;
                         }}
                       />
-                      {view === "file" && <div ref={setFileDetailsHost} />}
+                      {view === "file" && (
+                        <div
+                          ref={setFileDetailsHost}
+                          className={styles.paneActionHost}
+                        />
+                      )}
                       {view !== "file" && (
                         <Button
                           variant="ghost"
