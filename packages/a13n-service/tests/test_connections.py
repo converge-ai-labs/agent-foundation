@@ -436,6 +436,29 @@ async def test_entered_credentials_are_write_only_and_changes_need_the_current_e
     ]
 
 
+async def test_archive_filters_before_pagination_and_preserves_authorization(service) -> None:  # type: ignore[no-untyped-def]
+    body = {"config": {"url": "http://127.0.0.1:9/mcp"}, "auth": "bearer", "credential": {"token": SECRET}}
+    first, middle, last = sorted([await create(service, body) for _ in range(3)], key=lambda item: item["id"])
+    assert middle["archived"] is False
+    archived = await patch(service, middle, {"archived": True})
+    assert archived["archived"] and archived["enabled"] and archived["credential_configured"]
+    assert archived["status"] == "ready" and archived["version"] == middle["version"] + 1
+    assert (await patch(service, archived, {"archived": True}))["version"] == archived["version"]
+
+    url = f"{service.api}/connections"
+    page = (await service.client.get(url, params={"limit": 1})).json()
+    assert page["items"] == [first] and page["next_cursor"]
+    next_page = (await service.client.get(url, params={"cursor": page["next_cursor"]})).json()
+    assert next_page == {"items": [last], "next_cursor": None}
+    assert (await service.client.get(url, params={"archive_view": "archived"})).json()["items"] == [archived]
+    assert (await service.client.get(url, params={"archive_view": "all"})).json()["items"] == [first, archived, last]
+    assert (await service.client.get(f"{url}/{middle['id']}")).json() == archived
+    wrong_view = await service.client.get(url, params={"cursor": page["next_cursor"], "archive_view": "archived"})
+    assert wrong_view.status_code == 400
+    restored = await patch(service, archived, {"archived": False})
+    assert (await service.client.get(url)).json()["items"] == [first, restored, last]
+
+
 async def test_configuration_and_credentials_must_agree(connection_http) -> None:  # type: ignore[no-untyped-def]
     url = "http://127.0.0.1:9/mcp"
     refused = [

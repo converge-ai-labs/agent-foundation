@@ -38,7 +38,7 @@ export function useAgentChoices() {
         client
           .workspace(workspace.id)
           .GET("/api/v1/connections", {
-            params: { query: { cursor, limit: 100 } },
+            params: { query: { cursor, limit: 100, archive_view: "all" } },
             signal,
           })
           .then(data),

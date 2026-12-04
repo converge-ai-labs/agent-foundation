@@ -483,7 +483,7 @@ connections   (conn_)
   client_secret NULL  connector_provider_id NULL  status  failure NULL
   authorization NULL  oauth_state_hash NULL  authorization_expires_at NULL
   operation_id NULL  operation_kind NULL  operation_deadline NULL  last_test NULL
-  enabled  version  created_by_id  updated_by_id  created_at  updated_at
+  enabled  archived  version  created_by_id  updated_by_id  created_at  updated_at
   CHECK (auth IN ('none', 'bearer', 'headers', 'oauth', 'account'))
   CHECK (status IN ('pending', 'ready', 'reauthorization_required'))
   CHECK (operation_kind IN ('setup', 'complete', 'refresh', 'revoke'))
@@ -507,7 +507,9 @@ Empty action lists use the existing JSON configuration without a schema migratio
 
 There is no per-principal credential: anyone with `run` in the workspace can let an agent use a connection's account, so a private account belongs in a personal workspace. Reading a connection needs `read`, and changing one needs `write`. There is no delete: `PATCH {enabled: false}` and `…/revoke` retire a connection.
 
-A connection's version, and so its ETag, changes only with what a person configures or authorizes: the configuration, the entered credential, `enabled`, and a completed, revoked or lost authorization. Renewed tokens, the outstanding operation, failures, a pending browser flow and test outcomes leave it unchanged.
+Connections start with `archived: false`. A writer can archive or restore one with `PATCH {archived: true|false}` and its current ETag. The list applies `archive_view` before pagination: `unarchived` (default), `archived`, or `all`. Archiving affects collection visibility only. Direct reads, enabled state, authorization, agent bindings and event subscriptions keep their existing behavior.
+
+A connection's version, and so its ETag, changes only with what a person configures or authorizes: the configuration, the entered credential, `enabled`, `archived`, and a completed, revoked or lost authorization. Renewed tokens, the outstanding operation, failures, a pending browser flow and test outcomes leave it unchanged.
 
 **Authentication.** `auth` says how the credential is obtained, and `status` is `ready` when the connection can be used, `pending` before its credential exists, and `reauthorization_required` when an operation left no usable credential:
 

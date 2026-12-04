@@ -24,7 +24,7 @@ export function ConnectionStatus({
 }) {
   const { t } = useTranslation();
   const labels = useConnectionStateLabels();
-  const state = connectionState(connection);
+  const state = connection.archived ? "archived" : connectionState(connection);
   return (
     <span className={styles.status}>
       <StatePill
@@ -33,9 +33,10 @@ export function ConnectionStatus({
             ? "connecting"
             : state
         }
-        label={labels[state]}
+        label={state === "archived" ? t("Archived") : labels[state]}
       />
-      {connection.enabled &&
+      {!connection.archived &&
+        connection.enabled &&
         connection.status === "ready" &&
         connection.authorization_pending && (
           <span className={styles.statusNote}>

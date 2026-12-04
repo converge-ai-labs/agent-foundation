@@ -116,5 +116,6 @@ class ConnectionRow(Stamped, Base):
     # The latest test's outcome and the connection version it tested.
     last_test: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     enabled: Mapped[bool] = mapped_column(default=True)
+    archived: Mapped[bool] = mapped_column(server_default=text("false"))
     created_by_id: Mapped[str] = mapped_column(ForeignKey("principals.id"))
     updated_by_id: Mapped[str] = mapped_column(ForeignKey("principals.id"))

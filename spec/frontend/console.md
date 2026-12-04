@@ -155,6 +155,8 @@ Import accepts a file or pasted YAML, showing editable name/description, searcha
 
 ### Connections
 
+Writers can archive and unarchive a Connection from its row or details menu. All statuses, search and individual readiness filters in the default collection exclude archived Connections. Selecting **Archived** shows only archived Connections and supports search. New Agent connection choices omit archived entries; existing bindings remain available.
+
 The new-connection directory keeps each connector provider and remote MCP servers in separate labeled groups in one scroll area. Provider application pages load independently when their group-end sentinel enters view, with an explicit load-more/retry control. A failed later page preserves loaded rows and does not reload MCP or other providers. Refresh belongs to its provider, retains visible content until success, and restarts from the first page. The shared search is debounced, searched upstream, and resets each provider cursor. Selecting an application fetches its authorization/setup details; list entries contain summaries only.
 
 Connections separate configured source from authorization state ([connection contract](../a13n-service/04-resources.md#connections)). MCP and Composio share one collection and editor. Setup explains upstream prerequisites including the exact Service OAuth callback URL. OAuth uses the Service's returned action and one-use callback/state contract; callback parameters are stripped before rendering, lost completions direct to status inspection, and reauthorization keeps the Connection identity.

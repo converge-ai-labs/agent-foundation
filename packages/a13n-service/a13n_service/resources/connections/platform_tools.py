@@ -21,7 +21,7 @@ from a13n_service.resources.connections.platform_inputs import (
     apply_changes,
     safe_connection,
 )
-from a13n_service.resources.connections.schemas import ConnectionTest, ToolPage
+from a13n_service.resources.connections.schemas import ConnectionArchiveView, ConnectionTest, ToolPage
 from a13n_service.resources.runtime import Runtime
 
 type ToolContext = PlatformContext[Runtime]
@@ -68,10 +68,16 @@ async def get_connection(ctx: ToolContext, *, connection_id: str) -> SafeConnect
     )
 
 
-async def list_connections(ctx: ToolContext, *, limit: PageLimit = 50, cursor: str | None = None) -> SafeConnectionPage:
+async def list_connections(
+    ctx: ToolContext,
+    *,
+    limit: PageLimit = 50,
+    cursor: str | None = None,
+    archive_view: ConnectionArchiveView = "unarchived",
+) -> SafeConnectionPage:
     """List connection readiness without exposing connector setup or credential values."""
     result = await service.list_connections(
-        ctx.runtime.storage, ctx.actor, ctx.workspace_id, limit=limit, cursor=cursor
+        ctx.runtime.storage, ctx.actor, ctx.workspace_id, limit=limit, cursor=cursor, archive_view=archive_view
     )
     return SafeConnectionPage(items=[safe_connection(item) for item in result.items], next_cursor=result.next_cursor)
 

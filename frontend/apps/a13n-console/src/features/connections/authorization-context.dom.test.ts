@@ -49,6 +49,7 @@ it("starts authorization under the seen version and returns to the Console callb
     authorization_pending: false,
     last_test: null,
     enabled: true,
+    archived: false,
     version: 3,
     created_by_id: "usr_test",
     updated_by_id: "usr_test",

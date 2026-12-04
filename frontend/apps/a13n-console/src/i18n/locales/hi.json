@@ -1041,6 +1041,8 @@
   "Apply": "लागू करें",
   "Archive": "आर्काइव करें",
   "Archive agent": "Agent आर्काइव करें",
+  "Show this connection in the default list again.": "इस कनेक्शन को डिफ़ॉल्ट सूची में फिर से दिखाएँ।",
+  "Hide this connection from the default list. Agents and event subscriptions can keep using it.": "इस कनेक्शन को डिफ़ॉल्ट सूची से छिपाएँ। एजेंट और इवेंट सदस्यताएँ इसका उपयोग जारी रख सकते हैं।",
   "Archived": "आर्काइव किया गया",
   "Archived agents leave the default list. Their history remains available.": "आर्काइव किए गए Agents डिफ़ॉल्ट सूची से हट जाते हैं। उनका इतिहास उपलब्ध रहता है।",
   "Arguments": "आर्ग्युमेंट",

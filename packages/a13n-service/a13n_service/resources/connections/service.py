@@ -26,6 +26,7 @@ from a13n_service.resources.connections.operations import drop_credential, drop_
 from a13n_service.resources.connections.schemas import (
     BearerCredential,
     Connection,
+    ConnectionArchiveView,
     ConnectionConfig,
     ConnectionCreate,
     ConnectionFailure,
@@ -64,6 +65,7 @@ def connection_view(row: ConnectionRow) -> Connection:
         and row.authorization_expires_at > datetime.now(UTC),
         last_test=None if row.last_test is None else ConnectionTestOutcome.model_validate(row.last_test),
         enabled=row.enabled,
+        archived=row.archived,
         version=row.version,
         created_by_id=row.created_by_id,
         updated_by_id=row.updated_by_id,
@@ -125,16 +127,27 @@ async def get_connection(storage: Storage, actor: Principal, workspace_id: str, 
 
 
 async def list_connections(
-    storage: Storage, actor: Principal, workspace_id: str, *, limit: int, cursor: str | None
+    storage: Storage,
+    actor: Principal,
+    workspace_id: str,
+    *,
+    limit: int,
+    cursor: str | None,
+    archive_view: ConnectionArchiveView = "unarchived",
 ) -> ConnectionPage:
     async with short_session(storage) as session:
         scope = await workspace_scope(session, actor, workspace_id, "read")
+        query = select(ConnectionRow).where(ConnectionRow.workspace_id == scope.workspace_id)
+        if archive_view != "all":
+            query = query.where(ConnectionRow.archived.is_(archive_view == "archived"))
         rows, next_cursor = await cursors.id_page(
             session,
-            select(ConnectionRow).where(ConnectionRow.workspace_id == scope.workspace_id),
+            query,
             ConnectionRow.id,
             kind="connections",
-            owner=scope.workspace_id,
+            owner=scope.workspace_id
+            if archive_view == "unarchived"
+            else cursors.query_owner(scope.workspace_id, archive_view),
             cursor=cursor,
             limit=limit,
         )
@@ -179,7 +192,9 @@ async def update_connection(
         keeps_secret = "client_secret" not in body.model_fields_set and _client(row.auth, stored) == _client(
             auth, config
         )
-        changed = assign(row, {**given(body, "name", "auth", "enabled"), "config": config.model_dump(mode="json")})
+        changed = assign(
+            row, {**given(body, "name", "auth", "enabled", "archived"), "config": config.model_dump(mode="json")}
+        )
         if replaces_credential and (body.credential is not None or row.credential is not None):
             changed.append("credential")
         if body.client_secret is not None or (row.client_secret is not None and not keeps_secret):

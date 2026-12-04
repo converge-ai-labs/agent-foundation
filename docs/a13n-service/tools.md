@@ -61,6 +61,7 @@ Register shared remote Streamable HTTP MCP servers or SaaS connectors under **Co
 }
 ```
 
+- Choose **Archive** from a Connection’s menu to hide it from the default list and new Agent choices. Existing Agents and event subscriptions can keep using it. Choose **Status → Archived** to find it and **Unarchive** to show it again.
 - **Auth modes:** `none`, `bearer`, `headers`, or `oauth` (`authorization_code` browser flow or `client_credentials` M2M, with automatic token refresh). Test health via `POST /api/v1/connections/{id}/test` and inspect schemas via `GET /api/v1/connections/{id}/tools`.
 - **Server instructions:** Set `config.authority` in the API or choose **Server instructions** in Console under **New connection** or **Details**. `operator` (System, the default) applies system instructions for direct connections; `user` passes user-level context, and `none` passes reference data with no instruction authority. Deferred Tool Search groups receive `operator` text in their discovery results. Changing the setting preserves credentials and tool permissions.
 - **Bind to an agent:** Add entries to `connection_tools` with default `permission` (`"ask"`, `"allow"`, `"deny"`) and per-tool `permissions` overrides. Pass non-secret per-session headers via `mcp_headers`. Disabling a connection immediately blocks subsequent calls.

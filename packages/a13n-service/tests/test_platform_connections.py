@@ -54,9 +54,9 @@ async def test_nonsecret_edits_preserve_credentials_configuration_and_exact_vers
         ctx,
         connection_id=before["id"],
         expected_version=etag(before["id"], before["version"]),
-        body=ConnectionChanges(name="Renamed"),
+        body=ConnectionChanges(name="Renamed", archived=True),
     )
-    assert changed.credential_configured
+    assert changed.credential_configured and changed.archived
     assert changed.configuration.url == "https://example.com/mcp"
     assert changed.configuration.tools == ("read",)
     assert changed.configuration.forward_context_headers is False
@@ -79,7 +79,8 @@ async def test_nonsecret_edits_preserve_credentials_configuration_and_exact_vers
     )
     assert changed_tools.credential_configured and changed_tools.configuration.forward_context_headers is False
     assert changed_tools.configuration.tools == ("read", "write")
-    pages = await tools.list_connections(ctx)
+    assert not (await tools.list_connections(ctx)).items
+    pages = await tools.list_connections(ctx, archive_view="archived")
     assert [item.id for item in pages.items] == [current.id]
     assert "private-credential" not in json.dumps(pages.model_dump(mode="json"))
 

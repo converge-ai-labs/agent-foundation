@@ -1040,6 +1040,8 @@
   "Apply": "Apply",
   "Archive": "Archive",
   "Archive agent": "Archive agent",
+  "Show this connection in the default list again.": "Show this connection in the default list again.",
+  "Hide this connection from the default list. Agents and event subscriptions can keep using it.": "Hide this connection from the default list. Agents and event subscriptions can keep using it.",
   "Archived": "Archived",
   "Archived agents leave the default list. Their history remains available.": "Archived agents leave the default list. Their history remains available.",
   "Arguments": "Arguments",

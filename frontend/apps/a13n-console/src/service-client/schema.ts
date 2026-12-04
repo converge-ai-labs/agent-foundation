@@ -7727,6 +7727,8 @@ export interface components {
     };
     /** Connection */
     Connection: {
+      /** Archived */
+      archived: boolean;
       auth: components["schemas"]["ConnectionAuth"];
       /** Authorization Pending */
       authorization_pending: boolean;
@@ -7937,6 +7939,8 @@ export interface components {
     };
     /** ConnectionUpdate */
     ConnectionUpdate: {
+      /** Archived */
+      archived?: boolean | null;
       auth?: components["schemas"]["ConnectionAuth"] | null;
       /** Client Secret */
       client_secret?: string | null;
@@ -14115,6 +14119,8 @@ export interface components {
     };
     /** RevokedConnection */
     RevokedConnection: {
+      /** Archived */
+      archived: boolean;
       auth: components["schemas"]["ConnectionAuth"];
       /** Authorization Pending */
       authorization_pending: boolean;
@@ -19589,6 +19595,7 @@ export interface operations {
       query?: {
         limit?: number;
         cursor?: string | null;
+        archive_view?: "unarchived" | "archived" | "all";
       };
       header?: {
         /** @description The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden. */

@@ -1294,6 +1294,8 @@
   "Apply": "应用",
   "Archive": "归档",
   "Archive agent": "归档 Agent",
+  "Show this connection in the default list again.": "将此连接重新显示在默认列表中。",
+  "Hide this connection from the default list. Agents and event subscriptions can keep using it.": "从默认列表中隐藏此连接。智能体和事件订阅仍可继续使用它。",
   "Archived": "已归档",
   "Archived agents leave the default list. Their history remains available.": "归档后，Agent 不再出现在默认列表中，历史记录仍然可用。",
   "Arguments": "参数",

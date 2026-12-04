@@ -238,7 +238,8 @@ export function ConnectionsSection({
   const cache = useQueryClient();
   const catalog = useToolsetCatalog();
   const stateLabels = useConnectionStateLabels();
-  const available = choices.data?.connections ?? [];
+  const connections = choices.data?.connections ?? [];
+  const available = connections.filter((connection) => !connection.archived);
   const selected = new Set(draft.connections.map((item) => item.connection_id));
   return (
     <Section
@@ -321,7 +322,7 @@ export function ConnectionsSection({
       {draft.connections.length ? (
         <div className={agentStyles.toolsetCard}>
           {draft.connections.map((selection) => {
-            const connection = available.find(
+            const connection = connections.find(
               (item) => item.id === selection.connection_id,
             );
             const covered = usesToolDiscovery(draft.toolSearch, {
