@@ -1,4 +1,12 @@
-import { Button, Checkbox, Input, Label } from "a13n-ui";
+import {
+  Button,
+  Checkbox,
+  Input,
+  Label,
+  Tooltip,
+  TooltipPopup,
+  TooltipTrigger,
+} from "a13n-ui";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { Schema } from "../../shared/api";
@@ -81,27 +89,44 @@ export function ConnectorToolPicker({
       <div className={`a13n-scrollbar ${layout.toolList}`}>
         {shown.slice(0, limit).map((tool) => {
           const checked = value.includes(tool.name);
+          const description = tool.unavailable
+            ? t("Not in the current tool catalog")
+            : tool.description;
           return (
             <div className={layout.tool} key={tool.name}>
-              <Label className={layout.toolName}>
-                <Checkbox
-                  checked={checked}
-                  disabled={disabled || (!checked && full)}
-                  onCheckedChange={(next) =>
-                    onChange(
-                      next === true
-                        ? [...value, tool.name]
-                        : value.filter((name) => name !== tool.name),
-                    )
-                  }
-                />
-                <span title={tool.name}>{tool.name}</span>
-              </Label>
-              <span className={layout.toolDescription}>
-                {tool.unavailable
-                  ? t("Not in the current tool catalog")
-                  : tool.description}
-              </span>
+              <Tooltip>
+                <TooltipTrigger render={<Label className={layout.toolName} />}>
+                  <Checkbox
+                    checked={checked}
+                    disabled={disabled || (!checked && full)}
+                    onCheckedChange={(next) =>
+                      onChange(
+                        next === true
+                          ? [...value, tool.name]
+                          : value.filter((name) => name !== tool.name),
+                      )
+                    }
+                  />
+                  <span>{tool.name}</span>
+                </TooltipTrigger>
+                <TooltipPopup className="wrap-anywhere">
+                  {tool.name}
+                </TooltipPopup>
+              </Tooltip>
+              {description && (
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <span className={layout.toolDescription} tabIndex={0} />
+                    }
+                  >
+                    {description}
+                  </TooltipTrigger>
+                  <TooltipPopup className="wrap-anywhere">
+                    {description}
+                  </TooltipPopup>
+                </Tooltip>
+              )}
             </div>
           );
         })}
