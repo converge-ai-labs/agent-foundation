@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from pydantic import BaseModel, ConfigDict, field_serializer
-from pydantic_ai.profiles import ModelProfile
+
+if TYPE_CHECKING:
+    from pydantic_ai.profiles import ModelProfile
 
 
 class MediaProfileOverride(BaseModel):
