@@ -565,6 +565,13 @@ class RunRow(AppOwned, Stamped, Base):
             "started_at",
             postgresql_where=text("started_at IS NOT NULL"),
         ),
+        Index(
+            "ix_runs_workspace_sealed",
+            "workspace_id",
+            "sealed_at",
+            "id",
+            postgresql_where=text("sealed_at IS NOT NULL"),
+        ),
         UniqueConstraint("thread_id", "id"),
         UniqueConstraint("workspace_id", "id"),
         UniqueConstraint("workspace_id", "session_id", "id"),

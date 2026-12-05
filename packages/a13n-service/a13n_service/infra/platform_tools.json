@@ -537,7 +537,7 @@
     "effect": "read",
     "group": "execution",
     "key": "list_finding_analyses",
-    "summary": "List recent finding-analysis runs and their selected trace scope; continue with the returned cursor."
+    "summary": "List recent finding-analysis runs and their investigation scope; continue with the returned cursor."
   },
   {
     "effect": "read",
@@ -573,7 +573,7 @@
     "effect": "read",
     "group": "execution",
     "key": "list_runs",
-    "summary": "Find runs by agent, thread, status and time filters; continue with the returned cursor."
+    "summary": "Find Runs by Agent revision, Session/Thread, status or time. Sealed filters sort newest seal first; continue with the cursor."
   },
   {
     "effect": "read",
@@ -624,6 +624,12 @@
     "summary": "Read bounded content from a parent result or continue it without reconstructing source paths or offsets.\n\nItem discovery references bind their content version on the first read. Returned references and continuations\nretain that version; content changes then fail explicitly. Current source access is checked on every call."
   },
   {
+    "effect": "write",
+    "group": "execution",
+    "key": "record_finding_recurrence",
+    "summary": "Attach a newly verified Run to an existing Finding of the same Agent revision.\n\nFirst read the evidence trace. Use a different, ended Run not already cited by the original Finding.\nRequest reopen only for confirmed, closed Findings with evidence after closure. The analysis policy and\nthe live human review decide whether reopening is allowed; the response explains a skipped reopen."
+  },
+  {
     "effect": "read",
     "group": "execution",
     "key": "search_content",
@@ -634,6 +640,12 @@
     "group": "execution",
     "key": "search_traces",
     "summary": "Rank traces in a time window. Scope filters intersect: use session_id across Threads, thread_id across Runs,\nrun_id across attempts, or agent_id for the recorded Agent identity. Apply the requested metric bounds and\norder_by (duration or cost) before paging. Keep filters fixed with the cursor. Costs sum reported span costs."
+  },
+  {
+    "effect": "read",
+    "group": "execution",
+    "key": "summarize_runs",
+    "summary": "Start an investigation with status and retry counts for started, ended Runs in (sealed_after, sealed_before].\n\nOmit sealed_before to use now. Excludes Finding Runs. Returns up to 12 named Agent/revision groups with\nup to three samples of different outcomes. Use get_run and trace tools to verify what happened in a sample."
   },
   {
     "effect": "write",

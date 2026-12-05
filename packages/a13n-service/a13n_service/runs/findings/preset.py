@@ -14,6 +14,8 @@ RULES = {
 # Workspace diagnostic reads and Finding submission.
 TOOLS = frozenset(
     {
+        "summarize_runs",
+        "list_runs",
         "list_traces",
         "search_traces",
         "get_trace",
@@ -30,6 +32,7 @@ TOOLS = frozenset(
         "list_findings",
         "get_finding",
         "create_finding",
+        "record_finding_recurrence",
     }
 )
 

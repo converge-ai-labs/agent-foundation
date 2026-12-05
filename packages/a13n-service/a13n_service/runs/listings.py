@@ -1,18 +1,32 @@
 """Run discovery: narrow PostgreSQL reads with bounded, bidirectional history pages."""
 
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from typing import Literal
 
-from sqlalchemy import Select, case, func, literal, select, true, tuple_
+from sqlalchemy import ColumnElement, Select, case, func, literal, select, true, tuple_
+from sqlalchemy.dialects.postgresql import aggregate_order_by
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased, load_only
 
 from a13n_service.infra import cursors, reads
 from a13n_service.infra.db import Storage, short_session
 from a13n_service.infra.errors import ServiceError, invalid, not_found
+from a13n_service.resources.agents.tables import AgentRow
+from a13n_service.runs import MAX_READ_WINDOW
 from a13n_service.runs.previews import input_text
-from a13n_service.runs.schemas import RunInputPreview, RunListItem, RunPage, RunQuery, ThreadRunItem, ThreadRunPage
+from a13n_service.runs.schemas import (
+    RunInputPreview,
+    RunListItem,
+    RunPage,
+    RunQuery,
+    RunSample,
+    RunSummary,
+    RunSummaryGroup,
+    RunSummaryQuery,
+    ThreadRunItem,
+    ThreadRunPage,
+)
 from a13n_service.runs.search import predicate
 from a13n_service.runs.tables import InboxEntryRow, RunRow, ThreadRow
 from a13n_service.runs.usage import run_metrics
@@ -54,24 +68,34 @@ async def views(session: AsyncSession, rows: Sequence[RunRow]) -> list[RunListIt
 
 async def list_runs(storage: Storage, actor: Principal, workspace_id: str, filters: RunQuery) -> RunPage:
     match = predicate(RunRow.search_vector, filters.text_query)
+    sealed = filters.sealed_after is not None or filters.sealed_before is not None
+    time = RunRow.sealed_at if sealed else RunRow.created_at
+    excluded = {"limit", "cursor"} | {
+        name for name in ("sealed_after", "sealed_before", "agent_revision_id") if getattr(filters, name) is None
+    }
     async with short_session(storage) as session:
         scope = await workspace_scope(session, actor, workspace_id, "read")
         statement = query().where(RunRow.workspace_id == scope.workspace_id)
-        for name in ("agent_id", "session_id", "thread_id", "principal_id", "status"):
+        for name in ("agent_id", "agent_revision_id", "session_id", "thread_id", "principal_id", "status"):
             if (value := getattr(filters, name)) is not None:
                 statement = statement.where(getattr(RunRow, name) == value)
         if filters.created_after is not None:
             statement = statement.where(RunRow.created_at >= filters.created_after)
         if filters.created_before is not None:
             statement = statement.where(RunRow.created_at < filters.created_before)
+        if filters.sealed_after is not None:
+            statement = statement.where(RunRow.sealed_at > filters.sealed_after)
+        if filters.sealed_before is not None:
+            statement = statement.where(RunRow.sealed_at <= filters.sealed_before)
+        owner = cursors.query_owner(scope.workspace_id, filters.model_dump(mode="json", exclude=excluded))
         if match is not None:
             statement = statement.where(match)
         rows, following = await cursors.keyset_page(
             session,
             statement,
-            (RunRow.created_at, RunRow.id),
+            (time, RunRow.id),
             kind="runs",
-            owner=cursors.query_owner(scope.workspace_id, filters.model_dump(mode="json", exclude={"limit", "cursor"})),
+            owner=owner,
             cursor=filters.cursor,
             limit=filters.limit,
             newest_first=True,
@@ -80,13 +104,124 @@ async def list_runs(storage: Storage, actor: Principal, workspace_id: str, filte
         count = reads.fit_count(values)
         if count < len(rows):
             last = rows[count - 1]
-            following = cursors.encode(
-                "runs",
-                cursors.query_owner(scope.workspace_id, filters.model_dump(mode="json", exclude={"limit", "cursor"})),
-                last.created_at.isoformat(),
-                last.id,
-            )
+            stamp = last.sealed_at if sealed else last.created_at
+            assert stamp is not None
+            following = cursors.encode("runs", owner, stamp.isoformat(), last.id)
         return RunPage(items=values[:count], next_cursor=following)
+
+
+def investigable_runs(workspace_id: str, agent_id: str | None) -> tuple[ColumnElement[bool], ...]:
+    conditions = (
+        RunRow.workspace_id == workspace_id,
+        RunRow.started_at.is_not(None),
+        RunRow.sealed_at.is_not(None),
+        RunRow.status.in_(("completed", "failed", "cancelled")),
+        AgentRow.preset_kind.is_distinct_from("finding"),
+    )
+    return (*conditions, RunRow.agent_id == agent_id) if agent_id is not None else conditions
+
+
+async def summarize_runs(storage: Storage, actor: Principal, workspace_id: str, filters: RunSummaryQuery) -> RunSummary:
+    """One bounded PostgreSQL response: counts over all matches and up to 12 representative groups."""
+    cap = 12
+    async with short_session(storage) as session:
+        scope = await workspace_scope(session, actor, workspace_id, "read")
+        before = filters.sealed_before or datetime.now(UTC)
+        if not timedelta(0) < before - filters.sealed_after <= MAX_READ_WINDOW:
+            raise invalid("sealed_after", "the window must end after it starts and span at most 31 days")
+        priority = case(
+            (RunRow.status == "failed", 0),
+            ((RunRow.status == "completed") & (RunRow.attempts > 1), 1),
+            (RunRow.status == "completed", 2),
+            else_=3,
+        )
+        query = (
+            select(
+                RunRow.id,
+                RunRow.agent_id,
+                AgentRow.name.label("agent_name"),
+                RunRow.agent_revision_id,
+                RunRow.status,
+                RunRow.attempts,
+                priority.label("priority"),
+                func.row_number()
+                .over(
+                    partition_by=(RunRow.agent_id, RunRow.agent_revision_id, priority),
+                    order_by=(RunRow.sealed_at.desc(), RunRow.id.desc()),
+                )
+                .label("sample_rank"),
+            )
+            .join(AgentRow, AgentRow.id == RunRow.agent_id)
+            .where(
+                *investigable_runs(scope.workspace_id, filters.agent_id),
+                RunRow.sealed_at > filters.sealed_after,
+                RunRow.sealed_at <= before,
+            )
+        )
+        if filters.agent_revision_id is not None:
+            query = query.where(RunRow.agent_revision_id == filters.agent_revision_id)
+        if filters.session_ids:
+            query = query.where(RunRow.session_id.in_(filters.session_ids))
+        runs = query.subquery()
+        sample_kind = case({0: "failed", 1: "recovered", 2: "completed", 3: "cancelled"}, value=runs.c.priority)
+        groups = (
+            select(
+                runs.c.agent_id,
+                runs.c.agent_name,
+                runs.c.agent_revision_id,
+                func.count().label("total"),
+                func.count().filter(runs.c.status == "completed").label("completed"),
+                func.count().filter(runs.c.status == "failed").label("failed"),
+                func.count().filter(runs.c.status == "cancelled").label("cancelled"),
+                func.count().filter(runs.c.attempts > 1).label("retried"),
+                func.jsonb_agg(
+                    aggregate_order_by(
+                        func.jsonb_build_object("run_id", runs.c.id, "kind", sample_kind), runs.c.priority
+                    )
+                )
+                .filter(runs.c.sample_rank == 1)
+                .label("samples"),
+            )
+            .group_by(runs.c.agent_id, runs.c.agent_name, runs.c.agent_revision_id)
+            .subquery()
+        )
+        counts = ("total", "completed", "failed", "cancelled", "retried")
+        rows = (
+            (
+                await session.execute(
+                    select(
+                        groups,
+                        func.count().over().label("group_count"),
+                        *(func.sum(groups.c[name]).over().label(f"window_{name}") for name in counts),
+                    )
+                    .order_by(
+                        groups.c.failed.desc(),
+                        groups.c.retried.desc(),
+                        groups.c.total.desc(),
+                        groups.c.agent_id,
+                        groups.c.agent_revision_id.asc().nulls_last(),
+                    )
+                    .limit(cap)
+                )
+            )
+            .mappings()
+            .all()
+        )
+        totals = {name: int(rows[0][f"window_{name}"]) for name in counts} if rows else {}
+        return RunSummary(
+            **totals,
+            omitted_groups=max(0, rows[0].group_count - cap) if rows else 0,
+            groups=[
+                RunSummaryGroup(
+                    agent_id=row.agent_id,
+                    agent_name=row.agent_name,
+                    agent_revision_id=row.agent_revision_id,
+                    samples=[RunSample.model_validate(sample) for sample in row.samples[:3]],
+                    **{name: row[name] for name in counts},
+                )
+                for row in rows
+            ],
+        )
 
 
 async def list_thread_runs(

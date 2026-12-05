@@ -26,6 +26,8 @@ from a13n_service.runs.schemas import (
     MessageAuthors,
     RunPage,
     RunQuery,
+    RunSummary,
+    RunSummaryQuery,
     SessionPage,
     SessionQuery,
     SessionView,
@@ -203,8 +205,17 @@ async def get_inbox_entry(
 
 
 async def list_runs(ctx: ToolContext, *, filters: Annotated[RunQuery, Query()]) -> RunPage:
-    """Find runs by agent, thread, status and time filters; continue with the returned cursor."""
+    """Find Runs by Agent revision, Session/Thread, status or time. Sealed filters sort newest seal first; continue with the cursor."""
     return await listings.list_runs(ctx.runtime.storage, ctx.actor, ctx.workspace_id, filters)
+
+
+async def summarize_runs(ctx: ToolContext, *, filters: Annotated[RunSummaryQuery, Query()]) -> RunSummary:
+    """Start an investigation with status and retry counts for started, ended Runs in (sealed_after, sealed_before].
+
+    Omit sealed_before to use now. Excludes Finding Runs. Returns up to 12 named Agent/revision groups with
+    up to three samples of different outcomes. Use get_run and trace tools to verify what happened in a sample.
+    """
+    return await listings.summarize_runs(ctx.runtime.storage, ctx.actor, ctx.workspace_id, filters)
 
 
 async def get_run(ctx: ToolContext, *, run_id: str) -> content.ContentView[read_views.RunSummary]:
@@ -344,6 +355,7 @@ TOOLS = (
     definition(list_inbox, group="execution", effect="read"),
     definition(get_inbox_entry, group="execution", effect="read"),
     definition(list_runs, group="execution", effect="read"),
+    definition(summarize_runs, group="execution", effect="read"),
     definition(get_run, group="execution", effect="read"),
     definition(list_run_items, group="execution", effect="read"),
     definition(get_run_configuration, group="execution", effect="read"),

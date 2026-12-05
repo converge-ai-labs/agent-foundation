@@ -276,6 +276,7 @@ export function FindingDetail() {
           <MarkdownContent compactLinks text={finding.limitations} />
         </Section>
       )}
+      <Recurrences key={finding.id} findingId={finding.id} />
       {(finding.assessment !== "unreviewed" || finding.assessment_note) && (
         <Section title={t("Reviewer feedback")}>
           <div className={styles.reviewSummary}>
@@ -289,6 +290,83 @@ export function FindingDetail() {
     </DetailPage>
   );
 }
+function Recurrences({ findingId }: { findingId: string }) {
+  const { t } = useTranslation(),
+    client = useClient(),
+    { workspace, basePath } = useWorkspace();
+  const [cursor, setCursor] = useState<string>();
+  const query = useQuery({
+    queryKey: ["finding-recurrences", workspace.id, findingId, cursor],
+    queryFn: ({ signal }) =>
+      client
+        .workspace(workspace.id)
+        .GET("/api/v1/findings/{finding_id}/recurrences", {
+          params: {
+            path: { finding_id: findingId },
+            query: { cursor, limit: 20 },
+          },
+          signal,
+        })
+        .then(data),
+  });
+  if (
+    query.isPending ||
+    (query.isSuccess && !cursor && query.data.items.length === 0)
+  ) {
+    return null;
+  }
+  return (
+    <Section
+      title={t("Recurrences")}
+      description={t("New evidence for the same issue on later runs.")}
+    >
+      <ErrorNotice error={query.error} retry={() => void query.refetch()} />
+      <div className={styles.evidenceList}>
+        {query.data?.items.map((item, index) => (
+          <div key={item.id} className={styles.recurrence}>
+            <div className={styles.automationLine}>
+              <Timestamp value={item.created_at} />
+              <Link
+                className={styles.link}
+                to={`${basePath}/findings?tab=history&analysis=${encodeURIComponent(item.source_analysis_id)}`}
+              >
+                {t("Source analysis")}
+              </Link>
+              {item.reopened && (
+                <StatePill state="active" label={t("Automatically reopened")} />
+              )}
+            </div>
+            {item.note && <MarkdownContent compactLinks text={item.note} />}
+            <Evidence evidence={item.evidence} number={index + 1} />
+          </div>
+        ))}
+      </div>
+      {(cursor || query.data?.next_cursor) && (
+        <div className={styles.automationActions}>
+          {cursor && (
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => setCursor(undefined)}
+            >
+              {t("Newest recurrences")}
+            </Button>
+          )}
+          {query.data?.next_cursor && (
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => setCursor(query.data?.next_cursor ?? undefined)}
+            >
+              {t("Older recurrences")}
+            </Button>
+          )}
+        </div>
+      )}
+    </Section>
+  );
+}
+
 function Evidence({
   evidence,
   number,

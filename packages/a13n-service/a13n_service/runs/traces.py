@@ -21,14 +21,13 @@ from a13n_service.infra.db import Storage, short_session
 from a13n_service.infra.errors import ServiceError, invalid, not_found
 from a13n_service.infra.telemetry import correlation_attributes
 from a13n_service.providers.traces import Span, SpanPage, SpanQuery, TraceBackendType, TraceProvider
+from a13n_service.runs import MAX_READ_WINDOW as MAX_WINDOW
 from a13n_service.runs import trace_reads
 from a13n_service.runs.tables import AttemptRow
 from a13n_service.runs.threads import get_run
 from a13n_service.tenancy.access import workspace_scope
 from a13n_service.tenancy.authorize import Principal, WorkspaceScope
 
-# The widest listing window, and how far back a trace is found by ID; backends keep about a month.
-MAX_WINDOW = timedelta(days=31)
 DEFAULT_WINDOW = timedelta(days=1)
 # An attempt's spans start while it runs; the margin absorbs clock skew between workers and the database.
 CLOCK_SKEW = timedelta(minutes=1)

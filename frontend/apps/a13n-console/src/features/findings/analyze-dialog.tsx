@@ -75,6 +75,7 @@ export function AnalyzeDialog({
     [sessions, setSessions] = useState(new Map<string, string>());
   const [days, setDays] = useState<keyof typeof ranges>("1"),
     [instructions, setInstructions] = useState(""),
+    [attributes, setAttributes] = useState(""),
     [presets, setPresets] = useState<Schema["AnalysisCreate"]["presets"]>([
       "execution",
       "recovery",
@@ -112,11 +113,12 @@ export function AnalyzeDialog({
       : custom
         ? endDate?.toISOString()
         : windowEnd,
-    max_traces: traceId
-      ? 1
-      : scope === "sessions"
-        ? Math.max(10, sessions.size)
-        : 10,
+    attribute: traceId
+      ? undefined
+      : attributes
+          .split("\n")
+          .map((value) => value.trim())
+          .filter(Boolean),
     presets,
     instructions,
   };
@@ -143,9 +145,11 @@ export function AnalyzeDialog({
     (!(mutation.error instanceof ApiError) || mutation.error.status >= 500);
   const changedRequest =
     unconfirmed && JSON.stringify(body) !== JSON.stringify(mutation.variables);
+  const tooManyAttributes = (body.attribute?.length ?? 0) > 8;
   const disabled =
     mutation.isPending ||
     invalidWindow ||
+    tooManyAttributes ||
     (scope === "sessions" && !sessions.size) ||
     (scope === "agent" && !agent) ||
     !presets?.length ||
@@ -153,8 +157,7 @@ export function AnalyzeDialog({
   const checks = presets?.length ?? 0;
   const summary = traceId
     ? t("1 trace · {{checks}} of 3 checks", { checks })
-    : t("Up to {{limit}} traces · {{range}} · {{checks}} of 3 checks", {
-        limit: body.max_traces,
+    : t("{{range}} · {{checks}} of 3 checks", {
         range: t(ranges[days]),
         checks,
       });
@@ -376,6 +379,26 @@ export function AnalyzeDialog({
             ))}
           </div>
         </fieldset>
+        {!traceId && (
+          <DisclosureSection title={t("Trace attributes (optional)")}>
+            <TextAreaField
+              label={t("Trace attributes")}
+              hint={t(
+                "Enter up to eight exact key:value filters, one per line. All filters must match.",
+              )}
+              placeholder={t("order.id:123", { nsSeparator: false })}
+              value={attributes}
+              onChange={setAttributes}
+              disabled={mutation.isPending}
+              rows={2}
+            />
+            {tooManyAttributes && (
+              <p role="alert" className={styles.fieldError}>
+                {t("Too many trace attributes")}
+              </p>
+            )}
+          </DisclosureSection>
+        )}
         <TextAreaField
           label={t("Requirements for this analysis")}
           hint={t(
@@ -397,22 +420,15 @@ export function AnalyzeDialog({
             {!traceId && (
               <li>
                 {t(
-                  "Failure and recovery checks prioritize traces with errors. Findings still need your review.",
+                  "The analyst focuses on this window and may compare it with earlier runs.",
                 )}
               </li>
             )}
             <li>
               {t(
-                "Previous findings and reviews for the same agent version help avoid duplicates. Context may be shortened.",
+                "The analyst checks current reviews before reporting a new issue or recurrence.",
               )}
             </li>
-            {!traceId && (
-              <li>
-                {t(
-                  "Each analysis scans up to 100 traces and selects up to 20.",
-                )}
-              </li>
-            )}
           </ul>
         </DisclosureSection>
       </form>

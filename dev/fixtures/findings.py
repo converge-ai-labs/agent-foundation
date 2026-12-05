@@ -1,7 +1,7 @@
 """Fictional Findings scenarios and a deterministic analyst for the local scripted model.
 
-The analyst reads the selected real traces before submitting through the Finding Agent's platform tools. It
-recognizes only these explicit preview markers; other local traces receive no canned diagnosis.
+The analyst discovers and reads real traces in the accepted scope before submitting through platform tools.
+It diagnoses only explicit preview markers.
 """
 
 from __future__ import annotations
@@ -10,6 +10,7 @@ import json
 from typing import Any
 
 # The platform tools of the trace reads and the finding submission, named after their operation IDs.
+LIST_TRACES = "list_traces"
 READ_TRACE = "get_trace"
 READ_SPANS = "list_trace_spans"
 SUBMIT = "create_finding"
@@ -45,7 +46,7 @@ EXAMPLES = {
 }
 
 
-def selection(prompt: str) -> dict | None:
+def analysis_task(prompt: str) -> dict | None:
     """Find the typed production task among prepended Service context and user content."""
     decoder = json.JSONDecoder()
     for offset, char in enumerate(prompt):
@@ -55,17 +56,13 @@ def selection(prompt: str) -> dict | None:
             value, _ = decoder.raw_decode(prompt[offset:])
         except ValueError:
             continue
-        if (
-            isinstance(value, dict)
-            and value.get("kind") == "finding_analysis"
-            and isinstance(value.get("targets"), list)
-        ):
+        if isinstance(value, dict) and value.get("kind") == "finding_analysis" and isinstance(value.get("scope"), dict):
             return value
     return None
 
 
 def steps(messages: list[dict], prompt: str) -> list[tuple[str, dict]]:
-    task = selection(prompt)
+    task = analysis_task(prompt)
     if task is None:
         return []
     # Match native tool results to their actual calls, not HTTP envelopes or invented handles.
@@ -88,7 +85,7 @@ def steps(messages: list[dict], prompt: str) -> list[tuple[str, dict]]:
         plan.append((name, arguments))
         return results.get((name, json.dumps(arguments, sort_keys=True)))
 
-    def content(reference: str) -> str | None:
+    def content(reference: str | None) -> str | None:
         fragments = []
         while reference:
             result = read("read_content", {"reference": reference})
@@ -102,8 +99,24 @@ def steps(messages: list[dict], prompt: str) -> list[tuple[str, dict]]:
         return "".join(fragments)
 
     # Stop at the first unanswered call. Discovered steps extend a stable completed prefix.
-    for target in task["targets"]:
-        trace_id = target["trace_id"]
+    scope = task["scope"]
+    if trace_id := scope.get("trace_id"):
+        trace_ids = [trace_id]
+    else:
+        # Preview fixture: take one bounded page per scope; only explicit fixture markers get a diagnosis.
+        filters = {
+            name: scope[name]
+            for name in ("agent_id", "attribute", "started_after", "started_before")
+            if scope.get(name)
+        }
+        trace_ids = []
+        for session_id in scope.get("session_ids") or [None]:
+            page = read(LIST_TRACES, {**filters, **({"session_id": session_id} if session_id else {}), "limit": 20})
+            if page is None:
+                return plan
+            trace_ids.extend(item["trace_id"] for item in page.get("items", []))
+
+    for trace_id in dict.fromkeys(trace_ids):
         root = read(READ_TRACE, {"trace_id": trace_id})
         if root is None:
             return plan
@@ -113,6 +126,19 @@ def steps(messages: list[dict], prompt: str) -> list[tuple[str, dict]]:
         text = content(reference)
         if text is None:
             return plan
+        try:
+            span = json.loads(text)
+        except ValueError:
+            continue
+        attributes = span.get("attributes") if isinstance(span, dict) else None
+        if not isinstance(attributes, dict):
+            continue
+        metadata = "a13n.observation.metadata."
+        run_id = attributes.get(f"{metadata}service_run_id")
+        agent_id = attributes.get(f"{metadata}agent_id")
+        revision_id = attributes.get(f"{metadata}agent_revision_id")
+        if not all(isinstance(value, str) and value for value in (run_id, agent_id, revision_id)):
+            continue
         span_ids = [root["summary"]["id"]]
         cursor = None
         while True:
@@ -142,8 +168,9 @@ def steps(messages: list[dict], prompt: str) -> list[tuple[str, dict]]:
                 continue
             finding: dict[str, Any] = {
                 **{name: example[name] for name in ("title", "category", "severity", "explanation", "suggestion")},
-                **{name: target[name] for name in ("agent_id", "agent_revision_id")},
-                "evidence": [{"trace_id": trace_id, "run_id": target["run_id"], "span_ids": span_ids}],
+                "agent_id": agent_id,
+                "agent_revision_id": revision_id,
+                "evidence": [{"trace_id": trace_id, "run_id": run_id, "span_ids": span_ids}],
                 "limitations": "Fictional local scripted example; one execution is cited. This deterministic preview is not a model-quality benchmark.",
                 "source_key": f"{task['analysis_id']}:{trace_id}:{key}",
             }

@@ -27,6 +27,7 @@ import { ErrorNotice, Loading, Timestamp } from "../../shared/feedback";
 import { Page, useTabParam } from "../../shared/page";
 import { RefreshButton } from "../../shared/time-range";
 import { AnalyzeDialog } from "./analyze-dialog";
+import { AutomaticAnalysis } from "./automation";
 import { ActiveAnalyses, AnalysisHistory } from "./history";
 import {
   assessmentLabels,
@@ -112,6 +113,7 @@ export function FindingsPage() {
       )}
       actions={start}
     >
+      <AutomaticAnalysis key={workspace.id} canEdit={canStart} />
       <ActiveAnalyses />
       <Tabs
         value={tab}

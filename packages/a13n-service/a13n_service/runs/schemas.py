@@ -2,7 +2,7 @@
 
 import hashlib
 import json
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Annotated, Literal, Self
 from urllib.parse import urlsplit
@@ -32,6 +32,7 @@ from a13n_service.infra.reads import ReadView, UnavailableConfiguration, tool_re
 from a13n_service.resources.agents.schemas import AgentConfig, AgentOverride, AgentRevision
 from a13n_service.resources.connections.headers import normalize_headers
 from a13n_service.resources.memories.schemas import MemoryMount, MemoryMounts, SessionMemorySettings
+from a13n_service.runs import MAX_READ_WINDOW
 from a13n_service.runs.browsers.schemas import BrowserBinding
 from a13n_service.runs.display import Item
 from a13n_service.runs.environments.schemas import (
@@ -722,7 +723,7 @@ class RunView(BaseModel):
 
 
 class RunQuery(_Frozen):
-    """Workspace execution search; timestamps bound creation time, newest first."""
+    """Workspace execution search, newest first by seal time with sealed bounds, otherwise by creation time."""
 
     text_query: str | None = Field(
         default=None, max_length=1024, description="All search terms must match one run's retained user/assistant text"
@@ -734,6 +735,9 @@ class RunQuery(_Frozen):
     status: Literal["accepted", "running", "waiting", "completed", "failed", "cancelled"] | None = None
     created_after: AwareDatetime | None = None
     created_before: AwareDatetime | None = None
+    sealed_after: AwareDatetime | None = Field(default=None, description="Exclusive lower bound on Run seal time.")
+    sealed_before: AwareDatetime | None = Field(default=None, description="Inclusive upper bound on Run seal time.")
+    agent_revision_id: ObjectId | None = None
     limit: PageLimit = 50
     cursor: str | None = None
 
@@ -745,7 +749,51 @@ class RunQuery(_Frozen):
             and self.created_after >= self.created_before
         ):
             raise ValueError("created_after must precede created_before")
+        if self.sealed_after is not None and self.sealed_before is not None and self.sealed_after >= self.sealed_before:
+            raise ValueError("sealed_after must precede sealed_before")
         return self
+
+
+class RunSummaryQuery(_Frozen):
+    sealed_after: AwareDatetime = Field(description="Exclusive lower bound on Run seal time.")
+    sealed_before: AwareDatetime | None = Field(default=None, description="Inclusive upper bound; defaults to now.")
+    agent_id: ObjectId | None = None
+    agent_revision_id: ObjectId | None = None
+    session_ids: list[ObjectId] = Field(default_factory=list, max_length=20)
+
+    @model_validator(mode="after")
+    def ordered_time_range(self) -> Self:
+        if (
+            self.sealed_before is not None
+            and not timedelta(0) < self.sealed_before - self.sealed_after <= MAX_READ_WINDOW
+        ):
+            raise ValueError("the window must end after it starts and span at most 31 days")
+        return self
+
+
+class RunCounts(BaseModel):
+    total: int = 0
+    completed: int = 0
+    failed: int = 0
+    cancelled: int = 0
+    retried: int = 0
+
+
+class RunSample(BaseModel):
+    run_id: str
+    kind: Literal["failed", "recovered", "completed", "cancelled"]
+
+
+class RunSummaryGroup(RunCounts):
+    agent_id: str
+    agent_name: str
+    agent_revision_id: str | None
+    samples: list[RunSample] = Field(max_length=3)
+
+
+class RunSummary(RunCounts):
+    groups: list[RunSummaryGroup]
+    omitted_groups: int
 
 
 class RunInputPreview(BaseModel):

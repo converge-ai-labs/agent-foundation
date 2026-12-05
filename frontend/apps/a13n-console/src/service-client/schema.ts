@@ -2342,6 +2342,90 @@ export interface paths {
     patch?: never;
     trace?: never;
   };
+  "/api/v1/finding-analyses/{analysis_id}": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Get Finding Analysis
+     * @description Read analysis scope, focus window, Run status and evidence counts.
+     */
+    get: operations["get_finding_analysis"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/finding-automation": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Get Finding Automation
+     * @description Read the workspace investigation policy and its configuration ETag.
+     */
+    get: operations["get_finding_automation"];
+    /**
+     * Configure Finding Automation
+     * @description Replace the policy under If-Match and delegate execution within the editor's current workspace authority.
+     */
+    put: operations["configure_finding_automation"];
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/finding-automation/run": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    get?: never;
+    put?: never;
+    /**
+     * Run Finding Automation
+     * @description Check the saved policy now. A quiet window does not create an analysis Run.
+     */
+    post: operations["run_finding_automation"];
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/finding-automation/status": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Get Finding Automation Status
+     * @description Read the next check, completed watermark and latest automated analysis without changing the policy ETag.
+     */
+    get: operations["get_finding_automation_status"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
   "/api/v1/findings": {
     parameters: {
       query?: never;
@@ -2380,6 +2464,26 @@ export interface paths {
     head?: never;
     /** Update Finding */
     patch: operations["update_finding"];
+    trace?: never;
+  };
+  "/api/v1/findings/{finding_id}/recurrences": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * List Finding Recurrences
+     * @description List independently verified subsequent Runs for a Finding, newest first.
+     */
+    get: operations["list_finding_recurrences"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
     trace?: never;
   };
   "/api/v1/invitations/{invitation_id}/accept": {
@@ -3680,6 +3784,26 @@ export interface paths {
     };
     /** List Runs */
     get: operations["list_runs"];
+    put?: never;
+    post?: never;
+    delete?: never;
+    options?: never;
+    head?: never;
+    patch?: never;
+    trace?: never;
+  };
+  "/api/v1/runs/summary": {
+    parameters: {
+      query?: never;
+      header?: never;
+      path?: never;
+      cookie?: never;
+    };
+    /**
+     * Summarize Runs
+     * @description Summarize started, ended non-Finding Runs by Agent revision in a seal-time window.
+     */
+    get: operations["summarize_runs"];
     put?: never;
     post?: never;
     delete?: never;
@@ -6534,6 +6658,8 @@ export interface components {
     Analysis: {
       /** Agent Id */
       agent_id: string | null;
+      /** Auto Reopen */
+      auto_reopen: boolean;
       /** Cited Trace Count */
       cited_trace_count: number;
       /**
@@ -6543,23 +6669,32 @@ export interface components {
       created_at: string;
       /** Finding Count */
       finding_count: number;
+      /** Focus After */
+      focus_after: string | null;
+      /** Focus Before */
+      focus_before: string | null;
       /** Id */
       id: string;
+      /** Instructions */
+      instructions: string;
+      /** Presets */
+      presets: components["schemas"]["Preset"][];
+      /** Previous Analysis Id */
+      previous_analysis_id: string | null;
       /** Read Trace Ids */
       read_trace_ids: string[];
+      /** Recurrence Count */
+      recurrence_count: number;
       /** Run Id */
       run_id: string;
       /** Run Status */
       run_status: string;
-      /** Selected Traces */
-      selected_traces: components["schemas"]["SelectedTrace"][];
-      selection: components["schemas"]["AnalysisCreate"];
-      /** Selection Truncated */
-      selection_truncated: boolean;
+      scope: components["schemas"]["AnalysisScope"];
       /** Session Id */
       session_id: string;
       /** Thread Id */
       thread_id: string;
+      trigger: components["schemas"]["AnalysisTrigger"];
     };
     /** AnalysisCreate */
     AnalysisCreate: {
@@ -6567,7 +6702,7 @@ export interface components {
       agent_id?: string | null;
       /**
        * Attribute
-       * @description Root-span key:value selectors matching the trace listing rules, combined with AND. With agent_id, searches the Agent's newest 100 ended Runs in the window.
+       * @description Exact key:value selectors on trace roots, combined with AND.
        */
       attribute?: string[];
       /**
@@ -6575,11 +6710,6 @@ export interface components {
        * @default
        */
       instructions?: string;
-      /**
-       * Max Traces
-       * @default 10
-       */
-      max_traces?: number;
       /** Presets */
       presets?: components["schemas"]["Preset"][];
       /** Session Ids */
@@ -6598,6 +6728,26 @@ export interface components {
       /** Next Cursor */
       next_cursor: string | null;
     };
+    /** AnalysisScope */
+    AnalysisScope: {
+      /** Agent Id */
+      agent_id?: string | null;
+      /**
+       * Attribute
+       * @description Exact key:value selectors on trace roots, combined with AND.
+       */
+      attribute?: string[];
+      /** Session Ids */
+      session_ids?: string[];
+      /** Started After */
+      started_after?: string | null;
+      /** Started Before */
+      started_before?: string | null;
+      /** Trace Id */
+      trace_id?: string | null;
+    };
+    /** @enum {string} */
+    AnalysisTrigger: "manual" | "scheduled" | "run_now";
     /** AnyChangeTrigger */
     AnyChangeTrigger: {
       /**
@@ -7047,6 +7197,74 @@ export interface components {
        */
       exclude_platform?: boolean;
     };
+    /** AutomationConfig */
+    AutomationConfig: {
+      /** Agent Id */
+      agent_id?: string | null;
+      /**
+       * Auto Reopen
+       * @default true
+       */
+      auto_reopen?: boolean;
+      /** @default 86400 */
+      cadence_seconds?: components["schemas"]["Cadence"];
+      /**
+       * Enabled
+       * @default false
+       */
+      enabled?: boolean;
+      /** Id */
+      id: string;
+      /**
+       * Instructions
+       * @default
+       */
+      instructions?: string;
+      /** Presets */
+      presets?: components["schemas"]["Preset"][];
+      /** Version */
+      version: number;
+    };
+    /** AutomationDispatch */
+    AutomationDispatch: {
+      analysis: components["schemas"]["Analysis"] | null;
+      outcome: components["schemas"]["DispatchOutcome"];
+    };
+    /** AutomationPolicy */
+    AutomationPolicy: {
+      /** Agent Id */
+      agent_id?: string | null;
+      /**
+       * Auto Reopen
+       * @default true
+       */
+      auto_reopen?: boolean;
+      /** @default 86400 */
+      cadence_seconds?: components["schemas"]["Cadence"];
+      /**
+       * Enabled
+       * @default false
+       */
+      enabled?: boolean;
+      /**
+       * Instructions
+       * @default
+       */
+      instructions?: string;
+      /** Presets */
+      presets?: components["schemas"]["Preset"][];
+    };
+    /** AutomationStatus */
+    AutomationStatus: {
+      last_analysis: components["schemas"]["Analysis"] | null;
+      last_dispatch_outcome: components["schemas"]["DispatchOutcome"] | null;
+      /** Last Successful Analysis Id */
+      last_successful_analysis_id: string | null;
+      /** Next Due At */
+      next_due_at: string | null;
+      /** Watermark */
+      watermark: string | null;
+    };
     /**
      * BackgroundCompactionPolicy
      * @description Host-selected overlap policy, separate from the common compaction trigger.
@@ -7317,6 +7535,8 @@ export interface components {
       /** Next Cursor */
       next_cursor?: string | null;
     };
+    /** @enum {integer} */
+    Cadence: 3600 | 21600 | 86400 | 604800;
     CallResult:
       components["schemas"]["Returned"] | components["schemas"]["Failed"];
     /** CallbackOutcome */
@@ -9068,6 +9288,13 @@ export interface components {
       /** Truncated */
       truncated: boolean;
     };
+    /** @enum {string} */
+    DispatchOutcome:
+      | "admitted"
+      | "no_new_runs"
+      | "trace_unavailable"
+      | "authority_invalid"
+      | "admission_failed";
     /** DisplaySize */
     DisplaySize: {
       /** Height */
@@ -10261,6 +10488,8 @@ export interface components {
       category: components["schemas"]["Category"];
       /** Closed */
       closed: boolean;
+      /** Closed At */
+      closed_at?: string | null;
       /**
        * Created At
        * Format: date-time
@@ -10337,6 +10566,25 @@ export interface components {
       items: components["schemas"]["Finding"][];
       /** Next Cursor */
       next_cursor: string | null;
+    };
+    /** FindingRecurrence */
+    FindingRecurrence: {
+      /**
+       * Created At
+       * Format: date-time
+       */
+      created_at: string;
+      evidence: components["schemas"]["Evidence"];
+      /** Finding Id */
+      finding_id: string;
+      /** Id */
+      id: string;
+      /** Note */
+      note: string;
+      /** Reopened */
+      reopened: boolean;
+      /** Source Analysis Id */
+      source_analysis_id: string;
     };
     /** FindingUpdate */
     FindingUpdate: {
@@ -10996,7 +11244,7 @@ export interface components {
       next_after?: number | null;
       /** Next Before */
       next_before?: number | null;
-      run: components["schemas"]["RunSummary"];
+      run: components["schemas"]["a13n_service__runs__read_views__RunSummary"];
       /**
        * View
        * @enum {string}
@@ -14062,6 +14310,13 @@ export interface components {
       /** Environment Id */
       environment_id: string;
     };
+    /** RecurrencePage */
+    RecurrencePage: {
+      /** Items */
+      items: components["schemas"]["FindingRecurrence"][];
+      /** Next Cursor */
+      next_cursor: string | null;
+    };
     /** Registered */
     Registered: {
       client: components["schemas"]["ClientEnvironment"];
@@ -14617,96 +14872,54 @@ export interface components {
       /** Next Cursor */
       next_cursor: string | null;
     };
+    /** RunSample */
+    RunSample: {
+      /**
+       * Kind
+       * @enum {string}
+       */
+      kind: "failed" | "recovered" | "completed" | "cancelled";
+      /** Run Id */
+      run_id: string;
+    };
     /** @enum {string} */
     RunStatus:
       "accepted" | "running" | "waiting" | "completed" | "failed" | "cancelled";
-    /** RunSummary */
-    RunSummary: {
+    /** RunSummaryGroup */
+    RunSummaryGroup: {
       /** Agent Id */
       agent_id: string;
       /** Agent Name */
-      agent_name: string | null;
+      agent_name: string;
       /** Agent Revision Id */
       agent_revision_id: string | null;
-      /** App Id */
-      readonly app_id?: string | null;
-      /** Attempts */
-      attempts: number;
       /**
-       * Created At
-       * Format: date-time
+       * Cancelled
+       * @default 0
        */
-      created_at: string;
-      /** Current Attempt Id */
-      current_attempt_id: string | null;
-      failure: components["schemas"]["FailureSummary"] | null;
-      /** Id */
-      id: string;
-      input: components["schemas"]["Preview"];
+      cancelled?: number;
       /**
-       * Lineage
-       * @enum {string}
+       * Completed
+       * @default 0
        */
-      lineage: "root" | "continue" | "fork";
-      /** Max Attempts */
-      max_attempts: number;
+      completed?: number;
       /**
-       * Omitted Sections
-       * @default [
-       *       "input",
-       *       "output",
-       *       "resume",
-       *       "pending",
-       *       "options",
-       *       "environment_mounts",
-       *       "memory_mounts",
-       *       "usage_at_seal",
-       *       "labels"
-       *     ]
+       * Failed
+       * @default 0
        */
-      omitted_sections?: string[];
-      output: components["schemas"]["Preview"];
-      /** Parent Run Id */
-      parent_run_id: string | null;
-      /** Principal Id */
-      principal_id: string;
+      failed?: number;
       /**
-       * Revision Selection
-       * @enum {string}
+       * Retried
+       * @default 0
        */
-      revision_selection: "pinned" | "default" | "inherited" | "snapshot";
-      schedule_origin?: components["schemas"]["ScheduleOrigin"] | null;
-      /** Sealed At */
-      sealed_at: string | null;
-      /** Session Id */
-      session_id: string;
-      /** Source Entry Id */
-      source_entry_id: string | null;
-      /** Started At */
-      started_at: string | null;
-      status: components["schemas"]["RunStatus"];
-      /** Thread Id */
-      thread_id: string;
-      trigger: components["schemas"]["Trigger"];
-      /** Trigger App Id */
-      readonly trigger_app_id?: string | null;
+      retried?: number;
+      /** Samples */
+      samples: components["schemas"]["RunSample"][];
       /**
-       * Updated At
-       * Format: date-time
+       * Total
+       * @default 0
        */
-      updated_at: string;
-      usage: components["schemas"]["Preview"];
-      /** Version */
-      version: number;
-      /**
-       * View
-       * @default compact
-       * @constant
-       */
-      view?: "compact";
-      wait_reason: components["schemas"]["WaitReason"] | null;
-      /** Workspace Id */
-      workspace_id: string;
+      total?: number;
     };
     /** RunUsage */
     RunUsage: {
@@ -15120,15 +15333,6 @@ export interface components {
       updated_at: string | null;
       /** Url */
       url: string;
-    };
-    /** SelectedTrace */
-    SelectedTrace: {
-      /** Run Id */
-      run_id: string;
-      /** Session Id */
-      session_id?: string | null;
-      /** Trace Id */
-      trace_id: string;
     };
     /** Selection */
     Selection: {
@@ -17598,6 +17802,126 @@ export interface components {
       viewer_id?: string | null;
       /** Websocket Url */
       websocket_url: string;
+    };
+    /** RunSummary */
+    a13n_service__runs__read_views__RunSummary: {
+      /** Agent Id */
+      agent_id: string;
+      /** Agent Name */
+      agent_name: string | null;
+      /** Agent Revision Id */
+      agent_revision_id: string | null;
+      /** App Id */
+      readonly app_id?: string | null;
+      /** Attempts */
+      attempts: number;
+      /**
+       * Created At
+       * Format: date-time
+       */
+      created_at: string;
+      /** Current Attempt Id */
+      current_attempt_id: string | null;
+      failure: components["schemas"]["FailureSummary"] | null;
+      /** Id */
+      id: string;
+      input: components["schemas"]["Preview"];
+      /**
+       * Lineage
+       * @enum {string}
+       */
+      lineage: "root" | "continue" | "fork";
+      /** Max Attempts */
+      max_attempts: number;
+      /**
+       * Omitted Sections
+       * @default [
+       *       "input",
+       *       "output",
+       *       "resume",
+       *       "pending",
+       *       "options",
+       *       "environment_mounts",
+       *       "memory_mounts",
+       *       "usage_at_seal",
+       *       "labels"
+       *     ]
+       */
+      omitted_sections?: string[];
+      output: components["schemas"]["Preview"];
+      /** Parent Run Id */
+      parent_run_id: string | null;
+      /** Principal Id */
+      principal_id: string;
+      /**
+       * Revision Selection
+       * @enum {string}
+       */
+      revision_selection: "pinned" | "default" | "inherited" | "snapshot";
+      schedule_origin?: components["schemas"]["ScheduleOrigin"] | null;
+      /** Sealed At */
+      sealed_at: string | null;
+      /** Session Id */
+      session_id: string;
+      /** Source Entry Id */
+      source_entry_id: string | null;
+      /** Started At */
+      started_at: string | null;
+      status: components["schemas"]["RunStatus"];
+      /** Thread Id */
+      thread_id: string;
+      trigger: components["schemas"]["Trigger"];
+      /** Trigger App Id */
+      readonly trigger_app_id?: string | null;
+      /**
+       * Updated At
+       * Format: date-time
+       */
+      updated_at: string;
+      usage: components["schemas"]["Preview"];
+      /** Version */
+      version: number;
+      /**
+       * View
+       * @default compact
+       * @constant
+       */
+      view?: "compact";
+      wait_reason: components["schemas"]["WaitReason"] | null;
+      /** Workspace Id */
+      workspace_id: string;
+    };
+    /** RunSummary */
+    a13n_service__runs__schemas__RunSummary: {
+      /**
+       * Cancelled
+       * @default 0
+       */
+      cancelled?: number;
+      /**
+       * Completed
+       * @default 0
+       */
+      completed?: number;
+      /**
+       * Failed
+       * @default 0
+       */
+      failed?: number;
+      /** Groups */
+      groups: components["schemas"]["RunSummaryGroup"][];
+      /** Omitted Groups */
+      omitted_groups: number;
+      /**
+       * Retried
+       * @default 0
+       */
+      retried?: number;
+      /**
+       * Total
+       * @default 0
+       */
+      total?: number;
     };
   };
   responses: {
@@ -22496,6 +22820,140 @@ export interface operations {
       default: components["responses"]["Error"];
     };
   };
+  get_finding_analysis: {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden. */
+        "X-Workspace-ID"?: string | null;
+      };
+      path: {
+        analysis_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["Analysis"];
+        };
+      };
+      400: components["responses"]["Error"];
+      default: components["responses"]["Error"];
+    };
+  };
+  get_finding_automation: {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden. */
+        "X-Workspace-ID"?: string | null;
+      };
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["AutomationConfig"];
+        };
+      };
+      400: components["responses"]["Error"];
+      default: components["responses"]["Error"];
+    };
+  };
+  configure_finding_automation: {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description The resource's ETag: `"{id}:{version}"` of its current view, `"{key}:{version}"` for a model */
+        "If-Match"?: string | null;
+        /** @description The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden. */
+        "X-Workspace-ID"?: string | null;
+      };
+      path?: never;
+      cookie?: never;
+    };
+    requestBody: {
+      content: {
+        "application/json": components["schemas"]["AutomationPolicy"];
+      };
+    };
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["AutomationConfig"];
+        };
+      };
+      400: components["responses"]["Error"];
+      default: components["responses"]["Error"];
+    };
+  };
+  run_finding_automation: {
+    parameters: {
+      query?: never;
+      header: {
+        "Idempotency-Key": string;
+        /** @description The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden. */
+        "X-Workspace-ID"?: string | null;
+      };
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["AutomationDispatch"];
+        };
+      };
+      400: components["responses"]["Error"];
+      default: components["responses"]["Error"];
+    };
+  };
+  get_finding_automation_status: {
+    parameters: {
+      query?: never;
+      header?: {
+        /** @description The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden. */
+        "X-Workspace-ID"?: string | null;
+      };
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["AutomationStatus"];
+        };
+      };
+      400: components["responses"]["Error"];
+      default: components["responses"]["Error"];
+    };
+  };
   list_findings: {
     parameters: {
       query?: {
@@ -22612,6 +23070,36 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["Finding"];
+        };
+      };
+      400: components["responses"]["Error"];
+      default: components["responses"]["Error"];
+    };
+  };
+  list_finding_recurrences: {
+    parameters: {
+      query?: {
+        limit?: number;
+        cursor?: string | null;
+      };
+      header?: {
+        /** @description The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden. */
+        "X-Workspace-ID"?: string | null;
+      };
+      path: {
+        finding_id: string;
+      };
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["RecurrencePage"];
         };
       };
       400: components["responses"]["Error"];
@@ -25740,6 +26228,11 @@ export interface operations {
           | null;
         created_after?: string | null;
         created_before?: string | null;
+        /** @description Exclusive lower bound on Run seal time. */
+        sealed_after?: string | null;
+        /** @description Inclusive upper bound on Run seal time. */
+        sealed_before?: string | null;
+        agent_revision_id?: string | null;
         limit?: number;
         cursor?: string | null;
       };
@@ -25759,6 +26252,39 @@ export interface operations {
         };
         content: {
           "application/json": components["schemas"]["RunPage"];
+        };
+      };
+      400: components["responses"]["Error"];
+      default: components["responses"]["Error"];
+    };
+  };
+  summarize_runs: {
+    parameters: {
+      query: {
+        /** @description Exclusive lower bound on Run seal time. */
+        sealed_after: string;
+        /** @description Inclusive upper bound; defaults to now. */
+        sealed_before?: string | null;
+        agent_id?: string | null;
+        agent_revision_id?: string | null;
+        session_ids?: string[];
+      };
+      header?: {
+        /** @description The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden. */
+        "X-Workspace-ID"?: string | null;
+      };
+      path?: never;
+      cookie?: never;
+    };
+    requestBody?: never;
+    responses: {
+      /** @description Successful Response */
+      200: {
+        headers: {
+          [name: string]: unknown;
+        };
+        content: {
+          "application/json": components["schemas"]["a13n_service__runs__schemas__RunSummary"];
         };
       };
       400: components["responses"]["Error"];
@@ -25812,7 +26338,7 @@ export interface operations {
         content: {
           "application/json":
             | components["schemas"]["RunView"]
-            | components["schemas"]["RunSummary"]
+            | components["schemas"]["a13n_service__runs__read_views__RunSummary"]
             | components["schemas"]["TextRead"];
         };
       };

@@ -1,4 +1,4 @@
-"""Bounded finding submissions and on-demand analysis commands."""
+"""Finding evidence, analysis scope, and the recurring investigation policy."""
 
 from datetime import datetime
 from typing import Annotated, Literal, Self
@@ -21,6 +21,18 @@ type Category = Literal[
 type Severity = Literal["critical", "warning", "suggestion"]
 type Assessment = Literal["unreviewed", "confirmed", "expected", "insufficient", "false_positive"]
 type Preset = Literal["execution", "recovery", "answer"]
+type AnalysisTrigger = Literal["manual", "scheduled", "run_now"]
+type Cadence = Literal[3600, 21600, 86400, 604800]
+type DispatchOutcome = Literal["admitted", "no_new_runs", "trace_unavailable", "authority_invalid", "admission_failed"]
+type ReopenSkippedReason = Literal[
+    "already_recorded",
+    "automatic_reopen_disabled",
+    "not_closed",
+    "not_confirmed",
+    "unknown_close_time",
+    "evidence_predates_close",
+]
+DEFAULT_PRESETS: tuple[Preset, ...] = ("execution", "recovery", "answer")
 TraceId = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{32}$")]
 SpanId = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{16}$")]
 
@@ -79,6 +91,7 @@ class Finding(FindingCreate):
     assessment: Assessment
     assessment_note: str
     closed: bool
+    closed_at: datetime | None = None
     version: int
     created_at: datetime
     updated_at: datetime
@@ -89,29 +102,21 @@ class FindingPage(BaseModel):
     next_cursor: str | None
 
 
-class AnalysisCreate(_Input):
-    instructions: str = Field(default="", max_length=8192, exclude_if=lambda value: not value)
+class AnalysisScope(_Input):
     agent_id: ObjectId | None = None
     session_ids: list[ObjectId] = Field(default_factory=list, max_length=20, exclude_if=lambda value: not value)
     attribute: list[str] = Field(
         default_factory=list,
         max_length=8,
         exclude_if=lambda value: not value,
-        description=(
-            "Root-span key:value selectors matching the trace listing rules, combined with AND. "
-            "With agent_id, searches the Agent's newest 100 ended Runs in the window."
-        ),
+        description="Exact key:value selectors on trace roots, combined with AND.",
     )
     trace_id: TraceId | None = None
     started_after: AwareDatetime | None = None
     started_before: AwareDatetime | None = None
-    presets: list[Preset] = Field(
-        default_factory=lambda: list[Preset](("execution", "recovery", "answer")), min_length=1, max_length=3
-    )
-    max_traces: int = Field(default=10, ge=1, le=20)
 
     @model_validator(mode="after")
-    def selection(self) -> Self:
+    def validate_scope(self) -> Self:
         if self.trace_id is not None and (self.started_after is not None or self.started_before is not None):
             raise ValueError("Choose one trace or a time range")
         if self.trace_id is not None and self.attribute:
@@ -121,17 +126,22 @@ class AnalysisCreate(_Input):
                 raise ValueError("Choose sessions, one Agent or one trace")
             if len(set(self.session_ids)) != len(self.session_ids):
                 raise ValueError("Sessions must be unique")
-            if len(self.session_ids) > self.max_traces:
-                raise ValueError("Trace limit must cover every selected session")
+        return self
+
+
+class InvestigationOptions(_Input):
+    presets: list[Preset] = Field(default_factory=lambda: list(DEFAULT_PRESETS), min_length=1, max_length=3)
+    instructions: str = Field(default="", max_length=8192, exclude_if=lambda value: not value)
+
+    @model_validator(mode="after")
+    def unique_presets(self) -> Self:
         if len(self.presets) != len(set(self.presets)):
             raise ValueError("Presets must be unique")
         return self
 
 
-class SelectedTrace(_Input):
-    session_id: ObjectId | None = Field(default=None, exclude_if=lambda value: value is None)
-    trace_id: TraceId
-    run_id: ObjectId
+class AnalysisCreate(AnalysisScope, InvestigationOptions):
+    pass
 
 
 class Analysis(BaseModel):
@@ -142,11 +152,17 @@ class Analysis(BaseModel):
     thread_id: str
     run_id: str
     run_status: str
-    selection: AnalysisCreate
-    selected_traces: list[SelectedTrace] = Field(min_length=1, max_length=20)
-    selection_truncated: bool
+    scope: AnalysisScope
+    presets: list[Preset]
+    instructions: str
+    trigger: AnalysisTrigger
+    focus_after: datetime | None
+    focus_before: datetime | None
+    previous_analysis_id: str | None
+    auto_reopen: bool
     read_trace_ids: list[str]
     finding_count: int
+    recurrence_count: int
     cited_trace_count: int
     created_at: datetime
 
@@ -154,3 +170,50 @@ class Analysis(BaseModel):
 class AnalysisPage(BaseModel):
     items: list[Analysis]
     next_cursor: str | None
+
+
+class FindingRecurrence(BaseModel):
+    id: str
+    finding_id: str
+    source_analysis_id: str
+    evidence: Evidence
+    note: str
+    reopened: bool
+    created_at: datetime
+
+
+class RecurrenceResult(BaseModel):
+    recurrence: FindingRecurrence
+    created: bool
+    reopened: bool
+    reopen_skipped_reason: ReopenSkippedReason | None = None
+
+
+class RecurrencePage(BaseModel):
+    items: list[FindingRecurrence]
+    next_cursor: str | None
+
+
+class AutomationPolicy(InvestigationOptions):
+    enabled: bool = False
+    cadence_seconds: Cadence = 86400
+    auto_reopen: bool = True
+    agent_id: ObjectId | None = None
+
+
+class AutomationConfig(AutomationPolicy):
+    id: str
+    version: int
+
+
+class AutomationStatus(BaseModel):
+    next_due_at: datetime | None
+    watermark: datetime | None
+    last_analysis: Analysis | None
+    last_successful_analysis_id: str | None
+    last_dispatch_outcome: DispatchOutcome | None
+
+
+class AutomationDispatch(BaseModel):
+    outcome: DispatchOutcome
+    analysis: Analysis | None

@@ -17,6 +17,8 @@ NOT_OBJECT_KEYED = {
     "browser_tabs",
     "browser_selections",
     "thread_browsers",
+    "finding_automation",
+    "finding_dispatches",
     "memory_file_revisions",
     "memory_file_stores",
     "memory_record_sources",
@@ -76,6 +78,12 @@ def test_rows_have_object_ids_unless_keyed_by_another_owner() -> None:
     assert [column.name for column in metadata.tables["browser_selections"].primary_key.columns] == [
         "browser_id",
         "thread_id",
+    ]
+    assert list(metadata.tables["finding_automation"].primary_key.columns.keys()) == ["workspace_id"]
+    assert list(metadata.tables["finding_dispatches"].primary_key.columns.keys()) == [
+        "workspace_id",
+        "principal_id",
+        "request_key",
     ]
     assert [column.name for column in metadata.tables["model_dispatches"].primary_key.columns] == ["call_id"]
     assert [column.name for column in metadata.tables["thread_codeact"].primary_key.columns] == ["thread_id"]

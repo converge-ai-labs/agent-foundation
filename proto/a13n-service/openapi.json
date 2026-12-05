@@ -1784,6 +1784,10 @@
             ],
             "title": "Agent Id"
           },
+          "auto_reopen": {
+            "title": "Auto Reopen",
+            "type": "boolean"
+          },
           "cited_trace_count": {
             "title": "Cited Trace Count",
             "type": "integer"
@@ -1797,9 +1801,55 @@
             "title": "Finding Count",
             "type": "integer"
           },
+          "focus_after": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Focus After"
+          },
+          "focus_before": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Focus Before"
+          },
           "id": {
             "title": "Id",
             "type": "string"
+          },
+          "instructions": {
+            "title": "Instructions",
+            "type": "string"
+          },
+          "presets": {
+            "items": {
+              "$ref": "#/components/schemas/Preset"
+            },
+            "title": "Presets",
+            "type": "array"
+          },
+          "previous_analysis_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous Analysis Id"
           },
           "read_trace_ids": {
             "items": {
@@ -1807,6 +1857,10 @@
             },
             "title": "Read Trace Ids",
             "type": "array"
+          },
+          "recurrence_count": {
+            "title": "Recurrence Count",
+            "type": "integer"
           },
           "run_id": {
             "title": "Run Id",
@@ -1816,21 +1870,8 @@
             "title": "Run Status",
             "type": "string"
           },
-          "selected_traces": {
-            "items": {
-              "$ref": "#/components/schemas/SelectedTrace"
-            },
-            "maxItems": 20,
-            "minItems": 1,
-            "title": "Selected Traces",
-            "type": "array"
-          },
-          "selection": {
-            "$ref": "#/components/schemas/AnalysisCreate"
-          },
-          "selection_truncated": {
-            "title": "Selection Truncated",
-            "type": "boolean"
+          "scope": {
+            "$ref": "#/components/schemas/AnalysisScope"
           },
           "session_id": {
             "title": "Session Id",
@@ -1839,6 +1880,9 @@
           "thread_id": {
             "title": "Thread Id",
             "type": "string"
+          },
+          "trigger": {
+            "$ref": "#/components/schemas/AnalysisTrigger"
           }
         },
         "required": [
@@ -1848,11 +1892,17 @@
           "thread_id",
           "run_id",
           "run_status",
-          "selection",
-          "selected_traces",
-          "selection_truncated",
+          "scope",
+          "presets",
+          "instructions",
+          "trigger",
+          "focus_after",
+          "focus_before",
+          "previous_analysis_id",
+          "auto_reopen",
           "read_trace_ids",
           "finding_count",
+          "recurrence_count",
           "cited_trace_count",
           "created_at"
         ],
@@ -1876,7 +1926,7 @@
             "title": "Agent Id"
           },
           "attribute": {
-            "description": "Root-span key:value selectors matching the trace listing rules, combined with AND. With agent_id, searches the Agent's newest 100 ended Runs in the window.",
+            "description": "Exact key:value selectors on trace roots, combined with AND.",
             "items": {
               "type": "string"
             },
@@ -1889,13 +1939,6 @@
             "maxLength": 8192,
             "title": "Instructions",
             "type": "string"
-          },
-          "max_traces": {
-            "default": 10,
-            "maximum": 20.0,
-            "minimum": 1.0,
-            "title": "Max Traces",
-            "type": "integer"
           },
           "presets": {
             "items": {
@@ -1983,6 +2026,89 @@
         ],
         "title": "AnalysisPage",
         "type": "object"
+      },
+      "AnalysisScope": {
+        "additionalProperties": false,
+        "properties": {
+          "agent_id": {
+            "anyOf": [
+              {
+                "maxLength": 41,
+                "pattern": "^[a-z][a-z0-9]{1,7}_[0-9a-f]{20,32}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Id"
+          },
+          "attribute": {
+            "description": "Exact key:value selectors on trace roots, combined with AND.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 8,
+            "title": "Attribute",
+            "type": "array"
+          },
+          "session_ids": {
+            "items": {
+              "maxLength": 41,
+              "pattern": "^[a-z][a-z0-9]{1,7}_[0-9a-f]{20,32}$",
+              "type": "string"
+            },
+            "maxItems": 20,
+            "title": "Session Ids",
+            "type": "array"
+          },
+          "started_after": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started After"
+          },
+          "started_before": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started Before"
+          },
+          "trace_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{32}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trace Id"
+          }
+        },
+        "title": "AnalysisScope",
+        "type": "object"
+      },
+      "AnalysisTrigger": {
+        "enum": [
+          "manual",
+          "scheduled",
+          "run_now"
+        ],
+        "type": "string"
       },
       "AnyChangeTrigger": {
         "additionalProperties": false,
@@ -3236,6 +3362,207 @@
         "title": "AutomaticToolSearch",
         "type": "object"
       },
+      "AutomationConfig": {
+        "additionalProperties": false,
+        "properties": {
+          "agent_id": {
+            "anyOf": [
+              {
+                "maxLength": 41,
+                "pattern": "^[a-z][a-z0-9]{1,7}_[0-9a-f]{20,32}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Id"
+          },
+          "auto_reopen": {
+            "default": true,
+            "title": "Auto Reopen",
+            "type": "boolean"
+          },
+          "cadence_seconds": {
+            "$ref": "#/components/schemas/Cadence",
+            "default": 86400
+          },
+          "enabled": {
+            "default": false,
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "instructions": {
+            "default": "",
+            "maxLength": 8192,
+            "title": "Instructions",
+            "type": "string"
+          },
+          "presets": {
+            "items": {
+              "$ref": "#/components/schemas/Preset"
+            },
+            "maxItems": 3,
+            "minItems": 1,
+            "title": "Presets",
+            "type": "array"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "version"
+        ],
+        "title": "AutomationConfig",
+        "type": "object"
+      },
+      "AutomationDispatch": {
+        "properties": {
+          "analysis": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Analysis"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/DispatchOutcome"
+          }
+        },
+        "required": [
+          "outcome",
+          "analysis"
+        ],
+        "title": "AutomationDispatch",
+        "type": "object"
+      },
+      "AutomationPolicy": {
+        "additionalProperties": false,
+        "properties": {
+          "agent_id": {
+            "anyOf": [
+              {
+                "maxLength": 41,
+                "pattern": "^[a-z][a-z0-9]{1,7}_[0-9a-f]{20,32}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Id"
+          },
+          "auto_reopen": {
+            "default": true,
+            "title": "Auto Reopen",
+            "type": "boolean"
+          },
+          "cadence_seconds": {
+            "$ref": "#/components/schemas/Cadence",
+            "default": 86400
+          },
+          "enabled": {
+            "default": false,
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "instructions": {
+            "default": "",
+            "maxLength": 8192,
+            "title": "Instructions",
+            "type": "string"
+          },
+          "presets": {
+            "items": {
+              "$ref": "#/components/schemas/Preset"
+            },
+            "maxItems": 3,
+            "minItems": 1,
+            "title": "Presets",
+            "type": "array"
+          }
+        },
+        "title": "AutomationPolicy",
+        "type": "object"
+      },
+      "AutomationStatus": {
+        "properties": {
+          "last_analysis": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Analysis"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "last_dispatch_outcome": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DispatchOutcome"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "last_successful_analysis_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Successful Analysis Id"
+          },
+          "next_due_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Due At"
+          },
+          "watermark": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Watermark"
+          }
+        },
+        "required": [
+          "next_due_at",
+          "watermark",
+          "last_analysis",
+          "last_successful_analysis_id",
+          "last_dispatch_outcome"
+        ],
+        "title": "AutomationStatus",
+        "type": "object"
+      },
       "BackgroundCompactionPolicy": {
         "additionalProperties": false,
         "description": "Host-selected overlap policy, separate from the common compaction trigger.",
@@ -3929,6 +4256,15 @@
         ],
         "title": "BusyOccurrencePage",
         "type": "object"
+      },
+      "Cadence": {
+        "enum": [
+          3600,
+          21600,
+          86400,
+          604800
+        ],
+        "type": "integer"
       },
       "CallResult": {
         "discriminator": {
@@ -8911,6 +9247,16 @@
         "title": "DiskMetrics",
         "type": "object"
       },
+      "DispatchOutcome": {
+        "enum": [
+          "admitted",
+          "no_new_runs",
+          "trace_unavailable",
+          "authority_invalid",
+          "admission_failed"
+        ],
+        "type": "string"
+      },
       "DisplaySize": {
         "additionalProperties": false,
         "properties": {
@@ -11842,6 +12188,18 @@
             "title": "Closed",
             "type": "boolean"
           },
+          "closed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Closed At"
+          },
           "created_at": {
             "format": "date-time",
             "title": "Created At",
@@ -12058,6 +12416,49 @@
           "next_cursor"
         ],
         "title": "FindingPage",
+        "type": "object"
+      },
+      "FindingRecurrence": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "evidence": {
+            "$ref": "#/components/schemas/Evidence"
+          },
+          "finding_id": {
+            "title": "Finding Id",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "note": {
+            "title": "Note",
+            "type": "string"
+          },
+          "reopened": {
+            "title": "Reopened",
+            "type": "boolean"
+          },
+          "source_analysis_id": {
+            "title": "Source Analysis Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "finding_id",
+          "source_analysis_id",
+          "evidence",
+          "note",
+          "reopened",
+          "created_at"
+        ],
+        "title": "FindingRecurrence",
         "type": "object"
       },
       "FindingUpdate": {
@@ -13646,7 +14047,7 @@
             "title": "Next Before"
           },
           "run": {
-            "$ref": "#/components/schemas/RunSummary"
+            "$ref": "#/components/schemas/a13n_service__runs__read_views__RunSummary"
           },
           "view": {
             "enum": [
@@ -22918,6 +23319,34 @@
         "title": "Recognition",
         "type": "object"
       },
+      "RecurrencePage": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/FindingRecurrence"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "title": "RecurrencePage",
+        "type": "object"
+      },
       "Registered": {
         "properties": {
           "client": {
@@ -24402,6 +24831,30 @@
         "title": "RunPage",
         "type": "object"
       },
+      "RunSample": {
+        "properties": {
+          "kind": {
+            "enum": [
+              "failed",
+              "recovered",
+              "completed",
+              "cancelled"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id",
+          "kind"
+        ],
+        "title": "RunSample",
+        "type": "object"
+      },
       "RunStatus": {
         "enum": [
           "accepted",
@@ -24413,22 +24866,15 @@
         ],
         "type": "string"
       },
-      "RunSummary": {
+      "RunSummaryGroup": {
         "properties": {
           "agent_id": {
             "title": "Agent Id",
             "type": "string"
           },
           "agent_name": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Agent Name"
+            "title": "Agent Name",
+            "type": "string"
           },
           "agent_revision_id": {
             "anyOf": [
@@ -24441,248 +24887,47 @@
             ],
             "title": "Agent Revision Id"
           },
-          "app_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "readOnly": true,
-            "title": "App Id"
-          },
-          "attempts": {
-            "title": "Attempts",
+          "cancelled": {
+            "default": 0,
+            "title": "Cancelled",
             "type": "integer"
           },
-          "created_at": {
-            "format": "date-time",
-            "title": "Created At",
-            "type": "string"
-          },
-          "current_attempt_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Current Attempt Id"
-          },
-          "failure": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/FailureSummary"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "id": {
-            "title": "Id",
-            "type": "string"
-          },
-          "input": {
-            "$ref": "#/components/schemas/Preview"
-          },
-          "lineage": {
-            "enum": [
-              "root",
-              "continue",
-              "fork"
-            ],
-            "title": "Lineage",
-            "type": "string"
-          },
-          "max_attempts": {
-            "title": "Max Attempts",
+          "completed": {
+            "default": 0,
+            "title": "Completed",
             "type": "integer"
           },
-          "omitted_sections": {
-            "default": [
-              "input",
-              "output",
-              "resume",
-              "pending",
-              "options",
-              "environment_mounts",
-              "memory_mounts",
-              "usage_at_seal",
-              "labels"
-            ],
+          "failed": {
+            "default": 0,
+            "title": "Failed",
+            "type": "integer"
+          },
+          "retried": {
+            "default": 0,
+            "title": "Retried",
+            "type": "integer"
+          },
+          "samples": {
             "items": {
-              "type": "string"
+              "$ref": "#/components/schemas/RunSample"
             },
-            "title": "Omitted Sections",
+            "maxItems": 3,
+            "title": "Samples",
             "type": "array"
           },
-          "output": {
-            "$ref": "#/components/schemas/Preview"
-          },
-          "parent_run_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Parent Run Id"
-          },
-          "principal_id": {
-            "title": "Principal Id",
-            "type": "string"
-          },
-          "revision_selection": {
-            "enum": [
-              "pinned",
-              "default",
-              "inherited",
-              "snapshot"
-            ],
-            "title": "Revision Selection",
-            "type": "string"
-          },
-          "schedule_origin": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/ScheduleOrigin"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "sealed_at": {
-            "anyOf": [
-              {
-                "format": "date-time",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Sealed At"
-          },
-          "session_id": {
-            "title": "Session Id",
-            "type": "string"
-          },
-          "source_entry_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Source Entry Id"
-          },
-          "started_at": {
-            "anyOf": [
-              {
-                "format": "date-time",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Started At"
-          },
-          "status": {
-            "$ref": "#/components/schemas/RunStatus"
-          },
-          "thread_id": {
-            "title": "Thread Id",
-            "type": "string"
-          },
-          "trigger": {
-            "$ref": "#/components/schemas/Trigger"
-          },
-          "trigger_app_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "readOnly": true,
-            "title": "Trigger App Id"
-          },
-          "updated_at": {
-            "format": "date-time",
-            "title": "Updated At",
-            "type": "string"
-          },
-          "usage": {
-            "$ref": "#/components/schemas/Preview"
-          },
-          "version": {
-            "title": "Version",
+          "total": {
+            "default": 0,
+            "title": "Total",
             "type": "integer"
-          },
-          "view": {
-            "const": "compact",
-            "default": "compact",
-            "title": "View",
-            "type": "string"
-          },
-          "wait_reason": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/WaitReason"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "workspace_id": {
-            "title": "Workspace Id",
-            "type": "string"
           }
         },
         "required": [
-          "id",
-          "workspace_id",
-          "session_id",
-          "thread_id",
           "agent_id",
           "agent_name",
           "agent_revision_id",
-          "revision_selection",
-          "principal_id",
-          "parent_run_id",
-          "source_entry_id",
-          "current_attempt_id",
-          "lineage",
-          "status",
-          "trigger",
-          "attempts",
-          "max_attempts",
-          "wait_reason",
-          "failure",
-          "input",
-          "output",
-          "usage",
-          "version",
-          "created_at",
-          "started_at",
-          "sealed_at",
-          "updated_at"
+          "samples"
         ],
-        "title": "RunSummary",
+        "title": "RunSummaryGroup",
         "type": "object"
       },
       "RunUsage": {
@@ -26067,41 +26312,6 @@
           "updated_at"
         ],
         "title": "SecurityAdvisory",
-        "type": "object"
-      },
-      "SelectedTrace": {
-        "additionalProperties": false,
-        "properties": {
-          "run_id": {
-            "maxLength": 41,
-            "pattern": "^[a-z][a-z0-9]{1,7}_[0-9a-f]{20,32}$",
-            "title": "Run Id",
-            "type": "string"
-          },
-          "session_id": {
-            "anyOf": [
-              {
-                "maxLength": 41,
-                "pattern": "^[a-z][a-z0-9]{1,7}_[0-9a-f]{20,32}$",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Session Id"
-          },
-          "trace_id": {
-            "pattern": "^[0-9a-f]{32}$",
-            "title": "Trace Id",
-            "type": "string"
-          }
-        },
-        "required": [
-          "trace_id",
-          "run_id"
-        ],
-        "title": "SelectedTrace",
         "type": "object"
       },
       "Selection": {
@@ -33326,6 +33536,324 @@
           "episode"
         ],
         "title": "Viewer",
+        "type": "object"
+      },
+      "a13n_service__runs__read_views__RunSummary": {
+        "properties": {
+          "agent_id": {
+            "title": "Agent Id",
+            "type": "string"
+          },
+          "agent_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Name"
+          },
+          "agent_revision_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agent Revision Id"
+          },
+          "app_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "readOnly": true,
+            "title": "App Id"
+          },
+          "attempts": {
+            "title": "Attempts",
+            "type": "integer"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "current_attempt_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Current Attempt Id"
+          },
+          "failure": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FailureSummary"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "input": {
+            "$ref": "#/components/schemas/Preview"
+          },
+          "lineage": {
+            "enum": [
+              "root",
+              "continue",
+              "fork"
+            ],
+            "title": "Lineage",
+            "type": "string"
+          },
+          "max_attempts": {
+            "title": "Max Attempts",
+            "type": "integer"
+          },
+          "omitted_sections": {
+            "default": [
+              "input",
+              "output",
+              "resume",
+              "pending",
+              "options",
+              "environment_mounts",
+              "memory_mounts",
+              "usage_at_seal",
+              "labels"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "title": "Omitted Sections",
+            "type": "array"
+          },
+          "output": {
+            "$ref": "#/components/schemas/Preview"
+          },
+          "parent_run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Run Id"
+          },
+          "principal_id": {
+            "title": "Principal Id",
+            "type": "string"
+          },
+          "revision_selection": {
+            "enum": [
+              "pinned",
+              "default",
+              "inherited",
+              "snapshot"
+            ],
+            "title": "Revision Selection",
+            "type": "string"
+          },
+          "schedule_origin": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ScheduleOrigin"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sealed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sealed At"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "source_entry_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Entry Id"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "status": {
+            "$ref": "#/components/schemas/RunStatus"
+          },
+          "thread_id": {
+            "title": "Thread Id",
+            "type": "string"
+          },
+          "trigger": {
+            "$ref": "#/components/schemas/Trigger"
+          },
+          "trigger_app_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "readOnly": true,
+            "title": "Trigger App Id"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          },
+          "usage": {
+            "$ref": "#/components/schemas/Preview"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          },
+          "view": {
+            "const": "compact",
+            "default": "compact",
+            "title": "View",
+            "type": "string"
+          },
+          "wait_reason": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WaitReason"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "workspace_id": {
+            "title": "Workspace Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "workspace_id",
+          "session_id",
+          "thread_id",
+          "agent_id",
+          "agent_name",
+          "agent_revision_id",
+          "revision_selection",
+          "principal_id",
+          "parent_run_id",
+          "source_entry_id",
+          "current_attempt_id",
+          "lineage",
+          "status",
+          "trigger",
+          "attempts",
+          "max_attempts",
+          "wait_reason",
+          "failure",
+          "input",
+          "output",
+          "usage",
+          "version",
+          "created_at",
+          "started_at",
+          "sealed_at",
+          "updated_at"
+        ],
+        "title": "RunSummary",
+        "type": "object"
+      },
+      "a13n_service__runs__schemas__RunSummary": {
+        "properties": {
+          "cancelled": {
+            "default": 0,
+            "title": "Cancelled",
+            "type": "integer"
+          },
+          "completed": {
+            "default": 0,
+            "title": "Completed",
+            "type": "integer"
+          },
+          "failed": {
+            "default": 0,
+            "title": "Failed",
+            "type": "integer"
+          },
+          "groups": {
+            "items": {
+              "$ref": "#/components/schemas/RunSummaryGroup"
+            },
+            "title": "Groups",
+            "type": "array"
+          },
+          "omitted_groups": {
+            "title": "Omitted Groups",
+            "type": "integer"
+          },
+          "retried": {
+            "default": 0,
+            "title": "Retried",
+            "type": "integer"
+          },
+          "total": {
+            "default": 0,
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "groups",
+          "omitted_groups"
+        ],
+        "title": "RunSummary",
         "type": "object"
       }
     },
@@ -47136,6 +47664,367 @@
         "x-a13n-safe-repeat": true
       }
     },
+    "/api/v1/finding-analyses/{analysis_id}": {
+      "get": {
+        "description": "Read analysis scope, focus window, Run status and evidence counts.",
+        "operationId": "get_finding_analysis",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "analysis_id",
+            "required": true,
+            "schema": {
+              "title": "Analysis Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden.",
+            "in": "header",
+            "name": "X-Workspace-ID",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 41,
+                  "pattern": "^[a-z][a-z0-9]{1,7}_[0-9a-f]{20,32}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden.",
+              "title": "X-Workspace-Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Analysis"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "apiKey": []
+          },
+          {
+            "loginSession": []
+          }
+        ],
+        "summary": "Get Finding Analysis",
+        "tags": [
+          "findings"
+        ],
+        "x-a13n-mcp": true,
+        "x-a13n-platform": {
+          "effect": "read",
+          "group": "execution"
+        }
+      }
+    },
+    "/api/v1/finding-automation": {
+      "get": {
+        "description": "Read the workspace investigation policy and its configuration ETag.",
+        "operationId": "get_finding_automation",
+        "parameters": [
+          {
+            "description": "The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden.",
+            "in": "header",
+            "name": "X-Workspace-ID",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 41,
+                  "pattern": "^[a-z][a-z0-9]{1,7}_[0-9a-f]{20,32}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden.",
+              "title": "X-Workspace-Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutomationConfig"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "apiKey": []
+          },
+          {
+            "loginSession": []
+          }
+        ],
+        "summary": "Get Finding Automation",
+        "tags": [
+          "findings"
+        ],
+        "x-a13n-mcp": true,
+        "x-a13n-platform": {
+          "effect": "read",
+          "group": "execution"
+        }
+      },
+      "put": {
+        "description": "Replace the policy under If-Match and delegate execution within the editor's current workspace authority.",
+        "operationId": "configure_finding_automation",
+        "parameters": [
+          {
+            "description": "The resource's ETag: `\"{id}:{version}\"` of its current view, `\"{key}:{version}\"` for a model",
+            "in": "header",
+            "name": "If-Match",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 512,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The resource's ETag: `\"{id}:{version}\"` of its current view, `\"{key}:{version}\"` for a model",
+              "title": "If-Match",
+              "x-a13n-mcp-entity-tag": "expected_version"
+            }
+          },
+          {
+            "description": "The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden.",
+            "in": "header",
+            "name": "X-Workspace-ID",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 41,
+                  "pattern": "^[a-z][a-z0-9]{1,7}_[0-9a-f]{20,32}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden.",
+              "title": "X-Workspace-Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AutomationPolicy"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutomationConfig"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "apiKey": []
+          },
+          {
+            "csrf": [],
+            "loginSession": []
+          }
+        ],
+        "summary": "Configure Finding Automation",
+        "tags": [
+          "findings"
+        ],
+        "x-a13n-if-match": {
+          "owner": "finding_automation",
+          "required": true
+        }
+      }
+    },
+    "/api/v1/finding-automation/run": {
+      "post": {
+        "description": "Check the saved policy now. A quiet window does not create an analysis Run.",
+        "operationId": "run_finding_automation",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "pattern": "^[!-~]+$",
+              "title": "Idempotency-Key",
+              "type": "string"
+            }
+          },
+          {
+            "description": "The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden.",
+            "in": "header",
+            "name": "X-Workspace-ID",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 41,
+                  "pattern": "^[a-z][a-z0-9]{1,7}_[0-9a-f]{20,32}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden.",
+              "title": "X-Workspace-Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutomationDispatch"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "apiKey": []
+          },
+          {
+            "csrf": [],
+            "loginSession": []
+          }
+        ],
+        "summary": "Run Finding Automation",
+        "tags": [
+          "findings"
+        ],
+        "x-a13n-safe-repeat": true
+      }
+    },
+    "/api/v1/finding-automation/status": {
+      "get": {
+        "description": "Read the next check, completed watermark and latest automated analysis without changing the policy ETag.",
+        "operationId": "get_finding_automation_status",
+        "parameters": [
+          {
+            "description": "The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden.",
+            "in": "header",
+            "name": "X-Workspace-ID",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 41,
+                  "pattern": "^[a-z][a-z0-9]{1,7}_[0-9a-f]{20,32}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden.",
+              "title": "X-Workspace-Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutomationStatus"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "apiKey": []
+          },
+          {
+            "loginSession": []
+          }
+        ],
+        "summary": "Get Finding Automation Status",
+        "tags": [
+          "findings"
+        ],
+        "x-a13n-mcp": true,
+        "x-a13n-platform": {
+          "effect": "read",
+          "group": "execution"
+        }
+      }
+    },
     "/api/v1/findings": {
       "get": {
         "operationId": "list_findings",
@@ -47545,6 +48434,106 @@
         "x-a13n-if-match": {
           "owner": "finding",
           "required": true
+        }
+      }
+    },
+    "/api/v1/findings/{finding_id}/recurrences": {
+      "get": {
+        "description": "List independently verified subsequent Runs for a Finding, newest first.",
+        "operationId": "list_finding_recurrences",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "finding_id",
+            "required": true,
+            "schema": {
+              "title": "Finding Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          },
+          {
+            "description": "The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden.",
+            "in": "header",
+            "name": "X-Workspace-ID",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 41,
+                  "pattern": "^[a-z][a-z0-9]{1,7}_[0-9a-f]{20,32}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden.",
+              "title": "X-Workspace-Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecurrencePage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "apiKey": []
+          },
+          {
+            "loginSession": []
+          }
+        ],
+        "summary": "List Finding Recurrences",
+        "tags": [
+          "findings"
+        ],
+        "x-a13n-mcp": true,
+        "x-a13n-platform": {
+          "effect": "read",
+          "group": "execution"
         }
       }
     },
@@ -56334,6 +57323,62 @@
             }
           },
           {
+            "description": "Exclusive lower bound on Run seal time.",
+            "in": "query",
+            "name": "sealed_after",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Exclusive lower bound on Run seal time.",
+              "title": "Sealed After"
+            }
+          },
+          {
+            "description": "Inclusive upper bound on Run seal time.",
+            "in": "query",
+            "name": "sealed_before",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Inclusive upper bound on Run seal time.",
+              "title": "Sealed Before"
+            }
+          },
+          {
+            "in": "query",
+            "name": "agent_revision_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 41,
+                  "pattern": "^[a-z][a-z0-9]{1,7}_[0-9a-f]{20,32}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Agent Revision Id"
+            }
+          },
+          {
             "in": "query",
             "name": "limit",
             "required": false,
@@ -56409,6 +57454,151 @@
           }
         ],
         "summary": "List Runs",
+        "tags": [
+          "runs"
+        ],
+        "x-a13n-mcp": true,
+        "x-a13n-platform": {
+          "effect": "read",
+          "group": "execution"
+        }
+      }
+    },
+    "/api/v1/runs/summary": {
+      "get": {
+        "description": "Summarize started, ended non-Finding Runs by Agent revision in a seal-time window.",
+        "operationId": "summarize_runs",
+        "parameters": [
+          {
+            "description": "Exclusive lower bound on Run seal time.",
+            "in": "query",
+            "name": "sealed_after",
+            "required": true,
+            "schema": {
+              "description": "Exclusive lower bound on Run seal time.",
+              "format": "date-time",
+              "title": "Sealed After",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Inclusive upper bound; defaults to now.",
+            "in": "query",
+            "name": "sealed_before",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Inclusive upper bound; defaults to now.",
+              "title": "Sealed Before"
+            }
+          },
+          {
+            "in": "query",
+            "name": "agent_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 41,
+                  "pattern": "^[a-z][a-z0-9]{1,7}_[0-9a-f]{20,32}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Agent Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "agent_revision_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 41,
+                  "pattern": "^[a-z][a-z0-9]{1,7}_[0-9a-f]{20,32}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Agent Revision Id"
+            }
+          },
+          {
+            "in": "query",
+            "name": "session_ids",
+            "required": false,
+            "schema": {
+              "items": {
+                "maxLength": 41,
+                "pattern": "^[a-z][a-z0-9]{1,7}_[0-9a-f]{20,32}$",
+                "type": "string"
+              },
+              "maxItems": 20,
+              "title": "Session Ids",
+              "type": "array"
+            }
+          },
+          {
+            "description": "The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden.",
+            "in": "header",
+            "name": "X-Workspace-ID",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 41,
+                  "pattern": "^[a-z][a-z0-9]{1,7}_[0-9a-f]{20,32}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The workspace ID a login session acts in; required with a login session. An API key acts in its own workspace and needs none; naming another is forbidden.",
+              "title": "X-Workspace-Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/a13n_service__runs__schemas__RunSummary"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": [
+          {
+            "apiKey": []
+          },
+          {
+            "loginSession": []
+          }
+        ],
+        "summary": "Summarize Runs",
         "tags": [
           "runs"
         ],
@@ -56568,7 +57758,7 @@
                       "$ref": "#/components/schemas/RunView"
                     },
                     {
-                      "$ref": "#/components/schemas/RunSummary"
+                      "$ref": "#/components/schemas/a13n_service__runs__read_views__RunSummary"
                     },
                     {
                       "$ref": "#/components/schemas/TextRead"

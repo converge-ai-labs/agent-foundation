@@ -135,8 +135,15 @@ from a13n_service.runs.environments.tables import (
     ThreadSessionBindingRow,
 )
 from a13n_service.runs.environments.vercel_snapshots import VercelDesktopSnapshotRow
+from a13n_service.runs.findings.automation import finding_automation_sweep
 from a13n_service.runs.findings.routes import router as findings_router
-from a13n_service.runs.findings.tables import AnalysisRow, FindingRow
+from a13n_service.runs.findings.tables import (
+    AnalysisRow,
+    FindingAutomationRow,
+    FindingDispatchRow,
+    FindingRecurrenceRow,
+    FindingRow,
+)
 from a13n_service.runs.memories.organization import organization_sweep
 from a13n_service.runs.memories.organization_routes import router as memory_organizations_router
 from a13n_service.runs.memories.organization_tables import (
@@ -478,6 +485,9 @@ OSS = Distribution(
         AgentRow,
         FindingRow,
         AnalysisRow,
+        FindingRecurrenceRow,
+        FindingAutomationRow,
+        FindingDispatchRow,
         AgentRevisionRow,
         MemoryProviderRow,
         MemoryRow,
@@ -567,6 +577,7 @@ OSS = Distribution(
         schedule_sweep,
         _advance_threads,
         organization_sweep,
+        finding_automation_sweep,
         _expire_leases,
         _realtime_cleanup,
         _reconcile_compactions,
