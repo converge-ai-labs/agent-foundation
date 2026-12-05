@@ -388,7 +388,9 @@ fn startup_failures_exhaust_three_lifetime_replacements_with_backoff() {
 fn operator_stop_during_backoff_does_not_restart() {
     let fixture = Fixture::new();
     fs::remove_file(fixture.root.path().join("credential")).unwrap();
-    let mut supervisor = fixture.start("supervise");
+    let mut command = fixture.command("supervise");
+    command.env("A13N_TEST_SUPERVISE_DELAYS_MS", "5000,5000,5000");
+    let mut supervisor = Running(command.spawn().unwrap());
     fixture.wait_for_log("replacement 1/3");
     stop(supervisor.0.id());
     assert!(
@@ -707,7 +709,9 @@ fn version_selected_restart_checks_the_actual_child_after_drain() {
 #[test]
 fn operator_stop_during_restart_drain_prevents_replacement() {
     let fixture = Fixture::new();
-    let mut supervisor = fixture.start("supervise");
+    let mut command = fixture.command("supervise");
+    command.env("A13N_TEST_SUPERVISE_STOP_GRACE_MS", "600");
+    let mut supervisor = Running(command.spawn().unwrap());
     fixture.descriptor(None);
     let daemon = fixture.daemon_pids()[0];
     assert_eq!(unsafe { libc::kill(daemon as i32, libc::SIGSTOP) }, 0);
