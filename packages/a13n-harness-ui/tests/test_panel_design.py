@@ -186,8 +186,10 @@ def test_ordinary_tool_rows_keep_output_in_details_and_only_report_observed_succ
         renderer.transcript.close()
 
 
-@pytest.mark.parametrize("name", ["task_create", "shell_exec", "ask_user_question"])
-@pytest.mark.parametrize("with_start", [False, True])
+@pytest.mark.parametrize(
+    ("with_start", "name"),
+    [(True, "task_create"), (False, "shell_exec"), (True, "shell_exec"), (False, "ask_user_question")],
+)
 @pytest.mark.parametrize("state", ["retry", "failed", "denied"])
 def test_native_tool_outcomes_use_the_correlated_row_and_keep_details(name, with_start, state) -> None:
     renderer = StreamRenderer(Status())

@@ -13,7 +13,8 @@ from a13n_harness_ui.errors import CompositionError
 from a13n_harness_ui.interactive.onboarding import SetupCancelled, run_setup
 from a13n_harness_ui.interactive.setup import SetupWizard
 from a13n_harness_ui.model_adapters import PydanticAiModelAdapter
-from a13n_harness_ui.model_presets import API_PROVIDERS, settings_presets
+from a13n_harness_ui.model_authoring import prepare_model
+from a13n_harness_ui.model_presets import API_MODEL_SUGGESTIONS, API_PROVIDERS, settings_presets
 from a13n_harness_ui.model_prompt_cache import apply_prompt_cache_defaults
 from a13n_harness_ui.model_runtime import HarnessUiModelResolver
 from a13n_harness_ui.settings import HarnessUiSettings, StorageSettings
@@ -24,19 +25,46 @@ pytestmark = pytest.mark.usefixtures("migrated_databases")
 @pytest.mark.anyio
 @pytest.mark.parametrize("provider", API_PROVIDERS, ids=lambda provider: provider.route)
 async def test_every_offered_provider_constructs_native_model_with_selected_endpoint(provider, monkeypatch) -> None:
-
     monkeypatch.setenv("TEST_PROVIDER_KEY", "fixture-key")
     endpoint = (
         "https://example.invalid/custom/ai" if provider.route == "cloudflare" else "https://example.invalid/custom/v1"
     )
-    model_cfg = {} if provider.transport == "xai" else {"base_url": endpoint}
-    model_name = "openai/test-model" if provider.route == "openrouter" else "test-model"
+    wizard = SetupWizard()
+    for value in (
+        "api",
+        provider.route,
+        *((endpoint,) if provider.transport != "xai" else ()),
+        "new",
+        "env:TEST_PROVIDER_KEY",
+    ):
+        wizard.accept(value)
+    suggestions = API_MODEL_SUGGESTIONS[provider.route]
+    assert wizard.question.choices == suggestions
+    index = min(2, len(suggestions))
+    wizard.accept(str(index))
+    assert wizard.values["model"] == suggestions[index - 1]
+    assert wizard.back()
+    model_name = "Qwen/My-Custom-Model"
+    wizard.accept(model_name)
+    assert wizard.values["model"] == model_name
+    assert wizard.back()
+    assert wizard.selection_prompt().cursor == 0
+    wizard.accept("")
+    assert wizard.values["model"] == model_name
+
+    authored = prepare_model(wizard.recipe_request())
     recipe = ResolvedModelRecipe(
         model_id="model-test",
-        route=f"{provider.route}:{model_name}",
-        authentication=ApiKeyAuthentication(kind="api_key", env="TEST_PROVIDER_KEY"),
-        model_configuration=model_cfg,
+        route=authored.route,
+        base_model=authored.base_model,
+        authentication=authored.authentication,
+        settings=authored.settings,
+        model_configuration=authored.model_configuration,
+        model_characteristics=authored.model_characteristics,
     )
+    model_cfg = {} if provider.transport == "xai" else {"base_url": endpoint}
+    assert recipe.route == f"{provider.route}:{model_name}"
+    assert recipe.model_configuration == model_cfg
     adapter = PydanticAiModelAdapter().validate(route=recipe.route, settings={}, model_cfg=recipe.model_configuration)
     assert adapter.model_cfg == model_cfg
     model = await HarnessUiModelResolver({recipe.model_id: recipe}).resolve(recipe.model_id, thread_id="thread-test")
@@ -609,36 +637,6 @@ def test_native_vendor_defaults_do_not_offer_fake_disable_or_generic_summary() -
         route="deepseek:deepseek-reasoner", settings={"zai_clear_thinking": False}, model_cfg={}
     )
     assert normalized.settings == {"zai_clear_thinking": False}
-
-
-@pytest.mark.parametrize("provider", API_PROVIDERS, ids=lambda provider: provider.route)
-def test_provider_model_suggestions_accept_numeric_default_and_custom_case(provider) -> None:
-    from a13n_harness_ui.model_presets import API_MODEL_SUGGESTIONS
-
-    wizard = SetupWizard()
-    for value in (
-        "api",
-        provider.route,
-        *(
-            (provider.base_url or "https://api.cloudflare.com/client/v4/accounts/" + "a" * 32 + "/ai",)
-            if provider.transport != "xai"
-            else ()
-        ),
-        "new",
-        "env:TEST_KEY",
-    ):
-        wizard.accept(value)
-    assert wizard.question.choices == API_MODEL_SUGGESTIONS[provider.route]
-    index = min(2, len(API_MODEL_SUGGESTIONS[provider.route]))
-    wizard.accept(str(index))
-    assert wizard.values["model"] == API_MODEL_SUGGESTIONS[provider.route][index - 1]
-    assert wizard.back()
-    wizard.accept("Qwen/My-Custom-Model")
-    assert wizard.values["model"] == "Qwen/My-Custom-Model"
-    assert wizard.back()
-    assert wizard.selection_prompt().cursor == 0
-    wizard.accept("")
-    assert wizard.values["model"] == "Qwen/My-Custom-Model"
 
 
 @pytest.mark.parametrize(

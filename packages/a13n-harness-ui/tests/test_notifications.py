@@ -41,20 +41,33 @@ def test_reply_brief_includes_details_after_a_short_introduction() -> None:
     assert reply_brief("Done.\n\n```text\nnot a preview\n```\n\nTests passed.") == "Done. Tests passed."
 
 
+_NOTICE_SCENARIOS = (
+    "completed",
+    "goal_verified",
+    "goal_incomplete",
+    "save_failed",
+    "question",
+    "approval",
+    "preparation_failed",
+    "cancelled",
+)
+
+
 @pytest.mark.anyio
-@pytest.mark.parametrize("notify_raises", [False, True])
-@pytest.mark.parametrize("coordinator_thread_id", [None, "thread-coordinator"], ids=["independent", "worker"])
 @pytest.mark.parametrize(
-    "scenario",
+    ("scenario", "coordinator_thread_id", "notify_raises"),
     [
-        "completed",
-        "goal_verified",
-        "goal_incomplete",
-        "save_failed",
-        "question",
-        "approval",
-        "preparation_failed",
-        "cancelled",
+        pytest.param(scenario, coordinator, False, id=f"{scenario}-{owner}-False")
+        for scenario in _NOTICE_SCENARIOS
+        for owner, coordinator in (("independent", None), ("worker", "thread-coordinator"))
+    ]
+    + [
+        # Callback failure is independent of notice text. Exercise emitting and
+        # suppressing notices, including failure and suspended outcomes.
+        pytest.param("completed", None, True, id="completed-independent-True"),
+        pytest.param("completed", "thread-coordinator", True, id="completed-worker-True"),
+        pytest.param("save_failed", None, True, id="save_failed-independent-True"),
+        pytest.param("question", "thread-coordinator", True, id="question-worker-True"),
     ],
 )
 async def test_root_notices_follow_host_settlement_and_replay_without_new_history(

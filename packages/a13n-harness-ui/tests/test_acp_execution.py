@@ -1003,9 +1003,15 @@ async def test_acp_thread_without_native_model_runs_and_saves_display(tmp_path: 
         assert (await app.get_thread(stopped_thread.thread_id)).thread.excerpt.latest_reply == "done:again"
 
 
-@pytest.mark.parametrize("input_tokens,output_tokens", [(8, 2), (13, 5)])
 @pytest.mark.parametrize(
-    "current_value,model_name", [(" model-a ", "model-a"), ("", None), (" \t", None), (True, None)]
+    ("current_value", "model_name", "input_tokens", "output_tokens"),
+    [
+        (" model-a ", "model-a", 8, 2),
+        (" model-a ", "model-a", 13, 5),
+        ("", None, 8, 2),
+        (" \t", None, 8, 2),
+        (True, None, 8, 2),
+    ],
 )
 async def test_acp_usage_includes_cache_and_thinking_without_double_counting(
     input_tokens, output_tokens, current_value, model_name

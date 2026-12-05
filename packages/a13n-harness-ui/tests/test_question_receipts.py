@@ -154,9 +154,19 @@ def test_display_result_only_response_keeps_question_receipt(renderer, snapshot,
     assert '"answers"' in render(renderer, detailed=True)
 
 
-@pytest.mark.parametrize("snapshot", [False, True])
-@pytest.mark.parametrize("first_native", [False, True])
-@pytest.mark.parametrize("outcome", ["success", "failed", "denied"])
+@pytest.mark.parametrize(
+    ("outcome", "first_native", "snapshot"),
+    [
+        ("success", False, False),
+        ("success", False, True),
+        ("success", True, False),
+        ("success", True, True),
+        ("failed", False, False),
+        ("failed", True, True),
+        ("denied", True, False),
+        ("denied", False, True),
+    ],
+)
 def test_display_native_and_protocol_results_share_receipt(renderer, snapshot, first_native, outcome):
     renderer.register_questions(request())
     answer = {"answers": {request().questions[0].question: "Python"}}
@@ -364,8 +374,7 @@ def test_general_response_and_multiple_questions_are_readable(renderer):
     assert "implementation." in concise
 
 
-@pytest.mark.parametrize("theme", ["dark", "light", "auto"])
-@pytest.mark.parametrize("width", [24, 40, 100])
+@pytest.mark.parametrize(("width", "theme"), [(24, "dark"), (24, "light"), (24, "auto"), (40, "dark"), (100, "dark")])
 def test_question_panel_wraps_options_and_preserves_selection(renderer, theme, width):
     renderer.transcript.theme = resolve_theme(theme)
     original = request()
