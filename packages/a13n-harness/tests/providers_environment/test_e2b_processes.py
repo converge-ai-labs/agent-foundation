@@ -16,8 +16,10 @@ from a13n_harness.environment.commands import (
     CommandRequest,
     ShellCommand,
 )
+from a13n_harness.environment.errors import EnvironmentProviderError
 from a13n_harness.environment.models import EnvironmentError
 from a13n_harness.environment.retention import EnvironmentOutputPolicy
+from a13n_harness.providers.environment.e2b import processes as processes_module
 from a13n_harness.providers.environment.e2b.commands import GuestCommands
 from a13n_harness.providers.environment.e2b.configuration import E2BEnvironmentConfiguration
 from a13n_harness.providers.environment.e2b.processes import E2BProcesses
@@ -242,11 +244,64 @@ async def test_immediate_output_cap_detaches_real_sdk_without_kill_or_budget_res
     await process.close()
 
 
+async def test_wait_cancellation_does_not_cancel_shared_sdk_consumer():
+    native = NativeCommands()
+    process = adapter(native)
+    started = await process.start(request())
+    waiter = asyncio.create_task(process.wait(started.process.handle, condition="initial_terminal", timeout_seconds=30))
+    await tick()
+    waiter.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiter
+    native.emit(10, stdout=b"survived", exit_code=0)
+    await tick()
+    output = await process.read_output(started.process.handle, policy=policy())
+    assert output.process.status.exit_code == 0
+    assert output.stdout.chunks[0].data == b"survived"
+    await process.close()
+
+
+async def test_active_capacity_excludes_closed_history_and_discovery():
+    native = NativeCommands()
+    process = adapter(native, max_active_observations=1)
+    started = await process.start(request())
+    native.jobs.update({pid: "secret command" for pid in range(1000, 1100)})
+    listed = await process.list(limit=50)
+    assert listed.has_more
+    assert len(listed.processes) == 50
+    assert not any(call[0] == "connect" for call in native.calls)
+    with pytest.raises(EnvironmentError, match="capacity"):
+        await process.start(request())
+    with pytest.raises(EnvironmentError, match="capacity"):
+        await process.read_output(listed.processes[1].handle, policy=policy())
+    assert len([call for call in native.calls if call[0] == "run"]) == 1
+    native.emit(10, stdout=b"history", exit_code=0)
+    await tick()
+    for pid in range(11, 211):
+        await process.start(request())
+        native.emit(pid, stdout=b"ok", exit_code=0)
+        await tick()
+        assert process._observations.active == 0
+    assert (await process.inspect(started.process.handle)).status.exit_code == 0
+    assert (await process.read_output(started.process.handle, policy=policy())).stdout.capture.inline == b"history"
+    for record in process._processes.values():
+        if record.observation is not None:
+            assert record.observation.native is None
+            assert record.observation.consumer is None
+    await process.close()
+    assert process._observations.retained_bytes == 0
+    assert not process._observations.closed
+
+
 @pytest.mark.parametrize(
     "change, field",
     [
         ({"limits": CommandLimits(wall_time_seconds=1)}, "execution_timeout_seconds"),
+        ({"limits": CommandLimits(stdin_bytes=10)}, "limits.stdin_bytes"),
+        ({"environment": CommandEnvironment(unset=("SECRET",))}, "environment.unset"),
         ({"command": ArgvCommand(executable="/bin/true")}, "command.kind"),
+        ({"command": ShellCommand(profile_id="other", script="true")}, "command.profile_id"),
+        ({"command": ShellCommand(profile_id="default", script="true", login=False)}, "command.login"),
         ({"network": "deny"}, "network"),
     ],
 )
@@ -265,6 +320,54 @@ async def test_unsupported_guarantees_fail_before_native_dispatch(change, field)
     assert diagnostic["outcome_known"] is True
     assert diagnostic["retry_hint"] == "request_change"
     assert native.calls == []
+    await process.close()
+
+
+@pytest.mark.parametrize("before_publication", [False, True])
+async def test_cap_backpressures_a_ready_sdk_event_batch(before_publication):
+    native = NativeCommands()
+    process = adapter(native, max_observation_bytes=16)
+    started = await process.start(request("burst" if before_publication else "job"))
+    if not before_publication:
+        for _ in range(1000):
+            native.emit(10, stdout=b"x" * 1024)
+    await tick()
+    output = await process.read_output(started.process.handle, policy=policy())
+    assert output.stdout.capture.captured_bytes == 16
+    # At most the single event that reached the cap is retained by the real SDK.
+    assert len(native.handles[0].stdout) == 1024
+    assert native.streams[10] == []
+    assert 10 in native.jobs
+    await process.close()
+
+
+@pytest.mark.parametrize("maximum, expected, complete", [(4096, 2000, True), (1500, 1500, False)])
+async def test_foreground_materializes_beyond_page_size_before_releasing(maximum, expected, complete):
+    native = NativeCommands()
+    process = adapter(native)
+    capture_policy = EnvironmentOutputPolicy(max_inline_bytes=1024, max_output_bytes=maximum, overflow="truncate")
+    execution = asyncio.create_task(process.exec(request().model_copy(update={"output_policy": capture_policy})))
+    await tick()
+    native.emit(10, stdout=b"x" * 2000, exit_code=0)
+    result = await execution
+    assert result.status.exit_code == 0
+    assert result.output.stdout.inline == b"x" * expected
+    assert result.output.stdout.available_end == result.output.stdout.captured_bytes == expected
+    assert result.output.stdout.content_complete is complete
+    assert result.output.stdout.reference is None
+    assert process._processes == {}
+    await process.close()
+
+
+async def test_native_kill_acceptance_does_not_depend_on_followup_inventory():
+    native = NativeCommands()
+    process = adapter(native)
+    started = await process.start(request())
+    native.list = AsyncMock(side_effect=RuntimeError("inventory unavailable"))
+    result = await process.kill(started.process.handle)
+    assert result.receipt.outcome == "succeeded"
+    assert result.process.status.phase == "unknown"
+    native.list.assert_not_called()
     await process.close()
 
 
@@ -297,6 +400,236 @@ async def test_retained_budget_evicts_oldest_closed_output_but_preserves_status_
     await process.close()
 
 
+async def test_evicted_disconnected_log_reconnects_without_resetting_offsets_or_command_budget():
+    native = NativeCommands()
+    process = adapter(native, max_observation_bytes=10, max_retained_output_bytes=8)
+    first = await process.start(request())
+    native.emit(10, stdout=b"first")
+    await tick()
+    native.drop(10)
+    await tick()
+    assert process._observations.active == 0
+    second = await process.start(request())
+    native.emit(11, stdout=b"second", exit_code=0)
+    await tick()
+    old = await process.read_output(first.process.handle, policy=policy())
+    assert old.stdout.capture.available_start == old.stdout.capture.available_end == 5
+    assert old.stdout.capture.reason == "observation_evicted"
+    native.emit(10, stdout=b"123456789")
+    await tick()
+    page = await process.read_output(first.process.handle, stdout_start_offset=5, policy=policy())
+    assert page.stdout.chunks[0].start_offset == 5
+    assert page.stdout.capture.inline == b"12345"
+    assert page.stdout.capture.available_start == 5
+    assert page.stdout.capture.available_end == 10
+    assert page.stdout.capture.reason == "observation_limit"
+    assert page.stdout.capture.observation_closed
+    assert process._observations.active == 0
+    assert process._observations.retained_bytes == 5
+    assert (await process.inspect(second.process.handle)).status.exit_code == 0
+    calls = len([call for call in native.calls if call[0] == "connect"])
+    await process.wait(first.process.handle, condition="initial_terminal", timeout_seconds=0)
+    assert len([call for call in native.calls if call[0] == "connect"]) == calls
+    assert 10 in native.jobs
+    await process.close()
+
+
+async def test_aggregate_pressure_caps_only_new_observation_when_all_other_logs_are_active():
+    native = NativeCommands()
+    process = adapter(native, max_retained_output_bytes=8)
+    first = await process.start(request())
+    native.emit(10, stdout=b"123456")
+    await tick()
+    second = await process.start(request())
+    native.emit(11, stdout=b"abcdef")
+    await tick()
+    one = await process.read_output(first.process.handle, policy=policy())
+    two = await process.read_output(second.process.handle, policy=policy())
+    assert one.stdout.capture.inline == b"123456"
+    assert not one.stdout.capture.observation_closed
+    assert two.stdout.capture.inline == b"ab"
+    assert two.stdout.capture.reason == "observation_limit"
+    assert two.stdout.capture.observation_closed
+    assert process._observations.active == 1
+    assert process._observations.retained_bytes == 8
+    assert set(native.jobs) == {10, 11}
+    await process.close()
+
+
+async def test_failed_or_cancelled_admission_returns_active_reservation():
+    native = NativeCommands()
+    process = adapter(native, max_active_observations=1)
+    original_run = native.run
+    native.run = AsyncMock(side_effect=RuntimeError("start unavailable"))
+    with pytest.raises(EnvironmentProviderError):
+        await process.start(request())
+    assert process._observations.active == 0
+    native.run = original_run
+    started = await process.start(request())
+    native.drop(10)
+    await tick()
+    assert process._observations.active == 0
+    original_connect = native.connect
+    native.connect = AsyncMock(side_effect=RuntimeError("connect unavailable"))
+    with pytest.raises(EnvironmentProviderError):
+        await process.read_output(started.process.handle, policy=policy())
+    assert process._observations.active == 0
+
+    dispatched = asyncio.Event()
+
+    async def pending_connect(*args, **kwargs):
+        dispatched.set()
+        await asyncio.Event().wait()
+
+    native.connect = pending_connect
+    waiting = asyncio.create_task(process.read_output(started.process.handle, policy=policy()))
+    await dispatched.wait()
+    assert process._observations.active == 1
+    waiting.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiting
+    assert process._observations.active == 0
+    native.connect = original_connect
+    await process.read_output(started.process.handle, policy=policy())
+    assert process._observations.active == 1
+    # Closing immediately after publication also releases a not-yet-scheduled owner.
+    await process.close()
+    assert process._observations.active == 0
+    assert process._observations.retained_bytes == 0
+    assert 10 in native.jobs
+
+
+@pytest.mark.parametrize("evicted", [False, True])
+async def test_reconnect_backpressures_a_ready_batch_before_handle_publication(evicted):
+    native = NativeCommands()
+    process = adapter(native, max_observation_bytes=16, max_retained_output_bytes=8)
+    first = await process.start(request())
+    native.emit(10, stdout=b"first")
+    await tick()
+    native.drop(10)
+    await tick()
+    if evicted:
+        await process.start(request())
+        native.emit(11, stdout=b"second", exit_code=0)
+        await tick()
+    original_connect = native.connect
+
+    async def burst_connect(pid, **kwargs):
+        handle = await original_connect(pid, **kwargs)
+        for _ in range(1000):
+            native.emit(pid, stdout=b"x" * 1024)
+        await asyncio.sleep(0)
+        return handle
+
+    native.connect = burst_connect
+    await process.read_output(first.process.handle, policy=policy())
+    await tick()
+    assert len(native.handles[-1].stdout) == 1024
+    assert native.streams[10] == []
+    assert process._observations.active == 0
+    assert process._observations.retained_bytes <= 8
+    assert 10 in native.jobs
+    await process.close()
+
+
+async def test_metadata_guard_is_separate_from_active_and_output_budgets(monkeypatch):
+    monkeypatch.setattr("a13n_harness.providers.environment.e2b.processes._MAX_PROCESS_RECORDS", 2)
+    native = NativeCommands()
+    process = adapter(native)
+    first = await process.start(request())
+    native.emit(10, exit_code=0)
+    await tick()
+    await process.start(request())
+    native.emit(11, exit_code=0)
+    await tick()
+    assert process._observations.active == process._observations.retained_bytes == 0
+    with pytest.raises(EnvironmentError, match="reference capacity"):
+        await process.start(request())
+    assert len([call for call in native.calls if call[0] == "run"]) == 2
+    assert (await process.inspect(first.process.handle)).status.exit_code == 0
+    native.jobs[20] = "external job"
+    with pytest.raises(EnvironmentError, match="reference capacity"):
+        await process.list(limit=50)
+    with pytest.raises(EnvironmentError, match="reference capacity"):
+        await process.rebind(process._handle("20").identity, output_policy=policy())
+    assert len(process._processes) == 2
+    await process.release(first.process.handle)
+    await process.start(request())
+    assert len(process._processes) == 2
+    await process.close()
+
+
+async def test_wait_after_output_cap_polls_process_without_reattaching(monkeypatch):
+    native = NativeCommands()
+    process = adapter(native, max_observation_bytes=16)
+    started = await process.start(request("immediate"))
+    await tick()
+    clock = 100.0
+    deadlines = []
+    delays = []
+
+    def capture_deadline(seconds):
+        assert seconds == 60
+        scope = asyncio.timeout(None)
+        deadlines.append(scope)
+        return scope
+
+    async def advance_poll(delay):
+        nonlocal clock
+        delays.append(delay)
+        assert delay == pytest.approx(processes_module._STATUS_POLL_SECONDS)
+        if len(delays) == 2:
+            deadlines[0].reschedule(asyncio.get_running_loop().time())
+            await asyncio.Event().wait()
+        clock += delay
+
+    local_asyncio = SimpleNamespace(**vars(asyncio))
+    local_asyncio.get_running_loop = lambda: SimpleNamespace(time=lambda: clock)
+    local_asyncio.timeout = capture_deadline
+    local_asyncio.sleep = advance_poll
+    monkeypatch.setattr(processes_module, "asyncio", local_asyncio)
+    info = await process.wait(started.process.handle, condition="initial_terminal", timeout_seconds=60)
+    assert deadlines[0].expired()
+    assert info.status.phase == "running"
+    assert len(delays) == 2
+    assert sum(call[0] == "list" for call in native.calls) == 2
+    assert not any(call[0] == "connect" for call in native.calls)
+    await process.close()
+
+
+@pytest.mark.parametrize("slow_operation", ["list", "connect"])
+async def test_wait_budget_includes_native_requests(slow_operation, monkeypatch):
+    native = NativeCommands()
+    process = adapter(native)
+    started = await process.start(request())
+    if slow_operation == "connect":
+        native.drop(10)
+        await tick()
+
+    deadlines = []
+
+    def capture_deadline(seconds):
+        assert seconds == 60
+        scope = asyncio.timeout(None)
+        deadlines.append(scope)
+        return scope
+
+    local_asyncio = SimpleNamespace(**vars(asyncio))
+    local_asyncio.timeout = capture_deadline
+    monkeypatch.setattr(processes_module, "asyncio", local_asyncio)
+
+    async def slow(*args, **kwargs):
+        (scope,) = deadlines
+        scope.reschedule(asyncio.get_running_loop().time())
+        await asyncio.Event().wait()
+
+    setattr(native, slow_operation, slow)
+    info = await process.wait(started.process.handle, condition="initial_terminal", timeout_seconds=60)
+    assert deadlines[0].expired()
+    assert info.status.phase == ("unknown" if slow_operation == "list" else "running")
+    await process.close()
+
+
 async def test_exec_does_not_complete_when_output_is_capped(monkeypatch):
     native = NativeCommands()
     process = adapter(native, max_observation_bytes=16)
@@ -325,6 +658,54 @@ async def test_exec_does_not_complete_when_output_is_capped(monkeypatch):
     assert process._processes == {}
 
 
+async def test_stdout_wakeups_do_not_trigger_unbounded_status_queries(monkeypatch):
+    native = NativeCommands()
+    process = adapter(native)
+    started = await process.start(request())
+    (record,) = process._processes.values()
+    observation = record.observation
+    waiting = asyncio.Queue()
+    original_wait = observation.changed.wait
+    deadlines = []
+
+    async def observe_wait():
+        waiting.put_nowait(None)
+        await original_wait()
+
+    def capture_deadline(seconds):
+        assert seconds == 60 or seconds == pytest.approx(processes_module._STATUS_POLL_SECONDS)
+        scope = asyncio.timeout(None)
+        deadlines.append(scope)
+        return scope
+
+    local_asyncio = SimpleNamespace(**vars(asyncio))
+    local_asyncio.get_running_loop = lambda: SimpleNamespace(time=lambda: 100.0)
+    local_asyncio.timeout = capture_deadline
+    monkeypatch.setattr(processes_module, "asyncio", local_asyncio)
+    monkeypatch.setattr(observation.changed, "wait", observe_wait)
+    waiter = asyncio.create_task(process.wait(started.process.handle, condition="initial_terminal", timeout_seconds=60))
+    async with asyncio.timeout(5):
+        await waiting.get()
+        for _ in range(30):
+            native.emit(10, stdout=b"x")
+            # Each output event must wake the owner and reach its next wait.
+            await waiting.get()
+        assert observation.stdout == b"x" * 30
+        assert not waiter.done()
+        assert sum(call[0] == "list" for call in native.calls) == 1
+        deadlines[0].reschedule(asyncio.get_running_loop().time())
+        info = await waiter
+    assert deadlines[0].expired()
+    assert info.status.phase == "running"
+    native.emit(10, exit_code=9)
+    await tick()
+    before = len(native.calls)
+    info = await process.wait(started.process.handle, condition="initial_terminal", timeout_seconds=0)
+    assert info.status.exit_code == 9
+    assert len(native.calls) == before
+    await process.close()
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="The E2B guest filesystem uses POSIX paths")
 async def test_project_mount_routes_guest_files_and_default_command_cwd(tmp_path, monkeypatch):
     """Real guest helper/path mapping; the cloud API and native command event source are simulated."""
@@ -338,12 +719,10 @@ async def test_project_mount_routes_guest_files_and_default_command_cwd(tmp_path
         async def run(self, script, **kwargs):
             if kwargs.get("background"):
                 return await super().run(script, **kwargs)
-            import shlex
-
-            from ._guest_worker import run_guest_helper
-
-            stdout = await run_guest_helper(shlex.split(script), kwargs.get("timeout", 30))
-            return SimpleNamespace(stdout=stdout)
+            process = await asyncio.create_subprocess_shell(script, stdout=asyncio.subprocess.PIPE)
+            stdout, _ = await process.communicate()
+            assert process.returncode == 0
+            return SimpleNamespace(stdout=stdout.decode())
 
     async def read(path, *, format, **kwargs):
         assert format == "stream"

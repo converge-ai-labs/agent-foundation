@@ -73,7 +73,7 @@ async def test_gitignore_does_not_swallow_unexpected_parser_errors(tmp_path, mon
 
 
 @pytest.mark.parametrize("exists", [False, True])
-@pytest.mark.parametrize("replace", [True])
+@pytest.mark.parametrize("replace", [False, True])
 async def test_copy_replacement_permission_does_not_require_existing_destination(tmp_path, exists, replace):
     payload = b"complete replacement"
     (tmp_path / "source").write_bytes(payload)
@@ -105,7 +105,7 @@ async def test_small_file_accepts_large_requested_page(tmp_path: Path) -> None:
     assert result.truncated_lines == ()
 
 
-@pytest.mark.parametrize("destination_kind", ["nonempty-directory", "file"])
+@pytest.mark.parametrize("destination_kind", ["empty-directory", "nonempty-directory", "file"])
 async def test_replacement_move_preserves_incompatible_entries(tmp_path: Path, destination_kind: str) -> None:
     source, destination = tmp_path / "source", tmp_path / "destination"
     if destination_kind == "file":
@@ -159,8 +159,8 @@ async def test_ensuring_existing_root_allows_child_writes_without_mutating_root(
     assert not tmp_path.exists()
 
 
-@pytest.mark.parametrize("line", ["abcd\n", "中文\r\n"])
-@pytest.mark.parametrize("caller_budget", [True])
+@pytest.mark.parametrize("line", ["abcd\n", "中文\r\n", "𐐀𐐁\n"])
+@pytest.mark.parametrize("caller_budget", [False, True])
 async def test_byte_budget_pages_complete_lines_without_skipping(
     tmp_path: Path, line: str, caller_budget: bool
 ) -> None:
@@ -186,7 +186,7 @@ async def test_byte_budget_pages_complete_lines_without_skipping(
     assert (end.text, end.lines_read, end.has_more) == ("", 0, False)
 
 
-@pytest.mark.parametrize("terminator", ["\n"])
+@pytest.mark.parametrize("terminator", ["", "\n"])
 @pytest.mark.parametrize("caller_budget", [False, True])
 async def test_single_line_byte_clipping_is_utf8_safe_and_explicit(
     tmp_path: Path, terminator: str, caller_budget: bool
@@ -272,14 +272,8 @@ async def test_closed_file_facet_rejects_native_access(tmp_path: Path, action: s
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX permission bits")
-@pytest.mark.parametrize(
-    ("permissions", "operation"),
-    [
-        (0o644, "replace"),
-        (0o600, "patch"),
-        (0o755, "stream"),
-    ],
-)
+@pytest.mark.parametrize("permissions", [0o644, 0o755, 0o640, 0o600])
+@pytest.mark.parametrize("operation", ["replace", "upsert", "append", "patch", "stream", "copy"])
 async def test_content_update_preserves_existing_permissions(tmp_path: Path, permissions: int, operation: str) -> None:
     path = tmp_path / "file"
     path.write_bytes(b"old\n")
@@ -334,36 +328,48 @@ async def test_content_update_does_not_transfer_special_mode_bits(tmp_path: Path
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX permission bits")
-async def test_new_file_uses_host_creation_permissions(tmp_path: Path) -> None:
-    previous_mask = os.umask(0o022)
+@pytest.mark.parametrize("mask", [0o022, 0o027, 0o077])
+async def test_new_file_uses_host_creation_permissions(tmp_path: Path, mask: int) -> None:
+    # umask is process-global: never change it in the threaded test runner.
+    script = """
+import asyncio, os, stat, sys
+from pathlib import Path
+from a13n_harness.providers.environment.direct_local.files import LocalFileOperator
+from a13n_harness.providers.environment.direct_local.shared import _DirectLocalFilePolicy
+root = Path(sys.argv[1])
+mask = int(sys.argv[2])
+os.umask(mask)
+async def main():
+    files = LocalFileOperator(root=root, policy=_DirectLocalFilePolicy(max_value_bytes=1024),
+                              execution_id='workspace', generation='test')
     try:
-        for mask in (0o022, 0o027, 0o077):
-            root = tmp_path / f"mask-{mask:o}"
-            root.mkdir()
-            os.umask(mask)
-            files = _files(root)
-            try:
-                for mode in ("create", "upsert"):
-                    for operation in ("text", "stream", "copy"):
-                        name = f"{mode}-{operation}"
-                        if operation == "text":
-                            await files.write_text("/" + name, "new", mode=mode)
-                        elif operation == "stream":
-
-                            async def chunks():
-                                yield b"new"
-
-                            await files.write_bytes_stream("/" + name, chunks(), mode=mode)
-                        else:
-                            (root / "source").write_bytes(b"new")
-                            await files.copy("/source", "/" + name, replace=mode == "upsert")
-                        assert (root / name).read_bytes() == b"new"
-                        assert stat.S_IMODE((root / name).stat().st_mode) == 0o666 & ~mask
-                assert not list(root.glob(".a13n-write-*"))
-            finally:
-                files.close()
+        for mode in ['create', 'upsert']:
+            for operation in ['text', 'stream', 'copy']:
+                name = f'{mode}-{operation}'
+                if operation == 'text':
+                    await files.write_text('/' + name, 'new', mode=mode)
+                elif operation == 'stream':
+                    async def chunks():
+                        yield b'new'
+                    await files.write_bytes_stream('/' + name, chunks(), mode=mode)
+                else:
+                    (root / 'source').write_bytes(b'new')
+                    await files.copy('/source', '/' + name, replace=mode == 'upsert')
+                assert (root / name).read_bytes() == b'new'
+                assert stat.S_IMODE((root / name).stat().st_mode) == 0o666 & ~mask
+        assert not list(root.glob('.a13n-write-*'))
     finally:
-        os.umask(previous_mask)
+        files.close()
+asyncio.run(main())
+"""
+    result = await asyncio.to_thread(
+        subprocess.run,
+        [sys.executable, "-c", script, str(tmp_path), str(mask)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX permission bits")
@@ -435,7 +441,7 @@ async def test_concurrent_directory_replacements_never_expose_a_partial_document
     assert not any(source.exists() for source in sources)
 
 
-@pytest.mark.parametrize("number", [errno.EXDEV])
+@pytest.mark.parametrize("number", [errno.EXDEV, errno.EIO, errno.ENOENT])
 async def test_windows_directory_replacement_preserves_destination_on_unrelated_failure(tmp_path, monkeypatch, number):
     files = _files(tmp_path)
     for name in ("source", "destination"):
@@ -455,7 +461,7 @@ async def test_windows_directory_replacement_preserves_destination_on_unrelated_
     assert (tmp_path / "destination" / "SKILL.md").read_text() == "destination"
 
 
-@pytest.mark.parametrize("number", [errno.ENOTEMPTY])
+@pytest.mark.parametrize("number", [errno.EACCES, errno.EEXIST, errno.ENOTEMPTY])
 async def test_windows_directory_replacement_removes_existing_tree_before_retry(tmp_path, monkeypatch, number):
     files = _files(tmp_path)
     source, destination = tmp_path / "source", tmp_path / "destination"

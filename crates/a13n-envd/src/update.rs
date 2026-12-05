@@ -508,7 +508,7 @@ fn probe(path: &Path, argument: &str) -> Result<String> {
             let _ = child.wait();
             return Err("executable version probe timed out or exceeded its output limit".into());
         }
-        std::thread::sleep(Duration::from_millis(2));
+        std::thread::sleep(Duration::from_millis(20));
     };
     if !status.success() {
         return Err("executable version probe failed".into());

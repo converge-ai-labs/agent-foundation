@@ -10,17 +10,6 @@ export function firstInvalidInput(container: ParentNode | null) {
   );
 }
 
-let settingsAjvInstance: Ajv | undefined;
-function getSettingsAjv(): Ajv {
-  if (!settingsAjvInstance) {
-    settingsAjvInstance = new Ajv({ strict: false, allErrors: true });
-    addFormats(settingsAjvInstance);
-    settingsAjvInstance.addFormat("password", true);
-    settingsAjvInstance.addFormat("binary", true);
-  }
-  return settingsAjvInstance;
-}
-
 let ajvInstance: Ajv | undefined;
 function getAjv(): Ajv {
   if (!ajvInstance) {
@@ -178,7 +167,7 @@ export function validateSettings(
   schema: Record<string, unknown>,
   value: Record<string, unknown>,
 ): void {
-  const ajv = getSettingsAjv();
+  const ajv = getAjv();
   const validate = ajv.compile(schema);
   if (!validate(value))
     throw new Error(

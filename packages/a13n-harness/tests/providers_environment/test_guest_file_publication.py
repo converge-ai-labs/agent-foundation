@@ -29,10 +29,12 @@ pytestmark = [
 
 
 @pytest.fixture
-def guest_files(tmp_path):
+def guest_files(tmp_path, request):
+    # Keep cold CLI coverage for a real staged write; warm forks cover the filesystem variants.
+    cold = request.node.originalname == "test_guest_replacement_drops_special_permission_bits"
+
     async def execute(argv, timeout):
-        # Set a deterministic umask only in the child, preserving the test runner's process-wide mask.
-        return await run_guest_helper(argv, timeout, umask=0o027)
+        return await run_guest_helper(argv, timeout, umask=0o027, cold=cold)
 
     class LocalTransfer:
         async def read_stream(self, path):
@@ -54,7 +56,7 @@ def guest_files(tmp_path):
 
 @pytest.mark.parametrize(
     ("operation", "original_mode"),
-    [("replace", 0o755), ("append", 0o640)],
+    [("replace", 0o755), ("upsert", 0o600), ("append", 0o640), ("patch", 0o755)],
 )
 async def test_guest_publication_preserves_existing_file_permissions(tmp_path, guest_files, operation, original_mode):
     target = tmp_path / "target"
@@ -69,7 +71,7 @@ async def test_guest_publication_preserves_existing_file_permissions(tmp_path, g
     assert not list(tmp_path.glob(".a13n-write-*"))
 
 
-@pytest.mark.parametrize("mode", ["create"])
+@pytest.mark.parametrize("mode", ["create", "upsert", "append"])
 async def test_guest_new_file_permissions_retain_guest_umask(tmp_path, guest_files, mode):
     await guest_files.write_text("/new", "new\n", mode=mode)
     target = tmp_path / "new"
@@ -164,7 +166,7 @@ async def test_guest_archive_uploads_once_and_extracts_only_manifest(tmp_path, g
     assert stat.S_IMODE((tmp_path / "staging/skill/SKILL.md").stat().st_mode) == 0o640
 
 
-@pytest.mark.parametrize("existing", ["symlink"])
+@pytest.mark.parametrize("existing", ["directory", "file", "symlink"])
 async def test_guest_archive_never_overwrites_existing_destination(tmp_path, guest_files, existing, symlink):
     target = tmp_path / "target"
     target.mkdir()
@@ -184,7 +186,7 @@ async def test_guest_archive_never_overwrites_existing_destination(tmp_path, gue
     assert not list(tmp_path.glob(".a13n-archive-*"))
 
 
-@pytest.mark.parametrize("invalid", ["zip", "symlink"])
+@pytest.mark.parametrize("invalid", ["zip", "missing", "size", "symlink", "duplicate"])
 async def test_guest_rejects_invalid_archive_before_creating_destination(tmp_path, guest_files, invalid):
     value = archive({"SKILL.md": b"ok"})
     if invalid == "zip":
@@ -225,10 +227,10 @@ async def test_guest_detects_corrupt_upload_and_retry_succeeds(tmp_path, guest_f
     assert (tmp_path / "candidate/SKILL.md").read_bytes() == b"ok"
 
 
-def test_archive_manifest_rejects_unsafe_paths():
-    for path in ("../escape", "/absolute", "a/../escape", "a\\escape", "C:/escape", "a//b"):
-        with pytest.raises(ValueError):
-            FileArchive(b"", ((path, 0),))
+@pytest.mark.parametrize("path", ["../escape", "/absolute", "a/../escape", "a\\escape", "C:/escape", "a//b"])
+def test_archive_manifest_rejects_unsafe_paths(path):
+    with pytest.raises(ValueError):
+        FileArchive(b"", ((path, 0),))
 
 
 @pytest.mark.parametrize("value", [FileArchive(b"x" * 129, ()), FileArchive(b"x", (("large", 129),))])
@@ -300,7 +302,7 @@ async def test_guest_batch_rejects_nul_text_without_writing(tmp_path, guest_file
     assert not list(tmp_path.iterdir())
 
 
-@pytest.mark.parametrize("damage", ["corrupt"])
+@pytest.mark.parametrize("damage", ["truncate", "corrupt"])
 async def test_guest_binary_publication_verifies_size_and_checksum_before_replace(
     tmp_path, guest_files, monkeypatch, damage
 ):
@@ -319,7 +321,7 @@ async def test_guest_binary_publication_verifies_size_and_checksum_before_replac
     assert not list(tmp_path.glob(".a13n-*"))
 
 
-@pytest.mark.parametrize("failure", ["cancel"])
+@pytest.mark.parametrize("failure", ["cancel", "transport"])
 async def test_guest_archive_failed_upload_cleans_candidate(tmp_path, guest_files, monkeypatch, failure):
     async def fail(path, source):
         assert Path(path).exists()

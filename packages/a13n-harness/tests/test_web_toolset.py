@@ -8,6 +8,9 @@ import pytest
 from a13n_harness.context import AgentContext
 from a13n_harness.toolsets.output import (
     DEFAULT_TOOL_OUTPUT_CHARS,
+    disclose_text_fields,
+    fit_text_fields_to_limit,
+    tool_output_bytes,
     tool_output_size,
 )
 from a13n_harness.toolsets.web import (
@@ -120,6 +123,64 @@ def _toolset(**kwargs: Any) -> WebToolset:
     )
 
 
+async def test_web_guidance_tracks_provider_tool_activation() -> None:
+    ctx, _ = _run_context()
+
+    base_toolset = _toolset(configuration=WebConfiguration(search=WebSearchConfiguration(mode="off"))).get_toolset()
+    assert set(base_toolset.tools) == {"fetch", "download"}
+    base_parts = await base_toolset.get_instructions(ctx)
+    assert base_parts is not None
+    base = "\n".join(part.content for part in base_parts)
+    assert base.count("<tool-name>web</tool-name>") == 1
+    assert "<fetch>" in base and "<download>" in base
+    assert "`search`" not in base and "`scrape`" not in base
+    assert "<search>" not in base and "<scrape>" not in base
+
+    provider_toolset = _toolset(
+        search_backends=(WebSearchBackendBinding("default", _WebProvider()),),
+        scrape_backends=(WebScrapeBackendBinding("default", _ScrapeProvider()),),
+    ).get_toolset()
+    assert set(provider_toolset.tools) == {"search", "scrape", "fetch", "download"}
+    provider_parts = await provider_toolset.get_instructions(ctx)
+    assert provider_parts is not None
+    provider = "\n".join(part.content for part in provider_parts)
+    for section in ("search", "scrape", "fetch", "download"):
+        assert f"<{section}>" in provider
+
+
+def test_tool_output_size_uses_serialized_characters_not_utf8_bytes() -> None:
+    value = {"content": "界" * 10_000}
+
+    assert tool_output_size(value) < DEFAULT_TOOL_OUTPUT_CHARS
+    assert len(tool_output_bytes(value)) > DEFAULT_TOOL_OUTPUT_CHARS
+    assert (
+        fit_text_fields_to_limit(
+            value,
+            text_fields=("content",),
+            limit=DEFAULT_TOOL_OUTPUT_CHARS,
+            suffix="[truncated]",
+        )
+        == value
+    )
+
+
+async def test_semantic_disclosure_measures_the_redacted_representation() -> None:
+    context = _Context()
+    value = {"content": "Bearer x\n" * 1_200}
+
+    result = await disclose_text_fields(
+        cast(AgentContext, context),
+        value,
+        text_fields=("content",),
+        content_complete=True,
+    )
+
+    assert result["content"] != value["content"]
+    assert "Bearer x" not in result["content"]
+    assert result["disclosure"]["output_chars"] > DEFAULT_TOOL_OUTPUT_CHARS
+    assert b"Bearer x" not in context.spills[0]
+
+
 async def test_web_search_spills_full_results_and_returns_complete_items() -> None:
     ctx, context = _run_context()
     toolset = _toolset(
@@ -190,18 +251,31 @@ async def test_web_scrape_rejects_denied_canonical_url_before_disclosure() -> No
     ]
 
 
+async def test_web_text_fetch_distinguishes_transport_and_disclosure_truncation() -> None:
+    ctx, context = _run_context()
+    toolset = _toolset(client=_TextClient())
+
+    result = await toolset.fetch(ctx, "https://example.com/start")
+
+    assert isinstance(result, dict)
+    assert result["ok"] is True
+    assert result["truncated"] is False
+    assert result["disclosure"]["truncated"] is True
+    assert result["disclosure"]["content_complete"] is True
+    assert tool_output_size(cast(dict[str, JsonValue], result)) <= DEFAULT_TOOL_OUTPUT_CHARS
+    spilled = json.loads(context.spills[0])
+    assert spilled["content"] == "a" * 40_000 + "b" * 40_000
+    assert spilled["truncated"] is False
+
+
 # Caller cancellation and late close failure act on independent paths, so each value appears once.
-@pytest.mark.parametrize(("cancel_caller", "fail_close"), [(True, True)])
-async def test_response_cleanup_retains_late_tasks_until_completion(
-    monkeypatch: pytest.MonkeyPatch, cancel_caller: bool, fail_close: bool
-) -> None:
+@pytest.mark.parametrize(("cancel_caller", "fail_close"), [(False, False), (True, True)])
+async def test_response_cleanup_retains_late_tasks_until_completion(cancel_caller: bool, fail_close: bool) -> None:
     import asyncio
     import gc
     import weakref
 
     from a13n_harness.toolsets import web
-
-    monkeypatch.setattr(web, "_CLOSE_GRACE_SECONDS", 0.01)
 
     baseline = set(web._RESPONSE_CLOSE_TASKS)
     started = asyncio.Event()
@@ -273,6 +347,42 @@ async def test_response_cleanup_retains_late_tasks_until_completion(
         loop.set_exception_handler(previous_handler)
 
 
+@pytest.mark.parametrize("behavior", ["success", "error", "cancel"])
+async def test_response_cleanup_releases_completed_tasks(behavior: str) -> None:
+    import asyncio
+
+    from a13n_harness.toolsets import web
+
+    baseline = set(web._RESPONSE_CLOSE_TASKS)
+    calls = 0
+
+    async def close():
+        nonlocal calls
+        calls += 1
+        if behavior == "error":
+            raise RuntimeError("close failure")
+        if behavior == "cancel":
+            await asyncio.Future()
+
+    async def body():
+        yield b""
+
+    response = WebResponse(
+        status_code=200,
+        final_url="https://example.com/",
+        canonical_url="https://example.com/",
+        headers={},
+        body=body(),
+        _close=close,
+    )
+    async with asyncio.timeout(2):
+        await web._close_response(response)
+        await web._close_response(response)
+        await asyncio.sleep(0)
+    assert calls == 1
+    assert web._RESPONSE_CLOSE_TASKS == baseline
+
+
 @pytest.mark.parametrize(
     ("url", "allowed"),
     [
@@ -289,6 +399,16 @@ def test_domain_restrictions_cover_apex_and_subdomains_and_deny_wins(url: str, a
     restrictions = DomainRestrictions(allow_domains=("EXAMPLE.COM.",), deny_domains=("private.example.com",))
     assert restrictions.allows(url) is allowed
     assert DomainRestrictions(allow_domains=("example.com",)).allows("https://docs.example.com")
+
+
+@pytest.mark.parametrize(
+    "domain", ["https://example.com", "example.com:443", "user@example.com", "foo.*.example.com", "bad domain"]
+)
+def test_invalid_domain_configuration_is_rejected(domain: str) -> None:
+    from a13n_harness.providers.web.domains import DomainRestrictions
+
+    with pytest.raises(ValueError):
+        DomainRestrictions(allow_domains=(domain,))
 
 
 async def test_search_domain_restrictions_filter_provider_results() -> None:
@@ -313,3 +433,8 @@ async def test_domain_denial_precedes_web_transport() -> None:
     result = await toolset.fetch(ctx, "https://example.com/page")
     assert result["ok"] is False and result["error"]["code"] == "web_domain_denied"
     assert policy.authorized == []
+
+
+def test_restricted_native_search_is_rejected() -> None:
+    with pytest.raises(ValueError, match="Host execution"):
+        WebSearchConfiguration(mode="native", allow_domains=("example.com",))

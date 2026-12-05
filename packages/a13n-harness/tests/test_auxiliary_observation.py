@@ -66,7 +66,11 @@ async def _review_model(messages: list[ModelMessage], info: AgentInfo) -> AsyncI
 @pytest.mark.parametrize(
     ("kind", "nested", "content"),
     [
+        ("shell", False, HarnessTraceContent.NONE),
         ("shell", True, HarnessTraceContent.NONE),
+        ("image", False, HarnessTraceContent.NONE),
+        ("image", True, HarnessTraceContent.NONE),
+        ("video", False, HarnessTraceContent.STANDARD),
         ("audio", True, HarnessTraceContent.FULL),
     ],
 )
@@ -197,7 +201,7 @@ async def test_auxiliary_models_are_native_descendants_of_the_invoking_tool(
         assert executed == ["printf private-command"]
 
 
-@pytest.mark.parametrize("mode", ["disabled"])
+@pytest.mark.parametrize("mode", ["disabled", "metrics"])
 async def test_auxiliary_agents_do_not_fall_back_to_global_instrumentation(
     monkeypatch: pytest.MonkeyPatch, mode: str
 ) -> None:
@@ -395,7 +399,7 @@ async def test_shared_auxiliary_agents_use_each_concurrent_runs_observation() ->
     assert "private-analysis" in json.dumps([dict(span.attributes) for span in exports[1].get_finished_spans()])
 
 
-@pytest.mark.parametrize("failure", ["timeout", "cancelled"])
+@pytest.mark.parametrize("failure", ["invalid", "timeout", "cancelled"])
 async def test_instrumented_review_preserves_failure_policy_and_cancellation(failure: str) -> None:
     provider, exporter = _provider()
     started = asyncio.Event()
@@ -411,7 +415,7 @@ async def test_instrumented_review_preserves_failure_policy_and_cancellation(fai
     # The deadline also covers review setup; it must expire only once the review request is in flight.
     reviewer = AgentToolReviewer(
         FunctionModel(stream_function=review),
-        config=ToolReviewConfig(model="test:review", timeout_seconds=0.05 if failure == "timeout" else 120),
+        config=ToolReviewConfig(model="test:review", timeout_seconds=0.5 if failure == "timeout" else 120),
     )
 
     def shell_exec(command: str) -> str:

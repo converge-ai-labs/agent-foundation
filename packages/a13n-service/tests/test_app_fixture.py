@@ -14,6 +14,7 @@ from a13n_service import app as app_module
 from a13n_service import mcp as mcp_module
 from a13n_service.app import build_app
 from a13n_service.distribution import OSS, Distribution
+from a13n_service.infra.db import Storage
 from a13n_service.mcp import build_mcp
 from a13n_service.runs.claim import claim
 from a13n_service.runs.platform_tokens import issue
@@ -25,6 +26,7 @@ from fastmcp.server.http import StarletteWithLifespan
 from fastmcp.tools import Tool
 from fastmcp.utilities.openapi import HTTPRoute
 from redis.asyncio import BlockingConnectionPool, Redis
+from sqlalchemy import text
 from starlette.routing import Match
 
 from . import mcp_support, platform_support
@@ -69,6 +71,24 @@ async def test_service_fixture_clears_redis_before_starting_the_runtime(
         monkeypatch.setattr(app_module, "open_runtime", checked)
         async with _serve(settings, "control", service_app):
             assert started
+
+
+@pytest.mark.anyio
+@pytest.mark.real_storage_lifecycle
+async def test_storage_close_disposes_its_own_pool(database) -> None:
+    url = database.url.get_secret_value()
+    first, second = Storage(url, pool_size=1), Storage(url, pool_size=1)
+    first_pool, second_pool = first.engine.pool, second.engine.pool
+    try:
+        assert first_pool is not second_pool
+        async with first.engine.connect() as connection:
+            assert await connection.scalar(text("SELECT 1")) == 1
+        assert first_pool.checkedin() == 1
+    finally:
+        await first.close()
+        await second.close()
+    assert first.engine.pool is not first_pool
+    assert first_pool.checkedin() == 0
 
 
 @pytest.mark.anyio

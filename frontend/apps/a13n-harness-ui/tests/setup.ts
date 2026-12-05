@@ -275,20 +275,13 @@ if (
     });
   }
 
-  // Skip jsdom CSSOM parsing for runtime-injected <style> tags (for example
-  // CodeMirror/style-mod themes), which fail to parse modern CSS selectors and
-  // burn significant CPU on every mount without affecting jsdom layout/tests.
-  const nativeCreateElement = document.createElement.bind(document);
-  document.createElement = ((
-    tagName: string,
-    options?: ElementCreationOptions,
-  ) => {
-    const element = nativeCreateElement(tagName, options);
-    if (tagName.toLowerCase() === "style") {
-      element.setAttribute("type", "text/disabled");
-    }
-    return element;
-  }) as typeof document.createElement;
+  // CodeMirror measures text in an animation frame; jsdom has no Range layout.
+  if (!Range.prototype.getClientRects) {
+    Object.defineProperties(Range.prototype, {
+      getClientRects: { configurable: true, value: () => [] },
+      getBoundingClientRect: { configurable: true, value: () => new DOMRect() },
+    });
+  }
 
   // jsdom's getComputedStyle parses stylesheets and allocates a full CSSOM
   // declaration on every Testing Library getByRole/userEvent walk (including
@@ -359,7 +352,6 @@ if (
       },
     }) as unknown as CSSStyleDeclaration;
   const emptyPseudoStyle = makeStaticStyle("none");
-  const defaultInlineStyle = makeStaticStyle("inline");
   const baseStyleProto = {
     content: "none",
     visibility: "visible",
@@ -387,13 +379,17 @@ if (
       return "";
     },
   };
+  const originalGetComputedStyle = window.getComputedStyle.bind(window);
   window.getComputedStyle = ((el: Element, pseudo?: string | null) => {
+    if (el.ownerDocument.styleSheets.length > 0)
+      return originalGetComputedStyle(el, pseudo);
     if (pseudo) return emptyPseudoStyle;
     const tag = el.tagName;
     const hasStyle = el.hasAttribute("style");
     const inline = hasStyle ? (el as HTMLElement).style : undefined;
     const hidden =
-      (el as HTMLElement).hidden === true ||
+      el.hasAttribute("hidden") ||
+      (tag === "DIALOG" && !el.hasAttribute("open")) ||
       hiddenTags.has(tag) ||
       inline?.display === "none";
     const display = hidden

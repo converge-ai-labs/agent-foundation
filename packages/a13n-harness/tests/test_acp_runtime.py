@@ -1,11 +1,8 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import os
-import queue
 import sys
-import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -35,110 +32,10 @@ from .test_environment_connectors import bind
 
 pytestmark = pytest.mark.anyio
 _FIXTURE = Path(__file__).parent / "fixtures" / "acp_peer.py"
-_PEER_CODE = compile(
-    _FIXTURE.read_text(encoding="utf-8").replace("import sys\n", "", 1).replace("from pathlib import Path\n", "", 1),
-    str(_FIXTURE),
-    "exec",
-)
 
 
-class _QueueReader:
-    def __init__(self) -> None:
-        self._q: queue.Queue[bytes | None] = queue.Queue()
-
-    def push(self, line: bytes | None) -> None:
-        self._q.put(line)
-
-    def readline(self) -> bytes:
-        item = self._q.get()
-        return b"" if item is None else item
-
-    def __iter__(self):
-        while (item := self._q.get()) is not None:
-            yield item
-
-
-class _QueueWriter:
-    def __init__(self, loop: asyncio.AbstractEventLoop, out: asyncio.Queue[dict | None]) -> None:
-        self._loop = loop
-        self._out = out
-        self._buf = bytearray()
-
-    def write(self, data: bytes) -> int:
-        self._buf.extend(data)
-        while (idx := self._buf.find(b"\n")) != -1:
-            line = bytes(self._buf[:idx])
-            del self._buf[: idx + 1]
-            if line.strip():
-                self._loop.call_soon_threadsafe(self._out.put_nowait, json.loads(line))
-        return len(data)
-
-    def flush(self) -> None:
-        pass
-
-
-class _InProcessPeerTransport:
-    def __init__(self, path: Path, mode: str, flags: tuple[str, ...]) -> None:
-        self._path = path
-        self._mode = mode
-        self._flags = flags
-
-    @asynccontextmanager
-    async def open(self):
-        loop = asyncio.get_running_loop()
-        reader = _QueueReader()
-        out: asyncio.Queue[dict | None] = asyncio.Queue()
-        writer = _QueueWriter(loop, out)
-        base_path = self._path
-
-        class _BoundPath(type(Path())):
-            @classmethod
-            def cwd(cls) -> Path:
-                return base_path
-
-        fake_sys = SimpleNamespace(
-            argv=[str(_FIXTURE), self._mode, *self._flags],
-            executable=sys.executable,
-            stdin=SimpleNamespace(buffer=reader),
-            stdout=SimpleNamespace(buffer=writer),
-            excepthook=None,
-        )
-
-        def run_peer() -> None:
-            ns = {"__name__": "__main__", "sys": fake_sys, "Path": _BoundPath}
-            try:
-                exec(_PEER_CODE, ns)
-            except BaseException as exc:
-                if fake_sys.excepthook:
-                    fake_sys.excepthook(type(exc), exc, exc.__traceback__)
-            finally:
-                loop.call_soon_threadsafe(out.put_nowait, None)
-
-        thread = threading.Thread(target=run_peer, daemon=True)
-        thread.start()
-
-        class _Channel:
-            async def send(self, message: dict) -> None:
-                reader.push(json.dumps(message, ensure_ascii=False).encode("utf-8") + b"\n")
-
-            async def receive(self) -> dict | None:
-                return await out.get()
-
-            async def close(self) -> None:
-                reader.push(None)
-
-        channel = _Channel()
-        try:
-            yield channel
-        finally:
-            await channel.close()
-            await asyncio.to_thread(thread.join, 2.0)
-
-
-def local(path, mode, *flags, subprocess_peer: bool = False):
-    if subprocess_peer:
-        return LocalStdioTransport(sys.executable, str(path), (str(_FIXTURE), mode, *flags), inherit_environment=True)
-    return _InProcessPeerTransport(Path(path), mode, flags)
+def local(path, mode, *flags):
+    return LocalStdioTransport(sys.executable, str(path), (str(_FIXTURE), mode, *flags), inherit_environment=True)
 
 
 @asynccontextmanager
@@ -173,7 +70,7 @@ async def test_environment_run_callbacks(tmp_path, monkeypatch):
         return request.command.executable != "denied"
 
     async with peer_diagnostics(tmp_path), bind(callbacks, "turn") as turn, asyncio.timeout(10):
-        transport = local(tmp_path, "callbacks", subprocess_peer=True)
+        transport = local(tmp_path, "callbacks")
         async with AcpSessionRuntime.open(transport) as acp:
             await acp.open_session(setup(tmp_path))
             starts = []
@@ -191,7 +88,7 @@ async def test_environment_run_callbacks(tmp_path, monkeypatch):
             assert reviewed[-1:] == ["denied"]
 
 
-@pytest.mark.parametrize("mode", ["load"])
+@pytest.mark.parametrize("mode", ["load", "resume", "standard-steer"])
 async def test_recovery_permission_steer_and_cancel(tmp_path, mode):
     requested = asyncio.Event()
     ended = asyncio.Event()
@@ -226,6 +123,74 @@ async def test_recovery_permission_steer_and_cancel(tmp_path, mode):
         assert [u.content.text for u in updates if isinstance(u, schema.AgentMessageChunk)] == ["done:again"]
 
 
+@pytest.mark.parametrize("flag", ["null-model", "missing-model"])
+@pytest.mark.parametrize("mode", ["ui", "load", "resume", "legacy"])
+async def test_unselected_models_survive_session_setup(tmp_path, mode, flag):
+    saved = "fixture-session" if mode in {"load", "resume"} else None
+    async with asyncio.timeout(10), AcpSessionRuntime.open(local(tmp_path, mode, flag)) as acp:
+        await acp.open_session(setup(tmp_path), saved_session_id=saved)
+        (option,) = [item for item in acp.config_options if item.id == "model"]
+        assert isinstance(option, schema.SessionConfigOptionSelect)
+        assert option.current_value == ""
+        assert [choice.value for choice in option.options] == ["a", "b"]
+        with pytest.raises(AcpError, match="could not confirm"):
+            await acp.restore_options({"model": ""}, strict=frozenset({"model"}))
+        if mode in {"ui", "legacy"}:
+            await acp.restore_options({"model": "b"}, strict=frozenset({"model"}))
+            assert next(item for item in acp.config_options if item.id == "model").current_value == "b"
+
+
+@pytest.mark.parametrize("mode", ["legacy", "load", "resume"])
+async def test_legacy_mode_falls_back_to_session_modes_and_updates(tmp_path, mode):
+    changes = []
+    client = AcpEnvironmentClient(on_config_options_change=lambda: changes.append(mode_option().current_value))
+    saved = "fixture-session" if mode != "legacy" else None
+    async with asyncio.timeout(10), AcpSessionRuntime.open(local(tmp_path, mode, "legacy-modes"), client=client) as acp:
+        await acp.open_session(setup(tmp_path), saved_session_id=saved)
+
+        def mode_option():
+            return next(item for item in acp.config_options if item.category == "mode")
+
+        option = mode_option()
+        assert isinstance(option, schema.SessionConfigOptionSelect)
+        assert (option.id, option.name, option.current_value) == ("mode", "Mode", "chat")
+        assert [(item.value, item.name, item.description) for item in option.options] == [
+            ("chat", "Chat", None),
+            ("plan", "Plan", "Plan before acting"),
+        ]
+        await acp.set_config_option("mode", "plan")
+        assert mode_option().current_value == "plan"
+        assert not changes
+        await acp.connection.ext_method("fixture/announce_mode", {"modeId": "chat"})
+        await acp.connection.ext_method("fixture/announce_mode", {"modeId": "chat"})
+        assert mode_option().current_value == "chat"
+        assert changes == ["chat"]
+
+
+async def test_standard_mode_option_takes_precedence_over_legacy_modes(tmp_path):
+    changes = []
+    client = AcpEnvironmentClient(on_config_options_change=lambda: changes.append(True))
+    async with asyncio.timeout(10), AcpSessionRuntime.open(local(tmp_path, "ui", "legacy-modes"), client=client) as acp:
+        await acp.open_session(setup(tmp_path))
+        (mode,) = [option for option in acp.config_options if option.category == "mode"]
+        assert mode.name == "Session mode"
+        await acp.connection.ext_method("fixture/announce_mode", {"modeId": "plan"})
+        assert acp.config_options[0].current_value == "chat"
+        assert not changes
+        await acp.set_config_option("mode", "plan")
+        assert acp.config_options[0].current_value == "plan"
+
+
+@pytest.mark.parametrize("flag", ["null-model", "missing-model"])
+async def test_unselected_models_survive_async_config_update(tmp_path, flag):
+    async with asyncio.timeout(10), AcpSessionRuntime.open(local(tmp_path, "update", flag)) as acp:
+        await acp.open_session(setup(tmp_path))
+        assert not acp.config_options
+        await acp.connection.ext_method("fixture/announce_options", {})
+        await acp.wait_for_model_option(1)
+        assert [(item.id, item.current_value) for item in acp.config_options] == [("mode", "chat"), ("model", "")]
+
+
 async def test_close_session_clears_state_and_reopens_on_same_connection(tmp_path):
     async with (
         asyncio.timeout(10),
@@ -258,7 +223,51 @@ async def test_close_session_clears_state_and_reopens_on_same_connection(tmp_pat
         assert runtime.client.session_title is None
 
 
-@pytest.mark.parametrize(("mode", "recover"), [("load", True)])
+async def test_close_session_unsupported_keeps_open_session(tmp_path):
+    async with asyncio.timeout(10), AcpSessionRuntime.open(local(tmp_path, "ui", "null-model")) as runtime:
+        session_id = await runtime.open_session(setup(tmp_path))
+        assert not await runtime.close_session()
+        assert runtime.connected and runtime.session_id == session_id
+        await runtime.set_config_option("model", "b")
+        assert any(option.current_value == "b" for option in runtime.config_options)
+
+
+async def test_config_options_callback_only_fires_for_changed_catalog(tmp_path):
+    seen = []
+    client = AcpEnvironmentClient(lambda: seen.append(tuple(client.config_options)))
+    async with (
+        asyncio.timeout(10),
+        AcpSessionRuntime.open(local(tmp_path, "ui", "null-model"), client=client) as runtime,
+    ):
+        await runtime.open_session(setup(tmp_path))
+        await runtime.connection.ext_method("fixture/announce_options", {})
+        assert not seen
+        await runtime.connection.ext_method("fixture/announce_catalog", {})
+        await runtime.connection.ext_method("fixture/announce_catalog", {})
+        assert seen == [runtime.config_options]
+        model = next(
+            option
+            for option in seen[0]
+            if isinstance(option, schema.SessionConfigOptionSelect) and option.id == "model"
+        )
+        assert [choice.value for choice in model.options if isinstance(choice, schema.SessionConfigSelectOption)] == [
+            "a",
+            "b",
+            "c",
+        ]
+
+
+async def test_vendor_system_prompt_and_legacy_model_selection(tmp_path):
+    async with asyncio.timeout(10), AcpSessionRuntime.open(local(tmp_path, "legacy")) as acp:
+        await acp.open_session(setup(tmp_path))
+        assert [(option.id, option.current_value) for option in acp.config_options] == [("model", "a")]
+        await acp.restore_options({"model": "b"})
+        assert [(option.id, option.current_value) for option in acp.config_options] == [("model", "b")]
+
+
+@pytest.mark.parametrize(
+    ("mode", "recover"), [("remote", False), ("http", False), ("stdio", False), ("http", True), ("load", True)]
+)
 async def test_shared_dispatch_and_call_correlation(tmp_path, mode, recover):
     toolset: FunctionToolset[AgentContext] = FunctionToolset()
 
@@ -301,72 +310,61 @@ async def test_shared_dispatch_and_call_correlation(tmp_path, mode, recover):
             assert ambiguous != unannounced
 
 
+async def test_first_prompt_fallback_is_sent_once_on_new_session(tmp_path):
+    async with asyncio.timeout(8), AcpSessionRuntime.open(local(tmp_path, "new-no-system")) as acp:
+        await acp.open_session(setup(tmp_path))
+        for message in ("first", "again"):
+            result = await acp.prompt([schema.TextContentBlock(text=message)], binding=AcpRunBinding())
+            assert result.stop_reason == "end_turn"
+
+
+async def test_remote_without_advertised_bridge_fails_early(tmp_path):
+    with pytest.raises(AcpError, match="MCP-over-ACP"):
+        async with (
+            asyncio.timeout(6),
+            AcpSessionRuntime.open(local(tmp_path, "http"), host_tools=AcpHostToolBridge([]), same_network=False),
+        ):
+            pytest.fail("remote loopback fallback")
+
+
 @pytest.mark.skipif(os.name == "nt", reason="POSIX process-group probe")
-async def test_abandoned_agent_descendant_stops(tmp_path, monkeypatch):
-    from a13n_harness.providers.environment.direct_local import processes as dl_processes
-
-    orig_init = dl_processes.NativeProcessTrees.__init__
-    monkeypatch.setattr(
-        dl_processes.NativeProcessTrees,
-        "__init__",
-        lambda self, terminate_grace_seconds=0.25: orig_init(self, 0.02),
-    )
-    real_timeout = asyncio.timeout
-    real_sleep = asyncio.sleep
-
-    class _FastAsyncio:
-        def __getattr__(self, name):
-            return getattr(asyncio, name)
-
-        def timeout(self, delay):
-            return real_timeout(0.02 if delay == 0.25 else delay)
-
-        async def sleep(self, delay, result=None):
-            return await real_sleep(min(delay, 0.002), result=result)
-
-    monkeypatch.setattr(dl_processes, "asyncio", _FastAsyncio())
-    pid_file = tmp_path / "child.pid"
-    code = (
-        "import subprocess,sys,time; from pathlib import Path; "
-        f"p = subprocess.Popen([sys.executable,'-c',sys.argv[1]]); "
-        f"Path({str(pid_file)!r}).write_text(str(p.pid)); "
-        "print('{}',flush=True); time.sleep(30)"
-    )
+async def test_abandoned_agent_descendant_stops(tmp_path):
+    code = "import subprocess,sys,time; subprocess.Popen([sys.executable,'-c',sys.argv[1]]); print('{}',flush=True); time.sleep(30)"
     marker = tmp_path / "survived"
-    child = f"import time; from pathlib import Path; time.sleep(10); Path({str(marker)!r}).touch()"
+    child = f"import time; from pathlib import Path; time.sleep(1); Path({str(marker)!r}).touch()"
     transport = LocalStdioTransport(sys.executable, str(tmp_path), ("-c", code, child))
     async with asyncio.timeout(6), transport.open() as channel:
         assert await channel.receive() == {}
-    child_pid = int(pid_file.read_text())
-    async with asyncio.timeout(2):
-        while True:
-            try:
-                os.kill(child_pid, 0)
-            except ProcessLookupError:
-                break
-            await asyncio.sleep(0.002)
+    await asyncio.sleep(1.1)
     assert not marker.exists()
 
 
-async def test_native_stdio_round_trips_utf8_json(tmp_path):
+async def test_native_stdio_reads_past_command_observation_limit(tmp_path):
+    script = "import json,sys; print(json.dumps({'payload': 'x' * 150000}), flush=True); sys.stdin.read()"
+    transport = LocalStdioTransport(sys.executable, str(tmp_path), ("-c", script))
+    async with asyncio.timeout(6), transport.open() as channel:
+        assert await channel.receive() == {"payload": "x" * 150000}
+
+
+@pytest.mark.parametrize("line_ending", [b"\n", b"\r\n"], ids=["lf", "crlf"])
+async def test_native_stdio_round_trips_utf8_json(tmp_path, line_ending):
     script = (
-        "import json, sys\n"
-        "for ending in (b'\\n', b'\\r\\n'):\n"
-        "    message = json.loads(sys.stdin.buffer.readline().decode('utf-8'))\n"
-        "    encoded = json.dumps(message, ensure_ascii=False).encode('utf-8')\n"
-        "    sys.stdout.buffer.write(encoded + ending)\n"
-        "    sys.stdout.buffer.flush()\n"
+        "import json, sys; "
+        "message = json.loads(sys.stdin.buffer.readline().decode('utf-8')); "
+        "encoded = json.dumps(message, ensure_ascii=False).encode('utf-8'); "
+        f"sys.stdout.buffer.write(encoded + {line_ending!r}); "
+        "sys.stdout.buffer.flush()"
     )
     transport = LocalStdioTransport(sys.executable, str(tmp_path), ("-c", script))
     message = {"text": "café 界 😀"}
     async with asyncio.timeout(6), transport.open() as channel:
-        for _ in range(2):
-            await channel.send(message)
-            assert await channel.receive() == message
+        await channel.send(message)
+        assert await channel.receive() == message
         assert await channel.receive() is None
 
 
 async def test_terminal_release_joins_tree_cleanup_when_turn_is_revoked():
+    from a13n_harness.acp import AcpEnvironmentClient
     from a13n_harness.acp.client import _Terminal
 
     waiting = asyncio.Event()
@@ -435,7 +433,7 @@ async def test_host_tool_bridge_preserves_tool_return_binary_and_text_content(tm
     ctx = RunContext(deps=deps, model=TestModel(), usage=RunUsage())
     async with (
         asyncio.timeout(12),
-        AcpSessionRuntime.open(local(tmp_path, "ui", "use-http"), host_tools=bridge, same_network=True) as acp,
+        AcpSessionRuntime.open(local(tmp_path, "ui", "use-http"), host_tools=bridge) as acp,
         bridge.prepare(ctx) as scope,
     ):
         await acp.open_session(setup(tmp_path), discovery=scope)
@@ -540,75 +538,180 @@ async def test_stdio_mcp_forwarder_uses_isolated_script_without_package_import()
                 assert server.args == ["-I", expected_script]
 
                 env = {**os.environ, **{var.name: var.value for var in server.env}}
+                proc = await asyncio.create_subprocess_exec(
+                    server.command,
+                    *server.args,
+                    stdin=asyncio.subprocess.PIPE,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                    env=env,
+                )
+                assert proc.stdin is not None and proc.stdout is not None and proc.stderr is not None
 
-                async def run_isolated() -> None:
-                    proc = await asyncio.create_subprocess_exec(
-                        server.command,
-                        *server.args,
-                        stdin=asyncio.subprocess.PIPE,
-                        stdout=asyncio.subprocess.PIPE,
-                        stderr=asyncio.subprocess.PIPE,
-                        env=env,
-                    )
-                    assert proc.stdin is not None and proc.stdout is not None and proc.stderr is not None
-
-                    async def rpc(payload: dict[str, object]) -> dict[str, object]:
-                        assert proc.stdin is not None and proc.stdout is not None
-                        proc.stdin.write((json.dumps(payload) + "\n").encode())
-                        await proc.stdin.drain()
-                        return json.loads(await proc.stdout.readline())
-
-                    init = await rpc(
-                        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}}
-                    )
-                    assert init["result"]["capabilities"] == {"tools": {}}
-
-                    proc.stdin.write(
-                        (json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n").encode()
-                    )
+                async def rpc(payload: dict[str, object]) -> dict[str, object]:
+                    assert proc.stdin is not None and proc.stdout is not None
+                    proc.stdin.write((json.dumps(payload) + "\n").encode())
                     await proc.stdin.drain()
+                    return json.loads(await proc.stdout.readline())
 
-                    listed = await rpc({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
-                    assert [tool["name"] for tool in listed["result"]["tools"]] == ["echo"]
+                init = await rpc(
+                    {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}}
+                )
+                assert init["result"]["capabilities"] == {"tools": {}}
 
-                    called = await rpc(
-                        {
-                            "jsonrpc": "2.0",
-                            "id": 3,
-                            "method": "tools/call",
-                            "params": {"name": "echo", "arguments": {"value": "fast"}},
-                        }
-                    )
-                    assert called["result"] == {"content": [{"type": "text", "text": "echo:fast"}], "isError": False}
+                proc.stdin.write(
+                    (json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n").encode()
+                )
+                await proc.stdin.drain()
 
-                    proc.stdin.close()
-                    await proc.stdin.wait_closed()
-                    assert await proc.wait() == 0
-                    assert await proc.stderr.read() == b""
+                listed = await rpc({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
+                assert [tool["name"] for tool in listed["result"]["tools"]] == ["echo"]
 
-                async def run_probe() -> None:
-                    # Verify isolated direct execution does not import a13n_harness or heavy runtime packages.
-                    probe_code = (
-                        "import json, runpy, sys; "
-                        f"runpy.run_path({expected_script!r}, run_name='__main__'); "
-                        "loaded = sorted(m for m in sys.modules if m.startswith(('a13n_harness', 'pydantic', 'aiohttp'))); "
-                        "print(json.dumps(loaded))"
-                    )
-                    probe = await asyncio.to_thread(
-                        subprocess.run,
-                        [sys.executable, "-I", "-c", probe_code],
-                        input="",
-                        env=env,
-                        capture_output=True,
-                        text=True,
-                        check=True,
-                    )
-                    assert json.loads(probe.stdout) == []
+                called = await rpc(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 3,
+                        "method": "tools/call",
+                        "params": {"name": "echo", "arguments": {"value": "fast"}},
+                    }
+                )
+                assert called["result"] == {"content": [{"type": "text", "text": "echo:fast"}], "isError": False}
 
-                await asyncio.gather(run_isolated(), run_probe())
-                assert callable(_stdio.main)
+                proc.stdin.close()
+                await proc.stdin.wait_closed()
+                assert await proc.wait() == 0
+                assert await proc.stderr.read() == b""
+
+                # Verify isolated direct execution does not import a13n_harness or heavy runtime packages.
+                probe_code = (
+                    "import json, runpy, sys; "
+                    f"runpy.run_path({expected_script!r}, run_name='__main__'); "
+                    "loaded = sorted(m for m in sys.modules if m.startswith(('a13n_harness', 'pydantic', 'aiohttp'))); "
+                    "print(json.dumps(loaded))"
+                )
+                probe = await asyncio.to_thread(
+                    subprocess.run,
+                    [sys.executable, "-I", "-c", probe_code],
+                    input="",
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                assert json.loads(probe.stdout) == []
+
+                # Verify -m invocation remains compatible.
+                module_proc = await asyncio.create_subprocess_exec(
+                    sys.executable,
+                    "-m",
+                    "a13n_harness.acp._stdio",
+                    stdin=asyncio.subprocess.PIPE,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                    env=env,
+                )
+                assert (
+                    module_proc.stdin is not None and module_proc.stdout is not None and module_proc.stderr is not None
+                )
+                module_proc.stdin.write(
+                    (
+                        json.dumps(
+                            {
+                                "jsonrpc": "2.0",
+                                "id": 1,
+                                "method": "initialize",
+                                "params": {"protocolVersion": "2025-11-25"},
+                            }
+                        )
+                        + "\n"
+                    ).encode()
+                )
+                await module_proc.stdin.drain()
+                module_init = json.loads(await module_proc.stdout.readline())
+                assert module_init["result"]["capabilities"] == {"tools": {}}
+                module_proc.stdin.close()
+                await module_proc.stdin.wait_closed()
+                assert await module_proc.wait() == 0
+                assert await module_proc.stderr.read() == b""
         finally:
             await bridge._unbind()
+
+
+async def test_request_permission_merges_prior_tool_call_metadata():
+    from a13n_harness.acp.client import AcpEnvironmentClient
+
+    seen: list[tuple[schema.ToolCallUpdate, tuple[schema.PermissionOption, ...]]] = []
+
+    async def permission(call: schema.ToolCallUpdate, options: tuple[schema.PermissionOption, ...]) -> str | None:
+        seen.append((call, options))
+        return options[0].option_id
+
+    client = AcpEnvironmentClient()
+    client.session_id = "sess-1"
+    client.binding = AcpRunBinding(permission=permission)
+    await client.session_update(
+        "sess-1",
+        schema.ToolCallStart(
+            session_update="tool_call",
+            tool_call_id="call-1",
+            kind="execute",
+            name="run_command",
+            title="ps aux | grep a13n",
+            locations=[schema.ToolCallLocation(path="/repo/app.py", line=12)],
+            raw_input={"CommandLine": "ps aux | grep a13n", "Cwd": "/repo"},
+        ),
+    )
+    response = await client.request_permission(
+        "sess-1",
+        schema.ToolCallUpdate(tool_call_id="call-1", title="ps aux | grep a13n"),
+        [
+            schema.PermissionOption(option_id="allow_once", name="Allow once", kind="allow_once"),
+            schema.PermissionOption(option_id="reject_once", name="Reject", kind="reject_once"),
+        ],
+    )
+    assert isinstance(response.outcome, schema.AllowedOutcome)
+    assert response.outcome.option_id == "allow_once"
+    assert len(seen) == 1
+    merged_call, merged_options = seen[0]
+    assert merged_call.kind == "execute"
+    assert merged_call.name == "run_command"
+    assert merged_call.raw_input == {"CommandLine": "ps aux | grep a13n", "Cwd": "/repo"}
+    assert merged_call.locations == [schema.ToolCallLocation(path="/repo/app.py", line=12)]
+    assert [option.option_id for option in merged_options] == ["allow_once", "reject_once"]
+
+    await client.session_update(
+        "sess-1",
+        schema.ToolCallProgress(session_update="tool_call_update", tool_call_id="call-1", status="completed"),
+    )
+    assert "call-1" not in client._tool_calls
+
+
+async def test_windows_local_transport_overlays_environment_case_insensitively(tmp_path, monkeypatch):
+    from contextlib import asynccontextmanager
+
+    from a13n_harness.acp import transport
+    from a13n_harness.providers.environment.direct_local.processes import NativeProcessTrees
+
+    monkeypatch.setattr(transport, "os", SimpleNamespace(name="nt", environ={"PATH": "baseline", "KEEP": "host"}))
+    captured = {}
+
+    @asynccontextmanager
+    async def open_pipes(_owner, _argv, _cwd, environment):
+        captured.update(environment)
+        yield SimpleNamespace(stdin=object(), stdout=object())
+
+    @asynccontextmanager
+    async def channel(_stdout, _stdin):
+        yield object()
+
+    monkeypatch.setattr(NativeProcessTrees, "open_pipes", open_pipes)
+    monkeypatch.setattr(transport, "_stream_channel", channel)
+    local_transport = LocalStdioTransport(
+        "agent.exe", str(tmp_path), environment={"Path": "selected"}, inherit_environment=True
+    )
+    async with local_transport.open():
+        pass
+    assert captured == {"PATH": "selected", "KEEP": "host"}
 
 
 @pytest.mark.parametrize("supported", [True, False])

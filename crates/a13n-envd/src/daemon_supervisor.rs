@@ -195,7 +195,7 @@ async fn supervise(arguments: &[OsString]) -> io::Result<()> {
             #[cfg(unix)]
             {
                 eprintln!("a13n-envd supervise: waiting for daemon descendants");
-                wait_group(pid, STOP_GRACE).await?;
+                wait_group(pid, grace).await?;
             }
             Ok::<_, io::Error>(())
         };

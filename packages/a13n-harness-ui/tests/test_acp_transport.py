@@ -239,7 +239,7 @@ atexit.register(announce, 'app-exited')
 
 
 @asynccontextmanager
-async def _pipe_eof_agent(path, tmp_path, *, zygote=None):
+async def _pipe_eof_agent(path, tmp_path):
     peer, child = socket.socketpair()
     with peer, child:
         peer.setblocking(False)
@@ -256,7 +256,6 @@ async def _pipe_eof_agent(path, tmp_path, *, zygote=None):
                 hooks=_PIPE_EOF_HOOKS,
                 barrier_fd=child.fileno(),
                 discard_stdout=True,
-                zygote=zygote,
             ) as rpc:
                 child.close()
                 yield rpc, expect
@@ -289,20 +288,19 @@ async def _assert_backpressured_eof(rpc, cwd, expect):
 @pytest.mark.parametrize(
     "use_socket",
     [
-        pytest.param(False, id="pipe", marks=pytest.mark.xdist_group("harness-ui-posix-zygote")),
+        pytest.param(False, id="pipe", marks=pytest.mark.real_acp_transport),
         pytest.param(
             True, id="unix-socket-half-close", marks=pytest.mark.xdist_group("harness-ui-acp-eof-backpressure-socket")
         ),
     ],
 )
 @pytest.mark.anyio
-async def test_eof_aborts_backpressured_stdout(tmp_path, monkeypatch, use_socket, request):
+async def test_eof_aborts_backpressured_stdout(tmp_path, monkeypatch, use_socket):
     path = await _seed(tmp_path, monkeypatch)
     if not use_socket:
         # Keep one real interpreter exit with unread stdout (including SDK and
         # event loop teardown after the App context itself has finished).
-        posix_zygote = request.getfixturevalue("posix_zygote")
-        async with _pipe_eof_agent(path, tmp_path, zygote=posix_zygote) as (rpc, expect):
+        async with _pipe_eof_agent(path, tmp_path) as (rpc, expect):
             await _assert_backpressured_eof(rpc, tmp_path, expect)
         return
 

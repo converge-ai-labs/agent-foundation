@@ -14,6 +14,12 @@ from a13n_harness import (
     RunError,
 )
 from a13n_harness.capabilities import (
+    WEB_SCRAPE_BACKEND_PRIORITY_ENV,
+    WEB_SCRAPE_MODE_ENV,
+    WEB_SEARCH_BACKEND_ENV,
+    WEB_SEARCH_BACKEND_PRIORITY_ENV,
+    WEB_SEARCH_CONTEXT_SIZE_ENV,
+    WEB_SEARCH_MODE_ENV,
     WebBinding,
     WebCapability,
     WebConfiguration,
@@ -36,7 +42,9 @@ from a13n_harness.toolsets import WebToolset
 from a13n_harness.toolsets.web_contracts import _select_backend_bindings
 from pydantic import ValidationError
 from pydantic_ai import RunContext
+from pydantic_ai.capabilities import NativeTool, WebFetch, WebSearch
 from pydantic_ai.messages import ModelMessage
+from pydantic_ai.models.fallback import FallbackModel
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.native_tools import WebFetchTool, WebSearchTool
 
@@ -167,6 +175,47 @@ def test_web_search_configuration_defaults_to_auto_and_is_strict() -> None:
         WebScrapeConfiguration(backend_priority=("local", "local"))
 
 
+def test_web_configuration_loads_selection_defaults_from_environment() -> None:
+    configuration = WebConfiguration.from_environment(
+        {
+            WEB_SEARCH_MODE_ENV: " host ",
+            WEB_SEARCH_BACKEND_ENV: " brave ",
+            WEB_SEARCH_BACKEND_PRIORITY_ENV: ",ignored,priority,",
+            WEB_SEARCH_CONTEXT_SIZE_ENV: " high ",
+            WEB_SCRAPE_MODE_ENV: "host",
+            WEB_SCRAPE_BACKEND_PRIORITY_ENV: " firecrawl, local ",
+        }
+    )
+
+    assert configuration.search == WebSearchConfiguration(
+        mode="host",
+        backend="brave",
+        search_context_size="high",
+    )
+    assert configuration.scrape == WebScrapeConfiguration(
+        mode="host",
+        backend_priority=("firecrawl", "local"),
+    )
+
+
+def test_web_capability_uses_environment_only_when_configuration_is_omitted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(WEB_SEARCH_MODE_ENV, "off")
+    monkeypatch.setenv(WEB_SCRAPE_MODE_ENV, "off")
+
+    assert WebCapability().configuration.search.backends == ()
+    assert WebCapability().configuration.scrape.backends == ()
+
+    explicit = WebConfiguration(
+        search=WebSearchConfiguration(mode="host"),
+        scrape=WebScrapeConfiguration(mode="host"),
+    )
+    capability = WebCapability(explicit)
+    assert capability.configuration == explicit
+    assert capability.configuration is not explicit
+
+
 def test_backend_selection_uses_binding_order_priority_and_exact_selection() -> None:
     search_calls: list[str] = []
     scrape_calls: list[str] = []
@@ -211,6 +260,87 @@ def test_backend_selection_uses_binding_order_priority_and_exact_selection() -> 
     assert exc_info.value.code == "web_search_backend_missing"
 
 
+async def test_public_web_toolset_applies_exact_and_priority_selection() -> None:
+    search_calls: list[str] = []
+    scrape_calls: list[str] = []
+    search_response = WebSearchResponse(results=())
+    scrape_response = WebScrapeResult(
+        content="selected",
+        source_url="https://example.com/selected",
+        canonical_url="https://example.com/selected",
+    )
+    toolset = WebToolset(
+        client=_WebClient(),
+        policy=_WebPolicy(),
+        files=cast(Any, SimpleNamespace()),
+        configuration=WebConfiguration(
+            search=WebSearchConfiguration(mode="host", backend="second"),
+            scrape=WebScrapeConfiguration(backend_priority=("second",)),
+        ),
+        search_backends=(
+            WebSearchBackendBinding(
+                "first",
+                _RecordingWebProvider("first", search_calls, search_response),
+            ),
+            WebSearchBackendBinding(
+                "second",
+                _RecordingWebProvider("second", search_calls, search_response),
+            ),
+        ),
+        scrape_backends=(
+            WebScrapeBackendBinding(
+                "first",
+                _RecordingScrapeProvider("first", scrape_calls, scrape_response),
+            ),
+            WebScrapeBackendBinding(
+                "second",
+                _RecordingScrapeProvider("second", scrape_calls, scrape_response),
+            ),
+        ),
+    )
+
+    assert (await toolset.search(_run_context(), "query"))["ok"] is True
+    assert (await toolset.scrape(_run_context(), "https://example.com/start"))["ok"] is True
+    assert search_calls == ["second"]
+    assert scrape_calls == ["second"]
+
+    with pytest.raises(DefinitionError) as exc_info:
+        WebToolset(
+            client=_WebClient(),
+            policy=_WebPolicy(),
+            files=cast(Any, SimpleNamespace()),
+            configuration=WebConfiguration(
+                search=WebSearchConfiguration(mode="host", backend="missing"),
+            ),
+            search_backends=(
+                WebSearchBackendBinding(
+                    "available",
+                    _RecordingWebProvider("available", search_calls, search_response),
+                ),
+            ),
+        )
+    assert exc_info.value.code == "web_search_backend_missing"
+
+
+def test_run_binding_accepts_many_backends_without_an_arbitrary_count_limit() -> None:
+    calls: list[str] = []
+    backends = tuple(
+        WebSearchBackendBinding(
+            f"search-{index}",
+            _RecordingWebProvider(f"search-{index}", calls, WebSearchResponse(results=())),
+        )
+        for index in range(40)
+    )
+
+    capability = WebBinding(
+        client=_WebClient(),
+        policy=_WebPolicy(),
+        search_backends=backends,
+    )
+
+    assert capability.search_backends == backends
+
+
 def test_web_capability_contributes_native_search_from_copied_configuration() -> None:
     configuration = _configuration("native", search_context_size="high")
     capability = WebCapability(configuration)
@@ -229,7 +359,10 @@ def test_web_capability_contributes_native_search_from_copied_configuration() ->
     ("backend", "supports_native", "host_search", "expected_host", "expected_native"),
     [
         ("off", True, True, False, False),
+        ("host", True, True, True, False),
+        ("native", True, True, False, True),
         ("auto", True, True, False, True),
+        ("auto", True, False, False, True),
         ("auto", False, True, True, False),
     ],
 )
@@ -260,6 +393,44 @@ async def test_web_search_backend_selects_one_effective_surface(
     assert {"fetch", "scrape", "download"} <= function_names
 
 
+async def test_fallback_model_keeps_function_tool_guidance() -> None:
+    observed: list[AgentInfo] = []
+    model = FallbackModel(_model(supports_native=False, observed=observed))
+    executable = HarnessBuilder().build(
+        AgentSpec(), output_type=str, model=model, capabilities=(WebCapability(_configuration("auto")),)
+    )
+
+    result = await executable.run("Search", bindings=_bindings(host_search=True))
+
+    assert result.output_or_raise() == "done"
+    assert "search" in {tool.name for tool in observed[0].function_tools}
+    assert "<search>" in (observed[0].instructions or "")
+
+
+@pytest.mark.parametrize("guidance_enabled", [False, True])
+async def test_native_search_guidance_without_other_web_tools(guidance_enabled: bool) -> None:
+    observed: list[AgentInfo] = []
+    config = WebConfiguration.model_validate(
+        {
+            "search": {"mode": "native"},
+            "scrape": {"mode": "off"},
+            "fetch": {"enabled": False},
+            "download": {"enabled": False},
+        }
+    )
+    executable = HarnessBuilder().build(
+        AgentSpec(toolset_instructions=guidance_enabled),
+        output_type=str,
+        model=_model(supports_native=True, observed=observed),
+        capabilities=(WebCapability(config),),
+    )
+    result = await executable.run("Search", bindings=_bindings(host_search=False))
+    assert result.output_or_raise() == "done"
+    assert observed[0].function_tools == []
+    assert {tool.kind for tool in observed[0].model_request_parameters.native_tools} == {"web_search"}
+    assert ("<search>" in (observed[0].instructions or "")) is guidance_enabled
+
+
 async def test_unsupported_required_native_search_fails_before_model_dispatch() -> None:
     observed: list[AgentInfo] = []
     dispatched: list[bool] = []
@@ -275,6 +446,28 @@ async def test_unsupported_required_native_search_fails_before_model_dispatch() 
     assert result.status == "failed"
     assert result.failure is not None
     assert result.failure.code == "agent_run_failed"
+    assert dispatched == []
+    assert observed == []
+
+
+async def test_missing_exact_backend_fails_before_model_dispatch() -> None:
+    observed: list[AgentInfo] = []
+    dispatched: list[bool] = []
+    configuration = WebConfiguration(
+        search=WebSearchConfiguration(mode="host", backend="missing"),
+        scrape=WebScrapeConfiguration(mode="off"),
+    )
+    executable = HarnessBuilder().build(
+        AgentSpec(name="web-search-missing-backend"),
+        output_type=str,
+        model=_model(supports_native=False, observed=observed, dispatched=dispatched),
+        capabilities=(WebCapability(configuration),),
+    )
+
+    with pytest.raises(DefinitionError) as exc_info:
+        await executable.run("Search", bindings=_bindings(host_search=True))
+
+    assert exc_info.value.code == "web_search_backend_missing"
     assert dispatched == []
     assert observed == []
 
@@ -331,6 +524,101 @@ async def test_search_and_scrape_fall_back_in_selected_backend_order() -> None:
     assert search_calls == ["first", "second"]
     assert scrape["ok"] is True
     assert scrape_calls == ["first", "second"]
+
+
+async def test_oversized_scrape_response_falls_back() -> None:
+    calls: list[str] = []
+    oversized = WebScrapeResult(
+        content="too large",
+        source_url="https://example.com/oversized",
+        canonical_url="https://example.com/oversized",
+    )
+    valid = WebScrapeResult(
+        content="ok",
+        source_url="https://example.com/valid",
+        canonical_url="https://example.com/valid",
+    )
+    toolset = WebToolset(
+        client=_WebClient(),
+        policy=_WebPolicy(),
+        files=cast(Any, SimpleNamespace()),
+        configuration=WebConfiguration(max_scrape_bytes=2),
+        scrape_backends=(
+            WebScrapeBackendBinding(
+                "oversized",
+                _RecordingScrapeProvider("oversized", calls, oversized),
+            ),
+            WebScrapeBackendBinding(
+                "valid",
+                _RecordingScrapeProvider("valid", calls, valid),
+            ),
+        ),
+    )
+
+    result = await toolset.scrape(_run_context(), "https://example.com/start")
+
+    assert result["ok"] is True
+    assert result["content"] == "ok"
+    assert calls == ["oversized", "valid"]
+
+
+async def test_valid_empty_search_result_does_not_fall_back() -> None:
+    calls: list[str] = []
+    toolset = WebToolset(
+        client=_WebClient(),
+        policy=_WebPolicy(),
+        files=cast(Any, SimpleNamespace()),
+        configuration=WebConfiguration(search=WebSearchConfiguration(backends=("empty", "unused"))),
+        search_backends=(
+            WebSearchBackendBinding(
+                "empty",
+                _RecordingWebProvider("empty", calls, WebSearchResponse(results=())),
+            ),
+            WebSearchBackendBinding(
+                "unused",
+                _RecordingWebProvider("unused", calls, WebProviderError("unexpected")),
+            ),
+        ),
+    )
+
+    result = await toolset.search(_run_context(), "query")
+
+    assert result["ok"] is True
+    assert result["results"] == []
+    assert calls == ["empty"]
+
+
+async def test_search_timeout_does_not_fall_back() -> None:
+    calls: list[str] = []
+    toolset = WebToolset(
+        client=_WebClient(),
+        policy=_WebPolicy(),
+        files=cast(Any, SimpleNamespace()),
+        configuration=WebConfiguration(search=WebSearchConfiguration(backends=("timeout", "unused"))),
+        search_backends=(
+            WebSearchBackendBinding(
+                "timeout",
+                _RecordingWebProvider("timeout", calls, TimeoutError()),
+            ),
+            WebSearchBackendBinding(
+                "unused",
+                _RecordingWebProvider("unused", calls, WebSearchResponse(results=())),
+            ),
+        ),
+    )
+
+    result = await toolset.search(_run_context(), "query")
+
+    assert result == {
+        "ok": False,
+        "error": {
+            "code": "web_timeout",
+            "message": "The web operation timed out.",
+            "details": {},
+            "retry_hint": "retry",
+        },
+    }
+    assert calls == ["timeout"]
 
 
 @pytest.mark.parametrize(
@@ -390,6 +678,25 @@ async def test_scrape_policy_failure_does_not_fall_back(
     assert calls == ["first"]
 
 
+async def test_scrape_off_removes_only_the_scrape_surface() -> None:
+    observed: list[AgentInfo] = []
+    configuration = WebConfiguration(
+        search=WebSearchConfiguration(mode="off"),
+        scrape=WebScrapeConfiguration(mode="off"),
+    )
+    executable = HarnessBuilder().build(
+        AgentSpec(name="web-scrape-off"),
+        output_type=str,
+        model=_model(supports_native=False, observed=observed),
+        capabilities=(WebCapability(configuration),),
+    )
+
+    result = await executable.run("Fetch when useful", bindings=_bindings(host_search=True))
+
+    assert result.output_or_raise() == "done"
+    assert {tool.name for tool in observed[0].function_tools} == {"fetch", "download"}
+
+
 @pytest.mark.parametrize("mode", ["native", "auto"])
 def test_web_provider_settings_reach_only_native_search(mode) -> None:
     configuration = WebConfiguration.model_validate(
@@ -410,6 +717,17 @@ def test_web_provider_settings_reach_only_native_search(mode) -> None:
     )
 
 
+def test_native_provider_settings_do_not_select_a_host_backend() -> None:
+    configuration = WebSearchConfiguration.model_validate(
+        {"mode": "host", "backend": "brave", "provider_settings": {"openrouter": {"engine": "exa"}}}
+    )
+    assert configuration.backends == ("brave",) and configuration.native is None
+    assert not any(
+        isinstance(item, WebSearchTool)
+        for item in WebCapability(WebConfiguration(search=configuration)).get_native_tools()
+    )
+
+
 @pytest.mark.parametrize("configuration", [WebSearchConfiguration, WebScrapeConfiguration])
 @pytest.mark.parametrize(
     "selection",
@@ -426,7 +744,30 @@ def test_invalid_ordered_routes_are_rejected(configuration, selection):
         configuration.model_validate(selection)
 
 
-@pytest.mark.parametrize("policy", ["model", "domains", "permissions"])
+@pytest.mark.parametrize(
+    "standalone",
+    [
+        NativeTool(WebSearchTool()),
+        NativeTool(WebFetchTool()),
+        WebSearch(native=lambda ctx: WebSearchTool()),
+        WebFetch(native=lambda ctx: WebFetchTool()),
+    ],
+)
+def test_standalone_native_web_conflicts_with_managed_web(standalone):
+    with pytest.raises(DefinitionError) as caught:
+        HarnessBuilder().build(
+            AgentSpec(name="web-conflict"),
+            output_type=str,
+            model=_model(supports_native=True, observed=[]),
+            capabilities=(
+                WebCapability(WebConfiguration(search={"backends": ["default"]}, scrape={"backends": []})),
+                standalone,
+            ),
+        )
+    assert caught.value.code == "web_tool_conflict"
+
+
+@pytest.mark.parametrize("policy", ["model", "domains", "hosts", "permissions", "unsupported"])
 async def test_search_and_scrape_choose_corresponding_native_or_host_routes(policy):
     observed = []
 
@@ -480,3 +821,17 @@ async def test_search_and_scrape_choose_corresponding_native_or_host_routes(poli
     else:
         assert native.isdisjoint({"web_search", "web_fetch"})
         assert {"search", "scrape"} <= host
+
+
+@pytest.mark.parametrize(
+    ("option", "expected"),
+    [
+        (WebSearchConfiguration, ("native", "unbound", "selected")),
+        (WebScrapeConfiguration, ("unbound", "selected")),
+    ],
+)
+def test_legacy_priority_is_an_exact_serializable_route(option, expected):
+    configured = option.model_validate({"backend_priority": ["unbound", "selected"]})
+    restored = option.model_validate(configured.model_dump())
+    assert restored == configured
+    assert restored.backends == expected

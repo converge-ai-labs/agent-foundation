@@ -48,10 +48,8 @@ def _media(kind: str) -> BinaryContent | VideoUrl | UploadedFile:
     )
 
 
-@pytest.mark.parametrize(
-    ("kind", "shape"),
-    [("image", "list"), ("video", "tuple"), ("url", "tool"), ("uploaded", "list")],
-)
+@pytest.mark.parametrize("kind", ["image", "video", "url", "uploaded"])
+@pytest.mark.parametrize("shape", ["list", "tuple", "tool"])
 async def test_native_google_mapping_preserves_provider_options(kind: str, shape: str) -> None:
     original = _media(kind)
     if shape == "tool":
@@ -127,7 +125,8 @@ async def test_native_google_operations_need_no_application_metadata_cleaning(op
     assert request_input_content(history[0])[0].metadata == annotation
 
 
-@pytest.mark.parametrize(("repair", "count_before"), [(False, False), (True, True)])
+@pytest.mark.parametrize("repair", [False, True])
+@pytest.mark.parametrize("count_before", [False, True])
 async def test_harness_native_google_request_with_optional_history_repair(repair: bool, count_before: bool) -> None:
     requests: list[httpx2.Request] = []
 

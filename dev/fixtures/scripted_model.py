@@ -93,8 +93,22 @@ async def requests(marker: str | None = None) -> dict[str, list[Observed]]:
     return {"items": [item for item in observed if marker is None or marker in json.dumps(item.body)]}
 
 
+def _current_generation() -> tuple[int, asyncio.Event]:
+    state = app.state
+    generation = getattr(state, "generation", None)
+    if generation is None:
+        # The SDK test fixture can supply a fresh app state with just its model settings.
+        generation = state.generation = (0, asyncio.Event())
+    return generation
+
+
 @app.post("/fixture/reset")
 async def reset() -> dict[str, str]:
+    generation, reset_event = _current_generation()
+    app.state.generation = (generation + 1, asyncio.Event())
+    reset_event.set()
+    for gate in gates.values():
+        gate.set()
     turns.clear()
     observed.clear()
     gates.clear()
@@ -103,9 +117,16 @@ async def reset() -> dict[str, str]:
     return {"status": "ok"}
 
 
+def _reset_response() -> JSONResponse:
+    return JSONResponse({"error": {"message": "Scripted fixture was reset", "type": "server_error"}}, 503)
+
+
 @app.post("/v1/chat/completions")
 async def complete(request: Request):
+    generation, reset_event = _current_generation()
     body = await request.json()
+    if generation != _current_generation()[0]:
+        return _reset_response()
     record = Observed(index=len(observed), body=body)
     if app.state.record_requests:
         observed.append(record)
@@ -113,7 +134,9 @@ async def complete(request: Request):
         turn = app.state.default_turn(body)
     else:
         text, (_, latest) = json.dumps(body), latest_user_input(body)
-        turn_id = await _wait(request, lambda: _match(text, latest), timeout=TURN_WAIT_SECONDS)
+        turn_id = await _wait(request, lambda: _match(text, latest), reset_event, timeout=TURN_WAIT_SECONDS)
+        if generation != _current_generation()[0]:
+            return _reset_response()
         if turn_id is None:
             record.status = "abandoned" if await request.is_disconnected() else "unscripted"
             return JSONResponse({"error": {"message": "No scripted turn matched", "type": "server_error"}}, 503)
@@ -122,7 +145,10 @@ async def complete(request: Request):
     if turn.hold is not None:
         record.status = "held"
         gate = gates.setdefault(turn.hold, asyncio.Event())
-        if not await _wait(request, gate.is_set, timeout=None):
+        opened = await _wait(request, gate.is_set, reset_event, timeout=None)
+        if generation != _current_generation()[0]:
+            return _reset_response()
+        if not opened:
             record.status = "abandoned"
             return JSONResponse({"error": {"message": "The client left", "type": "server_error"}}, 503)
     record.status = "answered"
@@ -134,7 +160,9 @@ async def complete(request: Request):
     if not body.get("stream"):
         return _message(turn)
     usage = bool(body.get("stream_options", {}).get("include_usage"))
-    return StreamingResponse(_stream(turn, include_usage=usage), media_type="text/event-stream")
+    return StreamingResponse(
+        _stream(turn, include_usage=usage, reset_event=reset_event), media_type="text/event-stream"
+    )
 
 
 def latest_user_input(body: dict[str, Any]) -> tuple[int, str]:
@@ -158,19 +186,29 @@ def _match(body: str, latest: str) -> int | None:
     )
 
 
-async def _wait[T](request: Request, ready: Callable[[], T], *, timeout: float | None) -> T | None:
+async def _wait[T](
+    request: Request, ready: Callable[[], T], reset_event: asyncio.Event, *, timeout: float | None
+) -> T | None:
     """Poll `ready()` until it is truthy; None when the client disconnects or the timeout passes.
 
     Disconnection is checked first, so a request whose client is gone never takes a turn meant for its retry.
     """
     deadline = None if timeout is None else time.monotonic() + timeout
-    while not await request.is_disconnected():
+    while not await request.is_disconnected() and not reset_event.is_set():
         if value := ready():
             return value
         if deadline is not None and time.monotonic() > deadline:
             return None
-        await asyncio.sleep(POLL_SECONDS)
+        await _wait_for_reset(reset_event, POLL_SECONDS)
     return None
+
+
+async def _wait_for_reset(reset_event: asyncio.Event, seconds: float) -> None:
+    try:
+        async with asyncio.timeout(seconds):
+            await reset_event.wait()
+    except TimeoutError:
+        pass
 
 
 USAGE = {"prompt_tokens": 12, "completion_tokens": 5, "total_tokens": 17}
@@ -197,24 +235,47 @@ def _calls(turn: Turn) -> list[dict[str, Any]]:
     ]
 
 
-async def _stream(turn: Turn, *, include_usage: bool):
+async def _stream(turn: Turn, *, include_usage: bool, reset_event: asyncio.Event | None = None):
+    def was_reset() -> bool:
+        return reset_event is not None and reset_event.is_set()
+
+    if was_reset():
+        return
+    # Capture the gate before yielding so a reset can wake this stream rather than a new one.
+    gate = (
+        gates.setdefault(turn.pause_after_first_chunk, asyncio.Event())
+        if turn.pause_after_first_chunk is not None
+        else None
+    )
     yield _chunk({"role": "assistant", "content": ""})
+    if was_reset():
+        return
     if turn.tool_calls:
         yield _chunk({"tool_calls": [{"index": index, **call} for index, call in enumerate(_calls(turn))]})
+        if was_reset():
+            return
         yield _chunk({}, "tool_calls")
     else:
         text = turn.text or ""
         size = -(-len(text) // turn.chunks) or 1
         for offset in range(0, len(text), size):
             if offset and turn.delay:
-                await asyncio.sleep(turn.delay)
+                if reset_event is None:
+                    await asyncio.sleep(turn.delay)
+                else:
+                    await _wait_for_reset(reset_event, turn.delay)
+            if was_reset():
+                return
             yield _chunk({"content": text[offset : offset + size]})
-            if offset == 0 and turn.pause_after_first_chunk is not None:
-                await gates.setdefault(turn.pause_after_first_chunk, asyncio.Event()).wait()
+            if offset == 0 and gate is not None:
+                await gate.wait()
+        if was_reset():
+            return
         yield _chunk({}, "stop")
-    if include_usage:
+    if include_usage and not was_reset():
         yield _chunk(None, usage=True)
-    yield "data: [DONE]\n\n"
+    if not was_reset():
+        yield "data: [DONE]\n\n"
 
 
 def _message(turn: Turn) -> dict[str, Any]:

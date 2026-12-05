@@ -191,7 +191,7 @@ def test_download_chunks_pass_through_and_a_stalled_download_ends_at_the_request
         return [chunk async for chunk in target.read_stream("/file")]
 
     assert asyncio.run(read(execution("running", read_stream=content))) == [b"one", b"two"]
-    target = execution("running", read_stream=stalled, timeout=0.02)
+    target = execution("running", read_stream=stalled, timeout=0.2)
     error = code(asyncio.wait_for(read(target), timeout=10))
     assert (error.code, error.certainty) == ("provider_unavailable", "known")
     assert seen == {"closed": True}
@@ -221,13 +221,13 @@ def test_download_releases_the_real_sdk_rpc_without_closing_command_access(monke
         clients = []
 
         def client(**options):
-            value = sdk_client(token="local-fixture", base_url=f"http://127.0.0.1:{port}", timeout=0.03, max_retries=0)
+            value = sdk_client(token="local-fixture", base_url=f"http://127.0.0.1:{port}", timeout=0.2, max_retries=0)
             clients.append(value)
             return value
 
         monkeypatch.delenv("BOXD_REGION", raising=False)
         monkeypatch.setattr(boxd, "AsyncBoxd", client)
-        target = execution("running", timeout=0.03, exec_result=SimpleNamespace(exit_code=0, stdout="{}"))
+        target = execution("running", timeout=0.2, exec_result=SimpleNamespace(exit_code=0, stdout="{}"))
         command_client = target._client
         try:
             async with closing_stream(target.read_stream("/large-file")) as reader:

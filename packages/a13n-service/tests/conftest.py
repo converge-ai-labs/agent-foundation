@@ -14,7 +14,7 @@ import weakref
 from collections import deque
 from collections.abc import AsyncGenerator, AsyncIterator, Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
+from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import replace
 from functools import partial
@@ -155,14 +155,7 @@ def _admin(base: str) -> Engine:
 _TEMPLATE_CLONE_LOCK = 713001
 _SHARED_POSTGRES_CONTAINER: PostgresContainer | None = None
 _SHARED_POSTGRES_URL: str | None = None
-_SHARED_REDIS_CONTAINER: RedisContainer | None = None
-_SHARED_REDIS_BASE_URL: str | None = None
-
-_XDIST_WORKER = os.environ.get("PYTEST_XDIST_WORKER")
-if _XDIST_WORKER:
-    from a13n_service.resources.egress_credentials import notifications as _egress_notifications
-
-    _egress_notifications.CHANNEL = f"{_egress_notifications.CHANNEL}:{_XDIST_WORKER}"
+_OSS_CONTRACT_CACHE = ".a13n_oss_contract_cache.json"
 
 
 def _start_postgres_container(*, shared: bool = False) -> PostgresContainer:
@@ -215,20 +208,21 @@ def _build_template_database(base_url: str, admin: Engine) -> str:
     return TEMPLATE
 
 
+def pytest_configure(config: pytest.Config) -> None:
+    config.addinivalue_line("markers", "real_storage_lifecycle: use a dedicated connection pool and real pool teardown")
+
+
 @pytest.hookimpl(optionalhook=True)
 def pytest_configure_node(node: Any) -> None:
-    """Share one Postgres cluster (with prebuilt template) and one Redis instance across xdist workers."""
-    global _SHARED_POSTGRES_CONTAINER, _SHARED_POSTGRES_URL, _SHARED_REDIS_CONTAINER, _SHARED_REDIS_BASE_URL
+    """Share a disposable Postgres cluster and an OSS contract snapshot only within this run."""
+    global _SHARED_POSTGRES_CONTAINER, _SHARED_POSTGRES_URL
+    node.workerinput["oss_contract_cache"] = str(node.config._tmp_path_factory.getbasetemp() / _OSS_CONTRACT_CACHE)
     args = list(node.config.args)
     if len(args) == 1 and not Path(args[0]).is_dir():
         return
-    if _SHARED_POSTGRES_URL is None or _SHARED_REDIS_BASE_URL is None:
+    if _SHARED_POSTGRES_URL is None:
         pg = _start_postgres_container(shared=True)
-        rd = RedisContainer("redis:8-alpine").with_command("redis-server --databases 64 --appendonly no")
-
         try:
-            rd.start()
-            rd_base = f"redis://{rd.get_container_host_ip()}:{rd.get_exposed_port(6379)}"
             pg.start()
             pg_url = pg.get_connection_url()
             admin = _admin(pg_url)
@@ -237,34 +231,24 @@ def pytest_configure_node(node: Any) -> None:
             finally:
                 admin.dispose()
         except BaseException:
-            for c in (pg, rd):
-                try:
-                    c.stop()
-                except Exception:
-                    pass
+            with suppress(Exception):
+                pg.stop()
             raise
         _SHARED_POSTGRES_CONTAINER = pg
         _SHARED_POSTGRES_URL = pg_url
-        _SHARED_REDIS_CONTAINER = rd
-        _SHARED_REDIS_BASE_URL = rd_base
     node.workerinput["shared_postgres_url"] = _SHARED_POSTGRES_URL
     node.workerinput["shared_template_ready"] = True
-    node.workerinput["shared_redis_base_url"] = _SHARED_REDIS_BASE_URL
 
 
 def pytest_sessionfinish(session: pytest.Session) -> None:
-    global _SHARED_POSTGRES_CONTAINER, _SHARED_POSTGRES_URL, _SHARED_REDIS_CONTAINER, _SHARED_REDIS_BASE_URL
+    global _SHARED_POSTGRES_CONTAINER, _SHARED_POSTGRES_URL
     if hasattr(session.config, "workerinput"):
         return
     pg = _SHARED_POSTGRES_CONTAINER
-    rd = _SHARED_REDIS_CONTAINER
     _SHARED_POSTGRES_CONTAINER = None
     _SHARED_POSTGRES_URL = None
-    _SHARED_REDIS_CONTAINER = None
-    _SHARED_REDIS_BASE_URL = None
-    for container in (pg, rd):
-        if container is not None:
-            container.stop()
+    if pg is not None:
+        pg.stop()
 
 
 @pytest.fixture(scope="session")
@@ -442,6 +426,7 @@ _SESSION_LOOP: asyncio.AbstractEventLoop | None = None
 _SESSION_REDIS_URL: str | None = None
 _SHARED_WORKER_ENGINES: dict[tuple[Any, ...], AsyncEngine] = {}
 _SHARED_ENGINE_IDS: set[int] = set()
+_REUSE_STORAGE_POOLS = True
 _SHARED_REDIS_POOLS: dict[tuple[Any, ...], Any] = {}
 _SHARED_REDIS_POOL_IDS: set[int] = set()
 _SHARED_SCRIPTED_SERVER: tuple[Any, asyncio.Task[None], str, list[Any]] | None = None
@@ -518,8 +503,9 @@ class _WorkerDatabase:
         try:
             self._reset(bootstrapped=bootstrapped)
         except Exception:
-            _SHARED_WORKER_ENGINES.clear()
-            _SHARED_ENGINE_IDS.clear()
+            if _SHARED_WORKER_ENGINES:
+                assert _SESSION_LOOP is not None
+                _SESSION_LOOP.run_until_complete(_dispose_worker_engines())
             self._engine.dispose()
             self._create_fresh()
             self._engine = create_engine(self.url, pool_size=1, max_overflow=0)
@@ -611,21 +597,9 @@ def database(request: pytest.FixtureRequest) -> Iterator[Database]:
 
 
 @pytest.fixture(scope="session")
-def redis_url(request: pytest.FixtureRequest) -> Iterator[str]:
+def redis_url() -> Iterator[str]:
     global _SESSION_REDIS_URL
-    workerinput = getattr(request.config, "workerinput", None)
-    if workerinput and "shared_redis_base_url" in workerinput:
-        wid = str(workerinput.get("workerid", "gw0"))
-        suffix = wid.removeprefix("gw")
-        db_index = int(suffix) % 64 if suffix.isdigit() else 0
-        url = f"{workerinput['shared_redis_base_url']}/{db_index}"
-        _SESSION_REDIS_URL = url
-        try:
-            yield url
-        finally:
-            _SESSION_REDIS_URL = None
-        return
-    # One Redis for the session; fixtures that use it flush it first.
+    # Redis Pub/Sub is shared by every logical database on an instance.
     with RedisContainer("redis:8-alpine") as redis:
         url = f"redis://{redis.get_container_host_ip()}:{redis.get_exposed_port(6379)}/0"
         _SESSION_REDIS_URL = url
@@ -633,6 +607,20 @@ def redis_url(request: pytest.FixtureRequest) -> Iterator[str]:
             yield url
         finally:
             _SESSION_REDIS_URL = None
+
+
+async def _dispose_worker_engines() -> None:
+    engines = list(_SHARED_WORKER_ENGINES.values())
+    _SHARED_WORKER_ENGINES.clear()
+    _SHARED_ENGINE_IDS.clear()
+    for engine in engines:
+        await engine.dispose()
+
+
+@pytest.fixture(autouse=True)
+def _storage_lifecycle(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    if request.node.get_closest_marker("real_storage_lifecycle") is not None:
+        monkeypatch.setitem(globals(), "_REUSE_STORAGE_POOLS", False)
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -647,16 +635,13 @@ def _shared_event_loop() -> Iterator[None]:
         try:
             yield
         finally:
-            engines = list(_SHARED_WORKER_ENGINES.values())
-            _SHARED_WORKER_ENGINES.clear()
-            _SHARED_ENGINE_IDS.clear()
             redis_pools = list(_SHARED_REDIS_POOLS.values())
             _SHARED_REDIS_POOLS.clear()
             _SHARED_REDIS_POOL_IDS.clear()
             scripted_server = _SHARED_SCRIPTED_SERVER
             _SHARED_SCRIPTED_SERVER = None
             _SESSION_LOOP = None
-            if (engines or redis_pools or scripted_server is not None) and loop is not None and not loop.is_closed():
+            if loop is not None and not loop.is_closed():
 
                 async def _close_all() -> None:
                     if scripted_server is not None:
@@ -668,8 +653,7 @@ def _shared_event_loop() -> Iterator[None]:
                         except Exception:
                             task.cancel()
                             await asyncio.gather(task, return_exceptions=True)
-                    for engine in engines:
-                        await engine.dispose()
+                    await _dispose_worker_engines()
                     for pool in redis_pools:
                         try:
                             await pool.disconnect()
@@ -882,7 +866,7 @@ def _cache_static_runtime_components() -> Iterator[None]:
         parsed = make_url(url)
         if parsed.drivername == "postgresql+psycopg" and kw.keys() <= standard_engine_kwargs:
             share_key: tuple[Any, ...] | None = None
-            if parsed.database == WORKER_DB and _SESSION_LOOP is not None:
+            if _REUSE_STORAGE_POOLS and parsed.database == WORKER_DB and _SESSION_LOOP is not None:
                 try:
                     running_loop = asyncio.get_running_loop()
                 except RuntimeError:
@@ -1124,52 +1108,6 @@ def _cache_static_runtime_components() -> Iterator[None]:
         self._contract = contract
         self._app = app
 
-    from a13n_harness.tools.identity import TOOL_IDENTITY_KEY as _TOOL_IDENTITY_KEY
-    from a13n_service.runs import platform_tools as _runs_platform_tools_module
-    from pydantic_ai.exceptions import UserError as _UserError
-    from pydantic_ai.models import Model as _PydanticModel
-    from pydantic_ai.models import ModelRequestParameters as _ModelRequestParameters
-
-    platform_compat_ok: set[tuple[Any, ...]] = set()
-    real_platform_toolset_get_tools = _runs_platform_tools_module.PlatformToolset.get_tools
-
-    async def fast_platform_toolset_get_tools(self: Any, ctx: Any) -> dict[str, Any]:
-        model = ctx.model
-        is_model = isinstance(model, _PydanticModel)
-        prepare_fn = getattr(type(model), "prepare_request", None) if is_model else None
-        if not is_model or "prepare_request" in getattr(model, "__dict__", {}):
-            return await real_platform_toolset_get_tools(self, ctx)
-        profile_id = id(getattr(model, "profile", None))
-        result: dict[str, Any] = {}
-        for name, tool in (await self.wrapped.get_tools(ctx)).items():
-            if name in self.tools:
-                td = tool.tool_def
-                try:
-                    cache_key = (
-                        type(model),
-                        prepare_fn,
-                        profile_id,
-                        td.name,
-                        td.description,
-                        json.dumps(td.parameters_json_schema, sort_keys=True),
-                        td.strict,
-                        td.kind,
-                    )
-                except TypeError:
-                    cache_key = None
-                if cache_key is None or cache_key not in platform_compat_ok:
-                    try:
-                        model.prepare_request(None, _ModelRequestParameters(function_tools=[td]))
-                    except (ValueError, TypeError, RecursionError, _UserError) as error:
-                        raise _UserError(
-                            f"Platform tool {name} schema is incompatible with the selected model at parameters: {error}"
-                        ) from error
-                    if cache_key is not None:
-                        platform_compat_ok.add(cache_key)
-                metadata = {**(tool.tool_def.metadata or {}), _TOOL_IDENTITY_KEY: self.tools[name]}
-                result[name] = replace(tool, tool_def=replace(tool.tool_def, metadata=metadata))
-        return result
-
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(app_module, "_registry", cached_registry)
         patch.setattr(app_module, "open_platform_files", cached_open_platform_files)
@@ -1185,7 +1123,6 @@ def _cache_static_runtime_components() -> Iterator[None]:
         patch.setattr(WorkerClass, "_recover_shells", paced_recover_shells)
         patch.setattr(mailbox_module.Mailbox, "__init__", paced_mailbox_init)
         patch.setattr(platform_tools_module.PlatformTool, "__init__", cached_platform_tool_init)
-        patch.setattr(_runs_platform_tools_module.PlatformToolset, "get_tools", fast_platform_toolset_get_tools)
         patch.setattr(pydantic_ai_models_module, "_customize_tool_def", cached_customize_tool_def)
         patch.setattr(pydantic_ai_models_module, "_customize_output_object", cached_customize_output_object)
         patch.setattr(harness_mcp_module, "sleep", fast_mcp_sleep)
@@ -1505,7 +1442,7 @@ def _install_lazy_router(app: FastAPI, router: APIRouter, include: Callable[[Fas
 
 
 @pytest.fixture(scope="session")
-def service_app(tmp_path_factory: pytest.TempPathFactory) -> Callable[..., FastAPI]:
+def service_app(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory) -> Callable[..., FastAPI]:
     """Compile fixed OSS definitions once per worker (and share across xdist workers via session tempdir).
 
     JSON snapshots restore independent OpenAPI and parsed MCP schemas without repeatedly compiling them.
@@ -1514,7 +1451,9 @@ def service_app(tmp_path_factory: pytest.TempPathFactory) -> Callable[..., FastA
     compilation plus fast delta OpenAPI/MCP assembly over the cached OSS contract. Direct build_app calls
     remain unpatched.
     """
-    cache_file = tmp_path_factory.getbasetemp().parent / ".a13n_oss_contract_cache.json"
+    workerinput = getattr(request.config, "workerinput", {})
+    shared_path = workerinput.get("oss_contract_cache")
+    cache_file = Path(shared_path) if shared_path else tmp_path_factory.getbasetemp() / _OSS_CONTRACT_CACHE
     schema: str | None = None
     operations: list[str] | None = None
     oss_ops_by_key: dict[tuple[str, str], str] | None = None

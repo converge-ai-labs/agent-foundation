@@ -96,10 +96,8 @@ def context(*, native: str | None = None):
     )
 
 
-@pytest.mark.parametrize(
-    ("kind", "extension", "size"),
-    [("image", "jpg", 128), ("video", "mp4", MAX_MEDIA_UNDERSTANDING_BYTES), ("audio", "wav", 128)],
-)
+@pytest.mark.parametrize("kind,extension", [("image", "jpg"), ("video", "mp4"), ("audio", "wav")])
+@pytest.mark.parametrize("size", [128, MAX_MEDIA_UNDERSTANDING_BYTES])
 async def test_guest_media_view_reaches_understanding_at_default_limits(tmp_path, kind, extension, size):
     data = b"a" * size
     (tmp_path / f"media.{extension}").write_bytes(data)
@@ -129,9 +127,8 @@ async def test_guest_media_view_preserves_native_delivery(tmp_path):
     assert not provider.requests
 
 
-@pytest.mark.parametrize(
-    ("reported_size", "provider_limit"), [(None, MAX_MEDIA_UNDERSTANDING_BYTES), (1, MAX_MEDIA_UNDERSTANDING_BYTES * 2)]
-)
+@pytest.mark.parametrize("reported_size", [None, 1])
+@pytest.mark.parametrize("provider_limit", [MAX_MEDIA_UNDERSTANDING_BYTES, MAX_MEDIA_UNDERSTANDING_BYTES * 2])
 async def test_oversized_media_closes_all_readers_and_mount_leases(tmp_path, reported_size, provider_limit):
     (tmp_path / "media.mp4").write_bytes(b"a" * (MAX_MEDIA_UNDERSTANDING_BYTES + 1))
     commands = Commands(tmp_path, maximum=provider_limit)
@@ -163,7 +160,7 @@ async def test_oversized_media_closes_all_readers_and_mount_leases(tmp_path, rep
     assert not provider.requests
 
 
-@pytest.mark.parametrize("extension", ["png"])
+@pytest.mark.parametrize("extension", ["png", "mp4", "wav"])
 async def test_media_view_respects_smaller_provider_limit(tmp_path, extension):
     path = f"/media.{extension}"
     (tmp_path / path.removeprefix("/")).write_bytes(b"a" * 129)
@@ -190,7 +187,7 @@ async def test_cancelled_media_view_closes_provider_reader(tmp_path):
     assert not provider.requests
 
 
-@pytest.mark.parametrize("native", [True])
+@pytest.mark.parametrize("native", [False, True])
 async def test_image_view_accepts_exactly_100_mib(tmp_path, native):
     maximum = MAX_IMAGE_UNDERSTANDING_BYTES
     assert maximum == 100 * 1024 * 1024
@@ -210,10 +207,8 @@ async def test_image_view_accepts_exactly_100_mib(tmp_path, native):
         assert len(provider.requests[0].source_bytes) == maximum
 
 
-@pytest.mark.parametrize(
-    ("kind", "extension", "reported_size"),
-    [("image", "png", "actual"), ("video", "mp4", None), ("audio", "wav", 1)],
-)
+@pytest.mark.parametrize("kind,extension", [("image", "png"), ("video", "mp4"), ("audio", "wav")])
+@pytest.mark.parametrize("reported_size", ["actual", None, 1])
 async def test_kind_limit_rejects_metadata_or_stream_overflow(tmp_path, kind, extension, reported_size):
     maximum = media_source_byte_limit(kind)
     with (tmp_path / f"media.{extension}").open("wb") as source:

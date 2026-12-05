@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import AsyncIterator, Sequence
 from datetime import UTC, datetime
@@ -277,6 +278,80 @@ async def test_documents_capability_publishes_one_complete_environment_tree(tmp_
     assert not list(tmp_path.glob(".export_report_pages_1_3.a13n-*"))
 
 
+async def test_pdf_page_ranges_publish_to_distinct_agent_usable_exports(tmp_path: Path) -> None:
+    (tmp_path / "report.pdf").write_bytes(b"pdf-source")
+
+    class RangeConverter:
+        def __init__(self) -> None:
+            self.requests: list[DocumentConversionRequest] = []
+
+        async def convert(self, request: DocumentConversionRequest) -> DocumentConversionResult:
+            self.requests.append(request)
+            assert request.page_start is not None and request.page_end is not None
+            return DocumentConversionResult(
+                markdown=f"# Pages {request.page_start}-{request.page_end}",
+                total_pages=4,
+                converted_pages=request.page_end - request.page_start + 1,
+                page_start=request.page_start,
+                page_end=request.page_end,
+            )
+
+    converter = RangeConverter()
+    observed: list[dict[str, Any]] = []
+
+    async def stream(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str | DeltaToolCalls]:
+        del info
+        returns = [
+            part.content
+            for message in messages
+            if isinstance(message, ModelRequest)
+            for part in message.parts
+            if isinstance(part, ToolReturnPart) and isinstance(part.content, dict)
+        ]
+        observed[:] = returns
+        if not returns:
+            yield {
+                0: DeltaToolCall(
+                    name="pdf_convert",
+                    json_args=json.dumps({"file_path": "/workspace/report.pdf", "page_start": 1, "page_end": 2}),
+                    tool_call_id="pdf-range-1",
+                )
+            }
+        elif len(returns) == 1:
+            yield {
+                0: DeltaToolCall(
+                    name="pdf_convert",
+                    json_args=json.dumps({"file_path": "/workspace/report.pdf", "page_start": 3, "page_end": 4}),
+                    tool_call_id="pdf-range-2",
+                )
+            }
+        else:
+            yield "done"
+
+    executable = HarnessBuilder().build(
+        AgentSpec(),
+        output_type=str,
+        model=FunctionModel(stream_function=stream),
+        capabilities=(DocumentsCapability(),),
+    )
+    result = await executable.run(
+        "Convert ranges",
+        bindings=RunBindings.embedded(
+            environment=_binding(tmp_path),
+            capabilities=(_policy(),),
+            document_converter=converter,
+        ),
+    )
+
+    assert result.output_or_raise() == "done"
+    assert [item["export_path"] for item in observed] == [
+        "/workspace/export_report_pages_1_2",
+        "/workspace/export_report_pages_3_4",
+    ]
+    assert (tmp_path / "export_report_pages_1_2" / "report.md").read_text() == "# Pages 1-2"
+    assert (tmp_path / "export_report_pages_3_4" / "report.md").read_text() == "# Pages 3-4"
+
+
 async def test_documents_capability_removes_partial_staging_tree(tmp_path: Path) -> None:
     (tmp_path / "broken.docx").write_bytes(b"office-source")
     converter = _DocumentConverter(
@@ -314,6 +389,133 @@ async def test_documents_capability_removes_partial_staging_tree(tmp_path: Path)
     assert tool_result["ok"] is False
     assert not (tmp_path / "export_broken").exists()
     assert not list(tmp_path.glob(".export_broken.a13n-*"))
+
+
+@pytest.mark.parametrize(("kind", "change"), [("pdf", "replacement"), ("office", "default")])
+async def test_documents_retains_operation_scope_through_conversion_and_publication(
+    tmp_path: Path, change: str, kind: str
+) -> None:
+    root_a = tmp_path / "revision-a"
+    root_b = tmp_path / "revision-b"
+    root_a.mkdir()
+    root_b.mkdir()
+    filename = "report.pdf" if kind == "pdf" else "report.docx"
+    (root_a / filename).write_bytes(b"revision-a")
+    binding = _binding(root_a)
+
+    class RefreshingConverter:
+        async def convert(self, request: DocumentConversionRequest) -> DocumentConversionResult:
+            assert request.source_bytes == b"revision-a"
+            if change == "default":
+                await binding.mount("other", _replacement_mount(root_b), make_default=True)
+            else:
+                await binding.replace("local", _replacement_mount(root_b))
+            if kind == "office":
+                return DocumentConversionResult(markdown="# Revision A")
+            return DocumentConversionResult(
+                markdown="# Revision A",
+                total_pages=1,
+                converted_pages=1,
+                page_start=1,
+                page_end=1,
+            )
+
+    resources: list[Any] = []
+
+    class CapturePolicy:
+        async def __call__(self, invocation, metadata, *, context):
+            del metadata, context
+            resources.extend(invocation.resources)
+            return InvocationPolicyDecision.allow()
+
+    seen: list[list[ModelMessage]] = []
+    executable = HarnessBuilder().build(
+        AgentSpec(),
+        output_type=str,
+        model=_one_tool_model(
+            "pdf_convert" if kind == "pdf" else "office_to_markdown",
+            {"file_path": f"/workspace/{filename}"},
+            seen=seen,
+        ),
+        capabilities=(DocumentsCapability(),),
+    )
+    result = await executable.run(
+        "Convert",
+        bindings=RunBindings.embedded(
+            environment=binding,
+            capabilities=(InvocationPolicyCapability(evaluator=CapturePolicy(), max_dispatch_retries=0),),
+            document_converter=RefreshingConverter(),
+        ),
+    )
+
+    assert result.output_or_raise() == "done"
+    tool_result = next(item for item in _tool_contents(seen) if isinstance(item, dict))
+    assert tool_result["ok"] is True
+    assert len(resources) == 2
+    assert all(resource.identifier for resource in resources)
+    assert resources[0].kind == "file"
+    assert [path.read_text() for path in root_a.glob("export_*/report.md")] == ["# Revision A"]
+    assert not list(root_b.glob("export_*"))
+
+
+@pytest.mark.parametrize("change", ["replacement", "default"])
+async def test_web_download_retains_operation_scope_through_request_and_writing(tmp_path: Path, change: str) -> None:
+    root_a = tmp_path / "revision-a"
+    root_b = tmp_path / "revision-b"
+    root_a.mkdir()
+    root_b.mkdir()
+    binding = _binding(root_a)
+
+    class RefreshingClient:
+        async def request(self, request: WebRequest, *, policy) -> WebResponse:
+            del request, policy
+            if change == "default":
+                await binding.mount("other", _replacement_mount(root_b), make_default=True)
+            else:
+                await binding.replace("local", _replacement_mount(root_b))
+            return WebResponse(
+                status_code=200,
+                final_url="https://example.com/file.txt",
+                canonical_url="https://example.com/file.txt",
+                headers={"content-type": "text/plain"},
+                body=_body(b"payload"),
+            )
+
+    resources: list[Any] = []
+
+    class CapturePolicy:
+        async def __call__(self, invocation, metadata, *, context):
+            del metadata, context
+            resources.extend(invocation.resources)
+            return InvocationPolicyDecision.allow()
+
+    seen: list[list[ModelMessage]] = []
+    executable = HarnessBuilder().build(
+        AgentSpec(),
+        output_type=str,
+        model=_one_tool_model(
+            "download",
+            {"urls": ["https://example.com/file.txt"], "save_dir": "/workspace/downloads"},
+            seen=seen,
+        ),
+        capabilities=(WebCapability(WebConfiguration(search=WebSearchConfiguration(mode="off"))),),
+    )
+    result = await executable.run(
+        "Download",
+        bindings=RunBindings.embedded(
+            environment=binding,
+            capabilities=(InvocationPolicyCapability(evaluator=CapturePolicy(), max_dispatch_retries=0),),
+            web=WebBinding(client=RefreshingClient(), policy=_WebPolicy()),
+        ),
+    )
+
+    assert result.output_or_raise() == "done"
+    tool_result = next(item for item in _tool_contents(seen) if isinstance(item, list))
+    assert tool_result[0]["ok"] is True
+    assert len(resources) == 1
+    assert resources[0].kind == "file"
+    assert [path.read_bytes() for path in (root_a / "downloads").iterdir()] == [b"payload"]
+    assert not (root_b / "downloads").exists()
 
 
 async def test_web_capability_composes_search_and_scrape_providers() -> None:
@@ -403,16 +605,19 @@ async def test_web_search_strips_credential_aliases_from_model_history() -> None
     assert "provider-secret" not in repr(seen)
 
 
-def test_web_canonical_urls_fail_closed_for_credential_aliases() -> None:
-    for credential_key in ("apikey", "access_key", "auth", "client_secret", "sig", "X-Amz-Signature"):
-        with pytest.raises(ValueError):
-            WebResponse(
-                status_code=200,
-                final_url="https://example.com/exact",
-                canonical_url=f"https://example.com/model?{credential_key}=provider-secret",
-                headers={},
-                body=_body(b""),
-            )
+@pytest.mark.parametrize(
+    "credential_key",
+    ["apikey", "access_key", "auth", "client_secret", "sig", "X-Amz-Signature"],
+)
+def test_web_canonical_urls_fail_closed_for_credential_aliases(credential_key: str) -> None:
+    with pytest.raises(ValueError):
+        WebResponse(
+            status_code=200,
+            final_url="https://example.com/exact",
+            canonical_url=f"https://example.com/model?{credential_key}=provider-secret",
+            headers={},
+            body=_body(b""),
+        )
 
 
 async def test_web_fetch_rechecks_final_url_and_rejects_binary_content() -> None:
@@ -510,11 +715,110 @@ async def test_web_download_enforces_stream_limit_and_removes_partial_file(tmp_p
     assert list((tmp_path / "downloads").iterdir()) == []
 
 
+async def test_web_download_isolates_batch_failures_and_uses_response_media_type(tmp_path: Path) -> None:
+    client = _WebClient(
+        (
+            WebResponse(
+                status_code=200,
+                final_url="https://cdn.example.com/looks-like.png",
+                canonical_url="https://cdn.example.com/looks-like.png",
+                headers={"Content-Type": "text/plain"},
+                body=_body(b"saved"),
+            ),
+            WebResponse(
+                status_code=503,
+                final_url="https://example.com/unavailable.bin",
+                canonical_url="https://example.com/unavailable.bin",
+                headers={"Content-Type": "text/html"},
+                body=_body(b"must-not-surface"),
+                reason="Service Unavailable",
+            ),
+        )
+    )
+    seen: list[list[ModelMessage]] = []
+    executable = HarnessBuilder().build(
+        AgentSpec(),
+        output_type=str,
+        model=_one_tool_model(
+            "download",
+            {
+                "urls": ["https://example.com/one.png", "https://example.com/unavailable.bin"],
+                "save_dir": "/workspace/downloads",
+            },
+            seen=seen,
+        ),
+        capabilities=(WebCapability(WebConfiguration(search=WebSearchConfiguration(mode="off"))),),
+    )
+
+    result = await executable.run(
+        "Download",
+        bindings=RunBindings.embedded(
+            environment=_binding(tmp_path),
+            capabilities=(_policy(),),
+            web=WebBinding(client=client, policy=_WebPolicy()),
+        ),
+    )
+
+    assert result.output_or_raise() == "done"
+    batch = next(item for item in _tool_contents(seen) if isinstance(item, list))
+    assert batch[0]["ok"] is True
+    assert batch[0]["final_url"] == "https://cdn.example.com/looks-like.png"
+    assert batch[0]["save_path"].endswith(".txt")
+    assert (tmp_path / batch[0]["save_path"].removeprefix("/workspace/")).read_bytes() == b"saved"
+    assert batch[1]["error"]["code"] == "web_http_status"
+    assert batch[1]["error"]["status_code"] == 503
+    assert "must-not-surface" not in json.dumps(batch[1])
+
+
+async def test_web_fetch_body_deadline_is_finite() -> None:
+    async def slow_body() -> AsyncIterator[bytes]:
+        await asyncio.sleep(0.1)
+        yield b"late"
+
+    client = _WebClient(
+        (
+            WebResponse(
+                status_code=200,
+                final_url="https://example.com/slow.txt",
+                canonical_url="https://example.com/slow.txt",
+                headers={"Content-Type": "text/plain"},
+                body=slow_body(),
+            ),
+        )
+    )
+    seen: list[list[ModelMessage]] = []
+    executable = HarnessBuilder().build(
+        AgentSpec(),
+        output_type=str,
+        model=_one_tool_model("fetch", {"url": "https://example.com/slow.txt"}, seen=seen),
+        capabilities=(WebCapability(WebConfiguration(deadline_seconds=0.01)),),
+    )
+
+    result = await executable.run(
+        "Fetch",
+        bindings=RunBindings.embedded(
+            capabilities=(_policy(),),
+            web=WebBinding(client=client, policy=_WebPolicy()),
+        ),
+    )
+
+    assert result.output_or_raise() == "done"
+    error = next(item for item in _tool_contents(seen) if isinstance(item, dict))
+    assert error["error"]["code"] == "web_timeout"
+
+
 # Each change meets both tools and both identity states; the Documents tools share one approval path.
 @pytest.mark.parametrize(
     ("change", "tool_name", "has_backing_identity"),
     [
-        ("backing", "pdf_convert", False),
+        ("same", "download", True),
+        ("same", "pdf_convert", False),
+        ("backing", "download", False),
+        ("backing", "pdf_convert", True),
+        ("deny", "download", True),
+        ("deny", "pdf_convert", False),
+        ("legacy", "download", False),
+        ("legacy", "pdf_convert", True),
     ],
 )
 async def test_content_tool_approval_is_independent_of_backing_identity(
@@ -634,3 +938,100 @@ async def test_content_tool_approval_is_independent_of_backing_identity(
         assert not (original / "downloads").exists()
         assert not list(replacement.glob("export_*"))
         assert not (replacement / "downloads").exists()
+
+
+@pytest.mark.parametrize("tool", ["pdf_convert", "download"])
+@pytest.mark.parametrize("change", ["same_root", "replacement", "default", "denied"])
+async def test_content_dispatch_uses_current_route_after_policy_wait(tmp_path: Path, tool: str, change: str) -> None:
+    original, replacement = tmp_path / "original", tmp_path / "replacement"
+    original.mkdir()
+    replacement.mkdir()
+    filename = "report.pdf" if tool == "pdf_convert" else "report.docx"
+    (original / filename).write_bytes(b"original")
+    (replacement / filename).write_bytes(b"replacement")
+    binding = _binding(original)
+    target = original if change == "same_root" else replacement
+    mount = _replacement_mount(target)
+    if change == "denied":
+        mount = EnvironmentMount(
+            source=mount.source,
+            permission_ceiling=EnvironmentPermissionSet(operations=frozenset()),
+            working_directory="/",
+        )
+    resources: list[Any] = []
+
+    class ChangeOnAuthorize:
+        async def __call__(self, invocation, metadata, *, context):
+            del metadata, context
+            resources.extend(invocation.resources)
+            if change == "default":
+                await binding.mount("other", mount, make_default=True)
+            else:
+                await binding.replace("local", mount)
+            return InvocationPolicyDecision.allow()
+
+    converter = _DocumentConverter(
+        DocumentConversionResult(markdown="# Converted", total_pages=1, converted_pages=1, page_start=1, page_end=1)
+        if tool == "pdf_convert"
+        else DocumentConversionResult(markdown="# Converted")
+    )
+    client = _WebClient(
+        [
+            WebResponse(
+                status_code=200,
+                final_url="https://example.com/file.txt",
+                canonical_url="https://example.com/file.txt",
+                headers={"content-type": "text/plain"},
+                body=_body(b"payload"),
+            )
+        ]
+    )
+    download = tool == "download"
+    seen: list[list[ModelMessage]] = []
+    executable = HarnessBuilder().build(
+        AgentSpec(),
+        output_type=str,
+        model=_one_tool_model(
+            tool,
+            {"urls": ["https://example.com/file.txt"], "save_dir": "/workspace/downloads"}
+            if download
+            else {"file_path": f"/workspace/{filename}"},
+            seen=seen,
+        ),
+        capabilities=(
+            WebCapability(WebConfiguration(search=WebSearchConfiguration(mode="off")))
+            if download
+            else DocumentsCapability(),
+        ),
+    )
+    result = await executable.run(
+        "Execute",
+        bindings=RunBindings.embedded(
+            environment=binding,
+            capabilities=(InvocationPolicyCapability(evaluator=ChangeOnAuthorize(), max_dispatch_retries=0),),
+            web=WebBinding(client=client, policy=_WebPolicy()) if download else None,
+            document_converter=None if download else converter,
+        ),
+    )
+    assert result.output_or_raise() == "done"
+    contents = _tool_contents(seen)
+    outcome = next(item for item in contents if isinstance(item, list if download else dict))
+    if download:
+        outcome = outcome[0]
+    assert resources
+    if change == "denied":
+        assert outcome["error"]["code"] == "environment_denied"
+        assert not client.requests
+        assert not converter.requests
+        assert not (target / "downloads").exists()
+        assert not list(target.glob("export_*"))
+    else:
+        assert outcome["ok"] is True
+        if download:
+            assert [path.read_bytes() for path in (target / "downloads").iterdir()] == [b"payload"]
+        else:
+            assert converter.requests[0].source_bytes == (b"original" if change == "same_root" else b"replacement")
+            assert [path.read_text() for path in target.glob("export_*/report.md")] == ["# Converted"]
+        if target != original:
+            assert not (original / "downloads").exists()
+            assert not list(original.glob("export_*"))

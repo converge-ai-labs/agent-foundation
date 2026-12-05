@@ -108,6 +108,23 @@ def pytest_runtest_makereport(item: pytest.Item) -> Generator[None, pytest.TestR
 FAILED = pytest.StashKey[bool]()
 
 
+def _start_stores(postgres: PostgresContainer, redis: RedisContainer) -> None:
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            pg_fut = pool.submit(postgres.start)
+            redis_fut = pool.submit(redis.start)
+            pg_fut.result()
+            redis_fut.result()
+    except BaseException:
+        # The executor has joined both startup calls, even if the first one raised.
+        for container in (redis, postgres):
+            try:
+                container.stop()
+            except Exception:
+                pass
+        raise
+
+
 @pytest.fixture(scope="session")
 def stores(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Stores]:
     if not testcontainers_config.ryuk_disabled:
@@ -116,19 +133,7 @@ def stores(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Stores]:
         Reaper.get_instance()
     postgres = PostgresContainer("postgres:17-alpine", driver="psycopg")
     redis = RedisContainer("redis:8-alpine")
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        pg_fut = pool.submit(postgres.start)
-        redis_fut = pool.submit(redis.start)
-        try:
-            pg_fut.result()
-            redis_fut.result()
-        except BaseException:
-            for container in (postgres, redis):
-                try:
-                    container.stop()
-                except Exception:
-                    pass
-            raise
+    _start_stores(postgres, redis)
     try:
         redis_url = f"redis://{redis.get_container_host_ip()}:{redis.get_exposed_port(6379)}/0"
         yield prepare_template(tmp_path_factory.mktemp("stores"), postgres.get_connection_url(), redis_url)

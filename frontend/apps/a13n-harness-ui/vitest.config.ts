@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { relative, resolve } from "node:path";
+import { relative } from "node:path";
 import { configDefaults, defineConfig } from "vitest/config";
 import type { TestSpecification } from "vitest/node";
 import { durationSequencer } from "../../packages/a13n-ui/tests/duration-sequencer.ts";
@@ -54,18 +54,7 @@ class EnvironmentGroupedSequencer extends BaseDurationSequencer {
   }
 }
 
-const fastJsxRuntime = resolve(
-  import.meta.dirname,
-  "./tests/fast-jsx-runtime.ts",
-);
-
 export default defineConfig({
-  resolve: {
-    alias: {
-      "react/jsx-dev-runtime": fastJsxRuntime,
-      "react/jsx-runtime": fastJsxRuntime,
-    },
-  },
   test: {
     // Threads share one process; forks re-load every dependency per worker.
     pool: "threads",

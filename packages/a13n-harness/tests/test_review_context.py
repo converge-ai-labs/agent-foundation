@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 from dataclasses import dataclass, field
 from xml.etree import ElementTree
@@ -10,6 +11,9 @@ from a13n_harness._review_context import (
     REVIEW_HISTORY_ID,
     ReviewEvidence,
     ReviewHistory,
+    append_review_evidence,
+    read_review_history,
+    select_review_history,
 )
 from a13n_harness.capabilities import (
     AgentToolReviewer,
@@ -19,6 +23,7 @@ from a13n_harness.capabilities import (
     ToolReviewPolicy,
     ToolReviewRequest,
     ToolReviewResult,
+    ToolReviewRule,
     ToolRiskLevel,
 )
 from a13n_harness.tools import ToolPermissions, ToolPermissionsCapability
@@ -72,7 +77,7 @@ def _history(state):
 
 
 # Every grade below extra_high allows, so high stands for them at the threshold.
-@pytest.mark.parametrize("risk", [ToolRiskLevel.EXTRA_HIGH])
+@pytest.mark.parametrize("risk", [ToolRiskLevel.HIGH, ToolRiskLevel.EXTRA_HIGH])
 async def test_opted_in_review_only_denies_extra_high_by_default(risk):
     reviewer = Reviewer(risk=risk)
     executed = []
@@ -95,7 +100,45 @@ async def test_opted_in_review_only_denies_extra_high_by_default(risk):
         assert actions[0].outcome == "tool_returned"
 
 
-@pytest.mark.parametrize("mode", ["deny"])
+async def test_reviewer_and_risk_rules_do_not_opt_tools_into_review():
+    reviewer = Reviewer(risk=ToolRiskLevel.EXTRA_HIGH)
+    executed = []
+
+    def execute() -> str:
+        executed.append(True)
+        return "ok"
+
+    result = await _agent(
+        reviewer,
+        execute,
+        permissions=None,
+        policy=ToolReviewPolicy(rules={"*": ToolReviewRule(risk_threshold="low")}),
+    ).run("Go", bindings=RunBindings.embedded())
+    assert result.status == "completed"
+    assert executed == [True]
+    assert not reviewer.requests
+
+
+def test_review_policy_uses_one_best_match_and_inherits_global_fields():
+    policy = ToolReviewPolicy(
+        risk_threshold="high",
+        on_flagged="deny",
+        rules={
+            "*": ToolReviewRule(risk_threshold="medium", on_flagged="approval_required"),
+            "mcp/business/*": ToolReviewRule(risk_threshold="low"),
+            "mcp/business/remove": ToolReviewRule(on_flagged="approval_required"),
+        },
+    )
+    assert policy.decision_for("other", ToolRiskLevel.MEDIUM) == "approval_required"
+    assert policy.decision_for("mcp/business/send", ToolRiskLevel.LOW) == "deny"
+    # An exact partial rule inherits GLOBAL high, not the broader low threshold.
+    assert policy.decision_for("mcp/business/remove", ToolRiskLevel.MEDIUM) == "allow"
+    assert policy.decision_for("mcp/business/remove", ToolRiskLevel.HIGH) == "approval_required"
+    with pytest.raises(ValueError):
+        ToolReviewPolicy(rules={"mcp/*/remove": ToolReviewRule()})
+
+
+@pytest.mark.parametrize("mode", ["allow", "deny", "ask"])
 async def test_explicit_permission_does_not_invoke_risk_reviewer(mode):
     reviewer = Reviewer(risk=ToolRiskLevel.EXTRA_HIGH)
 
@@ -166,6 +209,50 @@ async def test_new_deny_policy_wins_over_pending_human_approval():
     assert resumed.status == "completed" and not executed
     assert reviewer.requests[-1].approved is True
     assert _history(resumed.state).records[-1].decision == "deny"
+
+
+async def test_concurrent_history_writes_are_bounded_flat_and_lossless_within_capacity():
+    reviewer = Reviewer()
+
+    def execute() -> str:
+        return "ok"
+
+    await _agent(reviewer, execute).run("Go", bindings=RunBindings.embedded())
+    context = reviewer.contexts[0]
+    await asyncio.gather(
+        *(
+            append_review_evidence(
+                context,
+                ReviewEvidence(
+                    run_id=context.run_id,
+                    tool_call_id=f"call-{i}",
+                    tool_id="test",
+                    binding=str(i),
+                    kind="review",
+                ),
+            )
+            for i in range(40)
+        )
+    )
+    records = (await read_review_history(context)).records
+    assert {str(i) for i in range(40)} <= {record.binding for record in records}
+    for i in range(40, 60):
+        await append_review_evidence(
+            context,
+            ReviewEvidence(
+                run_id=context.run_id,
+                tool_call_id=f"call-{i}",
+                tool_id="test",
+                binding=str(i),
+                kind="review",
+            ),
+        )
+    history = await read_review_history(context)
+    assert len(history.records) == 48
+    assert "arguments" not in history.model_dump_json() and "previous_reviews" not in history.model_dump_json()
+    reviews, actions = select_review_history(history, tool_id="test", tool_call_id="call-20", binding="20")
+    assert len(reviews) == 5 and reviews[0].tool_call_id == "call-20"
+    assert not actions
 
 
 def test_xml_is_escaped_bounded_and_keeps_current_arguments():
@@ -247,7 +334,8 @@ async def test_shell_model_receives_same_xml_task_schema_history_and_approval_co
         assert text in prompts[0]
 
 
-@pytest.mark.parametrize(("inline", "business_confirmation"), [(True, True)])
+@pytest.mark.parametrize("inline", [False, True])
+@pytest.mark.parametrize("business_confirmation", [False, True])
 async def test_approval_denial_is_observed_without_reviewer_replay_or_execution(inline, business_confirmation):
     from pydantic_ai import Tool, ToolDenied
     from pydantic_ai.capabilities import HandleDeferredToolCalls
@@ -298,7 +386,7 @@ async def test_approval_denial_is_observed_without_reviewer_replay_or_execution(
     assert denials[0].outcome == "not_executed"
 
 
-@pytest.mark.parametrize("codeact", [True])
+@pytest.mark.parametrize("codeact", [False, True])
 async def test_nested_proxy_and_codeact_targets_share_review_and_compact_trajectory(codeact):
     from dataclasses import replace
 
@@ -338,4 +426,80 @@ async def test_nested_proxy_and_codeact_targets_share_review_and_compact_traject
     assert "arguments" not in _history(result.state).model_dump_json()
 
 
+def test_xml_preserves_json_types_and_empty_container_shapes():
+    values = [None, "null", "", [], {}, True, "true", 1, "1", {"nested": [None, "null", {}, []]}]
+    prompts = []
+    for value in values:
+        prompt = ToolReviewRequest(
+            tool_id="tool/business/execute",
+            tool_call_id="call",
+            tool_name="execute",
+            arguments={"value": value},
+            parameters_schema={"type": "object"},
+        ).to_prompt()
+        ElementTree.fromstring(prompt)
+        prompts.append(prompt)
+    assert len(set(prompts)) == len(values)
+    assert "<null/>" in prompts[0]
+    assert "<string>null</string>" in prompts[1]
+    assert "<array></array>" in prompts[3]
+    assert "<object></object>" in prompts[4]
+
+
 # An unset mode defaults to allow, so None covers both.
+@pytest.mark.parametrize("mode", [None, "deny", "review"])
+async def test_identity_wrapper_preserves_external_defaults_and_explicit_modes(mode):
+    from a13n_harness.errors import DefinitionError
+    from a13n_harness.tools import ToolIdentityToolset
+    from pydantic_ai.tools import ToolDefinition
+    from pydantic_ai.toolsets.external import ExternalToolset
+
+    tools = ToolIdentityToolset(
+        ExternalToolset([ToolDefinition(name="execute", parameters_json_schema={"type": "object"})], id="external"),
+        source_id="external",
+        default_mode=mode,
+    )
+    agent = HarnessBuilder().build(
+        AgentSpec(),
+        model=_model(),
+        output_type=str,
+        capabilities=(Capability(toolsets=[tools]),),
+    )
+    if mode == "review":
+        with pytest.raises(DefinitionError, match="External tools"):
+            await agent.run("Go", bindings=RunBindings.embedded())
+    else:
+        result = await agent.run("Go", bindings=RunBindings.embedded())
+        assert result.status == ("completed" if mode == "deny" else "suspended")
+        if mode != "deny":
+            assert len(result.deferred.calls) == 1
+
+
+def test_historical_review_sources_decode_as_advisory_observations():
+    record = ReviewEvidence.model_validate(
+        {
+            "run_id": "old-run",
+            "tool_call_id": "old-call",
+            "tool_id": "old-tool",
+            "binding": "old-binding",
+            "kind": "approval",
+            "approved_sources": ["permission", "reviewer"],
+            "denied_sources": [],
+        }
+    )
+    assert record.approved is True
+    assert "approved_sources" not in record.model_dump()
+    assert "denied_sources" not in record.model_dump()
+
+
+@pytest.mark.parametrize("reported", [True, False])
+async def test_review_evidence_requires_an_owner_reported_failure(reported):
+    from a13n_harness.tools.diagnostics import reported_failure, system_error
+
+    def execute() -> dict:
+        failure = reported_failure(system_error("tool_unavailable", "The tool is unavailable."))
+        return failure if reported else dict(failure)
+
+    result = await _agent(Reviewer(), execute).run("Inspect this", bindings=RunBindings.embedded())
+    (action,) = [entry for entry in _history(result.state).records if entry.kind == "action"]
+    assert action.outcome == ("tool_reported_failure" if reported else "tool_returned")
