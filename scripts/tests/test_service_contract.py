@@ -107,6 +107,7 @@ def test_openapi_describes_retry_and_precondition_semantics() -> None:
     assert set(keyed) == {
         "create_connector_trigger",
         "start_analysis",
+        "run_finding_automation",
         "fork_run",
         "resume_run",
         "create_schedule",
@@ -117,7 +118,7 @@ def test_openapi_describes_retry_and_precondition_semantics() -> None:
     }
     for name, row in keyed.items():
         statuses = {status for status in row["responses"] if status.startswith("2")}
-        created = {"create_upload": "200", "dispatch_schedule": "202"}.get(name, "201")
+        created = {"create_upload": "200", "run_finding_automation": "200", "dispatch_schedule": "202"}.get(name, "201")
         assert statuses == {"200", created}
         assert row["responses"]["200"]["content"] == row["responses"][created]["content"]
         assert row["x-a13n-safe-repeat"] is True

@@ -401,14 +401,14 @@ def _findings(api: Api, index: dict[str, str]) -> Iterator[Check]:
         ),
     )
     analysis = next(a for a in api.items("/api/v1/finding-analyses") if a["id"] == index["findings_analysis"])
-    selected = {item["trace_id"]: item["run_id"] for item in analysis["selected_traces"]}
+    expected_runs = {index[f"findings_trace_{key}"]: run["id"] for key, run in runs.items()}
     yield (
-        "Managed Findings analysis records selected/read evidence and derived counts",
+        "Managed Findings analysis records its agent scope, actual trace reads and derived counts",
         (
             analysis["run_status"] == "completed"
-            and analysis["finding_count"] == analysis["cited_trace_count"] == 3
-            and selected == {index[f"findings_trace_{key}"]: run["id"] for key, run in runs.items()}
-            and set(analysis["read_trace_ids"]) == set(selected)
+            and analysis["scope"]["agent_id"] == agent["id"]
+            and analysis["finding_count"] == analysis["cited_trace_count"] == len(runs)
+            and set(analysis["read_trace_ids"]) == set(expected_runs)
         ),
     )
     yield (
@@ -418,7 +418,7 @@ def _findings(api: Api, index: dict[str, str]) -> Iterator[Check]:
             and f["source_run_id"] == analysis["run_id"]
             and f["agent_id"] == agent["id"]
             and f["agent_revision_id"] == revision["id"]
-            and all(e["run_id"] == selected[e["trace_id"]] for e in f["evidence"])
+            and all(e["run_id"] == expected_runs.get(e["trace_id"]) for e in f["evidence"])
             for f in findings.values()
         ),
     )
