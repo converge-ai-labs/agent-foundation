@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock
 import pytest
 import yaml
 from a13n_harness.errors import ModelResolutionError
+from a13n_harness.filters.file_understanding import FileUnderstandingCapability
 from a13n_harness.toolsets.file_media import (
     AgentMediaUnderstandingProvider,
     MediaUnderstandingError,
@@ -30,7 +31,7 @@ def write_configuration(path: Path, media=None) -> Path:
     (path / "agents").mkdir()
     for name, capabilities in (
         ("text", []),
-        ("vision", ["image_understanding", "video_understanding", "audio_understanding"]),
+        ("vision", ["image_understanding", "video_understanding", "audio_understanding", "document_understanding"]),
     ):
         (path / "models" / f"{name}.yaml").write_text(
             yaml.safe_dump(
@@ -99,10 +100,26 @@ async def test_media_defaults_capture_complete_recipes_and_preserve_old_serializ
     assert "media_understanding" not in HarnessUiDocument().model_dump(mode="json")
 
 
-@pytest.mark.parametrize("media", [{"image": "model-missing"}, {"video": "model-text"}])
+@pytest.mark.parametrize("media", [{"image": "model-missing"}, {"video": "model-text"}, {"document": "model-text"}])
 async def test_media_defaults_reject_missing_or_incompatible_models(tmp_path, media):
     with pytest.raises(ConfigurationError):
         await load_harness_ui_configuration(write_configuration(tmp_path, media))
+
+
+async def test_file_understanding_policy_and_document_model_are_captured(tmp_path):
+    path = write_configuration(tmp_path, {"document": "model-vision"})
+    agent = tmp_path / "agents" / "main.yaml"
+    agent.write_text(agent.read_text() + "file_understanding:\n  max_files_per_request: 2\n")
+    source = await load_harness_ui_configuration(path)
+    captured = AgentCompositionResolver().resolve_run(source, selection())
+    restored = ResolvedRunComposition.model_validate_json(captured.model_dump_json())
+    reconstructed = AgentReconstructor(instrumentation=None).reconstruct(restored, subagent_operator=None)
+    provider = reconstructed.file_media_understanding("harness-thread")
+    assert provider is not None and provider.supports("document")
+    capabilities = []
+    reconstructed.executable._agent.root_capability.apply(capabilities.append)
+    policy = next(item.policy for item in capabilities if isinstance(item, FileUnderstandingCapability))
+    assert policy.enabled and policy.max_files_per_request == 2 and policy.max_output_chars == 16_384
 
 
 async def test_configured_media_is_lazy_and_takes_priority_over_environment(tmp_path, monkeypatch):

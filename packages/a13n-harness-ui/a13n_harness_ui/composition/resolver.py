@@ -689,6 +689,7 @@ class AgentCompositionResolver:
             harness_plugins=plugins,
             mcp_servers=mcp,
             tools=agent.tools,
+            file_understanding=agent.file_understanding,
             tool_search=(
                 agent.tool_search.selected(
                     mcp_servers=self.effective_mcp_server_ids(source, mcp_ids),
@@ -811,6 +812,7 @@ class AgentCompositionResolver:
             ),
             mcp_servers=self._mcp_recipes(source, mcp_ids),
             tools=parent.tools if child.tools is None else child.tools,
+            file_understanding=parent.file_understanding,
             tool_search=(
                 parent.tool_search.selected(
                     mcp_servers=self.effective_mcp_server_ids(source, mcp_ids),

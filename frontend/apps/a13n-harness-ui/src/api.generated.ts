@@ -8191,7 +8191,7 @@ export interface components {
             retention_minutes?: number;
         };
         /** @enum {string} */
-        NativeInputMediaKind: "image" | "video" | "audio";
+        NativeInputMediaKind: "image" | "video" | "audio" | "document";
         /** NativeIsolation */
         NativeIsolation: {
             /**

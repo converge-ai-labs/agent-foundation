@@ -273,6 +273,16 @@
               }
             ]
           },
+          "file_understanding": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FileUnderstandingPolicy"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "instructions": {
             "default": "",
             "maxLength": 262144,
@@ -519,6 +529,16 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/ExecutionOverride"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "file_understanding": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FileUnderstandingPolicy"
               },
               {
                 "type": "null"
@@ -11641,6 +11661,31 @@
         "title": "FileMemoryTarget",
         "type": "object"
       },
+      "FileUnderstandingPolicy": {
+        "additionalProperties": false,
+        "description": "Bound request-time descriptions of files the serving model cannot read.",
+        "properties": {
+          "enabled": {
+            "default": true,
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "max_files_per_request": {
+            "default": 4,
+            "exclusiveMinimum": 0.0,
+            "title": "Max Files Per Request",
+            "type": "integer"
+          },
+          "max_output_chars": {
+            "default": 16384,
+            "exclusiveMinimum": 0.0,
+            "title": "Max Output Chars",
+            "type": "integer"
+          }
+        },
+        "title": "FileUnderstandingPolicy",
+        "type": "object"
+      },
       "FilesystemInventory": {
         "additionalProperties": false,
         "properties": {
@@ -14625,6 +14670,18 @@
             ],
             "title": "Audio"
           },
+          "document": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z0-9][a-z0-9.-]{0,127}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Document"
+          },
           "id": {
             "title": "Id",
             "type": "string"
@@ -14872,6 +14929,18 @@
               }
             ],
             "title": "Audio"
+          },
+          "document": {
+            "anyOf": [
+              {
+                "pattern": "^[a-z0-9][a-z0-9.-]{0,127}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Document"
           },
           "image": {
             "anyOf": [

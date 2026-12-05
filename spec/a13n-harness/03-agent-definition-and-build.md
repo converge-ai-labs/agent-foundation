@@ -99,12 +99,18 @@ class HarnessModelCharacteristics(BaseModel):
     proactive_context_management_threshold: float | None = 0.65
     compact_threshold: float = 0.90
 
+class FileUnderstandingPolicy(BaseModel):
+    enabled: bool = True
+    max_files_per_request: int = 4
+    max_output_chars: int = 16_384
+
 class AgentSpec(PydanticAgentSpec):
     system_prompt: str | list[str] | None = None
     toolset_instructions: bool = True
     cold_start_filter: ColdStartFilterConfiguration | None = ColdStartFilterConfiguration()
     usage_limits: UsageLimits = UsageLimits(request_limit=1000)
     model_characteristics: HarnessModelCharacteristics | None = None
+    file_understanding: FileUnderstandingPolicy | None = None
 ```
 
 The Harness `AgentSpec.usage_limits` uses Pydantic AI's native `UsageLimits` value directly. Its default sets only `request_limit=1000`; every token, tool-call, and cost ceiling remains disabled unless explicitly authored, and `count_tokens_before_request` remains false. This replaces Pydantic AI's 50-request fallback with a definition-owned long-task default without introducing another limit model. A plain native Pydantic AI `AgentSpec`, which cannot carry this Harness field, receives the same Harness default when executed. `UsageLimits(request_limit=None)` explicitly removes the request-count ceiling. Per-run precedence and delegation narrowing are owned by [Execution Context and Lifecycle](06-execution-context-and-lifecycle.md#usage-limits-and-native-retries) and [Delegation and Subagents](11-delegation-and-subagents.md#child-usage-limits).
@@ -118,6 +124,8 @@ The Harness `AgentSpec.usage_limits` uses Pydantic AI's native `UsageLimits` val
 `HarnessModelCharacteristics.media_profile` configures native media admission for a particular Model, such as one served through a custom gateway. The frozen override names the native `supports_image_input`, `supports_document_input`, `supports_audio_file_input`, and `supports_video_input` flags and their `supported_{image,document,audio,video}_media_types` sets. Each omitted or null member inherits the corresponding native value. An empty set explicitly accepts no types of that kind. A null override is omitted from serialization so existing canonical digests remain unchanged.
 
 Builders that own the Model pass the override through the inner native constructor's `profile=` argument. This preserves the adapter's own limits and scopes the override to that Model, independently of its fallback candidates. A constructor or inference route that cannot accept it fails with `DefinitionError` (`media_profile_unsupported`). Callers supplying preconstructed Models own their native profile. The override does not declare Harness media understanding or change image sizing policy.
+
+`AgentSpec.file_understanding` opts the Agent into [request-time file understanding](16-input-model-and-output.md#file-understanding). Omission or `enabled: false` disables it. The frozen policy has positive limits on distinct media files per request and total generated description characters; a null policy is omitted from serialization to preserve existing definition digests.
 
 Harness construction defaults to five function-tool retries and three output-validation retries. Omitted or `None` `AgentSpec.retries` selects these defaults for both Harness and native Pydantic AI specs. An integer selects both budgets, including zero; an `AgentRetries` mapping overrides the supplied categories and retains Harness defaults for omitted categories. Explicit native Tool and Toolset retry limits retain their upstream precedence. The builder applies the effective budgets without mutating the authored spec or stored definition. These are retries inside one Pydantic Agent loop. They do not enable Harness `ModelRecoveryPolicy`, retry a `UsageLimitExceeded` failure, or configure provider transport retries.
 

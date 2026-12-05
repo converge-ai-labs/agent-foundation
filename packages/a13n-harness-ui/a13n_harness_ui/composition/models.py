@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import ClassVar, Literal, Self, get_args, get_origin
 
 from a13n_harness import RunConfiguration, ToolExecutionConfig
+from a13n_harness.spec import FileUnderstandingPolicy
 from a13n_harness.toolsets.file_media import NativeInputMediaKind
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 from pydantic_ai.messages import Authority
@@ -244,6 +245,7 @@ class ResolvedAgentNode(CompositionModel):
     tools: tuple[str, ...] | None = Field(default=None, max_length=256)
     tool_search: AgentToolSearch | None = Field(default=None, exclude_if=lambda value: value is None)
     children: tuple[ResolvedSubagent, ...] = Field(default=(), max_length=256)
+    file_understanding: FileUnderstandingPolicy | None = Field(default=None, exclude_if=lambda value: value is None)
 
     def runtime_capabilities(self) -> tuple[ResolvedCapabilityRecipe, ...]:
         selections = tuple(

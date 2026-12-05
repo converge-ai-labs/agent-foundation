@@ -6058,6 +6058,8 @@ export interface components {
       default_session_configuration?:
         components["schemas"]["SessionConfiguration"] | null;
       execution?: components["schemas"]["ExecutionOverride"] | null;
+      file_understanding?:
+        components["schemas"]["FileUnderstandingPolicy"] | null;
       /**
        * Instructions
        * @default
@@ -6155,6 +6157,8 @@ export interface components {
       default_session_configuration?:
         components["schemas"]["SessionConfiguration"] | null;
       execution?: components["schemas"]["ExecutionOverride"] | null;
+      file_understanding?:
+        components["schemas"]["FileUnderstandingPolicy"] | null;
       /**
        * Instructions
        * @default
@@ -10193,6 +10197,27 @@ export interface components {
        */
       kind: "memory";
     };
+    /**
+     * FileUnderstandingPolicy
+     * @description Bound request-time descriptions of files the serving model cannot read.
+     */
+    FileUnderstandingPolicy: {
+      /**
+       * Enabled
+       * @default true
+       */
+      enabled?: boolean;
+      /**
+       * Max Files Per Request
+       * @default 4
+       */
+      max_files_per_request?: number;
+      /**
+       * Max Output Chars
+       * @default 16384
+       */
+      max_output_chars?: number;
+    };
     /** FilesystemInventory */
     FilesystemInventory: {
       /** Filesystems */
@@ -11351,6 +11376,8 @@ export interface components {
     MediaDefaults: {
       /** Audio */
       audio?: string | null;
+      /** Document */
+      document?: string | null;
       /** Id */
       id: string;
       /** Image */
@@ -11411,6 +11438,8 @@ export interface components {
     MediaUnderstandingSelection: {
       /** Audio */
       audio?: string | null;
+      /** Document */
+      document?: string | null;
       /** Image */
       image?: string | null;
       /** Video */

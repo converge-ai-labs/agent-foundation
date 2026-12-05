@@ -8,6 +8,7 @@ key, every other resource by ID.
 from datetime import datetime
 from typing import Annotated, Literal, Self
 
+from a13n_harness import FileUnderstandingPolicy
 from a13n_harness.capabilities import ToolReviewConfig
 from a13n_harness.compaction import BackgroundCompactionPolicy
 from a13n_harness.tools.client import ClientToolDefinition
@@ -312,6 +313,7 @@ class AgentConfig(_Frozen):
     subagents: Subagents = Field(default_factory=Subagents)
     reviewer: AgentReviewer | None = None
     media_understanding: MediaUnderstandingSelection = Field(default_factory=MediaUnderstandingSelection)
+    file_understanding: FileUnderstandingPolicy | None = Field(default=None, exclude_if=lambda value: value is None)
     plugins: tuple[PluginSelection, ...] = Field(default=(), max_length=128)
     output_spec: OutputSpec | None = None
     retries: RetryConfig | None = None
@@ -392,6 +394,7 @@ class AgentConfigurationChanges(_Frozen):
     subagents: Subagents | MISSING = Field(default=MISSING)
     reviewer: AgentReviewer | MISSING | None = Field(default=MISSING)
     media_understanding: MediaUnderstandingSelection | MISSING = Field(default=MISSING)
+    file_understanding: FileUnderstandingPolicy | MISSING | None = Field(default=MISSING)
     plugins: tuple[PluginSelection, ...] | MISSING = Field(default=MISSING, max_length=128)
     output_spec: OutputSpec | MISSING | None = Field(default=MISSING)
     retries: RetryConfig | MISSING | None = Field(default=MISSING)

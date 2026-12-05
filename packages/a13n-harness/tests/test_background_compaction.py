@@ -1892,3 +1892,50 @@ async def test_restoration_ignores_precompaction_suffix_usage_until_fresh_respon
     assert result.output_or_raise() == "done"
     assert len(requests) == 1 and operator.submissions == 0
     assert "saved summary" in str(requests[0])
+
+
+async def test_background_summary_snapshot_does_not_run_the_file_reader():
+    from a13n_harness import FileUnderstandingPolicy, RunBindings
+    from a13n_harness.toolsets.file_media import MediaUnderstandingResult
+    from pydantic_ai.profiles import ModelProfile
+
+    pdf = BinaryContent(b"%PDF-1.7", media_type="application/pdf")
+    previous = HarnessState.new(
+        message_history=(
+            ModelRequest(parts=[UserPromptPart(["old history", pdf])]),
+            ModelResponse(parts=[TextPart("old answer")], usage=RequestUsage(input_tokens=9000)),
+        )
+    )
+    requests = []
+    reads = []
+    operator = _Operator()
+    operator.release.set()
+
+    class Reader:
+        async def understand(self, request, *, usage):
+            reads.append(request)
+            return MediaUnderstandingResult(text="foreground description")
+
+    async def stream(messages, info):
+        requests.append(deepcopy(messages))
+        yield "done"
+
+    executable = HarnessBuilder().build(
+        AgentSpec(
+            model_characteristics=HarnessModelCharacteristics(context_window_tokens=10000),
+            file_understanding=FileUnderstandingPolicy(),
+        ),
+        model=FunctionModel(stream_function=stream, profile=ModelProfile(supports_document_input=False)),
+        output_type=str,
+        capabilities=(CompactionCapability(CompactionPolicy(trigger_tokens=8000), background=True, operator=operator),),
+    )
+    result = await executable.run(
+        "continue", previous_state=previous, bindings=RunBindings.embedded(file_media_understanding=Reader())
+    )
+    assert result.output_or_raise() == "done"
+    assert operator.task is not None
+    await operator.task
+    assert "foreground description" in str(requests)
+    assert "foreground description" not in operator.operation.input.request_json
+    assert "application/pdf" in operator.operation.input.request_json
+    assert len(reads) == 1

@@ -689,8 +689,10 @@ class _Attempt:
         self.offer_lock = asyncio.Lock()
         self.incoming: asyncio.Task[None] | None = None
         self.recipient = Recipient.for_model(
-            plan.agent.model.config,
+            plan.agent.model,
             primary=any(mount.name == PRIMARY for mount in plan.mounts),
+            policy=plan.agent.config.file_understanding,
+            readers=plan.agent.media,
         )
         # The memory cursors the run's history holds context as of; recovery starts from the committed ones.
         self.cursors = MemoryCursors(plan.memory_cursors)

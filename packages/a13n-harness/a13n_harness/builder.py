@@ -67,6 +67,7 @@ from a13n_harness.errors import (
 )
 from a13n_harness.execution import ExecutableAgent
 from a13n_harness.filters.cold_start import ColdStartFilterCapability, ColdStartFilterConfiguration
+from a13n_harness.filters.file_understanding import FileUnderstandingCapability
 from a13n_harness.filters.image import ImageFilterCapability
 from a13n_harness.filters.integrity import (
     MessageIntegrityFilterCapability,
@@ -710,6 +711,8 @@ class HarnessBuilder:
             structured_output_capabilities = (
                 (StructuredOutputAutoToolChoiceCapability(),) if _uses_tool_based_output(business_output) else ()
             )
+            policy = construction_spec.file_understanding if isinstance(construction_spec, HarnessAgentSpec) else None
+            file_understanding = (FileUnderstandingCapability(policy),) if policy is not None and policy.enabled else ()
             capabilities = (
                 *self._observation.pydantic_capabilities,
                 ToolExecutionBoundaryCapability(),
@@ -720,7 +723,8 @@ class HarnessBuilder:
                 ContextRecoveryCapability(definition.context_recovery),
                 SteeringCapability(),
                 InputCapability(),
-                VideoUrlCapability(),
+                VideoUrlCapability(file_understanding=bool(file_understanding)),
+                *file_understanding,
                 ModelContextCoordinatorCapability(),
                 ResolveModelId(resolve_model),
                 *_cold_start_capabilities(construction_spec),
@@ -759,6 +763,7 @@ class HarnessBuilder:
                 definition_reserved_ids=definition_reserved_ids,
                 expected_instrumentation=self._observation.pydantic_instrumentation,
                 expected_structured_output_compatibility=bool(structured_output_capabilities),
+                expected_file_understanding=bool(file_understanding),
             )
         except Exception as exc:
             if isinstance(exc, HarnessError):

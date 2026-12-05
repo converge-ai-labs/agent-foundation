@@ -21,7 +21,7 @@ from a13n_harness.providers.environment.remote_envd.configuration import (
     RemoteEnvdStateData,
     WebSocketEnvdConnectionConfiguration,
 )
-from a13n_harness.spec import HarnessModelCharacteristics
+from a13n_harness.spec import FileUnderstandingPolicy, HarnessModelCharacteristics
 from a13n_harness.tools.tool_search import ToolSearchConfiguration, validate_group
 from a13n_harness.toolsets.file_media import NativeInputMediaKind
 from pydantic import (
@@ -50,7 +50,7 @@ from a13n_harness_ui.mcp_apps.origins import origin
 from a13n_harness_ui.settings import DEFAULT_MAX_OBJECT_BYTES, ObjectSizeLimit, ObjectStoreSettings
 from a13n_harness_ui.subagents import BuiltinSubagentName
 
-MEDIA_KINDS: tuple[NativeInputMediaKind, ...] = ("image", "video", "audio")
+MEDIA_KINDS: tuple[NativeInputMediaKind, ...] = ("image", "video", "audio", "document")
 
 _RESOURCE_ID = r"^[a-z][a-z0-9]*(?:-[a-z0-9]+)+$"
 _NAME = r"^[a-z][a-z0-9]*(?:[-_][a-z0-9]+)*$"
@@ -448,8 +448,9 @@ class MediaUnderstandingConfiguration(ConfigurationModel):
     image: ResourceId | None = None
     video: ResourceId | None = None
     audio: ResourceId | None = None
+    document: ResourceId | None = None
 
-    @field_validator("image", "video", "audio")
+    @field_validator("image", "video", "audio", "document")
     @classmethod
     def _model_id(cls, value: str | None) -> str | None:
         if value is not None:
@@ -461,6 +462,7 @@ class MediaUnderstandingConfiguration(ConfigurationModel):
             "image": self.image,
             "video": self.video,
             "audio": self.audio,
+            "document": self.document,
         }
         return {kind: value for kind, value in values.items() if value is not None}
 
@@ -1354,6 +1356,7 @@ class AgentResource(ConfigurationModel):
     tools: tuple[ToolName, ...] | None = None
     tool_search: AgentToolSearch | None = Field(default=None, exclude_if=lambda value: value is None)
     subagents: tuple[SubagentSelection, ...] = Field(default=(), max_length=256)
+    file_understanding: FileUnderstandingPolicy | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @field_validator("capabilities", mode="after")
     @classmethod

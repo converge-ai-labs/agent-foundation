@@ -79,6 +79,16 @@ def _default_usage_limits() -> UsageLimits:
     return UsageLimits(request_limit=1000)
 
 
+class FileUnderstandingPolicy(BaseModel):
+    """Bound request-time descriptions of files the serving model cannot read."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    enabled: bool = True
+    max_files_per_request: int = Field(default=4, gt=0)
+    max_output_chars: int = Field(default=16_384, gt=0)
+
+
 class AgentSpec(PydanticAgentSpec):
     """Native AgentSpec plus Harness-owned run and model characteristics."""
 
@@ -89,6 +99,7 @@ class AgentSpec(PydanticAgentSpec):
     cold_start_filter: ColdStartFilterConfiguration | None = Field(default_factory=ColdStartFilterConfiguration)
     usage_limits: UsageLimits = Field(default_factory=_default_usage_limits)
     model_characteristics: HarnessModelCharacteristics | None = None
+    file_understanding: FileUnderstandingPolicy | None = Field(default=None, exclude_if=lambda value: value is None)
 
     def with_updates(
         self,
@@ -181,6 +192,7 @@ class AgentSpec(PydanticAgentSpec):
 
 __all__ = [
     "AgentSpec",
+    "FileUnderstandingPolicy",
     "HarnessModelCharacteristics",
     "ImageInputPolicy",
     "MediaProfileOverride",

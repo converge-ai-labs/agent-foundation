@@ -508,6 +508,7 @@ async def start_run(
             payload,
             authority=source.authority,
             primary=has_primary(mounts),
+            registry=runtime.registry,
         )
     run_id = preallocated_id or new_object_id("run")
     if runtime.admission is not None:

@@ -137,7 +137,7 @@ class ModelCatalog(BaseModel):
     status: Literal["ready", "stale", "unavailable"]
 
 
-MEDIA_KINDS: tuple[NativeInputMediaKind, ...] = ("image", "video", "audio")
+MEDIA_KINDS: tuple[NativeInputMediaKind, ...] = ("image", "video", "audio", "document")
 
 
 class MediaUnderstandingSelection(BaseModel):
@@ -147,6 +147,7 @@ class MediaUnderstandingSelection(BaseModel):
     image: Key | None = None
     video: Key | None = None
     audio: Key | None = None
+    document: Key | None = Field(default=None, exclude_if=lambda value: value is None)
 
     def selections(self) -> dict[NativeInputMediaKind, str]:
         return {kind: key for kind in MEDIA_KINDS if (key := getattr(self, kind)) is not None}

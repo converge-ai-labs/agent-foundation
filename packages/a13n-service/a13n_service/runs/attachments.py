@@ -1,9 +1,9 @@
 """How a file a message carries, an asset or a URL's content, reaches the model.
 
-The model reads a file as message content when it can: natively when its model declares it understands the type,
-which covers Harness raster images, native audio and video types, and PDF, and text of at most
-`INLINE_TEXT_BYTES` inline, decoded with its declared charset. Any other file is placed in the run's primary
-environment at `/workspace/.a13n/attachments/{SHA-256 of its bytes}/{name}`, and the model reads a reference to
+A file enters the message as binary content when the serving model declares support or the Run opts into file
+understanding and an authorized reader can prepare it. Text of at most `INLINE_TEXT_BYTES` is decoded with its
+specified charset. Any other file is placed in the run's primary environment at
+`/workspace/.a13n/attachments/{SHA-256 of its bytes}/{name}`, and the model reads a reference to
 it; the environment's file tools read it from there. A file already at that path with the attachment's size is
 left as it is, so offering an entry again writes nothing twice; one of another size is replaced. A run that can
 do neither refuses the file: an asset when its message is submitted, edited or accepted, and a URL's content
@@ -19,11 +19,14 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import Literal, get_args
 
-from a13n_harness import ModelCapability
+from a13n_harness import FileUnderstandingPolicy, ModelCapability
 from a13n_harness.environment.models import EnvironmentError
 from a13n_harness.environment.providers import BoundEnvironment
 from a13n_harness.image_formats import SUPPORTED_RASTER_IMAGE_MEDIA_TYPES
-from a13n_harness.media_types import is_text_media_type
+from a13n_harness.media_profile import apply_media_profile, reader_supports_media
+from a13n_harness.media_types import NativeInputMediaKind, is_text_media_type
+from a13n_harness.providers.model.apis import MODEL_APIS
+from a13n_harness.toolsets.file_media import media_source_byte_limit, native_media_kind
 from pydantic_ai.messages import (
     AudioMediaType,
     BinaryContent,
@@ -32,16 +35,18 @@ from pydantic_ai.messages import (
     UserContent,
     VideoMediaType,
 )
+from pydantic_ai.profiles import ModelProfile
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from a13n_service.infra.errors import ServiceError
 from a13n_service.providers.realtime import PROTOCOLS
+from a13n_service.providers.registry import Registry
 from a13n_service.resources.agents import stored
 from a13n_service.resources.agents.schemas import AgentOverride
 from a13n_service.resources.assets.tables import AssetRow
-from a13n_service.resources.models.schemas import ModelConfig
-from a13n_service.resources.models.service import resolve_model
+from a13n_service.resources.models.media import resolve_readers, workspace_media
+from a13n_service.resources.models.service import ResolvedModel, resolve_model
 from a13n_service.runs import placement
 from a13n_service.runs.definitions import Definition
 from a13n_service.runs.schemas import AssetPart, MessagePayload
@@ -79,12 +84,38 @@ class Recipient:
     capabilities: frozenset[ModelCapability]
     primary: bool
     prepares_images: bool
+    max_video_raw_bytes: int
+    readers: Mapping[NativeInputMediaKind, tuple[ModelProfile, bool]]
 
     @classmethod
-    def for_model(cls, model: ModelConfig, *, primary: bool) -> "Recipient":
-        characteristics = model.characteristics
-        prepares_images = characteristics.image_input is not None and model.model_api not in PROTOCOLS
-        return cls(characteristics.capabilities, primary, prepares_images)
+    def for_model(
+        cls,
+        model: ResolvedModel,
+        *,
+        primary: bool,
+        policy: FileUnderstandingPolicy | None = None,
+        readers: Mapping[NativeInputMediaKind, ResolvedModel] | None = None,
+    ) -> "Recipient":
+        characteristics = model.config.characteristics
+        request_model = model.config.model_api not in PROTOCOLS
+        prepares_images = characteristics.image_input is not None and request_model
+        fallbacks = (
+            {
+                kind: (
+                    MODEL_APIS[reader.config.model_api].transport_media_profile(
+                        apply_media_profile({}, reader.config.characteristics.media_profile)
+                    ),
+                    reader.config.characteristics.image_input is not None,
+                )
+                for kind, reader in (readers or {}).items()
+                if (reader.provider.id, reader.config.model_name) != (model.provider.id, model.config.model_name)
+            }
+            if policy is not None and policy.enabled and request_model
+            else {}
+        )
+        return cls(
+            characteristics.capabilities, primary, prepares_images, characteristics.video_input.max_raw_bytes, fallbacks
+        )
 
     def receives(
         self, media_type: str, size: int, *, field: str, truncatable: bool = False
@@ -97,6 +128,14 @@ class Recipient:
             self.prepares_images or media_type not in _PREPARED_RASTER_TYPES
         ):
             return "native"
+        if media_type in _NATIVE and (kind := native_media_kind(media_type)) is not None:
+            reader = self.readers.get(kind)
+            if reader is not None and size <= media_source_byte_limit(kind):
+                profile, prepares_images = reader
+                if (kind != "video" or size <= self.max_video_raw_bytes) and reader_supports_media(
+                    profile, kind, media_type, prepares_images=prepares_images
+                ):
+                    return "native"
         if is_text_media_type(media_type) and (size <= INLINE_TEXT_BYTES or (truncatable and not self.primary)):
             return "text"
         if self.primary:
@@ -214,15 +253,32 @@ async def require_readable(
     *,
     authority: ExecutionAuthority,
     primary: bool,
+    registry: Registry,
 ) -> None:
-    """Refuse an asset of `payload` that a run of `revision` with `overrides` could not read: its model reads it
-    neither natively nor inline and, without `primary`, no environment takes it."""
+    """Refuse assets the effective run cannot read natively, through an authorized reader, inline or by placement."""
     fields = asset_fields(payload)
     if not fields:
         return
     config = stored.require_effective(revision.config, overrides, revision_id=revision.definition_id)
     model = await resolve_model(session, principal, scope, config.model, authority=authority)
-    recipient = Recipient.for_model(model.config, primary=primary)
+    policy = config.file_understanding
+    readers = {}
+    if policy is not None and policy.enabled and model.config.model_api not in PROTOCOLS:
+
+        async def load_reader(key: str) -> ResolvedModel:
+            return (
+                model if key == model.key else await resolve_model(session, principal, scope, key, authority=authority)
+            )
+
+        readers = await resolve_readers(
+            scope.workspace_id,
+            config.media_understanding,
+            await workspace_media(session, scope.workspace_id),
+            load_reader,
+            registry=registry,
+            strict=False,
+        )
+    recipient = Recipient.for_model(model, primary=primary, policy=policy, readers=readers)
     rows = await session.execute(
         select(AssetRow.id, AssetRow.content_type, AssetRow.size).where(
             AssetRow.workspace_id == scope.workspace_id, AssetRow.id.in_(set(fields.values()))
