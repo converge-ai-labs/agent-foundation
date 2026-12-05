@@ -74,6 +74,25 @@ async def dispatch_media(
             content=[BinaryContent(data=request.source_bytes, media_type=request.media_type)],
         )
 
+    try:
+        result = await describe_media(ctx, request, resolve=resolve, usage_source=usage_source, tool_id=tool_id)
+    except MediaUnderstandingError as exc:
+        return media_understanding_error(exc.code)
+    return ToolReturn(return_value=result.text, metadata=metadata)
+
+
+async def describe_media(
+    ctx: RunContext[AgentContext],
+    request: MediaUnderstandingRequest,
+    *,
+    usage_source: str,
+    tool_id: str | None = None,
+    resolve: Callable[[RunContext[AgentContext], NativeInputMediaKind], MediaUnderstandingProvider | None] = (
+        resolve_media_understanding
+    ),
+) -> MediaUnderstandingResult:
+    """Authorize and meter a detached reader call using the owning Run's usage binding."""
+
     async def record(receipts: Sequence[ProviderUsage]) -> None:
         for receipt in receipts:
             await ctx.deps.record_provider_usage(
@@ -94,15 +113,15 @@ async def dispatch_media(
         raise
     except MediaUnderstandingError as exc:
         await record(exc.usage)
-        return media_understanding_error(exc.code)
-    except Exception:
-        return media_understanding_error("media_understanding_failed")
+        raise
+    except Exception as exc:
+        raise MediaUnderstandingError("media_understanding_failed") from exc
     try:
         result = MediaUnderstandingResult.model_validate(raw)
-    except ValidationError:
-        return media_understanding_error("media_understanding_response_invalid")
+    except ValidationError as exc:
+        raise MediaUnderstandingError("media_understanding_response_invalid") from exc
     await record(result.usage)
-    return ToolReturn(return_value=result.text, metadata=metadata)
+    return result
 
 
 def media_understanding_error(code: str) -> ToolFailure:

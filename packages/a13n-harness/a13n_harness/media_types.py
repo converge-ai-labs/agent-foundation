@@ -1,5 +1,10 @@
 """Media type facts shared by Harness content paths and their Hosts."""
 
+from typing import Literal
+
+type NativeInputMediaKind = Literal["image", "video", "audio", "document"]
+
+
 # Text types outside `text/*`; the `+json` and `+xml` structured syntax suffixes are text too.
 _TEXT_TYPES = frozenset(
     {"application/json", "application/xml", "application/yaml", "application/x-yaml", "application/javascript"}

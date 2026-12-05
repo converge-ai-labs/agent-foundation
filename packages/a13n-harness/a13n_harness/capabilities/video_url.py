@@ -2,17 +2,20 @@
 
 from __future__ import annotations
 
-from copy import copy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from pydantic_ai import RunContext
-from pydantic_ai.capabilities import AbstractCapability, CapabilityOrdering
-from pydantic_ai.models import ModelRequestContext
+from pydantic_ai.capabilities import AbstractCapability, CapabilityOrdering, ModelFallback
+from pydantic_ai.messages import ModelMessage
+from pydantic_ai.models import Model, ModelRequestContext
 from pydantic_ai.toolsets import AbstractToolset, DynamicToolset
 
+from a13n_harness.capabilities.context import is_compaction_summary
 from a13n_harness.context import AgentContext
 from a13n_harness.filters.video_url import project_video_urls
+from a13n_harness.media_profile import model_profile
 from a13n_harness.model_context import ModelContextCoordinatorCapability
+from a13n_harness.spec import HarnessModelCharacteristics
 from a13n_harness.toolsets.media_url import MediaUrlToolset
 
 VIDEO_URL_CAPABILITY_ID = "a13n.video_url"
@@ -24,8 +27,11 @@ class VideoUrlCapability(AbstractCapability[AgentContext]):
 
     id = VIDEO_URL_CAPABILITY_ID
 
+    def __init__(self, *, file_understanding: bool = False) -> None:
+        self.file_understanding = file_understanding
+
     def get_ordering(self) -> CapabilityOrdering:
-        return CapabilityOrdering(position="innermost", wrapped_by=(ModelContextCoordinatorCapability,))
+        return CapabilityOrdering(position="innermost", wrapped_by=(ModelContextCoordinatorCapability, ModelFallback))
 
     def get_toolset(self) -> AbstractToolset[AgentContext]:
         return DynamicToolset(self._toolset_for_run, per_run_step=False, id="a13n-video-url-tools")
@@ -33,17 +39,31 @@ class VideoUrlCapability(AbstractCapability[AgentContext]):
     async def _toolset_for_run(self, ctx: RunContext[AgentContext]) -> AbstractToolset[AgentContext] | None:
         return MediaUrlToolset().get_toolset(ctx)
 
-    async def before_model_request(
+    async def prepare_model_request(
         self,
         ctx: RunContext[AgentContext],
         request_context: ModelRequestContext,
     ) -> ModelRequestContext:
-        projected = project_video_urls(request_context.messages, ctx.deps.model_characteristics)
-        if projected is None:
-            return request_context
-        updated = copy(request_context)
-        updated.messages = projected
-        return updated
+        messages = self.project_for_model(
+            request_context.messages,
+            request_context.model,
+            ctx.deps.model_characteristics,
+            allow_file_understanding=self.file_understanding and not is_compaction_summary(ctx),
+        )
+        return request_context if messages is request_context.messages else replace(request_context, messages=messages)
+
+    def project_for_model(
+        self,
+        messages: list[ModelMessage],
+        model: Model,
+        characteristics: HarnessModelCharacteristics | None,
+        *,
+        allow_file_understanding: bool = False,
+    ) -> list[ModelMessage]:
+        projected = project_video_urls(
+            messages, characteristics, profile=model_profile(model), allow_file_understanding=allow_file_understanding
+        )
+        return messages if projected is None else projected
 
 
 __all__ = ["VideoUrlCapability"]

@@ -246,7 +246,7 @@ class Host:
                 if agent.config.toolsets["object_store"].enabled
                 else None
             ),
-            file_media_understanding=media_understanding(agent, self.models) if agent.media else None,
+            file_media_understanding=media_understanding(agent, self.models),
         )
 
 

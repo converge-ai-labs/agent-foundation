@@ -8,8 +8,10 @@ from typing import TYPE_CHECKING, Any, cast
 
 from pydantic_ai import BinaryContent, VideoUrl
 from pydantic_ai.messages import ModelMessage, ModelRequest, ToolReturnPart, UserPromptPart
+from pydantic_ai.profiles import ModelProfile
 
 from a13n_harness._video_urls import video_url_error
+from a13n_harness.media_profile import explicitly_unsupported
 from a13n_harness.video_input import VideoInputPolicy, encoded_video_bytes
 
 if TYPE_CHECKING:
@@ -17,13 +19,17 @@ if TYPE_CHECKING:
 
 
 def project_video_urls(
-    messages: list[ModelMessage], characteristics: HarnessModelCharacteristics | None
+    messages: list[ModelMessage],
+    characteristics: HarnessModelCharacteristics | None,
+    *,
+    profile: ModelProfile | None = None,
+    allow_file_understanding: bool = False,
 ) -> list[ModelMessage] | None:
     """Bound provider-bound videos without modifying retained history or bytes."""
     from a13n_harness.spec import ModelCapability
 
     limits = characteristics.video_input if characteristics else VideoInputPolicy()
-    binary_supported = (
+    configured_support = (
         characteristics is not None and ModelCapability.VIDEO_UNDERSTANDING in characteristics.capabilities
     )
     projected = list(messages)
@@ -54,10 +60,13 @@ def project_video_urls(
                     # inline videos, while sharing their immutable bytes.
                     detach = True
                     size = encoded_video_bytes(len(item.data))
-                    if not binary_supported:
-                        error = "video_input_unsupported"
-                    elif total + size > limits.max_video_bytes:
+                    supported = configured_support and (
+                        profile is None or not explicitly_unsupported(profile, "video", item.media_type)
+                    )
+                    if total + size > limits.max_video_bytes:
                         error = "video_input_too_large"
+                    elif not supported and not allow_file_understanding:
+                        error = "video_input_unsupported"
                     else:
                         total += size
                 if error is None:

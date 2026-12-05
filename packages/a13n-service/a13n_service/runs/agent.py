@@ -63,7 +63,6 @@ from a13n_harness.toolsets.file_media import (
     MediaUnderstandingResult,
     NativeInputMediaKind,
 )
-from a13n_logging import get_logger
 from pydantic import JsonValue
 from pydantic_ai.agent.abstract import AgentRetries
 from pydantic_ai.capabilities import AbstractCapability
@@ -74,29 +73,25 @@ from pydantic_ai.usage import UsageLimits
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from a13n_service.app_plugins import AppActivation, AppCatalog
-from a13n_service.infra.errors import ServiceError
 from a13n_service.providers.model_settings import DEFAULT_AUTO_PROMPT_CACHE, AutoPromptCachePolicy, effective_settings
 from a13n_service.providers.realtime import PROTOCOLS
 from a13n_service.providers.registry import Registry
 from a13n_service.resources.agents import definition, stored, toolsets
 from a13n_service.resources.agents.schemas import AgentConfig, AgentOverride, SubagentSelection
 from a13n_service.resources.agents.validation import connection_info, require_subagent_tool_names, subagent_graph
-from a13n_service.resources.models.media import workspace_media
+from a13n_service.resources.models.media import resolve_readers, workspace_media
 from a13n_service.resources.models.realtime import open_realtime_model
 from a13n_service.resources.models.runtime import open_model
 from a13n_service.resources.models.service import (
     ResolvedModel,
     model_settings,
     require_request_model,
-    require_understanding,
     resolve_model,
 )
 from a13n_service.runs.definitions import Definition
 from a13n_service.runs.runtime import Runtime
 from a13n_service.runs.tool_discovery import native_discovery
 from a13n_service.tenancy.authorize import ExecutionAuthority, Principal, WorkspaceScope
-
-logger = get_logger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -166,34 +161,7 @@ async def resolve(
             models[key] = await resolve_model(session, principal, scope, key, authority=authority)
         return models[key]
 
-    defaults = (await workspace_media(session, scope.workspace_id)).selections()
-
-    async def media(config: AgentConfig) -> dict[NativeInputMediaKind, ResolvedModel]:
-        """The agent's own selection, which must stay usable, over the workspace's defaults, which may not."""
-        selected = config.media_understanding.selections()
-        resolved = {}
-        for kind, key in (defaults | selected).items():
-            try:
-                resolved[kind] = await model(key)
-                require_understanding(resolved[kind], kind)
-                selected_model = resolved[kind]
-                model_settings(
-                    selected_model.config,
-                    selected_model.provider,
-                    {},
-                    registry=registry,
-                    field=f"media_understanding.{kind}",
-                )
-            except ServiceError as error:
-                if kind in selected:
-                    raise
-                # A default that stopped working must not fail every run of the workspace; the kind is unavailable.
-                resolved.pop(kind, None)
-                logger.warning(
-                    "Workspace media default skipped",
-                    extra={"workspace_id": scope.workspace_id, "kind": kind, "model": key, "code": error.code},
-                )
-        return resolved
+    defaults = await workspace_media(session, scope.workspace_id)
 
     async def node(agent_id: str, definition_id: str, revision_id: str | None, config: AgentConfig) -> ResolvedAgent:
         subagents = {}
@@ -229,7 +197,9 @@ async def resolve(
             config=config,
             model=primary,
             reviewer=reviewer,
-            media=await media(config),
+            media=await resolve_readers(
+                scope.workspace_id, config.media_understanding, defaults, model, registry=registry
+            ),
             connections=await connection_info(
                 session, scope.workspace_id, [item.connection_id for item in config.connection_tools]
             ),
@@ -366,26 +336,24 @@ class _MediaUnderstanding:
     agent: ResolvedAgent
     models: Mapping[str, Model]
 
+    def supports(self, kind: NativeInputMediaKind) -> bool:
+        return kind in self.agent.media
+
     async def understand(
         self, request: MediaUnderstandingRequest, *, usage: ModelUsageBinding | None = None
     ) -> MediaUnderstandingResult:
         # Media calls bypass the primary resolver. Their existing usage binding names the calling Thread.
         if usage is None or usage.owner is None:
             raise MediaUnderstandingError("media_understanding_context_missing")
+        kind = request.kind
+        model = self.agent.media.get(kind)
+        if model is None:
+            raise MediaUnderstandingError("media_understanding_unavailable")
         provider = AgentMediaUnderstandingProvider(
-            models={
-                kind: _thread_model(model, self.models[model.key], usage.owner.thread_id)
-                for kind, model in self.agent.media.items()
-            },
-            model_settings={
-                kind: _settings(model, {}, self.agent.auto_prompt_cache) for kind, model in self.agent.media.items()
-            },
-            model_ids={kind: model.key for kind, model in self.agent.media.items()},
-            image_input=(
-                self.agent.media["image"].config.characteristics.image_input
-                if "image" in self.agent.media
-                else HarnessModelCharacteristics().image_input
-            ),
+            models={kind: _thread_model(model, self.models[model.key], usage.owner.thread_id)},
+            model_settings={kind: _settings(model, {}, self.agent.auto_prompt_cache)},
+            model_ids={kind: model.key},
+            image_input=model.config.characteristics.image_input,
         )
         return await provider.understand(request, usage=usage)
 
@@ -467,6 +435,7 @@ class _Host:
                 or None,
                 retries=None if config.retries is None else AgentRetries(**config.retries.model_dump()),
                 model_characteristics=_characteristics(agent),
+                file_understanding=config.file_understanding,
             ),
             output_type=definition.agent_output_type(
                 config, self.plugins, enabled=lambda key: self.app_activation.factory_enabled(key, self.apps)
@@ -546,6 +515,7 @@ def _characteristics(agent: ResolvedAgent) -> HarnessModelCharacteristics:
         capabilities=declared.capabilities,
         image_input=declared.image_input,
         media_profile=declared.media_profile,
+        video_input=declared.video_input,
         context_window_tokens=policy.context_window_tokens or declared.context_window_tokens,
         proactive_context_management_threshold=policy.proactive_context_management_threshold,
         compact_threshold=policy.compact_threshold,

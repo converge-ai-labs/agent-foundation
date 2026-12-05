@@ -76,6 +76,7 @@ if TYPE_CHECKING:
     from a13n_harness.result import HarnessRunResult, SafeFailure
     from a13n_harness.spec import (
         AgentSpec,
+        FileUnderstandingPolicy,
         HarnessModelCharacteristics,
         ImageInputPolicy,
         ModelCapability,
@@ -206,6 +207,7 @@ _EXPORTS = {
     "a13n_harness.spec": (
         "AgentSpec",
         "HarnessModelCharacteristics",
+        "FileUnderstandingPolicy",
         "ImageInputPolicy",
         "ModelCapability",
         "UrlInputSupport",

@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from pydantic_ai.models import Model
-    from pydantic_ai.profiles import ModelProfileSpec
+    from pydantic_ai.profiles import ModelProfile, ModelProfileSpec
     from pydantic_ai.providers import Provider
 
 
@@ -26,8 +26,24 @@ class ModelApi:
     def settings_type(self) -> Any:
         return getattr(import_module(self.settings_module), self.settings_name)
 
+    @property
+    def _model_type(self) -> Any:
+        return getattr(import_module(self.model_module), self.model_name)
+
+    def transport_media_profile(self, profile: ModelProfile) -> ModelProfile:
+        """Apply the pinned adapter's file mapping limits without opening a model or provider."""
+        from pydantic_ai.models import _narrowed_file_input
+
+        adapter: type[Model[Any]] = self._model_type
+        if not (adapter._unsupported_file_inputs or adapter._supported_media_types):
+            return profile
+        return {
+            **profile,
+            **_narrowed_file_input(profile, adapter._unsupported_file_inputs, adapter._supported_media_types),
+        }
+
     def build(self, model_name: str, provider: Provider[Any], *, profile: ModelProfileSpec | None = None) -> Model[Any]:
-        constructor = getattr(import_module(self.model_module), self.model_name)
+        constructor = self._model_type
         if profile is None:
             return constructor(model_name, provider=provider)
         return constructor(model_name, provider=provider, profile=profile)

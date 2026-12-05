@@ -12,7 +12,8 @@ import pytest
 from a13n_harness.image_formats import register_heif_opener
 from a13n_service.distribution import OSS
 from a13n_service.infra.db import short_session
-from a13n_service.runs.attachments import INLINE_TEXT_BYTES
+from a13n_service.infra.errors import ServiceError
+from a13n_service.runs.attachments import INLINE_TEXT_BYTES, Recipient
 from a13n_service.runs.checkpoints import StatePointer, load_state
 from a13n_service.runs.tables import RunRow
 from a13n_service.settings import LocalProvisioning, Provisioning, Settings
@@ -39,12 +40,14 @@ PDF = b"%PDF-1.7 a fictional document"
 BLOCKED = b"PK\x03\x04 a fictional archive the environment refuses"
 
 
-async def _model(service, scripted_model, *capabilities: str, prepare_images: bool = True) -> str:  # type: ignore[no-untyped-def]
+async def _model(
+    service, scripted_model, *capabilities: str, prepare_images: bool = True, key: str = "scripted", media_profile=None
+) -> str:  # type: ignore[no-untyped-def]
     provider = await service.client.post(
         f"{service.api}/model-providers",
         json={
             "type": "openai",
-            "name": "Scripted",
+            "name": f"Provider {key}",
             "config": {"base_url": scripted_model.url},
             "credential": {"api_key": "sk-scripted"},
         },
@@ -53,14 +56,16 @@ async def _model(service, scripted_model, *capabilities: str, prepare_images: bo
     characteristics: dict[str, Any] = {"capabilities": list(capabilities)}
     if not prepare_images:
         characteristics["image_input"] = None
+    if media_profile is not None:
+        characteristics["media_profile"] = media_profile
     config = {
-        "model_name": "scripted",
+        "model_name": key,
         "model_api": "openai.chat_completions",
         "characteristics": characteristics,
     }
     model = await service.client.post(
         f"{service.api}/models",
-        json={"provider_id": provider.json()["id"], "key": "scripted", "name": "S", "config": config},
+        json={"provider_id": provider.json()["id"], "key": key, "name": key, "config": config},
     )
     assert model.status_code == 201, model.text
     return model.json()["key"]
@@ -573,3 +578,144 @@ async def test_extended_raster_is_a_file_without_image_preparation(
         path = f".a13n/attachments/{digest}/swatch.tiff"
         assert any(f"/workspace/{path}" in text for text in _user_texts(request))
         assert (tmp_path / mount["environment_id"] / path).read_bytes() == original
+
+
+@pytest.mark.parametrize("selection", ["enabled", "absent_reader", "disabled", "incompatible_reader"])
+async def test_optional_pdf_reader_controls_attachment_admission_without_environment(
+    service, scripted_model, runs_kit, monkeypatch, selection
+):
+    await runs_kit.pause_sweeps(service)
+    monkeypatch.setenv("A13N_HARNESS_DOCUMENT_UNDERSTANDING_MODEL", "openai-chat:ambient-not-authorized")
+    model = await _model(service, scripted_model, media_profile={"supports_document_input": False})
+    reader = await _model(
+        service,
+        scripted_model,
+        "document_understanding",
+        key="pdf-reader",
+        media_profile={"supports_document_input": selection != "incompatible_reader"},
+    )
+    agent = await runs_kit.add_agent(
+        service,
+        "reader",
+        model,
+        default_environment_template_id=None,
+        file_understanding={"enabled": selection != "disabled"},
+        media_understanding={"document": reader} if selection != "absent_reader" else {},
+    )
+    asset = await _asset(service, runs_kit, "report.pdf", "application/pdf", PDF)
+    started = await service.client.post(
+        f"{service.api}/threads", json=_message(agent, _attached(asset)), headers=runs_kit.fresh_key()
+    )
+    if selection != "enabled":
+        assert started.status_code == 400, started.text
+        assert started.json()["error"]["details"]["reason"] == "environment_required"
+        return
+    assert started.status_code == 201, started.text
+    scripted_model.say("The PDF describes an attachment workflow.")
+    scripted_model.say("I read the description.")
+    await (await runs_kit.attempt(service))
+    run = await runs_kit.get_run(service, started.json()["run"]["id"])
+    assert run["status"] == "completed", run
+    auxiliary = await scripted_model.request()
+    primary = await scripted_model.request()
+    assert [auxiliary["model"], primary["model"]] == [reader, model]
+    assert any(part["type"] == "file" for part in _user_parts(auxiliary))
+    assert all(part["type"] == "text" for part in _user_parts(primary))
+    assert any("The PDF describes an attachment workflow." in text for text in _user_texts(primary))
+
+
+@pytest.mark.parametrize("prepares_images", [False, True])
+async def test_extended_raster_reader_admission_matches_image_preparation(
+    service, scripted_model, runs_kit, prepares_images
+):
+    await runs_kit.pause_sweeps(service)
+    model = await _model(service, scripted_model, media_profile={"supports_image_input": False})
+    reader = await _model(
+        service,
+        scripted_model,
+        "image_understanding",
+        key="image-reader",
+        prepare_images=prepares_images,
+        media_profile={"supported_image_media_types": ["image/jpeg", "image/png"]},
+    )
+    agent = await runs_kit.add_agent(
+        service,
+        "reader",
+        model,
+        default_environment_template_id=None,
+        file_understanding={},
+        media_understanding={"image": reader},
+    )
+    output = BytesIO()
+    with Image.new("RGB", (8, 8), "red") as source:
+        source.save(output, "AVIF")
+    asset = await _asset(service, runs_kit, "swatch.avif", "image/avif", output.getvalue())
+    started = await service.client.post(
+        f"{service.api}/threads", json=_message(agent, _attached(asset)), headers=runs_kit.fresh_key()
+    )
+    if not prepares_images:
+        assert started.status_code == 400, started.text
+        assert started.json()["error"]["details"]["reason"] == "environment_required"
+        return
+    assert started.status_code == 201, started.text
+    scripted_model.say("A red swatch.")
+    scripted_model.say("I read the description.")
+    await (await runs_kit.attempt(service))
+    assert (await runs_kit.get_run(service, started.json()["run"]["id"]))["status"] == "completed"
+    auxiliary = await scripted_model.request()
+    primary = await scripted_model.request()
+    assert [auxiliary["model"], primary["model"]] == [reader, model]
+    [image] = [part for part in _user_parts(auxiliary) if part["type"] == "image_url"]
+    assert image["image_url"]["url"].startswith("data:image/jpeg;base64,")
+    assert all(part["type"] == "text" for part in _user_parts(primary))
+    assert any("A red swatch." in text for text in _user_texts(primary))
+
+
+async def test_reader_transport_limits_admission_without_environment(service, scripted_model, runs_kit):
+    await runs_kit.pause_sweeps(service)
+    model = await _model(service, scripted_model)
+    reader = await _model(
+        service,
+        scripted_model,
+        "video_understanding",
+        key="video-reader",
+        media_profile={"supports_video_input": True},
+    )
+    agent = await runs_kit.add_agent(
+        service,
+        "reader",
+        model,
+        default_environment_template_id=None,
+        file_understanding={},
+        media_understanding={"video": reader},
+    )
+    asset = await _asset(service, runs_kit, "clip.mp4", "video/mp4", b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 16)
+    started = await service.client.post(
+        f"{service.api}/threads", json=_message(agent, _attached(asset)), headers=runs_kit.fresh_key()
+    )
+    assert started.status_code == 400, started.text
+    assert started.json()["error"]["details"]["reason"] == "environment_required"
+
+
+def test_video_reader_respects_serving_model_byte_budget():
+    recipient = Recipient(
+        capabilities=frozenset(),
+        primary=False,
+        prepares_images=False,
+        max_video_raw_bytes=6,
+        readers={"video": ({"supports_video_input": True}, False)},
+    )
+    assert recipient.receives("video/mp4", 6, field="asset") == "native"
+    with pytest.raises(ServiceError) as exc:
+        recipient.receives("video/mp4", 7, field="asset")
+    assert exc.value.details == {"field": "asset", "reason": "environment_required", "media_type": "video/mp4"}
+
+
+async def test_document_reader_binding_requires_document_understanding(service, scripted_model):
+    model = await _model(service, scripted_model, "image_understanding")
+    response = await service.client.post(
+        f"{service.api}/agents",
+        json={"name": "reader", "config": {"model": model, "media_understanding": {"document": model}}},
+    )
+    assert response.status_code == 400, response.text
+    assert "document_understanding" in response.text

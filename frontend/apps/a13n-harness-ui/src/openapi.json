@@ -23909,7 +23909,8 @@
         "enum": [
           "image",
           "video",
-          "audio"
+          "audio",
+          "document"
         ]
       },
       "NativeIsolation": {

@@ -147,7 +147,15 @@ async def validate_message(
         or await primary_source(session, thread, revision.config) is not None
     )
     await require_readable(
-        session, principal, scope, revision, overrides, message.input, authority=authority, primary=primary
+        session,
+        principal,
+        scope,
+        revision,
+        overrides,
+        message.input,
+        authority=authority,
+        primary=primary,
+        registry=runtime.registry,
     )
     return revision, overrides, options
 

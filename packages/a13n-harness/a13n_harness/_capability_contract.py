@@ -72,6 +72,7 @@ from a13n_harness.environment.dynamic import (
     _DynamicEnvironmentRunCapability,
 )
 from a13n_harness.errors import DefinitionError
+from a13n_harness.filters.file_understanding import FILE_UNDERSTANDING_CAPABILITY_ID, FileUnderstandingCapability
 from a13n_harness.filters.integrity import MESSAGE_INTEGRITY_FILTER_CAPABILITY_ID, MessageIntegrityFilterCapability
 from a13n_harness.fork import _PREFIX_CAPTURE_ID, _PrefixCapture
 from a13n_harness.mcp import MCPServer
@@ -123,6 +124,7 @@ _BUILT_OWNERS: dict[str, tuple[type[AbstractCapability[AgentContext]], str]] = {
     STEERING_CAPABILITY_ID: (SteeringCapability, "steering"),
     INPUT_CAPABILITY_ID: (InputCapability, "input"),
     VIDEO_URL_CAPABILITY_ID: (VideoUrlCapability, "video URL"),
+    FILE_UNDERSTANDING_CAPABILITY_ID: (FileUnderstandingCapability, "file understanding"),
     MODEL_CONTEXT_COORDINATOR_CAPABILITY_ID: (ModelContextCoordinatorCapability, "model context coordinator"),
     MODEL_REQUEST_HEADERS_CAPABILITY_ID: (ModelRequestHeadersCapability, "model request headers"),
     STRUCTURED_OUTPUT_AUTO_TOOL_CHOICE_CAPABILITY_ID: (
@@ -193,6 +195,7 @@ def _validate_built_capability_tree(
     definition_reserved_ids: frozenset[str],
     expected_instrumentation: Instrumentation | None,
     expected_structured_output_compatibility: bool,
+    expected_file_understanding: bool,
 ) -> None:
     """Validate stable IDs and protected provenance on the complete Agent-bound tree."""
     leaves: list[AbstractCapability[AgentContext]] = []
@@ -301,16 +304,14 @@ def _validate_built_capability_tree(
             code="instrumentation_owner_conflict",
             details={"source": "built"},
         )
+    optional_counts = {
+        STRUCTURED_OUTPUT_AUTO_TOOL_CHOICE_CAPABILITY_ID: int(expected_structured_output_compatibility),
+        FILE_UNDERSTANDING_CAPABILITY_ID: int(expected_file_understanding),
+    }
     for owner_id, (_, label) in _BUILT_OWNERS.items():
-        if owner_id == STRUCTURED_OUTPUT_AUTO_TOOL_CHOICE_CAPABILITY_ID:
-            if counts[owner_id] != int(expected_structured_output_compatibility):
-                raise DefinitionError(
-                    "The built Agent has an invalid structured-output compatibility Capability count.",
-                    code="capability_scope_invalid",
-                )
-        elif counts[owner_id] != 1:
+        if counts[owner_id] != optional_counts.get(owner_id, 1):
             raise DefinitionError(
-                f"The built Agent must contain exactly one mandatory {label} Capability.",
+                f"The built Agent has an invalid {label} Capability count.",
                 code="capability_scope_invalid",
             )
     if model_resolver_count != 1:
@@ -445,7 +446,16 @@ def _validate_finalized_capability_provenance(ctx: RunContext[AgentContext]) -> 
     # ToolSearch surfaces. Retain their provenance even if run binding drops one.
     for surface_id in provenance.definition_ids - _RESERVED_IDS:
         expected[surface_id] = ((_ToolSearchSurfaceCapability,), provenance.definition_ids)
-    reserved_types = tuple(capability_type for item in expected.values() for capability_type in item[0])
+    video = ctx.capabilities.get(VIDEO_URL_CAPABILITY_ID)
+    file_understanding = ctx.capabilities.get(FILE_UNDERSTANDING_CAPABILITY_ID)
+    if isinstance(video, VideoUrlCapability) and video.file_understanding:
+        expected[FILE_UNDERSTANDING_CAPABILITY_ID] = ((FileUnderstandingCapability,), None)
+    elif file_understanding is not None:
+        raise DefinitionError("File understanding requires its build-time policy.", code="capability_scope_invalid")
+    reserved_types = (
+        FileUnderstandingCapability,
+        *(capability_type for item in expected.values() for capability_type in item[0]),
+    )
     for capability_id, capability in ctx.capabilities.items():
         if capability.id is not None:
             _validate_capability_id(

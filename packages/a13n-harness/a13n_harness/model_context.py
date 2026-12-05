@@ -313,7 +313,6 @@ class ModelContextCoordinatorCapability(AbstractCapability[AgentContext]):
     ) -> ModelRequestContext:
         from a13n_harness.capabilities.context import (
             CompactionCapability,
-            _project_compaction_video,
             _restore_compacted_state,
         )
         from a13n_harness.compaction import COMPACTION_CAPABILITY_ID
@@ -324,9 +323,7 @@ class ModelContextCoordinatorCapability(AbstractCapability[AgentContext]):
         if _requires_exact_boundary(ctx, request_context.messages) or _requires_exact_boundary(ctx, ctx.messages):
             return request_context
 
-        restored = await _restore_compacted_state(ctx, request_context)
-        restoring_compaction = restored is not request_context
-        request_context = restored
+        request_context = await _restore_compacted_state(ctx, request_context)
         request = _classify_request(ctx, request_context.messages)
         prepared = request_context
         if request is not None:
@@ -349,8 +346,6 @@ class ModelContextCoordinatorCapability(AbstractCapability[AgentContext]):
             ):
                 await ctx.emit(event)
             prepared = _replace_messages(request_context, committed)
-        if restoring_compaction:
-            prepared = await _project_compaction_video(ctx, prepared)
         return prepared
 
 

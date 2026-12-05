@@ -1123,8 +1123,7 @@ class CompactionCapability(AbstractCapability[AgentContext]):
             ctx.messages[:] = messages
             if marker.disposition == "applied":
                 request = _replace_messages(request, messages)
-        request = await _restore_compacted_state(ctx, request)
-        return await _project_compaction_video(ctx, request)
+        return await _restore_compacted_state(ctx, request)
 
     async def _background_history(
         self,
@@ -1160,8 +1159,7 @@ class CompactionCapability(AbstractCapability[AgentContext]):
             if cutoff <= 0:
                 return request
             prefix = ctx.messages[:cutoff]
-            projected = await _project_compaction_video(ctx, _replace_messages(request, prefix))
-            summary_messages = projected.messages
+            summary_messages = _project_compaction_video(ctx, prefix, request.model)
             for capability in ctx.capabilities.values():
                 if isinstance(capability, ImageFilterCapability):
                     # Background evaluation calls the resolved model directly; it has no attempt hooks.
@@ -1269,7 +1267,6 @@ class CompactionCapability(AbstractCapability[AgentContext]):
             for capability in ctx.capabilities.values():
                 if isinstance(capability, ModelContextCoordinatorCapability):
                     prepared = await capability.before_model_request(ctx, prepared)
-            prepared = await _project_compaction_video(ctx, prepared)
         return prepared
 
     async def _compact_history(
@@ -1482,14 +1479,20 @@ async def _restore_compacted_state(ctx: RunContext[AgentContext], request: Model
     return replacement
 
 
-async def _project_compaction_video(ctx: RunContext[AgentContext], request: ModelRequestContext) -> ModelRequestContext:
-    from a13n_harness.capabilities.video_url import VideoUrlCapability
+def is_compaction_summary(ctx: RunContext[AgentContext]) -> bool:
+    compaction = ctx.capabilities.get(COMPACTION_CAPABILITY_ID)
+    return ctx.deps._compacting or (isinstance(compaction, CompactionCapability) and compaction.generating_summary)
 
-    # Reapply the before-hook projection after rebuilding history. Images are prepared per attempt.
-    for capability in ctx.capabilities.values():
-        if isinstance(capability, VideoUrlCapability):
-            return await capability.before_model_request(ctx, request)
-    return request
+
+def _project_compaction_video(
+    ctx: RunContext[AgentContext], messages: list[ModelMessage], model: Model
+) -> list[ModelMessage]:
+    from a13n_harness.capabilities.video_url import VIDEO_URL_CAPABILITY_ID, VideoUrlCapability
+
+    capability = ctx.capabilities.get(VIDEO_URL_CAPABILITY_ID)
+    if isinstance(capability, VideoUrlCapability):
+        return capability.project_for_model(messages, model, ctx.deps.model_characteristics)
+    return messages
 
 
 def _replace_context_history(

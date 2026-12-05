@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 from collections.abc import AsyncGenerator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from functools import cache
 from importlib.resources import files
-from typing import Any, Literal, Protocol, cast, runtime_checkable
+from typing import Any, Protocol, cast, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from pydantic_ai import Agent, BinaryContent, ModelRetry, UserContent
@@ -23,14 +24,14 @@ from pydantic_ai.usage import RunUsage
 from a13n_harness.environment.mounts import EnvironmentPath
 from a13n_harness.errors import HarnessError
 from a13n_harness.filters.image import ImageFilterCapability
+from a13n_harness.media_profile import model_profile, reader_supports_media
+from a13n_harness.media_types import NativeInputMediaKind
 from a13n_harness.metering import ModelUsageBinding, ModelUsageCapability
 from a13n_harness.models.binding import selected_model
 from a13n_harness.models.inference import infer_model
 from a13n_harness.observation import _auxiliary_agent_capabilities
 from a13n_harness.spec import ImageInputPolicy
 from a13n_harness.usage import ProviderUsage
-
-type NativeInputMediaKind = Literal["image", "video", "audio"]
 
 _DEFAULT_IMAGE_INPUT = ImageInputPolicy()
 
@@ -41,30 +42,52 @@ MAX_MEDIA_UNDERSTANDING_TEXT_CHARS = 4 * 1024 * 1024
 IMAGE_UNDERSTANDING_MODEL_ENV = "A13N_HARNESS_IMAGE_UNDERSTANDING_MODEL"
 VIDEO_UNDERSTANDING_MODEL_ENV = "A13N_HARNESS_VIDEO_UNDERSTANDING_MODEL"
 AUDIO_UNDERSTANDING_MODEL_ENV = "A13N_HARNESS_AUDIO_UNDERSTANDING_MODEL"
+DOCUMENT_UNDERSTANDING_MODEL_ENV = "A13N_HARNESS_DOCUMENT_UNDERSTANDING_MODEL"
 IMAGE_UNDERSTANDING_MODEL_SETTINGS_ENV = "A13N_HARNESS_IMAGE_UNDERSTANDING_MODEL_SETTINGS"
 VIDEO_UNDERSTANDING_MODEL_SETTINGS_ENV = "A13N_HARNESS_VIDEO_UNDERSTANDING_MODEL_SETTINGS"
 AUDIO_UNDERSTANDING_MODEL_SETTINGS_ENV = "A13N_HARNESS_AUDIO_UNDERSTANDING_MODEL_SETTINGS"
+DOCUMENT_UNDERSTANDING_MODEL_SETTINGS_ENV = "A13N_HARNESS_DOCUMENT_UNDERSTANDING_MODEL_SETTINGS"
 
 _MODEL_ENV_BY_KIND: dict[NativeInputMediaKind, str] = {
     "image": IMAGE_UNDERSTANDING_MODEL_ENV,
     "video": VIDEO_UNDERSTANDING_MODEL_ENV,
     "audio": AUDIO_UNDERSTANDING_MODEL_ENV,
+    "document": DOCUMENT_UNDERSTANDING_MODEL_ENV,
 }
 _MODEL_SETTINGS_ENV_BY_KIND: dict[NativeInputMediaKind, str] = {
     "image": IMAGE_UNDERSTANDING_MODEL_SETTINGS_ENV,
     "video": VIDEO_UNDERSTANDING_MODEL_SETTINGS_ENV,
     "audio": AUDIO_UNDERSTANDING_MODEL_SETTINGS_ENV,
+    "document": DOCUMENT_UNDERSTANDING_MODEL_SETTINGS_ENV,
 }
 _TIMEOUT_SECONDS_BY_KIND: dict[NativeInputMediaKind, float] = {
     "image": 120.0,
     "video": 300.0,
     "audio": 180.0,
+    "document": 120.0,
 }
+
+
+def native_media_kind(media_type: str) -> NativeInputMediaKind | None:
+    """The kind of binary media a configured reader can describe."""
+    kind, separator, _ = media_type.partition("/")
+    if separator and kind in ("image", "video", "audio"):
+        return kind
+    return "document" if media_type == "application/pdf" else None
 
 
 def media_source_byte_limit(kind: NativeInputMediaKind) -> int:
     """Bound original file bytes independently of request-time image compression."""
     return MAX_IMAGE_UNDERSTANDING_BYTES if kind == "image" else MAX_MEDIA_UNDERSTANDING_BYTES
+
+
+type _ModelIdentity = tuple[str, str, bytes | None]
+
+
+def media_model_identity(model: Model) -> _ModelIdentity:
+    """Distinguish equal deployment names on different endpoints without carrying the URL in the request."""
+    endpoint = model.base_url
+    return model.system, model.model_name, hashlib.sha256(endpoint.encode()).digest() if endpoint is not None else None
 
 
 class MediaUnderstandingRequest(BaseModel):
@@ -78,12 +101,14 @@ class MediaUnderstandingRequest(BaseModel):
     source_name: str = Field(min_length=1, max_length=16 * 1024)
     source_bytes: bytes = Field(max_length=MAX_IMAGE_UNDERSTANDING_BYTES)
     instructions: str | None = Field(default=None, max_length=64 * 1024)
+    # The serving adapter's identity, when describing a file it rejected. Not part of the source or prompt.
+    serving_model: _ModelIdentity | None = Field(default=None, exclude=True, repr=False)
 
     @model_validator(mode="after")
     def _validate_request(self) -> MediaUnderstandingRequest:
         if len(self.source_bytes) > media_source_byte_limit(self.kind):
             raise ValueError("media source exceeds the byte limit for its kind")
-        if not self.media_type.startswith(f"{self.kind}/"):
+        if native_media_kind(self.media_type) != self.kind:
             raise ValueError("media type does not match media kind")
         if "\x00" in self.source_name or "\x00" in (self.instructions or ""):
             raise ValueError("media understanding text must not contain NUL")
@@ -144,7 +169,7 @@ def environment_media_kinds() -> tuple[NativeInputMediaKind, ...]:
 
 
 class AgentMediaUnderstandingProvider:
-    """Default image, video, and audio understanding implementation using Pydantic AI Agents.
+    """Default image, video, audio, and PDF understanding implementation using Pydantic AI Agents.
 
     `model_ids` names the ID a host selected a kind's model by; that kind's requests carry it as their
     `ModelCall.model_id`.
@@ -174,6 +199,7 @@ class AgentMediaUnderstandingProvider:
         if any(kind not in _MODEL_ENV_BY_KIND for kind in configured_settings):
             raise ValueError("media understanding settings contain an unsupported kind")
         self._models = resolved_models
+        self._prepares_images = image_input is not None
         self._agents: dict[NativeInputMediaKind, Agent[object, str]] = {}
         for kind, model in resolved_models.items():
             settings = ModelSettings(temperature=0.1)
@@ -235,6 +261,15 @@ class AgentMediaUnderstandingProvider:
         agent = self._agents.get(request.kind)
         if model is None or agent is None:
             raise MediaUnderstandingError("media_understanding_unavailable")
+        if request.serving_model is not None:
+            profile = model_profile(model)
+            if request.serving_model == media_model_identity(model) or (
+                profile is not None
+                and not reader_supports_media(
+                    profile, request.kind, request.media_type, prepares_images=self._prepares_images
+                )
+            ):
+                raise MediaUnderstandingError("media_understanding_reader_unsupported")
         prompt = request.instructions or _default_instruction(request.kind)
         attached = usage is not None
         binding = usage or ModelUsageBinding.standalone(source="files.media_understanding")
@@ -348,6 +383,8 @@ async def _run_with_retry(
 __all__ = [
     "AUDIO_UNDERSTANDING_MODEL_ENV",
     "AUDIO_UNDERSTANDING_MODEL_SETTINGS_ENV",
+    "DOCUMENT_UNDERSTANDING_MODEL_ENV",
+    "DOCUMENT_UNDERSTANDING_MODEL_SETTINGS_ENV",
     "IMAGE_UNDERSTANDING_MODEL_ENV",
     "IMAGE_UNDERSTANDING_MODEL_SETTINGS_ENV",
     "VIDEO_UNDERSTANDING_MODEL_ENV",
